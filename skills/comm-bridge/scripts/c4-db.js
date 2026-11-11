@@ -337,6 +337,36 @@ export function getConversationsSince(since) {
 }
 
 /**
+ * Get id-ordered range information for a consumer-owned cursor
+ * @param {number} afterId - cursor: the last conversation id already consumed
+ * @param {number|null} limit - if set, begin_id covers only the newest N rows after the cursor
+ * @returns {object} - { latest_id, after_id, count, begin_id }; latest_id is the
+ *   highest id overall, count the number of rows with id > afterId, begin_id the
+ *   smallest id of the covered rows (null when there are none)
+ */
+export function getRangeInfo(afterId, limit = null, db = getDb()) {
+  // One read transaction, so the three values come from the same snapshot
+  return db.transaction(() => {
+    const latest = db.prepare('SELECT MAX(id) AS latest_id FROM conversations').get();
+    const range = db.prepare(
+      'SELECT COUNT(*) AS count, MIN(id) AS begin_id FROM conversations WHERE id > ?'
+    ).get(afterId);
+    let beginId = range.begin_id;
+    if (limit && range.count > limit) {
+      beginId = db.prepare(
+        'SELECT MIN(id) AS begin_id FROM (SELECT id FROM conversations WHERE id > ? ORDER BY id DESC LIMIT ?)'
+      ).get(afterId, limit).begin_id;
+    }
+    return {
+      latest_id: latest.latest_id,
+      after_id: afterId,
+      count: range.count,
+      begin_id: beginId
+    };
+  })();
+}
+
+/**
  * Get recent conversations (for debugging/testing)
  * @param {number} limit - max records to return
  * @returns {array} - latest N conversation records in chronological order
