@@ -42,7 +42,7 @@ See [script examples](references/add.md#script-tasks) and [history results](refe
 |---------|-------------|-----------|
 | `add [prompt] [options]` | Add a new task | `references/add.md` |
 | `update <task-id> [options]` | Update an existing task | `references/update.md` |
-| `list` / `next` / `running` / `history` | Query tasks | `references/query.md` |
+| `list` / `info` / `next` / `running` / `history` | Query tasks | `references/query.md` |
 | `done` / `remove` / `pause` / `resume` | Task lifecycle | `references/lifecycle.md` |
 
 Write commands (`add`, `update`, `done`, `remove`, `pause`, `resume`) and `history` accept `--json`. Use it whenever you need to know the outcome: without it, some validation errors still exit 0.

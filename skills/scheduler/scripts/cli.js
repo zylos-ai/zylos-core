@@ -9,6 +9,7 @@ import { getNextRun, isValidCron, describeCron, getDefaultTimezone } from './cro
 import { parseTime, parseDuration, formatTime, getRelativeTime } from './time-utils.js';
 import { loadTimezone } from './tz.js';
 import { resolveSavedSessionGroup, updatedReplyTarget } from './saved-session-group.js';
+import { DEFAULT_SCRIPT_TIMEOUT_SECONDS } from './script-runner.js';
 
 // Opens on first use: help, unknown commands and argument errors that need no
 // task data finish before the database is touched.
@@ -46,6 +47,14 @@ function escapeLike(str) {
   return str.replace(/[%_!]/g, '!$&');
 }
 
+/**
+ * Turn a --name pattern into a GLOB pattern: "*" stays a wildcard, while
+ * the other GLOB metacharacters ("?" and "[") match themselves literally.
+ */
+function nameToGlob(pattern) {
+  return pattern.replace(/[?[]/g, '[$&]');
+}
+
 const ALLOWED_UPDATE_COLUMNS = new Set([
   'name', 'prompt', 'priority', 'require_idle', 'reply_channel', 'reply_endpoint', 'session_component', 'session_group_name',
   'miss_threshold', 'type', 'cron_expression', 'interval_seconds', 'next_run_at', 'timezone', 'updated_at',
@@ -59,6 +68,7 @@ Usage: ~/zylos/.claude/skills/scheduler/scripts/cli.js <command> [options]
 
 Commands:
   list [options]          List all tasks
+  info <task-id> [--json] Show one task in full (untruncated id, prompt and command)
   add [prompt] [options]  Add a new task (prompt required without --command)
   update <task-id> [options]  Update an existing task
   remove <task-id>        Remove a task
@@ -74,6 +84,12 @@ List Options:
                           (untruncated id, type, status, last_error, reply_channel,
                           reply_endpoint, next_run_at, ...)
   --reply-channel "<ch>"  Only tasks with this reply channel (works with or without --json)
+  --name "<pattern>"      Only tasks with this exact name; "*" matches any characters
+                          (e.g. "digest-*"). Case-sensitive.
+
+Info Options:
+  --json                  Machine-readable output: the full task row as a JSON object.
+                          Exits 1 when the task is not found or the ID prefix is ambiguous
 
 Add Options:
   --in "<duration>"       One-time: run in X time (e.g., "30 minutes")
@@ -118,6 +134,8 @@ Examples:
   ~/zylos/.claude/skills/scheduler/scripts/cli.js add "Check updates" --every "1 hour"
   ~/zylos/.claude/skills/scheduler/scripts/cli.js update task-abc --priority 1
   ~/zylos/.claude/skills/scheduler/scripts/cli.js update task-abc --block-queue-until-idle
+  ~/zylos/.claude/skills/scheduler/scripts/cli.js list --json --name "digest-*"
+  ~/zylos/.claude/skills/scheduler/scripts/cli.js info task-abc --json
 `;
 
 function parseArgs(args) {
@@ -171,6 +189,11 @@ function parseArgs(args) {
 // ===== Commands =====
 
 function cmdList(options = {}) {
+  // An empty --name (e.g. an unset shell variable) must not widen the result to every task
+  if (Object.hasOwn(options, 'name') && !options.name) {
+    reject('INVALID_ARGS', '--name requires a non-empty pattern', {}, 1);
+  }
+
   // Show all active tasks including failed ones (so user can see what timed out)
   let sql = `
     SELECT * FROM tasks
@@ -180,6 +203,10 @@ function cmdList(options = {}) {
   if (options['reply-channel']) {
     sql += ` AND reply_channel = ?`;
     params.push(options['reply-channel']);
+  }
+  if (options.name) {
+    sql += ` AND name GLOB ?`;
+    params.push(nameToGlob(options.name));
   }
   sql += ` ORDER BY priority ASC, next_run_at ASC`;
   const tasks = db.prepare(sql).all(...params);
@@ -213,6 +240,85 @@ function cmdList(options = {}) {
     const preview = content.substring(0, 80).replace(/\n/g, ' ');
     console.log(`                    └─ ${task.command == null ? '' : 'Command: '}${preview}${content.length > 80 ? '...' : ''}`);
   }
+  console.log();
+}
+
+function describeSchedule(task) {
+  if (task.type === 'recurring') {
+    const description = describeCron(task.cron_expression);
+    return description === task.cron_expression
+      ? `cron ${task.cron_expression}`
+      : `${description} (cron ${task.cron_expression})`;
+  }
+  if (task.type === 'interval') {
+    return `every ${task.interval_seconds}s`;
+  }
+  return 'one-time';
+}
+
+function cmdInfo(taskId, options) {
+  // Every failure exits 1 so callers can branch on the exit status alone
+  if (!taskId) {
+    reject('INVALID_ARGS', 'Task ID is required', {}, 1);
+  }
+
+  // Partial ID match; completed tasks stay visible here, unlike list
+  const tasks = db.prepare(`
+    SELECT * FROM tasks WHERE id LIKE ? ESCAPE '!'
+  `).all(escapeLike(taskId) + '%');
+
+  if (tasks.length === 0) {
+    reject('TASK_NOT_FOUND', `Task not found: ${taskId}`, {}, 1);
+  }
+
+  if (tasks.length > 1) {
+    reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) }, 1);
+  }
+
+  const task = tasks[0];
+
+  if (options.json) {
+    console.log(JSON.stringify(task, null, 2));
+    return;
+  }
+
+  const timeWithRelative = (timestamp) =>
+    `${formatTime(timestamp)} (${getRelativeTime(timestamp)})`;
+  const nextRun = task.status === 'completed' ? 'done' : timeWithRelative(task.next_run_at);
+  const reply = task.reply_channel
+    ? [task.reply_channel, task.reply_endpoint].filter(Boolean).join(' ')
+    : 'none';
+  const printBlock = (title, text) => {
+    console.log(`\n  ${title}:`);
+    for (const line of text.split('\n')) {
+      console.log(`    ${line}`);
+    }
+  };
+
+  console.log(`\n  Task ${task.id} (TZ: ${getDefaultTimezone()}):\n`);
+  console.log(`  Name:           ${task.name}`);
+  console.log(`  Status:         ${task.status}`);
+  console.log(`  Type:           ${task.type}`);
+  console.log(`  Schedule:       ${describeSchedule(task)}`);
+  console.log(`  Priority:       ${task.priority}`);
+  console.log(`  Next run:       ${nextRun}`);
+  console.log(`  Last run:       ${task.last_run_at ? timeWithRelative(task.last_run_at) : 'never'}`);
+  console.log(`  Block queue:    ${task.require_idle ? 'until idle' : 'no'}`);
+  console.log(`  Miss threshold: ${task.miss_threshold}s`);
+  console.log(`  Reply:          ${reply}`);
+  if (task.command != null) {
+    const timeout = task.timeout_seconds ?? DEFAULT_SCRIPT_TIMEOUT_SECONDS;
+    console.log(`  Timeout:        ${timeout}s${task.timeout_seconds == null ? ' (default)' : ''}`);
+  }
+  if (task.last_error) {
+    const failedAt = task.failed_at ? ` (${formatTime(task.failed_at)})` : '';
+    console.log(`  Last error:     ${task.last_error}${failedAt}`);
+  }
+  console.log(`  Created:        ${formatTime(task.created_at)}`);
+  console.log(`  Updated:        ${formatTime(task.updated_at)}`);
+  if (task.command != null) printBlock('Command', task.command);
+  // A script task's prompt is optional
+  if (task.prompt) printBlock('Prompt', task.prompt);
   console.log();
 }
 
@@ -775,6 +881,10 @@ function main() {
   switch (command) {
     case 'list':
       cmdList(options);
+      break;
+    case 'info':
+    case 'get':
+      cmdInfo(args[0], options);
       break;
     case 'add':
       cmdAdd(args, options);

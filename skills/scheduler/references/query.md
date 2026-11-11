@@ -2,12 +2,22 @@
 
 ## list
 
-`cli.js list [--json] [--reply-channel "<ch>"]`
+`cli.js list [--json] [--reply-channel "<ch>"] [--name "<pattern>"]`
 
 Shows all active tasks (excluding completed one-time tasks; failed one-time tasks remain visible). Displays the timezone and a command preview for script tasks. Sorts by priority, then next run time.
 
 - `--json` — machine-readable output: a JSON array of full task rows (untruncated `id`, `type`, `status`, `last_error`, `reply_channel`, `reply_endpoint`, `next_run_at`, and all other columns). Outputs `[]` when no tasks match.
 - `--reply-channel "<ch>"` — only tasks whose reply channel equals `<ch>` exactly. Works with or without `--json`.
+- `--name "<pattern>"` — only tasks whose name equals `<pattern>` exactly (case-sensitive). `*` matches any run of characters, so `"digest-*"` selects every name starting with `digest-`; no other character is special. Works with or without `--json` and combines with `--reply-channel`. An empty pattern is an error (`INVALID_ARGS`, exit 1) rather than a match-all.
+
+## info
+
+`cli.js info <task-id> [--json]` (alias: `get`)
+
+Shows one task in full: untruncated id, schedule, status, last and next run, reply route, last error, and the whole prompt. Script tasks also show their timeout and whole command. Accepts a partial task ID like the lifecycle commands. Unlike `list`, completed one-time tasks are shown too.
+
+- `--json` — machine-readable output: the full task row as a JSON object (same fields as a `list --json` row).
+- Exits 1 when the task is not found (`TASK_NOT_FOUND`), the ID prefix matches more than one task (`TASK_AMBIGUOUS`, `matches` lists the task IDs), or no ID is given (`INVALID_ARGS`). The error goes to stderr; with `--json` it is printed instead as `{"ok":false,"error":{"code":"...","message":"..."}}` on stdout.
 
 ## next
 
@@ -36,6 +46,9 @@ Script failures record `EXIT_<code>`, `SIGNAL_<signal>`, `SCRIPT_START_FAILED`, 
 cli.js list
 cli.js list --json
 cli.js list --json --reply-channel multica
+cli.js list --json --name "lark-group-digest-*"
+cli.js info task-abc
+cli.js info task-abc --json
 cli.js next
 cli.js running
 cli.js history
