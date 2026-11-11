@@ -30,11 +30,12 @@ function loadReceiveOptions() {
 }
 
 export function parseReceiveArgs(args, { options = loadReceiveOptions(), diagnostic = console.error } = {}) {
-  const result = { channel: null, endpoint: null, content: null, priority: 3,
+  const result = { channel: null, endpoint: null, content: null, contentStdin: false, priority: 3,
     noReply: false, requireIdle: false, json: false };
   const values = { '--channel': 'channel', '--endpoint': 'endpoint', '--content': 'content',
     '--priority': 'priority', '--session-group': 'groupName', '--core-source': 'coreSource' };
-  const flags = { '--no-reply': 'noReply', '--json': 'json', '--require-idle': 'requireIdle', '--block-queue-until-idle': 'requireIdle' };
+  const flags = { '--no-reply': 'noReply', '--json': 'json', '--require-idle': 'requireIdle', '--block-queue-until-idle': 'requireIdle',
+    '--content-stdin': 'contentStdin' };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!Object.hasOwn(options, arg)) {
@@ -53,12 +54,28 @@ export function parseReceiveArgs(args, { options = loadReceiveOptions(), diagnos
       if (values[arg]) result[values[arg]] = value;
     } else if (flags[arg]) result[flags[arg]] = true;
   }
-  if (!result.content) throw dataError('INVALID_ARGS', '--content is required');
+  if (result.contentStdin && result.content !== null) throw dataError('INVALID_ARGS', '--content and --content-stdin cannot be combined');
+  if (!result.content && !result.contentStdin) throw dataError('INVALID_ARGS', '--content is required');
   if (!result.channel && !result.noReply) throw dataError('INVALID_ARGS', '--channel is required unless --no-reply is set');
   if (!/^[123]$/.test(String(result.priority))) throw dataError('INVALID_ARGS', '--priority must be an integer 1, 2, or 3');
   result.priority = Number(result.priority);
   if (result.coreSource !== undefined && result.coreSource !== 'scheduler') throw dataError('INVALID_ARGS', 'Unknown --core-source');
   return result;
+}
+
+// The whole of stdin is the message body, kept exactly as received like
+// --content. The stream decoder keeps multi-byte characters that span chunks intact.
+async function readStdinContent() {
+  if (process.stdin.isTTY) throw dataError('INVALID_ARGS', '--content-stdin requires the content to be piped on stdin');
+  let content = '';
+  process.stdin.setEncoding('utf8');
+  try {
+    for await (const chunk of process.stdin) content += chunk;
+  } catch (error) {
+    throw dataError('INTERNAL_ERROR', `failed to read content from stdin: ${error.message}`, { persisted: [] });
+  }
+  if (!content) throw dataError('INVALID_ARGS', '--content-stdin received no content');
+  return content;
 }
 
 export async function receive(args, dependencies = {}) {
@@ -70,6 +87,7 @@ export async function receive(args, dependencies = {}) {
   const diagnostic = dependencies.diagnostic ?? console.error;
   const receivedAt = (dependencies.now ?? Date.now)();
   const input = parseReceiveArgs(args, { diagnostic });
+  if (input.contentStdin) input.content = await readStdinContent();
   const { channel: rawChannel, endpoint, content, noReply, priority, requireIdle, groupName, coreSource } = input;
   if (endpoint !== null) {
     try { validateEndpoint(endpoint); }
