@@ -362,9 +362,9 @@ graph TB
 
 ## Features
 
-### One Personality, Many Attentions
+### One Personality, Everywhere at Once
 
-Most agent frameworks treat each channel as a separate bot with its own memory. Zylos is agent-centric: your AI is one personality, with a separate attention for every conversation. Each DM, group, forum topic and Dashboard conversation gets its own session, running in parallel and private to its participants, while all of them share one identity, one memory and one set of skills, and can hand work to each other. The C4 communication bridge routes every message through a single gateway; every message is persisted to SQLite and fully queryable.
+Most agent frameworks treat each channel as a separate bot with its own memory. Zylos is agent-centric: your AI is one personality, present in every conversation at the same time. Each DM, group, forum topic and Dashboard conversation gets its own session, running in parallel and private to its participants, while all of them share one identity, one memory and one set of skills, and can hand work to each other. The C4 communication bridge routes every message through a single gateway; every message is persisted to SQLite and fully queryable.
 
 ### Your Context, Guaranteed
 
@@ -516,7 +516,7 @@ Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/opencl
 | Browser automation | [zylos-browser](https://github.com/zylos-ai/zylos-browser) | ✅ Available |
 | Cron / webhooks | Scheduler (cron, NL input, idle-gating) | ✅ Available |
 
-> **Architecture note:** Zylos is one personality with many attentions. Like OpenClaw, it gives each conversation its own session; unlike isolated workspaces, every session is the same agent — one identity, one memory, one set of skills across all channels. Prefer one shared session for everything? Install with `zylos init --session-mode single`.
+> **Architecture note:** Zylos is one personality, everywhere at once. Like OpenClaw, it gives each conversation its own session; unlike isolated workspaces, every session is the same agent — one identity, one memory, one set of skills across all channels. Prefer one shared session for everything? Install with `zylos init --session-mode single`.
 
 ### For OpenClaw Users
 
