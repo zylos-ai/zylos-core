@@ -12,7 +12,7 @@ import { loadCoreModule } from './core-modules.js';
 import { getDashboardRuntime } from './runtime/index.js';
 import { UNSUPPORTED } from './runtime/contract.js';
 import { ChatAttachments } from './chat/attachments.js';
-import { groupId } from './chat/conversations.js';
+import { groupId, isChatLocalIdUsed } from './chat/conversations.js';
 import { parseSessionGroup, validateGroupName } from '../../../comm-bridge/scripts/c4-session-group.js';
 import { ownedPath as resolveOwnedPath } from '../../../comm-bridge/scripts/owned-path.js';
 import { removeOwnedTree } from '../../../comm-bridge/scripts/remove-owned-tree.js';
@@ -75,18 +75,18 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
         let key;
         try { key = JSON.parse(audit?.target_key); } catch { throw error; }
         if (!Array.isArray(key) || key.length !== 3 || key[0] !== 'draft' || key[2] !== target.draftLocalId ||
-            !parseSessionGroup(`${key[1]}:${key[2]}`)) throw error;
+            (key[1] !== null && !parseSessionGroup(`${key[1]}:${key[2]}`))) throw error;
         const namespace = key[1];
         return { sessionGroup: null, localId: target.draftLocalId, namespace, draft: true };
       }
       const namespace = row.namespace ?? dashboardBinding();
-      if (!namespace) throw fail('group_delete_core_unavailable', 503);
       const sessionGroup = namespace ? `${namespace}:${row.local_id}` : null;
       if (row.state === 'active' || sessionGroup && groupExists(sessionGroup)) {
         if (!sessionGroup) throw fail('group_delete_core_unavailable', 503);
         return { sessionGroup, localId: row.local_id, namespace, draft: false };
       }
       if (row.state !== 'draft') throw fail('group_delete_send_pending');
+      if (namespace === null && isChatLocalIdUsed({ _open: core }, row.local_id)) throw fail('group_delete_send_pending');
       return { sessionGroup: null, localId: row.local_id, namespace, draft: true };
     }
     const parsed = parseSessionGroup(target?.sessionGroup);
@@ -134,8 +134,16 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
       (id>? OR (direction='in' AND status IN ('pending','running')))`).all(sessionGroup, cutoffId) : [];
   }
   function removableAttachments(target) {
-    const { localId, namespace, sessionGroup, cutoffId = Number.MAX_SAFE_INTEGER } = target;
+    const { localId, namespace, sessionGroup, draft, cutoffId = Number.MAX_SAFE_INTEGER } = target;
     if (!localId) return [];
+    if (namespace === null && draft) {
+      // Uploads normally establish a binding. For an unbound draft, only
+      // remove local user uploads that have no evidence of Core ownership.
+      const namespaceOwner = core().prepare('SELECT 1 FROM channel_namespaces WHERE namespace=?');
+      return db.prepare(`SELECT a.* FROM chat_attachments a WHERE a.local_id=? AND a.source='user'
+        AND NOT EXISTS (SELECT 1 FROM chat_attachment_messages m WHERE m.attachment_id=a.id)`).all(localId)
+        .filter(row => !namespaceOwner.get(row.namespace) && !groupExists(`${row.namespace}:${localId}`));
+    }
     if (!namespace) throw fail('group_delete_core_unavailable', 503);
     const media = path.join(zylosDir, 'components/dashboard/media');
     const retained = retainedMessages(target);
@@ -228,7 +236,6 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
       if (finished.length !== rows.length) throw fail('group_delete_usage_pending');
       const runtimeFiles = runtimeTargets(finished);
       const media = path.join(zylosDir, 'components/dashboard/media');
-      if (localId && !namespace) throw fail('group_delete_core_unavailable', 503);
       const attachmentsToRemove = removableAttachments({ ...resolved, cutoffId: target.cutoffId }).filter(attachment => {
         if (path.basename(attachment.storage_name) !== attachment.storage_name) throw fail('group_delete_path_unavailable');
         return true;

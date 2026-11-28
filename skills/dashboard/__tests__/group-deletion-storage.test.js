@@ -248,6 +248,28 @@ test('a recreated Dashboard group is registered for normal sending while foreign
   await assert.rejects(sender.resolve(groupId('dashboard:never-existed')), { code: 'chat_conversation_not_found' });
 });
 
+test('a draft can be deleted without a Dashboard binding, but still requires an available Core database', async t => {
+  const f = fixture(t);
+  f.c4Db.prepare("DELETE FROM channel_namespaces WHERE component_name='dashboard'").run();
+  const draft = f.conversations.create();
+  const target = { draftLocalId: draft.localId };
+  const unavailable = createGroupDeletionStorage({ zylosDir: f.zylos, homeDir: f.home, tmpdir: f.tmpdir, store: f.store });
+  assert.throws(() => unavailable.preview(target), { code: 'group_delete_core_unavailable', status: 503 });
+  const missingDatabase = createGroupDeletion({ zylosDir: f.zylos, homeDir: f.home });
+  t.after(() => missingDatabase.close());
+  await assert.rejects(missingDatabase.preview(target), { code: 'GROUP_DELETE_CORE_UNAVAILABLE', status: 503 });
+
+  const { service } = stoppedService(t, f);
+  const preview = await service.preview(target);
+  assert.equal(preview.draft, true);
+  assert.equal(preview.namespace, null);
+  assert.equal(preview.cutoffId, 0);
+  const result = await service.delete(target, { confirmed: true, actor: 'owner', operationId: preview.operationId, cutoffId: preview.cutoffId });
+  assert.equal(result.pending, false);
+  assert.throws(() => f.conversations.get(draft.localId), { code: 'chat_conversation_not_found' });
+  assert.equal(f.c4Db.prepare("SELECT 1 FROM channel_namespaces WHERE component_name='dashboard'").get(), undefined);
+});
+
 test('an interrupted lightweight deletion can resume using its existing audit after the registration is gone', t => {
   const f = fixture(t), draft = f.conversations.create();
   const c4 = createStore(f.c4Db);
