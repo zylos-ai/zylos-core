@@ -4,9 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { measureMemoryText } from './memory-budget.js';
 import { writeMemory } from './memory-write.js';
-import { isMain, options, inputError, readInput, runCli } from './sync-cli.js';
-
-const heading = '## Personality & Behavioral Traits';
+import { isMain, options, inputError, memoryError, readInput, runCli } from './sync-cli.js';
 
 export function personalityCandidate(current, body) {
   const raw = current.toString('latin1'); // String offsets remain byte offsets.
@@ -18,8 +16,7 @@ export function personalityCandidate(current, body) {
   const sections = [...raw.matchAll(/^## Personality & Behavioral Traits[ \t]*\r?$/gm)];
   if (sections.length > 1) throw inputError('Identity has multiple personality sections');
   if (!sections.length) {
-    const prefix = raw.endsWith(eol + eol) ? '' : raw.endsWith(eol) ? eol : eol + eol;
-    return Buffer.concat([current, Buffer.from(prefix + heading + eol + eol + content + eol)]);
+    throw memoryError('PERSONALITY_SECTION_MISSING', 'identity.md has no Personality & Behavioral Traits section');
   }
   const section = sections[0];
   const start = section.index + section[0].length + (raw[section.index + section[0].length] === '\n' ? 1 : 0);

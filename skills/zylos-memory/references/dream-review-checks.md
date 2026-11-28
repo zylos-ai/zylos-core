@@ -29,15 +29,30 @@ messages lists only `ZYLOS.md` and marks its source group as unknown.
 
 ## Check each personality candidate
 
-1. Check the dated records to establish a stable behavior pattern. Skip one-off
-   cases, misattributed corrections and records that point to different behaviors.
+Keep this section about who the agent is. Eligible changes capture stable
+character traits and behaviors established by repeated experience, values and
+principles, ways of thinking, and enduring ways of collaborating. Omit individual
+corrections, one-time lessons, versions, project or task status, event logs,
+operational details, configuration or database paths, credentials, and other
+material whose purpose is to record what happened.
+
+1. Review the dated evidence. Has the repeated behavior become a stable trait?
+   Is this lasting self-knowledge or a reaction to a recent event? Leave the
+   section alone when the evidence is uncertain, misattributed, or inconsistent.
 2. Read the Personality & Behavioral Traits section of shared `memory/identity.md`.
-   Skip a candidate already covered by the section. Combine accepted candidates
-   into one proposed section body and preserve the existing traits that still apply.
+   Is an existing description now incomplete, misleading, or contradicted by
+   repeated new evidence? Revise that trait in place if so. Skip evidence the
+   current text already covers. Merge equivalent wording before considering a
+   new trait. Combine accepted changes into one proposed section body.
 3. Run `node ~/zylos/.claude/skills/zylos-memory/scripts/dream-personality-write.js`
    with the proposed section body on stdin. It previews the change and uses
    `measureMemoryText` on the full identity file. If it reports `over`, combine
    or shorten traits in the proposed section and run the check again.
+
+If the heading is missing, the preview or write reports
+`PERSONALITY_SECTION_MISSING`. Leave identity unchanged and tell the owner through
+the destination specified by the review mode that personality updates were skipped
+because the required section is missing. Continue reviewing any rule candidates.
 
 ## Apply the selected wording
 
@@ -47,7 +62,7 @@ the agreed edit. Verify each write by reading it back.
 
 For personality, send the same previewed section body on stdin to
 `dream-personality-write.js --sha256 <preview sha256>`. It changes only
-Personality & Behavioral Traits, creating that section at the end if missing.
+the existing Personality & Behavioral Traits section.
 The helper checks the startup limit again and writes through the locked
 `memory-write.js` API. If the source has changed, reread it and reassess the
 proposal. When the command reports `written: true`, run
