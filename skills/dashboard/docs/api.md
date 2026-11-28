@@ -756,6 +756,36 @@ The read anchor returns messages on both sides of the saved position, with up to
 
 The list, messages, status and activity use the common error envelope with 400 `invalid_parameter` (includes `error.param`), 400 `invalid_cursor`, 404 `not_found`, or 503 `unavailable` as applicable. Existing access and other write error codes still apply. Authenticated requests to the retired `/api/chat/*` path family return 404. Chat settings stay at `/api/settings/chat`. Attachment downloads are binary. The existing `chat_messages_changed` hint also reports changes to the relevant tab's ordering, pins and read positions so clients can fetch current data.
 
+## Mobile Push Targets
+
+### POST /api/push-targets
+
+**Access:** Local Dashboard login cookie and same-origin request. Native clients can
+send an `Origin` header matching the Dashboard origin. **Body limit:** 64 KiB.
+
+Send `{"token":"example-fcm-token","relay":"https://push.zylos.ai/v1/wake"}`.
+`token` is a nonblank string of at most 4,096 characters. `relay` is a complete
+HTTPS endpoint URL without userinfo. Dashboard registers the token
+with that relay and the current login. Registering the same token again replaces
+the relay and associates the token with the new login. Success returns HTTP 200
+with `{"ok":true}`.
+
+### DELETE /api/push-targets
+
+**Access:** Same as POST. **Body limit:** 64 KiB. Send `{"token":"example-fcm-token"}`.
+Success returns HTTP 200 with `{"ok":true}`, including when the token was absent.
+
+Both methods return 400 `invalid_push_token` for an invalid token, 400
+`invalid_json` for malformed JSON, and 413 `payload_too_large` above the body
+limit. POST returns 400 `invalid_push_relay` for an invalid relay. The common
+auth gate returns 401 `unauthorized` for missing or expired credentials or 403
+`insufficient_scope` for a read or custom API session. An admin API session
+receives 403 `local_cookie_required`. Cookie writes with invalid origin receive
+403 `same_origin_required`.
+
+See the [mobile wake relay protocol](mobile-wake-relay.md) for the request that
+Dashboard sends after a reply.
+
 ## Terminal Observer and History
 
 **Access:** Read for observer status; Admin for every terminal-history route and live terminal resource. Read-scope callers can read observer status when remote access is enabled. All four terminal-history reads require admin at both the local and destination instances; read keys receive 403. Administration, terminal-size changes and leases require admin and browser same origin. `/observer/frame` and `/observer/stream` are lease-bound terminal resources, not read-key data APIs. Install/enable/disable/uninstall retain their existing coordinator semantics.

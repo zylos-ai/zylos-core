@@ -157,4 +157,33 @@ test('the Dashboard migration chain preserves custom objects and columns from sc
   assert.equal(db.prepare('SELECT user_note FROM runtime_events WHERE id=?').pluck().get('old'), 'keep note');
   assert.equal(db.prepare('SELECT value FROM user_items').pluck().get(), 'keep row');
   assert.deepEqual(db.prepare('SELECT * FROM chat_pins').all(), []);
+  assert.deepEqual(db.prepare('SELECT * FROM push_targets').all(), []);
+});
+
+test('schema 31 creates push targets both on empty databases and when upgrading schema 30', t => {
+  const file = fixture(t);
+  const fresh = new Store(file);
+  assert.equal(owner.inspectSchema(fresh.db).currentVersion, 31);
+  assert.deepEqual(fresh.db.pragma('table_info(push_targets)').map(column => column.name),
+    ['token', 'relay', 'session_hash', 'created_at']);
+
+  // Version 31 adds only this table. Revert it to the v30 layout before upgrading.
+  fresh.db.exec(`DROP TABLE push_targets;
+    DELETE FROM schema_migrations WHERE version=31;
+    INSERT INTO auth_sessions VALUES ('kept-login',1,2,1);
+    INSERT INTO chat_read_positions VALUES ('kept-conversation',42);
+    CREATE TABLE user_push_migration_note(value TEXT);
+    INSERT INTO user_push_migration_note VALUES ('keep');`);
+  assert.equal(owner.inspectSchema(fresh.db).currentVersion, 30);
+  fresh.close();
+  assertStoreRefuses(file);
+
+  assert.equal(migrateFile(file).currentVersion, 31);
+  const upgraded = new Store(file);
+  t.after(() => upgraded.close());
+  assert.deepEqual(upgraded.getSession('kept-login'),
+    { token_hash: 'kept-login', created_at: 1, last_activity_at: 2, remember: 1 });
+  assert.equal(upgraded.db.prepare("SELECT last_read FROM chat_read_positions WHERE conversation_id='kept-conversation'").pluck().get(), 42);
+  assert.equal(upgraded.db.prepare('SELECT value FROM user_push_migration_note').pluck().get(), 'keep');
+  assert.deepEqual(upgraded.db.prepare('SELECT * FROM push_targets').all(), []);
 });

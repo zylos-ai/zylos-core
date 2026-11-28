@@ -89,6 +89,7 @@ import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
 import { usageSummary, usagePricing, createUsageCostReader } from './lib/workbench/usage-api.js';
+import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { usageSeries } from './lib/workbench/usage-series.js';
 import { hostSeries } from './lib/workbench/host-series.js';
@@ -1511,6 +1512,8 @@ export function createServer() {
     if (await auth.handle(req, res, url)) {
       return;
     }
+
+    if (await handlePushTargets(req, res, url, { auth, db: store.db })) return;
 
     if (isRetiredApiPath(pathname)) { sendJson(res, 404, { error: 'not_found' }); return; }
     if ((pathname.startsWith('/api/') || pathname.startsWith('/fleet/')) && pathname !== '/api/auth/token' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
