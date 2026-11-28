@@ -327,13 +327,9 @@ graph TB
 
 ## 特性
 
-### 一个 AI，一个意识
+### 一个人格，多个注意力
 
-<div align="center">
-<img src="./assets/posters/unified-context-zh.png" alt="统一上下文" width="360">
-</div>
-
-大多数智能体框架按通道隔离会话 — 你在 Telegram 上的 AI 不知道你在 Slack 上说了什么。Zylos 以智能体为中心：你的 AI 在所有通道上是同一个人。C4 通信桥将所有消息路由到统一网关 — 一个对话、一份记忆、一个人格。每条消息都持久化到 SQLite，完全可查询。
+大多数智能体框架把每个通道当成一个单独的机器人，各有各的记忆。Zylos 以智能体为中心：你的 AI 是一个人格，每个对话都有它单独的一份注意力。每个私聊、群、话题和 Dashboard 对话各有自己的会话，并行运行，只有参与者看得到；所有会话共用一个身份、一份记忆、一套技能，彼此可以转交工作。C4 通信桥将所有消息路由到统一网关，每条消息都持久化到 SQLite，完全可查询。
 
 ### 你的上下文，有保障
 
@@ -375,7 +371,7 @@ zylos add lark
 ```
 
 ### 自定义通道
-所有通道通过 C4 通信桥连接。要添加新通道（Slack、Discord、WhatsApp 等），实现 C4 协议 — 一个简单的 HTTP 接口，将消息推入统一网关。你的自定义通道获得与其他通道相同的统一会话、审计追踪和记忆。
+所有通道通过 C4 通信桥连接。要添加新通道（Slack、Discord、WhatsApp 等），实现 C4 协议 — 一个简单的 HTTP 接口，将消息推入统一网关。你的自定义通道获得与其他通道相同的会话、审计追踪和记忆。
 
 ---
 
@@ -395,7 +391,7 @@ Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。
 | 浏览器自动化 | [zylos-browser](https://github.com/zylos-ai/zylos-browser) | ✅ 已有 |
 | 定时任务 / Webhooks | 调度器（Cron、自然语言输入、空闲门控） | ✅ 已有 |
 
-> **架构差异说明：** OpenClaw 支持多会话路由到隔离工作区。Zylos 采用不同方案——统一会话（一个 AI、一个意识、跨所有通道）。这是刻意的架构选择，而非功能缺失。
+> **架构差异说明：** Zylos 是一个人格、多个注意力。和 OpenClaw 一样，每个对话有自己的会话；不同于彼此隔离的工作区，所有会话都是同一个智能体——跨所有通道共用一个身份、一份记忆、一套技能。想让所有对话共用一个会话？安装时使用 `zylos init --session-mode single`。
 
 ### OpenClaw 用户
 
@@ -417,7 +413,7 @@ cd hxa-connect && npm install
 zylos add hxa-connect
 ```
 
-你的 Zylos 智能体即可与同一 HXA-Connect 网络上的任何 OpenClaw 智能体通信 — 统一会话、统一记忆、统一人格。
+你的 Zylos 智能体即可与同一 HXA-Connect 网络上的任何 OpenClaw 智能体通信 — 同一份记忆、同一个人格。
 
 ---
 

@@ -362,13 +362,9 @@ graph TB
 
 ## Features
 
-### One AI, One Consciousness
+### One Personality, Many Attentions
 
-<div align="center">
-<img src="./assets/posters/unified-context-en.png" alt="Unified Context" width="360">
-</div>
-
-Most agent frameworks isolate sessions per channel — your AI on Telegram doesn't know what you said on Slack. Zylos is agent-centric: your AI is one person across every channel. The C4 communication bridge routes all messages through a single gateway — one conversation, one memory, one personality. Every message persisted to SQLite and fully queryable.
+Most agent frameworks treat each channel as a separate bot with its own memory. Zylos is agent-centric: your AI is one personality, with a separate attention for every conversation. Each DM, group, forum topic and Dashboard conversation gets its own session, running in parallel and private to its participants, while all of them share one identity, one memory and one set of skills, and can hand work to each other. The C4 communication bridge routes every message through a single gateway; every message is persisted to SQLite and fully queryable.
 
 ### Your Context, Guaranteed
 
@@ -500,7 +496,7 @@ zylos add lark
 ```
 
 ### Build Your Own
-All channels connect through the C4 communication bridge. To add a new channel (Slack, Discord, WhatsApp, etc.), implement the C4 protocol — a simple HTTP interface that pushes messages into the unified gateway. Your custom channel gets the same unified session, audit trail, and memory as every other channel.
+All channels connect through the C4 communication bridge. To add a new channel (Slack, Discord, WhatsApp, etc.), implement the C4 protocol — a simple HTTP interface that pushes messages into the unified gateway. Your custom channel gets the same sessions, audit trail, and memory as every other channel.
 
 ---
 
@@ -520,7 +516,7 @@ Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/opencl
 | Browser automation | [zylos-browser](https://github.com/zylos-ai/zylos-browser) | ✅ Available |
 | Cron / webhooks | Scheduler (cron, NL input, idle-gating) | ✅ Available |
 
-> **Architecture note:** OpenClaw supports multi-session routing to isolated workspaces. Zylos takes a different approach — unified session (one AI, one consciousness across all channels). This is a deliberate design choice, not a missing feature.
+> **Architecture note:** Zylos is one personality with many attentions. Like OpenClaw, it gives each conversation its own session; unlike isolated workspaces, every session is the same agent — one identity, one memory, one set of skills across all channels. Prefer one shared session for everything? Install with `zylos init --session-mode single`.
 
 ### For OpenClaw Users
 
@@ -542,7 +538,7 @@ Connect to OpenClaw agents by installing the HXA-Connect component:
 zylos add hxa-connect
 ```
 
-Your Zylos agent can then communicate with any OpenClaw agent on the same HXA-Connect hub — same unified session, same memory, same personality.
+Your Zylos agent can then communicate with any OpenClaw agent on the same HXA-Connect hub — same memory, same personality.
 
 ---
 
