@@ -364,6 +364,10 @@ graph TB
 
 ### One Personality, Everywhere at Once
 
+<div align="center">
+<img src="./assets/posters/unified-context-en.png" alt="One Personality, Everywhere at Once" width="360">
+</div>
+
 Most agent frameworks treat each channel as a separate bot with its own memory. Zylos is agent-centric: your AI is one personality, present in every conversation at the same time. Each DM, group, forum topic and Dashboard conversation gets its own session, running in parallel and private to its participants, while all of them share one identity, one memory and one set of skills, and can hand work to each other. The C4 communication bridge routes every message through a single gateway; every message is persisted to SQLite and fully queryable.
 
 ### Your Context, Guaranteed
@@ -502,14 +506,14 @@ All channels connect through the C4 communication bridge. To add a new channel (
 
 ## OpenClaw Compatibility
 
-Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/openclaw) ecosystem. Because your Zylos agent can program, it can install and use most common OpenClaw skills and plugins directly — just ask in natural language. Most OpenClaw extensions are one conversation away. Zylos agents and OpenClaw agents communicate in real-time through the [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B protocol — no custom bridges needed.
+Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/openclaw) ecosystem. Because your Zylos agent can program, it can install and use most common OpenClaw skills and plugins directly — just ask in natural language. Most OpenClaw extensions are one conversation away. For several agents working together with your team, use [OpenMax](https://openmax.com/), the Human × Agent Collaboration Platform.
 
 ### Capability Mapping
 
 | OpenClaw Capability | Zylos Equivalent | Status |
 |---|---|---|
 | Skills / ClawHub | Component System + [Registry](https://github.com/zylos-ai/zylos-registry) | ✅ Available |
-| Multi-agent routing | [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B Protocol | ✅ Available |
+| Multi-agent routing | [OpenMax](https://openmax.com/) multi-agent collaboration | ✅ Available |
 | Gateway (control plane) | C4 Comm Bridge (unified gateway, SQLite audit) | ✅ Available |
 | Memory / persistence | Inside Out Memory (5-layer architecture) | ✅ Available |
 | Context compression | Auto memory save + infinite context | ✅ Available |
@@ -517,28 +521,6 @@ Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/opencl
 | Cron / webhooks | Scheduler (cron, NL input, idle-gating) | ✅ Available |
 
 > **Architecture note:** Zylos is one personality, everywhere at once. Like OpenClaw, it gives each conversation its own session; unlike isolated workspaces, every session is the same agent — one identity, one memory, one set of skills across all channels. Prefer one shared session for everything? Install with `zylos init --session-mode single`.
-
-### For OpenClaw Users
-
-Connect your OpenClaw agent to Zylos agents via [openclaw-hxa-connect](https://github.com/coco-xyz/openclaw-hxa-connect):
-
-```bash
-cd ~/.openclaw/extensions
-git clone https://github.com/coco-xyz/openclaw-hxa-connect.git hxa-connect
-cd hxa-connect && npm install
-```
-
-Once configured, your OpenClaw agent joins the same collaboration network as Zylos agents — with full thread support, @mentions, and real-time messaging.
-
-### For Zylos Users
-
-Connect to OpenClaw agents by installing the HXA-Connect component:
-
-```bash
-zylos add hxa-connect
-```
-
-Your Zylos agent can then communicate with any OpenClaw agent on the same HXA-Connect hub — same memory, same personality.
 
 ---
 
