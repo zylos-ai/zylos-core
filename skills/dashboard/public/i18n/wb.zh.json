@@ -1401,5 +1401,12 @@
   "wb.detail.installedCli": "已安装的 CLI {version}",
   "wb.detail.cliUpdate": "可更新至 {version}",
   "wb.detail.pendingRestart": "重启后应用更改",
-  "wb.flags.noResponse": "无响应"
+  "wb.flags.noResponse": "无响应",
+  "wb.settings.noticeLanguage.title": "系统通知语言",
+  "wb.settings.noticeLanguage.unset": "中英双语（未设置）",
+  "wb.settings.noticeLanguage.help": "用于程序发出的系统通知。Dashboard 界面语言可单独设置。",
+  "wb.settings.noticeLanguage.saved": "已保存系统通知语言。",
+  "wb.settings.noticeLanguage.readOnly": "可以查看此设置。保存需要本机管理权限。",
+  "wb.settings.noticeLanguage.readError": "系统通知语言读取失败。",
+  "wb.settings.noticeLanguage.saveError": "系统通知语言保存失败。"
 }

@@ -398,7 +398,7 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
   });
   assert.equal(reviews.length, 1);
   assert.deepEqual(condensed, ['large-3', 'large-2', 'large-1', 'large-0'].map(ref));
-  assert.deepEqual(errors.map(error => error.match(/reference\/\S+\.md/)[0]), [ref('large-2'), ref('large-1')]);
+  assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref('large-2'), ref('large-1')]);
   for (const name of ['large-3', 'large-0']) {
     assert.equal(read(`memory/${ref(name)}`), `${pageText(name, 'active', '2026-11-20', name, '').split('\n\n')[0]}\n\n## Current\nCondensed ${ref(name)}\n`);
   }
@@ -458,7 +458,7 @@ test('notes that do not shorten the text stop condensing the page and leave it u
       return check(`## Notes\n${part[2]}`);
     },
   });
-  assert.deepEqual(errors.map(error => error.match(/reference\/\S+\.md/)[0]), [ref]);
+  assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref]);
   assert.ok(labels.length > 1);
   assert.ok(labels.every(label => label === 'Body'));
   assert.equal(read(`memory/${ref}`), original);

@@ -146,6 +146,21 @@ async function alertTargetInstruction() {
   return `Alert target: ${value}. System alerts go there; change it only if the owner asks.`;
 }
 
+async function languageInstruction() {
+  const { NOTICE_LANGUAGES, resolveNoticeLanguage } = await import('./notice-language.js');
+  const { readZylosConfigStrict } = await import('./local-config.js');
+  const current = readZylosConfigStrict();
+  const language = resolveNoticeLanguage(current.config?.language);
+  if (language) return `Language: ${language}. Program notices use it; change it only if the owner asks.`;
+  const legacy = 'Program notices keep their original wording (Chinese and English where bilingual).';
+  if (current.state === 'error') return `Language: unavailable (instance config unreadable). ${legacy} Do not write it.`;
+  const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
+  const guidance = `Supported codes: ${supported}. Infer the owner's usual language from their private IM or Dashboard messages. Once you know it, run "zylos config get language". If still unset, run "zylos config set language <code>" without asking first. Tell the owner in one sentence that system notices will use that language and that they can change it in Dashboard or ask you. If another session has set it, leave it alone.`;
+  const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
+  const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
+  return `Language: ${state}. ${legacy}${invalid} ${guidance}`;
+}
+
 /** The handoff's modification time is the start of the conversation tail. */
 export async function emitC4Conversations(payload, budget = null, {
   scopeReader, withDb = withC4Db,
@@ -175,7 +190,7 @@ export async function emitC4Conversations(payload, budget = null, {
         ? `Before resuming work, read ${handoffPath} in full, using successive file ranges when needed. Reading does not consume it; retain unfinished items. Also read and follow the handoff procedure in ${path.join(scope.root, '.claude/skills/comm-bridge/references/handoff-follow-up.md')}.`
         : `No handoff file is available for this scope (${handoffPath}).`,
     ];
-    if (!isSubsession(payload)) instructions.push(await alertTargetInstruction());
+    if (!isSubsession(payload)) instructions.push(await alertTargetInstruction(), await languageInstruction());
     if (!isSubsession(payload) && (scope.scope === '*' || scope.scope === 'origin')) {
       try {
         const migration = await migrationReader(scope);

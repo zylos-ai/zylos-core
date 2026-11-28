@@ -170,8 +170,26 @@ data over the network from the collector is deliberately avoided.
 
 ## Message configuration
 
-AM routing and the C4 fallback use the same templates. Every notice contains
-Chinese followed by English, prefixed with `Zylos`. A first-failure reply says the selected
+Set the instance's system notification language with `zylos config set language zh`
+or `zylos config set language en`. Read it with `zylos config get language`, or run
+`zylos config unset language` to restore the original wording. In Dashboard,
+use **This machine → System notification language**. Dashboard display language
+has its own setting.
+
+The next newly rendered program notice uses the saved setting without a service
+restart. This includes delivery receipts, owner alerts, and memory dreaming
+warnings. An unset or invalid value, or an unreadable config file, uses the
+original output: Chinese followed by English for bilingual notices and English
+for notices that were English-only. A supported language without a translation
+for a notice uses English. Previously rendered, queued messages keep their text.
+
+To add a language, add its code and native display name to
+`NOTICE_LANGUAGES` in `skills/comm-bridge/scripts/notice-language.js` and add text
+under that code in the notice templates. The CLI, Dashboard options, and session
+startup instructions use this same list.
+
+AM routing and the C4 fallback use the same templates, prefixed with `Zylos`.
+A first-failure reply says the selected
 request could not complete; an inbound rejection says the new message did not
 enter the queue. A reset time is an estimate from validated quota data, formatted
 in the configured time zone; it never clears health or promises automatic task replay.
@@ -202,8 +220,8 @@ through the normal deployment workflow:
 }
 ```
 
-The template contexts are `inbound`, `failure`, `capacity`, and `repeated_failure`, each with `zh`
-and `en` text. Stable quota IDs for `inbound` and `failure` are
+The template contexts are `inbound`, `failure`, `capacity`, and `repeated_failure`.
+Each override is keyed by language code. Stable quota IDs for `inbound` and `failure` are
 `quota_exhausted`, `quota_exhausted_reset`,
 `model_quota_exhausted`, `usage_credits_required`, `usage_credits_exhausted`,
 and `quota_allocation_unavailable`. Factual nonquota IDs are `model_unavailable`,

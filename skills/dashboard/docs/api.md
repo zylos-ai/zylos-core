@@ -34,8 +34,8 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 
 | Permission | Routes |
 |---|---|
-| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
-| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli` |
+| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat`, `/api/settings/notice-language` |
+| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `PUT /api/settings/notice-language`, `POST /api/instance/actions/recheck-runtime-cli` |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.read` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
 | `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop` |
@@ -204,6 +204,22 @@ Returns `runtime:string`, `current_model:string|null`, `current_effort:string|nu
 **Errors:** 400 `INVALID_RUNTIME`; common read errors.
 
 Example: `GET /api/instance/runtime-options?runtime=codex`.
+
+### GET /api/settings/notice-language
+
+Requires `instance.read`. Returns `{language:string|null,options:Array<{code:string,label:string}>,writable:boolean}`.
+A null language represents legacy output. Options are the supported codes and
+their native names. The response uses 503 with `config_unreadable` if the
+instance config cannot be read.
+
+### PUT /api/settings/notice-language
+
+Requires `instance.settings` and a same-origin request for browser cookie
+authentication. Fleet management forwards this write for administrators. Send
+`{"language":"zh"}` to set a supported code, or `{"language":null}` to remove the
+setting. Returns the same shape as GET. Unsupported or missing codes return 400
+with `invalid_notice_language`. A failed config write returns 503 with
+`notice_language_save_failed`.
 
 ### PUT /api/instance/defaults
 

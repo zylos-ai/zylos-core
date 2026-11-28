@@ -4,6 +4,7 @@ import path from 'node:path';
 import { enqueueMachineControl } from '../../activity-monitor/scripts/machine-control.js';
 import { loadCoreModule } from '../../activity-monitor/scripts/core-modules.js';
 import { durableJson } from '../../activity-monitor/scripts/runtime-generation.js';
+import { readNoticeConfig, renderNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { notifyOwner } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { dreamLock, dreamRunDirectory, DREAM_HEARTBEAT_MS } from './dream-lock.js';
 import { createDreamModel } from './dream-model.js';
@@ -117,7 +118,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
       if (controller.signal.aborted) throw error;
     }
     const status = result.failed ? 'failed' : 'ok';
-    await lock.guard(token, () => durableJson(record, { status, date, ...result, stats }));
+    await lock.guard(token, () => durableJson(record, { status, date, ...result, warnings: result.warnings.map(text => text.en), stats }));
     const calls = {};
     for (const attempt of stats.calls) {
       const totals = calls[attempt.stage] ??= { total: 0, failed: 0, peakOutputBytes: 0,
@@ -134,10 +135,16 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
     const previous = readRecord(path.join(dreamRunDirectory(root), day.toISOString().slice(0, 10), 'run.json'));
     const consecutiveFailure = result.failed && previous && previous.status !== 'ok';
     if (claimFailureAlert(path.join(dreamRunDirectory(root), 'alert-episodes.json'), consecutiveFailure)) {
-      result.warnings.push('Memory dreaming had failures on two consecutive days. Unprocessed conversations remain available for the next run.');
+      result.warnings.push({
+        zh: '记忆做梦已连续两天出现失败。未处理的对话会保留到下一次运行。',
+        en: 'Memory dreaming had failures on two consecutive days. Unprocessed conversations remain available for the next run.',
+      });
     }
-    if (result.warnings.length) await send(result.warnings.join('\n'));
-    return result;
+    if (result.warnings.length) {
+      const { language } = readNoticeConfig();
+      await send(result.warnings.map(text => renderNotice(text, { language, legacy: ['en'] })).join('\n'));
+    }
+    return { ...result, warnings: result.warnings.map(text => text.en) };
   } finally {
     clearInterval(timer);
     await lock.release(token);

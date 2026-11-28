@@ -20,6 +20,7 @@ import { HealthEventReader } from './health-event-reader.js';
 import { RestartRequestStore } from './restart-request-store.js';
 import { findMatchingToolRule } from './tool-rules.js';
 import { PoolCapacity } from './pool-capacity.js';
+import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templates.js';
 import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
 import { PRE_RECLAIM_CHECK_PROMPT, ROTATION_PROMPT, UPGRADE_RESTART_CHECK_PROMPT } from './reclaim-prompts.js';
@@ -122,7 +123,11 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     } else {
       const details=[event.requestId && `requestId=${event.requestId}`,event.reason && `reason=${event.reason}`,
         event.message].filter(Boolean).join(' ');
-      message = `Supervisor: ${event.event ?? 'lifecycle requires attention'} (${event.sessionGroup ?? event.session_group ?? 'global'}). ${details}`.trim();
+      const group = event.sessionGroup ?? event.session_group;
+      message = renderProgramNotice({
+        zh: `监管服务：${event.event ?? '会话生命周期需要关注'}（${group ?? '全局'}）。 ${details}`.trim(),
+        en: `Supervisor: ${event.event ?? 'lifecycle requires attention'} (${group ?? 'global'}). ${details}`.trim(),
+      }, { legacy: ['en'] });
     }
     const pending=guard.notify(message);
     pendingAlerts.add(pending);pending.finally(()=>pendingAlerts.delete(pending)).catch(log);return pending;

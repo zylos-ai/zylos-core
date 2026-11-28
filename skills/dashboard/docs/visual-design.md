@@ -400,3 +400,10 @@ adjacent Load more sessions button appends the next page without changing the
 selected session. Its frame aligns with the select on desktop; at narrow
 widths it wraps below the select. The timeline starts at its newest page and
 prepends earlier entries without moving the reader's scroll position.
+
+### System notification language
+
+This machine shows a system notification language card immediately after the
+timezone card. It uses the same select and Save button sizing. The default option
+restores legacy wording. Language options use their native names. The card explains
+its scope and shows read-only, save, and error feedback beside the controls.

@@ -116,6 +116,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const version = card('settings-zylos-version', { icon: 'layers', title: 'wb.settings.version.title' });
   const versionBody = slot('settings-version'); version.card.append(versionBody);
   const timezone = slot('settings-machine-timezone');
+  const noticeLanguage = slot('settings-machine-notice-language');
   const observer = settings.querySelector('#observer-settings-group');
   const session = card('settings-session-mode', { icon: 'restart', title: 'wb.settings.session.title', sub: 'wb.settings.session.sub' });
   const actionBody = element(document, 'div', undefined, 'modal-body wb-set-fields'); session.card.append(actionBody);
@@ -131,7 +132,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   for (const selector of ['#action-mode-status', '#action-instance-status', '#action-restart-status']) move(actions, selector, actionBody);
   const idleReclaim = slot('settings-idle-reclaim'); actionBody.append(idleReclaim);
   const hosts = slot('settings-machine-hosts');
-  sections.machine.append(version.card, timezone, ...(observer ? [observer] : []), session.card, hosts);
+  sections.machine.append(version.card, timezone, noticeLanguage, ...(observer ? [observer] : []), session.card, hosts);
 
   // This machine's name and avatar.
   for (const selector of ['#settings-machine-name', '#settings-machine-avatar']) move(fleet, selector, sections.identity);
@@ -175,7 +176,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   function badge(name, count) { badges[name].textContent = count ? String(count) : ''; badges[name].hidden = !count; badges[name].title = count ? t('wb.settings.unsaved') : ''; }
   const navigation = createSettingsNavigation({ layout, select, showList });
   select('account');
-  return { sections, prefs, identity, slots: { chat, version: versionBody, timezone, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
+  return { sections, prefs, identity, slots: { chat, version: versionBody, timezone, noticeLanguage, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
 }
 
 /** The list's identity entry: this machine's avatar, its name, and its address and zylos version under them. */

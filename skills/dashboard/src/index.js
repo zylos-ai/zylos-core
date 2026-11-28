@@ -100,6 +100,7 @@ import { apiKeyRequestDecision, insufficientScopeBody, normalizeApiKeyScope } fr
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { handleInstanceNoticeLanguage } from './lib/instance-notice-language.js';
 import { handleAction, instanceDefaults } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
@@ -1569,6 +1570,7 @@ export function createServer() {
       return;
     }
 
+    if (await handleInstanceNoticeLanguage(req, res, url, { auth, zylosDir: config.zylosDir })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,
       runAction: body => handleAction('restart-timezone-services', body, { zylosDir: config.zylosDir }, { timezone: instanceTimezone }) })) return;

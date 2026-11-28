@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readOwnerName } from '../../comm-bridge/scripts/dashboard-source.js';
 import { durableJson } from '../../activity-monitor/scripts/runtime-generation.js';
 import { makeDreamBatches } from './dream-history.js';
-import { repairPageHeaders, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from './dream-pages.js';
+import { repairPageHeaders, stageTwoInput, tidyReference, unparsableHeaderWarning, PAGE_SOFT_LIMIT } from './dream-pages.js';
 import { DREAM_RESULT_SCHEMAS, parseDreamResult } from './dream-results.js';
 import { publishReferenceFile } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
@@ -157,9 +157,12 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     } catch (error) {
       fail(error);
       fs.writeFileSync(path.join(directory, 'invalid-stage2-response.txt'), answer, { mode: 0o600 });
-      warnings.push(`Memory dreaming returned an invalid second-stage result. Diary and rule candidates were skipped. ${error.message}.`);
+      warnings.push({
+        zh: `记忆做梦的第二阶段结果无效，已跳过日记和候选规则。 ${error.message}。`,
+        en: `Memory dreaming returned an invalid second-stage result. Diary and rule candidates were skipped. ${error.message}.`,
+      });
     }
-    warnings.push(...(await repair()).map(file => `Unparsable reference header: ${file}`));
+    warnings.push(...(await repair()).map(unparsableHeaderWarning));
     if (result?.diary) await mutate(() => publishDiary(root, date, result.diary));
     const { records, personality_candidates } = updateCorrections(corrections, date, extracted);
     const candidates = result?.rule_candidates ?? [];
@@ -181,7 +184,10 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
         const queued = await enqueue(['enqueue', '--content', content, '--no-ack-suffix']);
         if (!queued.ok) throw new Error(queued.output);
       } catch {
-        warnings.push(`Memory dreaming could not queue the candidate review. Review material: ${file}`);
+        warnings.push({
+          zh: `记忆做梦未能将候选项加入审查队列。审查材料：${file}`,
+          en: `Memory dreaming could not queue the candidate review. Review material: ${file}`,
+        });
       }
     }
     const summary = thinkingPatternsSummary(before.entries, readThinkingPatterns(root, thinkingPath).entries);
@@ -196,7 +202,10 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
           answer => check(parseDreamResult('condense', answer).body)),
       }));
     } catch (error) {
-      warnings.push(`Weekly memory tidy could not finish: ${error.message}`);
+      warnings.push({
+        zh: `每周记忆整理未能完成：${error.message}`,
+        en: `Weekly memory tidy could not finish: ${error.message}`,
+      });
     }
   }
   return { failedBatches, failed: failedBatches.length > 0, warnings };

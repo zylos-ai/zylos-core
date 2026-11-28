@@ -90,7 +90,7 @@ function isAllowedProxyWrite(method, suffix) {
     ['PUT', 'DELETE'].includes(method) && /^\/api\/schedules\/[^/]+$/.test(suffix) ||
     method === 'POST' && /^\/api\/instance\/actions\/(?:switch-mode|switch-runtime|upgrade-runtime|recheck-runtime-cli)$/.test(suffix) ||
     method === 'PUT' && (suffix === '/api/instance/defaults' || suffix === '/api/instance/avatar') ||
-    method === 'PUT' && (suffix === '/api/settings/pricing' || suffix === '/api/settings/timezone' || suffix === '/api/memory/file') ||
+    method === 'PUT' && (suffix === '/api/settings/pricing' || suffix === '/api/settings/timezone' || suffix === '/api/settings/notice-language' || suffix === '/api/memory/file') ||
     method === 'POST' && (
       /^\/api\/observer\/(?:install|enable|disable|leases|agent-size)$/.test(suffix) ||
       /^\/api\/observer\/leases\/[A-Za-z0-9_-]{32}\/(?:renew|release)$/.test(suffix)

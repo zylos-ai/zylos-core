@@ -67,16 +67,13 @@ test('installed read-only consumers work without Core, never invoke npm, and ret
     const missing = evaluate(fx, source);
     assert.equal(missing.status, 0, missing.stderr);
     fs.writeFileSync(fx.file, '{ broken');
-    for (const [name, action] of [
-      ['runtime-delivery', 'm.readDeliveryIdentity()'],
-      ['status-notice-templates', 'm.messageForStatus({health:"auth_failed"})'],
-    ]) {
-      const imported = evaluate(fx, 'await import(' + JSON.stringify(urls[name]) + ');');
-      assert.equal(imported.status, 0, imported.stderr);
-      const result = evaluate(fx, 'const m=await import(' + JSON.stringify(urls[name]) + ');' + action);
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /CONFIG_UNREADABLE/);
-    }
+    const corruptDelivery = evaluate(fx, 'const m=await import(' + JSON.stringify(urls['runtime-delivery']) + ');m.readDeliveryIdentity();');
+    assert.notEqual(corruptDelivery.status, 0);
+    assert.match(corruptDelivery.stderr, /CONFIG_UNREADABLE/);
+    const corruptNotice = evaluate(fx, 'const s=await import(' + JSON.stringify(urls['status-notice-templates']) + ');console.log(s.messageForStatus({health:"auth_failed"}));');
+    assert.equal(corruptNotice.status, 0, corruptNotice.stderr);
+    assert.match(corruptNotice.stdout, /当前认证不可用/);
+    assert.match(corruptNotice.stdout, /Authentication is currently unavailable/);
     assert.equal(fs.readFileSync(fx.count, 'utf8'), '');
   }
 });
