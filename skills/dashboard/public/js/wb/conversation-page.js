@@ -503,7 +503,16 @@ export function mountConversationPage({
     onLocate: id => locate(id) });
   composeBox.append(attach, annotations.count, input, send, fileInput);
   composer.append(receipt, trayLabel, tray, uploadNotice, composeNotice, quoteBar, mobileRetryHint, composeBox, hint);
-  input.addEventListener('input', () => state.setInput(input.value));
+  input.addEventListener('input', () => {
+    state.setInput(input.value);
+    const s = state.snapshot();
+    currentSnapshot = s;
+    const height = stream.clientHeight;
+    const pinned = stream.scrollHeight - stream.scrollTop - height <= 2;
+    updateComposeInput(s);
+    if (pinned && stream.clientHeight !== height && !holdScroll(true)) stream.scrollTop = stream.scrollHeight;
+    annotations.updatePreview(s);
+  });
   input.addEventListener('keydown', event => {
     if (composerKeySends(event, { touch: touchFirst(view) })) {
       event.preventDefault();
@@ -1864,6 +1873,23 @@ export function mountConversationPage({
   const blockedNotice = node('div', undefined, 'chat-notice conversation-blocked-notice');
   const blockedTitle = node('strong');
   blockedNotice.append(icon(document, 'lock'), blockedTitle);
+  function updateComposeInput(s) {
+    const outgoing = s.pending?.content ?? composeContent({ text: s.input, annotations: s.annotations, timeZone: s.tz, t });
+    const quote = s.tab === 'mine' ? s.quote : null;
+    const outgoingBytes = contentBytes(storedContent(outgoing, s.pending ? s.pending.quote : quote?.id ?? null));
+    const tooLarge = outgoingBytes > MAX_CONTENT_BYTES;
+    const composeMessages = [
+      tooLarge ? t('chat.compose.tooLarge', { bytes: outgoingBytes.toLocaleString('en-US') }) : null,
+      s.draftUnsaved ? t('chat.compose.unsaved') : null,
+      locateNotice ? t(locateNotice) : null,
+    ].filter(Boolean);
+    composeNotice.hidden = !composeMessages.length;
+    text(composeNotice, composeMessages.join(' '));
+    fitInput();
+    // A quote alone is not a message: the text, an annotation or an attachment makes it sendable.
+    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge
+      || !uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+  }
   function redraw() {
     if (destroyed) {
       return;
@@ -2215,17 +2241,6 @@ export function mountConversationPage({
       quoteBarClose.setAttribute('aria-label', t('chat.quote.cancel'));
       quoteBarClose.disabled = !quotable(s);
     }
-    const outgoing = s.pending?.content ?? composeContent({ text: s.input, annotations: s.annotations, timeZone: s.tz, t });
-    const outgoingBytes = contentBytes(storedContent(outgoing, s.pending ? s.pending.quote : quote?.id ?? null));
-    const tooLarge = outgoingBytes > MAX_CONTENT_BYTES;
-    const composeMessages = [
-      tooLarge ? t('chat.compose.tooLarge', { bytes: outgoingBytes.toLocaleString('en-US') }) : null,
-      s.draftUnsaved ? t('chat.compose.unsaved') : null,
-      locateNotice ? t(locateNotice) : null,
-    ].filter(Boolean);
-    composeNotice.hidden = !composeMessages.length;
-    text(composeNotice, composeMessages.join(' '));
-    fitInput();
     send.dataset.action = s.retryRequired ? 'retry' : 'send';
     text(send.label, t(s.retryRequired ? 'chat.retry' : 'chat.send'));
     send.title = t(s.retryRequired ? 'chat.retry' : 'chat.send');
@@ -2266,9 +2281,7 @@ export function mountConversationPage({
     const uploadError = upload.error || itemError || (s.error === 'chat_attachment_unavailable' ? s.error : null);
     uploadNotice.hidden = !uploadError;
     text(uploadNotice, uploadError ? t('chat.upload.' + uploadError).replace('{count}', String(upload.config?.maxAttachments || 20)) : '');
-    // A quote alone is not a message: the text, an annotation or an attachment makes it sendable.
-    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge
-      || !uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+    updateComposeInput(s);
     receipt.hidden = !showReceipt;
     receipt.dataset.deliveryState = outcome || '';
     const receiptKey = outcome === 'not_stored' && s.mode === 'single' && !origin
