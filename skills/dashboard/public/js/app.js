@@ -3060,10 +3060,11 @@ function initSettingsPage() {
     confirm: confirmSetting, writable: () => !remoteIsReadOnly(),
     identity: observerTargetKey, target: viewedRemoteTarget, onSaved: () => refreshState().catch(() => {}),
   });
+  const noticeLanguagePath = '/api/settings/notice-language';
   settingsNoticeLanguage = mountNoticeLanguageSettings(settingsPage.slots.noticeLanguage, { t,
-    read: () => requestAgentJson('/api/settings/notice-language'),
-    write: body => requestAgentJson('/api/settings/notice-language', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-    writable: () => !remoteIsReadOnly(), identity: observerTargetKey,
+    read: () => requestAgentJson(noticeLanguagePath),
+    write: body => requestAgentJson(noticeLanguagePath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    writable: () => !remoteIsReadOnly(), identity: () => agentPath(noticeLanguagePath),
   });
   const read = async path => { const target = observerTargetKey(); const value = await requestAgentJson(path); if (target !== observerTargetKey()) throw Error('view_changed'); return value; };
   settingsLoader = createSettingsLoader({ read, onLoad(value) {
