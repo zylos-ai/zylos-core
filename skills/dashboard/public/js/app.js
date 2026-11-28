@@ -285,7 +285,7 @@ function renderIdentityChrome() {
   if (nameEl) {
     const name = viewedAgentName();
     // A machine opened from the fleet also shows its avatar before its name.
-    const avatar = state.remoteAgent || REMOTE_AGENT ? viewedMachineAvatar('xs') : null;
+    const avatar = viewedMachine().viewingRemote ? viewedMachineAvatar('xs') : null;
     if (avatar) {
       const text = document.createElement('span'); text.className = 'wb-brand-name'; text.textContent = name;
       nameEl.replaceChildren(avatar, text);
@@ -294,8 +294,8 @@ function renderIdentityChrome() {
   }
   // dashboardState is the viewed instance's own state (cleared while switching), like the name above.
   renderBrandVersion($('#tab-bar-core-version'), state.dashboardState?.versions);
-  if (!state.remoteAgent && !REMOTE_AGENT) localCoreVersion = coreVersion(state.dashboardState?.versions) ?? localCoreVersion;
-  if (REMOTE_AGENT) renderLocalAvatar(); else renderSettingsIdentity();
+  if (!viewedMachine().viewingRemote) localCoreVersion = coreVersion(state.dashboardState?.versions) ?? localCoreVersion;
+  renderSettingsMachine();
   chatPage?.renderAvatar();
   mobileNavigation?.sync();
 }
@@ -339,7 +339,7 @@ async function refreshViewedMachineAccess(name) {
     state.remoteMachineAccess = data.items[0]?.access === 'admin' ? 'admin' : 'read';
     // The address this machine reaches it at: the viewed page cannot know it from its own data.
     state.remoteMachineAddress = data.items[0]?.base_url ?? null;
-    if (REMOTE_AGENT) renderLocalAvatar();
+    renderSettingsMachine();
     refreshSettingsLocks();
     syncAccessControls();
     renderObserverPage();
@@ -2105,11 +2105,16 @@ function enterRemoteAgent(name, { push = true } = {}) {
   if (push) state.navigationGeneration += 1;
   state.remoteAgent = name;
   state.remoteMachineAccess = 'read';
+  state.remoteMachineAddress = null;
   resetAgentData();
   connectSse();
   showAgentDetail({ navigation: false });
   const targetKey = observerTargetKey();
-  if (push) window.history.pushState({ remoteAgent: name }, '', api(`${remotePrefix()}/`));
+  if (push) {
+    const settings = activeTabName() === 'settings';
+    window.history.pushState({ remoteAgent: name }, '', api(`${remotePrefix()}/${settings ? 'settings' : ''}`));
+    if (settings) activateTab('settings');
+  }
   return Promise.allSettled([refreshViewedMachineAccess(name), refreshAll(), refreshObserverStatus({ quiet: true })]).then(() => {
     if (observerTargetKey() !== targetKey) return;
     if (activeTabName() === 'trends') refreshUsage();
@@ -2123,8 +2128,12 @@ function exitRemoteAgent({ push = true } = {}) {
   state.remoteAgent = null;
   resetAgentData();
   connectSse();
-  showFleetView({ navigation: false });
-  if (push) window.history.pushState({ tab: 'overview' }, '', api('/'));
+  if (push && activeTabName() === 'settings') {
+    activateTab('settings', true);
+  } else {
+    showFleetView({ navigation: false });
+    if (push) window.history.pushState({ tab: 'overview' }, '', api('/'));
+  }
   return Promise.allSettled([refreshAll(), refreshObserverStatus({ quiet: true })]);
 }
 
@@ -2186,7 +2195,7 @@ function initFleetMode() {
         if (activeTabName() !== 'overview') activateTab('overview', true);
       },
       onRemote: name => {
-        if (activeTabName() !== 'overview') activateTab('overview');
+        if (activeTabName() !== 'settings' && activeTabName() !== 'overview') activateTab('overview');
         return enterRemoteAgent(name);
       },
       onGroup: target => openFleetGroup(target), onProblems: target => openFleetGroup(target, { list: true }),
@@ -2234,17 +2243,17 @@ function createFleetManageModal() {
   overlay.innerHTML = `
     <div class="manage-panel" data-panel="fleet">
       <div class="wb-set-card" id="settings-machine-name">
-        ${head('server', REMOTE_AGENT ? 'wb.settings.fleet.nameRemote' : 'wb.settings.fleet.name', REMOTE_AGENT ? '' : `<span class="wb-set-card-acts"><button class="wb-btn" id="fleet-rename-open" type="button"><i class="wb-ico wb-ico-edit wb-ico-xs" aria-hidden="true"></i><span data-i18n="wb.settings.fleet.rename">${esc(t('wb.settings.fleet.rename'))}</span></button></span>`)}
-        ${REMOTE_AGENT ? `<p class="wb-note wb-note-act wb-set-locked"><i class="wb-ico wb-ico-lock wb-ico-xs" aria-hidden="true"></i><span id="fleet-self-locked"></span></p>` : ''}
+        ${head('server', 'wb.settings.fleet.name', `<span class="wb-set-card-acts"><button class="wb-btn" id="fleet-rename-open" type="button"><i class="wb-ico wb-ico-edit wb-ico-xs" aria-hidden="true"></i><span data-i18n="wb.settings.fleet.rename">${esc(t('wb.settings.fleet.rename'))}</span></button></span>`)}
+        <p class="wb-note wb-note-act wb-set-locked" hidden><i class="wb-ico wb-ico-lock wb-ico-xs" aria-hidden="true"></i><span id="fleet-self-locked"></span></p>
         <div class="wb-self-machine" id="fleet-self-view"><b class="wb-self-name" id="fleet-self-label"></b></div>
         <div class="wb-set-inline fleet-self-row" id="fleet-self-edit" hidden>
           <input class="wb-input" id="fleet-self-name" type="text" autocomplete="off" maxlength="32" />
           <button class="wb-btn wb-btn-primary" id="fleet-rename-save" type="button" data-i18n="btn.save">${esc(t('btn.save'))}</button>
           <button class="wb-btn" id="fleet-rename-cancel" type="button" data-i18n="btn.cancel">${esc(t('btn.cancel'))}</button></div>
-        <p class="wb-note"><span data-i18n="wb.settings.fleetNameNote">${esc(t('wb.settings.fleetNameNote'))}</span>${REMOTE_AGENT ? '' : `<span class="wb-sent-gap"> </span><span data-i18n="fleet_manage.rename_hint">${esc(t('fleet_manage.rename_hint'))}</span>`}</p>
+        <p class="wb-note"><span data-i18n="wb.settings.fleetNameNote">${esc(t('wb.settings.fleetNameNote'))}</span><span id="fleet-rename-hint"><span class="wb-sent-gap"> </span><span data-i18n="fleet_manage.rename_hint">${esc(t('fleet_manage.rename_hint'))}</span></span></p>
       </div>
       <div class="wb-set-card" id="settings-machine-avatar">
-        ${head('user', REMOTE_AGENT ? 'wb.settings.fleet.avatarRemote' : 'wb.settings.fleet.avatarTitle', `<span class="wb-set-card-acts"><button class="wb-btn" id="fleet-avatar-open" type="button"><i class="wb-ico wb-ico-user wb-ico-xs" aria-hidden="true"></i><span></span></button></span>`)}
+        ${head('user', 'wb.settings.fleet.avatarTitle', `<span class="wb-set-card-acts"><button class="wb-btn" id="fleet-avatar-open" type="button"><i class="wb-ico wb-ico-user wb-ico-xs" aria-hidden="true"></i><span></span></button></span>`)}
         <div class="wb-self-machine" id="fleet-avatar-view"><span id="fleet-self-avatar"></span>
           <small class="wb-note" id="fleet-self-avatar-none" data-i18n="wb.settings.fleet.avatarNone" hidden>${esc(t('wb.settings.fleet.avatarNone'))}</small>
           <input id="fleet-avatar-file" type="file" accept="image/*" hidden /></div>
@@ -2292,10 +2301,9 @@ function createFleetManageModal() {
   fleetManageModal = overlay;
   // Handlers look nodes up through fleetManageModal: the settings page moves them out of this overlay.
   const $m = selector => fleetManageModal.querySelector(selector);
-  const selfEdit = editing => { $m('#fleet-self-view').hidden = editing; $m('#fleet-rename-open').hidden = editing; $m('#fleet-self-edit').hidden = !editing; if (editing) $m('#fleet-self-name').focus(); };
-  overlay.querySelector('#fleet-rename-open')?.addEventListener('click', () => selfEdit(true));
-  overlay.querySelector('#fleet-rename-cancel').addEventListener('click', () => { $m('#fleet-self-name').value = $m('#fleet-self-label').textContent; selfEdit(false); });
-  overlay.querySelector('#fleet-rename-save').addEventListener('click', async () => { if (await saveFleetSelfName()) selfEdit(false); });
+  overlay.querySelector('#fleet-rename-open').addEventListener('click', () => setFleetSelfEditing(true));
+  overlay.querySelector('#fleet-rename-cancel').addEventListener('click', () => { $m('#fleet-self-name').value = $m('#fleet-self-label').textContent; setFleetSelfEditing(false); });
+  overlay.querySelector('#fleet-rename-save').addEventListener('click', async () => { if (await saveFleetSelfName()) setFleetSelfEditing(false); });
   overlay.querySelector('#fleet-avatar-open').addEventListener('click', () => $m('#fleet-avatar-file').click());
   overlay.querySelector('#fleet-avatar-file').addEventListener('change', event => {
     const file = event.target.files?.[0]; event.target.value = '';
@@ -2398,84 +2406,93 @@ function fleetManageError(code, fallback) {
   return translated === key ? (fallback || code) : translated;
 }
 
-// The machine the identity page describes, as the fleet wall and its own instance data know it. In Settings it is
-// this machine, also while another machine is open in the page, so the viewed instance's data is used only when it
-// is this machine; a page of another machine opened through this one (REMOTE_AGENT) describes that machine, from its
-// own instance data. undefined version: not known yet.
-function localMachine() {
-  const row = REMOTE_AGENT ? null : state.fleet?.items?.find(agent => agent.self === true);
-  const own = !state.remoteAgent ? state.dashboardState?.agent : null;
-  return { color: row?.color ?? own?.color, version: row ? row.avatar_version ?? null : own ? own.avatar_version ?? null : undefined };
+// The Settings identity follows the viewed machine, including when the parent page switches in place.
+let localCoreVersion = null;
+let localFleetName = '';
+const localFleetRow = () => state.fleet?.items?.find(agent => agent.self === true);
+const settingsAvatarUrl = () => api(agentPath('/api/instance/avatar'));
+
+function settingsMachineAvatar(remote) {
+  const agent = (remote ? null : localFleetRow()) ?? state.dashboardState?.agent;
+  return { color: agent?.color, version: agent ? agent.avatar_version ?? null : undefined };
 }
 
-// The settings list's identity entry describes this machine, also while another machine is open in the page: its
-// zylos version is the one last read while this machine was the one viewed.
-let localCoreVersion = null;
-function renderSettingsIdentity() {
+function setFleetSelfEditing(editing) {
+  fleetManageModal.querySelector('#fleet-self-edit').hidden = !editing;
+  fleetManageModal.querySelector('#fleet-self-view').hidden = editing;
+  fleetManageModal.querySelector('#fleet-rename-open').hidden = editing || viewedMachine().viewingRemote;
+  if (editing) fleetManageModal.querySelector('#fleet-self-name').focus();
+}
+
+function renderSettingsMachine() {
   if (!settingsPage) return;
-  const { color, version } = localMachine();
-  if (REMOTE_AGENT) {
-    // Its name and zylos version are its own; its address is the one this machine's fleet reaches it at.
-    const name = viewedAgentName(), core = coreVersion(state.dashboardState?.versions);
-    const address = (state.remoteMachineAddress ?? '').replace(/^https?:\/\//, '');
-    settingsPage.identity.render({
-      avatar: avatarNode(document, { name, color, src: avatars.src(api('/api/instance/avatar'), version), size: 'md' }),
-      name, address, version: core ? 'zylos v' + core : '',
-    });
-    return;
+  const { viewingRemote: remote } = viewedMachine();
+  const name = remote ? viewedAgentName() : localFleetName || localFleetRow()?.name || viewedAgentName();
+  const address = (remote ? state.remoteMachineAddress ?? '' : dashboardBaseUrl()).replace(/^https?:\/\//, '');
+  const core = remote ? coreVersion(state.dashboardState?.versions) : localCoreVersion;
+  const { color, version } = settingsMachineAvatar(remote);
+  const src = avatars.src(settingsAvatarUrl(), version);
+  const hasAvatar = Boolean(src) || typeof version === 'string';
+  const get = selector => fleetManageModal.querySelector(selector);
+  const setLabel = (selector, key) => {
+    const label = get(selector);
+    label.dataset.i18n = key;
+    label.textContent = t(key);
+  };
+
+  settingsPage.setIdentityTitle(remote);
+  const fleetButton = get('[data-settings-section="fleet"]');
+  fleetButton.hidden = remote;
+  if (remote && !settingsPage.sections.fleet.hidden) settingsPage.select('account');
+  get('.manage-panel[data-panel="keys"]').hidden = remote;
+
+  setLabel('#settings-machine-name h4 span', remote ? 'wb.settings.fleet.nameRemote' : 'wb.settings.fleet.name');
+  setLabel('#settings-machine-avatar h4 span', remote ? 'wb.settings.fleet.avatarRemote' : 'wb.settings.fleet.avatarTitle');
+  get('#fleet-self-label').textContent = name;
+  if (remote || get('#fleet-self-edit').hidden) {
+    setFleetSelfEditing(false);
+    get('#fleet-self-name').value = remote ? '' : name;
   }
-  const own = !state.remoteAgent ? state.dashboardState?.agent : null;
-  const label = fleetManageModal.querySelector('#fleet-self-label').textContent;
-  const name = label || state.fleet?.items?.find(agent => agent.self === true)?.name || own?.name || '';
-  const address = dashboardBaseUrl().replace(/^https?:\/\//, '');
+  const lock = get('#fleet-self-locked');
+  lock.parentElement.hidden = !remote;
+  lock.textContent = remote ? t('wb.settings.fleet.localOnly', { name }) : '';
+  get('#fleet-rename-hint').hidden = remote;
+  get('#fleet-avatar-open').disabled = remoteIsReadOnly();
+  get('#fleet-self-avatar').replaceChildren(avatarNode(document, { name, color, src, size: 'lg' }));
+  get('#fleet-self-avatar-none').hidden = hasAvatar;
+  setLabel('#fleet-avatar-open span', hasAvatar ? 'wb.settings.fleet.avatarChange' : 'wb.settings.fleet.avatarUpload');
+
   settingsPage.identity.render({
-    avatar: avatarNode(document, { name: name || address, color, src: avatars.src(api('/api/instance/avatar'), version), size: 'md' }),
-    name: name || address, address: name ? address : '', version: localCoreVersion ? 'zylos v' + localCoreVersion : '',
+    avatar: avatarNode(document, { name: remote ? name : name || address, color, src, size: 'md' }),
+    name: remote ? name : name || address, address: remote || name ? address : '', version: core ? 'zylos v' + core : '',
   });
 }
 
-function renderLocalAvatar() {
-  if (!fleetManageModal) return;
-  if (REMOTE_AGENT) {
-    // Another machine's name changes only on that machine; its avatar can change here, with an admin key.
-    const remoteName = viewedAgentName();
-    fleetManageModal.querySelector('#fleet-self-label').textContent = remoteName;
-    fleetManageModal.querySelector('#fleet-self-locked').textContent = t('wb.settings.fleet.localOnly', { name: remoteName });
-    fleetManageModal.querySelector('#fleet-avatar-open').disabled = remoteIsReadOnly();
-  }
-  const name = fleetManageModal.querySelector('#fleet-self-label').textContent;
-  const { color, version } = localMachine();
-  const src = avatars.src(api('/api/instance/avatar'), version);
-  const has = Boolean(src) || typeof version === 'string';
-  fleetManageModal.querySelector('#fleet-self-avatar').replaceChildren(avatarNode(document, { name, color, src, size: 'lg' }));
-  fleetManageModal.querySelector('#fleet-self-avatar-none').hidden = has;
-  const label = fleetManageModal.querySelector('#fleet-avatar-open span');
-  label.dataset.i18n = has ? 'wb.settings.fleet.avatarChange' : 'wb.settings.fleet.avatarUpload';
-  label.textContent = t(label.dataset.i18n);
-  renderSettingsIdentity();
-}
-
-// Crop in the browser, then upload to the machine the page describes (another machine's through this one's proxy).
+// Crop in the browser, then upload to the machine the page describes.
 async function changeLocalAvatar(file) {
-  const has = typeof localMachine().version === 'string';
-  const title = REMOTE_AGENT ? (has ? 'wb.settings.fleet.avatarChange' : 'wb.settings.fleet.avatarUpload')
+  if (remoteIsReadOnly()) return;
+  const url = settingsAvatarUrl();
+  const { viewingRemote: remote } = viewedMachine();
+  const has = typeof settingsMachineAvatar(remote).version === 'string';
+  const title = remote ? (has ? 'wb.settings.fleet.avatarChange' : 'wb.settings.fleet.avatarUpload')
     : has ? 'wb.settings.fleet.avatarChangeTitle' : 'wb.settings.fleet.avatarUploadTitle';
   const blob = await cropAvatarDialog(document, { t, file, title: t(title) });
-  if (!blob) return;
+  if (!blob || url !== settingsAvatarUrl() || remoteIsReadOnly()) return;
   fleetManageStatus(t('fleet_manage.saving'), 'running', '#fleet-avatar-view');
   try {
-    const resp = await fetch(api('/api/instance/avatar'), { method: 'PUT', headers: { 'Content-Type': blob.type }, body: blob });
+    const resp = await fetch(url, { method: 'PUT', headers: { 'Content-Type': blob.type }, body: blob });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(fleetManageError(data.error?.code ?? data.error, t('fleet_manage.save_failed')));
-    const self = state.fleet?.items?.find(agent => agent.self === true);
-    if (self) self.avatar_version = data.avatar_version;
-    if (!state.remoteAgent && state.dashboardState?.agent) state.dashboardState.agent.avatar_version = data.avatar_version;
-    avatars.put(api('/api/instance/avatar'), data.avatar_version, blob);
-    if (REMOTE_AGENT) renderIdentityChrome();
+    avatars.put(url, data.avatar_version, blob);
+    if (url !== settingsAvatarUrl()) return;
+    const row = remote ? null : localFleetRow();
+    if (row) row.avatar_version = data.avatar_version;
+    if (state.dashboardState?.agent) state.dashboardState.agent.avatar_version = data.avatar_version;
+    renderIdentityChrome();
     fleetManageStatus(t('fleet_manage.saved'), 'success', '#fleet-avatar-view');
     refreshFleet().catch(() => {});
   } catch (err) {
-    fleetManageStatus(err.message, 'error', '#fleet-avatar-view');
+    if (url === settingsAvatarUrl()) fleetManageStatus(err.message, 'error', '#fleet-avatar-view');
   }
 }
 
@@ -2487,13 +2504,11 @@ function remoteAvatar(agent) {
 
 function renderFleetManage(agents, data = null) {
   if (data) {
-    const selfName = data.self.name || viewedAgentName();
-    fleetManageModal.querySelector('#fleet-self-label').textContent = selfName;
-    if (fleetManageModal.querySelector('#fleet-self-edit').hidden) fleetManageModal.querySelector('#fleet-self-name').value = selfName;
+    localFleetName = data.self.name || '';
     if (Number.isSafeInteger(data.total)) fleetManageModal._agentTotal = data.total;
   }
   fleetManageModal._agents = agents;
-  renderLocalAvatar();
+  renderSettingsMachine();
   fleetManageModal.querySelector('#fleet-agent-count').textContent = t('wb.settings.fleet.count', { count: fleetManageModal._agentTotal ?? 0 });
   renderRemoteAgents(fleetManageModal.querySelector('#fleet-agent-list'), agents, { t,
     technical: document.documentElement.dataset.detail === 'technical', latency: (root, samples) => renderLatency(root, samples, { t }), onRemove: removeFleetAgent,
@@ -2704,8 +2719,8 @@ async function saveFleetSelfName() {
     fleetManageStatus(t('fleet_manage.saved'), 'success', '#fleet-self-edit');
     await refreshState();
     await refreshFleet();
-    fleetManageModal.querySelector('#fleet-self-label').textContent = name;
-    renderLocalAvatar();
+    localFleetName = name;
+    renderSettingsMachine();
     return true;
   } catch (err) {
     fleetManageStatus(err.message, 'error', '#fleet-self-edit');
@@ -3021,7 +3036,7 @@ function initSettingsPage() {
   const controls = ['#wb-detail-toggle', '#fleet-sound-toggle', '#logout-btn'].map(selector => {
     const node = $(selector); return selector === '#wb-detail-toggle' ? node?.closest('label') : node;
   });
-  settingsPage = composeSettings(root, { settings: oldSettings, fleet: oldFleet, actions: oldActions, controls, remote: Boolean(REMOTE_AGENT), t });
+  settingsPage = composeSettings(root, { settings: oldSettings, fleet: oldFleet, actions: oldActions, controls, t });
   oldSettings.remove(); oldFleet.remove(); oldActions.remove();
   for (const box of root.querySelectorAll('.settings-table-scroll, #api-key-list')) watchScrollHint(box);
   // The server pages and searches the key list: there can be any number of keys.
@@ -3050,12 +3065,12 @@ function initSettingsPage() {
   mountLanguageControl(settingsPage.prefs.lang, { t, value: getLocale(), onChange: changeLocale });
   const defaults = root.querySelector('#settings-defaults');
   settingsChat = mountChatSettings(settingsPage.slots.chat, { t,
-    local: () => !REMOTE_AGENT && !state.remoteAgent,
+    local: () => !viewedMachine().viewingRemote,
     read: () => requestAgentJson('/api/settings/chat'),
     write: body => requestAgentJson('/api/settings/chat', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   settingsHosts = mountSessionHostSettings(settingsPage.slots.hosts, { t, locale: getLocale, confirm: confirmSetting,
-    local: () => !REMOTE_AGENT && !state.remoteAgent,
+    local: () => !viewedMachine().viewingRemote,
     read: page => requestAgentJson(`/api/session-hosts?${settingsListParams(page)}`),
     readChannels: () => requestAgentJson('/api/session-hosts/channels'),
     write: body => requestAgentJson('/api/session-hosts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -3138,16 +3153,11 @@ function refreshSettingsPage() {
   refreshObserverStatus({ quiet: true }).catch(() => {});
   refreshModeStatus().catch(() => {});
   refreshCoreUpdate();
-  if (!REMOTE_AGENT) {
+  if (!viewedMachine().viewingRemote) {
     machineList?.refresh({ first: true });
     keyList?.refresh({ first: true });
   }
-  // Another machine opened through this one: its keys, its own list of machines and its name stay on that machine;
-  // its avatar can change here.
-  const remote = Boolean(REMOTE_AGENT);
-  const fleetButton = document.querySelector('[data-settings-section="fleet"]'); if (fleetButton) fleetButton.hidden = remote;
-  if (remote) renderLocalAvatar();
-  const keysPanel = settingsPage.sections.account.querySelector('.manage-panel[data-panel="keys"]'); if (keysPanel) keysPanel.hidden = remote;
+  renderSettingsMachine();
 }
 function openSettingsModal(section = null) {
   showAgentDetail({ navigation: false });
