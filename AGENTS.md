@@ -7,6 +7,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 ### Documentation Language
 
 - Write repository documentation in English, except `README.zh-CN.md`.
+- Write prompts and instructions sent to agents in English. Localize user-facing text through the relevant i18n layer.
 
 ### Programming Language
 
@@ -107,8 +108,9 @@ includes all descendants. Indirect dependencies are not automatically followed.
 Run integration tests and their services under a dedicated system user. Set
 isolated `HOME`, `ZYLOS_DIR`, `PM2_HOME`, and a short `TMPDIR`. Use a private
 tmux socket and a dedicated test database. Before running, verify the resolved
-paths and actual targets. During cleanup, stop the test services and verify
-that their processes have exited before deleting the runtime directories.
+paths and actual targets, and set a time limit for the run. During cleanup,
+stop the test services and verify that their processes have exited before
+deleting the runtime directories.
 
 Before starting an isolated tmux server, PM2, or Zylos instance, remove every
 `ZYLOS_*` variable from the environment it would inherit. After the isolated
@@ -181,7 +183,9 @@ not find fake tokens or mock binaries in an installed zylos.
   cross-module and integration tests in the root `test/`. Do not invent other
   directory names.
 - **Name test files `*.test.js`**. Helpers and fixtures live inside the test
-  directory, never beside runtime code.
+  directory, under `helpers/` and `fixtures/` respectively. Select test files
+  explicitly by path or a `*.test.js` match. Keep helper and fixture filenames
+  outside that match.
 - **Runtime code never reads test paths.** Nothing outside a test directory
   may import, spawn, or read a file inside one; only dev tooling
   (`scripts/run-node-tests.js`, `npm test` scripts) may reference them.
