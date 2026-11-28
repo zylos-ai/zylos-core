@@ -27,8 +27,7 @@ export function settingsCard(document, { icon: name, title = '', sub = '', id } 
 }
 
 // Both views: reuse the actual control nodes so their original listeners survive.
-// `remote`: the page shows another machine opened through this one; its identity page is titled without "this machine".
-export function composeSettings(root, { settings, fleet, actions, controls = [], remote = false, document = root.ownerDocument, t = key => key }) {
+export function composeSettings(root, { settings, fleet, actions, controls = [], document = root.ownerDocument, t = key => key }) {
   root.replaceChildren();
   const layout = element(document, 'div', undefined, 'wb-set');
   const nav = element(document, 'nav', undefined, 'wb-set-nav'); nav.setAttribute('aria-label', t('wb.settings'));
@@ -36,7 +35,8 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const wrap = element(document, 'div', undefined, 'wb-set-wrap'); body.append(wrap);
   const status = element(document, 'div', undefined, 'wb-set-status'); wrap.append(status);
   const sections = {}, buttons = {}, backButtons = {}, badges = {}, relabels = [];
-  // This machine's avatar and name head the list, the way a phone's settings show the owner; it opens their page.
+  let identityTitle;
+  // The viewed machine's avatar and name head the list and open its identity section.
   const identity = identityEntry(document);
   identity.button.addEventListener('click', () => navigation.pick('identity'));
   nav.append(identity.button);
@@ -48,13 +48,14 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
     back.append(icon(document, 'back', 'xs'));
     back.addEventListener('click', () => navigation.backToList());
     backButtons[name] = back;
-    const title = 'wb.settings.section.' + (name === 'identity' && remote ? 'identityRemote' : name);
+    const title = 'wb.settings.section.' + name;
     const heading = element(document, 'h2', t(title), 'wb-set-h');
+    if (name === 'identity') identityTitle = heading;
     header.append(back, heading);
     const lead = element(document, 'p', t('wb.settings.lead.' + name), 'wb-set-lead');
     section.append(header, lead); sections[name] = section; wrap.append(section);
     relabels.push(() => {
-      heading.textContent = t(title);
+      if (name !== 'identity') heading.textContent = t(title);
       lead.textContent = t('wb.settings.lead.' + name);
       back.setAttribute('aria-label', t('wb.settings.backToSections'));
     });
@@ -176,10 +177,13 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   function badge(name, count) { badges[name].textContent = count ? String(count) : ''; badges[name].hidden = !count; badges[name].title = count ? t('wb.settings.unsaved') : ''; }
   const navigation = createSettingsNavigation({ layout, select, showList });
   select('account');
-  return { sections, prefs, identity, slots: { chat, version: versionBody, timezone, noticeLanguage, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
+  const setIdentityTitle = remote => {
+    identityTitle.textContent = t(remote ? 'wb.settings.section.identityRemote' : 'wb.settings.section.identity');
+  };
+  return { sections, prefs, identity, setIdentityTitle, slots: { chat, version: versionBody, timezone, noticeLanguage, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
 }
 
-/** The list's identity entry: this machine's avatar, its name, and its address and zylos version under them. */
+/** The list's identity entry: the viewed machine's avatar, its name, and its address and zylos version under them. */
 function identityEntry(document) {
   const button = element(document, 'button', undefined, 'wb-set-nav-btn wb-set-id'); button.type = 'button'; button.dataset.settingsSection = 'identity';
   const avatar = element(document, 'span', undefined, 'wb-set-id-av');
