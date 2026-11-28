@@ -451,8 +451,9 @@ reference is in [activity-monitor](skills/activity-monitor/SKILL.md#multi-sessio
 Set `language` to `zh` or `en` in Dashboard under **This machine → System
 notification language**, or run `zylos config set language <code>`. Use
 `zylos config get language` to read the setting and `zylos config unset language`
-to restore legacy wording. New notifications pick up the setting without a
-restart. See [Status notices](docs/status-notices.md#message-configuration).
+to restore legacy wording. At the next session startup, the agent treats the
+setting as unset and sets it again once it can infer the owner's usual language.
+New notifications pick up the setting without a restart. See [Status notices](docs/status-notices.md#message-configuration).
 
 ### Instance time zone
 
