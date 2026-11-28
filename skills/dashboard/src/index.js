@@ -100,7 +100,6 @@ import { apiKeyRequestDecision, insufficientScopeBody, normalizeApiKeyScope } fr
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
-import { handleInstanceNoticeLanguage } from './lib/instance-notice-language.js';
 import { handleAction, instanceDefaults } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
@@ -1570,7 +1569,6 @@ export function createServer() {
       return;
     }
 
-    if (await handleInstanceNoticeLanguage(req, res, url, { auth, zylosDir: config.zylosDir })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,
       runAction: body => handleAction('restart-timezone-services', body, { zylosDir: config.zylosDir }, { timezone: instanceTimezone }) })) return;
@@ -1589,8 +1587,8 @@ export function createServer() {
         const body = await readJsonBody(req, 4096, { allowEmpty: Boolean(instanceAction) });
         const action = instanceAction ? (instanceAction[1] === 'upgrade-runtime' ? 'upgrade-cc' : instanceAction[1])
           : ({ model: 'switch-model', effort: 'switch-effort', threshold: 'set-threshold', 'session-hot-ttl': 'set-session-hot-ttl',
-            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort' }[body?.kind]);
-        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model or dream-effort' } }); return; }
+            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'notice-language': 'set-notice-language' }[body?.kind]);
+        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort or notice-language' } }); return; }
         const operation = ['switch-runtime', 'upgrade-runtime'].includes(instanceAction?.[1]) ? instanceAction[1] : null;
         if (operation && runtimeOperation) {
           sendCommandJson(res, 409, { ok: false, error: 'operation_in_progress', messageKey: 'result.operation_in_progress', operation: runtimeOperation });

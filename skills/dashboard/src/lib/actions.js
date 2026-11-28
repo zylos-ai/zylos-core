@@ -1,3 +1,4 @@
+import { NOTICE_LANGUAGES, resolveNoticeLanguage } from '../../../comm-bridge/scripts/notice-language.js';
 import { handleCoreAction } from './core-actions.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -83,6 +84,7 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
+      case 'set-notice-language': result = setNoticeLanguage(body, zylosDir); break;
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
       case 'set-dream-model': result = setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = setDreamSetting(reqId, 'effort', body, zylosDir); break;
@@ -242,6 +244,21 @@ async function setThreshold(reqId, body, config, zylosDir) {
   }
 }
 
+function setNoticeLanguage(body, zylosDir) {
+  const language = body?.language;
+  if (language !== null && !resolveNoticeLanguage(language)) {
+    return { ok: false, error: 'invalid_notice_language', status: 400 };
+  }
+  const configFile = path.join(zylosDir, '.zylos/config.json');
+  const update = language === null ? { unset: ['language'] } : { set: { language } };
+  try {
+    updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update });
+    return { ok: true, language };
+  } catch (error) {
+    return { ok: false, error: 'set_failed', message: error.message };
+  }
+}
+
 async function setSessionHotTtl(reqId, body, zylosDir) {
   const configFile = path.join(zylosDir, '.zylos/config.json');
   const current = readConfigStrict(configFile);
@@ -331,6 +348,8 @@ export function getActionsMeta(config) {
     model_threshold_max,
     new_session_threshold: newSessionThreshold,
     session_hot_ttl: resolveSessionHotTtl(config),
+    notice_language: { language: resolveNoticeLanguage(config.language),
+      options: Object.entries(NOTICE_LANGUAGES).map(([code, label]) => ({ code, label })) },
     catalog_strict: catalog?.strict ?? null,
     dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
   };

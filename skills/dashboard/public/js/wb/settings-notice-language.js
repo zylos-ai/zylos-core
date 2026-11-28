@@ -1,9 +1,9 @@
-import { element } from './plain-text.js';
+import { element, icon } from './plain-text.js';
 import { settingsCard } from './settings.js';
 
 const key = name => 'wb.settings.noticeLanguage.' + name;
 
-export function mountNoticeLanguageSettings(host, { t, read, write, writable, identity }) {
+export function mountNoticeLanguageSettings(host, { t, write, writable, identity }) {
   const { ownerDocument: document } = host;
   const { card, label } = settingsCard(document, { icon: 'globe', id: 'settings-notice-language' });
   const select = element(document, 'select', undefined, 'wb-input wb-select');
@@ -15,7 +15,7 @@ export function mountNoticeLanguageSettings(host, { t, read, write, writable, id
   unset.value = '';
   select.append(unset);
   const wrap = element(document, 'span', undefined, 'wb-select-wrap');
-  wrap.append(select);
+  wrap.append(select, icon(document, 'chev', 'xs'));
   const save = element(document, 'button', '', 'wb-btn wb-btn-primary');
   save.type = 'button';
   const row = element(document, 'div', undefined, 'wb-set-inline wb-timezone-controls');
@@ -33,10 +33,10 @@ export function mountNoticeLanguageSettings(host, { t, read, write, writable, id
     unset.textContent = t(key('unset'));
     save.textContent = t('btn.save');
     help.textContent = t(key('help'));
-    select.disabled = !model || busy || !model.writable || !writable();
+    select.disabled = !model || busy || !writable();
     save.disabled = select.disabled || select.value === (model.language ?? '');
     status.textContent = result ? t(key(result))
-      : model && (!model.writable || !writable()) ? t(key('readOnly')) : '';
+      : model && !writable() ? t(key('readOnly')) : '';
     status.hidden = !status.textContent;
   }
 
@@ -60,31 +60,33 @@ export function mountNoticeLanguageSettings(host, { t, read, write, writable, id
     render();
   }
 
-  async function perform(operation, failure, success) {
+  select.addEventListener('change', () => { result = null; render(); });
+  save.addEventListener('click', async () => {
+    if (save.disabled) return;
     const token = ++generation, target = identity();
     const current = () => token === generation && target === identity();
     busy = true;
     result = null;
     render();
     try {
-      const value = await operation();
+      const saved = await write(select.value || null);
       if (!current()) return;
-      apply(value);
-      result = success;
+      apply({ ...model, language: saved.language });
+      result = 'saved';
     } catch {
-      if (current()) result = failure;
+      if (current()) result = 'saveError';
     } finally {
       if (current()) { busy = false; render(); }
     }
-  }
-
-  select.addEventListener('change', () => { result = null; render(); });
-  save.addEventListener('click', () => {
-    if (!save.disabled) void perform(() => write({ language: select.value || null }), 'saveError', 'saved');
   });
   render();
   return {
-    refresh() { invalidate(); return perform(read, 'readError'); },
+    load(value) {
+      invalidate();
+      if (value) apply(value);
+      else result = 'readError';
+      render();
+    },
     invalidate,
     refreshLocks: render,
   };

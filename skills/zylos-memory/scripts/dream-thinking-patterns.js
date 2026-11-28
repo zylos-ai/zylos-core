@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readNoticeConfig, renderNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 
 const reinforcedHeading = /^\*\*Reinforced \(\d{4}-\d{2}-\d{2}\)\*\*: /;
@@ -55,9 +56,9 @@ export function readThinkingPatterns(root, relative) {
 
 function formatCheck(changed, entries) {
   const findings = [
-    { label: 'Reinforced header off format', count: 0, entries: [] },
-    { label: 'Related reference without #N', count: 0, entries: [] },
-    { label: 'dangling reference', count: 0, entries: [] },
+    { en: 'Reinforced header off format', zh: '强化记录标题格式有误', count: 0, entries: [] },
+    { en: 'Related reference without #N', zh: '关联引用缺少 #N 编号', count: 0, entries: [] },
+    { en: 'dangling reference', zh: '引用指向不存在的条目', count: 0, entries: [] },
   ];
   const titles = [...entries.values()]
     .map(({ title }) => title.replace(/^\d+\.\s+/, '').replace(/\s*[—–]\s*「.*$/, '').trim().toLowerCase())
@@ -83,8 +84,12 @@ function formatCheck(changed, entries) {
     }
   }
   if (!findings.some(({ count }) => count)) return null;
-  return 'Format check: ' + findings.map(({ label, count, entries: numbers }) =>
-    `${count} ${label}${label === 'dangling reference' && count !== 1 ? 's' : ''}${numbers.length ? ` (${numbers.join(', ')})` : ''}`).join('; ');
+  return {
+    zh: '格式检查：' + findings.map(({ zh, count, entries: numbers }) =>
+      `${count} 处${zh}${numbers.length ? `（${numbers.join('、')}）` : ''}`).join('；'),
+    en: 'Format check: ' + findings.map(({ en, count, entries: numbers }) =>
+      `${count} ${en}${en === 'dangling reference' && count !== 1 ? 's' : ''}${numbers.length ? ` (${numbers.join(', ')})` : ''}`).join('; '),
+  };
 }
 
 export function thinkingPatternsSummary(before, after) {
@@ -92,13 +97,18 @@ export function thinkingPatternsSummary(before, after) {
   const changed = [];
   for (const [number, entry] of after) {
     const previous = before.get(number);
-    if (!previous) changes.push(`Added: ${entry.title}`);
-    else if (entry.reinforced > previous.reinforced) changes.push(`Reinforced: ${entry.title}`);
+    if (!previous) changes.push({ zh: `新增：${entry.title}`, en: `Added: ${entry.title}` });
+    else if (entry.reinforced > previous.reinforced) changes.push({ zh: `强化：${entry.title}`, en: `Reinforced: ${entry.title}` });
     else if (entry.malformed <= previous.malformed) continue;
     changed.push([number, entry]);
   }
   if (!changed.length) return null;
   const lint = formatCheck(changed, after);
   if (lint) changes.push(lint);
-  return ['记忆做梦更新了你的思维模式。', 'Memory dreaming updated your thinking patterns.', ...changes].join('\n');
+  const { language } = readNoticeConfig();
+  const title = renderNotice({
+    zh: '记忆做梦更新了你的思维模式。',
+    en: 'Memory dreaming updated your thinking patterns.',
+  }, { language });
+  return [title, ...changes.map(text => renderNotice(text, { language, legacy: ['en'] }))].join('\n');
 }

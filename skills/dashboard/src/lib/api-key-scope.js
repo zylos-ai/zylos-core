@@ -15,9 +15,9 @@ const GROUP = '[^/]+';
 const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/instance(?:\/(?:resources|runtime-options|core-update|avatar))?$/, 'instance.read'],
   [['GET'], /^\/api\/health$/, 'instance.read'],
-  [['GET'], /^\/api\/settings\/(?:timezone|pricing|chat|notice-language)$/, 'instance.read'],
+  [['GET'], /^\/api\/settings\/(?:timezone|pricing|chat)$/, 'instance.read'],
   [['PUT'], /^\/api\/instance\/(?:defaults|name)$/, 'instance.settings'],
-  [['PUT'], /^\/api\/settings\/(?:pricing|timezone|notice-language)$/, 'instance.settings'],
+  [['PUT'], /^\/api\/settings\/(?:pricing|timezone)$/, 'instance.settings'],
   [['POST'], /^\/api\/instance\/actions\/recheck-runtime-cli$/, 'instance.settings'],
   [['POST'], /^\/api\/instance\/actions\/(?:switch-mode|switch-runtime|upgrade-runtime)$/, 'instance.ops'],
   [['POST'], /^\/api\/settings\/timezone\/actions\/restart-services$/, 'instance.ops'],

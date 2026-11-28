@@ -34,8 +34,8 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 
 | Permission | Routes |
 |---|---|
-| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat`, `/api/settings/notice-language` |
-| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `PUT /api/settings/notice-language`, `POST /api/instance/actions/recheck-runtime-cli` |
+| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
+| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli` |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.read` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
 | `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop` |
@@ -201,25 +201,11 @@ Returns `runtime:string`, `current_model:string|null`, `current_effort:string|nu
 
 `dream` is `{model:string|null,effort:string|null,default_model:string,default_effort:string|null,efforts:string[]}` for this runtime's nightly dreaming calls: `model` and `effort` are the values saved for this runtime (`memory_dream_model` / `memory_dream_effort` in the instance configuration, also written by `zylos config set`), null meaning the runtime's default is used; `default_model` and `default_effort` are those defaults; `efforts` lists the effort values the runtime accepts. A runtime whose model name carries the effort (Antigravity) has `default_effort:null` and empty `efforts`.
 
+`notice_language` is `{language:string|null, options:Array<{code:string,label:string}>}`. It reports the same instance-wide setting for every runtime. A null value uses legacy notice wording. The options pair each supported code with its native name.
+
 **Errors:** 400 `INVALID_RUNTIME`; common read errors.
 
 Example: `GET /api/instance/runtime-options?runtime=codex`.
-
-### GET /api/settings/notice-language
-
-Requires `instance.read`. Returns `{language:string|null,options:Array<{code:string,label:string}>,writable:boolean}`.
-A null language represents legacy output. Options are the supported codes and
-their native names. The response uses 503 with `config_unreadable` if the
-instance config cannot be read.
-
-### PUT /api/settings/notice-language
-
-Requires `instance.settings` and a same-origin request for browser cookie
-authentication. Fleet management forwards this write for administrators. Send
-`{"language":"zh"}` to set a supported code, or `{"language":null}` to remove the
-setting. Returns the same shape as GET. Unsupported or missing codes return 400
-with `invalid_notice_language`. A failed config write returns 503 with
-`notice_language_save_failed`.
 
 ### PUT /api/instance/defaults
 
@@ -233,10 +219,11 @@ with `invalid_notice_language`. A failed config write returns 503 with
 | `session-hot-ttl` | `minutes:number\|string` | Set idle reclaim time for group sessions and Origin (Origin only in native single mode), within the limits reported by runtime options; pre-migration instances remain read-only |
 | `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's nightly dreaming model; null restores the runtime default. Applies at the next dream |
 | `dream-effort` | `runtime`, `effort:string\|null` | Save this runtime's dreaming effort, one of the runtime's `dream.efforts`; null restores the default. Applies at the next dream |
+| `notice-language` | `language:string\|null` | Save a supported system notification language or delete the setting with null. Applies on the next notice render |
 
-Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`. Without `runtime`, an instance whose runtime does not support model overrides (Antigravity) returns `INVALID_RUNTIME` for model and effort changes.
+Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `language:string|null` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`. Without `runtime`, an instance whose runtime does not support model overrides (Antigravity) returns `INVALID_RUNTIME` for model and effort changes.
 
-**Errors:** 400 `INVALID_DEFAULT`, `INVALID_RUNTIME`, `invalid_model`, `invalid_effort`, `invalid_value`; 409 `already_set`, `duplicate_request`, `environment_override`, `multi_session_required`, `CONFIRMATION_REQUIRED` (model save leaves the default unchanged if a restart may be needed and confirmation is missing); 503 `unknown_model_capabilities`; 500 `set_failed`; common write errors. Action failures select their HTTP response status; numeric internal `status` fields are omitted from the JSON write body.
+**Errors:** 400 `INVALID_DEFAULT`, `INVALID_RUNTIME`, `invalid_model`, `invalid_effort`, `invalid_value`, `invalid_notice_language`; 409 `already_set`, `duplicate_request`, `environment_override`, `multi_session_required`, `CONFIRMATION_REQUIRED` (model save leaves the default unchanged if a restart may be needed and confirmation is missing); 503 `unknown_model_capabilities`; 500 `set_failed`; common write errors. Action failures select their HTTP response status; numeric internal `status` fields are omitted from the JSON write body.
 
 Example: `PUT /api/instance/defaults` with `{"kind":"threshold","runtime":"claude","model":"opus","value":80}`.
 

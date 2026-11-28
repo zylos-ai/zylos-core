@@ -147,18 +147,22 @@ async function alertTargetInstruction() {
 }
 
 async function languageInstruction() {
-  const { NOTICE_LANGUAGES, resolveNoticeLanguage } = await import('./notice-language.js');
-  const { readZylosConfigStrict } = await import('./local-config.js');
-  const current = readZylosConfigStrict();
-  const language = resolveNoticeLanguage(current.config?.language);
-  if (language) return `Language: ${language}. Program notices use it; change it only if the owner asks.`;
   const legacy = 'Program notices keep their original wording (Chinese and English where bilingual).';
-  if (current.state === 'error') return `Language: unavailable (instance config unreadable). ${legacy} Do not write it.`;
-  const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
-  const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset and the owner has not chosen legacy wording, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
-  const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
-  const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
-  return `Language: ${state}. ${legacy}${invalid} ${guidance}`;
+  try {
+    const { NOTICE_LANGUAGES, resolveNoticeLanguage } = await import('./notice-language.js');
+    const { readZylosConfigStrict } = await import('./local-config.js');
+    const current = readZylosConfigStrict();
+    if (current.state === 'error') throw current.error;
+    const language = resolveNoticeLanguage(current.config?.language);
+    if (language) return `Language: ${language}. Program notices use it; change it only if the owner asks.`;
+    const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
+    const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset and the owner has not chosen legacy wording, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
+    const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
+    const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
+    return `Language: ${state}. ${legacy}${invalid} ${guidance}`;
+  } catch {
+    return `Language: unavailable (instance config unreadable). ${legacy} Do not write it.`;
+  }
 }
 
 /** The handoff's modification time is the start of the conversation tail. */

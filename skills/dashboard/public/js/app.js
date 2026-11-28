@@ -3060,14 +3060,15 @@ function initSettingsPage() {
     confirm: confirmSetting, writable: () => !remoteIsReadOnly(),
     identity: observerTargetKey, target: viewedRemoteTarget, onSaved: () => refreshState().catch(() => {}),
   });
-  const noticeLanguagePath = '/api/settings/notice-language';
+  const defaultsPath = '/api/instance/defaults';
   settingsNoticeLanguage = mountNoticeLanguageSettings(settingsPage.slots.noticeLanguage, { t,
-    read: () => requestAgentJson(noticeLanguagePath),
-    write: body => requestAgentJson(noticeLanguagePath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-    writable: () => !remoteIsReadOnly(), identity: () => agentPath(noticeLanguagePath),
+    write: language => requestAgentJson(defaultsPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'notice-language', language }) }),
+    writable: () => !remoteIsReadOnly(), identity: () => agentPath(defaultsPath),
   });
   const read = async path => { const target = observerTargetKey(); const value = await requestAgentJson(path); if (target !== observerTargetKey()) throw Error('view_changed'); return value; };
   settingsLoader = createSettingsLoader({ read, onLoad(value) {
+    settingsNoticeLanguage.load(Object.values(value.metadata).find(meta => meta?.notice_language)?.notice_language);
     if (value.instance && state.dashboardState) state.dashboardState = { ...state.dashboardState, operation_in_progress: value.instance.operation_in_progress ?? null };
     settingsDefaults?.destroy();
     settingsDefaults = settingsWiring().renderDefaults(defaults, value, read, settingsPage.slots.idleReclaim);
@@ -3127,7 +3128,6 @@ function refreshSettingsPage() {
   settingsChat?.refresh();
   settingsHosts?.refresh();
   settingsTimezone?.refresh();
-  settingsNoticeLanguage?.refresh();
   refreshObserverStatus({ quiet: true }).catch(() => {});
   refreshModeStatus().catch(() => {});
   refreshCoreUpdate();
