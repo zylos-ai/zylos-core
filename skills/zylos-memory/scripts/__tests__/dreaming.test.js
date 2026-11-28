@@ -541,6 +541,7 @@ test('corrections commit after coverage, prune older dates and review types obse
       '**Related patterns:**', '- #999 (Missing entry) — applies here',
       '- Connects to Historical entry', '- See other branches', '- Read the actual output — similar',
       '- #1 (Read the actual output) — supports this method', '- Whitelist over blacklist',
+      '- Contrast with accepting the narrower fix', '- Contrasts with settling for a workaround',
       '- See Issue #687 and PR #12', '',
     ].join('\n');
     assert.equal((await edit(anchor, anchor + '\n' + newEntry)).ok, true);

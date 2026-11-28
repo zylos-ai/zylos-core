@@ -4,7 +4,7 @@ import { resolveAllowedMemoryPath } from './self-write.js';
 const reinforcedHeading = /^\*\*Reinforced \(\d{4}-\d{2}-\d{2}\)\*\*: /;
 const reinforcementLabel = /^reinforc(?:ed|ement|ing)(?:\s+(?:events?|evidence|notes?|examples?|records?))?(?:\*{1,2})?\s*(?:[(:—–-]|$)/i;
 const relatedLabel = /^related patterns(?:\*{1,2})?(?:\s*:\s*(?:\*{1,2})?\s*(.*)|\s*)$/i;
-const relatedVerb = /^(?:connects? to|see(?: also)?|extends?|inverse of|relat(?:es|ed) to|supports?|reinforces?|contrasts? with|complements?|builds? on|depends? on|opposite of)\b/i;
+const relatedVerb = /^(?:(?:connects to|see(?: also)?|extends|relates to|complements|counterpart (?:of|to)|inverse of)\b|cf\.(?=\s|$))/i;
 const issueReference = /\b(?:issues?|prs?|pull requests?|tickets?)\s+#\d+\b/gi;
 const stripMarker = line => line.trim().replace(/^(?:(?:[-*+>]|#{1,6}|\d+\.)\s+)+/, '').replace(/^\*{1,2}/, '');
 

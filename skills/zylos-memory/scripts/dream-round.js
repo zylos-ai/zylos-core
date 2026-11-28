@@ -150,7 +150,6 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     try { invocation = await retry(input => invoke('stage2', { input }), input); }
     catch (error) { return { failedBatches, failed: true, stageTwoError: error.message, warnings }; }
     signal?.throwIfAborted();
-    const after = readThinkingPatterns(root, thinkingPath);
     const { answer, fail } = invocation;
     try {
       result = parseDreamResult('stage2', answer);
@@ -185,7 +184,7 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
         warnings.push(`Memory dreaming could not queue the candidate review. Review material: ${file}`);
       }
     }
-    const summary = thinkingPatternsSummary(before.entries, after.entries);
+    const summary = thinkingPatternsSummary(before.entries, readThinkingPatterns(root, thinkingPath).entries);
     if (summary) await send(summary);
   }
   signal?.throwIfAborted();
