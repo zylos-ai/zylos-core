@@ -27,7 +27,7 @@ const message = (id, content) => ({ id, content, direction: 'out', timestamp: '2
 const raw = (group, rows) => ({ group, rows });
 const responses = groups => JSON.stringify({ groups: groups.map(group => ({ group, summary: `Summary of ${group}`, items: [] })) });
 const empty = { diary: '', rule_candidates: [], pages_changed: [], pages_created: [], skipped: [] };
-const ruleItem = (text, source, c4_ids) => ({ type: 'rule', topic: 'Fixtures', text, source, owner: true, c4_ids });
+const ruleItem = (text, source, c4_ids) => ({ about: 'work', matter: 'Fixtures', facets: ['lesson'], reusable: true, from: 'owner', text, source, c4_ids });
 const ruleCandidate = (text, source, c4_ids) => ({ text, source, c4_ids, owner_stated: true, destination: 'rules' });
 const tidy = { merged: [], uncertain: [], read_not_merged: [], status_changes: [] };
 
@@ -41,7 +41,7 @@ function fakeDatabase(conversations) {
 
 test('run records keep the stats contract on success and failure', async t => {
   const extraction = JSON.stringify({ groups: [{ group: 'origin', summary: 'Summary',
-    items: [{ type: 'diary', topic: '记录', text: 'Today', owner: false, source: 'C4 #1' }] }] });
+    items: [ruleItem('Today', 'C4 #1', [1])] }] });
   const merge = JSON.stringify({ ...empty, pages_changed: ['existing.md'], pages_created: ['new.md'],
     skipped: [{ item: 'diary', why: 'duplicate' }] });
   const tools = { toolCalls: 2, toolResultBytes: 17, maxToolResultBytes: 11 };
@@ -117,7 +117,7 @@ test('dream lock rejects a replaced or expired editor token and can take over a 
   assert.notEqual(await owner.acquire(), null);
 });
 
-test('failed extraction blocks later merge input and coverage in that group, while invalid merge JSON commits the good batches', async t => {
+test('failed extraction blocks later merge input and coverage in that group, while invalid merge JSON defers all content checkpoints', async t => {
   const { root, read } = fixture(t);
   const db = fakeDatabase([
     raw('origin', [message(1, 'a'.repeat(100 * 1024)), message(2, 'b'.repeat(100 * 1024)), message(3, 'c'.repeat(100 * 1024))]),
@@ -149,8 +149,8 @@ test('failed extraction blocks later merge input and coverage in that group, whi
   assert.match(merges[0].input, /Summary of origin/);
   assert.match(merges[0].input, /Summary of chat:peer/);
   assert.doesNotMatch(merges[0].input, /Deferred origin batch/);
-  assert.deepEqual(db.checkpoints.map(({ group, end }) => [group, end]), [['origin', 1], ['chat:peer', 4]]);
-  assert.deepEqual(db.getDreamConversations().map(group => group.rows.map(row => row.id)), [[2, 3]]);
+  assert.deepEqual(db.checkpoints, []);
+  assert.deepEqual(db.getDreamConversations().map(group => group.rows.map(row => row.id)), [[1, 2, 3], [4]]);
   assert.equal(read('activity-monitor/memory-dreaming/2026-11-22/invalid-stage2-response.txt'), 'invalid merge result');
   assert.equal(fs.existsSync(path.join(root, 'memory/sessions/2026-11-22.md')), false);
   assert.equal(notices.length, 1);
@@ -250,7 +250,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(controls.length, 1);
   const materialPath = 'activity-monitor/memory-dreaming/2026-11-30/rule-review.json';
   assert.deepEqual(controls[0].slice(0, 2), ['enqueue', '--content']);
-  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidates\./);
+  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 personality/);
   assert.ok(controls[0][2].includes(path.join(root, materialPath)));
   assert.match(controls[0][2], /zylos-memory/);
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
@@ -348,7 +348,7 @@ test('candidate search ranks shared identifiers by rarity and ignores ordinary n
   pages.push({ relative: 'numbers.md', text: '# Page\n\n2026-11-28 11:30 2 24 v2 5m 24h' });
   const search = candidatePages(pages);
   assert.deepEqual(search({
-    topic: '#1638 ZYLO-397',
+    matter: '#1638 ZYLO-397',
     text: 'beta.17 2442 8ed23d0 2026-11-28 11:30 2 24 v2 5m 24h',
     source: 'v0.8.2',
   }), [

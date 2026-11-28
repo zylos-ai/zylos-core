@@ -24,8 +24,8 @@ function pageCatalog(root, indexes) {
   }));
 }
 
-function candidateIdentifiers({ topic = '', text, source }) {
-  const words = `${topic} ${text} ${source}`
+function candidateIdentifiers({ matter = '', text, source }) {
+  const words = `${matter} ${text} ${source}`
     .replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
     .match(/[#\p{L}\p{N}][\p{L}\p{N}_.-]*/gu) ?? [];
   return new Set(words.map(word => normalize(word.replace(/[.-]+$/, '')))
@@ -74,7 +74,7 @@ export function candidatePages(pages) {
   };
 }
 
-export function stageTwoInput(root, date, extracted) {
+export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatterns) {
   const current = indexes(root);
   const findCandidates = candidatePages(pageCatalog(root, current));
   const groups = new Map();
@@ -83,15 +83,33 @@ export function stageTwoInput(root, date, extracted) {
     groups.get(entry.group).push(entry);
   }
   const lines = [`Date: ${date}`];
+  if (thinkingPath) {
+    lines.push(`Thinking patterns file: ${thinkingPath}`);
+    const lastPattern = [...thinkingPatterns.entries.values()].at(-1);
+    if (thinkingPatterns.lineCount) lines.push(`Thinking patterns file lines: ${thinkingPatterns.lineCount}`);
+    if (lastPattern) lines.push(`Last numbered heading (line ${lastPattern.line}): ${lastPattern.title}`);
+  }
   for (const [group, entries] of groups) {
     lines.push(`\n## Group ${group}`);
     for (const { summary, items } of entries) {
       lines.push(summary);
-      for (const item of items) lines.push(
-        `- [${item.type}, owner=${item.owner}] ${item.topic}: ${item.text.replace(/\s*\n\s*/g, ' ')} (${item.source})` +
-          (item.type === 'rule' ? ` c4_ids: ${JSON.stringify(item.c4_ids)}` : ''),
-        `  Candidate pages: ${findCandidates(item).join('; ') || 'none'}`,
-      );
+      for (const item of items) {
+        if (item.about === 'agent') continue;
+        const text = `${item.matter}: ${item.text.replace(/\s*\n\s*/g, ' ')} (${item.source})`;
+        if (item.about === 'owner') {
+          lines.push(`- [owner thinking pattern] ${text}`);
+          continue;
+        }
+        if (item.facets.includes('outcome') || item.facets.includes('lesson')) {
+          lines.push(`- [project] ${text}`, `  Candidate pages: ${findCandidates(item).join('; ') || 'none'}`);
+        }
+        if (item.facets.includes('decision')) {
+          lines.push(`- [decision] ${text}`, `  Candidate pages: ${findCandidates(item).join('; ') || 'none'}`);
+        }
+        if (item.reusable) {
+          lines.push(`- [rule, from=${item.from}] ${text} c4_ids: ${JSON.stringify(item.c4_ids)}`);
+        }
+      }
     }
   }
   return [...lines, ...current.map(index => index.content)].join('\n');

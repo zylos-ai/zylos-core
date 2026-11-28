@@ -9,12 +9,14 @@ import { DREAM_RESULT_SCHEMAS, parseDreamResult } from './dream-results.js';
 import { publishReferenceFile } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { ruleReviewMaterial } from './dream-rule-review.js';
+import { readCorrections, updateCorrections, publishCorrections } from './dream-corrections.js';
+import { readThinkingPatterns, thinkingPatternsPath, thinkingPatternsSummary } from './dream-thinking-patterns.js';
 
 const TEMPLATE = new URL('../templates/dreaming/', import.meta.url);
 const PARALLEL_BATCHES = 3;
 const MAX_ATTEMPTS = 3;
 
-function promptVariables(root, timezone) {
+function promptVariables(root, timezone, corrections) {
   const memory = path.join(root, 'memory');
   const identity = path.join(memory, 'identity.md');
   const name = fs.existsSync(identity) ? /^I am (.+?)(?: \(named by|[.!?](?:\s|$)|$)/m.exec(fs.readFileSync(identity, 'utf8'))?.[1] : null;
@@ -22,12 +24,13 @@ function promptVariables(root, timezone) {
     AGENT_NAME: name || 'the agent',
     OWNER_NAME: readOwnerName(path.join(memory, 'references.md')),
     TZ: timezone,
+    CORRECTION_TYPES: JSON.stringify([...new Set(corrections.map(record => record.type))]),
   };
 }
 
 function prompt(stage, variables) {
   return fs.readFileSync(fileURLToPath(new URL(`${stage}-system-final.md`, TEMPLATE)), 'utf8')
-    .replace(/\{\{(AGENT_NAME|OWNER_NAME|TZ)\}\}/g, (_, key) => variables[key]);
+    .replace(/\{\{(AGENT_NAME|OWNER_NAME|TZ|CORRECTION_TYPES)\}\}/g, (_, key) => variables[key]);
 }
 
 async function retry(call, input, parse) {
@@ -82,6 +85,20 @@ function advanceDreamCheckpoints(db, completed) {
   }
 }
 
+// Recover the accepted second-stage result if interrupted between checkpoint and ledger publication.
+function finishCorrectionCommit(root, db, file, pending) {
+  advanceDreamCheckpoints(db, pending.completed);
+  publishCorrections(root, pending.records);
+  durableJson(file, null);
+}
+
+function recoverCorrectionCommit(root, db, file) {
+  let pending;
+  try { pending = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (pending) finishCorrectionCommit(root, db, file, pending);
+}
+
 function publishDiary(root, date, text) {
   const relative = `sessions/${date}.md`;
   const diary = resolveAllowedMemoryPath({ root, path: relative, allowed: candidate => candidate === relative }).target;
@@ -95,8 +112,11 @@ function publishDiary(root, date, text) {
 }
 
 /** One independent run. Opening a model call and publishing effects are separate operations. */
-export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday, db, model, directory, token, mutate, enqueue, alertTarget, signal, stats }) {
-  const variables = promptVariables(root, timezone);
+export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday, db, model, directory, token, mutate, enqueue, send, alertTarget, skipOwnerApproval, signal, stats }) {
+  const journal = path.resolve(directory, '..', 'corrections-pending.json');
+  await mutate(() => recoverCorrectionCommit(root, db, journal));
+  const corrections = readCorrections(root);
+  const variables = promptVariables(root, timezone, corrections);
   const conversations = db.getDreamConversations();
   const { batches, noticeOnly } = makeDreamBatches(conversations, date, timezone);
   stats.stage1.batches = batches.length;
@@ -139,7 +159,9 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
   const failedRepairs = new Set();
   const repair = () => repairPageHeaders(root, options => invoke('repair', options), mutate, failedRepairs);
   if (extracted.length) {
-    const input = stageTwoInput(root, date, extracted);
+    const thinkingPath = thinkingPatternsPath(variables.OWNER_NAME);
+    const before = readThinkingPatterns(root, thinkingPath);
+    const input = stageTwoInput(root, date, extracted, thinkingPath, before);
     let invocation;
     try { invocation = await retry(input => invoke('stage2', { input }), input); }
     catch (error) { return { failedBatches, failed: true, stageTwoError: error.message, warnings }; }
@@ -151,27 +173,38 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     } catch (error) {
       fail(error);
       fs.writeFileSync(path.join(directory, 'invalid-stage2-response.txt'), answer, { mode: 0o600 });
-      warnings.push(`Memory dreaming returned an invalid second-stage result. Diary and rule candidates were skipped. ${error.message}.`);
+      warnings.push(`Memory dreaming returned an invalid second-stage result. Coverage was deferred. ${error.message}.`);
+      return { failedBatches, failed: true, warnings };
     }
     warnings.push(...(await repair()).map(file => `Unparsable reference header: ${file}`));
-    if (result?.diary) await mutate(() => publishDiary(root, date, result.diary));
-    if (result?.rule_candidates.length) {
-      const file = path.resolve(directory, 'rule-review.json');
-      await mutate(() => {
-        const material = ruleReviewMaterial({ root, candidates: result.rule_candidates, extracted, conversations, alertTarget });
+    if (result.diary) await mutate(() => publishDiary(root, date, result.diary));
+    const { records, personality_candidates } = updateCorrections(corrections, date, extracted);
+    const candidates = result.rule_candidates;
+    const review = candidates.length || personality_candidates.length;
+    const file = path.resolve(directory, 'rule-review.json');
+    await mutate(() => {
+      if (review) {
+        const material = ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget,
+          personalityCandidates: personality_candidates, skipOwnerApproval });
         publishReferenceFile(file, JSON.stringify(material, null, 2) + '\n');
-      });
-      signal?.throwIfAborted();
-      const count = result.rule_candidates.length;
-      const content = `Memory dreaming found ${count} rule candidate${count === 1 ? '' : 's'}. Read the review material at ${file} and follow the rule review instructions in the zylos-memory skill.`;
+      }
+      const pending = { records, completed: completed.map(({ group, end, entries }) =>
+        ({ group, end, entries: [{ summary: entries.at(-1).summary }] })) };
+      durableJson(journal, pending);
+      finishCorrectionCommit(root, db, journal, pending);
+    });
+    if (review) {
+      const reference = skipOwnerApproval ? 'dream-review-automatic.md' : 'dream-rule-review.md';
+      const content = `Memory dreaming found ${candidates.length} rule candidate(s) and ${personality_candidates.length} personality candidate(s). Read ${file} and follow references/${reference} in the zylos-memory skill.`;
       try {
         const queued = await enqueue(['enqueue', '--content', content, '--no-ack-suffix']);
         if (!queued.ok) throw new Error(queued.output);
       } catch {
-        warnings.push(`Memory dreaming could not queue the rule review. Review material: ${file}`);
+        warnings.push(`Memory dreaming could not queue the candidate review. Review material: ${file}`);
       }
     }
-    await mutate(() => advanceDreamCheckpoints(db, completed));
+    const summary = thinkingPatternsSummary(before.entries, readThinkingPatterns(root, thinkingPath).entries);
+    if (summary) await send(summary);
   }
   signal?.throwIfAborted();
   if (weekday === tidyWeekday) {

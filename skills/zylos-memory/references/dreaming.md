@@ -27,9 +27,8 @@ stage combines the validated results using a memory-scoped
 read-only toolset and the existing fragment editor. Only after a second-stage
 call exits successfully can first-stage batches advance their checkpoints.
 A failed batch defers its group from that batch onward in both the second-stage
-input and checkpoint coverage. A completed second
-stage with invalid result JSON still advances coverage, and its unparsed reply
-is recorded for inspection.
+input and checkpoint coverage. An invalid second-stage result defers coverage, and the unparsed reply is recorded
+for inspection.
 
 The process owns a lease, renews it every 30 seconds and can replace a lease
 whose process has exited or whose heartbeat is more than two minutes old.
@@ -47,12 +46,22 @@ before the run. Daily records live in `activity-monitor/memory-dreaming/<date>/`
 writes accepted diary text to `memory/sessions/<date>.md`, appending it to any
 existing session log. Diary size has a 24 KiB soft limit.
 
-When the round finds rule candidates, it saves `rule-review.json` in the daily
-record directory with the resolved owner contact and candidate destinations.
-It enqueues one control for Origin to [review the candidates](dream-rule-review.md).
-If enqueue fails, the usual owner alert includes the path to the saved material. Alerts still use
-`alert_target` and fall back to Dashboard Origin once when the configured target
-is unavailable or unset.
+Work extractions can go to both reference pages and rule review. Agent corrections
+go to `memory/reference/corrections.jsonl` when coverage advances. Records older
+than 60 days are dropped. A type seen on a new date with at least two dates of
+evidence is moved into personality review. Owner principles are appended to
+`memory/users/<owner-id>/thinking-patterns.md` in stage two, with reinforcing
+evidence appended to the matching entries. Dreaming sends the owner a summary
+when it detects a change, using `alert_target` or Dashboard Origin if unset.
+
+When a round finds rule or personality candidates, it saves `rule-review.json`
+in the daily record directory and queues one review control for Origin. By
+default, the reviewer [requests approval](dream-rule-review.md). Set
+`zylos config set memory_dream_skip_owner_approval true` for
+[automatic review and notification](dream-review-automatic.md). Set it to
+`false` or unset it to restore approval. This setting governs candidate review.
+Thinking patterns are written independently. If enqueue fails, the owner alert
+includes the path to the saved material.
 
 Weekly tidy runs after a successful dream. Set the weekday with
 `zylos config set memory_tidy_weekday <0–6>` (default 0, Sunday). It checks for

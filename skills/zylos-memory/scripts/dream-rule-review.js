@@ -44,13 +44,13 @@ function suggestedDestination(destination, originalMessages) {
   return ['ZYLOS.md', ...Array.from(groups, groupRules)].join(' or ');
 }
 
-export function ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget }) {
+export function ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget, personalityCandidates = [], skipOwnerApproval = false }) {
   // The merge may cite only rule evidence from completed, group-validated extractions.
   const allowed = new Set(extracted.flatMap(({ items }) =>
-    items.filter(item => item.type === 'rule').flatMap(item => item.c4_ids)));
+    items.filter(item => item.about === 'work' && item.reusable).flatMap(item => item.c4_ids)));
   const rows = new Map(conversations.flatMap(({ group, rows }) =>
     rows.filter(row => allowed.has(row.id)).map(row => [row.id, { group, row }])));
-  const ruleLines = existingRuleLines(root);
+  const ruleLines = candidates.length ? existingRuleLines(root) : [];
   const reviews = candidates.map(candidate => {
     const requested = [...new Set(candidate.c4_ids)];
     const c4_ids = requested.filter(id => rows.has(id));
@@ -71,5 +71,8 @@ export function ruleReviewMaterial({ root, candidates, extracted, conversations,
     };
   });
   const target = parseServerAlertTarget(alertTarget);
-  return { askOwnerVia: target?.default ? DEFAULT_ALERT_DESTINATION : target, candidates: reviews };
+  const route = skipOwnerApproval
+    ? { notifyOwnerVia: !target || target.default ? DEFAULT_ALERT_DESTINATION : target }
+    : { askOwnerVia: target?.default ? DEFAULT_ALERT_DESTINATION : target };
+  return { ...route, candidates: reviews, personality_candidates: personalityCandidates };
 }

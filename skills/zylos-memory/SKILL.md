@@ -9,9 +9,9 @@ description: >-
 
 The supervisor runs [memory dreaming](references/dreaming.md) independently of
 live sessions. It reads delivered C4 conversations, updates shared project and
-decision pages, and writes the dated diary. When Origin receives a rule review task, follow the
-[rule review instructions](references/dream-rule-review.md) before consulting
-the owner. Live sessions keep working while this process runs.
+decision pages, tracks behavior corrections and thinking patterns, and writes the
+dated diary. When Origin receives a candidate review task, follow the review
+instructions named in the task. Live sessions keep working while this process runs.
 
 ## Continue unfinished work
 
