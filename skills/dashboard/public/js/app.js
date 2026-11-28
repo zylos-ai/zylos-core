@@ -39,6 +39,7 @@ import { copyText, runtimeName } from './wb/plain-text.js';
 import { countLabel } from './count-label.js';
 import { avatarNode, createAvatarStore } from './wb/machine-avatar.js';
 import { cropAvatarDialog } from './wb/avatar-crop.js';
+import { createUnreadTitle } from './unread-title.js';
 
 const BASE_PATH = document.documentElement.dataset.basePath || '';
 const ASSET_ROOT = `${BASE_PATH}/_assets`;
@@ -56,6 +57,9 @@ consumeDraftReset({ document, location: window.location, base: BASE_PATH });
 const draftAuth = createDraftAuth({ authRoot: FORM_AUTH_ROOT,
   onClear: scope => chatPage?.clearDrafts?.(scope) });
 const draftFetch = draftAuth.fetch;
+// Always this machine's Mine conversations, also while another machine is viewed through Fleet.
+const refreshUnreadTitle = createUnreadTitle({ document, fetch: draftFetch,
+  url: `${PARENT_DASHBOARD_PATH ?? `${BASE_PATH}/`}api/conversations?tab=mine&limit=1` });
 const draftRestoreStore = createDraftRestoreStore({ document, location: window.location, base: BASE_PATH });
 const composeDraftStore = createComposeRestoreStore({ document, location: window.location, base: BASE_PATH });
 const REMOTE_ACCESS = document.documentElement.dataset.remoteAccess === 'admin' ? 'admin' : 'read';
@@ -1737,6 +1741,8 @@ function applySse(name, data) {
     void workbench?.refresh?.(data);
     chatPage?.groupsChanged?.();
   } else if (name === 'fleet') {
+    // This machine's stream sends 'fleet' when its Mine conversations change, read positions included.
+    refreshUnreadTitle();
     latestFleetPush = { summary: data.summary, updated_at: data.updated_at };
     if (state.fleetModeInitialized) syncLiveFleetMode(data.summary);
     refreshPushedFleet();
@@ -1769,6 +1775,7 @@ function connectSse({ ordinary = false } = {}) {
     opened = true;
     state.sseRetries = 0;
     refreshState().catch(() => {});
+    refreshUnreadTitle();
   };
 
   source.onerror = async () => {
@@ -1920,7 +1927,7 @@ function initTabs() {
     // A backgrounded tab freezes SSE and the poll timers, so on return the
     // page may paint a pre-freeze frame (e.g. a rate-limit window that has
     // since reset) until the 10-30s fallbacks fire. Refetch now instead (#247).
-    if (document.visibilityState === 'visible') refreshAll().catch(() => {});
+    if (document.visibilityState === 'visible') { refreshAll().catch(() => {}); refreshUnreadTitle(); }
   });
   const initialTab = tabForPath(window.location.pathname);
   activateTab(initialTab, false);
@@ -3465,6 +3472,7 @@ initObserverControls();
 initFleetHoverPause();
 initFleetSounds();
 renderAll();
+refreshUnreadTitle();
 connectSse();
 // Fetch the fleet early to choose the landing view (Agent Fleet vs single agent).
 try {
