@@ -155,7 +155,7 @@ async function languageInstruction() {
   const legacy = 'Program notices keep their original wording (Chinese and English where bilingual).';
   if (current.state === 'error') return `Language: unavailable (instance config unreadable). ${legacy} Do not write it.`;
   const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
-  const guidance = `Supported codes: ${supported}. Infer the owner's usual language from their private IM or Dashboard messages. Once you know it, run "zylos config get language". If still unset, run "zylos config set language <code>" without asking first. Tell the owner in one sentence that system notices will use that language and that they can change it in Dashboard or ask you. If another session has set it, leave it alone.`;
+  const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset and the owner has not chosen legacy wording, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
   const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
   const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
   return `Language: ${state}. ${legacy}${invalid} ${guidance}`;
