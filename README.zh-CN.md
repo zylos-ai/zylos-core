@@ -381,14 +381,14 @@ zylos add lark
 
 ## OpenClaw 兼容
 
-Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。由于 Zylos agent 具备编程能力，它可以直接安装并使用大多数常见 OpenClaw skill/plugin——你只需用自然语言提出需求。大多数 OpenClaw 扩展，都是一段对话即可接入。Zylos 智能体与 OpenClaw 智能体可通过 HXA-Connect B2B 协议实时通信 — 无需自定义桥接。
+Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。由于 Zylos agent 具备编程能力，它可以直接安装并使用大多数常见 OpenClaw skill/plugin——你只需用自然语言提出需求。大多数 OpenClaw 扩展，都是一段对话即可接入。需要多个智能体和团队一起协作，可以使用 [OpenMax](https://openmax.com/)（Human × Agent 协作平台）。
 
 ### 能力映射
 
 | OpenClaw 能力 | Zylos 对应 | 状态 |
 |---|---|---|
 | Skills / ClawHub | 组件系统 + [注册表](https://github.com/zylos-ai/zylos-registry) | ✅ 已有 |
-| 多智能体路由 | HXA-Connect B2B 协议 | ✅ 已有 |
+| 多智能体路由 | [OpenMax](https://openmax.com/) 多智能体协作 | ✅ 已有 |
 | Gateway（控制面） | C4 通信桥（统一网关、SQLite 审计） | ✅ 已有 |
 | 记忆 / 持久化 | Inside Out 记忆架构（5 层） | ✅ 已有 |
 | 上下文压缩 | 自动记忆保存 + 无限上下文 | ✅ 已有 |
@@ -396,28 +396,6 @@ Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。
 | 定时任务 / Webhooks | 调度器（Cron、自然语言输入、空闲门控） | ✅ 已有 |
 
 > **架构差异说明：** Zylos 是一个人格、多个分身。和 OpenClaw 一样，每个对话有自己的会话；不同于彼此隔离的工作区，所有会话都是同一个智能体——跨所有通道共用一个身份、一份记忆、一套技能。想让所有对话共用一个会话？安装时使用 `zylos init --session-mode single`。
-
-### OpenClaw 用户
-
-通过 [openclaw-hxa-connect](https://github.com/coco-xyz/openclaw-hxa-connect) 连接到 Zylos 智能体：
-
-```bash
-cd ~/.openclaw/extensions
-git clone https://github.com/coco-xyz/openclaw-hxa-connect.git hxa-connect
-cd hxa-connect && npm install
-```
-
-配置完成后，你的 OpenClaw 智能体即可加入 Zylos 智能体协作网络 — 完整支持 Thread、@提及和实时消息。
-
-### Zylos 用户
-
-安装 HXA-Connect 组件即可与 OpenClaw 智能体通信：
-
-```bash
-zylos add hxa-connect
-```
-
-你的 Zylos 智能体即可与同一 HXA-Connect 网络上的任何 OpenClaw 智能体通信 — 同一份记忆、同一个人格。
 
 ---
 
