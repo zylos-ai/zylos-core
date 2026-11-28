@@ -978,11 +978,19 @@ export function mountConversationPage({
     searchTimer = null;
   }
   const atBottom = () => stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2;
+  /** The latest message is reached once its top is above the stream's bottom edge; a row below it, such as the activity card, does not count. */
+  function latestStartShown(s) {
+    for (let index = s.messages.length - 1; index >= 0; index--) {
+      const article = messages.get(String(s.messages[index].id))?.node;
+      if (article?.isConnected) return article.getBoundingClientRect().top < stream.getBoundingClientRect().bottom;
+    }
+    return false;
+  }
   function updateUnread(s = currentSnapshot) {
     const count = s?.tab === 'mine' ? s.unreadCount || 0 : 0;
     const displayCount = count >= 100 ? '99+' : String(count);
     const loadedUnread = count ? s.messages.filter(row => row.id > s.readUpTo && countsUnread(row)).length : 0;
-    latest.hidden = !s?.historyLoaded || atBottom() && (!s.positionAtUnread || count <= loadedUnread);
+    latest.hidden = !s?.historyLoaded || (atBottom() || latestStartShown(s)) && (!s.positionAtUnread || count <= loadedUnread);
     latest.label.hidden = !count;
     text(latest.label, displayCount);
     latest.setAttribute('aria-label', count
@@ -998,8 +1006,10 @@ export function mountConversationPage({
     for (let index = s.messages.length - 1; index >= 0; index--) {
       const row = s.messages[index];
       if (row.id <= Math.max(s.readUpTo, attemptedRead)) break;
-      const bottom = messages.get(String(row.id))?.node.getBoundingClientRect().bottom;
-      if (bottom > bounds.top && bottom <= bounds.bottom && !isOwnChatMessage(row)) return row.id;
+      const rect = messages.get(String(row.id))?.node.getBoundingClientRect();
+      const topShown = rect?.top >= bounds.top && rect?.top < bounds.bottom;
+      const bottomShown = rect?.bottom > bounds.top && rect?.bottom <= bounds.bottom;
+      if ((topShown || bottomShown) && !isOwnChatMessage(row)) return row.id;
     }
     return null;
   }
