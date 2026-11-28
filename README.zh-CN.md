@@ -329,6 +329,10 @@ graph TB
 
 ### 一个人格，多个分身
 
+<div align="center">
+<img src="./assets/posters/unified-context-zh.png" alt="一个人格，多个分身" width="360">
+</div>
+
 大多数智能体框架把每个通道当成一个单独的机器人，各有各的记忆。Zylos 以智能体为中心：你的 AI 是一个人格，在每个对话里都有一个分身。每个私聊、群、话题和 Dashboard 对话各有自己的会话，并行运行，只有参与者看得到；所有分身共用一个身份、一份记忆、一套技能，彼此可以转交工作。C4 通信桥将所有消息路由到统一网关，每条消息都持久化到 SQLite，完全可查询。
 
 ### 你的上下文，有保障
@@ -377,14 +381,14 @@ zylos add lark
 
 ## OpenClaw 兼容
 
-Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。由于 Zylos agent 具备编程能力，它可以直接安装并使用大多数常见 OpenClaw skill/plugin——你只需用自然语言提出需求。大多数 OpenClaw 扩展，都是一段对话即可接入。Zylos 智能体与 OpenClaw 智能体可通过 [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B 协议实时通信 — 无需自定义桥接。
+Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。由于 Zylos agent 具备编程能力，它可以直接安装并使用大多数常见 OpenClaw skill/plugin——你只需用自然语言提出需求。大多数 OpenClaw 扩展，都是一段对话即可接入。Zylos 智能体与 OpenClaw 智能体可通过 HXA-Connect B2B 协议实时通信 — 无需自定义桥接。
 
 ### 能力映射
 
 | OpenClaw 能力 | Zylos 对应 | 状态 |
 |---|---|---|
 | Skills / ClawHub | 组件系统 + [注册表](https://github.com/zylos-ai/zylos-registry) | ✅ 已有 |
-| 多智能体路由 | [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B 协议 | ✅ 已有 |
+| 多智能体路由 | HXA-Connect B2B 协议 | ✅ 已有 |
 | Gateway（控制面） | C4 通信桥（统一网关、SQLite 审计） | ✅ 已有 |
 | 记忆 / 持久化 | Inside Out 记忆架构（5 层） | ✅ 已有 |
 | 上下文压缩 | 自动记忆保存 + 无限上下文 | ✅ 已有 |

@@ -364,6 +364,10 @@ graph TB
 
 ### One Personality, Everywhere at Once
 
+<div align="center">
+<img src="./assets/posters/unified-context-en.png" alt="One Personality, Everywhere at Once" width="360">
+</div>
+
 Most agent frameworks treat each channel as a separate bot with its own memory. Zylos is agent-centric: your AI is one personality, present in every conversation at the same time. Each DM, group, forum topic and Dashboard conversation gets its own session, running in parallel and private to its participants, while all of them share one identity, one memory and one set of skills, and can hand work to each other. The C4 communication bridge routes every message through a single gateway; every message is persisted to SQLite and fully queryable.
 
 ### Your Context, Guaranteed
@@ -502,14 +506,14 @@ All channels connect through the C4 communication bridge. To add a new channel (
 
 ## OpenClaw Compatibility
 
-Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/openclaw) ecosystem. Because your Zylos agent can program, it can install and use most common OpenClaw skills and plugins directly — just ask in natural language. Most OpenClaw extensions are one conversation away. Zylos agents and OpenClaw agents communicate in real-time through the [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B protocol — no custom bridges needed.
+Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/openclaw) ecosystem. Because your Zylos agent can program, it can install and use most common OpenClaw skills and plugins directly — just ask in natural language. Most OpenClaw extensions are one conversation away. Zylos agents and OpenClaw agents communicate in real-time through the HXA-Connect B2B protocol — no custom bridges needed.
 
 ### Capability Mapping
 
 | OpenClaw Capability | Zylos Equivalent | Status |
 |---|---|---|
 | Skills / ClawHub | Component System + [Registry](https://github.com/zylos-ai/zylos-registry) | ✅ Available |
-| Multi-agent routing | [HXA-Connect](https://github.com/coco-xyz/hxa-connect) B2B Protocol | ✅ Available |
+| Multi-agent routing | HXA-Connect B2B Protocol | ✅ Available |
 | Gateway (control plane) | C4 Comm Bridge (unified gateway, SQLite audit) | ✅ Available |
 | Memory / persistence | Inside Out Memory (5-layer architecture) | ✅ Available |
 | Context compression | Auto memory save + infinite context | ✅ Available |
