@@ -47,7 +47,8 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
     try { key = JSON.parse(value); } catch { throw dataError('INVALID_ARGS', 'A confirmed deletion target is required'); }
     if (!Array.isArray(key) || JSON.stringify(key) !== value) throw dataError('INVALID_ARGS', 'Invalid confirmed target');
     if (key[0] === 'group' && key.length === 2) { group(key[1]); return key; }
-    if (key[0] === 'draft' && key.length === 3 && typeof key[1] === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key[1]) &&
+    if (key[0] === 'draft' && key.length === 3 &&
+        (key[1] === null || typeof key[1] === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(key[1])) &&
         typeof key[2] === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(key[2])) return key;
     throw dataError('INVALID_ARGS', 'Invalid confirmed target');
   }
@@ -60,11 +61,14 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
       throw dataError('DELETION_PREVIEW_STALE', 'The previewed messages no longer exist; preview deletion again');
     }
   }
-  function draft(c, localId, targetKey) {
+  function draft(c, localId, targetKey, resuming = false) {
     const key = target(targetKey);
     if (key[0] !== 'draft' || key[2] !== localId) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Draft target does not match');
-    const namespace = get(c, "SELECT namespace FROM channel_namespaces WHERE component_name='dashboard'")?.namespace;
-    if (namespace !== key[1]) throw dataError('DELETION_PREVIEW_STALE', 'The conversation namespace changed');
+    const namespace = get(c, "SELECT namespace FROM channel_namespaces WHERE component_name='dashboard'")?.namespace ?? null;
+    // An unrelated first send can bind Dashboard after the local draft was
+    // removed. The participant rechecks local ownership when resuming.
+    if (namespace !== key[1] && !(resuming && key[1] === null)) throw dataError('DELETION_PREVIEW_STALE', 'The conversation namespace changed');
+    if (namespace === null) return;
     const name = `${namespace}:${localId}`;
     if (get(c, 'SELECT 1 FROM conversations WHERE session_group=? LIMIT 1', name) || get(c, 'SELECT 1 FROM group_heads WHERE session_group=?', name)) throw dataError('DRAFT_BECAME_ACTIVE', 'The draft received a message');
   }
@@ -81,7 +85,7 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
       const row = audit(c, operationId);
       if (!row || row.status !== 'started') throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Deletion operation is not active');
       if (row.session_group !== null) owned(c, row.session_group, operationId);
-      else draft(c, row.draft_local_id, row.target_key);
+      else draft(c, row.draft_local_id, row.target_key, true);
       run(c, 'UPDATE group_deletion_audit SET cleanup_attempts=cleanup_attempts+1 WHERE operation_id=?', operationId);
     }),
     retractDeletionCleanup: operationId => write(c => {
@@ -95,7 +99,7 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
       if (before && (before.session_group !== null || before.draft_local_id !== localId)) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Operation belongs to another target');
       if (before?.status === 'done') return decode(before);
       if (before && (before.target_key !== targetKey || before.cutoff_id !== cutoffId)) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Confirmed deletion boundary does not match');
-      draft(c, localId, targetKey);
+      draft(c, localId, targetKey, Boolean(before));
       boundary(c, targetKey, cutoffId);
       if (get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'")) throw dataError('TRANSITION_OPEN', 'Mode transition is in progress');
       const active = get(c, "SELECT * FROM group_deletion_audit WHERE target_key=? AND status='started'", targetKey);
@@ -114,7 +118,7 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
       // Another caller may have cleaned files after this caller marked its
       // attempt. Recheck durable count confidence under the final writer lock.
       const countsEstimated = row.cleanup_attempts > 1;
-      draft(c, localId, row.target_key);
+      draft(c, localId, row.target_key, true);
       if (get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'")) throw dataError('TRANSITION_OPEN', 'Mode transition is in progress');
       const removed = cleanupNow(cleanup, c), n = amounts({ ...counts, ...removed });
       run(c, "UPDATE group_deletion_audit SET status='done',completed_at=?,deleted_messages=0,deleted_attachments=?,deleted_files=?,counts_estimated=? WHERE operation_id=?", seconds(), n.attachments, n.files, Number(countsEstimated), operationId);

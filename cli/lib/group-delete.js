@@ -15,7 +15,7 @@ import { ownedPath } from '../../skills/comm-bridge/scripts/owned-path.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 
 export const groupDeletionCliPath = fileURLToPath(new URL('./group-delete-cli.js', import.meta.url));
-const error = (code, message) => Object.assign(new Error(message), { code });
+const error = (code, message, status) => Object.assign(new Error(message), { code, status });
 
 function targetOf(value) {
   if (typeof value === 'string') value = { sessionGroup: value };
@@ -61,8 +61,13 @@ export function createGroupDeletion({
   async function open() {
     if (!database) {
       const file = path.join(zylosDir, 'comm-bridge', 'c4.db');
-      if (!fs.existsSync(file)) throw error('GROUP_DELETE_CORE_UNAVAILABLE', 'Core database is unavailable');
-      database = new Database(file);
+      const unavailable = () => error('GROUP_DELETE_CORE_UNAVAILABLE', 'Core database is unavailable', 503);
+      if (!fs.existsSync(file)) throw unavailable();
+      try { database = new Database(file, { fileMustExist: true }); }
+      catch (cause) {
+        if (!cause.code?.startsWith('SQLITE_CANTOPEN')) throw cause;
+        throw unavailable();
+      }
       try {
         guardDatabase(database, schema);
         database.pragma('journal_mode = WAL');

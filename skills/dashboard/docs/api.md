@@ -731,6 +731,10 @@ Schedule `nextRunAt`, `lastRunAt`, `updatedAt`, history `executedAt`/`completedA
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
 | `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId}` from the preview. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
 
+Draft deletion preview and confirmation return HTTP 503 with
+`GROUP_DELETE_CORE_UNAVAILABLE` if the Core database cannot be opened. An
+unsent draft can be deleted before Dashboard has a Core namespace binding.
+
 A Dashboard reply sent through the agent's `<conversation-id>|msg:<id>`
 route carries a `quote` object in message history when a newer owner message
 in that conversation arrived before the reply. The object has `id`,
