@@ -2465,6 +2465,7 @@ async function changeLocalAvatar(file) {
   if (remoteIsReadOnly()) return;
   const url = settingsAvatarUrl();
   const { viewingRemote: remote } = viewedMachine();
+  const name = viewedAgentName();
   const has = typeof settingsMachineAvatar(remote).version === 'string';
   const title = remote ? (has ? 'wb.settings.fleet.avatarChange' : 'wb.settings.fleet.avatarUpload')
     : has ? 'wb.settings.fleet.avatarChangeTitle' : 'wb.settings.fleet.avatarUploadTitle';
@@ -2475,12 +2476,12 @@ async function changeLocalAvatar(file) {
     const resp = await fetch(url, { method: 'PUT', headers: { 'Content-Type': blob.type }, body: blob });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(fleetManageError(data.error?.code ?? data.error, t('fleet_manage.save_failed')));
-    avatars.put(url, data.avatar_version, blob);
-    if (url !== settingsAvatarUrl()) return;
-    const row = remote ? null : localFleetRow();
+    const current = url === settingsAvatarUrl();
+    const row = remote ? state.fleet?.items?.find(agent => !agent.self && agent.name === name) : localFleetRow();
     if (row) row.avatar_version = data.avatar_version;
-    if (state.dashboardState?.agent) state.dashboardState.agent.avatar_version = data.avatar_version;
-    renderIdentityChrome();
+    if (current && state.dashboardState?.agent) state.dashboardState.agent.avatar_version = data.avatar_version;
+    avatars.put(url, data.avatar_version, blob);
+    if (!current) return;
     fleetManageStatus(t('fleet_manage.saved'), 'success', '#fleet-avatar-view');
     refreshFleet().catch(() => {});
   } catch (err) {
