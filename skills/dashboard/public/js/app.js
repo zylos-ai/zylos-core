@@ -2110,11 +2110,7 @@ function enterRemoteAgent(name, { push = true } = {}) {
   connectSse();
   showAgentDetail({ navigation: false });
   const targetKey = observerTargetKey();
-  if (push) {
-    const settings = activeTabName() === 'settings';
-    window.history.pushState({ remoteAgent: name }, '', api(`${remotePrefix()}/${settings ? 'settings' : ''}`));
-    if (settings) activateTab('settings');
-  }
+  if (push) window.history.pushState({ remoteAgent: name }, '', api(`${remotePrefix()}/`));
   return Promise.allSettled([refreshViewedMachineAccess(name), refreshAll(), refreshObserverStatus({ quiet: true })]).then(() => {
     if (observerTargetKey() !== targetKey) return;
     if (activeTabName() === 'trends') refreshUsage();
@@ -2128,12 +2124,8 @@ function exitRemoteAgent({ push = true } = {}) {
   state.remoteAgent = null;
   resetAgentData();
   connectSse();
-  if (push && activeTabName() === 'settings') {
-    activateTab('settings', true);
-  } else {
-    showFleetView({ navigation: false });
-    if (push) window.history.pushState({ tab: 'overview' }, '', api('/'));
-  }
+  showFleetView({ navigation: false });
+  if (push) window.history.pushState({ tab: 'overview' }, '', api('/'));
   return Promise.allSettled([refreshAll(), refreshObserverStatus({ quiet: true })]);
 }
 
@@ -2195,7 +2187,7 @@ function initFleetMode() {
         if (activeTabName() !== 'overview') activateTab('overview', true);
       },
       onRemote: name => {
-        if (activeTabName() !== 'settings' && activeTabName() !== 'overview') activateTab('overview');
+        if (activeTabName() !== 'overview') activateTab('overview');
         return enterRemoteAgent(name);
       },
       onGroup: target => openFleetGroup(target), onProblems: target => openFleetGroup(target, { list: true }),
