@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveAllowedMemoryPath } from './self-write.js';
+import { CORRECTIONS_PATH } from './dream-corrections.js';
 
 const string = { type: 'string' };
 const positive = { type: 'integer', minimum: 1 };
@@ -20,7 +21,8 @@ export const DREAM_READ_TOOLS = [
   }, ['pattern']),
 ];
 
-const allowed = relative => relative === '' || relative.split('/').every(part => part && !part.startsWith('.'));
+const allowed = relative => relative === '' || (relative !== CORRECTIONS_PATH &&
+  relative.split('/').every(part => part && !part.startsWith('.')));
 const maxMatches = 100;
 const maxLine = 4000;
 
@@ -33,6 +35,7 @@ export function readDreamTool(root, name, input) {
     for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue;
       const child = path.join(target, entry.name);
+      if (!allowed(relative(child))) continue;
       if (entry.isFile()) yield child;
       else if (entry.isDirectory()) yield* files(child);
     }

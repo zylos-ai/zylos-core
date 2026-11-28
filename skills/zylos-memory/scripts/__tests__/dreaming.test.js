@@ -6,7 +6,7 @@ import path from 'node:path';
 import { runDream } from '../dream.js';
 import { dreamLock } from '../dream-lock.js';
 import { createMemoryEditor } from '../memory-mcp-server.js';
-import { candidatePages, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
+import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
 import { createPage, rebuild } from '../reference-index.js';
 import { parseDreamResult } from '../dream-results.js';
 import { ruleReviewMaterial } from '../dream-rule-review.js';
@@ -27,7 +27,7 @@ const message = (id, content) => ({ id, content, direction: 'out', timestamp: '2
 const raw = (group, rows) => ({ group, rows });
 const responses = groups => JSON.stringify({ groups: groups.map(group => ({ group, summary: `Summary of ${group}`, items: [] })) });
 const empty = { diary: '', rule_candidates: [], pages_changed: [], pages_created: [], skipped: [] };
-const ruleItem = (text, source, c4_ids) => ({ type: 'rule', topic: 'Fixtures', text, source, owner: true, c4_ids });
+const ruleItem = (text, source, c4_ids) => ({ about: 'work', matter: 'Fixtures', facets: ['lesson'], reusable: true, from: 'owner', text, source, c4_ids });
 const ruleCandidate = (text, source, c4_ids) => ({ text, source, c4_ids, owner_stated: true, destination: 'rules' });
 const tidy = { merged: [], uncertain: [], read_not_merged: [], status_changes: [] };
 
@@ -41,7 +41,7 @@ function fakeDatabase(conversations) {
 
 test('run records keep the stats contract on success and failure', async t => {
   const extraction = JSON.stringify({ groups: [{ group: 'origin', summary: 'Summary',
-    items: [{ type: 'diary', topic: '记录', text: 'Today', owner: false, source: 'C4 #1' }] }] });
+    items: [ruleItem('Today', 'C4 #1', [1])] }] });
   const merge = JSON.stringify({ ...empty, pages_changed: ['existing.md'], pages_created: ['new.md'],
     skipped: [{ item: 'diary', why: 'duplicate' }] });
   const tools = { toolCalls: 2, toolResultBytes: 17, maxToolResultBytes: 11 };
@@ -250,7 +250,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(controls.length, 1);
   const materialPath = 'activity-monitor/memory-dreaming/2026-11-30/rule-review.json';
   assert.deepEqual(controls[0].slice(0, 2), ['enqueue', '--content']);
-  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidates\./);
+  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 personality/);
   assert.ok(controls[0][2].includes(path.join(root, materialPath)));
   assert.match(controls[0][2], /zylos-memory/);
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
@@ -348,7 +348,7 @@ test('candidate search ranks shared identifiers by rarity and ignores ordinary n
   pages.push({ relative: 'numbers.md', text: '# Page\n\n2026-11-28 11:30 2 24 v2 5m 24h' });
   const search = candidatePages(pages);
   assert.deepEqual(search({
-    topic: '#1638 ZYLO-397',
+    matter: '#1638 ZYLO-397',
     text: 'beta.17 2442 8ed23d0 2026-11-28 11:30 2 24 v2 5m 24h',
     source: 'v0.8.2',
   }), [
@@ -462,4 +462,133 @@ test('notes that do not shorten the text stop condensing the page and leave it u
   assert.ok(labels.length > 1);
   assert.ok(labels.every(label => label === 'Body'));
   assert.equal(read(`memory/${ref}`), original);
+});
+
+test('first-stage schema accepts work, agent and owner items and rejects missing fields or facets', () => {
+  const work = ruleItem('Check the final fixture', 'C4 #1', [1, 2]);
+  const agent = { about: 'agent', matter: '', error_type: 'Verify writes', from: 'other',
+    text: '“Read it back” — skipped verification', source: 'C4 #1' };
+  const owner = { about: 'owner', matter: '', text: 'Verify writes — “read it back”', source: 'C4 #1' };
+  const groups = [{ group: 'origin', ids: [1] }];
+  const parse = items => parseDreamResult('stage1', JSON.stringify({ groups: [
+    { group: 'origin', summary: 'Verified a fixture', items },
+  ] }), groups).groups[0].items;
+  assert.deepEqual(parse([work, agent, owner]), [{ ...work, c4_ids: [1] }, agent, owner]);
+  assert.throws(() => parse([{ ...work, facets: [] }]), /facets.*must not be empty/);
+  assert.throws(() => parse([{ ...work, reusable: undefined }]), /reusable/);
+  assert.throws(() => parse([{ ...agent, error_type: undefined }]), /error_type/);
+  assert.throws(() => parse([{ ...owner, source: undefined }]), /source/);
+});
+
+test('a reusable work lesson contributes to both project pages and rule review', t => {
+  const { root } = fixture(t);
+  const lesson = { ...ruleItem('Check the final fixture', 'C4 #1', [1]), from: 'other' };
+  const input = stageTwoInput(root, '2026-11-27', [{ group: 'origin', summary: 'Verified a fixture', items: [lesson] }]);
+  assert.match(input, /^- \[project\] Fixtures: Check the final fixture \(C4 #1\)$/m);
+  assert.match(input, /^- \[rule, from=other\] Fixtures: Check the final fixture \(C4 #1\) c4_ids: \[1\]$/m);
+});
+
+test('corrections commit after coverage, prune older dates and review types observed on a new second date', async t => {
+  const { root, read, write } = fixture(t);
+  const ledger = 'memory/reference/corrections.jsonl';
+  const patterns = 'users/howard/thinking-patterns.md';
+  const recurring = { type: 'Verify writes', date: '2026-11-25', text: '“Read it back”', source: 'C4 #91' };
+  const expired = { ...recurring, type: 'Expired', date: '2026-09-27' };
+  const boundary = { ...recurring, type: 'Boundary', date: '2026-09-28' };
+  const sameDate = { ...recurring, type: 'Existing dates', date: '2026-11-27' };
+  const earlierDate = { ...sameDate, date: '2026-11-24' };
+  const prior = [recurring, expired, boundary, earlierDate, sameDate].map(record => JSON.stringify(record) + '\n').join('');
+  write(ledger, prior);
+  write('memory/references.md', '## Active IDs\n- Owner: Howard (fixture owner)\n');
+  const correction = { about: 'agent', matter: '', error_type: recurring.type, from: 'owner',
+    text: '“Check the published version” — reported before verifying', source: 'C4 #1' };
+  const single = { ...correction, error_type: 'Use precise dates' };
+  const alreadyCountedDate = { ...correction, error_type: sameDate.type };
+  const db = fakeDatabase([raw('origin', [message(1, 'Correction fixture')])]);
+  const checkpoint = db.createCheckpoint;
+  db.createCheckpoint = (...args) => {
+    assert.equal(read(ledger), prior, 'coverage advances before the ledger is replaced');
+    return checkpoint(...args);
+  };
+  const controls = [], notices = [];
+  const launch = (date, merge) => runDream({ root, config: { memory_tidy_weekday: 2 }, date, timezone: 'Asia/Singapore',
+    database: () => db, send: text => notices.push(text),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => ({ stage, token }) => stage === 'stage1' ? JSON.stringify({ groups: [
+      { group: 'origin', summary: 'Correction fixture', items: [correction, single, single, alreadyCountedDate] },
+    ] }) : merge(token),
+  });
+  const failed = await launch('2026-11-27', () => { throw new Error('Stage two failed'); });
+  assert.equal(failed.failed, true);
+  assert.equal(db.getCoverageEnd('origin'), 0);
+  assert.equal(read(ledger), prior);
+  assert.equal(controls.length, 0);
+
+  const originalPatterns = [
+    '## 1. Read the actual output', '', 'Existing body.', '',
+    '## 2. Historical entry', '', '**Reinforced (Day 2)**: Old problem.', '',
+    '**Related patterns:**', '- #800 (Old dangling reference)', '',
+  ].join('\n');
+  write('memory/' + patterns, originalPatterns);
+  const recovered = await launch('2026-11-28', async token => {
+    const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root });
+    const edit = (expected, replacement) => editor({ token, op: 'edit', path: patterns, expected, replacement });
+    const malformed = '- **Reinforced (2026-11-27, Day 2)**: Added evidence.';
+    assert.equal((await edit('Existing body.', 'Existing body.\n\n' + malformed)).ok, true);
+    const anchor = '- #800 (Old dangling reference)\n';
+    const newEntry = [
+      '## 3. Verify writes— 「read it back」', '', '**Reinforcing event**: New evidence.', '',
+      '**Related patterns:**', '- #999 (Missing entry) — applies here',
+      '- Connects to Historical entry', '- See other branches', '- Read the actual output — similar',
+      '- #1 (Read the actual output) — supports this method', '- Whitelist over blacklist',
+      '- Contrast with accepting the narrower fix', '- Contrasts with settling for a workaround',
+      '- See Issue #687 and PR #12', '',
+    ].join('\n');
+    assert.equal((await edit(anchor, anchor + '\n' + newEntry)).ok, true);
+    assert.equal(read('memory/' + patterns), originalPatterns.replace('Existing body.', 'Existing body.\n\n' + malformed)
+      + '\n' + newEntry);
+    return 'invalid stage-two JSON after tool edits';
+  });
+  assert.equal(recovered.failed, false);
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  const dated = ({ error_type: type, text, source }) => ({ type, date: '2026-11-27', text, source });
+  assert.deepEqual(read(ledger).trim().split('\n').map(line => JSON.parse(line)),
+    [boundary, earlierDate, sameDate, dated(single), dated(alreadyCountedDate)]);
+  assert.equal(controls.length, 1);
+  const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/rule-review.json'));
+  assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);
+  assert.deepEqual(material.candidates, []);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0], [
+    '记忆做梦更新了你的思维模式。',
+    'Memory dreaming updated your thinking patterns.',
+    'Added: 3. Verify writes— 「read it back」',
+    'Format check: 2 Reinforced header off format (#1, #3); 3 Related reference without #N (#3); 1 dangling reference (#3)',
+  ].join('\n'));
+  assert.match(notices[1], /invalid second-stage result/);
+});
+
+test('review approval setting selects the instructions and owner routing fields', async t => {
+  for (const skip of [undefined, false, true]) {
+    const { root, read } = fixture(t);
+    const controls = [];
+    const rule = ruleItem('Check the final fixture', 'C4 #1', [1]);
+    const config = { alert_target: 'telegram:fixture-owner' };
+    if (skip !== undefined) config.memory_dream_skip_owner_approval = skip;
+    const result = await runDream({ root, config, date: '2026-11-23', timezone: 'Asia/Singapore',
+      database: () => fakeDatabase([raw('origin', [message(1, rule.text)])]), send: () => {},
+      enqueue: args => { controls.push(args); return { ok: true }; },
+      newModel: () => ({ stage }) => stage === 'stage1' ? JSON.stringify({ groups: [
+        { group: 'origin', summary: 'Reusable rule fixture', items: [rule] },
+      ] }) : JSON.stringify({ ...empty, rule_candidates: [ruleCandidate(rule.text, rule.source, rule.c4_ids)] }),
+    });
+    assert.equal(result.failed, false);
+    assert.equal(controls.length, 1);
+    const instructions = skip ? 'dream-review-automatic.md' : 'dream-rule-review.md';
+    assert.ok(controls[0][2].includes(`references/${instructions}`));
+    const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/rule-review.json'));
+    const route = { channel: 'telegram', endpoint: 'fixture-owner' };
+    assert.deepEqual(material.askOwnerVia, skip ? undefined : route);
+    assert.deepEqual(material.notifyOwnerVia, skip ? route : undefined);
+  }
 });

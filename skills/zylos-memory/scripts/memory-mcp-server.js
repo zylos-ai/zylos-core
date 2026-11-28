@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { memoryError } from './sync-cli.js';
 import { resolveAllowedMemoryPath, applyFragmentLocked, isSelfPath } from './self-write.js';
 import { dreamLock } from './dream-lock.js';
+import { CORRECTIONS_PATH } from './dream-corrections.js';
 import { DREAM_READ_TOOLS, readDreamTool } from './dream-read-tools.js';
 import { PAGE_FILENAME_GUIDANCE, pagePath } from './reference-index.js';
 
@@ -54,7 +55,7 @@ export function createMemoryEditor(env = process.env, { fragment = applyFragment
         };
         const resolved = resolveAllowedMemoryPath({ root: dreamRoot, path: input.path, allowed: candidate => {
           if (legacy(candidate)) throw memoryError('LEGACY_READ_ONLY', 'Legacy memory paths are read-only');
-          if (!isSelfPath(candidate)) return false;
+          if (!isSelfPath(candidate) || candidate === CORRECTIONS_PATH) return false;
           if (input.op === 'create' && /^reference\/(projects|decisions)\//.test(candidate) &&
               !pagePath(candidate) && !pagePath(candidate, true)) {
             throw memoryError('PATH_NOT_ALLOWED', PAGE_FILENAME_GUIDANCE);

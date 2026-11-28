@@ -3,15 +3,18 @@ const boolean = { type: 'boolean' };
 const oneOf = (...values) => ({ type: 'string', enum: values });
 const array = items => ({ type: 'array', items });
 const c4Ids = array({ type: 'integer' });
-const extractionFields = { topic: string, text: string, owner: boolean, source: string };
+const extractionFields = { matter: string, text: string, source: string };
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 
 export const DREAM_RESULT_SCHEMAS = {
   stage1: object({ groups: array(object({
     group: string, summary: { ...string, minLength: 1, maxLength: 600 },
     items: array({ anyOf: [
-      object({ type: oneOf('project', 'decision', 'diary'), ...extractionFields }),
-      object({ type: oneOf('rule'), ...extractionFields, c4_ids: c4Ids }),
+      object({ about: oneOf('work'), ...extractionFields,
+        facets: { ...array(oneOf('outcome', 'decision', 'lesson')), minItems: 1 },
+        reusable: boolean, from: oneOf('owner', 'other', 'agent'), c4_ids: c4Ids }),
+      object({ about: oneOf('agent'), ...extractionFields, error_type: { ...string, minLength: 1 }, from: oneOf('owner', 'other') }),
+      object({ about: oneOf('owner'), ...extractionFields }),
     ] }),
   })) }),
   stage2: object({
@@ -31,8 +34,8 @@ export const DREAM_RESULT_SCHEMAS = {
 
 function validate(schema, value, location) {
   if (schema.anyOf) {
-    const variant = schema.anyOf.find(option => option.properties.type.enum.includes(value?.type));
-    if (!variant) throw new Error(`${location}.type must be project, decision, diary or rule`);
+    const variant = schema.anyOf.find(option => option.properties.about.enum.includes(value?.about));
+    if (!variant) throw new Error(`${location}.about must be work, agent or owner`);
     validate(variant, value, location);
     return;
   }
@@ -44,6 +47,7 @@ function validate(schema, value, location) {
   }
   if (schema.type === 'array') {
     if (!Array.isArray(value)) throw new Error(`${location} must be an array`);
+    if (value.length < (schema.minItems ?? 0)) throw new Error(`${location} must not be empty`);
     for (const [index, item] of value.entries()) validate(schema.items, item, `${location}[${index}]`);
     return;
   }
@@ -69,7 +73,7 @@ export function parseDreamResult(stage, answer, batchGroups) {
     for (const { group, items } of result.groups) {
       const allowed = allowedByGroup.get(group);
       for (const item of items) {
-        if (item.type === 'rule') item.c4_ids = item.c4_ids.filter(id => allowed.has(id));
+        if (item.about === 'work') item.c4_ids = item.c4_ids.filter(id => allowed.has(id));
       }
     }
   }

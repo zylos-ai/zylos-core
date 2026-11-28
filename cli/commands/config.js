@@ -159,6 +159,9 @@ async function setConfig(key, value) {
   if (Object.hasOwn(calendarLimit, key) && (!/^\d+$/.test(value) || Number(value) > calendarLimit[key])) {
     throw Object.assign(new Error(`${key} must be an integer from 0 to ${calendarLimit[key]}`), { code: 'CONFIG_VALUE_INVALID' });
   }
+  if (key === 'memory_dream_skip_owner_approval' && !['true', 'false'].includes(value)) {
+    throw Object.assign(new Error(`${key} must be true or false`), { code: 'CONFIG_VALUE_INVALID' });
+  }
   // Validate allowed values
   if (ALLOWED_VALUES[key] && !ALLOWED_VALUES[key].includes(value)) {
     console.error(red(`Invalid value for "${bold(key)}": ${value}`));
@@ -166,7 +169,7 @@ async function setConfig(key, value) {
     process.exit(1);
   }
 
-  const result = updateZylosConfigLocked({ set: { [key]: value } });
+  const result = updateZylosConfigLocked({ set: { [key]: key === 'memory_dream_skip_owner_approval' ? value === 'true' : value } });
   const oldValue = result.previous[key];
   console.log(`${bold(key)} = ${cyan(value)}${oldValue !== undefined ? ` ${dim(`(was: ${oldValue})`)}` : ''}`);
 
@@ -190,7 +193,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', ...Object.values(DREAM_SETTING_KEYS)]);
+const UNSETTABLE = new Set(['alert_target', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS)]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);
