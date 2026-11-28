@@ -1,4 +1,4 @@
-import { readZylosConfigOrThrow } from './local-config.js';
+import { readNoticeConfig, renderNotice } from './notice-language.js';
 import { NOTICE_TEMPLATES } from './status-notice-catalog.js';
 
 const DEFAULTS = {
@@ -87,7 +87,12 @@ function formatResetTime(resetAt, requestedZone) {
 }
 
 // Configuration is trusted operator input. Runtime error text is never rendered.
-export function messageForStatus({ health, reason, noticeCode, resetAt, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config = readZylosConfigOrThrow().statusNotices ?? {}) {
+export function messageForStatus({ health, reason, noticeCode, resetAt, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config, language) {
+  if (language === undefined || config === undefined) {
+    const current = readNoticeConfig();
+    if (config === undefined) config = current.statusNotices;
+    if (language === undefined) language = current.language;
+  }
   config = config && typeof config === 'object' ? config : {};
   const category = Object.hasOwn(DEFAULTS, noticeCode) ? noticeCode : Object.hasOwn(DEFAULTS, health) ? health : 'unavailable';
   const mode = context === 'repeated_failure' && Object.hasOwn(REPEATED_FAILURE_TEMPLATES, noticeCode) ? 'repeated_failure'
@@ -102,11 +107,12 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
   if (code === 'quota_exhausted_reset' && !resetText) code = 'quota_exhausted';
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
-  return ['zh','en'].map(locale => {
+  return renderNotice(locale => {
     if (mode === 'repeated_failure') {
       const render = (id, values) => {
         const override = config.templates?.repeated_failure?.[id]?.[locale];
         const text = validText(override, 2000) ? override.trim() : REPEATED_FAILURE_TEMPLATES[id][locale];
+        if (!text) return undefined;
         return text.replace(/\{(group|count|reason|others|code|seconds|runtime|oldestAt)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
       };
       const values = { group, count, others, runtime, oldestAt: oldestText };
@@ -116,8 +122,14 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
           ? render('could_not_restart_timeout', { seconds: reason.seconds })
           : render('could_not_restart_launch_error', { code: reason?.code ?? 'unknown' });
       }
+      if (noticeCode === 'could_not_restart' && !values.reason) return undefined;
       let body = render(noticeCode, values);
-      if (noticeCode === 'could_not_restart' && others >= 1) body += (locale === 'en' ? ' ' : '') + render('could_not_restart_others', values);
+      if (!body) return undefined;
+      if (noticeCode === 'could_not_restart' && others >= 1) {
+        const other = render('could_not_restart_others', values);
+        if (!other) return undefined;
+        body += (locale === 'zh' ? '' : ' ') + other;
+      }
       return `[${brand}] ${body}`;
     }
     const override = config.templates?.[mode]?.[code || category]?.[locale];
@@ -125,9 +137,13 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
       : code ? NOTICE_TEMPLATES[code][locale] : (mode === 'failure' ? FAILURE_REASONS : DEFAULTS)[category][locale];
     const safeOverride = validText(override,2000) &&
       (!override.includes('{resetAt}') || (code === 'quota_exhausted_reset' && resetText));
+    const suffix = SUFFIXES[mode]?.[locale];
+    if (!safeOverride && (!description || (mode !== 'capacity' && !suffix))) return undefined;
     const body = safeOverride ? override.trim() : mode === 'capacity' ? description
-      : `${description}${locale === 'en' ? ' ' : ''}${SUFFIXES[mode][locale]}`;
+      : `${description}${locale === 'zh' ? '' : ' '}${suffix}`;
     const rendered = code === 'quota_exhausted_reset' ? body.replaceAll('{resetAt}',resetText) : body;
     return `[${brand}] ${rendered}`;
-  }).join('\n');
+  }, { language });
 }
+
+export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];

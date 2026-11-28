@@ -1,3 +1,4 @@
+import { NOTICE_LANGUAGES, resolveNoticeLanguage } from '../../../comm-bridge/scripts/notice-language.js';
 import { handleCoreAction } from './core-actions.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -64,6 +65,10 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       messageKey: 'result.runtime_upgrade_unsupported' };
   }
 
+  if (action === 'set-notice-language' && !resolveNoticeLanguage(body?.language)) {
+    return { ok: false, error: 'invalid_notice_language', status: 400 };
+  }
+
   // Timezone restarts act only on the explicitly confirmed remaining services;
   // immediate partial-failure retries must reach fresh discovery.
   if (action !== 'restart-timezone-services' && isDuplicate(action, body)) {
@@ -83,6 +88,7 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
+      case 'set-notice-language': result = setNoticeLanguage(body.language, zylosDir); break;
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
       case 'set-dream-model': result = setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = setDreamSetting(reqId, 'effort', body, zylosDir); break;
@@ -242,6 +248,16 @@ async function setThreshold(reqId, body, config, zylosDir) {
   }
 }
 
+function setNoticeLanguage(language, zylosDir) {
+  const configFile = path.join(zylosDir, '.zylos/config.json');
+  try {
+    updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update: { set: { language } } });
+    return { ok: true, language };
+  } catch (error) {
+    return { ok: false, error: 'set_failed', message: error.message };
+  }
+}
+
 async function setSessionHotTtl(reqId, body, zylosDir) {
   const configFile = path.join(zylosDir, '.zylos/config.json');
   const current = readConfigStrict(configFile);
@@ -331,6 +347,8 @@ export function getActionsMeta(config) {
     model_threshold_max,
     new_session_threshold: newSessionThreshold,
     session_hot_ttl: resolveSessionHotTtl(config),
+    notice_language: { language: resolveNoticeLanguage(config.language),
+      options: Object.entries(NOTICE_LANGUAGES).map(([code, label]) => ({ code, label })) },
     catalog_strict: catalog?.strict ?? null,
     dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
   };

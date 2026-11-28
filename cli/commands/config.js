@@ -6,10 +6,12 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
  *   zylos config                  Show all config
  *   zylos config get <key>        Get a config value
  *   zylos config set <key> <val>  Set a config value
+ *   zylos config unset language  Restore legacy system notification wording
  *   zylos config unset alert_target  Remove the alert target (alerts go to the Origin conversation)
  *   zylos config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
  */
 
+import { NOTICE_LANGUAGES } from '../../skills/comm-bridge/scripts/notice-language.js';
 import { readZylosConfigOrThrow, updateZylosConfigLocked } from '../lib/config.js';
 import { DREAM_SETTING_KEYS, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
 import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName } from '../lib/runtime/index.js';
@@ -25,6 +27,7 @@ const SIDE_EFFECTS = {
 /** Allowed values per key (for validation) */
 const ALLOWED_VALUES = {
   protocol: ['http', 'https'],
+  language: Object.keys(NOTICE_LANGUAGES),
 };
 
 /**
@@ -193,7 +196,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS)]);
+const UNSETTABLE = new Set(['alert_target', 'language', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS)]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);

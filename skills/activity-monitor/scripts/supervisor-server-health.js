@@ -1,3 +1,5 @@
+import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
+
 /** Where alerts go when the owner has set no other destination: the pinned Origin conversation in Dashboard. */
 export const DEFAULT_ALERT_DESTINATION = Object.freeze({ channel: 'dashboard', endpoint: 'origin' });
 
@@ -38,7 +40,11 @@ export class SupervisorServerHealth {
     // First alert after 60 seconds, then at most once every thirty minutes.
     if (now - episode.since >= 60000 && (episode.lastAlert === null || now - episode.lastAlert >= 1800000)) {
       episode.lastAlert = now;
-      await this.notify(`tmux observation has been unavailable for ${Math.floor((now - episode.since) / 1000)} seconds. Sessions remain unconfirmed.`);
+      const seconds = Math.floor((now - episode.since) / 1000);
+      await this.notify(renderProgramNotice({
+        zh: `已连续 ${seconds} 秒无法观测 tmux，会话状态仍待确认。`,
+        en: `tmux observation has been unavailable for ${seconds} seconds. Sessions remain unconfirmed.`,
+      }, { legacy: ['en'] }));
     }
     return { status: 'unavailable' };
   }

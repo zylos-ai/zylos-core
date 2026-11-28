@@ -255,7 +255,9 @@ async function condensePage({ root, date, relative, condense, mutate }) {
     }
     condensed = await condense([...lead, `Body size limit: ${budget} bytes in UTF-8 (a Chinese character takes 3 bytes)`,
       ...pageHeader, ...content].join('\n'), bodyCheck(budget));
-  } catch (error) { return `Unable to condense ${page.relative}: ${error.message}`; }
+  } catch (error) {
+    return { zh: `无法精简 ${page.relative}：${error.message}`, en: `Unable to condense ${page.relative}: ${error.message}` };
+  }
   let changed = false;
   await mutate(() => {
     let current = null;
@@ -263,13 +265,26 @@ async function condensePage({ root, date, relative, condense, mutate }) {
     if (current !== page.text) { changed = true; return; }
     publishReferenceFile(pageFile(root, page.relative), `${header}\n\n${condensed}\n`);
   });
-  return changed ? `Unable to condense ${page.relative}: the page changed while it was being condensed` : null;
+  return changed ? {
+    zh: `无法精简 ${page.relative}：页面在精简过程中发生了变化`,
+    en: `Unable to condense ${page.relative}: the page changed while it was being condensed`,
+  } : null;
 }
 
-export async function tidyReference({ root, date, call, condense, repair, mutate, stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 } }) {
+export function unparsableHeaderWarning(file) {
+  return { zh: `无法解析引用页页头：${file}`, en: `Unparsable reference header: ${file}` };
+}
+
+export async function tidyReference({ root, date, call, condense, repair, mutate,
+  stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 } }) {
   const starting = pageCatalog(root, indexes(root));
   const stale = starting.filter(page => page.Status === 'active' && old(page, date));
   const errors = [];
+  const warn = text => errors.push(text);
+  const archiveWarning = (relative, error) => warn({
+    zh: `无法归档 ${relative}：${error.code ?? error.message}`,
+    en: `Unable to archive ${relative}: ${error.code ?? error.message}`,
+  });
   const input = [
     ...indexes(root).map(index => index.content),
     '## Active pages older than 30 days',
@@ -279,13 +294,15 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
   ].join('\n');
   let result;
   try { result = await call(input); }
-  catch (error) { errors.push(`Weekly memory tidy failed: ${error.message}`); }
-  errors.push(...(await repair()).map(file => `Unparsable reference header: ${file}`));
+  catch (error) {
+    warn({ zh: `每周记忆整理失败：${error.message}`, en: `Weekly memory tidy failed: ${error.message}` });
+  }
+  for (const file of await repair()) warn(unparsableHeaderWarning(file));
   await mutate(() => {
     for (const { keep, archive } of result?.merged ?? []) {
       if (!pagePath(keep) || !pagePath(archive) || keep === archive || keep.split('/')[1] !== archive.split('/')[1] ||
           !fs.existsSync(pageFile(root, keep)) || !fs.existsSync(pageFile(root, archive))) {
-        errors.push(`Invalid merged page pair: ${keep} / ${archive}`);
+        warn({ zh: `无效的合并页配对：${keep} / ${archive}`, en: `Invalid merged page pair: ${keep} / ${archive}` });
         continue;
       }
       const file = pageFile(root, archive);
@@ -297,7 +314,7 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
         stats.merged++;
         stats.archived++;
       } catch (error) {
-        errors.push(`Unable to archive ${archive}: ${error.code ?? error.message}`);
+        archiveWarning(archive, error);
       }
     }
     for (const { kind, pages } of indexes(root)) for (const page of pages) {
@@ -307,7 +324,7 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
       try {
         movePage(root, relative, false, { rebuildIndex: false });
         stats.archived++;
-      } catch (error) { errors.push(`Unable to archive ${relative}: ${error.code ?? error.message}`); }
+      } catch (error) { archiveWarning(relative, error); }
     }
     rebuild(root);
   });
@@ -320,7 +337,7 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
       if (outcome === null) stats.condensed++;
       else if (outcome !== false) stats.condenseFailed++;
     }
-    if (outcome) errors.push(outcome);
+    if (outcome) warn(outcome);
   }
   return errors;
 }

@@ -1373,6 +1373,20 @@ main:has(> #tab-settings.active) { padding: 0; }
 .wb-timezone-controls .wb-btn, .wb-timezone-pending .wb-btn { min-height: 40px; min-width: 40px; }
 .wb-timezone-controls .wb-select:disabled { background: var(--wb-hover); color: var(--text-muted); -webkit-text-fill-color: var(--text-muted); border-style: dashed; cursor: not-allowed; opacity: 1; }
 .wb-timezone-controls .wb-btn { flex: none; }
+.wb-notice-language-controls { align-items: stretch; }
+.wb-notice-language-controls .wb-select-wrap { display: grid; width: 100%; max-width: 440px; flex: 0 1 440px; }
+.wb-notice-language-controls .wb-select, .wb-notice-language-placeholder { grid-area: 1 / 1; }
+.wb-notice-language-controls .wb-select { height: auto; }
+.wb-notice-language-placeholder {
+  align-self: center;
+  padding: 2px 26px 2px 9px;
+  color: var(--text-dim);
+  line-height: 1;
+  pointer-events: none;
+}
+@media (max-width: 760px) {
+  .wb-notice-language-placeholder { font-size: var(--fs-input-mobile); }
+}
 .wb-timezone-pending { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--wb-line); }
 .wb-timezone-pending[hidden] { display: none; }
 .wb-timezone-pending ul { margin: 8px 0; padding-left: 20px; color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); }

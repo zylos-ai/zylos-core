@@ -63,8 +63,9 @@ export function createDispatcher(overrides = {}, options = {}) {
     if (event !== 'continuation_start_failed') { log(`Router alert: ${event} ${JSON.stringify(fields)}`); return; }
     // Notification I/O must neither join scheduler lanes nor delay Router stop.
     void (async () => {
+      const { statusNotices, language } = readConfig();
       const message = messageForStatus({ context: 'repeated_failure', noticeCode: 'could_not_restart',
-        group: fields.sessionGroup, count: fields.failures, reason: fields.reason, others: fields.others }, readConfig().statusNotices ?? {});
+        group: fields.sessionGroup, count: fields.failures, reason: fields.reason, others: fields.others }, statusNotices ?? {}, language ?? null);
       await notifyOwner(message);
     })().catch(log);
   };
