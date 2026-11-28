@@ -1,7 +1,7 @@
 import { readJsonBody, sendJson } from './http.js';
 import { isSameOriginRequest } from './request-origin.js';
 
-export async function handlePushTargets(req, res, url, { auth, db }) {
+export async function handlePushTargets(req, res, url, { db }) {
   if (url.pathname !== '/api/push-targets' || !['POST', 'DELETE'].includes(req.method)) return false;
   const context = req._authContext;
   if (context?.kind !== 'cookie') {
@@ -39,20 +39,13 @@ export async function handlePushTargets(req, res, url, { auth, db }) {
     }
   }
 
-  // Reading the body can outlast the login. Hold the write lock when checking
-  // the session again so a simultaneous password reset cannot leave a new row.
-  const accepted = db.transaction(() => {
-    if (!auth.revalidateAuthContext(context, { touch: false })) return false;
-    if (register) {
-      db.prepare(`INSERT INTO push_targets (token, relay, session_hash, created_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(token) DO UPDATE SET relay=excluded.relay, session_hash=excluded.session_hash,
-          created_at=excluded.created_at`).run(token, relay.href, context.principalId, Date.now());
-    } else {
-      db.prepare('DELETE FROM push_targets WHERE token = ?').run(token);
-    }
-    return true;
-  }).immediate();
-  if (accepted) sendJson(res, 200, { ok: true });
-  else sendJson(res, 401, { error: 'unauthorized' });
+  if (register) {
+    db.prepare(`INSERT INTO push_targets (token, relay, session_hash, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(token) DO UPDATE SET relay=excluded.relay, session_hash=excluded.session_hash,
+        created_at=excluded.created_at`).run(token, relay.href, context.principalId, Date.now());
+  } else {
+    db.prepare('DELETE FROM push_targets WHERE token = ?').run(token);
+  }
+  sendJson(res, 200, { ok: true });
   return true;
 }

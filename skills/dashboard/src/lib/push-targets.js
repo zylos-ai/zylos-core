@@ -9,7 +9,8 @@ import { isDashboardReply } from './chat/auto-name.js';
 
 function withPushDb(root, file, use) {
   assertCoreDatabaseAvailable(root);
-  const db = new Database(file, { fileMustExist: true, timeout: 0 });
+  // Let a short Dashboard write finish without delaying delivery behind a long lock.
+  const db = new Database(file, { fileMustExist: true, timeout: 250 });
   try {
     if (inspectDatabase(db).currentVersion !== TARGET_SCHEMA_VERSION) throw new Error('Incompatible Dashboard database');
     return use(db);

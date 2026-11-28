@@ -1513,7 +1513,7 @@ export function createServer() {
       return;
     }
 
-    if (await handlePushTargets(req, res, url, { auth, db: store.db })) return;
+    if (await handlePushTargets(req, res, url, { db: store.db })) return;
 
     if (isRetiredApiPath(pathname)) { sendJson(res, 404, { error: 'not_found' }); return; }
     if ((pathname.startsWith('/api/') || pathname.startsWith('/fleet/')) && pathname !== '/api/auth/token' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
