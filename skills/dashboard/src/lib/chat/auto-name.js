@@ -32,6 +32,11 @@ function isReply(content) {
   return parsed.kind === 'text' || parsed.kind === 'envelope' && parsed.envelope.kind === 'message';
 }
 
+export function isDashboardReply(row) {
+  return row.channel === 'dashboard' && row.direction === 'out'
+    && row.delivery_action !== 'system_notice' && isReply(row.content);
+}
+
 export function namingInstruction(group, zylosDir) {
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const command = `node ${quote(path.join(zylosDir, '.claude/skills/dashboard/scripts/conversation-name.js'))} ${quote(group)} '<name>' --json`;
@@ -52,7 +57,7 @@ export function enqueueNamingControl({ group, content, zylosDir, env = process.e
 
 /** Called at the channel's verified outbound commit, never from a browser read. */
 export function requestConversationName(row, { env = process.env, enqueue = enqueueNamingControl } = {}) {
-  if (row.channel !== 'dashboard' || row.direction !== 'out' || row.delivery_action === 'system_notice' || !isReply(row.content)) return null;
+  if (!isDashboardReply(row)) return null;
   const file = path.join(root(env), 'components/dashboard/dashboard.db');
   if (!fs.existsSync(file)) return null;
   return withNamingStore(env, (store, zylosDir) => {

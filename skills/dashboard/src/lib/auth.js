@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { browserBaseFromRequest, browserPath, browserRoot, isPathWithinBase } from './browser-base.js';
 import { mutateConfig } from './config-mutation.js';
+import { isCookieSessionActive, REMEMBER_ABSOLUTE_MS, REMEMBER_IDLE_MS } from './cookie-session-lifetime.js';
 import { sendHtml, sendJson, sendText } from './http.js';
 
 const SCRYPT_KEYLEN = 64;
@@ -11,10 +12,6 @@ const COOKIE_NAME = '__Secure-zylos_dashboard_session';
 // Pre-0.6 name. __Host- forces Path=/, which sent the session to every
 // component on the same host, so it is revoked and cleared on sight.
 const LEGACY_COOKIE_NAME = '__Host-zylos_dashboard_session';
-const SESSION_ABSOLUTE_MS = 86_400_000;
-const SESSION_IDLE_MS = 3_600_000;
-const REMEMBER_ABSOLUTE_MS = 30 * 86_400_000;
-const REMEMBER_IDLE_MS = 7 * 86_400_000;
 const CLEANUP_INTERVAL_MS = 300_000;
 const MAX_FAILURES = 5;
 const WINDOW_MS = 60_000;
@@ -93,10 +90,7 @@ function validateSessionHash(hash, { touch = true } = {}) {
   const session = _store.getSession(hash);
   if (!session) return null;
   const now = Date.now();
-  const absoluteMs = session.remember ? REMEMBER_ABSOLUTE_MS : SESSION_ABSOLUTE_MS;
-  const idleMs = session.remember ? REMEMBER_IDLE_MS : SESSION_IDLE_MS;
-  if (now - session.created_at > absoluteMs ||
-      now - session.last_activity_at > idleMs) {
+  if (!isCookieSessionActive(session, now)) {
     if (touch) _store.deleteSession(hash);
     return null;
   }

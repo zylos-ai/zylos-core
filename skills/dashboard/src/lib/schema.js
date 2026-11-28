@@ -83,7 +83,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_latest ON state_snapshots(runtime, sess
 `;
 
 // Shared by the service and the side-effect-free schema owner.
-export const TARGET_SCHEMA_VERSION = 30;
+export const TARGET_SCHEMA_VERSION = 31;
 
 export function inspectDatabase(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
@@ -108,6 +108,7 @@ export function inspectDatabase(db) {
       source_health: 'name signal_type status extra updated_at',
       state_snapshots: 'id runtime session_id running_tool open_turn pending_permission possibly_stuck_since last_progress_cursor snapshot_at last_message last_prompt last_progress_at',
       auth_sessions: 'token_hash created_at last_activity_at remember',
+      push_targets: 'token relay session_hash created_at',
       codex_rollout_paths: 'runtime session_id transcript_path last_event_at updated_at',
       codex_rollout_cursors: 'transcript_path byte_offset session_id updated_at',
       api_keys: 'id name key_hash scope created_at last_used_at revoked_at',
@@ -627,5 +628,17 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
         db.exec('INSERT OR IGNORE INTO schema_migrations(version) VALUES(30)');
       }).immediate();
     }
-
+    if (currentVersion < 31) {
+      db.transaction(() => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS push_targets (
+            token TEXT NOT NULL PRIMARY KEY,
+            relay TEXT NOT NULL,
+            session_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          INSERT OR IGNORE INTO schema_migrations(version) VALUES(31);
+        `);
+      }).immediate();
+    }
 }
