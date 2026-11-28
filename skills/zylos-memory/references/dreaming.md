@@ -55,6 +55,8 @@ evidence is moved into personality review. Owner principles are appended to
 `memory/users/<owner-id>/thinking-patterns.md` in stage two, with reinforcing
 evidence appended to the matching entries. Dreaming sends the owner a summary
 when it detects a change, using `alert_target` or Dashboard Origin if unset.
+The summary reports malformed reinforcement headers, missing pattern numbers, and
+dangling pattern references in entries added or reinforced in that round.
 
 When a round finds rule or personality candidates, it saves `rule-review.json`
 in the daily record directory and queues one review control for Origin. By

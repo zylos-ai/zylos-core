@@ -524,10 +524,28 @@ test('corrections commit after coverage, prune older dates and review types obse
   assert.equal(read(ledger), prior);
   assert.equal(controls.length, 0);
 
+  const originalPatterns = [
+    '## 1. Read the actual output', '', 'Existing body.', '',
+    '## 2. Historical entry', '', '**Reinforced (Day 2)**: Old problem.', '',
+    '**Related patterns:**', '- #800 (Old dangling reference)', '',
+  ].join('\n');
+  write('memory/' + patterns, originalPatterns);
   const recovered = await launch('2026-11-28', async token => {
     const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root });
-    const entry = await editor({ token, op: 'create', path: patterns, replacement: '## 1. Verify writes— 「read it back」\n' });
-    assert.equal(entry.ok, true);
+    const edit = (expected, replacement) => editor({ token, op: 'edit', path: patterns, expected, replacement });
+    const malformed = '- **Reinforced (2026-11-27, Day 2)**: Added evidence.';
+    assert.equal((await edit('Existing body.', 'Existing body.\n\n' + malformed)).ok, true);
+    const anchor = '- #800 (Old dangling reference)\n';
+    const newEntry = [
+      '## 3. Verify writes— 「read it back」', '', '**Reinforcing event**: New evidence.', '',
+      '**Related patterns:**', '- #999 (Missing entry) — applies here',
+      '- Connects to Historical entry', '- See other branches', '- Read the actual output — similar',
+      '- #1 (Read the actual output) — supports this method', '- Whitelist over blacklist',
+      '- See Issue #687 and PR #12', '',
+    ].join('\n');
+    assert.equal((await edit(anchor, anchor + '\n' + newEntry)).ok, true);
+    assert.equal(read('memory/' + patterns), originalPatterns.replace('Existing body.', 'Existing body.\n\n' + malformed)
+      + '\n' + newEntry);
     return 'invalid stage-two JSON after tool edits';
   });
   assert.equal(recovered.failed, false);
@@ -540,7 +558,12 @@ test('corrections commit after coverage, prune older dates and review types obse
   assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);
   assert.deepEqual(material.candidates, []);
   assert.equal(notices.length, 2);
-  assert.match(notices[0], /^记忆做梦更新了你的思维模式。\nMemory dreaming updated your thinking patterns\.\nAdded: 1\. Verify writes— 「read it back」$/);
+  assert.equal(notices[0], [
+    '记忆做梦更新了你的思维模式。',
+    'Memory dreaming updated your thinking patterns.',
+    'Added: 3. Verify writes— 「read it back」',
+    'Format check: 2 Reinforced header off format (#1, #3); 3 Related reference without #N (#3); 1 dangling reference (#3)',
+  ].join('\n'));
   assert.match(notices[1], /invalid second-stage result/);
 });
 
