@@ -27,8 +27,9 @@ stage combines the validated results using a memory-scoped
 read-only toolset and the existing fragment editor. Only after a second-stage
 call exits successfully can first-stage batches advance their checkpoints.
 A failed batch defers its group from that batch onward in both the second-stage
-input and checkpoint coverage. An invalid second-stage result defers coverage, and the unparsed reply is recorded
-for inspection.
+input and checkpoint coverage. A completed second
+stage with invalid result JSON still advances coverage, and its unparsed reply
+is recorded for inspection.
 
 The process owns a lease, renews it every 30 seconds and can replace a lease
 whose process has exited or whose heartbeat is more than two minutes old.
@@ -47,7 +48,8 @@ writes accepted diary text to `memory/sessions/<date>.md`, appending it to any
 existing session log. Diary size has a 24 KiB soft limit.
 
 Work extractions can go to both reference pages and rule review. Agent corrections
-go to `memory/reference/corrections.jsonl` when coverage advances. Records older
+go to `memory/reference/corrections.jsonl` after coverage advances. A crash between
+those writes can lose the current round’s correction records. Records older
 than 60 days are dropped. A type seen on a new date with at least two dates of
 evidence is moved into personality review. Owner principles are appended to
 `memory/users/<owner-id>/thinking-patterns.md` in stage two, with reinforcing

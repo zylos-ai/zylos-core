@@ -85,20 +85,6 @@ function advanceDreamCheckpoints(db, completed) {
   }
 }
 
-// Recover the accepted second-stage result if interrupted between checkpoint and ledger publication.
-function finishCorrectionCommit(root, db, file, pending) {
-  advanceDreamCheckpoints(db, pending.completed);
-  publishCorrections(root, pending.records);
-  durableJson(file, null);
-}
-
-function recoverCorrectionCommit(root, db, file) {
-  let pending;
-  try { pending = JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (pending) finishCorrectionCommit(root, db, file, pending);
-}
-
 function publishDiary(root, date, text) {
   const relative = `sessions/${date}.md`;
   const diary = resolveAllowedMemoryPath({ root, path: relative, allowed: candidate => candidate === relative }).target;
@@ -113,8 +99,6 @@ function publishDiary(root, date, text) {
 
 /** One independent run. Opening a model call and publishing effects are separate operations. */
 export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday, db, model, directory, token, mutate, enqueue, send, alertTarget, skipOwnerApproval, signal, stats }) {
-  const journal = path.resolve(directory, '..', 'corrections-pending.json');
-  await mutate(() => recoverCorrectionCommit(root, db, journal));
   const corrections = readCorrections(root);
   const variables = promptVariables(root, timezone, corrections);
   const conversations = db.getDreamConversations();
@@ -173,13 +157,12 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     } catch (error) {
       fail(error);
       fs.writeFileSync(path.join(directory, 'invalid-stage2-response.txt'), answer, { mode: 0o600 });
-      warnings.push(`Memory dreaming returned an invalid second-stage result. Coverage was deferred. ${error.message}.`);
-      return { failedBatches, failed: true, warnings };
+      warnings.push(`Memory dreaming returned an invalid second-stage result. Diary and rule candidates were skipped. ${error.message}.`);
     }
     warnings.push(...(await repair()).map(file => `Unparsable reference header: ${file}`));
-    if (result.diary) await mutate(() => publishDiary(root, date, result.diary));
+    if (result?.diary) await mutate(() => publishDiary(root, date, result.diary));
     const { records, personality_candidates } = updateCorrections(corrections, date, extracted);
-    const candidates = result.rule_candidates;
+    const candidates = result?.rule_candidates ?? [];
     const review = candidates.length || personality_candidates.length;
     const file = path.resolve(directory, 'rule-review.json');
     await mutate(() => {
@@ -188,10 +171,8 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
           personalityCandidates: personality_candidates, skipOwnerApproval });
         publishReferenceFile(file, JSON.stringify(material, null, 2) + '\n');
       }
-      const pending = { records, completed: completed.map(({ group, end, entries }) =>
-        ({ group, end, entries: [{ summary: entries.at(-1).summary }] })) };
-      durableJson(journal, pending);
-      finishCorrectionCommit(root, db, journal, pending);
+      advanceDreamCheckpoints(db, completed);
+      publishCorrections(root, records);
     });
     if (review) {
       const reference = skipOwnerApproval ? 'dream-review-automatic.md' : 'dream-rule-review.md';

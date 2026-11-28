@@ -38,5 +38,5 @@ export function thinkingPatternsSummary(before, after) {
     else if (entry.reinforced > before.get(number).reinforced) reinforced.push(entry.title);
   }
   const changes = [...added.map(title => `Added: ${title}`), ...reinforced.map(title => `Reinforced: ${title}`)];
-  return changes.length ? ['Memory dreaming updated your thinking patterns.', ...changes].join('\n') : null;
+  return changes.length ? ['记忆做梦更新了你的思维模式。', 'Memory dreaming updated your thinking patterns.', ...changes].join('\n') : null;
 }
