@@ -65,6 +65,10 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       messageKey: 'result.runtime_upgrade_unsupported' };
   }
 
+  if (action === 'set-notice-language' && !resolveNoticeLanguage(body?.language)) {
+    return { ok: false, error: 'invalid_notice_language', status: 400 };
+  }
+
   // Timezone restarts act only on the explicitly confirmed remaining services;
   // immediate partial-failure retries must reach fresh discovery.
   if (action !== 'restart-timezone-services' && isDuplicate(action, body)) {
@@ -84,7 +88,7 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
-      case 'set-notice-language': result = setNoticeLanguage(body, zylosDir); break;
+      case 'set-notice-language': result = setNoticeLanguage(body.language, zylosDir); break;
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
       case 'set-dream-model': result = setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = setDreamSetting(reqId, 'effort', body, zylosDir); break;
@@ -244,15 +248,10 @@ async function setThreshold(reqId, body, config, zylosDir) {
   }
 }
 
-function setNoticeLanguage(body, zylosDir) {
-  const language = body?.language;
-  if (language !== null && !resolveNoticeLanguage(language)) {
-    return { ok: false, error: 'invalid_notice_language', status: 400 };
-  }
+function setNoticeLanguage(language, zylosDir) {
   const configFile = path.join(zylosDir, '.zylos/config.json');
-  const update = language === null ? { unset: ['language'] } : { set: { language } };
   try {
-    updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update });
+    updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update: { set: { language } } });
     return { ok: true, language };
   } catch (error) {
     return { ok: false, error: 'set_failed', message: error.message };

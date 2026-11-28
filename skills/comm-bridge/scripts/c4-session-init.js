@@ -156,7 +156,7 @@ async function languageInstruction() {
     const language = resolveNoticeLanguage(current.config?.language);
     if (language) return `Language: ${language}. Program notices use it; change it only if the owner asks.`;
     const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
-    const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset and the owner has not chosen legacy wording, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
+    const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
     const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
     const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
     return `Language: ${state}. ${legacy}${invalid} ${guidance}`;

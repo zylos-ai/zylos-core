@@ -10,15 +10,19 @@ export function mountNoticeLanguageSettings(host, { t, write, writable, identity
   select.id = 'settings-notice-language-value';
   label.id = 'settings-notice-language-label';
   select.setAttribute('aria-labelledby', label.id);
-  select.setAttribute('aria-describedby', 'settings-notice-language-help');
+  select.setAttribute('aria-describedby', 'settings-notice-language-placeholder settings-notice-language-help');
   const unset = element(document, 'option');
   unset.value = '';
+  unset.disabled = true;
+  unset.hidden = true;
   select.append(unset);
   const wrap = element(document, 'span', undefined, 'wb-select-wrap');
-  wrap.append(select, icon(document, 'chev', 'xs'));
+  const placeholder = element(document, 'span', '', 'wb-notice-language-placeholder');
+  placeholder.id = 'settings-notice-language-placeholder';
+  wrap.append(select, placeholder, icon(document, 'chev', 'xs'));
   const save = element(document, 'button', '', 'wb-btn wb-btn-primary');
   save.type = 'button';
-  const row = element(document, 'div', undefined, 'wb-set-inline wb-timezone-controls');
+  const row = element(document, 'div', undefined, 'wb-set-inline wb-timezone-controls wb-notice-language-controls');
   row.append(wrap, save);
   const help = element(document, 'p', '', 'wb-note');
   help.id = 'settings-notice-language-help';
@@ -30,11 +34,12 @@ export function mountNoticeLanguageSettings(host, { t, write, writable, identity
   let model, busy, result, generation = 0;
   function render() {
     label.textContent = t(key('title'));
-    unset.textContent = t(key('unset'));
+    placeholder.hidden = !model || select.value !== '';
+    placeholder.textContent = placeholder.hidden ? '' : t(key('unset'));
     save.textContent = t('btn.save');
     help.textContent = t(key('help'));
     select.disabled = !model || busy || !writable();
-    save.disabled = select.disabled || select.value === (model.language ?? '');
+    save.disabled = select.disabled || !select.value || select.value === model.language;
     status.textContent = result ? t(key(result))
       : model && !writable() ? t(key('readOnly')) : '';
     status.hidden = !status.textContent;
@@ -69,7 +74,7 @@ export function mountNoticeLanguageSettings(host, { t, write, writable, identity
     result = null;
     render();
     try {
-      const saved = await write(select.value || null);
+      const saved = await write(select.value);
       if (!current()) return;
       apply({ ...model, language: saved.language });
       result = 'saved';

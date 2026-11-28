@@ -172,9 +172,10 @@ data over the network from the collector is deliberately avoided.
 
 Set the instance's system notification language with `zylos config set language zh`
 or `zylos config set language en`. Read it with `zylos config get language`, or run
-`zylos config unset language` to restore the original wording. In Dashboard,
-use **This machine → System notification language**. Dashboard display language
-has its own setting.
+`zylos config unset language` to restore the original wording. Dashboard
+**This machine → System notification language** offers the supported languages.
+When the setting is absent, the control shows that notices keep their original
+wording. Dashboard display language has its own setting.
 
 The next newly rendered program notice uses the saved setting without a service
 restart. This includes delivery receipts, owner alerts, and memory dreaming

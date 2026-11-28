@@ -404,6 +404,8 @@ prepends earlier entries without moving the reader's scroll position.
 ### System notification language
 
 This machine shows a system notification language card immediately after the
-timezone card. It uses the same select and Save button sizing. The default option
-restores legacy wording. Language options use their native names. The card explains
-its scope and shows read-only, save, and error feedback beside the controls.
+timezone card. The select and Save button use the standard control heights. An
+unset language shows the original-wording hint inside the closed select, and
+the hint wraps if needed. The open list contains only supported languages in
+their native names. The card explains its scope and shows read-only, save, and
+error feedback beside the controls.

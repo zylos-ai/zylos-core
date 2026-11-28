@@ -1441,7 +1441,7 @@
   "wb.detail.pendingRestart": "Restart needed to apply changes",
   "wb.flags.noResponse": "No response",
   "wb.settings.noticeLanguage.title": "System notification language",
-  "wb.settings.noticeLanguage.unset": "Chinese and English (unset)",
+  "wb.settings.noticeLanguage.unset": "Not set; system notices keep their original wording",
   "wb.settings.noticeLanguage.help": "Applies to system notifications. Dashboard display language is set separately.",
   "wb.settings.noticeLanguage.saved": "Notification language saved.",
   "wb.settings.noticeLanguage.readOnly": "You can view this setting. Saving requires permission to manage this machine.",
