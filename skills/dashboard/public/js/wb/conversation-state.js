@@ -1679,11 +1679,10 @@ export function createConversationState({
       return cell() && questions(cell(), selectedId, tab, false, epoch, null, false, true);
     },
     setInput(value) {
-      if (cell()) {
-        cell().input = value;
-        persistCompose(cell());
-        emit();
-      }
+      const current = cell();
+      if (!current) return;
+      current.input = value;
+      persistCompose(current);
     },
     /** One quote at a time: a new one replaces the old; null removes it. */
     setQuote(quote) {

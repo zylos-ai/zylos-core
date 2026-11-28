@@ -367,15 +367,12 @@ export function createAnnotationUi({ document, t, root, composer, composeBox, na
     const summary = node('summary');
     summary.append(icon(document, 'chev'), node('span', t('chat.annotation.preview')));
     preview.append(summary);
-    const content = s.pending?.content ?? composeContent({ text: s.input, annotations: items, timeZone: s.tz, t });
     const quoteId = s.pending ? s.pending.quote : s.quote?.id ?? null;
     if (quoteId && s.quote) {
       preview.append(node('p', t('chat.annotation.previewQuote', { who: quoteAuthor(s.quote, t), time: shortStamp(s.quote.timestamp, s.tz) }), 'conversation-annotation-preview-quote'));
     }
-    const bytes = contentBytes(storedContent(content, quoteId));
-    preview.append(node('pre', content, 'conversation-annotation-preview-text'),
-      node('p', t('chat.annotation.bytes', { bytes: bytes.toLocaleString('en-US'), limit: MAX_CONTENT_BYTES.toLocaleString('en-US') }),
-        'conversation-annotation-bytes' + (bytes > MAX_CONTENT_BYTES ? ' conversation-annotation-over' : '')));
+    preview.append(node('pre', undefined, 'conversation-annotation-preview-text'),
+      node('p', undefined, 'conversation-annotation-bytes'));
     preview.addEventListener('toggle', () => { list.previewOpen = preview.open; });
     list.body.append(preview);
     const clear = button('conversation-annotation-clear', t('chat.annotation.clear'));
@@ -385,6 +382,20 @@ export function createAnnotationUi({ document, t, root, composer, composeBox, na
     const done = button('wb-btn', t('chat.annotation.done'));
     done.addEventListener('click', () => closeList({ focus: true }));
     list.foot.replaceChildren(clear, node('span', undefined, 'conversation-annotation-spacer'), done);
+    updatePreview(s);
+  }
+  function updatePreview(s) {
+    if (!list.open) return;
+    const preview = list.body.querySelector('.conversation-annotation-preview');
+    if (preview) {
+      const content = s.pending?.content ?? composeContent({ text: s.input, annotations: s.annotations, timeZone: s.tz, t });
+      const quoteId = s.pending ? s.pending.quote : s.quote?.id ?? null;
+      const bytes = contentBytes(storedContent(content, quoteId));
+      preview.querySelector('.conversation-annotation-preview-text').textContent = content;
+      const size = preview.querySelector('.conversation-annotation-bytes');
+      size.textContent = t('chat.annotation.bytes', { bytes: bytes.toLocaleString('en-US'), limit: MAX_CONTENT_BYTES.toLocaleString('en-US') });
+      size.classList.toggle('conversation-annotation-over', bytes > MAX_CONTENT_BYTES);
+    }
     placeList();
   }
   function bump() {
@@ -421,6 +432,7 @@ export function createAnnotationUi({ document, t, root, composer, composeBox, na
   return {
     count,
     update,
+    updatePreview,
     hide() { mark.hidden = true; if (!editor.el.hidden) closeEditor(); if (list.open) closeList(); },
     destroy() {
       if (selectionTimer !== null) view.clearTimeout(selectionTimer);
