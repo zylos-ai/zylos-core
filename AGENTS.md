@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ## Project Standards
 
-### Documentation Language
+### Language and Localization
 
 - Write repository documentation in English, except `README.zh-CN.md`.
 - Write prompts and instructions sent to agents in English. Localize user-facing text through the relevant i18n layer.
@@ -78,9 +78,9 @@ consistency checks. The reviewer runs the tests affected by each change during r
 Running the full test suite requires the maintainer's approval. Follow any applicable
 targeted checks documented below.
 
-Use `node scripts/run-node-tests.js --list` to see the collected paths. The runner
-discovers `*.test.js` under the root `test/` and the existing module test
-directories. With approval, use `npm test` to run the default suite.
+Use `node scripts/run-node-tests.js --list` to see the default test file list.
+For a targeted run, pass the selected test file paths to the same runner. With
+approval, use `npm test` to run the default suite.
 
 Tests never touch a live instance. The Node test runner sets `HOME` and
 `ZYLOS_DIR` to fresh temporary directories before any test module loads; do not
@@ -182,10 +182,9 @@ not find fake tokens or mock binaries in an installed zylos.
   (e.g. `cli/lib/__tests__/`, `skills/<skill>/scripts/__tests__/`);
   cross-module and integration tests in the root `test/`. Do not invent other
   directory names.
-- **Name test files `*.test.js`**. Helpers and fixtures live inside the test
-  directory, under `helpers/` and `fixtures/` respectively. Select test files
-  explicitly by path or a `*.test.js` match. Keep helper and fixture filenames
-  outside that match.
+- **Name test files `*.test.js`**. Keep helpers and fixtures in the test
+  directory's `helpers/` and `fixtures/` subdirectories. Give them filenames
+  outside the `*.test.js` pattern.
 - **Runtime code never reads test paths.** Nothing outside a test directory
   may import, spawn, or read a file inside one; only dev tooling
   (`scripts/run-node-tests.js`, `npm test` scripts) may reference them.
