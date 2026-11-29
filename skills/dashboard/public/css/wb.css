@@ -1418,6 +1418,7 @@ main:has(> #tab-settings.active) { padding: 0; }
   :is(.wb-action-row, #action-mode-seg) button[aria-busy="true"] > .wb-action-spinner { animation: none; }
 }
 .wb-seg2 { display: inline-flex; height: var(--wb-h); }
+.wb-seg2[hidden] { display: none; }
 .wb-seg2 button { padding: 0 12px; font-size: var(--fs-control); white-space: nowrap; cursor: pointer; }
 .wb-hdot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--wb-work); }
 .wb-hdot.warn { background: var(--wb-wait); }

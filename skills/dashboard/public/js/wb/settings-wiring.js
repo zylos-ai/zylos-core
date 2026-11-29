@@ -89,7 +89,7 @@ export function wireSettingsConfirmations({ document, t, runner, keyPage, remote
     return request ? sendKeyRequest(request, name) : undefined;
   };
   const editScope = key => scopeDialog(document, { t, name: key.name, scope: key.scope });
-  const keyTableOptions = () => ({ t, confirm, editScope, onAction });
+  const keyTableOptions = () => ({ t, confirm, editScope, onAction, remote: Boolean(keyPage.remote?.()) });
   const defaultsOptions = (value, read) => ({ ...value, t, read, recheck, writable, onGroup, version: engineVersion, confirm: confirmChange, execute, operation, onInstance });
   return {
     confirm,

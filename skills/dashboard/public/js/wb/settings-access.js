@@ -30,7 +30,9 @@ function scopeCell(document, scope, t) {
  * API keys as a table: name, scope badge, status, created, last used and text actions. Rotating, revoking and
  * deleting confirm first; 「修改权限」 opens `editScope(key)`, which resolves to the new scope or null.
  */
-export function renderKeyTable(root, keys = [], { document = root.ownerDocument, t = key => key, confirm = async () => false, editScope = async () => null, onAction = () => {} } = {}) {
+// On another machine (`remote`), reached with its admin key, its admin keys are listed without actions and the other
+// keys cannot change scope: admin keys are created and managed on that machine only.
+export function renderKeyTable(root, keys = [], { document = root.ownerDocument, t = key => key, confirm = async () => false, editScope = async () => null, onAction = () => {}, remote = false } = {}) {
   // Without a confirmation dialog nothing runs: revoking and deleting cannot be undone.
   if (!keys.length) { root.replaceChildren(element(document, 'p', t('fleet_manage.keys_empty'), 'wb-note')); return; }
   const table = element(document, 'table', undefined, 'wb-ktable');
@@ -57,13 +59,16 @@ export function renderKeyTable(root, keys = [], { document = root.ownerDocument,
       });
       box.append(button);
     };
-    if (status === 'active') {
-      const edit = element(document, 'button', t('wb.settings.keys.editScope'), 'wb-btn wb-btn-sm api-key-scope'); edit.type = 'button';
-      edit.addEventListener('click', async () => {
-        const next = await editScope(key);
-        if (next && next !== key.scope) onAction('scope', key.name, next);
-      });
-      box.append(edit);
+    if (remote && key.scope === 'admin') { /* managed on that machine only */ }
+    else if (status === 'active') {
+      if (!remote) {
+        const edit = element(document, 'button', t('wb.settings.keys.editScope'), 'wb-btn wb-btn-sm api-key-scope'); edit.type = 'button';
+        edit.addEventListener('click', async () => {
+          const next = await editScope(key);
+          if (next && next !== key.scope) onAction('scope', key.name, next);
+        });
+        box.append(edit);
+      }
       action('rotate', 'wb.settings.keys.rotate'); action('revoke', 'wb.settings.keys.revoke', 'wb-btn-danger-text');
     }
     else action('delete', 'wb.settings.keys.delete', 'wb-btn-danger-text');

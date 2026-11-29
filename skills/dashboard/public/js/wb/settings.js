@@ -138,10 +138,10 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   // This machine's name and avatar.
   for (const selector of ['#settings-machine-name', '#settings-machine-avatar']) move(fleet, selector, sections.identity);
 
-  // Other machines: this machine's address, and the machines added here.
+  // Other machines: the machines added here. This machine's address stays with the keys in Account: a key is
+  // handed over together with it (Howard, Dashboard 2026-11-29).
   const fleetPanel = move(fleet, '.manage-panel[data-panel="fleet"]', sections.fleet);
-  // The address other machines use to add this one moves here from the keys panel.
-  if (fleetPanel) { fleetPanel.hidden = false; const address = sections.account.querySelector('#settings-address-card'); if (address) fleetPanel.prepend(address); }
+  if (fleetPanel) fleetPanel.hidden = false;
 
   // AI defaults and prices.
   const defaults = slot('settings-defaults'); sections.defaults.append(defaults);
