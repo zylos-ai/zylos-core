@@ -38,18 +38,22 @@ function tabGroupScope(tab, group = 'c.session_group') {
   return tab === 'mine' ? dashboard : `NOT ${dashboard}`;
 }
 
-// Timeline rows still use their established channel and endpoint checks.
-const listScope = tab => tab === 'mine'
-  ? `c.channel='dashboard' AND EXISTS (
+const dashboardListAddress = origin => `c.channel='dashboard' AND ${origin
+  ? `c.endpoint_id='${ORIGIN}'`
+  : `EXISTS (
     SELECT 1 FROM channel_namespaces n WHERE n.component_name='dashboard'
-    AND c.session_group=n.namespace || ':' || ${dashboardConversationIdSql('c.endpoint_id')})`
-  : "c.channel<>'dashboard'";
+    AND c.session_group=n.namespace || ':' || ${dashboardConversationIdSql('c.endpoint_id')})`}`;
+const originAddress = dashboardListAddress(true);
+const originAddressMessages = `c.direction IN ('in','out') AND ${originAddress}`;
+// Timeline rows still use their established channel and endpoint checks.
+const listScope = tab => tab === 'mine' ? dashboardListAddress(false) : "c.channel<>'dashboard'";
 
 const grouped = "c.session_group NOT IN ('', 'origin', '*')";
 const compareRows = (a, b) => b.stamp - a.stamp || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
 const matchesSearch = (row, search) => [row.display_name, row.session_group]
   .some(value => typeof value === 'string' && value.toLowerCase().includes(search));
 const groupIndex = 'conversations c INDEXED BY idx_conv_group_id';
+const endpointIndex = 'conversations c INDEXED BY idx_conv_channel_endpoint';
 
 const previewLabels = locale => locale === 'en'
   ? { image: '[Image]', file: '[File]', chart: '[Chart]', component: '[Component]', media: '[Media] Original-channel attachment', invalid: 'Unable to display message' }
@@ -138,10 +142,11 @@ export function deliveryState(row) {
 }
 
 export class ChatHistory {
-  constructor({ c4Reader, conversations = null, attachments = null }) {
+  constructor({ c4Reader, conversations = null, attachments = null, readSessionMode = () => null }) {
     this.c4Reader = c4Reader;
     this.conversations = conversations;
     this.attachments = attachments;
+    this.readSessionMode = readSessionMode;
   }
 
   _db() {
@@ -207,6 +212,7 @@ export class ChatHistory {
     const after = page.after && { stamp: page.after[0], id: page.after[1] };
     const pins = summaryOnly ? [] : this.pinIds(tab);
     const pinOrders = new Map(pins.map((id, index) => [id, index]));
+    const ownDashboardAddressOnly = tab === 'mine' && this.readSessionMode() === 'multi';
     try {
       const db = this._db();
       return db.transaction(() => {
@@ -218,21 +224,31 @@ export class ChatHistory {
         const member = db.prepare(`SELECT c.channel, c.endpoint_id, c.id, c.timestamp FROM ${groupIndex}
           WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
         const first = db.prepare(`SELECT c.timestamp FROM ${groupIndex} WHERE ${memberOfTab} ORDER BY c.id LIMIT 1`);
+        const latestOwnReceived = !summaryOnly && ownDashboardAddressOnly && db.prepare(`SELECT c.timestamp FROM ${groupIndex}
+          WHERE ${memberOfTab} AND ${receivedMessage} ORDER BY c.id DESC LIMIT 1`);
         const belongsToTab = db.prepare(`SELECT ${tabGroupScope(tab, '@group')}`).pluck();
         const latest = db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${groupIndex}
           WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
-        const originLatest = tab === 'mine' && db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${groupIndex}
-          WHERE c.session_group=? AND ${originVisible} ORDER BY c.id DESC LIMIT 1`);
-        const originHead = tab === 'mine' && (includeSummary || summaryOnly) && db.prepare(`SELECT c.id,c.timestamp FROM ${groupIndex}
-          WHERE c.session_group=? AND ${originVisible} ORDER BY c.id DESC LIMIT 1`);
-        const originFirst = tab === 'mine' && db.prepare(`SELECT c.timestamp FROM ${groupIndex}
+        const originListSource = ownDashboardAddressOnly ? endpointIndex : groupIndex;
+        const originListWhere = ownDashboardAddressOnly ? originAddressMessages : originVisible;
+        const originLatest = tab === 'mine' && db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${originListSource}
+          WHERE c.session_group=? AND ${originListWhere} ORDER BY c.id DESC LIMIT 1`);
+        const originHead = tab === 'mine' && (ownDashboardAddressOnly || includeSummary || summaryOnly)
+          ? db.prepare(`SELECT c.id,c.timestamp FROM ${originListSource}
+            WHERE c.session_group=? AND ${originListWhere} ORDER BY c.id DESC LIMIT 1`).get(ORIGIN) : null;
+        const originFirst = tab === 'mine' && !summaryOnly && !ownDashboardAddressOnly && db.prepare(`SELECT c.timestamp FROM ${groupIndex}
           WHERE c.session_group=? AND ${originVisible} ORDER BY c.id LIMIT 1`);
         const rows = [], pinned = [];
         const summary = tab === 'mine' && (includeSummary || summaryOnly)
           ? { latest: null, unread_conversations: 0 } : null;
         let newest = null;
         const readMessage = row => (row.origin ? originLatest : latest).get(row.session_group);
-        const unreadRange = row => this._messageRange(tab, row.id, this._range(tab, row.id));
+        const unreadRange = row => {
+          const range = this._range(tab, row.id);
+          return row.origin && ownDashboardAddressOnly
+            ? { ...range, where: `${range.where} AND ${originAddress}`, source: endpointIndex }
+            : this._messageRange(tab, row.id, range);
+        };
         const preview = (row, message) => conversationPreview(previewContent(message), {
           external: tab === 'external' || row.origin && message?.channel !== 'dashboard', locale,
         });
@@ -257,9 +273,10 @@ export class ChatHistory {
         };
         if (tab === 'mine') append({
           id: ORIGIN_CONVERSATION_ID, session_group: ORIGIN, channel: 'dashboard', endpoint_id: ORIGIN,
-          stamp: !summaryOnly && stamp.get((latestReceived.get(ORIGIN) ?? originFirst.get(ORIGIN))?.timestamp ?? null),
+          stamp: !summaryOnly && stamp.get((ownDashboardAddressOnly
+            ? originHead : latestReceived.get(ORIGIN) ?? originFirst.get(ORIGIN))?.timestamp ?? null),
           display_name: ORIGIN_DISPLAY_NAME, localId: ORIGIN, origin: true, draft: false,
-        }, originHead && originHead.get(ORIGIN));
+        }, originHead);
         // Jump from one index prefix to the next, including groups without a head.
         for (let group = nextGroup.get(''); group !== undefined; group = nextGroup.get(group)) {
           if (group === ORIGIN || group === '*' || !belongsToTab.get({ group })) continue;
@@ -269,7 +286,8 @@ export class ChatHistory {
           const name = this.conversations?.store.getGroupDisplayName(group)?.display_name;
           append({ id: groupId(group), session_group: group, channel: route.channel,
             endpoint_id: route.channel === 'dashboard' ? dashboardConversationId(route.endpoint_id) : route.endpoint_id,
-            stamp: !summaryOnly && stamp.get((latestReceived.get(group) ?? first.get(group))?.timestamp ?? null),
+            stamp: !summaryOnly && stamp.get(((latestOwnReceived || latestReceived).get(group)
+              ?? first.get(group))?.timestamp ?? null),
             display_name: registered ? name ?? registered.displayName : name ?? (tab === 'mine' ? group.slice(group.indexOf(':') + 1) : group),
             ...(registered ? { localId: registered.localId } : {}), draft: false }, route);
         }
@@ -398,7 +416,7 @@ export class ChatHistory {
   }
 
   _unread(range, readUpTo, limit) {
-    return this._query(`SELECT c.id FROM conversations c INDEXED BY idx_conv_group_id
+    return this._query(`SELECT c.id FROM ${range.source ?? groupIndex}
       WHERE ${range.where} AND ${visibleIn(range, true)} AND c.id>@readUpTo
         AND NOT (c.direction='in' AND c.channel='dashboard')
         AND c.channel<>'internal'
@@ -580,11 +598,15 @@ export class ChatHistory {
       // rescanning old conversations, including excluded-channel traffic.
       const highwater = this._query('SELECT COALESCE(MAX(id),0) AS id FROM conversations', {})[0].id;
       if (afterId !== null && afterId > highwater) throw fail('chat_history_unavailable', 502);
+      const ownDashboardAddressOnly = tab === 'mine' && this.readSessionMode() === 'multi';
+      const groupChange = `${visible} AND ${listScope(tab)}`;
       const groupedChange = `(${grouped} AND ${tabGroupScope(tab)} AND
-        ((${visible} AND ${listScope(tab)}) OR (${receivedMessage})))`;
-      // A system message in Origin changes its time without changing its preview.
+        (${ownDashboardAddressOnly ? groupChange : `(${groupChange}) OR (${receivedMessage})`}))`;
+      // In aggregate mode a receive can change Origin's time without changing its preview.
+      const originChange = ownDashboardAddressOnly
+        ? originAddressMessages : `(${originVisible} OR ${receivedMessage})`;
       const listed = tab === 'mine'
-        ? `(${groupedChange} OR ((${originVisible} OR ${receivedMessage}) AND ${originWhere}))` : groupedChange;
+        ? `(${groupedChange} OR (${originChange} AND ${originWhere}))` : groupedChange;
       const inserted = this._query(`SELECT c.id FROM conversations c NOT INDEXED
         WHERE c.id>@afterId AND c.id<=@highwater AND ${listed}
         ORDER BY c.id LIMIT 1`, { afterId: afterId ?? highwater, highwater, group: ORIGIN });

@@ -1476,7 +1476,7 @@ export function createServer() {
   const answersReady = answerDelivery.recover().catch(() => {
     console.error('[chat] Answer delivery recovery remains pending.');
   });
-  const history = new ChatHistory({ c4Reader, conversations, attachments });
+  const history = new ChatHistory({ c4Reader, conversations, attachments, readSessionMode: readFleetSessionMode });
   // The conversation page's live area reads the same group row as its header, so both agree on whether it works.
   const chatActivity = new ChatActivity({ history, store, working: snapshotWorking(workbench, { origin: ORIGIN }) });
   const chatObserver = new ChatChangeObserver({ c4Reader, history });

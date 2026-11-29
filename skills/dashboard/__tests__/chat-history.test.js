@@ -21,7 +21,7 @@ const groupId = value => `g:${Buffer.from(value).toString('hex').toUpperCase()}`
 
 const bad = error => Number(error.statusCode ?? error.status) >= 400;
 
-function fixture(t, withAuth = false) {
+function fixture(t, withAuth = false, readSessionMode) {
   assert.ok(process.env.ZYLOS_DIR && process.env.ZYLOS_DIR !== '/home/agent/zylos');
   const temporary = fs.realpathSync(os.tmpdir());
   for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME']) {
@@ -45,7 +45,7 @@ function fixture(t, withAuth = false) {
   db.prepare('INSERT INTO channel_namespaces VALUES (?,?)').run('dash-owned', 'dashboard');
   const store = withAuth ? new Store(path.join(root, 'dashboard.db')) : null;
   const reader = new C4Reader(root);
-  const history = new ChatHistory({ c4Reader: reader });
+  const history = new ChatHistory({ c4Reader: reader, readSessionMode });
   const insert = db.prepare(`INSERT INTO conversations
     (id,timestamp,direction,channel,endpoint_id,session_group,content,status,delivery_action)
     VALUES (@id,@timestamp,@direction,@channel,@endpoint_id,@session_group,@content,@status,@delivery_action)`);
@@ -58,6 +58,7 @@ function fixture(t, withAuth = false) {
 // "Mine" pins the Origin conversation first on its first page; the collected
 // items are the ordinary conversations after it.
 const ORIGIN_ID = 'g:6F726967696E';
+const originAddress = { channel: 'dashboard', endpoint_id: 'origin', session_group: 'origin' };
 function collect(history, tab, limit = 2, expectedCount) {
   const items = [];
   let cursor;
@@ -158,6 +159,84 @@ test('Mine list and read anchor report the same unread count', t => {
   assert.equal(row.unreadCount, anchor.unreadCount);
   assert.equal(row.unread, true);
   assert.equal(summary.unread_conversations, 1);
+});
+
+// These cases exercise the conversation list and Fleet data against private
+// SQLite fixtures. Run for changes to address scope, timestamps or unread counts.
+test('multi-session Dashboard rows use their own address for previews and timestamps', t => {
+  const { add, db, history } = fixture(t, false, () => 'multi');
+  const originTime = '2026-01-01 12:01:00';
+  const dialogTime = '2026-01-01 12:02:00';
+  const dialog = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };
+  const dialogId = groupId(dialog.session_group);
+  add({ ...originAddress, id: 1, timestamp: '2026-01-01 12:00:00', content: 'Origin question' });
+  add({ ...originAddress, id: 2, direction: 'out', timestamp: originTime, content: 'Origin reply' });
+  add({ ...dialog, id: 3, timestamp: dialogTime, content: 'Local question' });
+  add({ ...dialog, id: 4, channel: 'telegram', endpoint_id: '-100123|msg:5', timestamp: '2026-01-01 12:03:00' });
+  add({ id: 5, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:04:00', content: 'External activity' });
+
+  const stamp = db.prepare('SELECT julianday(?)').pluck();
+  const { items } = history.list();
+  const fields = ({ preview, previewDirection, stamp }) => ({ preview, previewDirection, stamp });
+  assert.deepEqual(fields(items.find(row => row.id === ORIGIN_ID)),
+    { preview: 'Origin reply', previewDirection: 'out', stamp: stamp.get(originTime) });
+  assert.deepEqual(fields(items.find(row => row.id === dialogId)),
+    { preview: 'Local question', previewDirection: 'in', stamp: stamp.get(dialogTime) });
+
+  const timeline = history.messages(ORIGIN_ID).items;
+  assert.equal(timeline.find(row => row.id === 5)?.content, 'External activity');
+  const update = history.chatChangeSnapshot({ conversationId: ORIGIN_ID }, { afterId: 3 });
+  assert.equal(update.listChanged, false);
+  assert.equal(update.latestId, 5);
+});
+
+test('multi-session Origin list unread counts only replies at its own address', t => {
+  const { add, history, store } = fixture(t, true, () => 'multi');
+  history.conversations = new ChatConversations({ store });
+  add({ ...originAddress, id: 1, direction: 'out' });
+  history.markRead(ORIGIN_ID, 1);
+  add({ id: 2, channel: 'openmax', session_group: 'origin' });
+  add({ id: 3, channel: 'openmax', session_group: 'origin', direction: 'out' });
+  add({ id: 4, channel: 'internal', session_group: 'origin', endpoint_id: 'tg:a' });
+
+  const unread = () => {
+    const { items: [origin], summary } = history.list({ includeSummary: true });
+    return [origin.unreadCount, origin.unread, summary.unread_conversations];
+  };
+  assert.deepEqual(unread(), [0, false, 0]);
+  add({ ...originAddress, id: 5, direction: 'out' });
+  assert.deepEqual(unread(), [1, true, 1]);
+});
+
+test('the Mine summary ranks the latest message from each eligible address', t => {
+  const { add, history } = fixture(t, false, () => 'multi');
+  add({ ...originAddress, id: 1, direction: 'out', content: 'Origin reply' });
+  add({ id: 2, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:02:00' });
+  const originLatest = { at: '2026-01-01T12:00:00.000Z', title: 'Origin', preview: 'Origin reply' };
+  assert.deepEqual(history.list({ includeSummary: true }).summary.latest, originLatest);
+  assert.deepEqual(history.mineSummary().latest, originLatest);
+
+  add({ id: 3, channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a',
+    timestamp: '2026-01-01 12:01:00', content: 'Local question' });
+  const dialogLatest = { at: '2026-01-01T12:01:00.000Z', title: 'a', preview: 'Local question' };
+  assert.deepEqual(history.list({ includeSummary: true }).summary.latest, dialogLatest);
+  assert.deepEqual(history.mineSummary().latest, dialogLatest);
+});
+
+test('single-session and unreadable mode retain the Origin aggregate', t => {
+  let mode = 'single';
+  const { add, db, history } = fixture(t, false, () => mode);
+  add({ ...originAddress, id: 1, direction: 'out' });
+  add({ ...originAddress, id: 2, direction: 'out', endpoint_id: 'another-conversation' });
+  const externalTime = '2026-01-01 12:01:00';
+  add({ id: 3, channel: 'telegram', session_group: 'origin', timestamp: externalTime, content: 'External activity' });
+  const stamp = db.prepare('SELECT julianday(?)').pluck().get(externalTime);
+  for (mode of ['single', 'unreadable']) {
+    const { items: [origin], summary } = history.list({ includeSummary: true });
+    assert.deepEqual([origin.preview, origin.previewDirection, origin.stamp, origin.unreadCount, origin.unread],
+      ['External activity', 'in', stamp, 3, true]);
+    assert.equal(summary.latest.preview, 'External activity');
+  }
 });
 
 test('message pages use C4 ids across gaps and later polling never crosses groups', t => {
