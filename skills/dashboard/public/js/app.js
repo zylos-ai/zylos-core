@@ -337,10 +337,17 @@ async function refreshViewedMachineAccess(name) {
     if (!response.ok) return;
     const data = await response.json();
     if (request !== fleetAccessRequest || (state.remoteAgent ?? REMOTE_AGENT) !== name) return;
-    state.remoteMachineAccess = data.items[0]?.access === 'admin' ? 'admin' : 'read';
+    const access = data.items[0]?.access === 'admin' ? 'admin' : 'read';
+    const accessChanged = access !== state.remoteMachineAccess;
+    state.remoteMachineAccess = access;
     // The address this machine reaches it at: the viewed page cannot know it from its own data.
     state.remoteMachineAddress = data.items[0]?.base_url ?? null;
     renderSettingsMachine();
+    // Admin access found after Settings opened: load the keys and hosting it now allows.
+    if (accessChanged && activeTabName() === 'settings') {
+      settingsHosts?.refresh();
+      if (!remoteIsReadOnly()) keyList?.refresh({ first: true });
+    }
     refreshSettingsLocks();
     syncAccessControls();
     renderObserverPage();
@@ -2295,7 +2302,7 @@ function createFleetManageModal() {
       </div>
       <div class="wb-set-card">
         ${head('plus', 'fleet_manage.create_key')}
-        <p class="wb-note wb-card-lead" data-i18n="wb.settings.keys.createNote">${esc(t('wb.settings.keys.createNote'))}</p>
+        <p class="wb-note wb-card-lead" id="settings-keys-create-note" data-i18n="wb.settings.keys.createNote">${esc(t('wb.settings.keys.createNote'))}</p>
         <div class="wb-set-inline">
           <input class="wb-input wb-input-name" id="api-key-name" type="text" autocomplete="off" placeholder="${esc(t('wb.settings.keys.namePlaceholder'))}" aria-label="${esc(t('fleet_manage.name'))}" />
           <span id="api-key-scope-slot"></span>
@@ -2401,8 +2408,13 @@ function clearApiKeyScopeHint() {
 
 /** The scope to create a key with, or null while custom has no permission ticked. */
 function apiKeyScope() {
+  // Another machine's admin key creates read-only keys only.
+  if (viewedMachine().viewingRemote) return 'read';
   return apiKeyScopePicker ? apiKeyScopePicker.value() : 'read';
 }
+
+/** Key requests go to the viewed machine: through the Fleet proxy for another machine reached with its admin key. */
+const keysUrl = path => api(agentPath(path));
 
 function apiKeyFormValues() {
   return {
@@ -2456,7 +2468,22 @@ function renderSettingsMachine() {
   const fleetButton = get('[data-settings-section="fleet"]');
   fleetButton.hidden = remote;
   if (remote && !settingsPage.sections.fleet.hidden) settingsPage.select('account');
-  get('.manage-panel[data-panel="keys"]').hidden = remote;
+  // Another machine's keys: only with its admin key, and only its read-only keys (no scope choice, no address).
+  get('.manage-panel[data-panel="keys"]').hidden = remoteIsReadOnly();
+  get('#settings-address-card').hidden = remote;
+  setLabel('#settings-keys-create-note', remote ? 'wb.settings.keys.createNoteRemote' : 'wb.settings.keys.createNote');
+  // A key shown once, or a scope chosen, belongs to the machine it was made on.
+  const keysMachine = remote ? name : '';
+  if (fleetManageModal._keysMachine !== keysMachine) {
+    fleetManageModal._keysMachine = keysMachine;
+    renderCreatedApiKey(null);
+    apiKeyScopePicker?.reset();
+    // The last machine's keys are not this one's: nothing shows until this machine's list arrives.
+    get('#api-key-list').replaceChildren();
+    get('#api-key-count').textContent = '';
+    get('#api-key-purge-revoked').hidden = true;
+  }
+  if (apiKeyScopePicker) apiKeyScopePicker.seg.hidden = remote;
 
   setLabel('#settings-machine-name h4 span', remote ? 'wb.settings.fleet.nameRemote' : 'wb.settings.fleet.name');
   setLabel('#settings-machine-avatar h4 span', remote ? 'wb.settings.fleet.avatarRemote' : 'wb.settings.fleet.avatarTitle');
@@ -2554,10 +2581,10 @@ function settingsWiring() {
     setBusy: setModalBodyDisabled, remoteTarget: viewedRemoteTarget,
     keyPage: {
       request: async (method, path, body) => {
-        const resp = await fetch(api(path), body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const resp = await fetch(keysUrl(path), body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         return { ok: resp.ok, data: await resp.json() };
       },
-      reload: () => keyList?.refresh(), renderCreated: renderCreatedApiKey, createdKey: () => fleetManageModal?._createdKey ?? null,
+      reload: () => keyList?.refresh(), renderCreated: renderCreatedApiKey, remote: () => viewedMachine().viewingRemote, createdKey: () => fleetManageModal?._createdKey ?? null,
       status: (text, kind) => fleetManageStatus(text, kind, '#api-key-list'), busy: setApiKeyBusy, errorText: fleetManageError,
     },
     writable: () => !remoteIsReadOnly(), onGroup: openWorkbenchGroup,
@@ -2594,7 +2621,7 @@ function settingsListParams({ q, cursor, limit, total }) {
 }
 
 async function readApiKeys(page) {
-  const resp = await fetch(api(`/api/keys?${settingsListParams(page)}`), { cache: 'no-store' });
+  const resp = await fetch(keysUrl(`/api/keys?${settingsListParams(page)}`), { cache: 'no-store' });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw Object.assign(new Error(fleetManageError(data.error?.code, t('fleet_manage.keys_load_failed'))), { code: data.error?.code });
   return data;
@@ -2679,7 +2706,7 @@ async function createApiKey() {
   setApiKeyBusy(true);
   fleetManageStatus(t('fleet_manage.creating_key'), 'running', createRow);
   try {
-    const resp = await fetch(api('/api/keys'), {
+    const resp = await fetch(keysUrl('/api/keys'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -2699,11 +2726,11 @@ async function createApiKey() {
 }
 
 async function purgeRevokedApiKeys() {
-  if (!(await confirmSetting(t('fleet_manage.purge_revoked_confirm'), { title: t('wb.settings.confirm.purgeRevoked'), ok: t('wb.settings.keys.purgeOk'), danger: true }))) return;
+  if (!(await settingsWiring().confirmChange(t('fleet_manage.purge_revoked_confirm'), { title: t('wb.settings.confirm.purgeRevoked'), ok: t('wb.settings.keys.purgeOk'), danger: true }))) return;
   setApiKeyBusy(true);
   fleetManageStatus(t('fleet_manage.purging_revoked'), 'running', '#api-key-list');
   try {
-    const resp = await fetch(api('/api/keys/purge-revoked'), { method: 'POST' });
+    const resp = await fetch(keysUrl('/api/keys/purge-revoked'), { method: 'POST' });
     const data = await resp.json();
     if (!resp.ok) throw new Error(fleetManageError(data.error?.code, t('fleet_manage.purge_revoked_failed')));
     keyList?.refresh();
@@ -3082,8 +3109,9 @@ function initSettingsPage() {
     read: () => requestAgentJson('/api/settings/chat'),
     write: body => requestAgentJson('/api/settings/chat', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
-  settingsHosts = mountSessionHostSettings(settingsPage.slots.hosts, { t, locale: getLocale, confirm: confirmSetting,
-    local: () => !viewedMachine().viewingRemote,
+  settingsHosts = mountSessionHostSettings(settingsPage.slots.hosts, { t, locale: getLocale, confirm: (body, options) => settingsWiring().confirmChange(body, options),
+    // This machine, or another one reached with its admin key; an older machine that refuses them leaves them hidden.
+    local: () => !remoteIsReadOnly(),
     read: page => requestAgentJson(`/api/session-hosts?${settingsListParams(page)}`),
     readChannels: () => requestAgentJson('/api/session-hosts/channels'),
     write: body => requestAgentJson('/api/session-hosts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -3166,11 +3194,9 @@ function refreshSettingsPage() {
   refreshObserverStatus({ quiet: true }).catch(() => {});
   refreshModeStatus().catch(() => {});
   refreshCoreUpdate();
-  if (!viewedMachine().viewingRemote) {
-    machineList?.refresh({ first: true });
-    keyList?.refresh({ first: true });
-  }
+  if (!viewedMachine().viewingRemote) machineList?.refresh({ first: true });
   renderSettingsMachine();
+  if (!remoteIsReadOnly()) keyList?.refresh({ first: true });
 }
 function openSettingsModal(section = null) {
   showAgentDetail({ navigation: false });

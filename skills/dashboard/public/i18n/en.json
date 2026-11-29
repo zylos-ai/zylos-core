@@ -273,7 +273,7 @@
   "fleet_manage.tab_keys": "API Keys",
   "fleet_manage.api_keys": "API keys",
   "fleet_manage.keys_hint": "Create an API key here, then paste it into another dashboard's add-agent form.",
-  "fleet_manage.base_url_hint": "This dashboard's address: the other machine needs it together with a key to add this one. Keys are created under Account.",
+  "fleet_manage.base_url_hint": "This dashboard's address: the other machine needs it together with a key created below to add this one.",
   "fleet_manage.base_url_copied": "Base URL copied",
   "fleet_manage.add_key_hint": "Paste an API key created on the remote dashboard.",
   "fleet_manage.keys_empty": "No API keys created",

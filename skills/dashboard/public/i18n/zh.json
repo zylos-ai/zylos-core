@@ -273,7 +273,7 @@
   "fleet_manage.tab_keys": "API 密钥",
   "fleet_manage.api_keys": "API 密钥",
   "fleet_manage.keys_hint": "在这里创建 API 密钥，再粘贴到另一台 dashboard 的添加 Agent 表单。",
-  "fleet_manage.base_url_hint": "本机 dashboard 的地址，对方添加本机时需要与密钥一起填写；密钥在「账户」里创建。",
+  "fleet_manage.base_url_hint": "本机 dashboard 的地址，对方添加本机时需要与下面创建的密钥一起填写。",
   "fleet_manage.base_url_copied": "Base URL 已复制",
   "fleet_manage.add_key_hint": "粘贴远端 dashboard 创建的 API 密钥。",
   "fleet_manage.keys_empty": "尚未创建 API 密钥",

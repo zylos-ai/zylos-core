@@ -57,7 +57,7 @@ export async function keyStillListed(readPage, name) {
 export function wireSettingsConfirmations({ document, t, runner, keyPage, remoteTarget = () => null, setBusy = () => {}, writable, onGroup, engineVersion, recheck, operation, onInstance }) {
   const confirm = (body, { title = t('wb.settings.confirmTitle'), ok = t('btn.confirm'), danger = true } = {}) =>
     confirmDialog(document, { title, body, ok, cancel: t('btn.cancel'), danger });
-  // Default-setting changes name the remote machine they act on and keep the page locked while asking.
+  // Changes to another machine (defaults, keys, hosting) name it and keep the page locked while asking.
   async function confirmChange(text, options) {
     const target = remoteTarget();
     setBusy(true);
@@ -89,10 +89,12 @@ export function wireSettingsConfirmations({ document, t, runner, keyPage, remote
     return request ? sendKeyRequest(request, name) : undefined;
   };
   const editScope = key => scopeDialog(document, { t, name: key.name, scope: key.scope });
-  const keyTableOptions = () => ({ t, confirm, editScope, onAction });
+  const keyTableOptions = () => ({ t, confirm: confirmChange, editScope, onAction, remote: Boolean(keyPage.remote?.()) });
   const defaultsOptions = (value, read) => ({ ...value, t, read, recheck, writable, onGroup, version: engineVersion, confirm: confirmChange, execute, operation, onInstance });
   return {
     confirm,
+    /** Asks like `confirm`, naming the other machine when the change acts on one. */
+    confirmChange,
     /** The key table: rotating, revoking and deleting each ask first; changing permissions opens the scope dialog. */
     renderKeyTable: (root, keys) => renderKeyTable(root, keys, keyTableOptions()),
     /** The default-settings card: it confirms all of its changes once, then runs them without asking again. The idle
