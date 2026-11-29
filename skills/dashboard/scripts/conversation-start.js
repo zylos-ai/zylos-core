@@ -31,23 +31,19 @@ async function main(args) {
     store = opened.store;
     reader = new C4Reader(zylosDir);
     const conversations = new ChatConversations({ store, isUsed: id => isChatLocalIdUsed(reader, id) });
-    const id = conversations.claimLocalId(localId => {
-      const owner = reader._open()?.prepare('SELECT component_name FROM channel_namespaces WHERE namespace=?')
-        .get('dashboard')?.component_name;
-      if (owner && owner !== 'dashboard') throw new Error('The dashboard namespace belongs to another channel.');
-      const group = `dashboard:${localId}`;
-      execFileSync(process.execPath, [sendScript, 'internal', group],
-        { input: brief, stdio: ['pipe', 'ignore', 'inherit'] });
-      queuedGroup = group;
-      process.stdout.write(localId + '\n');
-    });
-    createDisplayNames({ store, zylosDir }).setName(`dashboard:${id}`, name, 'agent');
+    const id = conversations.availableLocalIds().next().value;
+    const group = `dashboard:${id}`;
+    execFileSync(process.execPath, [sendScript, 'internal', group],
+      { input: brief, stdio: ['pipe', 'ignore', 'inherit'] });
+    queuedGroup = group;
+    process.stdout.write(id + '\n');
+    createDisplayNames({ store, zylosDir }).setName(group, name, 'agent');
     return 0;
   } catch (error) {
     if (queuedGroup) {
-      const recoveryName = args[0] === '--json' ? ' --json' : args[0];
-      const command = `node ${shellQuote(nameScript)} set ${shellQuote(queuedGroup)} ${shellQuote(recoveryName)}`;
-      console.error(`Brief queued. To set the name, run ${command}`);
+      const reason = error.message.replace(/\s+/g, ' ').trim();
+      const command = `node ${shellQuote(nameScript)} set ${shellQuote(queuedGroup)} ${shellQuote(args[0])}`;
+      console.error(`Brief queued. Naming failed (${reason}). To set the name, run ${command}`);
     } else {
       console.error(`Could not start a Dashboard conversation. ${error.message}`);
     }

@@ -115,31 +115,26 @@ export class ChatConversations {
     return this.get(row.local_id);
   }
 
-  /** Serialize draft creation and Agent starts until the ID is recorded in Dashboard or C4. */
-  claimLocalId(claim) {
-    return this.db.transaction(() => {
-      const registered = this.db.prepare('SELECT 1 FROM chat_conversations WHERE local_id=?');
-      for (let attempt = 0; attempt < 32; attempt++) {
-        const localId = this.idGenerator();
-        try { validateGroupName(localId); } catch { throw fail('invalid_chat_local_id'); }
-        if (localId === ORIGIN || registered.get(localId) || this.isUsed(localId)) continue;
-        claim(localId);
-        return localId;
-      }
-      throw fail('chat_id_unavailable', 503);
-    }).immediate();
+  *availableLocalIds() {
+    const registered = this.db.prepare('SELECT 1 FROM chat_conversations WHERE local_id=?');
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const localId = this.idGenerator();
+      try { validateGroupName(localId); } catch { throw fail('invalid_chat_local_id'); }
+      if (localId === ORIGIN || registered.get(localId) || this.isUsed(localId)) continue;
+      yield localId;
+    }
+    throw fail('chat_id_unavailable', 503);
   }
 
   create({ displayName = null } = {}) {
     const name = displayName === null ? null : validName(displayName);
     if (displayName !== null && name === null) throw fail('invalid_chat_display_name');
     const insert = this.db.prepare(`INSERT INTO chat_conversations
-      (local_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)`);
-    const localId = this.claimLocalId(id => {
+      (local_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(local_id) DO NOTHING`);
+    for (const localId of this.availableLocalIds()) {
       const now = this.now();
-      insert.run(id, name, now, now);
-    });
-    return this.get(localId);
+      if (insert.run(localId, name, now, now).changes) return this.get(localId);
+    }
   }
 
   rename(localId, displayName) {
