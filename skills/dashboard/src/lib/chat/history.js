@@ -224,8 +224,6 @@ export class ChatHistory {
         const member = db.prepare(`SELECT c.channel, c.endpoint_id, c.id, c.timestamp FROM ${groupIndex}
           WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
         const first = db.prepare(`SELECT c.timestamp FROM ${groupIndex} WHERE ${memberOfTab} ORDER BY c.id LIMIT 1`);
-        const latestOwnReceived = !summaryOnly && ownDashboardAddressOnly && db.prepare(`SELECT c.timestamp FROM ${groupIndex}
-          WHERE ${memberOfTab} AND ${receivedMessage} ORDER BY c.id DESC LIMIT 1`);
         const belongsToTab = db.prepare(`SELECT ${tabGroupScope(tab, '@group')}`).pluck();
         const latest = db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${groupIndex}
           WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
@@ -286,8 +284,8 @@ export class ChatHistory {
           const name = this.conversations?.store.getGroupDisplayName(group)?.display_name;
           append({ id: groupId(group), session_group: group, channel: route.channel,
             endpoint_id: route.channel === 'dashboard' ? dashboardConversationId(route.endpoint_id) : route.endpoint_id,
-            stamp: !summaryOnly && stamp.get(((latestOwnReceived || latestReceived).get(group)
-              ?? first.get(group))?.timestamp ?? null),
+            stamp: !summaryOnly && stamp.get((ownDashboardAddressOnly ? route : latestReceived.get(group))?.timestamp
+              ?? first.get(group)?.timestamp ?? null),
             display_name: registered ? name ?? registered.displayName : name ?? (tab === 'mine' ? group.slice(group.indexOf(':') + 1) : group),
             ...(registered ? { localId: registered.localId } : {}), draft: false }, route);
         }

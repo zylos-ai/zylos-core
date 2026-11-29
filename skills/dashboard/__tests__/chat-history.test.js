@@ -166,14 +166,15 @@ test('Mine list and read anchor report the same unread count', t => {
 test('multi-session Dashboard rows use their own address for previews and timestamps', t => {
   const { add, db, history } = fixture(t, false, () => 'multi');
   const originTime = '2026-01-01 12:01:00';
-  const dialogTime = '2026-01-01 12:02:00';
+  const dialogTime = '2026-01-01 12:03:00';
   const dialog = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };
   const dialogId = groupId(dialog.session_group);
   add({ ...originAddress, id: 1, timestamp: '2026-01-01 12:00:00', content: 'Origin question' });
   add({ ...originAddress, id: 2, direction: 'out', timestamp: originTime, content: 'Origin reply' });
-  add({ ...dialog, id: 3, timestamp: dialogTime, content: 'Local question' });
-  add({ ...dialog, id: 4, channel: 'telegram', endpoint_id: '-100123|msg:5', timestamp: '2026-01-01 12:03:00' });
-  add({ id: 5, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:04:00', content: 'External activity' });
+  add({ ...dialog, id: 3, timestamp: '2026-01-01 12:02:00', content: 'Local question' });
+  add({ ...dialog, id: 4, direction: 'out', endpoint_id: 'a|msg:3', timestamp: dialogTime, content: 'Local reply' });
+  add({ ...dialog, id: 5, channel: 'telegram', endpoint_id: '-100123|msg:5', timestamp: '2026-01-01 12:04:00' });
+  add({ id: 6, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:05:00', content: 'External activity' });
 
   const stamp = db.prepare('SELECT julianday(?)').pluck();
   const { items } = history.list();
@@ -181,13 +182,13 @@ test('multi-session Dashboard rows use their own address for previews and timest
   assert.deepEqual(fields(items.find(row => row.id === ORIGIN_ID)),
     { preview: 'Origin reply', previewDirection: 'out', stamp: stamp.get(originTime) });
   assert.deepEqual(fields(items.find(row => row.id === dialogId)),
-    { preview: 'Local question', previewDirection: 'in', stamp: stamp.get(dialogTime) });
+    { preview: 'Local reply', previewDirection: 'out', stamp: stamp.get(dialogTime) });
 
   const timeline = history.messages(ORIGIN_ID).items;
-  assert.equal(timeline.find(row => row.id === 5)?.content, 'External activity');
-  const update = history.chatChangeSnapshot({ conversationId: ORIGIN_ID }, { afterId: 3 });
+  assert.equal(timeline.find(row => row.id === 6)?.content, 'External activity');
+  const update = history.chatChangeSnapshot({ conversationId: ORIGIN_ID }, { afterId: 4 });
   assert.equal(update.listChanged, false);
-  assert.equal(update.latestId, 5);
+  assert.equal(update.latestId, 6);
 });
 
 test('multi-session Origin list unread counts only replies at its own address', t => {
