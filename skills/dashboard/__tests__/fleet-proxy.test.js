@@ -253,47 +253,145 @@ test('fleet proxy keeps non-whitelisted writes read-only', async () => {
   }
 });
 
-test('fleet proxy fail-closes consumer-local fleet management endpoints without touching upstream', async () => {
+test('fleet proxy refuses local-only management routes before contacting upstream', async () => {
   let remoteHit = false;
-  const remote = await listen((_req, res) => {
-    remoteHit = true;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end('{}');
-  });
   const proxy = new FleetProxy({
-    config: { fleet: { agents: [{ name: 'Remote', base_url: remote.origin, read_api_key: 'zylos_ak_secret' }] } },
+    config: { fleet: { agents: [{ name: 'Remote', base_url: 'https://producer.invalid' }] } },
     rootDir: publicDir(),
-    poller: { getSessionToken: async () => 'zylos_st_secret' }
+    poller: { getSessionToken: async () => 'upstream-token' },
+    fetch: async () => {
+      remoteHit = true;
+      return Response.json({});
+    },
   });
-  const hub = await listen((req, res) => {
-    const url = new URL(req.url, 'http://hub.test');
-    proxy.handle(req, res, url);
-  });
-  try {
-    const cases = [
-      [`${hub.origin}/fleet/Remote/api/fleet/agents`, { method: 'GET' }],
-      [`${hub.origin}/fleet/Remote/api/fleet/agents`, { method: 'POST', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/fleet/agents/test`, { method: 'POST', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/instance/name`, { method: 'PUT', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/fleet/agents%2Ftest`, { method: 'POST', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/fleet%2Fagents`, { method: 'GET' }],
-      [`${hub.origin}/fleet/Remote/api%2Fagent%2Fname`, { method: 'PUT', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/keys`, { method: 'GET' }],
-      [`${hub.origin}/fleet/Remote/api/keys`, { method: 'POST', body: '{}' }],
-      [`${hub.origin}/fleet/Remote/api/keys/producer-read`, { method: 'DELETE' }],
-      [`${hub.origin}/fleet/Remote/api/keys%2Fproducer-read`, { method: 'DELETE' }],
-      [`${hub.origin}/fleet/Remote/api%2Fkeys`, { method: 'GET' }]
-    ];
-    for (const [url, init] of cases) {
-      const resp = await fetch(url, init);
-      assert.equal(resp.status, 403);
-      assert.deepEqual(await resp.json(), { ok: false, error: { code: 'local_endpoint_not_proxyable', message: 'local_endpoint_not_proxyable' } });
-    }
+  const cases = [
+    ['GET', '/api/fleet/agents'],
+    ['POST', '/api/fleet/agents'],
+    ['POST', '/api/fleet/agents/test'],
+    ['PUT', '/api/instance/name'],
+    ['PUT', '/api/settings/chat'],
+    ['POST', '/api/fleet/agents%2Ftest'],
+    ['GET', '/api/fleet%2Fagents'],
+    ['PUT', '/api%2Fagent%2Fname'],
+    ['DELETE', '/api/keys%2Fproducer-read'],
+    ['GET', '/api%2Fkeys'],
+  ];
+  for (const [method, endpoint] of cases) {
+    const req = Object.assign(Readable.from([]), {
+      method, headers: {}, _authContext: { kind: 'api', scope: 'admin' },
+    });
+    const res = {
+      writeHead(status) { this.status = status; },
+      end(body) { this.body = JSON.parse(body); },
+    };
+    const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');
+    assert.equal(await proxy.handle(req, res, url), true);
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'local_endpoint_not_proxyable');
     assert.equal(remoteHit, false);
-  } finally {
-    await hub.close();
-    await remote.close();
   }
+});
+
+test('fleet proxies hosting and key settings only for local administrators', async () => {
+  const remoteOrigin = 'https://producer.invalid';
+  const forwarded = [];
+  const proxy = new FleetProxy({
+    config: { fleet: { agents: [{ name: 'Remote', base_url: remoteOrigin }] } },
+    rootDir: publicDir(),
+    poller: { getSessionToken: async () => 'upstream-token' },
+    fetch: async (url, init) => {
+      forwarded.push([init.method, String(url), init.headers.authorization]);
+      return Response.json({ upstream: true });
+    },
+  });
+  const paths = [
+    ['GET', '/api/session-hosts'],
+    ['GET', '/api/session-hosts/channels'],
+    ['POST', '/api/session-hosts'],
+    ['GET', '/api/keys'],
+    ['GET', '/api/keys/reader'],
+    ['POST', '/api/keys'],
+    ['PATCH', '/api/keys/reader'],
+    ['DELETE', '/api/keys/reader?permanent=1'],
+    ['POST', '/api/keys/reader/rotate'],
+    ['POST', '/api/keys/purge-revoked'],
+  ];
+  for (const [method, endpoint] of paths) {
+    const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');
+    const request = scope => Object.assign(Readable.from([]), {
+      method, headers: {}, _authContext: { kind: 'api', scope },
+    });
+    const response = () => ({
+      status: null,
+      writeHead(status) { this.status = status; },
+      end(body) { this.body = JSON.parse(body); },
+    });
+    const denied = response();
+    assert.equal(await proxy.handle(request('read'), denied, url), true);
+    assert.equal(denied.status, 403);
+    assert.equal(forwarded.length, 0);
+    const allowed = response();
+    assert.equal(await proxy.handle(request('admin'), allowed, url), true);
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.body.upstream, true);
+    assert.deepEqual(forwarded.splice(0), [[method, remoteOrigin + endpoint, 'Bearer upstream-token']]);
+  }
+});
+
+test('fleet relays only a one-time API key in successful create and rotation responses', async () => {
+  const upstreamToken = 'private-upstream-token';
+  const plaintextKey = 'zylos_ak_newly_generated';
+  const body = { ok: true, key: { name: 'reader', scope: 'read' }, plaintext_key: plaintextKey };
+  const send = async (method, endpoint, upstream) => {
+    const proxy = new FleetProxy({
+      config: { fleet: { agents: [{ name: 'Remote', base_url: 'https://producer.invalid' }] } },
+      rootDir: publicDir(),
+      poller: { getSessionToken: async () => upstreamToken },
+      fetch: async () => upstream,
+    });
+    const req = Object.assign(Readable.from([]), {
+      method, headers: {}, _authContext: { kind: 'api', scope: 'admin' },
+    });
+    const res = {
+      writeHead(status, headers) { this.status = status; this.headers = headers; },
+      end(data) { this.text = String(data); this.body = JSON.parse(data); },
+    };
+    const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');
+    assert.equal(await proxy.handle(req, res, url), true);
+    return res;
+  };
+  const blocked = async (method, endpoint, upstream) => {
+    const res = await send(method, endpoint, upstream);
+    assert.equal(res.status, 502);
+    assert.equal(res.body.error.code, 'secret_leak_blocked');
+  };
+
+  for (const endpoint of ['/api/keys', '/api/keys/reader/rotate']) {
+    const relayed = await send('POST', endpoint, Response.json(body));
+    assert.equal(relayed.status, 200);
+    assert.equal(relayed.headers['cache-control'], 'no-store');
+    assert.deepEqual(relayed.body, body);
+    await blocked('POST', endpoint, Response.json({ ...body, other: plaintextKey }));
+  }
+  await blocked('GET', '/api/keys', Response.json(body));
+  await blocked('POST', '/api/keys/purge-revoked', Response.json(body));
+  await blocked('POST', '/api/keys', Response.json({ ...body, plaintext_key: `zylos_ak_${upstreamToken}` }));
+  await blocked('POST', '/api/keys', Response.json(body, { status: 400 }));
+  await blocked('POST', '/api/keys', new Response(JSON.stringify(body)));
+  await blocked('POST', '/api/keys', Response.json(body, { headers: { 'x-upstream-secret': plaintextKey } }));
+  const json = { headers: { 'content-type': 'application/json' } };
+  await blocked('POST', '/api/keys', new Response(`{"plaintext_key":"${plaintextKey}"`, json));
+  const repeated = await send('POST', '/api/keys', new Response(
+    `{"plaintext_key":"zylos_ak_previous","plaintext_key":"${plaintextKey}"}`, json,
+  ));
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.text, JSON.stringify({ plaintext_key: plaintextKey }));
+
+  const overwritten = await send('POST', '/api/keys', new Response(
+    `{"overwritten":"zylos_\\u0061k_hidden","overwritten":"safe","plaintext_key":"${plaintextKey}"}`, json,
+  ));
+  assert.equal(overwritten.status, 200);
+  assert.equal(overwritten.text, JSON.stringify({ overwritten: 'safe', plaintext_key: plaintextKey }));
 });
 
 test('fleet proxy allows admin memory GETs and validates memory query paths consumer-side', async () => {

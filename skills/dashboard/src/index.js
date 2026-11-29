@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { AuthGate, exchangeApiKeyForToken, generateApiKey, hashApiKey, migratePasswordIfNeeded, validateApiSession } from './lib/auth.js';
+import { AuthGate, exchangeApiKeyForToken, migratePasswordIfNeeded, validateApiSession } from './lib/auth.js';
 import { handleChatSettings } from './lib/chat/settings.js';
 import { ChatHistory } from './lib/chat/history.js';
 import { ChatChangeObserver } from './lib/chat/change-observer.js';
@@ -98,8 +98,8 @@ import { createOriginControl } from './lib/workbench/origin-control.js';
 import { createComponentRoutes } from './lib/components-skills/routes.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
-import { apiKeyPayload, apiKeysPage } from './lib/api-key-list.js';
-import { apiKeyRequestDecision, insufficientScopeBody, normalizeApiKeyScope } from './lib/api-key-scope.js';
+import { createApiKeyRoutes } from './lib/api-key-routes.js';
+import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
@@ -530,36 +530,6 @@ function maskApiKey(value) {
   return key.startsWith('zylos_ak_') ? `zylos_ak_...${suffix}` : `...${suffix}`;
 }
 
-function normalizeApiKeyName(value) {
-  return String(value || '').trim();
-}
-
-function validateApiKeyName(name) {
-  if (!/^[\w.-]{1,64}$/.test(name)) return 'invalid_name';
-  if (store.getApiKeyByName(name)) return 'duplicate_name';
-  return null;
-}
-
-// No API key, admin included, may hand out admin power (create, promote to, rotate or edit an admin key); only the
-// local password session can. Revoking and deleting admin keys stay open to admin keys.
-function refusesAdminKeyChange(req) {
-  return auth.resolveAuthContext(req, { touch: false })?.kind !== 'cookie';
-}
-
-function decodeApiKeyName(encodedName) {
-  try {
-    const name = decodeURIComponent(encodedName);
-    return /^[\w.-]{1,64}$/.test(name) ? name : null;
-  } catch {
-    return null;
-  }
-}
-
-function isUniqueConstraintError(err) {
-  return err?.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
-    /UNIQUE constraint failed: api_keys\.name/.test(String(err?.message || ''));
-}
-
 function currentFleetAgents() {
   return Array.isArray(config.fleet?.agents) ? config.fleet.agents : [];
 }
@@ -863,166 +833,6 @@ async function handleAgentRename(req, res) {
     process.stderr.write(`[fleet-config] Failed to rename local agent: ${err.message}\n`);
     sendJson(res, 500, { error: 'failed_to_save_config' });
   }
-}
-
-async function handleApiKeys(req, res, url) {
-  if (req.method === 'GET') {
-    try {
-      sendJson(res, 200, apiKeysPage(store, url.searchParams));
-    } catch (error) {
-      sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
-    }
-    return;
-  }
-  if (req.method !== 'POST') {
-    sendJson(res, 404, { error: 'not_found' });
-    return;
-  }
-  let body;
-  try {
-    body = await readJsonBody(req, 4096);
-  } catch (err) {
-    sendJson(res, err.status || 400, { error: err.message });
-    return;
-  }
-  const name = normalizeApiKeyName(body.name);
-  const nameError = validateApiKeyName(name);
-  if (nameError) {
-    sendJson(res, 400, { error: nameError });
-    return;
-  }
-  const scope = normalizeApiKeyScope(String(body.scope || 'read'));
-  if (!scope) {
-    sendJson(res, 400, { error: 'invalid_scope' });
-    return;
-  }
-  if (scope === 'admin' && refusesAdminKeyChange(req)) {
-    sendJson(res, 403, { error: 'local_cookie_required' });
-    return;
-  }
-  const key = generateApiKey();
-  try {
-    store.insertApiKey({ name, keyHash: hashApiKey(key), scope });
-    const created = store.getApiKeyByName(name);
-    sendJson(res, 200, {
-      ok: true,
-      key: apiKeyPayload(created),
-      plaintext_key: key,
-    });
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      sendJson(res, 409, { error: 'name_taken' });
-      return;
-    }
-    process.stderr.write(`[api-keys] Failed to create API key: ${err.message}\n`);
-    sendJson(res, 500, { error: 'failed_to_save_key' });
-  }
-}
-
-async function handleApiKeyRotate(req, res, pathname) {
-  if (req.method !== 'POST') {
-    sendJson(res, 404, { error: 'not_found' });
-    return;
-  }
-  const name = decodeApiKeyName(pathname.slice('/api/keys/'.length, -'/rotate'.length));
-  if (!name) {
-    sendJson(res, 400, { error: 'invalid_name' });
-    return;
-  }
-  // Rotating returns a new plaintext key with the same scope, which for an admin key is a new admin key.
-  if (store.getApiKeyByName(name)?.scope === 'admin' && refusesAdminKeyChange(req)) {
-    sendJson(res, 403, { error: 'local_cookie_required' });
-    return;
-  }
-  const key = generateApiKey();
-  const rotated = store.rotateApiKey(name, hashApiKey(key));
-  if (!rotated) {
-    sendJson(res, 404, { error: 'unknown_key' });
-    return;
-  }
-  sendJson(res, 200, {
-    ok: true,
-    key: apiKeyPayload(rotated),
-    plaintext_key: key,
-  });
-}
-
-async function handleApiKeyScope(req, res, pathname) {
-  const name = decodeApiKeyName(pathname.slice('/api/keys/'.length));
-  if (!name) {
-    sendJson(res, 400, { error: 'invalid_name' });
-    return;
-  }
-  let body;
-  try {
-    body = await readJsonBody(req, 4096);
-  } catch (err) {
-    sendJson(res, err.status || 400, { error: err.message });
-    return;
-  }
-  const scope = normalizeApiKeyScope(body?.scope);
-  if (!scope) {
-    sendJson(res, 400, { error: 'invalid_scope' });
-    return;
-  }
-  const existing = store.getApiKeyByName(name);
-  if (!existing) {
-    sendJson(res, 404, { error: 'unknown_key' });
-    return;
-  }
-  if ((existing.scope === 'admin' || scope === 'admin') && refusesAdminKeyChange(req)) {
-    sendJson(res, 403, { error: 'local_cookie_required' });
-    return;
-  }
-  const updated = store.setApiKeyScope(name, scope);
-  if (!updated) {
-    sendJson(res, 404, { error: 'unknown_key' });
-    return;
-  }
-  sendJson(res, 200, { ok: true, key: apiKeyPayload(updated) });
-}
-
-async function handleApiKeysPurge(req, res) {
-  if (req.method !== 'POST') {
-    sendJson(res, 404, { error: 'not_found' });
-    return;
-  }
-  const purged = store.purgeRevokedApiKeys();
-  sendJson(res, 200, { ok: true, purged });
-}
-
-async function handleApiKeyDelete(req, res, pathname, url) {
-  if (req.method !== 'DELETE') {
-    sendJson(res, 404, { error: 'not_found' });
-    return;
-  }
-  const encodedName = pathname.slice('/api/keys/'.length);
-  let name = '';
-  try {
-    name = decodeURIComponent(encodedName);
-  } catch {
-    sendJson(res, 400, { error: 'invalid_name' });
-    return;
-  }
-  if (url.searchParams.get('permanent') === '1') {
-    const result = store.hardDeleteApiKey(name);
-    if (result.deleted > 0) {
-      sendJson(res, 200, { ok: true, deleted: result.deleted });
-      return;
-    }
-    if (result.active) {
-      sendJson(res, 409, { error: 'must_revoke_first' });
-      return;
-    }
-    sendJson(res, 404, { error: 'unknown_key' });
-    return;
-  }
-  const result = store.revokeApiKey(name);
-  if (result.changes === 0) {
-    sendJson(res, 404, { error: 'unknown_key' });
-    return;
-  }
-  sendJson(res, 200, { ok: true });
 }
 
 async function runInitialCollectors() {
@@ -1468,6 +1278,7 @@ export function createServer() {
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
   ensureOriginConversation(store.db);
   const sessionHostRoutes = createSessionHostRoutes({ auth });
+  const apiKeyRoutes = createApiKeyRoutes({ auth, store });
   const groupDeletionRoutes = createGroupDeletionRoutes({ auth, config, conversations });
   const attachments = new ChatAttachments({ store, c4Reader, zylosDir: config.zylosDir });
   const sender = new ChatSender({ conversations, c4Reader, zylosDir: config.zylosDir, attachments });
@@ -1733,30 +1544,7 @@ export function createServer() {
       return;
     }
 
-    if (pathname === '/api/keys') {
-      await handleApiKeys(req, res, url);
-      return;
-    }
-
-    if (pathname === '/api/keys/purge-revoked' && req.method === 'POST') {
-      await handleApiKeysPurge(req, res);
-      return;
-    }
-
-    if (/^\/api\/keys\/[^/]+\/rotate$/.test(pathname)) {
-      await handleApiKeyRotate(req, res, pathname);
-      return;
-    }
-
-    if (pathname.startsWith('/api/keys/') && req.method === 'PATCH') {
-      await handleApiKeyScope(req, res, pathname);
-      return;
-    }
-
-    if (pathname.startsWith('/api/keys/')) {
-      await handleApiKeyDelete(req, res, pathname, url);
-      return;
-    }
+    if (await apiKeyRoutes(req, res, url)) return;
 
     if (pathname === '/api/memory/file' || pathname === '/api/memory/git') {
       await handleMemoryApi(req, res, pathname, url);

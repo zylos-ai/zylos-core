@@ -315,6 +315,10 @@ export class Store {
       SELECT COUNT(*) AS count FROM api_keys WHERE name = ? AND revoked_at IS NOT NULL
     `);
 
+    this._hasRevokedAdminKeyByName = this.db.prepare(`
+      SELECT 1 FROM api_keys WHERE name = ? AND revoked_at IS NOT NULL AND scope = 'admin' LIMIT 1
+    `);
+
     this._listApiKeys = this.db.prepare(`
       SELECT id, name, scope, created_at, last_used_at, revoked_at FROM api_keys ORDER BY created_at DESC
     `);
@@ -386,12 +390,12 @@ export class Store {
     this._deleteApiSessionsForRevokedKeys = this.db.prepare(`
       DELETE FROM api_sessions
       WHERE api_key_id IN (
-        SELECT id FROM api_keys WHERE revoked_at IS NOT NULL
+        SELECT id FROM api_keys WHERE revoked_at IS NOT NULL AND (? OR scope <> 'admin')
       )
     `);
 
     this._deleteRevokedApiKeys = this.db.prepare(`
-      DELETE FROM api_keys WHERE revoked_at IS NOT NULL
+      DELETE FROM api_keys WHERE revoked_at IS NOT NULL AND (? OR scope <> 'admin')
     `);
 
     this._rotateApiKeyTx = this.db.transaction((name, keyHash) => {
@@ -402,18 +406,22 @@ export class Store {
       return this._getApiKeyByName.get(name) || null;
     });
 
-    this._hardDeleteApiKeyTx = this.db.transaction((name) => {
+    this._hardDeleteApiKeyTx = this.db.transaction((name, includeAdmin) => {
       const active = this._getApiKeyByName.get(name);
       const revokedCount = this._countRevokedApiKeysByName.get(name)?.count || 0;
+      // A name can be reused. Check every historical row targeted by the delete.
+      if (!includeAdmin && this._hasRevokedAdminKeyByName.get(name)) {
+        return { adminProtected: true };
+      }
       if (!revokedCount) return { active: !!active, deleted: 0 };
       this._deleteApiSessionsForRevokedName.run(name);
       const result = this._deleteRevokedApiKeysByName.run(name);
       return { active: !!active, deleted: result.changes };
     });
 
-    this._purgeRevokedApiKeysTx = this.db.transaction(() => {
-      this._deleteApiSessionsForRevokedKeys.run();
-      const result = this._deleteRevokedApiKeys.run();
+    this._purgeRevokedApiKeysTx = this.db.transaction((includeAdmin) => {
+      this._deleteApiSessionsForRevokedKeys.run(includeAdmin);
+      const result = this._deleteRevokedApiKeys.run(includeAdmin);
       return result.changes;
     });
   }
@@ -1081,12 +1089,12 @@ export class Store {
     return this._rotateApiKeyTx(name, keyHash);
   }
 
-  hardDeleteApiKey(name) {
-    return this._hardDeleteApiKeyTx(name);
+  hardDeleteApiKey(name, { includeAdmin = true } = {}) {
+    return this._hardDeleteApiKeyTx(name, includeAdmin);
   }
 
-  purgeRevokedApiKeys() {
-    return this._purgeRevokedApiKeysTx();
+  purgeRevokedApiKeys({ includeAdmin = true } = {}) {
+    return this._purgeRevokedApiKeysTx(Number(includeAdmin));
   }
 
   touchApiKey(id) {

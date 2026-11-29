@@ -13,7 +13,7 @@ export function createSessionHostRoutes({ auth, loadStore = () => import('../../
     const channelsRoute = url.pathname === SESSION_HOST_CHANNELS_PATH;
     if (url.pathname !== SESSION_HOST_PATH && !channelsRoute) return false;
     const context = auth.resolveAuthContext(req);
-    if (context?.kind !== 'cookie' || context.scope !== 'admin') {
+    if (context?.scope !== 'admin') {
       sendJson(res, 403, { error: 'local_cookie_required' });
       return true;
     }
@@ -21,7 +21,7 @@ export function createSessionHostRoutes({ auth, loadStore = () => import('../../
       sendJson(res, 404, { error: 'not_found' });
       return true;
     }
-    if (req.method === 'POST' && !isSameOriginRequest(req)) {
+    if (req.method === 'POST' && context.kind === 'cookie' && !isSameOriginRequest(req)) {
       sendJson(res, 403, { error: 'same_origin_required' });
       return true;
     }
