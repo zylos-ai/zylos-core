@@ -106,7 +106,7 @@ A received message is a stored message with `direction = 'in'` on a visible chan
 
 6.3 A conversation that has never received a message is ordered by the time of its first message.
 
-6.4 The time shown on a row is its sort time. The preview shows the latest message that the conversation's message page shows, including internal relays and scheduled tasks delivered to that conversation. A received message the message page does not show (such as an Origin scheduled task recorded under `system`) still sets the sort time but is not the preview. The row says who sent that message; whether the page displays it depends on the space available.
+6.4 The time shown on a row is its sort time. The conversation row, Origin row and machine summary preview use the latest eligible message. Previews skip internal relays and scheduled tasks stored as inbound Dashboard messages with content starting with `[Scheduled Task: `. If no message qualifies, the preview is empty. Skipped inbound messages still count for sort time under 6.2. Conversation rows identify the sender of the previewed message when one exists.
 
 6.5 Pinned rows, and Origin in the conversation list, appear only on the first page, before the ordered rows, and take no part in the cursor order; the cursor holds the last ordered row. Pinned rows do not count toward `limit`.
 

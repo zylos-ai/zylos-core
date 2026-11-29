@@ -54,6 +54,9 @@ const matchesSearch = (row, search) => [row.display_name, row.session_group]
   .some(value => typeof value === 'string' && value.toLowerCase().includes(search));
 const groupIndex = 'conversations c INDEXED BY idx_conv_group_id';
 const endpointIndex = 'conversations c INDEXED BY idx_conv_channel_endpoint';
+const scheduledTaskPrefix = '[Scheduled Task: ';
+const previewEligible = `NOT (c.channel='dashboard' AND c.direction='in'
+  AND substr(c.content, 1, ${scheduledTaskPrefix.length}) = '${scheduledTaskPrefix}')`;
 
 const previewLabels = locale => locale === 'en'
   ? { image: '[Image]', file: '[File]', chart: '[Chart]', component: '[Component]', media: '[Media] Original-channel attachment', invalid: 'Unable to display message' }
@@ -226,11 +229,11 @@ export class ChatHistory {
         const first = db.prepare(`SELECT c.timestamp FROM ${groupIndex} WHERE ${memberOfTab} ORDER BY c.id LIMIT 1`);
         const belongsToTab = db.prepare(`SELECT ${tabGroupScope(tab, '@group')}`).pluck();
         const latest = db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${groupIndex}
-          WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
+          WHERE ${memberOfTab} AND ${previewEligible} ORDER BY c.id DESC LIMIT 1`);
         const originListSource = ownDashboardAddressOnly ? endpointIndex : groupIndex;
         const originListWhere = ownDashboardAddressOnly ? originAddressMessages : originVisible;
         const originLatest = tab === 'mine' && db.prepare(`SELECT c.id,c.content,c.direction,c.channel FROM ${originListSource}
-          WHERE c.session_group=? AND ${originListWhere} ORDER BY c.id DESC LIMIT 1`);
+          WHERE c.session_group=? AND ${originListWhere} AND ${previewEligible} ORDER BY c.id DESC LIMIT 1`);
         const originHead = tab === 'mine' && (ownDashboardAddressOnly || includeSummary || summaryOnly)
           ? db.prepare(`SELECT c.id,c.timestamp FROM ${originListSource}
             WHERE c.session_group=? AND ${originListWhere} ORDER BY c.id DESC LIMIT 1`).get(ORIGIN) : null;
