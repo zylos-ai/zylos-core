@@ -1477,7 +1477,7 @@
   "wb.cs.service.online": "Online",
   "wb.cs.service.stopped": "Stopped",
   "wb.cs.service.none": "No service",
-  "wb.cs.changes.count": "{n} files changed",
+  "wb.cs.changes.count": "Changed files: {n}",
   "wb.cs.changes.detail": "{modified} changed, {added} added, {deleted} deleted",
   "wb.cs.changes.none": "No local changes",
   "wb.cs.unowned.note": "These belong to no registered component and are not services zylos runs itself. They are shown here only; there is nothing to do with them on this page.",

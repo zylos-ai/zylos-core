@@ -25,13 +25,15 @@ const FAILURES = {
 };
 
 /**
- * Only the local password session may use these routes: API keys are refused whatever their scope (admin included),
- * and writes must also come from this Dashboard's own origin.
+ * The password session and admin API keys may use these routes (another machine's Dashboard reaches them through
+ * the fleet with the admin key saved at registration). Read keys are refused here; custom keys never get past the
+ * API key gate. Writes from the password session must also come from this Dashboard's own origin.
  */
 export function componentRouteAccess(req, auth) {
   const context = auth.resolveAuthContext(req);
   if (!context) return { status: 401, error: 'authentication_required' };
-  if (context.kind !== 'cookie') return { status: 403, error: 'local_cookie_required' };
+  if (context.kind === 'api' && context.scope === 'admin') return null;
+  if (context.kind !== 'cookie') return { status: 403, error: 'insufficient_scope', required: 'admin' };
   if (req.method !== 'GET' && !isSameOriginRequest(req)) return { status: 403, error: 'same_origin_required' };
   return null;
 }
@@ -134,7 +136,7 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
     const matched = matchRoute(url.pathname);
     if (!matched) return false;
     const denied = componentRouteAccess(req, auth);
-    if (denied) { sendJson(res, denied.status, { error: denied.error }); return true; }
+    if (denied) { const { status, ...body } = denied; sendJson(res, status, body); return true; }
     if (req.method !== METHODS[matched.route]) { sendJson(res, 405, { error: 'method_not_allowed' }); return true; }
     if (req.method === 'GET') {
       try { parseListQuery(matched.route === 'skills' ? 'skills' : 'components', url.searchParams, { paging: false }); }

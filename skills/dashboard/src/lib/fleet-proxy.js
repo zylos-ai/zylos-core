@@ -86,11 +86,18 @@ function isAdminSettingsEndpoint(suffix) {
     suffix === '/api/keys' || suffix.startsWith('/api/keys/');
 }
 
+// The components page: its reads show another machine's installed code and its writes hand upgrades and uninstalls
+// to that machine's agent, so both need a local administrator.
+function isComponentEndpoint(suffix) {
+  return suffix === '/api/skills' || suffix === '/api/components' || suffix.startsWith('/api/components/');
+}
+
 function isAllowedProxyWrite(method, suffix) {
   return method === 'POST' && (suffix === SESSION_HOST_PATH || suffix === '/api/keys' ||
       suffix === '/api/keys/purge-revoked' || API_KEY_ROTATE.test(suffix)) ||
     ['PATCH', 'DELETE'].includes(method) && API_KEY_ITEM.test(suffix) ||
     method === 'POST' && suffix === '/api/groups/naming-prompt' ||
+    method === 'POST' && (suffix === '/api/components/updates/check' || /^\/api\/components\/[^/]+\/(?:upgrade|uninstall)$/.test(suffix)) ||
     method === 'POST' && suffix === '/api/settings/timezone/actions/restart-services' || method === 'PATCH' && /^\/api\/conversations\/[^/]+$/.test(suffix) ||
     method === 'PUT' && (suffix === '/api/conversations/pins' || /^\/api\/conversations\/[^/]+\/read$/.test(suffix)) ||
     method === 'POST' && (suffix === '/api/conversations/drafts' || /^\/api\/conversations\/[^/]+\/(?:send|answers|uploads)$/.test(suffix)) ||
@@ -360,7 +367,7 @@ export class FleetProxy {
       return true;
     }
 
-    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/settings', '/chat'].includes(suffix)) {
+    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat'].includes(suffix)) {
       // Include the reverse-proxy base path (X-Forwarded-Prefix, e.g. /dashboard)
       // so the browser requests assets/API under it. Caddy forwards everything
       // under /dashboard/* and strips the prefix before this handler runs, so
@@ -401,7 +408,8 @@ export class FleetProxy {
 
   async proxyApi(req, res, agent, suffix, search, normalizedSuffix = suffix) {
     // The registered upstream credential may have more access than the caller.
-    if ((isGroupDeletionRoute(suffix) || isAdminSettingsEndpoint(normalizedSuffix)) && req._authContext?.scope !== 'admin') {
+    if ((isGroupDeletionRoute(suffix) || isAdminSettingsEndpoint(normalizedSuffix) || isComponentEndpoint(normalizedSuffix)) &&
+        req._authContext?.scope !== 'admin') {
       sendJson(res, 403, { error: 'admin_required' }); return;
     }
     if (!['GET', 'HEAD'].includes(req.method)) {
