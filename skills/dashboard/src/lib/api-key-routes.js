@@ -98,13 +98,13 @@ export function createApiKeyRoutes({ auth, store }) {
       sendJson(res, 400, { error: 'invalid_name' });
       return;
     }
-    const options = { includeAdmin: !refusesAdminKeyChange(req) };
-    const key = generateApiKey();
-    const rotated = store.rotateApiKey(name, hashApiKey(key), options);
-    if (rotated?.adminProtected) {
+    // Rotating returns a new plaintext key with the same scope, which for an admin key is a new admin key.
+    if (store.getApiKeyByName(name)?.scope === 'admin' && refusesAdminKeyChange(req)) {
       sendJson(res, 403, { error: 'local_cookie_required' });
       return;
     }
+    const key = generateApiKey();
+    const rotated = store.rotateApiKey(name, hashApiKey(key));
     if (!rotated) {
       sendJson(res, 404, { error: 'unknown_key' });
       return;
@@ -134,12 +134,16 @@ export function createApiKeyRoutes({ auth, store }) {
       sendJson(res, 400, { error: 'invalid_scope' });
       return;
     }
-    const options = { includeAdmin: !refusesAdminKeyChange(req) };
-    const updated = store.setApiKeyScope(name, scope, options);
-    if (updated?.adminProtected) {
+    const existing = store.getApiKeyByName(name);
+    if (!existing) {
+      sendJson(res, 404, { error: 'unknown_key' });
+      return;
+    }
+    if ((existing.scope === 'admin' || scope === 'admin') && refusesAdminKeyChange(req)) {
       sendJson(res, 403, { error: 'local_cookie_required' });
       return;
     }
+    const updated = store.setApiKeyScope(name, scope);
     if (!updated) {
       sendJson(res, 404, { error: 'unknown_key' });
       return;
@@ -181,17 +185,21 @@ export function createApiKeyRoutes({ auth, store }) {
         return;
       }
       if (result.active) {
+        if (!options.includeAdmin && store.getApiKeyByName(name)?.scope === 'admin') {
+          sendJson(res, 403, { error: 'local_cookie_required' });
+          return;
+        }
         sendJson(res, 409, { error: 'must_revoke_first' });
         return;
       }
       sendJson(res, 404, { error: 'unknown_key' });
       return;
     }
-    const result = store.revokeApiKey(name, options);
-    if (result.adminProtected) {
+    if (!options.includeAdmin && store.getApiKeyByName(name)?.scope === 'admin') {
       sendJson(res, 403, { error: 'local_cookie_required' });
       return;
     }
+    const result = store.revokeApiKey(name);
     if (result.changes === 0) {
       sendJson(res, 404, { error: 'unknown_key' });
       return;
