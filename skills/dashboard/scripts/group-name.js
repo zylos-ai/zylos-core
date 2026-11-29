@@ -9,8 +9,22 @@ import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../src/lib/schema.js';
 import { createDisplayNames } from '../src/lib/workbench/display-names.js';
 
 const invalid = () => Object.assign(new Error('Invalid command arguments'), { code: 'INVALID_ARGS' });
+
+export function openGroupNameStore(env, openStore = file => new Store(file)) {
+  const zylosDir = env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
+  const file = path.join(env.ZYLOS_DATA_DIR || path.join(zylosDir, 'components', 'dashboard'), 'dashboard.db');
+  if (!fs.existsSync(file)) throw Object.assign(new Error('Dashboard database not found'), { code: 'DATABASE_NOT_FOUND' });
+  const check = new Database(file, { readonly: true, fileMustExist: true });
+  let compatible = false;
+  try { compatible = inspectDatabase(check).currentVersion === TARGET_SCHEMA_VERSION; }
+  catch { /* Unsupported schema metadata or layout also requires an upgrade. */ }
+  finally { check.close(); }
+  if (!compatible) throw new Error('Dashboard requires an upgrade.');
+  return { store: openStore(file), zylosDir };
+}
+
 export async function runGroupName(argv, { env = process.env, stdout = process.stdout, stderr = process.stderr,
-  openStore = file => new Store(file), createNames = options => createDisplayNames(options) } = {}) {
+  openStore, createNames = options => createDisplayNames(options) } = {}) {
   const json = argv.includes('--json'), args = argv.filter(arg => arg !== '--json');
   let store;
   try {
@@ -27,16 +41,9 @@ export async function runGroupName(argv, { env = process.env, stdout = process.s
         } else throw invalid();
       }
     } else if (!(command === 'set' && values.length === 2 || ['get', 'clear'].includes(command) && values.length === 1)) throw invalid();
-    const zylosDir = env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
-    const file = path.join(env.ZYLOS_DATA_DIR || path.join(zylosDir, 'components', 'dashboard'), 'dashboard.db');
-    if (!fs.existsSync(file)) throw Object.assign(new Error('Dashboard database not found'), { code: 'DATABASE_NOT_FOUND' });
-    const check = new Database(file, { readonly: true, fileMustExist: true });
-    let compatible = false;
-    try { compatible = inspectDatabase(check).currentVersion === TARGET_SCHEMA_VERSION; }
-    catch { /* Unsupported schema metadata or layout also requires an upgrade. */ }
-    finally { check.close(); }
-    if (!compatible) throw new Error('Dashboard requires an upgrade.');
-    store = openStore(file);
+    const opened = openGroupNameStore(env, openStore);
+    store = opened.store;
+    const { zylosDir } = opened;
     const names = createNames({ store, zylosDir });
     const data = command === 'set' ? names.setName(values[0], values[1], 'agent')
       : command === 'get' ? names.getName(values[0]) : command === 'clear' ? names.clearName(values[0], 'agent')

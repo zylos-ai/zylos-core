@@ -115,20 +115,26 @@ export class ChatConversations {
     return this.get(row.local_id);
   }
 
+  *availableLocalIds() {
+    const registered = this.db.prepare('SELECT 1 FROM chat_conversations WHERE local_id=?');
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const localId = this.idGenerator();
+      try { validateGroupName(localId); } catch { throw fail('invalid_chat_local_id'); }
+      if (localId === ORIGIN || registered.get(localId) || this.isUsed(localId)) continue;
+      yield localId;
+    }
+    throw fail('chat_id_unavailable', 503);
+  }
+
   create({ displayName = null } = {}) {
     const name = displayName === null ? null : validName(displayName);
     if (displayName !== null && name === null) throw fail('invalid_chat_display_name');
     const insert = this.db.prepare(`INSERT INTO chat_conversations
       (local_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(local_id) DO NOTHING`);
-    for (let attempt = 0; attempt < 32; attempt++) {
-      const localId = this.idGenerator();
-      try { validateGroupName(localId); } catch { throw fail('invalid_chat_local_id'); }
-      // `origin` is the fixed Origin conversation's ID, never a new conversation's.
-      if (localId === ORIGIN || this.isUsed(localId)) continue;
+    for (const localId of this.availableLocalIds()) {
       const now = this.now();
       if (insert.run(localId, name, now, now).changes) return this.get(localId);
     }
-    throw fail('chat_id_unavailable', 503);
   }
 
   rename(localId, displayName) {
