@@ -315,6 +315,10 @@ export class Store {
       SELECT COUNT(*) AS count FROM api_keys WHERE name = ? AND revoked_at IS NOT NULL
     `);
 
+    this._hasRevokedAdminKeyByName = this.db.prepare(`
+      SELECT 1 FROM api_keys WHERE name = ? AND revoked_at IS NOT NULL AND scope = 'admin' LIMIT 1
+    `);
+
     this._listApiKeys = this.db.prepare(`
       SELECT id, name, scope, created_at, last_used_at, revoked_at FROM api_keys ORDER BY created_at DESC
     `);
@@ -386,34 +390,52 @@ export class Store {
     this._deleteApiSessionsForRevokedKeys = this.db.prepare(`
       DELETE FROM api_sessions
       WHERE api_key_id IN (
-        SELECT id FROM api_keys WHERE revoked_at IS NOT NULL
+        SELECT id FROM api_keys WHERE revoked_at IS NOT NULL AND (? OR scope <> 'admin')
       )
     `);
 
     this._deleteRevokedApiKeys = this.db.prepare(`
-      DELETE FROM api_keys WHERE revoked_at IS NOT NULL
+      DELETE FROM api_keys WHERE revoked_at IS NOT NULL AND (? OR scope <> 'admin')
     `);
 
-    this._rotateApiKeyTx = this.db.transaction((name, keyHash) => {
+    this._rotateApiKeyTx = this.db.transaction((name, keyHash, includeAdmin) => {
       const key = this._getApiKeyByName.get(name);
       if (!key) return null;
+      if (!includeAdmin && key.scope === 'admin') return { adminProtected: true };
       this._updateApiKeyHash.run(keyHash, key.id);
       this._deleteApiSessionsForKey.run(key.id);
       return this._getApiKeyByName.get(name) || null;
     });
 
-    this._hardDeleteApiKeyTx = this.db.transaction((name) => {
+    this._setApiKeyScopeTx = this.db.transaction((name, scope, includeAdmin) => {
+      const key = this._getApiKeyByName.get(name);
+      if (!key) return null;
+      if (!includeAdmin && (key.scope === 'admin' || scope === 'admin')) return { adminProtected: true };
+      this._setApiKeyScope.run(scope, name);
+      return this._getApiKeyByName.get(name) || null;
+    });
+
+    this._revokeNonAdminApiKeyTx = this.db.transaction((name) => {
+      if (this._getApiKeyByName.get(name)?.scope === 'admin') return { adminProtected: true };
+      return this._revokeApiKey.run(name);
+    });
+
+    this._hardDeleteApiKeyTx = this.db.transaction((name, includeAdmin) => {
       const active = this._getApiKeyByName.get(name);
       const revokedCount = this._countRevokedApiKeysByName.get(name)?.count || 0;
+      // A name can be reused. Check every historical row targeted by the delete.
+      if (!includeAdmin && (this._hasRevokedAdminKeyByName.get(name) || (!revokedCount && active?.scope === 'admin'))) {
+        return { adminProtected: true };
+      }
       if (!revokedCount) return { active: !!active, deleted: 0 };
       this._deleteApiSessionsForRevokedName.run(name);
       const result = this._deleteRevokedApiKeysByName.run(name);
       return { active: !!active, deleted: result.changes };
     });
 
-    this._purgeRevokedApiKeysTx = this.db.transaction(() => {
-      this._deleteApiSessionsForRevokedKeys.run();
-      const result = this._deleteRevokedApiKeys.run();
+    this._purgeRevokedApiKeysTx = this.db.transaction((includeAdmin) => {
+      this._deleteApiSessionsForRevokedKeys.run(includeAdmin);
+      const result = this._deleteRevokedApiKeys.run(includeAdmin);
       return result.changes;
     });
   }
@@ -1068,25 +1090,25 @@ export class Store {
     return this._countApiKeys.get({ q });
   }
 
-  revokeApiKey(name) {
-    return this._revokeApiKey.run(name);
+  revokeApiKey(name, { includeAdmin = true } = {}) {
+    return includeAdmin ? this._revokeApiKey.run(name) : this._revokeNonAdminApiKeyTx.immediate(name);
   }
 
   /** Changes an active key's scope; its existing tokens follow on their next request. Returns the updated key or null. */
-  setApiKeyScope(name, scope) {
-    return this._setApiKeyScope.run(scope, name).changes ? this.getApiKeyByName(name) : null;
+  setApiKeyScope(name, scope, { includeAdmin = true } = {}) {
+    return this._setApiKeyScopeTx.immediate(name, scope, includeAdmin);
   }
 
-  rotateApiKey(name, keyHash) {
-    return this._rotateApiKeyTx(name, keyHash);
+  rotateApiKey(name, keyHash, { includeAdmin = true } = {}) {
+    return this._rotateApiKeyTx.immediate(name, keyHash, includeAdmin);
   }
 
-  hardDeleteApiKey(name) {
-    return this._hardDeleteApiKeyTx(name);
+  hardDeleteApiKey(name, { includeAdmin = true } = {}) {
+    return this._hardDeleteApiKeyTx.immediate(name, includeAdmin);
   }
 
-  purgeRevokedApiKeys() {
-    return this._purgeRevokedApiKeysTx();
+  purgeRevokedApiKeys({ includeAdmin = true } = {}) {
+    return this._purgeRevokedApiKeysTx.immediate(Number(includeAdmin));
   }
 
   touchApiKey(id) {

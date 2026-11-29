@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
+import { Readable } from 'node:stream';
 import { AuthGate } from '../src/lib/auth.js';
+import { createApiKeyRoutes } from '../src/lib/api-key-routes.js';
+import { Store } from '../src/lib/store.js';
 import { API_KEY_PERMISSIONS, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -90,4 +93,94 @@ test('a scope change applies to an existing token at its next request and to lon
 
   key.scope = 'admin';
   assert.equal(gate.revalidateAuthContext(terminal, { permission: 'terminal.control' }).scope, 'admin');
+});
+
+function keyRoutes(t) {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const route = createApiKeyRoutes({ auth: { resolveAuthContext: req => req.context }, store });
+  const send = async (kind, method, endpoint, body) => {
+    const req = Object.assign(Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []), {
+      method, context: { kind, scope: 'admin' },
+    });
+    const url = new URL(endpoint, 'https://dashboard.invalid');
+    const res = {
+      apiPath: url.pathname,
+      writeHead(status) { this.status = status; },
+      end(data) { this.body = JSON.parse(data); },
+    };
+    assert.equal(await route(req, res, url), true);
+    return res;
+  };
+  return { store, send };
+}
+
+test('only a password session may mutate administrator keys', async t => {
+  const { store, send } = keyRoutes(t);
+  const api = (...args) => send('api', ...args);
+  const cookie = (...args) => send('cookie', ...args);
+  const forbidden = async (...args) => {
+    const res = await api(...args);
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'local_cookie_required');
+  };
+
+  store.insertApiKey({ name: 'owner', keyHash: 'fixture-owner', scope: 'admin' });
+  const owner = store.getApiKeyByName('owner');
+  await forbidden('POST', '/api/keys', { name: 'second-owner', scope: 'admin' });
+  await forbidden('PATCH', '/api/keys/owner', { scope: 'read' });
+  await forbidden('POST', '/api/keys/owner/rotate');
+  await forbidden('DELETE', '/api/keys/owner');
+  await forbidden('DELETE', '/api/keys/owner?permanent=1');
+  assert.deepEqual(store.getApiKeyByName('owner'), owner);
+  assert.equal(store.getApiKeyByName('second-owner'), null);
+
+  assert.equal((await api('GET', '/api/keys')).status, 200);
+  const created = await api('POST', '/api/keys', { name: 'worker', scope: 'read' });
+  assert.equal(created.status, 200);
+  await forbidden('PATCH', '/api/keys/worker', { scope: 'admin' });
+  const rotated = await api('POST', '/api/keys/worker/rotate');
+  assert.equal(rotated.status, 200);
+  assert.ok(rotated.body.plaintext_key);
+  assert.notEqual(rotated.body.plaintext_key, created.body.plaintext_key);
+  const updated = await api('PATCH', '/api/keys/worker', { scope: 'groups.read' });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.key.scope, 'groups.read');
+  assert.equal((await api('DELETE', '/api/keys/worker')).status, 200);
+  assert.equal((await api('DELETE', '/api/keys/worker?permanent=1')).body.deleted, 1);
+
+  assert.equal((await cookie('DELETE', '/api/keys/owner')).status, 200);
+  // Names can be reused after revocation. Permanent deletion targets the historical rows.
+  assert.equal((await api('POST', '/api/keys', { name: 'owner', scope: 'read' })).status, 200);
+  await forbidden('DELETE', '/api/keys/owner?permanent=1');
+  const historicalOwner = store.listApiKeys().find(key => key.id === owner.id);
+  assert.equal(historicalOwner.scope, 'admin');
+  assert.ok(historicalOwner.revoked_at);
+  assert.equal((await cookie('DELETE', '/api/keys/owner?permanent=1')).body.deleted, 1);
+  assert.equal(store.getApiKeyByName('owner').scope, 'read');
+});
+
+test('purging with an API session preserves revoked administrator keys and their sessions', async t => {
+  const { store, send } = keyRoutes(t);
+  const seed = () => {
+    for (const scope of ['admin', 'read']) {
+      const { lastInsertRowid } = store.insertApiKey({ name: scope, keyHash: scope, scope });
+      store.insertApiSession({ tokenHash: scope, apiKeyId: lastInsertRowid, scope, createdAt: 1, expiresAt: 2 });
+      store.revokeApiKey(scope);
+    }
+  };
+  seed();
+  const api = await send('api', 'POST', '/api/keys/purge-revoked');
+  assert.equal(api.status, 200);
+  assert.equal(api.body.purged, 1);
+  assert.deepEqual(store.listApiKeys().map(key => key.scope), ['admin']);
+  assert.ok(store.getApiSession('admin'));
+  assert.equal(store.getApiSession('read'), null);
+
+  store.purgeRevokedApiKeys();
+  seed();
+  const password = await send('cookie', 'POST', '/api/keys/purge-revoked');
+  assert.equal(password.status, 200);
+  assert.equal(password.body.purged, 2);
+  assert.equal(store.listApiKeys().length, 0);
 });

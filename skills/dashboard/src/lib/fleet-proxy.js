@@ -78,8 +78,19 @@ function isSseResponse(resp) {
   return /\btext\/event-stream\b/i.test(resp.headers.get('content-type') || '');
 }
 
+const API_KEY_ITEM = /^\/api\/keys\/[^/]+$/;
+const API_KEY_ROTATE = /^\/api\/keys\/[^/]+\/rotate$/;
+
+function isAdminSettingsEndpoint(suffix) {
+  return suffix === SESSION_HOST_PATH || suffix === SESSION_HOST_CHANNELS_PATH ||
+    suffix === '/api/keys' || suffix.startsWith('/api/keys/');
+}
+
 function isAllowedProxyWrite(method, suffix) {
-  return method === 'POST' && suffix === '/api/groups/naming-prompt' ||
+  return method === 'POST' && (suffix === SESSION_HOST_PATH || suffix === '/api/keys' ||
+      suffix === '/api/keys/purge-revoked' || API_KEY_ROTATE.test(suffix)) ||
+    ['PATCH', 'DELETE'].includes(method) && API_KEY_ITEM.test(suffix) ||
+    method === 'POST' && suffix === '/api/groups/naming-prompt' ||
     method === 'POST' && suffix === '/api/settings/timezone/actions/restart-services' || method === 'PATCH' && /^\/api\/conversations\/[^/]+$/.test(suffix) ||
     method === 'PUT' && (suffix === '/api/conversations/pins' || /^\/api\/conversations\/[^/]+\/read$/.test(suffix)) ||
     method === 'POST' && (suffix === '/api/conversations/drafts' || /^\/api\/conversations\/[^/]+\/(?:send|answers|uploads)$/.test(suffix)) ||
@@ -118,12 +129,8 @@ function observerLeaseId(req, suffix) {
 }
 
 function isLocalOnlyEndpoint(suffix, method) {
-  return suffix === SESSION_HOST_PATH || suffix === SESSION_HOST_CHANNELS_PATH ||
-    suffix === CHAT_SETTINGS_PATH && method !== 'GET' || suffix === '/api/fleet/agents' ||
-    suffix.startsWith('/api/fleet/agents/') ||
-    suffix === '/api/instance/name' ||
-    suffix === '/api/keys' ||
-    suffix.startsWith('/api/keys/');
+  return suffix === CHAT_SETTINGS_PATH && method !== 'GET' || suffix === '/api/fleet/agents' ||
+    suffix.startsWith('/api/fleet/agents/') || suffix === '/api/instance/name';
 }
 
 function normalizeProxySuffix(suffix) {
@@ -380,8 +387,8 @@ export class FleetProxy {
   }
 
   async proxyApi(req, res, agent, suffix, search, normalizedSuffix = suffix) {
-    // Deletion previews are reads, but only admins may start a deletion.
-    if (isGroupDeletionRoute(suffix) && req._authContext?.scope !== 'admin') {
+    // The registered upstream credential may have more access than the caller.
+    if ((isGroupDeletionRoute(suffix) || isAdminSettingsEndpoint(normalizedSuffix)) && req._authContext?.scope !== 'admin') {
       sendJson(res, 403, { error: 'admin_required' }); return;
     }
     if (!['GET', 'HEAD'].includes(req.method)) {
