@@ -25,13 +25,15 @@ LLMs are geniuses — but they wake up with amnesia every session. No memory of 
 
 Zylos gives it a life. Memory that survives restarts. A scheduler that works while you sleep. Communication through Telegram, Lark, or Dashboard conversations. Self-maintenance that keeps everything running. And because it can program, it can evolve — building new skills, integrating new services, growing alongside you.
 
-Supports Claude Code (Anthropic) and Codex (OpenAI). Fully compatible with the [OpenClaw](https://github.com/openclaw/openclaw) ecosystem.
+Supports Claude Code (Anthropic), Codex (OpenAI) and Antigravity (Google).
 
 ---
 
 ## Quick Start
 
-**Prerequisites:** A Linux server (or Mac) with tmux 3.2a or later (the installer installs tmux if it is missing), a [Claude](https://claude.ai) subscription (or [OpenAI Codex](https://github.com/openai/codex) as an alternative runtime — Codex CLI v0.129.0+ required, 0.146+ recommended).
+**Prerequisites:** A Linux server (or Mac) with tmux 3.2a or later (the installer installs tmux if it is missing), a [Claude](https://claude.ai) subscription (or, as an alternative runtime, [OpenAI Codex](https://github.com/openai/codex) — Codex CLI v0.129.0+ required, 0.146+ recommended — or Antigravity with a Gemini API key).
+
+Antigravity: `zylos init` does not ask for the Gemini API key. It uses a `GEMINI_API_KEY` that is already set in the environment or in `~/zylos/.env`; otherwise init reports the key as not confirmed. Save it with `zylos runtime agy --save-apikey <key>`, which stores it in `~/zylos/.env`.
 
 Zylos-managed Codex sessions use `--no-daemon` when the installed CLI advertises it, isolating startup from shared background-server settings. Older CLIs without this option keep their existing launch behavior. This does not change the shared daemon or your standalone Codex configuration.
 
@@ -56,8 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/in
   --timezone Asia/Shanghai \
   --domain agent.example.com \
   --https \
-  --caddy \
-  --web-password MySecurePass123
+  --caddy
 ```
 
 **When is non-interactive mode active?**
@@ -70,7 +71,7 @@ Automatically when no TTY is available — e.g. Docker containers (without `-it`
 |------|-------------|---------|
 | `-y`, `--yes` | Force non-interactive mode (skip all prompts) | Auto-detected |
 | `-q`, `--quiet` | Minimal output | Off |
-| `--runtime <name>` | AI runtime: `claude` or `codex` | `claude` |
+| `--runtime <name>` | AI runtime: `claude`, `codex` or `agy` (Antigravity) | `claude` |
 | `--setup-token <token>` | Claude [setup token](https://code.claude.com/docs/en/authentication) (starts with `sk-ant-oat`) | — |
 | `--api-key <key>` | Claude credential sent in `x-api-key`; official Anthropic keys start with `sk-ant-` | — |
 | `--auth-token <token>` | Claude credential sent as `Authorization: Bearer` | — |
@@ -295,8 +296,8 @@ This works from Windows, ChromeOS, or any platform that can run Claude Code loca
 > ```
 
 `zylos init` is idempotent and supports both interactive and non-interactive modes. It will:
-1. Install missing tools (tmux, git, PM2, Claude Code or Codex)
-2. Set up authentication (Claude: browser login, API key, Bearer token, or [setup token](https://code.claude.com/docs/en/authentication); Codex: API key or device auth)
+1. Install missing tools (tmux, git, PM2, Claude Code or Codex; the Antigravity CLI when you choose `agy`)
+2. Set up authentication (Claude: browser login, API key, Bearer token, or [setup token](https://code.claude.com/docs/en/authentication); Codex: API key or device auth; Antigravity: Gemini API key)
 3. Create the `~/zylos/` directory with memory, skills, and services
 4. Start all background services and launch your AI agent in a tmux session
 
@@ -339,7 +340,7 @@ graph TB
     end
 
     subgraph Brain["🧠 AI Runtime — The Brain"]
-        CC["Claude Code / Codex<br/>(in tmux session)"]
+        CC["Claude Code / Codex / Antigravity<br/>(in tmux session)"]
     end
 
     TG & LK & DB --> C4
@@ -393,7 +394,7 @@ Other frameworks charge per API token. Community reports show monthly bills of $
 
 ### Powered by Best-in-Class AI Runtimes
 
-Zylos supports Claude Code (Anthropic) and Codex (OpenAI) as interchangeable AI runtimes. Start with one, switch to the other anytime with `zylos runtime codex` — your memory, skills, and channels are preserved. When AI providers ship new capabilities, your agent benefits automatically. And because both runtimes can program, your AI writes new skills, integrates services, and evolves with your needs.
+Zylos supports Claude Code (Anthropic), Codex (OpenAI) and Antigravity (Google) as interchangeable AI runtimes. Start with one, switch anytime with `zylos runtime <name>` — your memory, skills, and channels are preserved. When AI providers ship new capabilities, your agent benefits automatically. And because every runtime can program, your AI writes new skills, integrates services, and evolves with your needs.
 
 #### Codex unattended permission defaults
 
@@ -538,7 +539,7 @@ Zylos is fully compatible with the [OpenClaw](https://github.com/openclaw/opencl
 ```bash
 zylos init                    # Set up Zylos environment
 zylos attach                  # Attach to the agent tmux session
-zylos runtime <name>          # Switch AI runtime (claude or codex)
+zylos runtime <name>          # Switch AI runtime (claude, codex or agy)
 zylos doctor                  # Diagnose and auto-repair installation
 zylos status                  # Check running services
 zylos logs [service]          # View service logs
