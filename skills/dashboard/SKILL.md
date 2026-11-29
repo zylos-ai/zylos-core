@@ -129,6 +129,27 @@ EOF_MESSAGE
   as a message from the owner.
 - It cannot be renamed, deleted or automatically named.
 
+### Agent starts a conversation
+
+From an Agent session in multi-session mode, choose a name of 1 to 40
+characters and provide the brief on stdin. Ask the receiving thread to send
+the opening Dashboard message to the owner.
+
+```bash
+cat <<'EOF_BRIEF' | node ~/zylos/.claude/skills/dashboard/scripts/conversation-start.js 'Website redesign'
+Please send the owner an opening message in this Dashboard conversation asking
+which pages they want to redesign first.
+EOF_BRIEF
+```
+
+The command queues the brief as an internal message from the current session
+group, sets the display name as an Agent, and prints the new Dashboard
+conversation ID. The owner can rename it. If naming fails after the brief
+is queued, the command still prints the ID, exits with an error, and shows
+the `group-name.js set` command to recover the name. Use `group-name.js`
+for Agent-started conversations and `conversation-name.js` for Dashboard's
+automatic naming requests.
+
 ### Automatic conversation naming
 
 The new-conversation button creates an unnamed draft immediately. On the first
