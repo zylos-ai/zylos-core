@@ -337,10 +337,17 @@ async function refreshViewedMachineAccess(name) {
     if (!response.ok) return;
     const data = await response.json();
     if (request !== fleetAccessRequest || (state.remoteAgent ?? REMOTE_AGENT) !== name) return;
-    state.remoteMachineAccess = data.items[0]?.access === 'admin' ? 'admin' : 'read';
+    const access = data.items[0]?.access === 'admin' ? 'admin' : 'read';
+    const accessChanged = access !== state.remoteMachineAccess;
+    state.remoteMachineAccess = access;
     // The address this machine reaches it at: the viewed page cannot know it from its own data.
     state.remoteMachineAddress = data.items[0]?.base_url ?? null;
     renderSettingsMachine();
+    // Admin access found after Settings opened: load the keys and hosting it now allows.
+    if (accessChanged && activeTabName() === 'settings') {
+      settingsHosts?.refresh();
+      if (!remoteIsReadOnly()) keyList?.refresh({ first: true });
+    }
     refreshSettingsLocks();
     syncAccessControls();
     renderObserverPage();
@@ -2471,6 +2478,10 @@ function renderSettingsMachine() {
     fleetManageModal._keysMachine = keysMachine;
     renderCreatedApiKey(null);
     apiKeyScopePicker?.reset();
+    // The last machine's keys are not this one's: nothing shows until this machine's list arrives.
+    get('#api-key-list').replaceChildren();
+    get('#api-key-count').textContent = '';
+    get('#api-key-purge-revoked').hidden = true;
   }
   if (apiKeyScopePicker) apiKeyScopePicker.seg.hidden = remote;
 
@@ -2715,7 +2726,7 @@ async function createApiKey() {
 }
 
 async function purgeRevokedApiKeys() {
-  if (!(await confirmSetting(t('fleet_manage.purge_revoked_confirm'), { title: t('wb.settings.confirm.purgeRevoked'), ok: t('wb.settings.keys.purgeOk'), danger: true }))) return;
+  if (!(await settingsWiring().confirmChange(t('fleet_manage.purge_revoked_confirm'), { title: t('wb.settings.confirm.purgeRevoked'), ok: t('wb.settings.keys.purgeOk'), danger: true }))) return;
   setApiKeyBusy(true);
   fleetManageStatus(t('fleet_manage.purging_revoked'), 'running', '#api-key-list');
   try {
@@ -3098,7 +3109,7 @@ function initSettingsPage() {
     read: () => requestAgentJson('/api/settings/chat'),
     write: body => requestAgentJson('/api/settings/chat', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
-  settingsHosts = mountSessionHostSettings(settingsPage.slots.hosts, { t, locale: getLocale, confirm: confirmSetting,
+  settingsHosts = mountSessionHostSettings(settingsPage.slots.hosts, { t, locale: getLocale, confirm: (body, options) => settingsWiring().confirmChange(body, options),
     // This machine, or another one reached with its admin key; an older machine that refuses them leaves them hidden.
     local: () => !remoteIsReadOnly(),
     read: page => requestAgentJson(`/api/session-hosts?${settingsListParams(page)}`),
