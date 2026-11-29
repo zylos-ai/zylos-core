@@ -32,6 +32,8 @@ Zylos 给它一个生命。跨重启的持久记忆。你睡觉时自动工作�
 
 **前置条件：** 一台 Linux 服务器（或 Mac），需要 tmux 3.2a 或更高版本（没有 tmux 时安装脚本会自动安装）；[Claude](https://claude.ai) 订阅（或以 [OpenAI Codex](https://github.com/openai/codex)、使用 Gemini API key 的 Antigravity 作为替代运行时）。
 
+Antigravity：`zylos init` 不会询问 Gemini API key，只使用环境变量或 `~/zylos/.env` 里已有的 `GEMINI_API_KEY`；没有时 init 会提示 key 未确认。用 `zylos runtime agy --save-apikey <key>` 保存，key 会写入 `~/zylos/.env`。
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/install.sh | bash
 ```

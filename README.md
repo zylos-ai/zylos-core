@@ -33,6 +33,8 @@ Supports Claude Code (Anthropic), Codex (OpenAI) and Antigravity (Google).
 
 **Prerequisites:** A Linux server (or Mac) with tmux 3.2a or later (the installer installs tmux if it is missing), a [Claude](https://claude.ai) subscription (or, as an alternative runtime, [OpenAI Codex](https://github.com/openai/codex) — Codex CLI v0.129.0+ required, 0.146+ recommended — or Antigravity with a Gemini API key).
 
+Antigravity: `zylos init` does not ask for the Gemini API key. It uses a `GEMINI_API_KEY` that is already set in the environment or in `~/zylos/.env`; otherwise init reports the key as not confirmed. Save it with `zylos runtime agy --save-apikey <key>`, which stores it in `~/zylos/.env`.
+
 Zylos-managed Codex sessions use `--no-daemon` when the installed CLI advertises it, isolating startup from shared background-server settings. Older CLIs without this option keep their existing launch behavior. This does not change the shared daemon or your standalone Codex configuration.
 
 
