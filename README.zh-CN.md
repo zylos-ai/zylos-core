@@ -24,13 +24,13 @@ LLMs 是天才 — 但他们每次醒来都失忆。不记得昨天做了什么�
 
 Zylos 给它一个生命。跨重启的持久记忆。你睡觉时自动工作的调度器。通过 Telegram、飞书或 Web 控制台与你沟通。自我维护让一切持续运行。而且因为它会编程，它可以进化 — 构建新技能、集成新服务，与你一起成长。
 
-支持 Claude Code（Anthropic）和 Codex（OpenAI）。全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。
+支持 Claude Code（Anthropic）、Codex（OpenAI）和 Antigravity（Google）。
 
 ---
 
 ## 快速开始
 
-**前置条件：** 一台 Linux 服务器（或 Mac），需要 tmux 3.2a 或更高版本（没有 tmux 时安装脚本会自动安装）；[Claude](https://claude.ai) 订阅（或以 [OpenAI Codex](https://github.com/openai/codex) 作为替代运行时）。
+**前置条件：** 一台 Linux 服务器（或 Mac），需要 tmux 3.2a 或更高版本（没有 tmux 时安装脚本会自动安装）；[Claude](https://claude.ai) 订阅（或以 [OpenAI Codex](https://github.com/openai/codex)、使用 Gemini API key 的 Antigravity 作为替代运行时）。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/install.sh | bash
@@ -65,7 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/in
 |------|------|--------|
 | `-y`, `--yes` | 强制非交互模式（跳过所有提示） | 自动检测 |
 | `-q`, `--quiet` | 精简输出 | 关闭 |
-| `--runtime <name>` | AI 运行时：`claude` 或 `codex` | `claude` |
+| `--runtime <name>` | AI 运行时：`claude`、`codex` 或 `agy`（Antigravity） | `claude` |
 | `--setup-token <token>` | Claude [setup token](https://code.claude.com/docs/en/authentication)（以 `sk-ant-oat` 开头） | — |
 | `--api-key <key>` | Claude 的 `x-api-key` 凭据；官方 Anthropic key 以 `sk-ant-` 开头 | — |
 | `--auth-token <token>` | Claude 的 `Authorization: Bearer` 凭据 | — |
@@ -260,8 +260,8 @@ curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/in
 > ```
 
 `zylos init` 可重复运行，支持交互式和非交互式两种模式。它会：
-1. 安装缺失的工具（tmux、git、PM2、Claude Code 或 Codex）
-2. 配置认证（Claude：浏览器登录、API key、Bearer token 或 [setup token](https://code.claude.com/docs/en/authentication)；Codex：API key 或 device auth）
+1. 安装缺失的工具（tmux、git、PM2、Claude Code 或 Codex；选择 `agy` 时安装 Antigravity CLI）
+2. 配置认证（Claude：浏览器登录、API key、Bearer token 或 [setup token](https://code.claude.com/docs/en/authentication)；Codex：API key 或 device auth；Antigravity：Gemini API key）
 3. 创建 `~/zylos/` 目录，包含记忆、技能和服务
 4. 启动所有后台服务，并在 tmux 会话中启动 AI 智能体
 
@@ -304,7 +304,7 @@ graph TB
     end
 
     subgraph Brain["🧠 AI 运行时 — 大脑"]
-        CC["Claude Code / Codex<br/>(tmux 会话中)"]
+        CC["Claude Code / Codex / Antigravity<br/>(tmux 会话中)"]
     end
 
     TG & LK & WC --> C4
@@ -358,7 +358,7 @@ graph TB
 
 ### 基于顶级 AI 运行时
 
-Zylos 支持 Claude Code（Anthropic）和 Codex（OpenAI）作为可互换的 AI 运行时。从一个开始，随时用 `zylos runtime codex` 切换到另一个 — 记忆、技能和通道完整保留。AI 提供商发布新能力时，你的智能体自动受益。而且两个运行时都会编程，你的 AI 可以编写新技能、集成服务，随需求进化。
+Zylos 支持 Claude Code（Anthropic）、Codex（OpenAI）和 Antigravity（Google）作为可互换的 AI 运行时。从一个开始，随时用 `zylos runtime <name>` 切换 — 记忆、技能和通道完整保留。AI 提供商发布新能力时，你的智能体自动受益。而且每个运行时都会编程，你的 AI 可以编写新技能、集成服务，随需求进化。
 
 ---
 
@@ -404,7 +404,7 @@ Zylos 已全面兼容 [OpenClaw](https://github.com/openclaw/openclaw) 生态。
 ```bash
 zylos init                    # 初始化 Zylos 环境
 zylos attach                  # 连接到智能体 tmux 会话
-zylos runtime <name>          # 切换 AI 运行时（claude 或 codex）
+zylos runtime <name>          # 切换 AI 运行时（claude、codex 或 agy）
 zylos doctor                  # 诊断并自动修复安装问题
 zylos status                  # 查看运行中的服务
 zylos logs [service]          # 查看服务日志
