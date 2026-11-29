@@ -38,7 +38,7 @@ http_routes:
 
 Observability dashboard for a local Zylos agent, with a Dashboard conversation channel.
 
-HTTP consumers: see the [Dashboard API reference](docs/api.md) for health, instance, session-group, usage and push endpoints. API changes must update that reference in the same PR.
+HTTP consumers: see the [Dashboard API reference](docs/api.md) for health, instance, session-group, usage, components and skills, and push endpoints. API changes must update that reference in the same PR.
 
 ## Conversation channel
 
@@ -364,6 +364,22 @@ collected at install time; edit the file by hand and restart Dashboard
 
 Do not edit the password in `config.json` by hand: `config.json` keeps only its
 hash. Use `zylos dashboard reset-password` (see above).
+
+### Components and skills page
+
+The "Components & Skills" tab (after Usage; under "More" on a phone) lists the
+installed components — version and newer version from the last upgrade check,
+source, service state, locally changed files, plus PM2 services and component
+directories that belong to no component — and every skill under
+`~/zylos/.claude/skills`, grouped as core, from a component, custom or
+third-party, and invalid (no SKILL.md). It only reads; it never shows component
+configuration. "Check for updates" runs the activity monitor's upgrade check
+without notifying. Confirming an upgrade or uninstall does not run it in
+Dashboard: one fixed English instruction is queued to Origin, and the agent
+follows the component-management skill and reports the result in the Origin
+conversation. Only the local password login can use the page; API keys,
+including admin keys, are refused, so remote fleet views do not show it. Routes:
+[Components and Skills](docs/api.md#components-and-skills).
 
 ### Remote access to conversations and terminal
 

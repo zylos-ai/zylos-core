@@ -5,6 +5,7 @@ const PAGE_TITLES = {
   overview: 'wb.nav.overview',
   chat: 'chat.title',
   trends: 'wb.nav.usage',
+  components: 'wb.nav.components',
   schedule: 'wb.nav.schedule',
   memory: 'tab.memory',
   observer: 'tab.observer',
@@ -84,6 +85,7 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
   };
   addMenu('schedule', 'clock', 'wb.nav.schedule', '.tab[data-tab="schedule"]', false, 'schedule');
   addMenu('memory', 'book', 'tab.memory', '.tab[data-tab="memory"]', false, 'memory');
+  addMenu('components', 'layers', 'wb.nav.components', '.tab[data-tab="components"]', false, 'components');
   addMenu('settings', 'gear', 'wb.settings', '#wb-settings-btn');
   addMenu('machines', 'server', 'wb.fleet.title', fleetSelector);
   const separator = node('div', undefined, 'wb-mobile-sheet-separator'); sheet.append(separator);

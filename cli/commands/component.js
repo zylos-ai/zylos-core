@@ -491,7 +491,7 @@ export async function upgradeComponent(args) {
 
   // Mode 1: Check only (--check) — no lock, downloads to temp for file comparison
   if (checkOnly) {
-    return handleCheckOnly(target, { jsonOutput, branch, beta });
+    return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval });
   }
 
   // Mode 2 & 3: Full upgrade flow (lock-first)
@@ -501,10 +501,10 @@ export async function upgradeComponent(args) {
 
 /**
  * Handle --check flag: check for updates only (no lock needed).
- * Also fetches changelog, detects local changes, and runs Claude eval for a complete preview.
+ * Also fetches changelog, detects local changes, and (unless --skip-eval) runs Claude eval for a complete preview.
  * When --branch is specified, downloads from branch and reads version from its package.json.
  */
-async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) {
+async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false }) {
   const result = checkForUpdates(component, { beta });
 
   if (!result.success) {
@@ -576,8 +576,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
     if (changes && (changes.modified.length > 0 || changes.added.length > 0)) {
       localChanges = { modified: changes.modified, added: changes.added };
 
-      // Claude eval for local changes (only when tempDir is available)
-      if (tempDir) {
+      // Claude eval for local changes (only when tempDir is available and --skip-eval was not given)
+      if (tempDir && !skipEval) {
         try {
           evalResult = await evaluateUpgrade({
             component,

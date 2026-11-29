@@ -72,6 +72,7 @@ export function tabForPath(path) {
   if (path.endsWith('/observer')) return 'observer';
   if (path.endsWith('/chat')) return 'chat';
   if (path.endsWith('/schedule')) return 'schedule';
+  if (path.endsWith('/components')) return 'components';
   return 'overview';
 }
 

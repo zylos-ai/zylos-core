@@ -6,7 +6,7 @@ import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
 import { createSessionObservations } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
-import { loadCoreModule } from './lib/core-modules.js';
+import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
 import { createReadinessCheck } from './lib/readiness.js';
@@ -94,6 +94,8 @@ import { isSameOriginRequest } from './lib/request-origin.js';
 import { usageSeries } from './lib/workbench/usage-series.js';
 import { hostSeries } from './lib/workbench/host-series.js';
 import { createNamingRequest } from './lib/workbench/naming-request.js';
+import { createOriginControl } from './lib/workbench/origin-control.js';
+import { createComponentRoutes } from './lib/components-skills/routes.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { apiKeyPayload, apiKeysPage } from './lib/api-key-list.js';
@@ -109,6 +111,7 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { parseSkillMd } = await loadCoreModule('skill.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -375,6 +378,11 @@ function recordDashboardInterrupt(record) {
 }
 const groupAction = createGroupActions({ zylosDir: config.zylosDir, config, onInterrupt: recordDashboardInterrupt });
 const sendNamingPrompt = createNamingRequest({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode });
+// Components and skills page: reads Core's records; confirmed upgrades and uninstalls are handed to Origin.
+const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
+  packageRoot: path.resolve(resolveCoreDirectory(), '..', '..'), parseSkillMd,
+  readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
+  sendToOrigin: createOriginControl({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode }) });
 
 function installedVersions() {
   return { ...installed };
@@ -1555,6 +1563,7 @@ export function createServer() {
     if (await handleChatConversations(req, res, url, { auth, config, conversations, sender, history,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (await handleChatHistory(req, res, url, { auth, config, history, activity: chatActivity, instanceTz: scheduleTz })) return;
+    if (await componentRoutes(req, res, url)) return;
 
     if (await observerService.handle(req, res, url)) {
       return;
@@ -1764,7 +1773,7 @@ export function createServer() {
       return;
     }
 
-    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/settings', '/chat'].includes(pathname)) {
+    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat'].includes(pathname)) {
       renderIndex(req, res);
       return;
     }

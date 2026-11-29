@@ -428,6 +428,10 @@ The activity monitor runs `upgrade-check.js` once per local date at or after
 target runtime's missing-or-`ok` health and requires no Origin session. A mode
 transition defers it; after recovery it catches up later that day. State is
 persisted in `~/zylos/activity-monitor/upgrade-check-state.json`.
+Each run also writes the versions it found to
+`~/zylos/activity-monitor/upgrade-check-result.json`, which Dashboard reads;
+`--no-notify` checks without notifying. See
+[references/upgrade-check.md](references/upgrade-check.md).
 
 ## Daily Upgrade
 
