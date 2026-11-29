@@ -183,6 +183,34 @@ function createSecretGuard(token) {
   };
 }
 
+function canRelayPlaintextKey(text, token, guard) {
+  try {
+    const body = JSON.parse(text);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const { plaintext_key: plaintextKey, ...rest } = body;
+    if (typeof plaintextKey !== 'string' || !/^zylos_ak_[A-Za-z0-9_-]+$/.test(plaintextKey) ||
+        (token && plaintextKey.includes(token)) || guard.contains(JSON.stringify(rest))) return false;
+
+    // JSON.parse collapses duplicate members. Check the original strings too,
+    // including escaped names and values, before relaying the original buffer.
+    const strings = text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?/g);
+    let keyValue;
+    for (const match of strings) {
+      const value = JSON.parse(match[1]);
+      if (match[2] && value === 'plaintext_key') {
+        if (keyValue) return false;
+        keyValue = strings.next().value;
+        if (keyValue?.index !== match.index + match[0].length || JSON.parse(keyValue[1]) !== plaintextKey) return false;
+      } else if (guard.contains(value)) {
+        return false;
+      }
+    }
+    return !!keyValue && !guard.contains(text.slice(0, keyValue.index) + text.slice(keyValue.index + keyValue[0].length));
+  } catch {
+    return false;
+  }
+}
+
 function headersContainSecret(headers, guard) {
   for (const [name, value] of Object.entries(headers || {})) {
     if (guard.contains(name)) return true;
@@ -542,7 +570,10 @@ export class FleetProxy {
         return;
       }
       const text = buffer.toString('utf8');
-      if (guard.contains(text)) {
+      if (guard.contains(text) && !(req.method === 'POST' &&
+          (normalizedSuffix === '/api/keys' || API_KEY_ROTATE.test(normalizedSuffix)) &&
+          remoteResp.ok && /^application\/json\s*(?:;|$)/i.test(remoteResp.headers.get('content-type') || '') &&
+          canRelayPlaintextKey(text, token, guard))) {
         process.stderr.write(`[fleet-proxy] blocked secret-bearing response from ${agent.name} ${suffix}\n`);
         sendJson(res, 502, { error: 'secret_leak_blocked' });
         return;

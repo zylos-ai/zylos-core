@@ -338,6 +338,55 @@ test('fleet proxies hosting and key settings only for local administrators', asy
   }
 });
 
+test('fleet relays only a one-time API key in successful create and rotation responses', async () => {
+  const upstreamToken = 'private-upstream-token';
+  const plaintextKey = 'zylos_ak_newly_generated';
+  const body = { ok: true, key: { name: 'reader', scope: 'read' }, plaintext_key: plaintextKey };
+  const send = async (method, endpoint, upstream) => {
+    const proxy = new FleetProxy({
+      config: { fleet: { agents: [{ name: 'Remote', base_url: 'https://producer.invalid' }] } },
+      rootDir: publicDir(),
+      poller: { getSessionToken: async () => upstreamToken },
+      fetch: async () => upstream,
+    });
+    const req = Object.assign(Readable.from([]), {
+      method, headers: {}, _authContext: { kind: 'api', scope: 'admin' },
+    });
+    const res = {
+      writeHead(status, headers) { this.status = status; this.headers = headers; },
+      end(data) { this.body = JSON.parse(data); },
+    };
+    const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');
+    assert.equal(await proxy.handle(req, res, url), true);
+    return res;
+  };
+  const blocked = async (method, endpoint, upstream) => {
+    const res = await send(method, endpoint, upstream);
+    assert.equal(res.status, 502);
+    assert.equal(res.body.error.code, 'secret_leak_blocked');
+  };
+
+  for (const endpoint of ['/api/keys', '/api/keys/reader/rotate']) {
+    const relayed = await send('POST', endpoint, Response.json(body));
+    assert.equal(relayed.status, 200);
+    assert.equal(relayed.headers['cache-control'], 'no-store');
+    assert.deepEqual(relayed.body, body);
+    await blocked('POST', endpoint, Response.json({ ...body, other: plaintextKey }));
+  }
+  await blocked('GET', '/api/keys', Response.json(body));
+  await blocked('POST', '/api/keys/purge-revoked', Response.json(body));
+  await blocked('POST', '/api/keys', Response.json({ ...body, plaintext_key: `zylos_ak_${upstreamToken}` }));
+  await blocked('POST', '/api/keys', Response.json(body, { status: 400 }));
+  await blocked('POST', '/api/keys', new Response(JSON.stringify(body)));
+  await blocked('POST', '/api/keys', Response.json(body, { headers: { 'x-upstream-secret': plaintextKey } }));
+  const json = { headers: { 'content-type': 'application/json' } };
+  await blocked('POST', '/api/keys', new Response(`{"plaintext_key":"${plaintextKey}"`, json));
+  await blocked('POST', '/api/keys', new Response(`{"plaintext_key":"${plaintextKey}","plaintext_key":"${plaintextKey}"}`, json));
+  await blocked('POST', '/api/keys', new Response(
+    `{"overwritten":"zylos_\\u0061k_hidden","overwritten":"safe","plaintext_key":"${plaintextKey}"}`, json,
+  ));
+});
+
 test('fleet proxy allows admin memory GETs and validates memory query paths consumer-side', async () => {
   const seen = [];
   const remote = await listen((req, res) => {
