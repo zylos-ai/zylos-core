@@ -444,7 +444,7 @@ example `pm2 restart zylos-dashboard activity-monitor --update-env`.
 `zylos restart` alone is not enough: it restarts activity-monitor with the
 caller's environment but does not restart Dashboard.
 This is the authoritative scope rule for this variable; the reclaim settings
-reference is in [activity-monitor](skills/activity-monitor/SKILL.md#multi-session-reclaim-configuration).
+reference is in [activity-monitor](skills/activity-monitor/references/multi-session-reclaim.md#multi-session-reclaim-configuration).
 
 
 ### System notification language
