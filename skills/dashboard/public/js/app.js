@@ -29,6 +29,7 @@ import { bindActionControls, createPageActions } from './wb/page-actions.js';
 import { watchScrollHint } from './wb/scroll-hint.js';
 import { mountSchedule } from './wb/schedule.js';
 import { createUsagePage } from './wb/usage.js';
+import { createComponentsPage } from './wb/components-page.js';
 import { ObserverHistory } from './observer-history.js';
 import { validAgentSize, validObserverSize } from './observer-size.js';
 import { setAssetRoot, getLocale, initI18n, t, renderI18n } from './i18n.js';
@@ -1847,8 +1848,21 @@ function scheduleSseReconnect() {
 }
 
 // ─── Tabs ───
-let usagePage = null, workbench = null, chatPage = null, mobileNavigation = null;
+let usagePage = null, workbench = null, chatPage = null, mobileNavigation = null, componentsPage = null;
 let activateTab;
+// Components and skills are this machine's own and only for its password session; another machine's page, viewed
+// through the fleet with an API key, has no such tab.
+function componentsAvailable() {
+  return !state.remoteAgent && !REMOTE_AGENT;
+}
+function syncComponentsTab() {
+  const tab = document.querySelector('.tab[data-tab="components"]');
+  if (tab) tab.hidden = !componentsAvailable();
+}
+function refreshComponents() {
+  if (activeTabName() === 'components' && componentsAvailable()) return componentsPage?.open();
+  componentsPage?.close();
+}
 function refreshChat() {
   if (activeTabName() === 'chat' && !state.fleetViewActive) return chatPage?.open();
   chatPage?.close();
@@ -1868,6 +1882,8 @@ function initTabs() {
     if (name === 'memory' && remoteIsReadOnly()) name = 'overview';
     if (name === 'observer' && !observerPageAvailable()) name = 'overview';
     if (remoteAccess.blocks(name)) name = 'overview';
+    syncComponentsTab();
+    if (name === 'components' && !componentsAvailable()) name = 'overview';
     if (activeTabName() === 'observer' && name !== 'observer') closeObserver({ release: true }).catch(() => {});
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
     markCurrentTab(document.querySelectorAll('.tab'), name);
@@ -1878,6 +1894,7 @@ function initTabs() {
     });
     syncMemoryPinned();
     refreshUsage();
+    refreshComponents();
     refreshChat();
     mobileNavigation?.sync();
     if (name === 'memory') loadMemoryTree().catch(() => {});
@@ -1909,7 +1926,7 @@ function initTabs() {
     // standalone remote document (REMOTE_AGENT) keeps plain tab routing.
     try {
       if (!REMOTE_AGENT) {
-        const m = path.match(/\/fleet\/([^/]+)\/?(?:trends|usage|schedule|settings|memory|observer|chat)?$/);
+        const m = path.match(/\/fleet\/([^/]+)\/?(?:trends|usage|components|schedule|settings|memory|observer|chat)?$/);
         if (m) {
           await enterRemoteAgent(decodeURIComponent(m[1]), { push: false });
         } else if (state.remoteAgent) {
@@ -2062,6 +2079,7 @@ function resetAgentData() {
   state.originGroup = null;
   chatPage?.close();
   usagePage?.close();
+  componentsPage?.close();
   closeObserver({ release: true }).catch(() => {});
   if (state.observer.history) {
     state.observer.history.session = null;
@@ -2107,6 +2125,7 @@ function enterRemoteAgent(name, { push = true } = {}) {
   state.remoteMachineAccess = 'read';
   state.remoteMachineAddress = null;
   resetAgentData();
+  syncComponentsTab();
   connectSse();
   showAgentDetail({ navigation: false });
   const targetKey = observerTargetKey();
@@ -2123,6 +2142,7 @@ function exitRemoteAgent({ push = true } = {}) {
   if (!state.remoteAgent) return;
   state.remoteAgent = null;
   resetAgentData();
+  syncComponentsTab();
   connectSse();
   showFleetView({ navigation: false });
   if (push) window.history.pushState({ tab: 'overview' }, '', api('/'));
@@ -3500,6 +3520,8 @@ try {
 await refreshAll();
 startTimers();
 
+componentsPage = createComponentsPage({ root: document.querySelector('#wb-components'), t, markdown: renderMarkdown,
+  request: (path, init) => draftFetch(api(path), init) });
 usagePage = createUsagePage({ root: document.querySelector('#wb-usage'), t,
   identity: () => observerTargetKey(), detail: () => document.documentElement.dataset.detail ?? 'plain',
   read: async path => { const response = await draftFetch(api(agentPath(path))); if (!response.ok) throw Error('read_failed'); return response.json(); },
@@ -3584,8 +3606,9 @@ document.querySelector('#wb-detail-toggle')?.addEventListener('change', usageDet
 document.querySelector('#wb-detail-toggle')?.addEventListener('change', renderFleet);
 document.addEventListener('dashboard-locale-change', usageDetailChange);
 refreshUsage();
+refreshComponents();
 refreshChat();
-window.addEventListener('pagehide', () => { workbench.destroy(); closeSettingsModal(); usagePage.destroy(); chatPage.destroy();
+window.addEventListener('pagehide', () => { workbench.destroy(); closeSettingsModal(); usagePage.destroy(); componentsPage.destroy(); chatPage.destroy();
   mobileNavigation.destroy();
   document.removeEventListener('dashboard-locale-change', chatLocaleChange);
   document.querySelector('#wb-detail-toggle')?.removeEventListener('change', chatLocaleChange);

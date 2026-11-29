@@ -94,6 +94,8 @@ import { isSameOriginRequest } from './lib/request-origin.js';
 import { usageSeries } from './lib/workbench/usage-series.js';
 import { hostSeries } from './lib/workbench/host-series.js';
 import { createNamingRequest } from './lib/workbench/naming-request.js';
+import { createOriginControl } from './lib/workbench/origin-control.js';
+import { createComponentRoutes } from './lib/components-skills/routes.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { apiKeyPayload, apiKeysPage } from './lib/api-key-list.js';
@@ -375,6 +377,15 @@ function recordDashboardInterrupt(record) {
 }
 const groupAction = createGroupActions({ zylosDir: config.zylosDir, config, onInterrupt: recordDashboardInterrupt });
 const sendNamingPrompt = createNamingRequest({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode });
+// Components and skills page: reads Core's records; confirmed upgrades and uninstalls are handed to Origin.
+// Core's package root and SKILL.md parser are loaded on the page's first request, not at startup.
+const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
+  loadCore: async () => {
+    const [{ resolveCoreDirectory }, { parseSkillMd }] = await Promise.all([import('./lib/core-modules.js'), loadCoreModule('skill.js')]);
+    return { packageRoot: path.resolve(resolveCoreDirectory(), '..', '..'), parseSkillMd };
+  },
+  readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
+  sendToOrigin: createOriginControl({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode }) });
 
 function installedVersions() {
   return { ...installed };
@@ -1555,6 +1566,7 @@ export function createServer() {
     if (await handleChatConversations(req, res, url, { auth, config, conversations, sender, history,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (await handleChatHistory(req, res, url, { auth, config, history, activity: chatActivity, instanceTz: scheduleTz })) return;
+    if (await componentRoutes(req, res, url)) return;
 
     if (await observerService.handle(req, res, url)) {
       return;
@@ -1764,7 +1776,7 @@ export function createServer() {
       return;
     }
 
-    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/settings', '/chat'].includes(pathname)) {
+    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat'].includes(pathname)) {
       renderIndex(req, res);
       return;
     }
