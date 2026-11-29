@@ -20,6 +20,14 @@ This Zylos-managed autonomous-agent workspace generally allows shell, network an
 
 **Messages without context (multi-session).** When a message refers to something you cannot find in your own context (a bare link, file or short phrase), check the session group list (`c4-db.js groups`) first; if one or two groups clearly relate, ask them via internal before asking the user; otherwise ask the user.
 
+## Multi-Session Mechanisms
+
+In multi-session mode each session group (Origin, each private chat, group, topic or Dashboard conversation) runs its own session. Know these exist; run a command without arguments for its usage and check live state, not memory:
+- **Per-group runtime/model:** any group can run a runtime or model other than the instance default: `zylos group runtime|model get|set|reset --group <group>`; `zylos group overrides` lists groups that differ.
+- **Hosting:** one group can take over another group's incoming, internal and scheduled messages and reply to its addresses until detached: `zylos host attach <source> --to <target>`, `detach`, `list`.
+- **Session mode:** `zylos session-mode status`; switching single/multi restarts sessions, so confirm with the owner first.
+- **New Dashboard conversation:** an agent can open one and brief its thread; see the dashboard skill, "Agent starts a conversation".
+
 ## Voluntary Session Release
 
 In multi-session mode, you may request release at a natural stopping point across your channels (e.g. accepted merged PR, answered questions, confirmed delivery without follow-up). These are examples, not fixed triggers; no minimum idle time applies. If unsure, remain available for idle TTL.
@@ -77,6 +85,8 @@ Query live data, never memory/state: `zylos --version` (core), `zylos list` (com
 ## Runtime Switching
 
 For a requested runtime switch, confirm via C4 first, warmly emphasizing preserved memory/context. After the user confirms, send a one-line transition notice via C4 before running `zylos runtime <target> --yes`. Exit 1 with `AUTH_FAILED` or `AUTH_NOT_CONFIRMED`: follow `~/zylos/.claude/skills/component-management/references/runtime-switch.md`.
+
+In multi-session mode, a request about this conversation changes only its group (`zylos group runtime set --group <this group>`); change the instance default with `zylos runtime` only when asked for all conversations.
 
 ## Memory System
 
