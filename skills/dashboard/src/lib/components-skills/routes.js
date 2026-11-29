@@ -59,10 +59,16 @@ function fail(res, status, code) {
   sendJson(res, status, { error: code, message: FAILURES[code] ?? code });
 }
 
-/** Dependencies for handleComponentRoutes; `execute` and the readers are replaceable in tests. */
-export function createComponentRoutes({ auth, zylosDir, packageRoot, parseSkillMd, readProcesses, sendToOrigin,
+/** Dependencies for handleComponentRoutes; `execute`, `loadCore` and the readers are replaceable in tests. */
+export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses, sendToOrigin,
   execute = promisify(execFile), env = process.env, log = message => console.error(message),
   upgradeCheckScript = UPGRADE_CHECK_SCRIPT }) {
+  // `loadCore` resolves { packageRoot, parseSkillMd } once, on the first request that reaches a handler.
+  let packageRoot, parseSkillMd, coreLoad = null;
+  async function ensureCore() {
+    coreLoad ??= loadCore().catch(error => { coreLoad = null; throw error; });
+    ({ packageRoot, parseSkillMd } = await coreLoad);
+  }
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
 
@@ -138,6 +144,8 @@ export function createComponentRoutes({ auth, zylosDir, packageRoot, parseSkillM
         return true;
       }
     }
+
+    await ensureCore();
 
     if (matched.route === 'skills') {
       const { items, counts } = skillCatalog({ zylosDir, packageRoot, parseSkillMd });

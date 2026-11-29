@@ -6,7 +6,7 @@ import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
 import { createSessionObservations } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
-import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
+import { loadCoreModule } from './lib/core-modules.js';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
 import { createReadinessCheck } from './lib/readiness.js';
@@ -111,7 +111,6 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
-const { parseSkillMd } = await loadCoreModule('skill.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -379,8 +378,12 @@ function recordDashboardInterrupt(record) {
 const groupAction = createGroupActions({ zylosDir: config.zylosDir, config, onInterrupt: recordDashboardInterrupt });
 const sendNamingPrompt = createNamingRequest({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode });
 // Components and skills page: reads Core's records; confirmed upgrades and uninstalls are handed to Origin.
+// Core's package root and SKILL.md parser are loaded on the page's first request, not at startup.
 const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
-  packageRoot: path.resolve(resolveCoreDirectory(), '..', '..'), parseSkillMd,
+  loadCore: async () => {
+    const [{ resolveCoreDirectory }, { parseSkillMd }] = await Promise.all([import('./lib/core-modules.js'), loadCoreModule('skill.js')]);
+    return { packageRoot: path.resolve(resolveCoreDirectory(), '..', '..'), parseSkillMd };
+  },
   readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
   sendToOrigin: createOriginControl({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode }) });
 

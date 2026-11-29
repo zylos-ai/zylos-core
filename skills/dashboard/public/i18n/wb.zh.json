@@ -1496,7 +1496,7 @@
   "wb.cs.step.restartNone": "重启服务（这个组件没有服务）",
   "wb.cs.uninstallTitle": "卸载 {name}",
   "wb.cs.uninstallConfirm": "确认，交给 agent 卸载",
-  "wb.cs.uninstallPurgeConfirm": "确认，交给 agent 卸载并清除数据",
+  "wb.cs.uninstallPurgeConfirm": "确认卸载并清除数据",
   "wb.cs.uninstall.lead": "版本 {version}。没有其他组件依赖它。",
   "wb.cs.uninstall.leadBlocked": "版本 {version}。",
   "wb.cs.uninstall.dependents": "这些组件依赖它，现在不能卸载：{names}",

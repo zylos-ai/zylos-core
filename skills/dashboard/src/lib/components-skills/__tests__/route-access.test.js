@@ -48,8 +48,9 @@ test('component routes accept only the password session, and writes only from th
   t.after(() => clearInterval(gate._cleanupTimer));
 
   const queued = [], spawned = [];
+  let coreLoads = 0;
   const handler = createComponentRoutes({
-    auth: gate, zylosDir, packageRoot: zylosDir, parseSkillMd: () => null, readProcesses: async () => [],
+    auth: gate, zylosDir, loadCore: async () => { coreLoads++; return { packageRoot: zylosDir, parseSkillMd: () => null }; }, readProcesses: async () => [],
     log: () => {},
     execute: async (file, argv) => {
       spawned.push(argv);
@@ -69,7 +70,7 @@ test('component routes accept only the password session, and writes only from th
       assert.equal(res.status, 403, `${letter} ${method} ${pathname}`);
     }
   }
-  assert.equal(spawned.length + queued.length, 0);
+  assert.equal(spawned.length + queued.length + coreLoads, 0);
 
   const session = { cookie: `__Secure-zylos_dashboard_session=${cookie}` };
   const crossSite = await serve(request('POST', '/api/components/pages/uninstall', { ...session, 'sec-fetch-site': 'cross-site' }));

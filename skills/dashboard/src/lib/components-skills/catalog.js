@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// PM2 services started by zylos-core itself (templates/pm2/ecosystem.config.cjs). They never count as unowned.
-export const CORE_SERVICES = Object.freeze(['zylos-dashboard', 'scheduler', 'c4-dispatcher', 'activity-monitor', 'caddy']);
+// PM2 processes zylos-core itself runs: the apps in templates/pm2/ecosystem.config.cjs and the pm2-logrotate module
+// that init and upgrades install (cli/lib/pm2-logrotate.js). They never count as unowned.
+export const CORE_SERVICES = Object.freeze(['zylos-dashboard', 'scheduler', 'c4-dispatcher', 'activity-monitor', 'caddy',
+  'pm2-logrotate']);
 // Upgrade check result written by skills/activity-monitor/scripts/upgrade-check.js (format in its references).
 export const UPDATE_RESULT_FILE = path.join('activity-monitor', 'upgrade-check-result.json');
 
