@@ -292,7 +292,7 @@ test('fleet proxy refuses local-only management routes before contacting upstrea
   }
 });
 
-test('fleet proxies hosting and key settings only for local administrators', async () => {
+test('fleet proxies hosting, key settings and components only for local administrators', async () => {
   const remoteOrigin = 'https://producer.invalid';
   const forwarded = [];
   const proxy = new FleetProxy({
@@ -315,6 +315,15 @@ test('fleet proxies hosting and key settings only for local administrators', asy
     ['DELETE', '/api/keys/reader?permanent=1'],
     ['POST', '/api/keys/reader/rotate'],
     ['POST', '/api/keys/purge-revoked'],
+    ['GET', '/api/components'],
+    ['GET', '/api/components/updates'],
+    ['POST', '/api/components/updates/check'],
+    ['GET', '/api/components/pages'],
+    ['GET', '/api/components/pages/upgrade-preview'],
+    ['GET', '/api/components/pages/uninstall-preview'],
+    ['POST', '/api/components/pages/upgrade'],
+    ['POST', '/api/components/pages/uninstall'],
+    ['GET', '/api/skills'],
   ];
   for (const [method, endpoint] of paths) {
     const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');

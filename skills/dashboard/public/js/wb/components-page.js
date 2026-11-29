@@ -2,7 +2,7 @@ import { element, icon } from './plain-text.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
 import { formatDuration } from './conversation-activity.js';
 
-// 「组件与技能」: installed components and skill directories of this machine (local password session only).
+// 「组件与技能」: installed components and skill directories of the machine being viewed (password session or admin key).
 // Reading is all the page does itself; a confirmed upgrade or uninstall is handed to the agent in Origin.
 
 export const SKILL_GROUPS = ['core', 'component', 'custom', 'invalid'];
@@ -15,7 +15,6 @@ const ERROR_KEYS = {
   components_unreadable: 'wb.cs.err.unreadable',
   confirm_name_mismatch: 'wb.cs.err.confirmName',
   component_has_dependents: 'wb.cs.err.dependents',
-  local_cookie_required: 'wb.error.localCookieRequired',
   same_origin_required: 'wb.error.sameOriginRequired',
   authentication_required: 'wb.cs.err.auth',
   result_unknown: 'wb.cs.err.resultUnknown',
@@ -93,6 +92,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     return dateTime(at);
   };
   const dateTime = value => {
+    if (value == null || value === '') return null;
     const at = new Date(value);
     if (!Number.isFinite(at.getTime())) return null;
     return formatZoned(at, undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });

@@ -377,9 +377,10 @@ configuration. "Check for updates" runs the activity monitor's upgrade check
 without notifying. Confirming an upgrade or uninstall does not run it in
 Dashboard: one fixed English instruction is queued to Origin, and the agent
 follows the component-management skill and reports the result in the Origin
-conversation. Only the local password login can use the page; API keys,
-including admin keys, are refused, so remote fleet views do not show it. Routes:
-[Components and Skills](docs/api.md#components-and-skills).
+conversation. The local password login and admin API keys can use the page, so
+a machine opened from the fleet with its admin key shows it and works the same
+way; read and custom keys are refused, and a machine registered with a read key
+has no such tab. Routes: [Components and Skills](docs/api.md#components-and-skills).
 
 ### Remote access to conversations and terminal
 

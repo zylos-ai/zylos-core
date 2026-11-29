@@ -349,6 +349,8 @@ async function refreshViewedMachineAccess(name) {
       if (!remoteIsReadOnly()) keyList?.refresh({ first: true });
     }
     refreshSettingsLocks();
+    syncComponentsTab();
+    if (activeTabName() === 'components' && !componentsAvailable()) activateTab?.('overview');
     syncAccessControls();
     renderObserverPage();
     renderMemory();
@@ -1857,10 +1859,10 @@ function scheduleSseReconnect() {
 // ─── Tabs ───
 let usagePage = null, workbench = null, chatPage = null, mobileNavigation = null, componentsPage = null;
 let activateTab;
-// Components and skills are this machine's own and only for its password session; another machine's page, viewed
-// through the fleet with an API key, has no such tab.
+// Components and skills: this machine, or another machine reached with its admin key. A machine reached with a read
+// key has no such tab.
 function componentsAvailable() {
-  return !state.remoteAgent && !REMOTE_AGENT;
+  return !remoteIsReadOnly();
 }
 function syncComponentsTab() {
   const tab = document.querySelector('.tab[data-tab="components"]');
@@ -3547,7 +3549,7 @@ await refreshAll();
 startTimers();
 
 componentsPage = createComponentsPage({ root: document.querySelector('#wb-components'), t, markdown: renderMarkdown,
-  request: (path, init) => draftFetch(api(path), init) });
+  request: (path, init) => draftFetch(api(agentPath(path)), init) });
 usagePage = createUsagePage({ root: document.querySelector('#wb-usage'), t,
   identity: () => observerTargetKey(), detail: () => document.documentElement.dataset.detail ?? 'plain',
   read: async path => { const response = await draftFetch(api(agentPath(path))); if (!response.ok) throw Error('read_failed'); return response.json(); },
