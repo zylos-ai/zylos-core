@@ -354,7 +354,7 @@ test('fleet relays only a one-time API key in successful create and rotation res
     });
     const res = {
       writeHead(status, headers) { this.status = status; this.headers = headers; },
-      end(data) { this.body = JSON.parse(data); },
+      end(data) { this.text = String(data); this.body = JSON.parse(data); },
     };
     const url = new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid');
     assert.equal(await proxy.handle(req, res, url), true);
@@ -381,10 +381,17 @@ test('fleet relays only a one-time API key in successful create and rotation res
   await blocked('POST', '/api/keys', Response.json(body, { headers: { 'x-upstream-secret': plaintextKey } }));
   const json = { headers: { 'content-type': 'application/json' } };
   await blocked('POST', '/api/keys', new Response(`{"plaintext_key":"${plaintextKey}"`, json));
-  await blocked('POST', '/api/keys', new Response(`{"plaintext_key":"${plaintextKey}","plaintext_key":"${plaintextKey}"}`, json));
-  await blocked('POST', '/api/keys', new Response(
+  const repeated = await send('POST', '/api/keys', new Response(
+    `{"plaintext_key":"zylos_ak_previous","plaintext_key":"${plaintextKey}"}`, json,
+  ));
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.text, JSON.stringify({ plaintext_key: plaintextKey }));
+
+  const overwritten = await send('POST', '/api/keys', new Response(
     `{"overwritten":"zylos_\\u0061k_hidden","overwritten":"safe","plaintext_key":"${plaintextKey}"}`, json,
   ));
+  assert.equal(overwritten.status, 200);
+  assert.equal(overwritten.text, JSON.stringify({ overwritten: 'safe', plaintext_key: plaintextKey }));
 });
 
 test('fleet proxy allows admin memory GETs and validates memory query paths consumer-side', async () => {

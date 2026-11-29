@@ -183,31 +183,16 @@ function createSecretGuard(token) {
   };
 }
 
-function canRelayPlaintextKey(text, token, guard) {
+function checkedPlaintextKeyResponse(text, token, guard) {
   try {
     const body = JSON.parse(text);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
     const { plaintext_key: plaintextKey, ...rest } = body;
     if (typeof plaintextKey !== 'string' || !/^zylos_ak_[A-Za-z0-9_-]+$/.test(plaintextKey) ||
-        (token && plaintextKey.includes(token)) || guard.contains(JSON.stringify(rest))) return false;
-
-    // JSON.parse collapses duplicate members. Check the original strings too,
-    // including escaped names and values, before relaying the original buffer.
-    const strings = text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?/g);
-    let keyValue;
-    for (const match of strings) {
-      const value = JSON.parse(match[1]);
-      if (match[2] && value === 'plaintext_key') {
-        if (keyValue) return false;
-        keyValue = strings.next().value;
-        if (keyValue?.index !== match.index + match[0].length || JSON.parse(keyValue[1]) !== plaintextKey) return false;
-      } else if (guard.contains(value)) {
-        return false;
-      }
-    }
-    return !!keyValue && !guard.contains(text.slice(0, keyValue.index) + text.slice(keyValue.index + keyValue[0].length));
+        (token && plaintextKey.includes(token)) || guard.contains(JSON.stringify(rest))) return null;
+    return body;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -570,13 +555,17 @@ export class FleetProxy {
         return;
       }
       const text = buffer.toString('utf8');
-      if (guard.contains(text) && !(req.method === 'POST' &&
+      if (guard.contains(text)) {
+        const isKeyResponse = req.method === 'POST' &&
           (normalizedSuffix === '/api/keys' || API_KEY_ROTATE.test(normalizedSuffix)) &&
-          remoteResp.ok && /^application\/json\s*(?:;|$)/i.test(remoteResp.headers.get('content-type') || '') &&
-          canRelayPlaintextKey(text, token, guard))) {
-        process.stderr.write(`[fleet-proxy] blocked secret-bearing response from ${agent.name} ${suffix}\n`);
-        sendJson(res, 502, { error: 'secret_leak_blocked' });
-        return;
+          remoteResp.ok && /^application\/json\s*(?:;|$)/i.test(remoteResp.headers.get('content-type') || '');
+        const body = isKeyResponse ? checkedPlaintextKeyResponse(text, token, guard) : null;
+        if (!body) {
+          process.stderr.write(`[fleet-proxy] blocked secret-bearing response from ${agent.name} ${suffix}\n`);
+          sendJson(res, 502, { error: 'secret_leak_blocked' });
+          return;
+        }
+        buffer = Buffer.from(JSON.stringify(body));
       }
       const responseHeaders = stripHopByHop(Object.fromEntries(remoteResp.headers.entries()));
       responseHeaders['cache-control'] = 'no-store';
