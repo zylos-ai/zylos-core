@@ -11,6 +11,11 @@ import { migrateSchema13 } from './fixtures/schema13.js';
 import { runMetricMaintenance } from '../src/lib/metric-maintenance.js';
 
 const sunday = new Date('2026-06-07T01:00:00Z');
+const retentionAnchor = new Date('2026-06-10T14:40:03.250Z');
+
+function event(id, timestamp) {
+  return { id, ingest_id: id, timestamp, session_id: id, event_type: 'post_tool_use', category: 'tool' };
+}
 
 function fixture(t, { legacy = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-maintenance-'));
@@ -30,6 +35,54 @@ function fixture(t, { legacy = false } = {}) {
 // SQLite integration: run for schema/Store or maintenance changes; skip UI-only
 // edits. Fixture owns its temporary database and closes it before cleanup; no
 // child processes, network, PM2 or tmux are used.
+
+test('hourly retention uses rolling ISO cutoffs and exact metric names', async (t) => {
+  const store = fixture(t);
+  const timestamp = (days, seconds) => new Date(retentionAnchor.getTime() - days * 86400000 + seconds * 1000).toISOString();
+  for (const seconds of [-1, 0, 1]) {
+    store.insertEvent(event(`event-${seconds}`, timestamp(7, seconds)));
+    for (const [metric_name, days] of [['usage_event', 90], ['system_summary', 14], ['ttft_legacy', 90]]) {
+      store.insertMetric({ metric_name, timestamp: timestamp(days, seconds), metric_value: seconds, source: 'collector' });
+    }
+  }
+  store.insertMetric({ metric_name: 'systemXsummary', timestamp: timestamp(14, -1), metric_value: 1, source: 'collector' });
+
+  await runMetricMaintenance(store, { now: retentionAnchor });
+
+  assert.deepEqual(store.eventsSince(0).map(row => row.id), ['event-0', 'event-1']);
+  for (const name of ['usage_event', 'system_summary', 'ttft_legacy']) {
+    assert.deepEqual(store.queryMetrics({ name }).map(row => row.metric_value), [0, 1], name);
+  }
+  assert.equal(store.queryMetrics({ name: 'systemXsummary' }).length, 1);
+});
+
+test('hourly retention drains expired events in batches of 1,000 and yields between them', async (t) => {
+  const store = fixture(t);
+  store.db.transaction(() => {
+    for (let index = 0; index < 2500; index++) {
+      store.insertEvent(event(`expired-${index}`, '2026-06-01T00:00:00.000Z'));
+    }
+  })();
+  assert.equal(store.getHistoryAttribution().length, 2500);
+  const revision = store.historyRevision;
+  const count = store.db.prepare('SELECT COUNT(*) FROM runtime_events').pluck();
+  const countsBetweenBatches = [];
+  const observations = new Promise(resolve => {
+    function observe() {
+      countsBetweenBatches.push(count.get());
+      if (countsBetweenBatches.length === 3) resolve();
+      else setImmediate(observe);
+    }
+    setImmediate(observe);
+  });
+
+  await Promise.all([runMetricMaintenance(store, { now: retentionAnchor }), observations]);
+
+  assert.deepEqual(countsBetweenBatches, [1500, 500, 0]);
+  assert.equal(count.get(), 0);
+  assert.equal(store.historyRevision, revision + 1);
+  assert.deepEqual(store.getHistoryAttribution(), []);
+});
 
 test('Sunday converts once and later Sundays never do a full VACUUM', async (t) => {
   const store = fixture(t, { legacy: true });

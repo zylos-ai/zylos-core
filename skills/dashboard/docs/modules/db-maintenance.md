@@ -4,12 +4,13 @@
 
 ## Automatic Maintenance
 
-The dashboard runs hourly retention cleanup:
+The dashboard runs hourly retention cleanup, deleting up to 1,000 rows per batch and yielding to the event loop after each batch that removes rows.
 
 - `usage_event`: 90 days
-- `ttft%` and `turn_duration%`: 90 days
+- `ttft` and `turn_duration`: 90 days
 - `system_summary`: 14 days
-- `pm2_summary` and legacy `pm2_%`: 7 days
+- `pm2_summary`: 7 days
+- Historical samples named `pm2_cpu`, `pm2_memory`, `pm2_restarts`, `pm2_status`, or `pm2_uptime`: removed when older than the cleanup start time
 - `otel_*` sources: preserved (sample data for future use)
 - other legacy metrics (including retained `statusline_summary` rows): 90 days
 - `usage_transcripts` (transcripts registered for usage collection): missing rows and finished session rows are removed 8 days after their last update. Finished child-runtime rows (`kind = 'child'`, schema version 28) stay while their transcript file exists, because they keep the child's session out of Observer history; once the file is gone they become missing rows and follow the same 8 days.

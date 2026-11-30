@@ -1,5 +1,18 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
+const METRIC_RETENTION_DAYS = [
+  ['usage_event', 90],
+  ['ttft', 90],
+  ['turn_duration', 90],
+  ['system_summary', 14],
+  ['pm2_summary', 7],
+  ['pm2_cpu', 0],
+  ['pm2_memory', 0],
+  ['pm2_restarts', 0],
+  ['pm2_status', 0],
+  ['pm2_uptime', 0],
+];
+
 export async function runMetricMaintenance(store, {
   now = new Date(), lastConversionDate = null,
   conversionMaxBytes = 2 * 1024 * 1024 * 1024,
@@ -10,23 +23,17 @@ export async function runMetricMaintenance(store, {
     throw new RangeError('Invalid incremental vacuum limits');
   }
   const anchor = now.toISOString();
-  store.deleteMetricsByNameAndSource('usage_event', '%', 90, anchor);
-  store.deleteMetricsByNameAndSource('ttft%', '%', 90, anchor);
-  store.deleteMetricsByNameAndSource('turn_duration%', '%', 90, anchor);
-  store.deleteMetricsByNameAndSource('system_summary', '%', 14, anchor);
-  store.deleteMetricsByNameAndSource('pm2_summary', '%', 7, anchor);
-  store.deleteMetricsByNameAndSource('pm2_cpu', '%', 0, anchor);
-  store.deleteMetricsByNameAndSource('pm2_memory', '%', 0, anchor);
-  store.deleteMetricsByNameAndSource('pm2_restarts', '%', 0, anchor);
-  store.deleteMetricsByNameAndSource('pm2_status', '%', 0, anchor);
-  store.deleteMetricsByNameAndSource('pm2_uptime', '%', 0, anchor);
-  store.deleteOtherLegacyMetricsOlderThan(90, anchor);
+  for (const [name, days] of METRIC_RETENTION_DAYS) {
+    await store.deleteMetricsByExactName(name, days, anchor, signal);
+  }
+  await store.deleteOtherLegacyMetricsOlderThan(90, anchor, signal);
   // Events feed the live timeline (last 30 min), the state engine (events after
   // the last snapshot) and project attribution of unattributed output tokens.
   // Seven days covers those; older events were rarely read.
-  store.deleteEventsOlderThan(7, anchor);
-  store.deleteSnapshotsOlderThan(7, anchor);
-  store.deleteFactsOlderThan(365, anchor);
+  await store.deleteEventsOlderThan(7, anchor, signal);
+  await store.deleteSnapshotsOlderThan(7, anchor, signal);
+  await store.deleteFactsOlderThan(365, anchor, signal);
+  if (signal?.aborted) return { conversion: null, lastConversionDate, pagesFreed: 0, chunks: 0 };
   store.walCheckpoint();
 
   const dateKey = anchor.slice(0, 10);
