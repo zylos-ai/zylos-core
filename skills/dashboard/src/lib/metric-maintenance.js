@@ -1,9 +1,11 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
-const METRIC_RETENTION_DAYS = [
-  ['usage_event', 90],
-  ['ttft', 90],
-  ['turn_duration', 90],
+import { loadCoreModule } from './core-modules.js';
+
+const { readConfigStrict } = await loadCoreModule('config-store.js');
+const DEFAULT_USAGE_RETENTION_DAYS = 90;
+const USAGE_METRICS = ['usage_event', 'ttft', 'turn_duration'];
+const FIXED_METRIC_RETENTION_DAYS = [
   ['system_summary', 14],
   ['pm2_summary', 7],
   ['pm2_cpu', 0],
@@ -13,7 +15,15 @@ const METRIC_RETENTION_DAYS = [
   ['pm2_uptime', 0],
 ];
 
+function readUsageRetentionDays(configPath) {
+  if (!configPath) return DEFAULT_USAGE_RETENTION_DAYS;
+  const result = readConfigStrict(configPath);
+  const days = result.config?.usageRetentionDays;
+  return Number.isInteger(days) && days >= 7 && days <= 365 ? days : DEFAULT_USAGE_RETENTION_DAYS;
+}
+
 export async function runMetricMaintenance(store, {
+  configPath,
   now = new Date(), lastConversionDate = null,
   conversionMaxBytes = 2 * 1024 * 1024 * 1024,
   vacuumChunkPages = 1000, vacuumMaxPages = 10000, signal,
@@ -23,10 +33,14 @@ export async function runMetricMaintenance(store, {
     throw new RangeError('Invalid incremental vacuum limits');
   }
   const anchor = now.toISOString();
-  for (const [name, days] of METRIC_RETENTION_DAYS) {
+  const usageDays = readUsageRetentionDays(configPath);
+  for (const name of USAGE_METRICS) {
+    await store.deleteMetricsByExactName(name, usageDays, anchor, signal);
+  }
+  for (const [name, days] of FIXED_METRIC_RETENTION_DAYS) {
     await store.deleteMetricsByExactName(name, days, anchor, signal);
   }
-  await store.deleteOtherLegacyMetricsOlderThan(90, anchor, signal);
+  await store.deleteOtherLegacyMetricsOlderThan(usageDays, anchor, signal);
   // Events feed the live timeline (last 30 min), the state engine (events after
   // the last snapshot) and project attribution of unattributed output tokens.
   // Seven days covers those; older events were rarely read.

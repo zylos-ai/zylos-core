@@ -6,13 +6,15 @@
 
 The dashboard runs hourly retention cleanup, deleting up to 1,000 rows per batch and yielding to the event loop after each batch that removes rows.
 
-- `usage_event`: 90 days
-- `ttft` and `turn_duration`: 90 days
+Set `usageRetentionDays` in `components/dashboard/config.json` to retain `usage_event`, `ttft`, `turn_duration`, and other legacy metrics (such as `statusline_summary`) for an integer number of days from 7 through 365. A missing or invalid value uses 90 days. Dashboard reads the file on each hourly cleanup, so changes take effect on the next run without a restart.
+
+Lowering the setting deletes expired rows at the next cleanup. The database file shrinks gradually as the hourly incremental vacuum reclaims up to 10,000 pages per run.
+
 - `system_summary`: 14 days
-- `pm2_summary`: 7 days
+- `pm2_summary` and state snapshots: 7 days
+- `activity_facts`: 365 days
 - Historical samples named `pm2_cpu`, `pm2_memory`, `pm2_restarts`, `pm2_status`, or `pm2_uptime`: removed when older than the cleanup start time
 - `otel_*` sources: preserved (sample data for future use)
-- other legacy metrics (including retained `statusline_summary` rows): 90 days
 - `usage_transcripts` (transcripts registered for usage collection): missing rows and finished session rows are removed 8 days after their last update. Finished child-runtime rows (`kind = 'child'`, schema version 28) stay while their transcript file exists, because they keep the child's session out of Observer history; once the file is gone they become missing rows and follow the same 8 days.
 - `runtime_events` (hook / rollout activity events): 7 days. The timeline reads the last 30 minutes and the state engine reads events after its last snapshot; for usage ranges longer than 7 days, the `runtime_events` tool-call weights used to attribute output tokens that carry no project cover only the stored 7 days (Codex rollout weights are read elsewhere and are unaffected).
 

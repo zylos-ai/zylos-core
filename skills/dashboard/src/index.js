@@ -1701,6 +1701,7 @@ if (isMain && process.argv.includes('--smoke')) {
         retentionTimer = setInterval(() => {
           if (retentionRun || retentionAbort.signal.aborted) return;
           retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
+            configPath: config.configPath,
             lastConversionDate, signal: retentionAbort.signal,
           })).then((result) => {
             lastConversionDate = result.lastConversionDate;
