@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
 import { loadRegistry, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
+import { UpstreamPrivateRepoError } from './github-http.js';
 import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
 
 /**
@@ -111,7 +112,11 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     try {
       return { version: fetchLatestTag(repo) || null, fetchError: null };
     } catch (err) {
-      return { version: null, fetchError: err.message };
+      return {
+        version: null,
+        fetchError: err.message,
+        ...(err instanceof UpstreamPrivateRepoError ? { fetchErrorCode: err.code } : {}),
+      };
     }
   }
 
@@ -190,6 +195,7 @@ function resolveGitHubTarget({
     repo,
     version: resolvedVersion,
     fetchError: tag.fetchError,
+    ...(tag.fetchErrorCode ? { fetchErrorCode: tag.fetchErrorCode } : {}),
     isThirdParty,
     source: ref ? {
       type: 'github-release',

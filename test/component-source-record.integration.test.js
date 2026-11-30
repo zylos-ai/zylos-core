@@ -121,6 +121,15 @@ const url = new URL(args.at(-1));
 fs.appendFileSync(process.env.FAKE_CURL_LOG, url.href + '\\n');
 const output = args.indexOf('-o') === -1 ? null : args[args.indexOf('-o') + 1];
 const prefix = '/' + process.env.FAKE_REPO;
+const hi = args.indexOf('-D');
+if (process.env.FAKE_GITHUB_ERROR && (url.pathname.includes(prefix + '/'))) {
+  const status = url.pathname.endsWith('/tags') ? process.env.FAKE_GITHUB_ERROR : '404';
+  if (hi >= 0) fs.writeFileSync(args[hi + 1], 'HTTP/1.1 ' + status + ' Error\\r\\n\\r\\n');
+  process.stderr.write('curl: (22) The requested URL returned error: ' + status);
+  process.exit(22);
+}
+if (hi >= 0) fs.writeFileSync(args[hi + 1], 'HTTP/1.1 200 OK\\r\\n\\r\\n');
+
 if (url.pathname === '/repos' + prefix + '/tags') {
   const page = Number(url.searchParams.get('page') || 1);
   const tags = page === 1 ? process.env.FAKE_TAGS.split(',').filter(Boolean).map(name => ({ name })) : [];
@@ -164,10 +173,10 @@ process.exit(22);
     assert.ok(env[key].startsWith(root + path.sep), `${key} must be inside the test directory: ${env[key]}`);
   }
 
-  const run = (args, { tags = [], missing = [] } = {}) => {
+  const run = (args, { tags = [], missing = [], extraEnv = {} } = {}) => {
     const result = spawnSync(process.execPath, [CLI, ...args], {
       cwd: root,
-      env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(',') },
+      env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(','), ...extraEnv },
       encoding: 'utf8',
       timeout: CLI_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -239,4 +248,56 @@ describe('components.json records where the installed code came from', () => {
     assert.deepEqual(host.record().source, githubSource('v2.0.0', 'tag', upstream.commits['v2.0.0']));
   });
 
+});
+
+// Boundary: GitHub routing and error propagation through the real add and upgrade entry points.
+// Run for transport, routing precedence or component error mapping changes; skip for unrelated services.
+it('component commands preserve the private-repository diagnosis and primary tag failure', () => {
+  const host = makeHost();
+  host.ok(['add', `${REPO}@1.0.0`, '--json']);
+  const profile = path.join(host.root, 'profile.json');
+  fs.writeFileSync(profile, JSON.stringify({
+    schemaVersion: 1, revision: 'fixture', providers: { github: {
+      apiBase: 'https://mirror.example.test/', rawBase: 'https://mirror.example.test/',
+      downloadBase: 'https://mirror.example.test/',
+    } },
+  }));
+  const installedComponents = path.join(host.zylosDir, '.zylos');
+  fs.writeFileSync(path.join(installedComponents, 'upstreams.json'), JSON.stringify({
+    schemaVersion: 1, source: { type: 'local', path: profile },
+  }));
+  const failure = (args, env = {}) => {
+    const result = host.run([...args, '--json'], {
+      extraEnv: { FAKE_GITHUB_ERROR: '404', ZYLOS_GH_RETRY_DELAY_MS: '', ...env },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  // Resolve an uninstalled name so add reaches release lookup and download paths.
+  const add = ['add', 'other/zylos-private-fixture'];
+  const privateEnv = { FAKE_REPO: 'other/zylos-private-fixture' };
+  const direct = failure([...add, '--upstream-config', 'direct'], privateEnv);
+  assert.equal(direct.error, 'fetch_failed');
+  assert.doesNotMatch(direct.reply, /--branch/);
+  for (const [args, env, selectedBy] of [
+    [[...add, '--upstream-config', profile], { ZYLOS_UPSTREAM_CONFIG: 'direct' }, /selected by --upstream-config/],
+    [add, { ZYLOS_UPSTREAM_CONFIG: profile }, /selected by ZYLOS_UPSTREAM_CONFIG/],
+    [[...add, '--branch', 'main'], {}, /saved upstream set/],
+  ]) {
+    const result = failure(args, { ...privateEnv, ...env });
+    assert.equal(result.error, 'upstream_private_repo_unreachable');
+    assert.match(result.message, selectedBy);
+    assert.match(result.message, /https:\/\/mirror\.example\.test/);
+    assert.match(result.message, /--upstream-config direct.*local directory or archive/);
+    assert.doesNotMatch(result.reply, /--branch/);
+  }
+
+  const upgrade = ['upgrade', NAME];
+  for (const mode of ['--check', '--yes']) {
+    assert.equal(failure([...upgrade, mode]).error, 'upstream_private_repo_unreachable');
+  }
+  const tagFailure = failure([...upgrade, '--check'], { FAKE_GITHUB_ERROR: '503' });
+  assert.equal(tagFailure.error, 'remote_version_failed');
+  assert.match(tagFailure.message, /503/);
 });

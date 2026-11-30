@@ -5,7 +5,7 @@
 
 import { execSync } from 'node:child_process';
 import { githubUrl, getUpstreamSnapshot } from './upstreams.js';
-import { githubRequestSync, githubRequestAsync } from './github-http.js';
+import { githubRequestSync, githubRequestAsync, UpstreamPrivateRepoError } from './github-http.js';
 
 let _cachedToken = undefined;
 
@@ -302,6 +302,7 @@ export function fetchExactTag(repo, tag) {
     }
     return false;
   } catch (err) {
+    if (err instanceof UpstreamPrivateRepoError) throw err;
     const msg = err.stderr?.toString().trim() || err.message || 'unknown error';
     throw new Error(`Failed to fetch tags for ${repo}: ${sanitizeError(msg)}`);
   }
@@ -328,6 +329,7 @@ export function fetchLatestTag(repo, { includePrerelease = false, major } = {}) 
     }
     return parseTagsResponse(JSON.stringify(tags), { includePrerelease, major });
   } catch (err) {
+    if (err instanceof UpstreamPrivateRepoError) throw err;
     const msg = err.stderr?.toString().trim() || err.message || 'unknown error';
     throw new Error(`Failed to fetch tags for ${repo}: ${sanitizeError(msg)}`);
   }
@@ -360,6 +362,7 @@ export async function fetchLatestTagAsync(repo, { includePrerelease = false, maj
     }
     return parseTagsResponse(JSON.stringify(tags), { includePrerelease, major });
   } catch (err) {
+    if (err instanceof UpstreamPrivateRepoError) throw err;
     const msg = err.stderr?.toString().trim() || err.message || 'unknown error';
     throw new Error(`Failed to fetch tags for ${repo}: ${sanitizeError(msg)}`);
   }

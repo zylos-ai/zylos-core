@@ -559,6 +559,15 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         // Read changelog from downloaded package (more reliable than remote fetch)
         const fullChangelog = readChangelog(tempDir);
         changelog = filterChangelog(fullChangelog, result.current);
+      } else if (dlResult.errorCode) {
+        const failure = { success: false, error: dlResult.errorCode, message: dlResult.error };
+        if (jsonOutput) {
+          console.log(JSON.stringify({ action: 'check', component, ...failure,
+            reply: formatC4Reply('error', failure) }, null, 2));
+        } else {
+          console.error(`Error: ${failure.message}`);
+        }
+        process.exit(1);
       } else if (!branch) {
         // Fallback: fetch changelog from remote (only for non-branch)
         try {
@@ -726,7 +735,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
     if (!dlResult.success) {
       if (jsonOutput) {
-        const errOutput = { action: 'upgrade', component, success: false, error: dlResult.error };
+        const errOutput = {
+          action: 'upgrade', component, success: false, error: dlResult.errorCode || dlResult.error,
+          ...(dlResult.errorCode ? { message: dlResult.error } : {}),
+        };
         errOutput.reply = formatC4Reply('error', { message: dlResult.error });
         console.log(JSON.stringify(errOutput, null, 2));
       } else {
