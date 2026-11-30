@@ -171,7 +171,7 @@ export const COMPONENT_CATALOG = [
   },
   {
     "type": "choice",
-    "useWhen": "Use when the user needs to select among two to ten concrete options, including choosing between proposed plans. Ask one clear question and wait for the answer; use Markdown when no user selection is needed.",
+    "useWhen": "Use when the user needs to select among two to ten concrete options, including choosing between proposed plans. Keep the prompt to one short question because it appears as a bold heading. Put the background, lists, and reasons the user needs to decide in a Markdown block before the choice block in the same message. Wait for the answer. Use Markdown when no user selection is needed.",
     "schemaVersion": 1,
     "dataSchema": "choiceData",
     "interactive": true,
