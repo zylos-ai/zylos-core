@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { loadInstructionCatalog } from '../instruction-migration.js';
 import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from '../upgrade-runtime-preparation.js';
 
 
@@ -48,7 +49,7 @@ function fixture(t) {
     const file = path.join(zylosDir, name);
     fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes);
   };
-  write('ZYLOS.md', 'user bytes\r\n  keep trailing  \r\n');
+  write('memory/ZYLOS.md', 'user bytes\r\n  keep trailing  \r\n');
   write('CLAUDE.md', 'old Claude'); write('AGENTS.md', 'old Codex');
   write('.zylos/instructions/meta.json', '{"schemaVersion":1,"activatedAt":"old"}\n');
   write('.claude/settings.json', '{"permissions":{"allow":["Read"]},"hooks":{}}\n');
@@ -70,10 +71,10 @@ test('split preparation changes no live bytes and stages both runtimes without r
   const f = fixture(t), before = snapshot(f.zylosDir);
   const prepared = f.prepare();
   assert.deepEqual(snapshot(f.zylosDir), before);
-  assert.equal(prepared.replacements.some(r => r.path === 'ZYLOS.md'), false);
+  assert.equal(prepared.replacements.some(r => r.path === 'memory/ZYLOS.md'), false);
   for (const name of ['CLAUDE.md', 'AGENTS.md']) {
     const output = prepared.replacements.find(r => r.path === name).content;
-    assert.ok(output.includes(`user: ${f.zylosDir}/ZYLOS.md\n`));
+    assert.ok(output.includes(`user: ${f.zylosDir}/memory/ZYLOS.md\n`));
     assert.ok(output.includes('user bytes\r\n  keep trailing'));
     assert.equal(output.includes('zylos-upgrade-render-'), false);
   }
@@ -89,7 +90,21 @@ test('legacy files and ZYLOS bytes are preserved with truthful pending migration
   const f = fixture(t); fs.unlinkSync(path.join(f.zylosDir, '.zylos/instructions/meta.json'));
   const before = snapshot(f.zylosDir), result = f.prepare();
   assert.deepEqual(snapshot(f.zylosDir), before);
-  assert.equal(result.replacements.some(r => ['CLAUDE.md', 'AGENTS.md', 'ZYLOS.md', '.zylos/instruction-format-version'].includes(r.path)), false);
+  assert.equal(result.replacements.some(r => ['CLAUDE.md', 'AGENTS.md', 'memory/ZYLOS.md', '.zylos/instruction-format-version'].includes(r.path)), false);
   assert.ok(result.warnings.some(w => w.includes('pending')));
   assert.match(result.replacements.find(r => r.path.endsWith('90-migration-prompt.md')).content.toString(), /Classification: C/);
+});
+
+test('a matching historical baseline is backed up and automatically split', t => {
+  const f = fixture(t);
+  fs.unlinkSync(path.join(f.zylosDir, '.zylos/instructions/meta.json'));
+  const [baseline] = loadInstructionCatalog();
+  f.write('memory/ZYLOS.md', baseline.rawContent);
+  const result = f.prepare();
+  const seed = fs.readFileSync(path.join(packageRoot, 'templates/ZYLOS.md'));
+  assert.deepEqual(result.replacements.find(r => r.path === 'memory/ZYLOS.md').content, seed);
+  assert.deepEqual(result.replacements.find(r => r.path.endsWith('/instruction-migration/ZYLOS.md')).content,
+    Buffer.from(baseline.rawContent));
+  assert.ok(result.replacements.some(r => r.path === '.zylos/instructions/meta.json'));
+  assert.equal(result.replacements.some(r => r.path.endsWith('90-migration-prompt.md')), false);
 });

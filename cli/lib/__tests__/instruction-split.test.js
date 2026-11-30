@@ -91,15 +91,16 @@ describe('split instruction assembler', () => {
   for (const legacyClass of ['A-byte-identical', 'B-pure-add', 'C-diverged']) {
     it(`strictly preserves no-marker ${legacyClass} outputs`, () => {
       const root = fixture();
-      fs.writeFileSync(path.join(root, 'ZYLOS.md'), `${legacyClass} user\n`);
+      fs.mkdirSync(path.join(root, 'memory'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'memory', 'ZYLOS.md'), `${legacyClass} user\n`);
       fs.writeFileSync(path.join(root, 'CLAUDE.md'), `${legacyClass} claude bytes\n`);
       fs.writeFileSync(path.join(root, 'AGENTS.md'), `${legacyClass} agents bytes\n`);
-      const before = ['ZYLOS.md', 'CLAUDE.md', 'AGENTS.md'].map(name => fs.readFileSync(path.join(root, name)));
+      const before = ['memory/ZYLOS.md', 'CLAUDE.md', 'AGENTS.md'].map(name => fs.readFileSync(path.join(root, name)));
       const result = refreshSplitInstructions({ zylosDir: root, templatesDir: TEMPLATES_DIR });
       assert.equal(result.pendingMigration, true);
       assert.equal(needsRebuild('claude', { zylosDir: root }), false);
       buildInstructionFile('claude', { zylosDir: root, force: true });
-      ['ZYLOS.md', 'CLAUDE.md', 'AGENTS.md'].forEach((name, index) => {
+      ['memory/ZYLOS.md', 'CLAUDE.md', 'AGENTS.md'].forEach((name, index) => {
         assert.deepEqual(fs.readFileSync(path.join(root, name)), before[index]);
       });
       assert.ok(fs.existsSync(instructionPaths('claude', { zylosDir: root }).assemblerPath));
@@ -192,6 +193,42 @@ describe('fresh split activation transaction', () => {
 
 });
 
+describe('global rules location', () => {
+  it('recovers an interrupted user-file transaction with snapshot-excluded temporary files', t => {
+    const root = fixture();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    activateFreshSplitInstructions({ zylosDir: root });
+    const { userPath } = instructionPaths('claude', { zylosDir: root });
+    const original = fs.readFileSync(userPath);
+    const temporary = `${userPath}.split-txn.9999.123456.deadbeef`;
+    fs.renameSync(userPath, `${temporary}.bak.tmp`);
+    fs.writeFileSync(`${temporary}.tmp`, 'uncommitted user rules');
+    fs.writeFileSync(userPath, 'partially applied user rules');
+
+    refreshSplitInstructions({ zylosDir: root });
+    assert.deepEqual(fs.readFileSync(userPath), original);
+    assert.deepEqual(leftovers(root), []);
+  });
+
+  it('moves the old bytes before re-init refreshes active split instructions', async t => {
+    const root = fixture();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    activateFreshSplitInstructions({ zylosDir: root });
+    const { userPath, outputPath } = instructionPaths('claude', { zylosDir: root });
+    const legacy = path.join(root, 'ZYLOS.md');
+    const bytes = Buffer.from('# Existing rules\r\n  keep trailing spaces  \r\n');
+    fs.renameSync(userPath, legacy);
+    fs.writeFileSync(legacy, bytes);
+    fs.rmdirSync(path.dirname(userPath));
+
+    await runMigrations({ zylosDir: root });
+    assert.equal(refreshSplitInstructions({ zylosDir: root }).active, true);
+    assert.deepEqual(fs.readFileSync(userPath), bytes);
+    assert.equal(fs.existsSync(legacy), false);
+    assert.match(fs.readFileSync(outputPath, 'utf8'), /# Existing rules/);
+  });
+});
+
 describe('pre-v0.4 migration', () => {
 
   it('uses an explicit root, preserves CLAUDE.md, and does not activate split mode', async () => {
@@ -201,7 +238,7 @@ describe('pre-v0.4 migration', () => {
     const result = await runMigrations({ zylosDir: root, templatesDir: TEMPLATES_DIR });
     assert.ok(result.migrated.includes('v0.4.0/claude-md-to-zylos-md'));
     assert.deepEqual(fs.readFileSync(path.join(root, 'CLAUDE.md')), legacy);
-    assert.ok(fs.readFileSync(path.join(root, 'ZYLOS.md'), 'utf8').endsWith(legacy.toString()));
+    assert.ok(fs.readFileSync(path.join(root, 'memory', 'ZYLOS.md'), 'utf8').endsWith(legacy.toString()));
     assert.equal(fs.existsSync(instructionPaths('claude', { zylosDir: root }).markerPath), false);
     fs.rmSync(root, { recursive: true, force: true });
   });

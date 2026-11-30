@@ -16,6 +16,7 @@
  *   node sync-settings-hooks.js --dry-run # Show what would change
  */
 
+import { instructionAssetPaths } from './runtime/shared/instruction-paths.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -95,8 +96,7 @@ export function desiredSessionStartHooks({
     SIDE_EFFECT_NAMES.startPrompt,
   ];
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
-  const instructionsDir = path.resolve(zylosDir, '.zylos', 'instructions');
-  const assembler = path.join(instructionsDir, 'assembler.mjs');
+  const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
   const hooks = names.map(name => ({
     type: 'command',
@@ -105,19 +105,19 @@ export function desiredSessionStartHooks({
   }));
   // postinstall can run before `zylos init` materializes the assembler.
   // Do not publish a hook that cannot execute; init syncs again after deploy.
-  return existsSync(assembler) ? [assemblerHook, ...hooks] : hooks;
+  return existsSync(assemblerPath) ? [assemblerHook, ...hooks] : hooks;
 }
 
 export function canonicalAssemblerEntry({ zylosDir = ZYLOS_DIR } = {}) {
   const root = path.resolve(zylosDir);
-  const instructionsDir = path.join(root, '.zylos', 'instructions');
+  const { assemblerPath, instructionsDir, markerPath, userPath } = instructionAssetPaths({ zylosDir: root });
   return {
     type: 'command',
     command: [
-      hookEntryCommand(path.join(instructionsDir, 'assembler.mjs'), root, { quote: true }),
-      '--marker', JSON.stringify(path.join(instructionsDir, 'meta.json')),
+      hookEntryCommand(assemblerPath, root, { quote: true }),
+      '--marker', JSON.stringify(markerPath),
       '--system', JSON.stringify(path.join(instructionsDir, 'claude-system.md')),
-      '--user', JSON.stringify(path.join(root, 'ZYLOS.md')),
+      '--user', JSON.stringify(userPath),
       '--output', JSON.stringify(path.join(root, 'CLAUDE.md')),
     ].join(' '),
     timeout: 20000,

@@ -4,6 +4,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { instructionAssetPaths } from './runtime/shared/instruction-paths.js';
 import { hookScriptKey } from './hook-utils.js';
 import { PRIVATE_FILE_MODE } from './private-file.js';
 import {
@@ -52,11 +53,12 @@ export function writeMigrationPrompt({ zylosDir, analysis, originalSha256, syste
   const mkdirSync = io.mkdirSync ?? fs.mkdirSync;
   mkdirSync(path.dirname(filePath), { recursive: true });
   const candidates = (analysis?.candidates ?? []).slice(0, 5);
+  const userFile = path.relative(zylosDir, instructionAssetPaths({ zylosDir }).userPath);
   const lines = [
     '# Pending instruction migration',
     '',
     `- Classification: ${analysis?.classification ?? 'C'}`,
-    `- Original ZYLOS.md SHA-256: ${originalSha256 ?? '(unknown)'}`,
+    `- ${userFile} SHA-256 before split conversion: ${originalSha256 ?? '(unknown)'}`,
     `- System template: \`${systemTemplatePath}\``,
     '',
     '## Candidate baselines',
@@ -67,12 +69,12 @@ export function writeMigrationPrompt({ zylosDir, analysis, originalSha256, syste
     '',
     '## Required action',
     '',
-    '**Do NOT edit ZYLOS.md directly.** Always use the CLI tool below — it handles backup, conservation verification, and atomic activation. Manual edits bypass these safety guarantees.',
+    `**Do NOT edit \`${userFile}\` directly.** Use the CLI tool below to back up the original, verify conservation, and activate split instructions atomically.`,
     '',
     `1. Read the system instruction template at \`${systemTemplatePath}\` — this contains all Zylos-managed system instructions.`,
-    '2. Read your current `~/zylos/ZYLOS.md`.',
-    '3. Compare the two: any content in ZYLOS.md that also appears in the system template is system-managed and should NOT be included as user content.',
-    '4. Extract only content from ZYLOS.md that is NOT present in the system template — this is user-customized content.',
+    `2. Read your current \`${userFile}\` in the Zylos directory.`,
+    '3. Compare the two files. Content that also appears in the system template is system-managed and should be excluded from the user rules.',
+    '4. Extract the user-customized content that is absent from the system template.',
     '5. If there is no user-customized content (the file matches the system template entirely), submit an empty string.',
     '6. Write the user-only content to a temporary file.',
     '7. Run `zylos migrate-instructions --apply --user-content <file>` with that file.',
@@ -363,8 +365,9 @@ export function createMigrationBackup({ zylosDir, report, now = new Date(), faul
   while (fs.existsSync(backupPath)) {
     backupPath = path.join(timestampRoot, `instruction-migration-${collision++}`);
   }
-  const originals = ['ZYLOS.md', 'CLAUDE.md', 'AGENTS.md']
-    .map(name => ({ name, source: path.join(zylosDir, name), target: path.join(backupPath, name) }))
+  const { userPath } = instructionAssetPaths({ zylosDir });
+  const originals = [userPath, path.join(root, 'CLAUDE.md'), path.join(root, 'AGENTS.md')]
+    .map(source => ({ name: path.basename(source), source, target: path.join(backupPath, path.basename(source)) }))
     .filter(item => fs.existsSync(item.source));
   try {
     fs.mkdirSync(backupPath, { recursive: true });

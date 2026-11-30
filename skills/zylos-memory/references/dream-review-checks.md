@@ -13,7 +13,7 @@ over this task.
    agent derived, verify what went wrong or worked, how any mistake was
    corrected, and whether the lesson applies to similar work.
 2. Check whether the rule is already recorded, including equivalent wording.
-   Search `ZYLOS.md`, the applicable group rules files and
+   Search `memory/ZYLOS.md`, the applicable group rules files and
    `memory/reference/preferences.md`. Check the relevant skill when the
    candidate proposes a reusable procedure.
 3. Check whether the rule still applies. Look for newer decisions or changes in
@@ -25,8 +25,8 @@ or truncated, use the source description and authorized C4 history tools to
 verify it as needed. Keep the access boundaries of each conversation.
 
 For standing rules, use the listed destinations to decide whether the wording
-belongs in global `ZYLOS.md` or a group rules file. A candidate without original
-messages lists only `ZYLOS.md` and marks its source group as unknown.
+belongs in global `memory/ZYLOS.md` or a group rules file. A candidate without original
+messages lists only `memory/ZYLOS.md` and marks its source group as unknown.
 
 ## Check each personality candidate
 

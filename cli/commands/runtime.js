@@ -17,7 +17,9 @@ import path from 'node:path';
 import { readZylosConfigOrThrow, readZylosConfigStrict, readSessionMode, updateZylosConfigLocked, ZYLOS_DIR } from '../lib/config.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../lib/config-restart.js';
-import { instructionPaths, isSplitInstructionsActive, buildInstructionFile } from '../lib/runtime/instruction-builder.js';
+import { instructionPaths, isSplitInstructionsActive, buildInstructionFile, refreshSplitInstructions } from '../lib/runtime/instruction-builder.js';
+import { legacyUserInstructionPath } from '../lib/runtime/shared/instruction-paths.js';
+import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { isValidBaseUrl } from '../lib/runtime-setup.js';
 
@@ -220,8 +222,15 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       warnings.push(...selected.auth.overrideWarnings({ against: 'saved' }));
     }
     const name = runtimeDisplayName(target);
-    const file = instructionPaths(target, { zylosDir: ZYLOS_DIR }).outputPath;
-    try { buildInstructionFile(target, { zylosDir: ZYLOS_DIR }); }
+    const { outputPath: file } = instructionPaths(target, { zylosDir: ZYLOS_DIR });
+    try {
+      // Old split layouts need both generated files and the startup hook refreshed.
+      if (fs.existsSync(legacyUserInstructionPath(ZYLOS_DIR))) {
+        refreshSplitInstructions({ zylosDir: ZYLOS_DIR });
+        await syncRuntimeHooks({ zylosDir: ZYLOS_DIR });
+      }
+      buildInstructionFile(target, { zylosDir: ZYLOS_DIR });
+    }
     catch (error) { return fail('INSTRUCTIONS_UNAVAILABLE', `Could not rebuild ${file}: ${error.message}`); }
     if (!fs.existsSync(file)) {
       return fail('INSTRUCTIONS_UNAVAILABLE', 'Instruction file unavailable; run zylos migrate-instructions');

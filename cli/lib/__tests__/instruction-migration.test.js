@@ -65,7 +65,8 @@ function treeSnapshot(root) {
 
 function writeKnownBaseline(root) {
   const entry = loadInstructionCatalog().find(item => item.rawContent.includes('#')) ?? loadInstructionCatalog()[0];
-  fs.writeFileSync(path.join(root, 'ZYLOS.md'), entry.rawContent);
+  fs.mkdirSync(path.join(root, 'memory'));
+  fs.writeFileSync(path.join(root, 'memory', 'ZYLOS.md'), entry.rawContent);
   return entry;
 }
 
@@ -102,7 +103,7 @@ describe('instruction migration classification and conservation', () => {
 describe('shared migration apply engine and prompt', () => {
   function aClassInput(root) {
     const baseline = writeKnownBaseline(root);
-    const original = fs.readFileSync(path.join(root, 'ZYLOS.md'), 'utf8');
+    const original = fs.readFileSync(path.join(root, 'memory', 'ZYLOS.md'), 'utf8');
     const catalog = loadInstructionCatalog();
     const analysis = classifyInstructionBaseline({ original, catalog });
     const conservation = verifyInstructionConservation({

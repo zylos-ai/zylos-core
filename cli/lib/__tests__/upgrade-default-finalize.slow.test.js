@@ -11,6 +11,9 @@ import { LEGACY_CORE_DATABASES, createCoreDbSnapshot, prepareRecoveryDependencie
 import { installUpgradeTarget } from '../upgrade-entry.js';
 import { prepareProtectedInstall } from '../upgrade-protection.js';
 import { prepareUpgradeRuntime } from '../upgrade-runtime-preparation.js';
+import { preparePostCutoff } from '../upgrade-post-cutoff.js';
+import { canonicalAssemblerEntry } from '../sync-runtime-hooks.js';
+import { loadInstructionCatalog } from '../instruction-migration.js';
 import { resumeFinalize } from '../upgrade-resume.js';
 import { migrateDatabase } from '../../../skills/comm-bridge/scripts/sqlite-schema.js';
 import * as c4Schema from '../../../skills/comm-bridge/scripts/c4-schema.js';
@@ -178,7 +181,9 @@ function assertDataPreserved(f, stateMigrated = true) {
   const db = new Database(path.join(f.root, 'comm-bridge/c4.db'), { readonly: true });
   try { assert.equal(db.prepare('SELECT summary FROM checkpoints WHERE id=17').get().summary, 'keep current data'); }
   finally { db.close(); }
-  assert.equal(f.read('ZYLOS.md'), 'private user instructions\r\n');
+  const migrated = fs.existsSync(path.join(f.root, 'memory/ZYLOS.md'));
+  assert.equal(f.read(migrated ? 'memory/ZYLOS.md' : 'ZYLOS.md'), 'private user instructions\r\n');
+  if (f.load().phase === 'upgrade_complete') assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
   const state = 'preserve working state\n';
   if (stateMigrated) {
     assert.equal(f.read('memory/archive/state/origin/state.md'), state);
@@ -200,6 +205,11 @@ test('default finalizer fixture PM2 shim cannot launch a daemon', t => {
 
 test('default protected initial finalizer publishes real preparation, closes journal and runs tail', async t => {
   const f = fixture(t);
+  const canonical = canonicalAssemblerEntry({ zylosDir: f.root });
+  const oldCommand = canonical.command.replace('/memory/ZYLOS.md"', '/ZYLOS.md"');
+  f.write('.claude/settings.json', JSON.stringify({ hooks: {
+    SessionStart: ['startup', 'clear', 'compact'].map(matcher => ({ matcher, hooks: [{ ...canonical, command: oldCommand }] })),
+  } }));
   const result = await f.run();
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal(result.dbSnapshotVerified, true);
@@ -210,7 +220,11 @@ test('default protected initial finalizer publishes real preparation, closes jou
   assert.equal(fs.existsSync(path.join(f.root, '.zylos/upgrade/active.json')), false);
   assert.match(f.read('CLAUDE.md'), /private user instructions/);
   assert.match(f.read('AGENTS.md'), /private user instructions/);
-  assert.ok(JSON.parse(f.read('.claude/settings.json')).hooks.SessionStart);
+  for (const { hooks } of JSON.parse(f.read('.claude/settings.json')).hooks.SessionStart) {
+    assert.deepEqual(hooks.filter(hook => hook.command.includes('assembler.mjs')), [canonical]);
+  }
+  assert.equal(f.read('memory/ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
   assert.equal(Object.hasOwn(JSON.parse(f.read('.zylos/config.json')), 'model_rotation_thresholds'), false, 'defaults remain implicit without a legacy user value');
   assert.equal(result.settingsChanged, true);
   assert.equal(Object.hasOwn(result, 'instructionFilesRebuilt'), false);
@@ -402,6 +416,61 @@ for (const [fault, step, code] of [
   assert.equal(fs.readFileSync(archived,'utf8'),'legacy session bytes');
   assert.equal(fs.existsSync(current),false);
   assertDataPreserved(f);
+});
+
+// Covers the pre-cutoff memory write and retry through the real finalizer.
+test('failure at cutoff retains both rule files and retry publishes later legacy edits', async t => {
+  const f = fixture(t);
+  const result = await f.run({ commitCutoff() { throw Error('injected before compensation cutoff'); } });
+  assert.equal(result.success, false);
+  assert.equal(f.load().phase, 'installing');
+  assert.equal(f.read('ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(f.read('memory/ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(f.read('CLAUDE.md'), 'old Claude output');
+
+  f.write('ZYLOS.md', 'legacy rules edited after failure\n');
+  const retry = await f.run();
+  assert.equal(retry.success, true, JSON.stringify(retry));
+  assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
+  assert.equal(f.read('memory/ZYLOS.md'), 'legacy rules edited after failure\n');
+  const [backup] = fs.readdirSync(path.join(f.root, 'memory')).filter(name => name.startsWith('ZYLOS.md.bak-'));
+  assert.equal(f.read(`memory/${backup}`), 'private user instructions\r\n');
+  assert.match(f.read('CLAUDE.md'), /legacy rules edited after failure/);
+});
+
+// Covers a live edit during staged publication. Run when the ordering of rule
+// migration, staging, or the compensation cutoff changes.
+test('a legacy edit during staging is picked up without stopping the upgrade', async t => {
+  const f = fixture(t);
+  let edited = false;
+  const result = await f.run({ stage(options) {
+    const preparation = preparePostCutoff(options);
+    if (!edited) {
+      f.write('ZYLOS.md', 'latest old rules\r\n');
+      edited = true;
+    }
+    return preparation;
+  } });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(f.read('memory/ZYLOS.md'), 'latest old rules\r\n');
+  assert.match(f.read('AGENTS.md'), /latest old rules/);
+  assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
+});
+
+// Covers retirement after Class A transformed the user layer. Run when
+// baseline conversion, staged before-images, or legacy retirement changes.
+test('automatic split conversion publishes its result and removes the old rule file', async t => {
+  const f = fixture(t);
+  const [baseline] = loadInstructionCatalog();
+  f.write('ZYLOS.md', baseline.rawContent);
+  fs.unlinkSync(path.join(f.root, '.zylos/instructions/meta.json'));
+  const result = await f.run();
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
+  assert.equal(f.read('memory/ZYLOS.md'), fs.readFileSync(path.join(packageRoot, 'templates/ZYLOS.md'), 'utf8'));
+  const marker = JSON.parse(f.read('.zylos/instructions/meta.json'));
+  assert.equal(fs.readFileSync(path.join(marker.migration.backupPath, 'ZYLOS.md'), 'utf8'), baseline.rawContent);
+  assert.equal(fs.readdirSync(path.join(f.root, 'memory')).some(name => name.startsWith('ZYLOS.md.bak-')), false);
 });
 
 test('runtime CLI preparation failure stops before migration, cutoff and live publication', async t => {

@@ -21,7 +21,7 @@ function fixture(t,runtime,statusLine) {
  const write=(relative,bytes)=>{const file=path.join(zylosDir,relative);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes);};
  const source=legacyDashboardHooks(zylosDir);
  if(statusLine)source.claude.statusLine=statusLine;
- write('ZYLOS.md','user data');write('CLAUDE.md','old Claude');write('AGENTS.md','old Codex');
+ write('memory/ZYLOS.md','user data');write('CLAUDE.md','old Claude');write('AGENTS.md','old Codex');
  write('.zylos/config.json',JSON.stringify({runtime}));
  write('.zylos/instructions/meta.json','{"schemaVersion":1,"activatedAt":"old"}');
  write('.claude/settings.json',JSON.stringify(source.claude));

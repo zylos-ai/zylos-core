@@ -6,6 +6,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { parse as parseToml } from 'smol-toml';
+import { instructionAssetPaths, relocateLegacyUserInstructions } from './runtime/shared/instruction-paths.js';
+import { instructionTargets } from './runtime/instruction-builder.js';
+import { assembleInstruction } from './runtime/assembler.mjs';
 import { readConfigStrict } from './config-store.js';
 
 const maintenance = createRequire(import.meta.url)('./upgrade-maintenance.cjs');
@@ -116,6 +119,23 @@ export function preparePostCutoff({ transactionDir, zylosDir, replacements, runt
   }
   syncDir(transactionDir);
   return { formatVersion: 1, items: { hooks: { state: 'pending', attempts: 0, lastError: null, codexGlobalDir, warnings: [], targets } } };
+}
+
+export function finishUpgradeUserInstructions({ zylosDir, transactionDir, journal }) {
+  const { userPath, markerPath } = instructionAssetPaths({ zylosDir });
+  const relative = path.relative(zylosDir, userPath);
+  const target = journal.postCutoff?.items?.hooks?.targets?.find(item =>
+    item.root === 'zylos' && item.rule === 'replace' && item.path === relative && item.beforeExists);
+  // The old bytes can legitimately differ from the published user layer after
+  // automatic split conversion. The existing before-image proves what was converted.
+  const convertedLegacy = target ? existing(contained(transactionDir, target.beforeFile)) : null;
+  if (target && (convertedLegacy === null || digest(convertedLegacy) !== target.beforeSha256)) {
+    throw Error('Invalid pre-conversion user instruction bytes');
+  }
+  const changed = relocateLegacyUserInstructions(zylosDir, { convertedLegacy });
+  if (changed && fs.existsSync(markerPath)) {
+    for (const paths of instructionTargets({ zylosDir })) assembleInstruction(paths);
+  }
 }
 
 export function validatePostCutoff({ transactionDir, journal }) {

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { renderInstruction } from './runtime/assembler.mjs';
 import { instructionAssetPaths, instructionPaths, instructionTargets, readInstructionFormatVersion, CURRENT_INSTRUCTION_FORMAT_VERSION,
   hasSplitTransactionResidue, activateMigratedSplitInstructions } from './runtime/instruction-builder.js';
+import { USER_INSTRUCTION_FILENAME } from './runtime/shared/instruction-paths.js';
 import { migrateClaudeMdToZylosMd } from './migrate.js';
 import { loadInstructionCatalog, classifyInstructionBaseline, verifyInstructionConservation,
   createMigrationBackup, renderMigrationReport, migrationPromptPath, writeMigrationPrompt } from './instruction-migration.js';
@@ -118,6 +119,8 @@ export function prepareUpgradeRuntime(ctx, {
       warnings.push(`Instruction format ${version.version} is newer than this target; preserved`);
     } else {
       if (hasSplitTransactionResidue(zylosDir)) throw Error('Unresolved split instruction transaction; recover it before upgrade');
+      const userRelative = relative(assets.userPath);
+      const userTemplate = path.join(templatesDir, USER_INSTRUCTION_FILENAME);
       const targets = instructionTargets({ zylosDir });
       const systems = new Map();
       for (const template of new Set(targets.map(target => target.template))) {
@@ -148,23 +151,23 @@ export function prepareUpgradeRuntime(ctx, {
         clearPendingPrompt();
       } else {
         // The historical v0.4 migration is safe in scratch and conserves CLAUDE.md.
-        if (readRegular(assets.userPath, { optional: true }) === null) {
+        let originalBytes = readRegular(assets.userPath, { optional: true });
+        if (originalBytes === null) {
           const oldClaude = readRegular(path.join(zylosDir, 'CLAUDE.md'), { optional: true });
           if (oldClaude !== null) {
             if (!Buffer.from(oldClaude.toString('utf8')).equals(oldClaude)) throw Error('Legacy CLAUDE.md is not valid UTF-8');
             fs.writeFileSync(path.join(scratch, 'CLAUDE.md'), oldClaude);
             migrateClaudeMdToZylosMd({ zylosDir: scratch, templatesDir });
-            add('ZYLOS.md', readRegular(path.join(scratch, 'ZYLOS.md')));
+            originalBytes = readRegular(instructionAssetPaths({ zylosDir: scratch }).userPath);
+            add(userRelative, originalBytes);
           }
         }
-        const originalBytes = readRegular(assets.userPath, { optional: true }) ??
-          replacements.find(item => item.path === 'ZYLOS.md')?.content ?? null;
         let analysis;
         let conservation;
         if (originalBytes !== null) {
           const original = originalBytes.toString('utf8');
           // Classification is text-based; refuse lossy decoding before attribution.
-          if (!Buffer.from(original).equals(originalBytes)) throw Error('Legacy ZYLOS.md is not valid UTF-8');
+          if (!Buffer.from(original).equals(originalBytes)) throw Error(`${userRelative} is not valid UTF-8`);
           let catalog;
           try {
             catalog = loadInstructionCatalog({ catalogPath: path.join(sourceRoot, 'data/instruction-baselines/manifest.json') });
@@ -181,11 +184,14 @@ export function prepareUpgradeRuntime(ctx, {
         if (analysis?.classification === 'A') {
           const migrationRoot = path.join(scratch, 'migration');
           fs.mkdirSync(migrationRoot);
-          for (const name of ['ZYLOS.md', 'CLAUDE.md', 'AGENTS.md']) {
-            const bytes = name === 'ZYLOS.md' ? originalBytes : readRegular(path.join(zylosDir, name), { optional: true });
+          const migrationUserPath = instructionAssetPaths({ zylosDir: migrationRoot }).userPath;
+          fs.mkdirSync(path.dirname(migrationUserPath), { recursive: true });
+          fs.writeFileSync(migrationUserPath, originalBytes);
+          for (const name of ['CLAUDE.md', 'AGENTS.md']) {
+            const bytes = readRegular(path.join(zylosDir, name), { optional: true });
             if (bytes !== null) fs.writeFileSync(path.join(migrationRoot, name), bytes);
           }
-          const user = readRegular(path.join(templatesDir, 'ZYLOS.md'));
+          const user = readRegular(userTemplate);
           const report = renderMigrationReport({ classification: 'A', matched: conservation.matched,
             candidates: analysis.candidates, managedBlocks: analysis.managedBlocks, userContent: user.toString('utf8'),
             originalSha256: hash(originalBytes), attributionBaseline: conservation.attributionBaseline,
@@ -207,9 +213,9 @@ export function prepareUpgradeRuntime(ctx, {
             add(path.join(backupRelative, name), name === 'migration-report.md'
               ? bytes.toString('utf8').replaceAll(backup.backupPath, liveBackup) : bytes);
           }
-          const seededIndex = replacements.findIndex(item => item.path === 'ZYLOS.md');
+          const seededIndex = replacements.findIndex(item => item.path === userRelative);
           if (seededIndex !== -1) replacements.splice(seededIndex, 1);
-          add('ZYLOS.md', user);
+          add(userRelative, user);
           const shadowTargets = instructionTargets({ zylosDir: migrationRoot });
           for (const name of ['CLAUDE.md', 'AGENTS.md']) {
             const shadow = shadowTargets.find(target => target.output === name);
@@ -232,7 +238,8 @@ export function prepareUpgradeRuntime(ctx, {
               warnings.push(`Could not prepare instruction migration prompt: ${error.message}`);
             }
           }
-          warnings.push(`Split instruction migration is pending${analysis ? ` (classification ${analysis.classification})` : ''}; legacy generated files and existing ZYLOS.md preserved`);
+          const classification = analysis ? ` (classification ${analysis.classification})` : '';
+          warnings.push(`Split instruction migration is pending${classification}. Legacy generated files and user rules were preserved.`);
         }
       }
     }

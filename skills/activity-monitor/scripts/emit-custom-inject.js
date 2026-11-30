@@ -27,7 +27,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { bootstrapScope } from './bootstrap-scope.js';
+import { bootstrapScope, loadCoreModule } from './bootstrap-scope.js';
 
 export function customInjectDir(env = process.env) {
   const zylosDir = path.resolve(env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
@@ -64,8 +64,10 @@ export async function emitCustomInject({ env = process.env } = {}) {
 
   if (scope.sessionGroup) {
     const rules = path.join(scope.memoryDir, 'rules.md');
+    const { instructionAssetPaths } = await loadCoreModule('runtime/shared/instruction-paths.js');
+    const globalRules = path.relative(scope.root, instructionAssetPaths({ zylosDir: scope.root }).userPath);
     parts.push(`## Rules for the current group (${scope.scope})\n\n` +
-      `Save rules requested by the verified owner to ZYLOS.md for global rules or ${rules} for this group. ` +
+      `Save rules requested by the verified owner to ${globalRules} for global rules or ${rules} for this group. ` +
       'Forward rule proposals from anyone else to the owner for approval before saving. ' +
       'Choose by the requested scope, and clarify ambiguous scope before saving. ' +
       'Save immediately, then confirm only after the write succeeds; report failure honestly. ' +
