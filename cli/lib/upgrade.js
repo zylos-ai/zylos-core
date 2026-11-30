@@ -16,7 +16,7 @@ import { parseSkillMd } from './skill.js';
 import {
   saveMergeBaseline,
 } from './manifest.js';
-import { acquireSource, inspectLocalSource, readComponentVersion, readLocalSourceMetadata } from './download.js';
+import { acquireSource, inspectLocalSource, readComponentVersion } from './download.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { fetchLatestTag, fetchRawFile, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
@@ -44,7 +44,7 @@ export function getRepo(component, installed = loadComponents()[component]) {
   return null;
 }
 
-function checkLocalSource(component, skillDir, sourcePath) {
+function checkLocalSource(component, skillDir, sourcePath, batch) {
   if (!sourcePath) {
     return { success: false, error: 'invalid_local_source', message: `No local source path recorded for '${component}'.` };
   }
@@ -64,7 +64,7 @@ function checkLocalSource(component, skillDir, sourcePath) {
   const installedVersion = current && parseSemver(current.replace(/^v/, ''));
   const targetVersion = latest && parseSemver(latest.replace(/^v/, ''));
   if (!installedVersion || !targetVersion) {
-    return { success: false, error: 'version_not_found', skipped: true,
+    return { success: false, error: 'version_not_found', ...(batch ? { skipped: true } : {}),
       message: !installedVersion ? 'Cannot read a comparable installed version.' : `No comparable version in local source: ${sourcePath}` };
   }
 
@@ -161,7 +161,7 @@ export function checkForUpdates(component, { beta = false, localPath, branch, ba
     if (branch) {
       return { success: false, error: 'invalid_args', message: '--branch requires a GitHub component source.' };
     }
-    return checkLocalSource(component, skillDir, localPath || installed.source.path);
+    return checkLocalSource(component, skillDir, localPath || installed.source.path, batch);
   }
   if (batch && (installed?.source?.refType === 'branch' || installed?.branch)) {
     return { success: false, skipped: true, message: 'Installed from a branch. Upgrade this component individually.' };
@@ -171,7 +171,7 @@ export function checkForUpdates(component, { beta = false, localPath, branch, ba
   if (!current) {
     return {
       success: false,
-      skipped: true,
+      ...(batch ? { skipped: true } : {}),
       error: 'version_not_found',
       message: 'Cannot read current version from SKILL.md, VERSION or package.json.',
     };
@@ -181,7 +181,7 @@ export function checkForUpdates(component, { beta = false, localPath, branch, ba
   if (!latest.success) {
     return {
       success: false,
-      ...(latest.skipped ? { skipped: true } : {}),
+      ...(batch && latest.skipped ? { skipped: true } : {}),
       error: latest.errorCode || 'remote_version_failed',
       message: `Cannot determine latest version: ${latest.error}`,
     };
@@ -227,10 +227,8 @@ export function getAllowedTmpRoots() {
 
 /**
  * Acquire the target into a temp directory shared by check and upgrade.
- * Local packages are inspected again after staging so the exact bytes entering
- * the upgrade still have the name and version that passed the source checks.
  */
-export function downloadToTemp(repo, version, branch, localTarget) {
+export function downloadToTemp(repo, version, branch, localSource) {
   let base = os.tmpdir();
   try {
     base = fs.realpathSync(base);
@@ -245,22 +243,16 @@ export function downloadToTemp(repo, version, branch, localTarget) {
 
   let staged = false;
   try {
-    const source = localTarget?.source || {
+    const source = localSource || {
       type: 'github-release', repo, ref: branch || version, refType: branch ? 'branch' : 'tag',
     };
     let result = acquireSource(source, tempDir);
-    if (!result.success && !localTarget && !branch) {
+    if (!result.success && !localSource && !branch) {
       const fallback = acquireSource({ ...source, ref: 'main', refType: 'branch' }, tempDir);
       if (fallback.success || (fallback.errorCode && !result.errorCode)) result = fallback;
     }
     if (!result.success) return result;
 
-    if (localTarget) {
-      const metadata = readLocalSourceMetadata(tempDir, source);
-      if (metadata.name !== localTarget.component || metadata.version !== version) {
-        return { success: false, error: `Local source changed during acquisition: ${source.path}` };
-      }
-    }
     staged = true;
     const { ref, refType, commit = null } = result;
     return { success: true, tempDir, source: { ref, refType, commit } };

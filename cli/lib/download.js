@@ -213,8 +213,8 @@ export function inspectLocalSource(localPath) {
 
   const stat = fs.statSync(srcPath);
   if (stat.isDirectory()) {
-    const source = { type: 'local-dir', path: srcPath };
-    return { ...readLocalSourceMetadata(srcPath, source), source };
+    const metadata = readLocalMetadata(srcPath, path.basename(srcPath));
+    return { ...metadata, source: { type: 'local-dir', path: srcPath } };
   }
 
   if (!stat.isFile() || !/\.(?:tar\.gz|tgz)$/i.test(srcPath)) {
@@ -225,8 +225,9 @@ export function inspectLocalSource(localPath) {
   try {
     const result = extractLocalTarball(srcPath, tmpDir);
     if (!result.success) throw new Error(result.error);
-    const source = { type: 'local-tarball', path: srcPath };
-    return { ...readLocalSourceMetadata(tmpDir, source), source };
+    const fallback = path.basename(srcPath).replace(/\.(?:tar\.gz|tgz)$/i, '');
+    const metadata = readLocalMetadata(tmpDir, fallback);
+    return { ...metadata, source: { type: 'local-tarball', path: srcPath } };
   } finally {
     removeOwnedTree(path.dirname(tmpDir), tmpDir);
   }
@@ -365,9 +366,7 @@ export function resolveLocalPath(localPath) {
   return path.resolve(expanded);
 }
 
-export function readLocalSourceMetadata(componentDir, source) {
-  const fileName = path.basename(source.path);
-  const fallbackName = source.type === 'local-tarball' ? fileName.replace(/\.(?:tar\.gz|tgz)$/i, '') : fileName;
+function readLocalMetadata(componentDir, fallbackName) {
   const frontmatter = parseSkillMd(componentDir)?.frontmatter || {};
   return {
     name: normalizeLocalComponentName(frontmatter.name || fallbackName),

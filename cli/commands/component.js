@@ -146,7 +146,7 @@ export function formatC4Reply(type, data) {
       const available = components.filter(c => c.status === 'available');
       if (available.length > 0) {
         const updates = available.map(c => `  ${c.component}: ${c.current} -> ${c.latest}`);
-        sections.push(`${updatable} of ${total} component(s) have updates:\n${updates.join('\n')}`);
+        sections.push(`${updatable} of ${total} component(s) have updates:\n${updates.join('\n')}\n\nUse "check <name>" to see details, or "upgrade <name>" to preview.`);
       }
       return sections.join('\n\n') || 'All components are up to date.';
     }
@@ -534,7 +534,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (repo || result.source) {
       let dlResult;
       try {
-        dlResult = downloadToTemp(repo, result.latest, branch, result.source && { component, source: result.source });
+        dlResult = downloadToTemp(repo, result.latest, branch, result.source);
       } catch (err) {
         dlResult = { success: false, error: err.message };
       }
@@ -687,7 +687,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     let dlResult;
     try {
-      dlResult = downloadToTemp(repo, check.latest, branch, check.source && { component, source: check.source });
+      dlResult = downloadToTemp(repo, check.latest, branch, check.source);
     } catch (err) {
       dlResult = { success: false, error: err.message };
     }
@@ -948,20 +948,19 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
 
   const failed = results.filter(r => r.status === 'failed').length;
   const skipped = results.filter(r => r.status === 'skipped').length;
-  const upgraded = results.filter(r => r.status === 'upgraded').length;
   const summary = formatC4Reply('check-all', { total: names.length, updatable: updatable.length, components: results });
   const reply = names.length === 0 ? 'No components installed.' : cancelled ? `Upgrade cancelled.\n\n${summary}` : summary;
   if (jsonOutput) {
     const output = {
       action, success: failed === 0, total: names.length, updatable: updatable.length,
-      failed, skipped, upgraded, components: results, reply,
-      ...(cancelled ? { cancelled } : {}),
+      failed, skipped, components: results, reply,
     };
     if (failed) output.message = `${failed} component(s) failed`;
     if (failed && failed === checksFailed) output.error = 'component_checks_failed';
     console.log(JSON.stringify(output, null, 2));
-  } else if (updatable.length === 0 && !failed && !skipped) {
-    console.log(reply);
+  } else if (updatable.length === 0) {
+    if (failed) console.log(`\n${warn('No remotely updatable components found; see checks above.')}`);
+    else if (!skipped) console.log(reply);
   }
   if (failed) process.exitCode = 1;
 }
