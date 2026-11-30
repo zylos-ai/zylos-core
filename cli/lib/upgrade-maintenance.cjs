@@ -745,20 +745,48 @@ function realOrRaw(file) {
 function underRoot(file, roots) {
   return roots.some(root => file.startsWith(root + path.sep));
 }
-const KNOWN_WRITERS = /\/(?:c4-(?:send|db|control|enqueue|queue)|scheduler|database|usage-monitor|core-db-backup-worker)\.(?:js|mjs)(?:\s|$)/;
-// A known one-shot writer belongs to this install when its command line names
-// the journal paths, or when an absolute writer script path resolves under
-// them (the writer was launched through a symlinked HOME or ZYLOS_DIR).
-// Relative script paths are only recognized through the journal paths. A
-// writer launched through a symlinked path that contains spaces is not
-// recognized, because the command line is split on whitespace; when the real
-// install path contains spaces, the writer is still matched through the
-// journal paths.
-function installWriter(j, args) {
-  if (!KNOWN_WRITERS.test(args)) return false;
-  if (args.includes(j.skillsDir) || args.includes(j.zylosDir)) return true;
-  const roots = [realOrRaw(j.skillsDir), realOrRaw(j.zylosDir)];
-  return args.split(/\s+/).some(token => path.isAbsolute(token) && KNOWN_WRITERS.test(token) && underRoot(realOrRaw(token), roots));
+const KNOWN_WRITERS = /^(?:c4-(?:send|db|control|enqueue|queue)|scheduler|database|usage-monitor|core-db-backup-worker)\.(?:js|mjs)$/;
+function installWriter(j, [executable, script]) {
+  if (path.basename(executable || '') !== 'node' || !script || !path.isAbsolute(script) ||
+      !KNOWN_WRITERS.test(path.basename(script))) return false;
+  const roots = [j.skillsDir, j.zylosDir];
+  return underRoot(path.normalize(script), roots) || underRoot(realOrRaw(script), roots.map(realOrRaw));
+}
+function linuxProcessArgv(pid) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return [];
+    throw error;
+  }
+}
+function observedWriters(j) {
+  // Linux preserves argument boundaries, including spaces in paths. On
+  // other platforms ps provides a flattened command line.
+  const linux = process.platform === 'linux';
+  const columns = linux ? ['-eo', 'pid='] : ['-ww', '-eo', 'pid=,args='];
+  const writers = [];
+  for (const row of command('ps', columns).split('\n')) {
+    const match = row.trim().match(/^(\d+)(?:\s+(.*))?$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid === process.pid || pid === process.ppid) continue;
+    const args = match[2] || '';
+    const argv = linux ? linuxProcessArgv(pid) : args.split(/\s+/, 2);
+    if (installWriter(j, argv)) writers.push({pid, args: linux ? argv.join(' ').trimEnd() : args});
+  }
+  return writers;
+}
+function writerExitTimeout(writers) {
+  const details = writers.map(({pid, args}) => {
+    if (args === undefined) {
+      try { args = linuxProcessArgv(pid).join(' ').trimEnd(); } catch {}
+    }
+    const commandLine = args?.replace(/[\x00-\x1f\x7f]/g, ' ') || 'command line unavailable';
+    const abbreviated = commandLine.length > 300 ? commandLine.slice(0, 297) + '...' : commandLine;
+    return `pid ${pid}: ${abbreviated}`;
+  });
+  return Error(`known CLI/worker exit grace exhausted (${details.join(', ')})`);
 }
 function services(j) {
   const output = command('pm2', ['jlist']);
@@ -793,12 +821,13 @@ function stop(j) {
   if (!canRecognizeProcesses()) return stopObserved(j);
   for (const p of services(j)) if (!['stopped', 'errored'].includes(p.status)) command('pm2', ['stop', p.name]);
   confirmServicesStopped(j);
-  const processRows = command('ps', ['-eo', 'pid=,args=']).split('\n');
-  const found = processRows.map(row => row.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean).filter(r => installWriter(j, r[2])).map(r => identity(Number(r[1]))).filter(p => p.pid !== process.pid && p.pid !== process.ppid);
+  const found = observedWriters(j).map(({pid, args}) => ({...identity(pid), args})).filter(p => !p.absent);
   const known = [...(j.knownProcesses || []), ...found];
   const deadline = Date.now() + 10000;
-  while (known.some(p => alive(p) && p.pid !== process.pid)) {
-    if (Date.now() >= deadline) throw Error('known CLI/worker exit grace exhausted');
+  for (;;) {
+    const waiting = known.filter(p => p.pid !== process.pid && alive(p));
+    if (!waiting.length) return;
+    if (Date.now() >= deadline) throw writerExitTimeout(waiting);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
@@ -814,11 +843,9 @@ function stopObserved(j) {
   confirmServicesStopped(j);
   const deadline = Date.now() + 10000;
   for (;;) {
-    const writers = command('ps', ['-eo', 'pid=,args=']).split('\n')
-      .map(row => row.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean)
-      .filter(row => ![process.pid, process.ppid].includes(Number(row[1])) && installWriter(j, row[2]));
+    const writers = observedWriters(j);
     if (!writers.length) return;
-    if (Date.now() >= deadline) throw Error('known CLI/worker exit grace exhausted');
+    if (Date.now() >= deadline) throw writerExitTimeout(writers);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
@@ -1449,6 +1476,7 @@ module.exports = {
   services,
   stop,
   stopObserved,
+  installWriter,
   ecosystemServiceNames,
   serviceRequirements,
   validateSavedServices,
