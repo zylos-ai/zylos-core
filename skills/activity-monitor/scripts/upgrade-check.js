@@ -102,8 +102,9 @@ function writeResult(file, result) {
   try {
     fs.writeFileSync(temporary, JSON.stringify(result, null, 2) + '\n');
     fs.renameSync(temporary, file);
-  } finally {
-    fs.rmSync(temporary, { force: true });
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* Preserve the original error. */ }
+    throw error;
   }
 }
 
