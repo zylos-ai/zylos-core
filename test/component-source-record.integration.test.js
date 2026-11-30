@@ -112,7 +112,7 @@ function makeHost() {
   for (const dir of [path.join(zylosDir, '.zylos'), bin, pm2Home, tmp]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(zylosDir, '.zylos', 'components.json'), '{}\n');
 
-  // GitHub: the tag list (FAKE_TAGS) and the archives built above; anything else is a 404.
+  // GitHub: tag list, raw main SKILL.md and fixture archives; anything else is a 404.
   fs.writeFileSync(path.join(bin, 'curl.mjs'), `
 import fs from 'node:fs';
 import path from 'node:path';
@@ -136,6 +136,11 @@ if (url.pathname === '/repos' + prefix + '/tags') {
   const page = Number(url.searchParams.get('page') || 1);
   const tags = page === 1 ? process.env.FAKE_TAGS.split(',').filter(Boolean).map(name => ({ name })) : [];
   process.stdout.write(JSON.stringify(tags));
+  process.exit(0);
+}
+if (url.pathname === prefix + '/main/SKILL.md') {
+  responseStatus(200);
+  process.stdout.write(process.env.FAKE_MAIN_SKILL);
   process.exit(0);
 }
 const archive = url.pathname.startsWith(prefix + '/archive/refs/') && url.pathname.endsWith('.tar.gz')
@@ -170,6 +175,7 @@ process.exit(22);
     FAKE_ARCHIVES: upstream.archives,
     FAKE_CURL_LOG: curlLog,
     FAKE_TAGS: '',
+    FAKE_MAIN_SKILL: skillMd('2.2.0'),
     FAKE_MISSING: '',
   };
   // Read back what the CLI will be given: every place it may write is inside this fresh directory.
@@ -254,6 +260,23 @@ describe('components.json records where the installed code came from', () => {
 
 });
 
+// Boundary: GitHub upgrade candidates come from release tags in both single and
+// batch checks. Run when upgrade version discovery changes. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('skips a beta-only repository when checking for stable component upgrades', () => {
+  const host = makeHost();
+  host.ok(['add', REPO + '@1.0.0', '--json']);
+  const options = { tags: ['v2.1.0-beta.1'] };
+
+  const single = host.run(['upgrade', NAME, '--check', '--json'], options);
+  assert.equal(single.status, 1);
+  assert.equal(JSON.parse(single.stdout).error, 'remote_version_failed');
+
+  const batch = host.ok(['upgrade', '--all', '--check', '--json'], options);
+  assert.equal(JSON.parse(batch.stdout).components[0].status, 'skipped');
+});
+
 // Boundary: GitHub diagnostics, advice scope and exit status through the real
 // component commands and Core self-check. Run for changes to those contracts,
 // GitHub transport or routing precedence. Skip for unrelated services.
@@ -317,7 +340,7 @@ it('GitHub diagnostics preserve command exit status and scope installation advic
   const branchPreview = run([...upgrade, '--check', '--branch', 'missing'], 0);
   assert.equal(branchPreview.error, privateRepoCode);
   const releasePreview = run([...upgrade, '--check'], 0, {
-    tags: ['v2.0.0'], missing: ['tags/v2.0.0', 'heads/main'], extraEnv: { FAKE_GITHUB_ERROR: '' },
+    tags: ['v2.0.0'], missing: ['tags/v2.0.0'], extraEnv: { FAKE_GITHUB_ERROR: '' },
   });
   assert.equal(releasePreview.hasUpdate, true);
 
