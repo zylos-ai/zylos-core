@@ -17,6 +17,7 @@ import { generateManifest, saveMergeBaseline } from './manifest.js';
 import { fetchRawFile, fetchLatestTag, fetchExactTag, compareSemverDesc, sanitizeError } from './github.js';
 import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
+import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
 import { getCoreEcosystemPath, createPm2Helpers } from './pm2.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
@@ -56,44 +57,18 @@ export function getCurrentVersion() {
   }
 }
 
-// SemVer precedence for explicit targets: build metadata is ignored and numeric
-// identifiers are compared without coercing them to imprecise JS numbers.
-function parseTargetSemver(version) {
-  if (typeof version !== 'string') return null;
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
-  if (!match || match[0] !== version) return null;
-  return { core: match.slice(1, 4).map(BigInt), pre: match[4]?.split('.') };
-}
-
-function compareTargetSemver(target, current) {
-  for (let i = 0; i < 3; i++) {
-    if (target.core[i] !== current.core[i]) return target.core[i] > current.core[i] ? 1 : -1;
-  }
-  if (!target.pre || !current.pre) return target.pre ? -1 : current.pre ? 1 : 0;
-  for (let i = 0; i < Math.max(target.pre.length, current.pre.length); i++) {
-    const a = target.pre[i], b = current.pre[i];
-    if (a === b) continue;
-    if (a === undefined || b === undefined) return a === undefined ? -1 : 1;
-    const aNumeric = /^\d+$/.test(a), bNumeric = /^\d+$/.test(b);
-    if (aNumeric && bNumeric) return BigInt(a) > BigInt(b) ? 1 : -1;
-    if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
-    return a > b ? 1 : -1;
-  }
-  return 0;
-}
-
 /** Local explicit-target guard; safe to call before recovery or remote access. */
 export function checkCoreTargetVersion(version) {
-  const target = parseTargetSemver(version);
+  const target = parseSemver(version);
   if (!target) {
     return { success: false, error: 'invalid_version', message: 'Invalid --version: use a full SemVer without a v prefix, for example --version 1.0.0.' };
   }
   const current = getCurrentVersion();
-  const installed = current.success && parseTargetSemver(current.version);
+  const installed = current.success && parseSemver(current.version);
   if (!installed) {
     return { success: false, error: 'version_not_found', message: current.error || 'Installed version is not valid SemVer.' };
   }
-  const comparison = compareTargetSemver(target, installed);
+  const comparison = compareSemver(target, installed);
   if (comparison < 0) {
     return { success: false, error: 'downgrade_refused', message: `Cannot downgrade zylos-core from ${current.version} to ${version}.` };
   }

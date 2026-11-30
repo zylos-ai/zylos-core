@@ -1,7 +1,7 @@
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
  * Core upgrade logic for components.
- * Uses GitHub archive tarballs and filesystem-based backup/rollback.
+ * Uses staged component sources and filesystem-based backup/rollback.
  * Zero git dependency.
  */
 
@@ -16,7 +16,8 @@ import { parseSkillMd } from './skill.js';
 import {
   saveMergeBaseline,
 } from './manifest.js';
-import { downloadArchive, downloadBranch } from './download.js';
+import { acquireSource, inspectLocalSource, readComponentVersion, readLocalSourceMetadata } from './download.js';
+import { parseSemver, compareSemver } from './semver.js';
 import { fetchLatestTag, fetchRawFile, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
@@ -28,61 +29,62 @@ import { restartFromEcosystem, restartManagedProcess } from './pm2.js';
 // Version helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Read the local version from SKILL.md frontmatter, falling back to package.json.
- */
-function getLocalVersion(skillDir) {
-  // Primary: SKILL.md frontmatter
-  const parsed = parseSkillMd(skillDir);
-  if (parsed?.frontmatter?.version) {
-    return { success: true, version: String(parsed.frontmatter.version) };
-  }
-  // Fallback: package.json
-  const pkgPath = path.join(skillDir, 'package.json');
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    if (pkg.version) {
-      return { success: true, version: String(pkg.version) };
-    }
-  } catch {
-    // package.json doesn't exist or is invalid
-  }
-  return { success: false, error: 'Version not found in SKILL.md or package.json' };
+export function isLocalComponentSource(source) {
+  return source?.type === 'local-dir' || source?.type === 'local-tarball';
 }
 
 /**
  * Get the repo for a component from components.json or registry.
  */
-export function getRepo(component) {
-  const components = loadComponents();
-  if (components[component]?.source?.type?.startsWith('local-')) return null;
-  if (components[component]?.repo) return components[component].repo;
+export function getRepo(component, installed = loadComponents()[component]) {
+  if (isLocalComponentSource(installed?.source)) return null;
+  if (installed?.source?.repo || installed?.repo) return installed.source?.repo || installed.repo;
   const registry = loadLocalRegistry();
   if (registry[component]?.repo) return registry[component].repo;
   return null;
 }
 
-export function getLocalSourceUpgradeError(component, installed = loadComponents()[component]) {
-  if (!installed?.source?.type?.startsWith('local-')) return null;
-  const sourcePath = installed.source.path || 'the original local source';
-  return {
-    success: false,
-    error: 'local_source_upgrade_unsupported',
-    message: `Component '${component}' was installed from a local source. Reinstall it from ${sourcePath} to update it.`,
-    source: installed.source,
-  };
+function checkLocalSource(component, skillDir, sourcePath) {
+  if (!sourcePath) {
+    return { success: false, error: 'invalid_local_source', message: `No local source path recorded for '${component}'.` };
+  }
+  let candidate;
+  try {
+    candidate = inspectLocalSource(sourcePath);
+  } catch (err) {
+    return { success: false, error: 'invalid_local_source', message: err.message };
+  }
+  if (candidate.name !== component) {
+    return { success: false, error: 'invalid_local_source',
+      message: `Local source declares '${candidate.name}', expected '${component}': ${sourcePath}` };
+  }
+
+  const current = readComponentVersion(skillDir);
+  const latest = candidate.version;
+  const installedVersion = current && parseSemver(current.replace(/^v/, ''));
+  const targetVersion = latest && parseSemver(latest.replace(/^v/, ''));
+  if (!installedVersion || !targetVersion) {
+    return { success: false, error: 'version_not_found', skipped: true,
+      message: !installedVersion ? 'Cannot read a comparable installed version.' : `No comparable version in local source: ${sourcePath}` };
+  }
+
+  const comparison = compareSemver(targetVersion, installedVersion);
+  if (comparison < 0) {
+    return { success: false, error: 'downgrade_refused',
+      message: `Cannot downgrade '${component}' from ${current} to ${latest}.` };
+  }
+  return { success: true, hasUpdate: comparison > 0, current, latest, repo: null, source: candidate.source };
 }
 
 /**
  * Get the latest version from GitHub (latest tag).
  * Falls back to fetching SKILL.md from GitHub if no tags found.
  *
- * @param {string} component
  * @param {string} repo
  * @param {object} [opts]
  * @param {boolean} [opts.beta=false] - Include prerelease (beta) tags
  */
-function getLatestVersion(component, repo, { beta = false } = {}) {
+function getLatestVersion(repo, { beta = false } = {}) {
   if (!repo) return { success: false, error: 'No repo configured for component' };
 
   // Primary: fetch latest tag from GitHub
@@ -107,13 +109,13 @@ function getLatestVersion(component, repo, { beta = false } = {}) {
           return { success: true, version: versionMatch[1].trim() };
         }
       }
-      if (!tagError) return { success: false, error: 'Version not found in remote SKILL.md' };
+      if (!tagError) return { success: false, skipped: true, error: 'Version not found in remote SKILL.md' };
     } catch (err) {
       return remoteVersionFailure(tagError || err);
     }
   }
 
-  return tagError ? remoteVersionFailure(tagError) : { success: false, error: 'No release tags found' };
+  return tagError ? remoteVersionFailure(tagError) : { success: false, skipped: true, error: 'No release tags found' };
 }
 
 function remoteVersionFailure(err) {
@@ -130,14 +132,15 @@ function remoteVersionFailure(err) {
 
 /**
  * Check if a component has updates available.
- * Uses registry lookup (fast, no HTTP) with fallback to GitHub raw SKILL.md.
+ * Resolves the installed component’s GitHub repo or the selected local source.
  *
  * @param {string} component
  * @param {object} [opts]
  * @param {boolean} [opts.beta=false] - Include prerelease (beta) versions
  * @returns {object} { success, hasUpdate, current, latest, repo }
  */
-export function checkForUpdates(component, { beta = false } = {}) {
+export function checkForUpdates(component, { beta = false, localPath, branch, batch = false } = {}) {
+  const installed = loadComponents()[component];
   const skillDir = path.join(SKILLS_DIR, component);
 
   if (!fs.existsSync(skillDir)) {
@@ -148,23 +151,37 @@ export function checkForUpdates(component, { beta = false } = {}) {
     };
   }
 
-  const localSourceError = getLocalSourceUpgradeError(component);
-  if (localSourceError) return localSourceError;
+  const repo = getRepo(component, installed);
+  const local = isLocalComponentSource(installed?.source);
+  if (localPath && !local && (installed?.isThirdParty === false || /^zylos-ai\//i.test(repo || ''))) {
+    return { success: false, error: 'local_source_upgrade_unsupported',
+      message: `Cannot switch official component '${component}' to a local source. It would stop receiving official updates.` };
+  }
+  if (localPath || local) {
+    if (branch) {
+      return { success: false, error: 'invalid_args', message: '--branch requires a GitHub component source.' };
+    }
+    return checkLocalSource(component, skillDir, localPath || installed.source.path);
+  }
+  if (batch && (installed?.source?.refType === 'branch' || installed?.branch)) {
+    return { success: false, skipped: true, message: 'Installed from a branch. Upgrade this component individually.' };
+  }
 
-  const localVersion = getLocalVersion(skillDir);
-  if (!localVersion.success) {
+  const current = readComponentVersion(skillDir);
+  if (!current) {
     return {
       success: false,
+      skipped: true,
       error: 'version_not_found',
-      message: `Cannot read current version: ${localVersion.error}`,
+      message: 'Cannot read current version from SKILL.md, VERSION or package.json.',
     };
   }
 
-  const repo = getRepo(component);
-  const latest = getLatestVersion(component, repo, { beta });
+  const latest = getLatestVersion(repo, { beta });
   if (!latest.success) {
     return {
       success: false,
+      ...(latest.skipped ? { skipped: true } : {}),
       error: latest.errorCode || 'remote_version_failed',
       message: `Cannot determine latest version: ${latest.error}`,
     };
@@ -172,12 +189,12 @@ export function checkForUpdates(component, { beta = false } = {}) {
 
   // Use semver comparison (not string inequality) to avoid suggesting downgrades.
   // compareSemverDesc(a, b) > 0 means b is higher than a.
-  const hasUpdate = compareSemverDesc(localVersion.version, latest.version) > 0;
+  const hasUpdate = compareSemverDesc(current, latest.version) > 0;
 
   return {
     success: true,
     hasUpdate,
-    current: localVersion.version,
+    current,
     latest: latest.version,
     repo,
   };
@@ -209,54 +226,47 @@ export function getAllowedTmpRoots() {
 // ---------------------------------------------------------------------------
 
 /**
- * Download a component version to a temp directory.
- *
- * @param {string} repo - GitHub repo (org/name)
- * @param {string} version - Version to download
- * @param {string} [branch] - Optional branch to download from (skips version tag)
- * @returns {{ success: boolean, tempDir?: string, source?: { ref: string, refType: 'tag'|'branch', commit: string|null }, error?: string }}
- *   On success, `source` says what was actually downloaded: the branch, the release tag, or `main` when the tag
- *   download failed and the main branch was fetched instead.
+ * Acquire the target into a temp directory shared by check and upgrade.
+ * Local packages are inspected again after staging so the exact bytes entering
+ * the upgrade still have the name and version that passed the source checks.
  */
-export function downloadToTemp(repo, version, branch) {
+export function downloadToTemp(repo, version, branch, localTarget) {
   let base = os.tmpdir();
   try {
     base = fs.realpathSync(base);
     const probe = fs.mkdtempSync(path.join(base, 'zylos-upgrade-probe-'));
     removeOwnedTree(base, probe);
   } catch {
-    // System tmp unavailable — fallback to ~/tmp
     base = path.join(os.homedir(), 'tmp');
     fs.mkdirSync(base, { recursive: true });
     base = fs.realpathSync(base);
   }
   const tempDir = fs.mkdtempSync(path.join(base, 'zylos-upgrade-'));
 
-  if (branch) {
-    const branchResult = downloadBranch(repo, branch, tempDir);
-    if (!branchResult.success) {
-      removeOwnedTree(base, tempDir);
-      return branchResult;
+  let staged = false;
+  try {
+    const source = localTarget?.source || {
+      type: 'github-release', repo, ref: branch || version, refType: branch ? 'branch' : 'tag',
+    };
+    let result = acquireSource(source, tempDir);
+    if (!result.success && !localTarget && !branch) {
+      const fallback = acquireSource({ ...source, ref: 'main', refType: 'branch' }, tempDir);
+      if (fallback.success || (fallback.errorCode && !result.errorCode)) result = fallback;
     }
-    return { success: true, tempDir, source: fetchedSource(branchResult) };
-  }
+    if (!result.success) return result;
 
-  const result = downloadArchive(repo, version, tempDir);
-  if (!result.success) {
-    // Fallback: try downloading main branch
-    const branchResult = downloadBranch(repo, 'main', tempDir);
-    if (!branchResult.success) {
-      removeOwnedTree(base, tempDir);
-      return branchResult.errorCode && !result.errorCode ? branchResult : result;
+    if (localTarget) {
+      const metadata = readLocalSourceMetadata(tempDir, source);
+      if (metadata.name !== localTarget.component || metadata.version !== version) {
+        return { success: false, error: `Local source changed during acquisition: ${source.path}` };
+      }
     }
-    return { success: true, tempDir, source: fetchedSource(branchResult) };
+    staged = true;
+    const { ref, refType, commit = null } = result;
+    return { success: true, tempDir, source: { ref, refType, commit } };
+  } finally {
+    if (!staged) removeOwnedTree(base, tempDir);
   }
-
-  return { success: true, tempDir, source: fetchedSource(result) };
-}
-
-function fetchedSource({ ref, refType, commit }) {
-  return { ref, refType, commit: commit ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -793,10 +803,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   }
 
   // Record current version
-  const localVersion = getLocalVersion(ctx.skillDir);
-  if (localVersion.success) {
-    ctx.from = localVersion.version;
-  }
+  ctx.from = readComponentVersion(ctx.skillDir);
   ctx.to = newVersion || null;
 
   const steps = [
@@ -844,10 +851,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   }
 
   // Success — read the new version and SKILL.md metadata
-  const updatedVersion = getLocalVersion(ctx.skillDir);
-  if (updatedVersion.success) {
-    ctx.to = updatedVersion.version;
-  }
+  ctx.to = readComponentVersion(ctx.skillDir) || ctx.to;
 
   // Include SKILL.md metadata for Claude (hooks, config, service info)
   const skillMeta = parseSkillMd(ctx.skillDir);

@@ -9,11 +9,12 @@ import readline from 'node:readline';
  * Returns empty string if stdin is not a TTY.
  *
  * @param {string} question - The question to display
+ * @param {NodeJS.WritableStream} [output=process.stdout]
  * @returns {Promise<string>}
  */
-export function prompt(question) {
+export function prompt(question, output = process.stdout) {
   if (!process.stdin.isTTY) return Promise.resolve('');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({ input: process.stdin, output });
   return new Promise((resolve) => {
     rl.question(question, (answer) => {
       rl.close();
@@ -28,11 +29,12 @@ export function prompt(question) {
  *
  * @param {string} question - The question to display (include [Y/n] hint)
  * @param {boolean} [defaultYes=false]
+ * @param {NodeJS.WritableStream} [output=process.stdout]
  * @returns {Promise<boolean>}
  */
-export function promptYesNo(question, defaultYes = false) {
+export function promptYesNo(question, defaultYes = false, output) {
   if (!process.stdin.isTTY) return Promise.resolve(defaultYes);
-  return prompt(question).then((answer) => {
+  return prompt(question, output).then((answer) => {
     if (!answer) return defaultYes;
     return answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes';
   });

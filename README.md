@@ -555,6 +555,16 @@ zylos upstream status --resolved # Inspect upstream configuration without networ
 zylos upstream refresh       # Refresh the selected remote profile now
 ```
 
+For a component installed from a local directory or archive, `zylos upgrade <component>`
+checks the original path. To switch paths, provide the new directory or archive as
+the upgrade target, for example `zylos upgrade ./build/component.tar.gz --yes`.
+The package must resolve to the installed component's name and have a higher version.
+Official GitHub components keep their official source.
+
+`zylos upgrade --all --yes --json` runs the upgrades and emits one JSON result.
+Branch installs and components without comparable versions are listed as skipped.
+Failed checks and upgrades are reported per component, and the remaining upgrades proceed.
+
 ### Upstream routing
 
 After installing Zylos through the official installation method, you can route

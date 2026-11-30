@@ -32,7 +32,7 @@ export function parseSkillMd(dir) {
     const body = content.slice(fmMatch[0].length).trim();
     return { frontmatter, body };
   } catch (err) {
-    console.log(`Warning: Failed to parse SKILL.md frontmatter: ${err.message}`);
+    console.warn(`Warning: Failed to parse SKILL.md frontmatter: ${err.message}`);
     return { frontmatter: {}, body: content };
   }
 }
