@@ -920,7 +920,7 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
 .conversation-upload-tray { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-rows:max-content; align-items:start; align-content:start; gap:6px; min-width:0; max-height:188px; overflow:auto; overscroll-behavior:contain; }
 
 .conversation-upload-notice { font-size:var(--fs-small); margin:0; color:var(--wb-err); }
-.chat-attachment .wb-ico-image { --wb-ico:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='2'/><circle cx='8.5' cy='8.5' r='1.5'/><path d='m21 15-5-5L5 21'/></svg>"); }
+.wb-ico-image { --wb-ico:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='18' height='18' rx='2'/><circle cx='8.5' cy='8.5' r='1.5'/><path d='m21 15-5-5L5 21'/></svg>"); }
 .chat-attachment .wb-ico-file { --wb-ico:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z'/><path d='M14 2v6h6'/></svg>"); }
 @media (max-width:760px) {
   .conversation-upload-tray { grid-template-columns:minmax(0,1fr); }
@@ -2274,3 +2274,46 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-sent-annotation-fold{display:block;max-height:calc(3 * var(--lh-label));max-height:3lh;font-size:var(--fs-body-sm);line-height:var(--lh-label);color:var(--text-dim);white-space:pre-wrap;overflow-wrap:anywhere}
 .conversation-page .conversation-sent-annotation-item>.wb-fold-toggle{display:flex;font-size:var(--fs-small)}
 .conversation-sent-annotation-excerpt{display:block}
+
+/* The open conversation's search and its images and files (conversation-media.js), in the group detail's place:
+   lists put the newest at the bottom, like the conversation. */
+.conversation-media-query { display:block; width:100%; height:var(--wb-control-touch); margin:10px 0 12px; }
+.conversation-media-head>.wb-detail-tabs { margin-top:6px; }
+.conversation-media-body { display:flex; flex-direction:column; padding:0 16px 16px; }
+.conversation-media-status { display:flex; flex:1; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:24px; color:var(--text-dim); font-size:var(--fs-body-sm); text-align:center; }
+.conversation-media-status>p { margin:0; }
+.conversation-media-list { display:flex; flex:1 0 auto; flex-direction:column; justify-content:flex-end; }
+.conversation-media-older { padding:12px 0; color:var(--text-muted); font-size:var(--fs-small); text-align:center; }
+.conversation-media-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:2px; margin-top:2px; }
+.conversation-media-tile { display:flex; align-items:center; justify-content:center; aspect-ratio:1; min-width:0; padding:0; border:0; border-radius:0; background:var(--wb-hover); color:var(--text-muted); overflow:hidden; cursor:pointer; }
+.conversation-media-tile>img { display:block; width:100%; height:100%; object-fit:cover; }
+.conversation-media-tile:focus-visible { outline:2px solid var(--wb-accent-line); outline-offset:-2px; }
+.conversation-media-file { display:flex; flex-direction:column; gap:6px; padding-top:12px; }
+.conversation-media-file-line { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+:is(.conversation-media-time, .conversation-media-match-label) { color:var(--text-muted); font-size:var(--fs-small); }
+.conversation-media-match { display:flex; flex-direction:column; align-items:stretch; gap:4px; width:100%; margin-top:8px; padding:10px 12px; border:1px solid var(--wb-line); border-radius:var(--wb-r); background:var(--wb-panel); color:var(--text); font:inherit; font-size:var(--fs-body-sm); line-height:var(--lh-body); text-align:left; overflow-wrap:anywhere; cursor:pointer; }
+.conversation-media-match:hover { background:var(--wb-hover); }
+.conversation-media-match:focus-visible { outline:2px solid var(--wb-accent-line); outline-offset:-2px; }
+.conversation-media-excerpt>mark { border-radius:2px; background:var(--wb-accent-line); color:inherit; font-weight:var(--fw-strong); }
+.conversation-media-viewer { position:fixed; inset:0; z-index:80; display:flex; flex-direction:column; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background:#000; color:#fff; outline:0; }
+.conversation-media-viewer .wb-icon-btn { color:#fff; }
+.conversation-media-viewer-head { display:flex; align-items:center; gap:8px; padding:8px 12px; }
+.conversation-media-viewer-names { display:flex; flex-direction:column; min-width:0; }
+.conversation-media-viewer-name { overflow:hidden; font-weight:var(--fw-strong); text-overflow:ellipsis; white-space:nowrap; }
+.conversation-media-viewer-meta { color:rgb(255 255 255 / .7); font-size:var(--fs-small); }
+.conversation-media-viewer-stage { display:flex; flex:1; align-items:center; justify-content:space-between; gap:8px; min-height:0; padding:0 8px; touch-action:pan-y; }
+.conversation-media-viewer-stage>img { flex:0 1 auto; min-width:0; max-width:calc(100% - 112px); max-height:100%; object-fit:contain; }
+.conversation-media-viewer-stage>.wb-icon-btn { flex:none; width:48px; height:48px; }
+.conversation-media-viewer-stage>.wb-icon-btn>.wb-ico { width:28px; height:28px; }
+.conversation-media-viewer-stage>.wb-icon-btn:disabled { opacity:.3; }
+.conversation-media-viewer-older>.wb-ico { transform:rotate(180deg); }
+.conversation-media-viewer-foot { display:flex; justify-content:center; gap:12px; padding:12px; }
+@media(max-width:900px) {
+  .conversation-media-side .wb-d-top { display:none; }
+}
+@media(max-width:760px) {
+  /* Phones swipe between images. */
+  .conversation-media-viewer-stage>.wb-icon-btn { display:none; }
+  .conversation-media-viewer-stage { justify-content:center; }
+  .conversation-media-viewer-stage>img { max-width:100%; }
+}
