@@ -109,7 +109,7 @@ async function dispatchScript(db, task, historyId, marker, dependencies) {
   const run = dependencies.runScript ?? runScript;
   let outcome;
   try {
-    outcome = await run(task.command, timeout, dependencies);
+    outcome = await run(task.command, timeout, { ...dependencies, taskId: task.id });
   } catch (launchError) {
     outcome = { launchError };
   }

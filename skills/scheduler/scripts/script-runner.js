@@ -9,12 +9,13 @@ const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 
 /** Run a shell command in its own process group and retain a bounded output tail. */
 export function runScript(command, timeoutSeconds, {
-  signal, spawnChild = spawn, killGroup = process.kill,
+  taskId, signal, spawnChild = spawn, killGroup = process.kill,
 } = {}) {
   return new Promise(resolve => {
     if (signal?.aborted) return resolve({ interrupted: true });
     const child = spawnChild('/bin/sh', ['-c', command], {
       cwd: ZYLOS_DIR, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ZYLOS_DIR, ZYLOS_SCHEDULER_TASK_ID: taskId },
     });
     let tail = Buffer.alloc(0);
     let timeout;

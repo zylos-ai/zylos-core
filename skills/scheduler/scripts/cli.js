@@ -80,6 +80,7 @@ Add Options:
   --at "<time>"           One-time: run at specific time (e.g., "tomorrow 9am")
   --cron "<expression>"   Recurring: cron expression (e.g., "0 8 * * *")
   --every "<interval>"    Interval: repeat every X time (e.g., "2 hours")
+  --paused                Create a paused task; use resume to enable it
   --command "<shell>"     Run a shell command before any Agent involvement
   --timeout "<duration>"  Script timeout (default: 10 minutes)
   --priority <1-3>        Priority level (1=urgent, 2=high, 3=normal, default=3)
@@ -92,7 +93,7 @@ Add Options:
   --reply-endpoint "<endpoint>"  Reply endpoint (e.g., "8101553026", "chat_id topic_id")
   --miss-threshold <seconds>  Skip if overdue by more than this (default=300)
 
-Update Options (same as Add, plus):
+Update Options (same as Add except --paused, plus):
   --prompt "<prompt>"     Update task content
   --no-block-queue-until-idle
                           Disable block-queue-until-idle behavior
@@ -137,6 +138,7 @@ function parseArgs(args) {
     'no-require-idle',
     'clear-reply',
     'clear-session-group',
+    'paused',
     'json'
   ]);
 
@@ -308,7 +310,7 @@ function cmdAdd(args, options) {
       require_idle, miss_threshold,
       reply_channel, reply_endpoint, session_component, session_group_name,
       created_at, updated_at, timezone
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     taskId,
     options.name || (prompt || command).substring(0, 40),
@@ -320,6 +322,7 @@ function cmdAdd(args, options) {
     intervalSeconds || null,
     nextRunAt,
     priority,
+    options.paused ? 'paused' : 'pending',
     requireIdle,
     missThreshold,
     replyChannel,

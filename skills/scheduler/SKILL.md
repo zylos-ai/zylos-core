@@ -20,6 +20,16 @@ With `--command`, scheduler runs `/bin/sh -c` asynchronously in the Zylos direct
 
 Scripts time out after 10 minutes by default. Set `--timeout` to override it. At timeout or shutdown, scheduler sends SIGTERM to the script process group and follows with SIGKILL after one second. A running script prevents another occurrence of the same task from starting. Cron resumes at the next matching time and intervals resume from completion. Scheduler skips occurrences that passed during execution. On shutdown or when startup finds an interrupted script run, scheduler records `failed` with `INTERRUPTED`, advances a periodic schedule, and neither repeats the occurrence nor wakes the Agent.
 
+Scheduler sets `ZYLOS_DIR` to its Zylos directory, which is also the command's working directory, and `ZYLOS_SCHEDULER_TASK_ID` to the running task's ID. In the command and script, use `"$ZYLOS_DIR/..."` for paths inside Zylos or resolve paths relative to the script with `$(dirname "$0")`. Avoid hard-coded Zylos paths and keep scheduled scripts out of `workspace` and `/tmp`, where cleanup can remove them.
+
+If the script already has a suitable home in a skill, component, or repository, reference it directly. Otherwise, keep `run.sh` and any other files dedicated to the task in `$ZYLOS_DIR/scheduler/scripts/<task-id>/`.
+
+1. Create the task with `add --paused --json --command 'sh "$ZYLOS_DIR/scheduler/scripts/$ZYLOS_SCHEDULER_TASK_ID/run.sh"'` and the desired timing options.
+2. Use the returned `data.task.id` to create the directory and write `run.sh`.
+3. Enable the task with `resume <task-id>`.
+
+When using `remove` on a task created this way, also delete its dedicated directory. Leave scripts referenced from other locations in place.
+
 See [script examples](references/add.md#script-tasks) and [history results](references/query.md#history).
 
 ## CLI
