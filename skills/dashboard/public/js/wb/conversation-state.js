@@ -248,19 +248,22 @@ export function createConversationState({
     return parsed.kind === 'text' ? parsed.text : parsed.kind === 'envelope' ? parsed.envelope.fallbackText : parsed.fallbackText ?? t('chat.invalidContent');
   };
   function noteListUpdate(row, index, currentRows) {
-    // Fixed rows never move because of activity unless they are search results.
-    if (!search && (row.origin || isOriginConversation(row.id) || Number.isInteger(row.pinOrder))) return;
+    // Origin never moves because of activity unless it is a search result. Pins and
+    // ordinary rows each follow activity order within their own section.
+    if (!search && (row.origin || isOriginConversation(row.id))) return;
+    const pinned = !search && Number.isInteger(row.pinOrder);
     if (currentRows.slice(0, index).some(previous => (search
-      || !previous.origin && !isOriginConversation(previous.id) && !Number.isInteger(previous.pinOrder))
+      || !previous.origin && !isOriginConversation(previous.id) && Number.isInteger(previous.pinOrder) === pinned)
       && activityOrder(row, previous) < 0)) listUpdates.add(row.id);
   }
   function moveSentRowToFront(row) {
     listUpdates.delete(row.id);
-    if (!search && (isOriginConversation(row.id) || Number.isInteger(row.pinOrder))) return;
+    if (!search && isOriginConversation(row.id)) return;
+    const pinned = !search && Number.isInteger(row.pinOrder);
     const others = items.filter(item => item.id !== row.id);
-    const firstOrdinary = others.findIndex(item => search ||
-      !isOriginConversation(item.id) && !Number.isInteger(item.pinOrder));
-    others.splice(firstOrdinary < 0 ? others.length : firstOrdinary, 0, row);
+    const first = others.findIndex(item => search ||
+      !isOriginConversation(item.id) && (pinned || !Number.isInteger(item.pinOrder)));
+    others.splice(first < 0 ? others.length : first, 0, row);
     items = others;
   }
   function updateCurrentItem(id, newer) {
@@ -534,7 +537,8 @@ export function createConversationState({
         if (!q) {
           const oldPins = previous.filter(isPin).map(row => row.id);
           const newPins = rows.filter(isPin);
-          if (oldPins.length !== newPins.length || newPins.some((row, index) => row.id !== oldPins[index])) {
+          // Pins follow activity order, so only a changed pin set relays them out while the list is open.
+          if (oldPins.length !== newPins.length || newPins.some(row => !oldPins.includes(row.id))) {
             const origin = items.find(row => isOriginConversation(row.id));
             const ordinary = items.filter(row => !isOriginConversation(row.id) && !isPin(row));
             for (const id of oldPins) {
@@ -594,7 +598,7 @@ export function createConversationState({
       }
     }
   }
-  async function replacePin(id, beforeId = null, reorder = false) {
+  async function replacePin(id) {
     if (!active || blocked || savingPins || isOriginConversation(id) || id.startsWith('d:')) return;
     const e = epoch, currentTab = tab;
     savingPins = true;
@@ -603,11 +607,9 @@ export function createConversationState({
       const { items: firstPage } = await listPage(currentTab, '', null);
       if (!valid(e) || currentTab !== tab) return;
       const ids = firstPage.filter(row => Number.isInteger(row.pinOrder)).sort((a, b) => a.pinOrder - b.pinOrder).map(row => row.id);
-      if (reorder && (!ids.includes(id) || !ids.includes(beforeId) || id === beforeId)) return;
-      const order = ids.filter(value => value !== id);
-      if (reorder) order.splice(ids.indexOf(beforeId), 0, id);
-      else if (!ids.includes(id)) order.push(id);
-      await request(`${base}/pins?${query({ tab: currentTab })}`, { method: 'PUT', body: { ids: order } });
+      const next = ids.filter(value => value !== id);
+      if (!ids.includes(id)) next.push(id);
+      await request(`${base}/pins?${query({ tab: currentTab })}`, { method: 'PUT', body: { ids: next } });
       if (valid(e) && currentTab === tab) await list();
     } catch (err) {
       failure(err, e);
@@ -1642,7 +1644,6 @@ export function createConversationState({
     },
     refreshList: () => list(),
     togglePin: id => replacePin(id),
-    reorderPin: (id, targetId) => replacePin(id, targetId, true),
     markRead,
     jumpToLatest,
     select: async (id, fallbackMetadata) => {

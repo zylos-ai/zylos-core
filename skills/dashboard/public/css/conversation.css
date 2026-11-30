@@ -2226,10 +2226,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 }
 .conversation-page .conversation-search { min-width:0; }
 .conversation-page .conversation-list-update { justify-content:center; }
-@media (any-pointer:fine) {
-  .conversation-page .conversation-list-row[data-pin-id] .conversation-list-item { cursor:grab; }
-  .conversation-page .conversation-list-row[data-pin-id] .conversation-list-item:active { cursor:grabbing; }
-}
 .conversation-unread-divider {
   margin:8px 0;
   padding:4px 12px;

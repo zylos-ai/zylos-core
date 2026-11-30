@@ -1648,45 +1648,6 @@ export function mountConversationPage({
     else if (before.anchor?.node.isConnected) stream.scrollTop = before.oldTop + before.anchor.node.getBoundingClientRect().top - before.anchorTop;
     scheduleFit();
   }
-  function bindPinOrder(button, wrapper, id) {
-    let pointer = null;
-    let suppressClick = false;
-    const canReorder = () => wrapper.dataset.pinId && !currentSnapshot.savingPins;
-    function trackPointer(event) {
-      if (pointer?.id !== event.pointerId) return;
-      pointer.dragged ||= Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) >= 6;
-    }
-    button.addEventListener('pointerdown', event => {
-      suppressClick = false;
-      if (event.pointerType !== 'mouse' || event.button !== 0 || !canReorder()) return;
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false };
-      button.setPointerCapture(event.pointerId);
-    });
-    button.addEventListener('pointermove', trackPointer);
-    button.addEventListener('pointerup', event => {
-      if (pointer?.id !== event.pointerId) return;
-      trackPointer(event);
-      suppressClick = pointer.dragged;
-      pointer = null;
-      if (!suppressClick || !canReorder()) return;
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-pin-id]');
-      if (target && target.dataset.pinId !== id) void state.reorderPin(id, target.dataset.pinId);
-    });
-    button.addEventListener('lostpointercapture', () => { pointer = null; });
-    button.addEventListener('click', event => {
-      if (!suppressClick || event.detail === 0) return;
-      suppressClick = false;
-      event.stopImmediatePropagation();
-    });
-    button.addEventListener('keydown', event => {
-      if (!canReorder() || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-      const pinned = currentSnapshot.items.filter(row => Number.isInteger(row.pinOrder));
-      const index = pinned.findIndex(row => row.id === id) + (event.key === 'ArrowUp' ? -1 : 1);
-      if (!pinned[index]) return;
-      event.preventDefault();
-      void state.reorderPin(id, pinned[index].id);
-    });
-  }
   function reconcileMessages(s, switched, before) {
     instanceTimeZone = s.tz ?? null;
     const {
@@ -2040,7 +2001,6 @@ export function mountConversationPage({
         previewLine.append(preview, unreadDot);
         body.append(top, previewLine);
         button.append(symbol, body, presenceLabel);
-        bindPinOrder(button, wrapper, item.id);
         button.addEventListener('click', event => {
           // A tap that ends a swipe or puts a revealed delete button back does not open the conversation.
           if (swipe.consumeTap(wrapper, event)) { event.preventDefault?.(); return; }
@@ -2107,8 +2067,6 @@ export function mountConversationPage({
       row.menuToggle.setAttribute('aria-label', t('chat.page.rowMenu', { name: nameOf(item) }));
       row.pinBadge.hidden = !origin && !pinned;
       row.pinBadge.setAttribute('aria-label', t('chat.page.pinned'));
-      if (row.canPin && pinned && !s.search) row.wrapper.dataset.pinId = item.id;
-      else delete row.wrapper.dataset.pinId;
       row.unreadDot.hidden = s.tab !== 'mine' || item.unread !== true;
       // As in the App and on machine rows: the unread message count in a badge, or the dot when the server does not
       // report it; the time takes the accent colour while unread (Howard, Dashboard 2026-11-28).
