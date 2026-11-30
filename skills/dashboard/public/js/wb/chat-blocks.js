@@ -176,7 +176,10 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
   function staticQuestion(block, { showChoiceOptions = true, showFormFields = true } = {}) {
     const part = node('div', undefined, 'chat-question-description'), data = block.data;
     if (block.type === 'choice') {
-      text(part, data.prompt, 'chat-block-title');
+      // Only the prompt's first line is the title: a question written with
+      // its background below stays readable (Howard, Dashboard 2026-11-30).
+      const [first, ...rest] = String(data.prompt ?? '').trim().split('\n');
+      text(part, first.trim(), 'chat-block-title'); text(part, rest.join('\n').trim());
       if (showChoiceOptions) {
         const list = node('ul', undefined, 'chat-choice-options');
         for (const option of data.options) {
