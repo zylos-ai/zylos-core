@@ -11,6 +11,8 @@ import { createPage, rebuild } from '../reference-index.js';
 import { parseDreamResult } from '../dream-results.js';
 import { ruleReviewMaterial } from '../dream-rule-review.js';
 import { DREAM_BATCH_BYTES, makeDreamBatches } from '../dream-history.js';
+import { instructionPaths } from '../../../../cli/lib/runtime/instruction-builder.js';
+import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/index.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-tests-'));
@@ -255,7 +257,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
   const { askOwnerVia, candidates } = JSON.parse(read(materialPath));
   assert.deepEqual(askOwnerVia, { channel: 'telegram', endpoint: 'fixture:owner' });
-  const route = { candidates: rules, extracted: [], conversations: [] };
+  const route = { root, candidates: rules, extracted: [], conversations: [] };
   assert.equal(ruleReviewMaterial(route).askOwnerVia, null);
   assert.deepEqual(ruleReviewMaterial({ ...route, alertTarget: 'default' }).askOwnerVia,
     { channel: 'dashboard', endpoint: 'origin' });
@@ -276,7 +278,8 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(Object.hasOwn(second, 'matchingRuleLines'), false);
 });
 
-test('rule citations require integer arrays and are restricted to the extracted group input', () => {
+test('rule citations require integer arrays and are restricted to the extracted group input', t => {
+  const { root } = fixture(t);
   const entry = ruleItem('Care for fixtures', 'Owner conversation', [1, 2, 999]);
   const groups = [{ group: 'origin', summary: 'Rule', items: [entry] },
     { group: 'chat:peer', summary: 'Other conversation', items: [] }];
@@ -292,7 +295,7 @@ test('rule citations require integer arrays and are restricted to the extracted 
   assert.deepEqual(extracted[0].items[0].c4_ids, [1]);
   const { rule_candidates } = parseDreamResult('stage2', merge(candidate));
   const other = { id: 2, get content() { assert.fail('read a message from another group'); } };
-  const { candidates: [review] } = ruleReviewMaterial({ candidates: rule_candidates, extracted,
+  const { candidates: [review] } = ruleReviewMaterial({ root, candidates: rule_candidates, extracted,
     conversations: [raw('origin', [message(1, 'Allowed evidence')]), raw('chat:peer', [other])],
   });
   assert.deepEqual(review.c4_ids, [1]);
@@ -601,4 +604,159 @@ test('review approval setting selects the instructions and owner routing fields'
     assert.deepEqual(material.askOwnerVia, skip ? undefined : route);
     assert.deepEqual(material.notifyOwnerVia, skip ? route : undefined);
   }
+});
+
+const cleanupRows = [
+  { category: 'duplicate', original: '- Verify fixture scope.', replacement: '',
+    reason: 'Keep the matching rule in the system instructions.', owner_prediction: 'Approve because the system rule covers it.' },
+  { category: 'superseded', original: '- Check the fixture migration by November 1.', replacement: '',
+    reason: 'References record fixture migration completion on November 1.', owner_prediction: 'Approve because the migration is done.' },
+  { category: 'shorten', original: '- Always check the final file by reading it back. (C4 #1)',
+    replacement: '- Read back the final file. (C4 #1)', reason: 'The shorter text preserves the check and source.',
+    owner_prediction: 'Approve because the verification stays required.' },
+];
+
+function weeklyFixture(t) {
+  const { root, read, write } = fixture(t);
+  const pathsFor = runtime => instructionPaths(runtime, { zylosDir: root });
+  const defaultSystem = pathsFor(DEFAULT_RUNTIME).systemPath;
+  const runtime = SUPPORTED_RUNTIMES.find(id => pathsFor(id).systemPath !== defaultSystem);
+  const { userPath, systemPath, markerPath } = pathsFor(runtime);
+  const relative = file => path.relative(root, file);
+  const destination = relative(userPath);
+  const rules = '# Global rules\n\n' + cleanupRows.map(row => row.original).join('\n') + '\n';
+  const docs = {
+    [destination]: rules,
+    [relative(systemPath)]: '# Systems\n\n- Verify fixture scope.\n',
+    'memory/identity.md': '# Identity\n\nI am Fixture.\n',
+    'memory/references.md': '# References\n\nFixture migration completed on November 1.\n',
+  };
+  for (const [file, body] of Object.entries(docs)) write(file, body);
+  write(relative(markerPath), '{}');
+  write(relative(defaultSystem), 'Wrong system instruction fixture');
+  write('memory/session-groups/origin/rules.md', 'Excluded group rule fixture');
+  const calls = [], controls = [], notices = [];
+  const run = ({ date = '2026-11-22', config = {}, db = fakeDatabase([]),
+    model = ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: cleanupRows } : tidy),
+  } = {}) => runDream({
+    root, config: { runtime, ...config }, date, timezone: 'Asia/Singapore', database: () => db,
+    send: notice => notices.push(notice),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => options => { calls.push(options); return model(options); },
+  });
+  const materialPath = (date = '2026-11-21') => `activity-monitor/memory-dreaming/${date}/rule-review.json`;
+  return {
+    root, read, write, run, calls, controls, notices, destination, docs, rules, materialPath: materialPath(),
+    material: date => JSON.parse(read(materialPath(date))),
+  };
+}
+
+test('weekly cleanup reviews the full current instructions without tools or group rules, even without new conversations', async t => {
+  const fx = weeklyFixture(t);
+  assert.equal((await fx.run()).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  const [cleanup] = fx.calls;
+  assert.equal(cleanup.tools, false);
+  for (const [file, body] of Object.entries(fx.docs)) {
+    assert.ok(cleanup.input.includes(`### ${file}\n${body}`), file);
+    assert.equal(fx.read(file), body);
+  }
+  assert.doesNotMatch(cleanup.input, /rules\.md|Excluded group rule fixture|Wrong system instruction fixture/);
+  assert.deepEqual(fx.material(), {
+    askOwnerVia: null,
+    candidates: [],
+    personality_candidates: [],
+    cleanup_candidates: cleanupRows.map(row => ({ ...row, destination: fx.destination })),
+  });
+  assert.equal(fx.controls.length, 1);
+  assert.match(fx.controls[0][2], /3 global rule cleanup suggestion\(s\).*references\/dream-rule-review\.md/);
+
+  assert.equal((await fx.run({ date: '2026-11-29' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy', 'ruleCleanup', 'tidy']);
+  assert.equal(fx.controls.length, 2);
+  assert.equal(fx.read(fx.destination), fx.rules);
+});
+
+test('global rule cleanup makes no model call on a non-tidy date', async t => {
+  const fx = weeklyFixture(t);
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls, []);
+  assert.deepEqual(fx.controls, []);
+});
+
+test('weekly cleanup and new rule candidates share one control, with deletion approval in automatic mode', async t => {
+  const fx = weeklyFixture(t);
+  const config = { memory_dream_skip_owner_approval: true, alert_target: 'telegram:fixture-owner' };
+  const rule = ruleItem('Check fixture coverage', 'C4 #1', [1]);
+  const candidate = ruleCandidate(rule.text, rule.source, rule.c4_ids);
+  const db = fakeDatabase([raw('origin', [message(1, rule.text)])]);
+  await fx.run({ config, db, model: ({ stage }) => JSON.stringify({
+    stage1: { groups: [{ group: 'origin', summary: 'Reusable rule', items: [rule] }] },
+    stage2: { ...empty, rule_candidates: [candidate] },
+    ruleCleanup: { cleanup_candidates: cleanupRows },
+    tidy,
+  }[stage]) });
+  assert.equal(fx.controls.length, 1);
+  assert.match(fx.controls[0][2], /references\/dream-review-automatic\.md/);
+  const material = fx.material();
+  const route = { channel: 'telegram', endpoint: 'fixture-owner' };
+  assert.deepEqual(material.askOwnerVia, route);
+  assert.deepEqual(material.notifyOwnerVia, route);
+  assert.equal(material.candidates.length, 1);
+  assert.equal(material.candidates[0].destination, `${fx.destination} or memory/session-groups/origin/rules.md`);
+  assert.equal(material.cleanup_candidates.length, 3);
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  assert.equal(fx.read(fx.destination), fx.rules);
+
+  await fx.run({ date: '2026-11-29', config,
+    model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [cleanupRows[2]] } : tidy),
+  });
+  assert.equal(fx.controls.length, 2);
+  const shorteningOnly = fx.material('2026-11-28');
+  assert.equal(Object.hasOwn(shorteningOnly, 'askOwnerVia'), false);
+  assert.deepEqual(shorteningOnly.notifyOwnerVia, route);
+  assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
+});
+
+test('failed global rule review warns once and reference tidy still archives completed work', async t => {
+  const fx = weeklyFixture(t);
+  const archived = 'reference/projects/finished.md';
+  fx.write('memory/' + archived, [
+    '# Finished project', '<!-- zylos:entry kind=projects -->', '- **Status:** completed',
+    '- **Updated:** 2026-10-01', '', 'Fixture project finished.', '',
+  ].join('\n'));
+  rebuild(fx.root);
+  const result = await fx.run({ model: ({ stage }) => {
+    if (stage === 'ruleCleanup') throw new Error('Fixture model unavailable');
+    return JSON.stringify(tidy);
+  } });
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.warnings, ['Weekly global rule review could not finish: Fixture model unavailable']);
+  assert.equal(fx.notices.length, 1);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  assert.equal(fs.existsSync(path.join(fx.root, 'memory', archived)), false);
+  assert.match(fx.read('memory/reference/projects/archive/finished.md'), /Fixture project finished/);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.equal(fx.read(fx.destination), fx.rules);
+});
+
+test('an empty weekly cleanup result creates no review material or control', async t => {
+  const fx = weeklyFixture(t);
+  const result = await fx.run({
+    model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy),
+  });
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+});
+
+test('cleanup output requires deletion and shortening rows to have matching edit semantics', () => {
+  const parse = row => parseDreamResult('ruleCleanup', JSON.stringify({ cleanup_candidates: [row] }));
+  assert.throws(() => parse({ ...cleanupRows[0], replacement: 'A replacement' }), /empty deletion replacement/);
+  assert.throws(() => parse({ ...cleanupRows[2], replacement: '  ' }), /shorter nonempty rewrite/);
+  assert.throws(() => parse({ ...cleanupRows[2], replacement: cleanupRows[2].original }), /shorter nonempty rewrite/);
+  assert.throws(() => parse({ ...cleanupRows[2], owner_prediction: '' }), /owner_prediction.*invalid length/);
 });

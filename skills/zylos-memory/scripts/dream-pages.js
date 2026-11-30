@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { inspectReferenceHeader, movePage, pagePath, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
+import { globalRulesPath } from './dream-rule-review.js';
 
 export const PAGE_SOFT_LIMIT = 24 * 1024;
 const THIRTY_DAYS = 30 * 86400_000;
@@ -78,7 +79,7 @@ function existingRules(root) {
   const groupsPath = 'memory/session-groups';
   const entries = readIfPresent(() => fs.readdirSync(path.join(root, groupsPath), { withFileTypes: true })) ?? [];
   const groups = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
-  const files = ['ZYLOS.md', ...groups.map(group => path.join(groupsPath, group, 'rules.md'))];
+  const files = [globalRulesPath(root), ...groups.map(group => path.join(groupsPath, group, 'rules.md'))];
   return files.flatMap(file => {
     const content = readIfPresent(() => fs.readFileSync(path.join(root, file), 'utf8'));
     return content === null ? [] : [`### ${file}\n${content}`];

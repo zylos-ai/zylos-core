@@ -1,4 +1,5 @@
 const string = { type: 'string' };
+const nonempty = { ...string, minLength: 1 };
 const boolean = { type: 'boolean' };
 const oneOf = (...values) => ({ type: 'string', enum: values });
 const array = items => ({ type: 'array', items });
@@ -29,6 +30,13 @@ export const DREAM_RESULT_SCHEMAS = {
     read_not_merged: array(object({ pages: array(string), why: string })),
     status_changes: array(object({ page: string, from: oneOf('active'), to: oneOf('active', 'paused', 'completed', 'abandoned'), why: string })),
   }),
+  ruleCleanup: object({ cleanup_candidates: array(object({
+    category: oneOf('duplicate', 'superseded', 'shorten'),
+    original: nonempty,
+    replacement: string,
+    reason: nonempty,
+    owner_prediction: nonempty,
+  })) }),
   condense: object({ body: { ...string, minLength: 1 } }),
 };
 
@@ -64,6 +72,13 @@ export function parseDreamResult(stage, answer, batchGroups) {
   let result;
   try { result = JSON.parse(answer); } catch { throw new Error('Return one valid JSON object'); }
   validate(DREAM_RESULT_SCHEMAS[stage], result, 'Result');
+  if (stage === 'ruleCleanup') {
+    for (const { category, original, replacement } of result.cleanup_candidates) {
+      if (category === 'shorten' ? !replacement.trim() || replacement.length >= original.length : replacement !== '') {
+        throw new Error('Cleanup requires a shorter nonempty rewrite or an empty deletion replacement');
+      }
+    }
+  }
   if (batchGroups) {
     const actual = new Set(result.groups.map(entry => entry.group));
     if (result.groups.length !== batchGroups.length || batchGroups.some(({ group }) => !actual.has(group))) {

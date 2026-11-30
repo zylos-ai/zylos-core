@@ -60,12 +60,13 @@ when it detects a change, using `alert_target` or Dashboard Origin if unset.
 The summary reports malformed reinforcement headers, missing pattern numbers, and
 dangling pattern references in entries added or reinforced in that round.
 
-When a round finds rule or personality candidates, it saves `rule-review.json`
+When a round finds rule candidates, personality candidates, or global rule
+cleanup suggestions, it saves `rule-review.json`
 in the daily record directory and queues one review control for Origin. By
 default, the reviewer [requests approval](dream-rule-review.md). Set
 `zylos config set memory_dream_skip_owner_approval true` for
 [automatic review and notification](dream-review-automatic.md). Set it to
-`false` or unset it to restore approval. This setting governs candidate review.
+`false` or unset it to restore approval. Deleting a global rule always requires explicit owner approval.
 Thinking patterns are written independently. If enqueue fails, the owner alert
 includes the path to the saved material.
 
@@ -87,3 +88,17 @@ page. The final call rewrites the body from the notes. The script keeps the
 header, writes the body only if the page did not change meanwhile, and reports
 pages it could not condense; they are tried again the next week. A page moved
 or shortened by a live session before its turn is left alone.
+
+Each weekly tidy also reviews the entire global `ZYLOS.md`, even if it has not
+changed and even when there are no new conversations. The model receives the
+current runtime's system instruction source, `memory/identity.md` and
+`memory/references.md` as comparison material. Group rules are outside this
+review. The call has no memory tools. It proposes removals for duplicates or
+rules with evidence of supersession, expiry or completion, and shorter wording
+that preserves the rule and its source citations. The script puts any suggestions
+into the same review material and queue message as the other candidates. The
+reviewer backs up the global rules file before applying authorized edits and reads
+it back afterward. If the call or its inputs fail, the round reports a warning
+and continues reference-page tidy. A workspace with no global rules file has
+nothing to review. On a legacy workspace with a global rules file, the system
+portion becomes available to this review after split instruction migration.
