@@ -101,6 +101,27 @@ function collect(history, tab, limit = 2, expectedCount) {
 // Real history/list projections and private SQLite. Run for quote eligibility
 // changes; UI styling may skip. No runtime, socket or child is started.
 
+test('an internal-only session group is an external conversation', t => {
+  const { add, db, history, store } = fixture(t, true);
+  history.conversations = new ChatConversations({ store });
+  const group = 'computer-remote';
+  const peer = 'tg:dispatcher';
+  const latestTime = '2026-01-01 12:01:00';
+  const relay = { channel: 'internal', endpoint_id: peer, session_group: group };
+  add({ ...relay, id: 1, direction: 'out', content: 'Work completed' });
+  add({ ...relay, id: 2, timestamp: latestTime, content: `[internal] ${peer} said: Thanks` });
+
+  const id = groupId(group);
+  const stamp = db.prepare('SELECT julianday(?)').pluck().get(latestTime);
+  const { items } = history.list({ tab: 'external' });
+  assert.deepEqual(items.map(row => [row.id, row.stamp, row.preview, row.previewDirection]),
+    [[id, stamp, 'Thanks', 'in']]);
+  assert.deepEqual(history.messages(id, { tab: 'external' }).items.map(row => [row.direction, row.internal.content]),
+    [['out', 'Work completed'], ['in', 'Thanks']]);
+  assert.deepEqual(history.replacePins([id], 'external'), [id]);
+  assert.equal(history.list({ tab: 'external' }).items[0].pinOrder, 0);
+});
+
 test('mine requires the Dashboard namespace binding and exact local endpoint routing', t => {
   const f = fixture(t);
   f.db.prepare('INSERT INTO channel_namespaces VALUES (?,?)').run('other-owned', 'another-component');
