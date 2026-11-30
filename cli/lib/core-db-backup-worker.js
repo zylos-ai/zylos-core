@@ -55,6 +55,32 @@ export function hash(file) {
   } finally { fs.closeSync(fd); }
   return digest.digest('hex');
 }
+function readSequentially(file, buffer, {optional = false} = {}) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return;
+    throw error;
+  }
+  try {
+    // Bound the read to the bytes present at open time. The live WAL can grow.
+    let remaining = fs.fstatSync(fd).size;
+    while (remaining > 0) {
+      const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+      if (bytes === 0) break;
+      remaining -= bytes;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function warmDatabaseCache(file) {
+  // Sequential reads warm the OS page cache before SQLite walks the B-trees.
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  readSequentially(file, buffer);
+  readSequentially(file + '-wal', buffer, {optional:true});
+}
 function schemaError(message, code, cause) {
   return Object.assign(new Error(message), {code:cause?.code === 'SCHEMA_TOO_NEW' ? cause.code : code});
 }
@@ -337,6 +363,7 @@ export async function execute(input) {
             if(expected?.status!=='backed_up') throw Error('Missing standalone restored snapshot evidence');
             withStandaloneReadonly(Database,source,expected.sha256,inspectConnection);
           } else {
+            warmDatabaseCache(source);
             const db=new Database(source,{readonly:true,fileMustExist:true,timeout:5000});
             try {inspectConnection(db);} finally {db.close();}
           }
@@ -397,6 +424,8 @@ export async function execute(input) {
       if(standaloneSnapshot && !originalOnly) {
         if(expected?.status!=='backed_up') throw Error('Missing standalone restored snapshot evidence');
         withStandaloneReadonly(driver(input,item),source,expected.sha256,inspectConnection);
+      } else {
+        warmDatabaseCache(source);
       }
       const state=await inspectDashboardFile(mod,source);
       const db=new (driver(input,item))(source,{readonly:true,fileMustExist:true,timeout:5000});
@@ -430,6 +459,7 @@ export async function execute(input) {
       } else {
         // Original/preinstall and active READY verification must see committed
         // live WAL data. Never treat those databases as standalone snapshots.
+        warmDatabaseCache(source);
         const db=new Database(source,{readonly:true,fileMustExist:true,timeout:5000});
         try {db.exec('BEGIN');const layout=plan(db,mod);state={...inspectConnection(db),extensions:layout.extensions};}
         finally {if(db.inTransaction)db.exec('ROLLBACK');db.close();}
