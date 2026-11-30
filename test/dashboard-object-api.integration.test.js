@@ -59,7 +59,12 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   fs.mkdirSync(path.join(root, 'memory')); fs.writeFileSync(path.join(root, 'memory/example.md'), '# Fixture memory\n');
   fs.mkdirSync(path.join(root, 'scheduler'));
   const scheduler = new Database(path.join(root, 'scheduler/scheduler.db'));
-  populateSchedulePagination(scheduler); scheduler.close();
+  populateSchedulePagination(scheduler);
+  const scriptSummary = 'df -h /\n# ' + '🧪'.repeat(190);
+  const scriptCommand = scriptSummary + '结尾';
+  scheduler.prepare("UPDATE tasks SET prompt = '', command = ?, timeout_seconds = ? WHERE id = 'minute'")
+    .run(scriptCommand, 1800);
+  scheduler.close();
   const previousGet = https.get;
   https.get = () => {
     const request = Object.assign(new EventEmitter(), { destroy() {}, end() {} });
@@ -455,7 +460,23 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   });
   for (const next of ['single', 'multi']) await t.test(`${next} mode calls each object endpoint over HTTP`, async () => {
     writeMode(next);
-    for (const route of ['/api/memory/entries', '/api/memory/backlog', '/api/schedules', '/api/schedules/once', '/api/schedules/once/history', '/api/schedules/preview?kind=every&value=1h', '/api/settings/pricing', '/api/settings/timezone', '/api/settings/chat']) await request(route);
+    for (const route of ['/api/memory/entries', '/api/memory/backlog', '/api/schedules/once/history', '/api/schedules/preview?kind=every&value=1h', '/api/settings/pricing', '/api/settings/timezone', '/api/settings/chat']) await request(route);
+    const schedules = await request('/api/schedules');
+    const script = schedules.items.find(task => task.id === 'minute');
+    assert.equal(script.commandSummary, scriptSummary);
+    assert.equal(script.commandTruncated, true);
+    assert.equal(script.timeoutSeconds, 1800);
+    assert.equal(Object.hasOwn(script, 'command'), false);
+    const ordinary = schedules.items.find(task => task.id === 'once');
+    assert.equal(ordinary.commandSummary, null);
+    assert.equal(ordinary.commandTruncated, false);
+    assert.equal(ordinary.timeoutSeconds, null);
+    const scriptDetail = (await request('/api/schedules/minute')).task;
+    assert.equal(scriptDetail.command, scriptCommand);
+    assert.equal(scriptDetail.timeoutSeconds, 1800);
+    const ordinaryDetail = (await request('/api/schedules/once')).task;
+    assert.equal(ordinaryDetail.command, null);
+    assert.equal(ordinaryDetail.timeoutSeconds, null);
     const file = await request('/api/memory/file?path=example.md', { identity: 'cookie' });
     assert.equal(file.text, '# Fixture memory\n');
     await request('/api/memory/git?path=example.md', { identity: 'cookie' });
