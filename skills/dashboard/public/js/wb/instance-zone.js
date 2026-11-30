@@ -6,15 +6,19 @@
 let current = null;
 let reported = false;
 const formats = new Map();
+const zoneValidity = new Map();
 
 function usable(zone) {
   if (typeof zone !== 'string' || !zone) return false;
+  const cached = zoneValidity.get(zone);
+  if (cached !== undefined) return cached;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: zone });
-    return true;
+    zoneValidity.set(zone, true);
   } catch {
-    return false;
+    zoneValidity.set(zone, false);
   }
+  return zoneValidity.get(zone);
 }
 
 /** Records the zone the server reported; anything unusable reads as unknown. */

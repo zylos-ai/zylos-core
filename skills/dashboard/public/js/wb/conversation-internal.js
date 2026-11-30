@@ -65,8 +65,10 @@ export function renderInternalMessage({ document, row, t = key => key, onOpenPee
     missing.textContent = t('chat.internal.unavailable');
     missing.hidden = isOrigin || canNavigate;
     const shown = typeof info.content === 'string' ? info.content : next.content;
-    if (text.textContent !== shown) text.textContent = shown;
-    fold.update();
+    if (text.textContent !== shown) {
+      text.textContent = shown;
+      fold.update();
+    }
     summary.textContent = t('chat.internal.original');
     original.textContent = next.content;
     raw.hidden = next.direction === 'out' || (!externalTab && !technical);
