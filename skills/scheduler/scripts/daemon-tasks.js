@@ -72,13 +72,13 @@ export function settleStaleDeliveries(db) {
     FROM tasks t LEFT JOIN task_history h ON h.id=(
       SELECT id FROM task_history WHERE task_id=t.id AND status='started'
       ORDER BY executed_at DESC,id DESC LIMIT 1)
-    WHERE t.status='running' AND COALESCE(h.executed_at,t.updated_at) < ?`).all(cutoff);
+    WHERE t.status='running' AND t.command IS NULL AND COALESCE(h.executed_at,t.updated_at) < ?`).all(cutoff);
   for (const task of stale) {
     db.transaction(() => {
-      const live = db.prepare(`SELECT status,updated_at,(
+      const live = db.prepare(`SELECT status,updated_at,command,(
         SELECT id FROM task_history WHERE task_id=tasks.id AND status='started'
         ORDER BY executed_at DESC,id DESC LIMIT 1) AS history_id FROM tasks WHERE id=?`).get(task.id);
-      if (!live || live.status !== 'running' || live.updated_at !== task.updated_at || live.history_id !== task.history_id) return;
+      if (!live || live.status !== 'running' || live.command != null || live.updated_at !== task.updated_at || live.history_id !== task.history_id) return;
       const timestamp = now();
       if (task.history_id != null) {
         db.prepare(`UPDATE task_history SET status='failed',error='DELIVERY_RESULT_UNKNOWN',
@@ -95,4 +95,42 @@ export function settleStaleDeliveries(db) {
       }
     }).immediate();
   }
+}
+
+/** Record the script outcome for the claimed occurrence and advance its schedule. */
+export function settleScriptRun(db, task, historyId, status, error) {
+  db.transaction(() => {
+    const live = db.prepare("SELECT 1 FROM tasks WHERE id=? AND status='running'").get(task.id);
+    if (!live) return;
+    const timestamp = now();
+    if (historyId != null) {
+      const history = db.prepare(`UPDATE task_history SET status=?,completed_at=?,
+        duration_ms=(?-executed_at)*1000,
+        error=CASE WHEN error IS NULL THEN ? ELSE ? || '; ' || error END
+        WHERE id=? AND task_id=? AND status='started'`)
+        .run(status, timestamp, timestamp, error, error, historyId, task.id);
+      if (!history.changes) return;
+    }
+
+    const failed = status !== 'success';
+    if (task.type === 'one-time') {
+      db.prepare("UPDATE tasks SET status=?,last_run_at=?,updated_at=?,last_error=?,failed_at=? WHERE id=?")
+        .run(failed ? 'failed' : 'completed', timestamp, timestamp, error, failed ? timestamp : null, task.id);
+    } else if (updateNextRunTime(db, task)) {
+      db.prepare('UPDATE tasks SET last_error=?,failed_at=NULL WHERE id=?').run(error, task.id);
+    }
+  }).immediate();
+}
+
+/** A script left running by the previous daemon is never replayed. */
+export function settleInterruptedScripts(db) {
+  db.transaction(() => {
+    const tasks = db.prepare(`SELECT t.*,(
+      SELECT id FROM task_history WHERE task_id=t.id AND status='started'
+      ORDER BY executed_at DESC,id DESC LIMIT 1) AS history_id
+      FROM tasks t WHERE status='running' AND command IS NOT NULL`).all();
+    for (const task of tasks) {
+      settleScriptRun(db, task, task.history_id, 'failed', 'INTERRUPTED');
+    }
+  }).immediate();
 }

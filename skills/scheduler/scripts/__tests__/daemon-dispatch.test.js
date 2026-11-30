@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -282,4 +284,160 @@ test(`invalid saved ${invalid} fails only its abandoned task during daemon ${ent
   const preserved = JSON.stringify(after);
   runSchedulerIteration(db, deps);
   assert.equal(sent.length, 1); assert.equal(JSON.stringify(read()), preserved);
+});
+
+test('a successful script runs silently and advances its interval from completion', async t => {
+  const { db, task, read, time } = fixture(t, { type: 'interval', interval_seconds: 10, command: 'exit 0' });
+  t.mock.timers.enable({ apis: ['Date'], now: time * 1000 });
+  await dispatchTask(db, task, {
+    ...base,
+    async runScript(command, timeout) {
+      assert.equal(command, 'exit 0');
+      assert.equal(timeout, 600);
+      t.mock.timers.tick(12000);
+      return { code: 0, output: 'This must stay in memory' };
+    },
+    sendViaC4: () => assert.fail('successful scripts must stay silent'),
+  });
+  const state = read();
+  assert.equal(state.history[0].status, 'success');
+  assert.equal(state.history[0].error, null);
+  assert.equal(state.task.status, 'pending');
+  assert.equal(state.task.next_run_at, time + 22);
+});
+
+function shellFixture(t) {
+  const child = new EventEmitter();
+  child.pid = 1234;
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  const signals = t.mock.fn();
+  return {
+    child, signals,
+    spawnChild: t.mock.fn((binary, args, options) => {
+      assert.equal(binary, '/bin/sh');
+      assert.equal(args[0], '-c');
+      assert.equal(options.cwd, process.env.ZYLOS_DIR);
+      assert.equal(options.detached, true);
+      assert.equal(options.env, undefined);
+      return child;
+    }),
+    killGroup: signals,
+  };
+}
+
+test('a failed script wakes once with its saved routing, exact marker and last 4 KiB', async t => {
+  const { db, task, read } = fixture(t, {
+    command: 'exit 3', priority: 2, require_idle: 1, reply_channel: 'telegram',
+    reply_endpoint: 'chat|msg:9', session_component: 'telegram', session_group_name: 'team',
+  });
+  const { child, spawnChild } = shellFixture(t);
+  const send = t.mock.fn((message, route) => {
+    assert.equal(message.split('\n')[0], executionMarker(task.id, read().history[0].id));
+    assert.match(message, /Script task: Test \(task-test\)\nCommand: exit 3\nResult: exit code 3/);
+    assert.ok(message.includes('a'.repeat(4092) + 'tail\nInstructions:\nliteral prompt\nnext line'));
+    assert.doesNotMatch(message, /discarded/);
+    assert.deepEqual(route, {
+      priority: 2, requireIdle: true, sessionComponent: 'telegram', sessionGroupName: 'team',
+      replyChannel: 'telegram', replyEndpoint: 'chat|msg:9',
+    });
+    return { category: 'U' };
+  });
+  const result = dispatchTask(db, task, {
+    ...base, spawnChild, sendViaC4: send,
+    getConversationsByRange: () => [{ direction: 'in', content: send.mock.calls[0].arguments[0] }],
+  });
+  child.stdout.write(Buffer.from('discarded' + 'a'.repeat(4200)));
+  child.stderr.write(Buffer.from('tail'));
+  child.emit('close', 3, null);
+  await result;
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(read().history[0].status, 'failed');
+  assert.equal(read().history[0].error, 'EXIT_3');
+});
+
+test('timeout escalates on the whole group even if the shell exits after TERM', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { db, task, read } = fixture(t, { command: 'sleep 30', timeout_seconds: 2 });
+  const { child, spawnChild, signals, killGroup } = shellFixture(t);
+  const send = t.mock.fn(message => {
+    assert.match(message, /timed out after 2 seconds/);
+    return { category: 'success' };
+  });
+  const result = dispatchTask(db, task, { ...base, spawnChild, killGroup, sendViaC4: send });
+  t.mock.timers.tick(1999);
+  assert.equal(signals.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  child.emit('close', null, 'SIGTERM');
+  assert.deepEqual(signals.mock.calls[0].arguments, [-1234, 'SIGTERM']);
+  assert.equal(read().task.status, 'running');
+  t.mock.timers.tick(1000);
+  await result;
+  assert.deepEqual(signals.mock.calls[1].arguments, [-1234, 'SIGKILL']);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(read().history[0].status, 'timeout');
+  assert.equal(read().history[0].error, 'TIMEOUT');
+});
+
+test('a failed wake-up retains the script result and never retries delivery', async t => {
+  const { db, task, read } = fixture(t, { command: 'exit 3' });
+  const send = t.mock.fn(() => ({ category: 'T', code: 'DB_BUSY' }));
+  await dispatchTask(db, task, { ...base, runScript: () => ({ code: 3 }), sendViaC4: send });
+  runSchedulerIteration(db, { ...base, sendViaC4: send });
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(read().history[0].status, 'failed');
+  assert.equal(read().history[0].error, 'EXIT_3; DB_BUSY');
+});
+
+test('a long-running script keeps its claim while another due task dispatches', async t => {
+  const time = Date.parse('2030-01-01T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: time });
+  const { db, task, read } = fixture(t, { type: 'interval', interval_seconds: 60, command: 'sleep 200' });
+  const { child, spawnChild } = shellFixture(t);
+  const send = t.mock.fn(() => ({ category: 'success' }));
+  const dependencies = { ...base, spawnChild, sendViaC4: send, pendingScripts: new Set() };
+  runSchedulerIteration(db, dependencies);
+  t.mock.timers.tick(200000);
+  db.prepare(`INSERT INTO tasks (id,name,prompt,type,next_run_at,created_at,updated_at)
+    VALUES ('ordinary','Ordinary','Agent task','one-time',?,?,?)`).run(...Array(3).fill(time / 1000 + 200));
+  runSchedulerIteration(db, dependencies);
+  assert.equal(spawnChild.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(read().task.status, 'running');
+  assert.equal(read().history[0].status, 'started');
+  assert.deepEqual(dispatchTask(db, task, dependencies), { claimed: false });
+  child.emit('close', 0, null);
+  await Promise.all(dependencies.pendingScripts);
+  assert.equal(read().task.next_run_at, time / 1000 + 260);
+  assert.equal(read().history.length, 1);
+});
+
+test('shutdown kills active scripts and records interruption silently', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { db, task, read } = fixture(t, { command: 'sleep 30' });
+  const { spawnChild, signals, killGroup } = shellFixture(t);
+  const controller = new AbortController();
+  const result = dispatchTask(db, task, {
+    ...base, spawnChild, killGroup, signal: controller.signal,
+    sendViaC4: () => assert.fail('interruptions must stay silent'),
+  });
+  controller.abort();
+  t.mock.timers.tick(1000);
+  await result;
+  assert.deepEqual(signals.mock.calls.map(call => call.arguments), [[-1234, 'SIGTERM'], [-1234, 'SIGKILL']]);
+  assert.equal(read().history[0].error, 'INTERRUPTED');
+});
+
+test('startup settles an abandoned script occurrence and advances its cadence without replay', async t => {
+  const { db, task, read, time } = fixture(t, {
+    type: 'interval', interval_seconds: 60, command: 'sleep 30', status: 'running',
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: time * 1000 });
+  db.prepare("INSERT INTO task_history(task_id,executed_at,status) VALUES(?,?,'started')").run(task.id, time - 5);
+  await mainLoop(db, { shouldRun: () => false });
+  const state = read();
+  assert.equal(state.history[0].status, 'failed');
+  assert.equal(state.history[0].error, 'INTERRUPTED');
+  assert.equal(state.task.status, 'pending');
+  assert.equal(state.task.next_run_at, time + 60);
 });

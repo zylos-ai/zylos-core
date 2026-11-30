@@ -5,6 +5,7 @@ import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import { guardDatabase, migrateDatabase, planDatabaseMigration } from '../../../comm-bridge/scripts/sqlite-schema.js';
 import * as owner from '../schema.js';
 import { migrateToV3 } from '../migrations-v3.js';
+import { dispatchTask } from '../daemon-dispatch.js';
 import { processCompletedTasks } from '../daemon-tasks.js';
 
 const fixtures = new URL('../../../comm-bridge/scripts/__tests__/fixtures/migration-history/', import.meta.url);
@@ -47,8 +48,8 @@ const snapshot = db => ({
   version: db.pragma('user_version', { simple: true }),
 });
 function verify(db, before) {
-  assert.equal(db.pragma('user_version', { simple: true }), 3);
-  assert.equal(owner.inspectSchema(db, { strict: false }).version, 3);
+  assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
+  assert.equal(owner.inspectSchema(db, { strict: false }).version, owner.SUPPORTED_SCHEMA_VERSION);
   for (const id of ['legacy-once', 'legacy-cron', 'legacy-interval', 'legacy-without-history']) {
     const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
     const original = before.tasks.find(row => row.id === id);
@@ -81,7 +82,9 @@ function verify(db, before) {
       assert.equal(actual.last_run_at, row.last_run_at);
       assert.equal(actual.next_run_at, row.next_run_at);
     }
-    // Source-v1 rows gain only the already-released routing columns.
+    assert.equal(actual.command, null);
+    assert.equal(actual.timeout_seconds, null);
+    // Compare all values present in the historical fixture.
     assert.deepEqual(Object.fromEntries(Object.keys(row).map(key => [key, actual[key]])), row);
   }
   for (const row of before.history.filter(row => row.status !== 'started' || row.task_id.startsWith('untouched-'))) {
@@ -102,7 +105,7 @@ for (const name of ['scheduler-v0.1.0.sql', 'scheduler-v0.9.0-v1.sql']) {
     db.exec("CREATE TABLE user_notes(id INTEGER PRIMARY KEY,value TEXT); INSERT INTO user_notes VALUES(1,'retained'); ALTER TABLE tasks ADD COLUMN user_extra TEXT; UPDATE tasks SET user_extra='kept'");
     const before = snapshot(db);
     const result = migrateDatabase(db, owner, { strict: false });
-    assert.equal(result.version, 3);
+    assert.equal(result.version, owner.SUPPORTED_SCHEMA_VERSION);
     verify(db, before);
     assert.equal(db.prepare('SELECT value FROM user_notes').get().value, 'retained');
     assert.ok(db.prepare('SELECT user_extra FROM tasks').all().every(row => row.user_extra === 'kept'));
@@ -120,7 +123,7 @@ test('tagged routing schema upgrades only delivery rows and is repeatable', t =>
   db.pragma('user_version = 2');
   addTasks(db);
   const before = snapshot(db);
-  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[2, 3]]);
+  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[2, 3], [3, 4]]);
   migrateDatabase(db, owner);
   verify(db, before);
   const after = snapshot(db);
@@ -162,4 +165,29 @@ test('delivery row conversion and schema version roll back together on migration
   } } };
   assert.throws(() => migrateDatabase(db, failing), /after delivery conversion/);
   assert.deepEqual(snapshot(db), before);
+});
+
+test('v3 adds nullable script fields and retains ordinary Agent dispatch', t => {
+  const db = legacy(t, 'scheduler-v0.9.0-v1.sql');
+  owner.MIGRATIONS[1].migrate(db);
+  owner.MIGRATIONS[2].migrate(db);
+  db.pragma('user_version = 3');
+  db.exec(`INSERT INTO tasks (id,name,prompt,type,next_run_at,created_at,updated_at)
+    VALUES ('old','Old task','Keep this prompt','one-time',1,1,1)`);
+  const old = db.prepare("SELECT * FROM tasks WHERE id='old'").get();
+  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[3, 4]]);
+  migrateDatabase(db, owner);
+  assert.equal(db.pragma('user_version', { simple: true }), 4);
+  assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id='old'").get(), { ...old, command: null, timeout_seconds: null });
+  let sends = 0;
+  dispatchTask(db, old, {
+    getRecentConversations: () => [],
+    sendViaC4(message) {
+      sends++;
+      assert.match(message, /\nKeep this prompt$/);
+      return { category: 'success' };
+    },
+  });
+  assert.equal(sends, 1);
+  assert.equal(db.prepare("SELECT status FROM tasks WHERE id='old'").get().status, 'completed');
 });

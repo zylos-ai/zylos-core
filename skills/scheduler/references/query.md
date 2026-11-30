@@ -4,7 +4,7 @@
 
 `cli.js list [--json] [--reply-channel "<ch>"]`
 
-Shows all active tasks (excluding completed one-time tasks; failed one-time tasks remain visible). Displays TZ header, sorted by priority then next run time.
+Shows all active tasks (excluding completed one-time tasks; failed one-time tasks remain visible). Displays the timezone and a command preview for script tasks. Sorts by priority, then next run time.
 
 - `--json` — machine-readable output: a JSON array of full task rows (untruncated `id`, `type`, `status`, `last_error`, `reply_channel`, `reply_endpoint`, `next_run_at`, and all other columns). Outputs `[]` when no tasks match.
 - `--reply-channel "<ch>"` — only tasks whose reply channel equals `<ch>` exactly. Works with or without `--json`.
@@ -19,13 +19,15 @@ Shows the 5 nearest pending tasks with relative time.
 
 `cli.js running`
 
-Shows deliveries currently in progress or awaiting receipt confirmation (`running`). Successful receipts end automatically; `done` does not settle unresolved deliveries. Unconfirmed receipts older than 180 seconds are marked delivery-failed without resending the occurrence; periodic tasks then resume their cadence.
+Shows scripts in progress and prompt deliveries in progress or awaiting receipt confirmation (`running`). Successful receipts end automatically; `done` does not settle unresolved deliveries. Unconfirmed prompt receipts older than 180 seconds are marked delivery-failed without resending the occurrence. Scripts use their configured timeout. Periodic tasks then resume their cadence.
 
 ## history
 
 `cli.js history [task-id] [--limit <1-1000>] [--json]`
 
-Shows the most recent delivery history entries (success means received by C4, not work completed), 20 by default. Optionally filter by task ID (supports partial match).
+Shows the most recent execution history entries, 20 by default. For prompt tasks, success records receipt by C4. For script tasks, success records exit 0. Optionally filter by task ID or prefix. Script rows display the task’s current command.
+
+Script failures record `EXIT_<code>`, `SIGNAL_<signal>`, `SCRIPT_START_FAILED`, or `INTERRUPTED`. Timeouts record status `timeout` with `TIMEOUT`. If the C4 wake-up returns an error or a committed receipt warning, history appends its code after the script result with a semicolon and a space, as in `EXIT_3; DB_BUSY`. A routing query warning can also appear in the history. Scheduler keeps the script outcome and makes a single wake-up attempt.
 
 - `--limit` — maximum number of rows. A value outside 1–1000 is rejected.
 - `--json` — prints `{"ok":true,"data":{"rows":[...],"ambiguousPrefix":[...]}}`. Rows do not include the task prompt. `ambiguousPrefix` lists the matching task IDs when a partial ID matches more than one task; otherwise it is empty.

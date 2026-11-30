@@ -49,7 +49,7 @@ function escapeLike(str) {
 const ALLOWED_UPDATE_COLUMNS = new Set([
   'name', 'prompt', 'priority', 'require_idle', 'reply_channel', 'reply_endpoint', 'session_component', 'session_group_name',
   'miss_threshold', 'type', 'cron_expression', 'interval_seconds', 'next_run_at', 'timezone', 'updated_at',
-  'status', 'failed_at', 'last_error'
+  'status', 'failed_at', 'last_error', 'command', 'timeout_seconds'
 ]);
 
 const HELP = `
@@ -59,7 +59,7 @@ Usage: ~/zylos/.claude/skills/scheduler/scripts/cli.js <command> [options]
 
 Commands:
   list [options]          List all tasks
-  add <prompt> [options]  Add a new task
+  add [prompt] [options]  Add a new task (prompt required without --command)
   update <task-id> [options]  Update an existing task
   remove <task-id>        Remove a task
   done <task-id>          Compatibility no-op; deliveries finish automatically
@@ -80,6 +80,8 @@ Add Options:
   --at "<time>"           One-time: run at specific time (e.g., "tomorrow 9am")
   --cron "<expression>"   Recurring: cron expression (e.g., "0 8 * * *")
   --every "<interval>"    Interval: repeat every X time (e.g., "2 hours")
+  --command "<shell>"     Run a shell command before any Agent involvement
+  --timeout "<duration>"  Script timeout (default: 10 minutes)
   --priority <1-3>        Priority level (1=urgent, 2=high, 3=normal, default=3)
   --name "<name>"         Task name (optional)
   --block-queue-until-idle
@@ -152,8 +154,9 @@ function parseArgs(args) {
       } else {
         // Regular flag with value
         const value = args[i + 1];
-        result.options[key] = value;
-        i += 2;
+        const missingScriptValue = (key === 'command' || key === 'timeout') && value?.startsWith('--');
+        result.options[key] = missingScriptValue ? undefined : value;
+        i += missingScriptValue ? 1 : 2;
       }
     } else {
       result.args.push(arg);
@@ -205,17 +208,37 @@ function cmdList(options = {}) {
 
     console.log(`  ${id} | ${pri} | ${type} | ${status} | ${nextRun} | ${name}`);
 
-    // Show prompt (truncated to 80 chars)
-    const promptPreview = task.prompt.substring(0, 80).replace(/\n/g, ' ');
-    console.log(`                    └─ ${promptPreview}${task.prompt.length > 80 ? '...' : ''}`);
+    const content = task.command ?? task.prompt;
+    const preview = content.substring(0, 80).replace(/\n/g, ' ');
+    console.log(`                    └─ ${task.command == null ? '' : 'Command: '}${preview}${content.length > 80 ? '...' : ''}`);
   }
   console.log();
 }
 
+function scriptOptions(options) {
+  const { command, timeout } = options;
+  if (Object.hasOwn(options, 'command') && !command?.trim()) {
+    reject('INVALID_ARGS', '--command requires a non-empty shell command', {}, 1);
+  }
+
+  let timeoutSeconds;
+  if (Object.hasOwn(options, 'timeout')) {
+    timeoutSeconds = timeout && parseDuration(timeout);
+    if (!(timeoutSeconds > 0) || !Number.isSafeInteger(timeoutSeconds * 1000)) {
+      reject('INVALID_ARGS', '--timeout requires a positive duration', {}, 1);
+    }
+  }
+  return { command, timeoutSeconds };
+}
+
 function cmdAdd(args, options) {
   const prompt = args.join(' ');
+  const { command, timeoutSeconds } = scriptOptions(options);
+  if (timeoutSeconds !== undefined && command === undefined) {
+    reject('INVALID_ARGS', '--timeout requires a script task', {}, 1);
+  }
 
-  if (!prompt) {
+  if (!prompt && command === undefined) {
     reject('INVALID_ARGS', 'Prompt is required', {}, 0, 'Usage: cli.js add "<prompt>" [options]');
   }
 
@@ -279,18 +302,20 @@ function cmdAdd(args, options) {
 
   db.prepare(`
     INSERT INTO tasks (
-      id, name, prompt, type,
+      id, name, prompt, type, command, timeout_seconds,
       cron_expression, interval_seconds,
       next_run_at, priority, status,
       require_idle, miss_threshold,
       reply_channel, reply_endpoint, session_component, session_group_name,
       created_at, updated_at, timezone
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     taskId,
-    options.name || prompt.substring(0, 40),  // Default name to truncated prompt
+    options.name || (prompt || command).substring(0, 40),
     prompt,
     type,
+    command ?? null,
+    timeoutSeconds ?? null,
     cronExpression || null,
     intervalSeconds || null,
     nextRunAt,
@@ -384,9 +409,10 @@ function cmdPause(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple pending tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  db.prepare(`
-    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ?
+  const paused = db.prepare(`
+    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'pending'
   `).run(now(), tasks[0].id);
+  if (!paused.changes) reject('TASK_WRONG_STATUS', 'Task must still be pending to pause it', {}, 1);
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Paused task: ${tasks[0].id}`);
@@ -410,9 +436,10 @@ function cmdResume(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple paused tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  db.prepare(`
-    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ?
+  const resumed = db.prepare(`
+    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'paused'
   `).run(now(), tasks[0].id);
+  if (!resumed.changes) reject('TASK_WRONG_STATUS', 'Task must still be paused to resume it', {}, 1);
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Resumed task: ${tasks[0].id}`);
@@ -422,7 +449,7 @@ function cmdHistory(taskId, options) {
   const limit = Object.hasOwn(options, 'limit') ? Number(options.limit) : 20;
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) reject('INVALID_ARGS', 'limit must be an integer from 1 to 1000', {}, 1);
   let query = `
-    SELECT h.id, h.task_id, t.name, h.executed_at, h.completed_at, h.status, h.duration_ms, h.error
+    SELECT h.id, h.task_id, t.name, t.command, h.executed_at, h.completed_at, h.status, h.duration_ms, h.error
     FROM task_history h
     JOIN tasks t ON h.task_id = t.id
   `;
@@ -472,6 +499,7 @@ function cmdHistory(taskId, options) {
     const duration = entry.duration_ms ? `${Math.round(entry.duration_ms / 1000)}s` : '-';
 
     console.log(`  ${time} | ${id} | ${status} | ${duration}`);
+    if (entry.command != null) console.log(`                    └─ Command: ${entry.command.replace(/\n/g, ' ')}`);
   }
   console.log();
 }
@@ -530,6 +558,7 @@ function cmdUpdate(taskId, options) {
   }
 
   // Argument errors are reported before the database is opened.
+  const { command, timeoutSeconds } = scriptOptions(options);
   const priority = options.priority ? parseInt(options.priority, 10) : undefined;
   if (options.priority && (!Number.isInteger(priority) || priority < 1 || priority > 3)) {
     reject('INVALID_ARGS', 'Priority must be 1-3');
@@ -582,6 +611,16 @@ function cmdUpdate(taskId, options) {
   if (options.prompt) {
     updates.prompt = options.prompt;
     updatedFields.push('prompt');
+  }
+
+  if (command !== undefined) {
+    updates.command = command;
+    updatedFields.push('command');
+  }
+  if (timeoutSeconds !== undefined) {
+    if ((command ?? task.command) == null) reject('INVALID_ARGS', '--timeout requires a script task', {}, 1);
+    updates.timeout_seconds = timeoutSeconds;
+    updatedFields.push('timeout_seconds');
   }
 
   // Update priority
@@ -685,7 +724,11 @@ function cmdUpdate(taskId, options) {
     // timing edit written during receipt would be silently replaced. Read the
     // status under the write lock: a delivery may be claimed or finish after the
     // row was first read, and the edit was prepared for the earlier status.
-    const status = db.prepare('SELECT status FROM tasks WHERE id=?').get(task.id)?.status;
+    const live = db.prepare('SELECT status, command FROM tasks WHERE id=?').get(task.id);
+    const status = live?.status;
+    if (command !== undefined && status === 'running' && live.command == null) {
+      reject('TASK_WRONG_STATUS', 'Wait for delivery to finish before converting this task to a script task', { status }, 1);
+    }
     if (scheduleUpdated && (status === 'running' || status !== task.status)) {
       reject('TASK_WRONG_STATUS', status === 'running'
         ? 'Wait for delivery to finish before rescheduling this task'
