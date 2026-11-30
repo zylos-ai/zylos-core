@@ -16,7 +16,6 @@ import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schem
 import { validateGroupName, validNamespace } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { ORIGIN, isOriginRecord } from './origin.js';
 import { listFailure } from '../list-query.js';
-import { isoTimestamp } from '../wire-time.js';
 
 export const ATTACHMENT_SEND_WINDOW_MS = 25 * 60 * 1000;
 export const ATTACHMENT_TTL_MS = 30 * 60 * 1000;
@@ -404,7 +403,7 @@ export class ChatAttachments {
         let available = true;
         try { this._file(record); }
         catch { available = false; }
-        items.push({ ...this._public(record), available, messageId: record.messageId, timestamp: isoTimestamp(message.row.timestamp) });
+        items.push({ ...this._public(record), available, messageId: record.messageId, timestamp: message.row.timestamp });
         if (items.length > query.limit) break;
       }
       if (records.length < BATCH) break;

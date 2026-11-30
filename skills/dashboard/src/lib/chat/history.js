@@ -508,7 +508,8 @@ export class ChatHistory {
       : separator < 0 ? [] : [group.slice(0, separator), group.slice(separator + 1)];
     if (!localId) throw fail('chat_conversation_not_found', 404);
     if (!this.attachments) throw fail('chat_history_unavailable', 503);
-    return this.attachments.list({ namespace, localId }, page);
+    const result = this.attachments.list({ namespace, localId }, page);
+    return { ...result, items: result.items.map(item => ({ ...item, timestamp: isoTimestamp(item.timestamp) })) };
   }
 
   messages(id, { tab = 'mine', limit, cursor, direction = 'before', anchor, q, recheckIds, locale = 'zh', page: query } = {}) {
