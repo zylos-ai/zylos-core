@@ -454,6 +454,10 @@
   border-radius:6px;
   font-size:var(--fs-small)
 }
+.conversation-markdown .md-code {
+  background:var(--wb-hover);
+  border-radius:6px
+}
 
 .conversation-markdown .conversation-table-scroll {
   max-width:100%;

@@ -451,6 +451,46 @@ main { padding: var(--space-md) var(--space-lg) var(--space-xl); }
   line-height: var(--lh-caption);
 }
 
+/* A Markdown code block with its copy button (markdown-config.js addCodeCopy). The block's box is drawn on
+   the wrapper and the button sits beside the pre, so long lines scroll inside the pre and never run under it. */
+.md-code {
+  display: flex;
+  align-items: flex-start;
+  max-width: 100%;
+  margin: 1em 0;
+}
+div.md-code > pre {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  background: none;
+  border-radius: 0;
+}
+.md-code-copy {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 4px 4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+/* A larger touch target than the drawn button. */
+.md-code-copy::before { content: ""; position: absolute; inset: -6px; }
+.md-code-copy:hover { background: var(--wb-hover); color: var(--text); }
+.md-code-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.memory-markdown .md-code {
+  margin: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
 .memory-markdown {
   max-width: 880px;
   color: var(--text);

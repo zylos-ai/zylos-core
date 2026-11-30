@@ -811,6 +811,7 @@
   "chat.page.ai": "AI",
   "chat.page.dashboardRow": "{channel} · {name}",
   "chat.copy.button": "复制",
+  "chat.copy.code": "复制代码",
   "chat.copy.copied": "已复制",
   "chat.copy.failed": "复制失败，请长按选择文字",
   "chat.copy.title": "复制这条消息",
