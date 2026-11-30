@@ -224,8 +224,8 @@ function scriptOptions(options) {
   let timeoutSeconds;
   if (Object.hasOwn(options, 'timeout')) {
     timeoutSeconds = timeout && parseDuration(timeout);
-    if (!(timeoutSeconds > 0) || !Number.isSafeInteger(timeoutSeconds * 1000)) {
-      reject('INVALID_ARGS', '--timeout requires a positive duration', {}, 1);
+    if (!(timeoutSeconds > 0) || timeoutSeconds * 1000 > 2 ** 31 - 1) {
+      reject('INVALID_ARGS', '--timeout requires a positive duration of at most 2,147,483,647 milliseconds', {}, 1);
     }
   }
   return { command, timeoutSeconds };
@@ -409,10 +409,9 @@ function cmdPause(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple pending tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  const paused = db.prepare(`
-    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'pending'
+  db.prepare(`
+    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ?
   `).run(now(), tasks[0].id);
-  if (!paused.changes) reject('TASK_WRONG_STATUS', 'Task must still be pending to pause it', {}, 1);
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Paused task: ${tasks[0].id}`);
@@ -436,10 +435,9 @@ function cmdResume(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple paused tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  const resumed = db.prepare(`
-    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'paused'
+  db.prepare(`
+    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ?
   `).run(now(), tasks[0].id);
-  if (!resumed.changes) reject('TASK_WRONG_STATUS', 'Task must still be paused to resume it', {}, 1);
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Resumed task: ${tasks[0].id}`);

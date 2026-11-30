@@ -5,7 +5,6 @@ import path from 'node:path';
 export const DEFAULT_SCRIPT_TIMEOUT_SECONDS = 600;
 const OUTPUT_BYTES = 4096;
 const KILL_GRACE_MS = 1000;
-const MAX_TIMER_MS = 2 ** 31 - 1;
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 
 /** Run a shell command in its own process group and retain a bounded output tail. */
@@ -66,15 +65,10 @@ export function runScript(command, timeoutSeconds, {
       interrupted = true;
       terminate();
     };
-    const armTimeout = remaining => {
-      const delay = Math.min(remaining, MAX_TIMER_MS);
-      timeout = setTimeout(() => {
-        if (remaining > delay) return armTimeout(remaining - delay);
-        timedOut = true;
-        terminate();
-      }, delay);
-    };
     signal?.addEventListener('abort', stop, { once: true });
-    armTimeout(timeoutSeconds * 1000);
+    timeout = setTimeout(() => {
+      timedOut = true;
+      terminate();
+    }, timeoutSeconds * 1000);
   });
 }

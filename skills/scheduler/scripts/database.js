@@ -37,10 +37,7 @@ export function getDb() {
 // Clean up old history entries (older than HISTORY_RETENTION_DAYS)
 export function cleanupHistory() {
   const cutoff = Math.floor(Date.now() / 1000) - (HISTORY_RETENTION_DAYS * 24 * 60 * 60);
-  const result = db.prepare(`DELETE FROM task_history WHERE executed_at < ?
-    AND NOT (status='started' AND EXISTS (
-      SELECT 1 FROM tasks WHERE id=task_history.task_id AND status='running' AND command IS NOT NULL
-    ))`).run(cutoff);
+  const result = db.prepare('DELETE FROM task_history WHERE executed_at < ?').run(cutoff);
   return result.changes;
 }
 

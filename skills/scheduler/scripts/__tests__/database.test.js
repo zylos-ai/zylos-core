@@ -36,19 +36,11 @@ describe('cleanupHistory', () => {
         VALUES (?, ?, 'success')
       `).run(taskId, currentTime);
 
-      // A still-running script can outlive the retention period.
-      db.prepare("UPDATE tasks SET status='running',command='sleep 6000000' WHERE id=?").run(taskId);
-      db.prepare("INSERT INTO task_history (task_id, executed_at, status) VALUES (?, ?, 'started')")
-        .run(taskId, oldTime);
-
       const deleted = mod.cleanupHistory();
       assert.equal(deleted, 1);
 
-      const remaining = db.prepare('SELECT executed_at, status FROM task_history ORDER BY executed_at').all();
-      assert.deepEqual(remaining, [
-        { executed_at: oldTime, status: 'started' },
-        { executed_at: currentTime, status: 'success' },
-      ]);
+      const remaining = db.prepare('SELECT COUNT(*) as count FROM task_history').get();
+      assert.equal(remaining.count, 1);
 
       db.close();
     } finally {

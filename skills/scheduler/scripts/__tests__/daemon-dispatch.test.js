@@ -352,6 +352,7 @@ test('a failed script wakes once with its saved routing, exact marker and last 4
   child.emit('close', 3, null);
   await result;
   assert.equal(send.mock.callCount(), 1);
+  assert.equal(read().task.status, 'failed');
   assert.equal(read().history[0].status, 'failed');
   assert.equal(read().history[0].error, 'EXIT_3');
 });

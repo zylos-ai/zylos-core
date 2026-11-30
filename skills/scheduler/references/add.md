@@ -24,7 +24,7 @@ Creates a new scheduled task. Exactly one timing option is required. Supply a pr
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--command "<shell>"` | Run a command with `/bin/sh -c` | Agent task |
-| `--timeout "<duration>"` | Script timeout. Returns `INVALID_ARGS` on a task without a command | 10 minutes |
+| `--timeout "<duration>"` | Script timeout, up to 2,147,483,647 milliseconds (about 24.8 days). Returns `INVALID_ARGS` on a task without a command or above the limit | 10 minutes |
 | `--priority <1-3>` | 1=urgent, 2=high, 3=normal | 3 |
 | `--name "<name>"` | Task display name | Truncated prompt or command |
 | `--block-queue-until-idle` | Wait for sustained idle, then block later dispatch until execution settles | off |
