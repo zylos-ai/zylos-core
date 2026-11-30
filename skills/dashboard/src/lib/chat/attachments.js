@@ -16,11 +16,14 @@ import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schem
 import { validateGroupName, validNamespace } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { ORIGIN, isOriginRecord } from './origin.js';
 import { listFailure } from '../list-query.js';
+import { ATTACHMENT_THUMBNAIL_SUFFIX } from './attachment-thumbnail.js';
 
 export const ATTACHMENT_SEND_WINDOW_MS = 25 * 60 * 1000;
 export const ATTACHMENT_TTL_MS = 30 * 60 * 1000;
 export const ATTACHMENT_GC_INTERVAL_MS = 5 * 60 * 1000;
 const BATCH = 100;
+const SIDECAR_SUFFIXES = ['.part', ATTACHMENT_THUMBNAIL_SUFFIX];
+export const ATTACHMENT_FILE_SUFFIXES = ['', ...SIDECAR_SUFFIXES];
 const fail = (code, statusCode = 400) => Object.assign(new Error(code), { code, statusCode });
 const placeholders = values => values.map(() => '?').join(',');
 const validId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
@@ -430,11 +433,11 @@ export class ChatAttachments {
   }
 
   async _remove(record) {
-    // Hold the writer lock over the final reference check and both bounded
+    // Hold the writer lock over the final reference check and the bounded
     // file removals so another process cannot link a file during deletion.
     this.db.transaction(() => {
       if (this.db.prepare('SELECT 1 FROM chat_attachment_messages WHERE attachment_id=? LIMIT 1').get(record.id)) return;
-      for (const suffix of ['', '.part']) {
+      for (const suffix of ATTACHMENT_FILE_SUFFIXES) {
         try { fs.unlinkSync(path.join(this.mediaDir, record.storage_name + suffix)); }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
       }
@@ -469,11 +472,12 @@ export class ChatAttachments {
 
   async _sweepDirectory(now) {
     if (!this.directory) this.directory = await fs.promises.opendir(this.mediaDir);
+    const hasRecord = this.db.prepare('SELECT 1 FROM chat_attachments WHERE storage_name=?');
     for (let count = 0; count < BATCH; count++) {
       const entry = await this.directory.read();
       if (!entry) { await this.directory.close(); this.directory = null; return; }
-      const name = entry.name.endsWith('.part') ? entry.name.slice(0, -5) : entry.name;
-      if (this.db.prepare('SELECT 1 FROM chat_attachments WHERE storage_name=?').get(name)) continue;
+      const suffix = SIDECAR_SUFFIXES.find(suffix => entry.name.endsWith(suffix));
+      if (hasRecord.get(entry.name) || (suffix && hasRecord.get(entry.name.slice(0, -suffix.length)))) continue;
       const candidate = path.join(this.mediaDir, entry.name);
       try {
         const stat = await fs.promises.lstat(candidate);

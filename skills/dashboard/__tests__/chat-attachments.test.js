@@ -145,6 +145,31 @@ test('GC waits thirty minutes and recovers an unacknowledged authoritative refer
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM chat_attachment_messages').get().n, 1);
 });
 
+test('attachment collection removes the thumbnail when it removes the original', async t => {
+  const f = fixture(t), result = await f.upload();
+  const thumbnail = f.attachments.resolve(f.a.localId, result.id) + '.thumb';
+  fs.writeFileSync(thumbnail, 'cached thumbnail');
+  f.advance(ATTACHMENT_TTL_MS);
+  await f.attachments.gc();
+  assert.equal(f.saved(result.id), undefined);
+  assert.equal(fs.existsSync(thumbnail), false);
+});
+
+test('directory sweep preserves attachment files and their thumbnails and expires orphaned thumbnails', async t => {
+  const f = fixture(t), result = await f.upload({ name: 'report.thumb' });
+  const original = f.attachments.resolve(f.a.localId, result.id);
+  const thumbnail = original + '.thumb';
+  const orphan = path.join(f.attachments.mediaDir, 'missing.jpg.thumb');
+  for (const file of [original, thumbnail, orphan]) {
+    if (file !== original) fs.writeFileSync(file, 'cached thumbnail');
+    fs.utimesSync(file, new Date(0), new Date(0));
+  }
+  await f.attachments.gc();
+  assert.equal(fs.existsSync(original), true);
+  assert.equal(fs.existsSync(thumbnail), true);
+  assert.equal(fs.existsSync(orphan), false);
+});
+
 test('attachment cursors preserve all ties and stay bound to the conversation and kind', async t => {
   const f = fixture(t);
   const records = await Promise.all([f.upload(), f.upload(), f.upload()]);

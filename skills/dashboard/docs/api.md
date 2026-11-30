@@ -751,9 +751,16 @@ Schedule `nextRunAt`, `lastRunAt`, `updatedAt`, history `executedAt`/`completedA
 | `GET /api/conversations/:id/uploads/config` | Returns `{maxUploadBytes:number,maxAttachments:number}` for a writable conversation. Example: `GET /api/conversations/g%3A6F726967696E/uploads/config`. |
 | `POST /api/conversations/:id/uploads` | Multipart file upload → `{ok:true,id,name,size,mime,kind}` (201). Example: multipart field `file` containing one supported file. |
 | `GET /api/conversations/:id/attachments` | Mine only. Requires `kind=image\|file`, accepts `tab=mine`, `limit` (1–100, default 50), and `cursor`. Returns `{items,nextCursor}`. Example `GET /api/conversations/g%3A6F726967696E/attachments?kind=image&limit=20`. |
-| `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Example: `GET /api/conversations/g%3A6F726967696E/attachments/<id>`. |
+| `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Optional `thumbnail=true` serves an inline WebP when available. Example `GET /api/conversations/g%3A6F726967696E/attachments/<id>?thumbnail=true`. |
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
 | `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId}` from the preview. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
+
+Attachment thumbnails fit within 512 × 512 pixels without enlargement and
+respect EXIF orientation. Animated images use their first frame. Files that
+cannot be thumbnailed return the same 200 response as the original download.
+Other query parameters, repeated parameters, and values other than `true`
+return 400 `invalid_chat_parameters`. The Fleet proxy forwards the thumbnail
+query and relays an older target's 400 response.
 
 Draft deletion preview and confirmation return HTTP 503 with
 `GROUP_DELETE_CORE_UNAVAILABLE` if the Core database cannot be opened. An

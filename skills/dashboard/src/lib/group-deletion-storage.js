@@ -11,7 +11,7 @@ import { loadConfig } from './config.js';
 import { loadCoreModule } from './core-modules.js';
 import { getDashboardRuntime } from './runtime/index.js';
 import { UNSUPPORTED } from './runtime/contract.js';
-import { ChatAttachments } from './chat/attachments.js';
+import { ATTACHMENT_FILE_SUFFIXES, ChatAttachments } from './chat/attachments.js';
 import { groupId, isChatLocalIdUsed } from './chat/conversations.js';
 import { parseSessionGroup, validateGroupName } from '../../../comm-bridge/scripts/c4-session-group.js';
 import { ownedPath as resolveOwnedPath } from '../../../comm-bridge/scripts/owned-path.js';
@@ -161,6 +161,10 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
       return !owner || !retained.some(message => owner._references(message).some(reference => owner._matches(record, message, reference)));
     });
   }
+  function attachmentTargets(media, row) {
+    if (path.basename(row.storage_name) !== row.storage_name) throw fail('group_delete_path_unavailable');
+    return ATTACHMENT_FILE_SUFFIXES.map(suffix => [path.join(media, row.storage_name + suffix), media]);
+  }
   function finalizeTranscripts(target) {
     const { sessionGroup, processExited = false, deadlineAt = Infinity, now = Date.now } = target;
     const withinBudget = () => { if (now() >= deadlineAt) throw fail('group_delete_usage_pending'); };
@@ -200,10 +204,7 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
     if (!db) return { ...resolved, attachments: 0, files: 0 };
     const attachments = removableAttachments(resolved);
     const media = path.join(zylosDir, 'components/dashboard/media');
-    const mediaTargets = attachments.flatMap(row => {
-      if (path.basename(row.storage_name) !== row.storage_name) throw fail('group_delete_path_unavailable');
-      return [[path.join(media, row.storage_name), media], [path.join(media, row.storage_name + '.part'), media]];
-    });
+    const mediaTargets = attachments.flatMap(row => attachmentTargets(media, row));
     const rows = resolved.sessionGroup && !retainedMessages(resolved).length ? mappings(resolved.sessionGroup) : [];
     return { ...resolved, attachments: attachments.length,
       files: countOwnedTargets([...runtimeTargets(rows), ...mediaTargets]) };
@@ -236,21 +237,16 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
       if (finished.length !== rows.length) throw fail('group_delete_usage_pending');
       const runtimeFiles = runtimeTargets(finished);
       const media = path.join(zylosDir, 'components/dashboard/media');
-      const attachmentsToRemove = removableAttachments({ ...resolved, cutoffId: target.cutoffId }).filter(attachment => {
-        if (path.basename(attachment.storage_name) !== attachment.storage_name) throw fail('group_delete_path_unavailable');
-        return true;
-      });
-      countOwnedTargets([...runtimeFiles, ...attachmentsToRemove.flatMap(attachment => [
-        [path.join(media, attachment.storage_name), media], [path.join(media, attachment.storage_name + '.part'), media],
-      ])]);
+      const attachmentsToRemove = removableAttachments({ ...resolved, cutoffId: target.cutoffId });
+      const ownedAttachments = attachmentsToRemove.map(row => ({ row, targets: attachmentTargets(media, row) }));
+      countOwnedTargets([...runtimeFiles, ...ownedAttachments.flatMap(({ targets }) => targets)]);
       onFilePhase();
       for (const [file, root] of runtimeFiles) files += removeOwned(file, root);
       // Shared Claude history stays intact: unrelated runtimes may append or
       // retain open descriptors while this group's runtime has already stopped.
       if (localId) {
-        for (const attachment of attachmentsToRemove) {
-          files += removeOwned(path.join(media, attachment.storage_name), media);
-          files += removeOwned(path.join(media, attachment.storage_name + '.part'), media);
+        for (const { row: attachment, targets } of ownedAttachments) {
+          for (const [file, root] of targets) files += removeOwned(file, root);
           records += db.prepare('DELETE FROM chat_attachment_messages WHERE attachment_id=?').run(attachment.id).changes;
           records += db.prepare('DELETE FROM chat_attachments WHERE id=?').run(attachment.id).changes;
           attachments++;
