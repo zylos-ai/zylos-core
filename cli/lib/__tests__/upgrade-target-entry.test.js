@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { runUpgradeEntry, installUpgradeTarget } from '../upgrade-entry.js';
+import { inspectUpgradeSource, runUpgradeEntry, installUpgradeTarget } from '../upgrade-entry.js';
 
 function fixture(t, version = '0.9.3') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-target-entry-')));
@@ -35,6 +35,34 @@ function pipeline(input, failAt) {
   ctx.releaseControl = step('release');
   return {calls, deps};
 }
+
+test('source inspection checks snapshot safety in both modes and preflights live databases only for migrations', t => {
+  const input = fixture(t);
+  const backupRoot = path.join(input.zylosDir, '.backup');
+  fs.mkdirSync(backupRoot);
+  const outside = path.join(path.dirname(input.zylosDir), 'other');
+  fs.mkdirSync(outside);
+  const snapshotRoot = path.join(backupRoot, 'db');
+  fs.symlinkSync(outside, snapshotRoot, 'dir');
+
+  let needsMigration = false;
+  let preflights = 0;
+  const deps = {
+    maintenance: {validateSupportedGlobalLayout() {}},
+    probe: () => ({databases: [{}, {}], needsMigration}),
+    preflight: () => {preflights += 1;},
+  };
+  assert.throws(() => inspectUpgradeSource(input, deps), /Unsafe database snapshot destination/);
+  assert.equal(preflights, 0);
+  fs.unlinkSync(snapshotRoot);
+  fs.mkdirSync(snapshotRoot);
+
+  assert.equal(inspectUpgradeSource(input, deps).databaseMode, 'unchanged');
+  assert.equal(preflights, 0);
+  needsMigration = true;
+  assert.equal(inspectUpgradeSource(input, deps).databaseMode, 'migrate');
+  assert.equal(preflights, 1);
+});
 
 test('protected entry saves original package before code, stops, snapshot and installation', async t => {
   const input = fixture(t), f = pipeline(input);
