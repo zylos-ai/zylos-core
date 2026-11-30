@@ -31,6 +31,14 @@ export function createAttachmentThumbnailReader(loadSharp = () => import('sharp'
       await fs.writeFile(temporary, thumbnail, { flag: 'wx', mode: 0o600 });
       await fs.rename(temporary, cachePath);
       temporary = undefined;
+      // Deletion removes the original before its thumbnail. If deletion
+      // finished during generation, discard the thumbnail published after it.
+      try {
+        await fs.access(originalPath);
+      } catch {
+        await fs.unlink(cachePath).catch(() => {});
+        return null;
+      }
       return await fs.open(cachePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch {
       return null;
