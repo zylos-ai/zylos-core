@@ -110,7 +110,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           attempt.durationMs = Math.round(performance.now() - started);
         }
       };
-      result = await runDreamRound({ root, date, timezone, weekday, tidyWeekday, db: await database(),
+      result = await runDreamRound({ root, date, timezone, weekday, tidyWeekday, runtime: config.runtime, db: await database(),
         model: call, directory, token, mutate, enqueue, send, alertTarget: config.alert_target,
         skipOwnerApproval: config.memory_dream_skip_owner_approval === true, signal, stats });
     } catch (error) {
