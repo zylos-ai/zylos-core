@@ -1,6 +1,6 @@
 import { zonedDay, zonedInputValue } from './wb/instance-zone.js';
 import cjkFriendly from './markdown-it-cjk-friendly/index.js';
-import { endLinksAtCjkPunctuation } from './markdown-config.js';
+import { addCodeCopy, endLinksAtCjkPunctuation } from './markdown-config.js';
 import { countLabel } from './count-label.js';
 function historyTime(value) {
   const date = value ? new Date(value) : null;
@@ -12,9 +12,10 @@ function historyTime(value) {
 export function escapeHistory(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
-export function createHistoryMarkdown(factory) {
+export function createHistoryMarkdown(factory, label) {
   if (!factory) return text => `<pre>${escapeHistory(text)}</pre>`;
   const md = endLinksAtCjkPunctuation(factory({ html: false, linkify: true }).use(cjkFriendly));
+  if (label) addCodeCopy(md, label);
   md.validateLink = url => /^https?:\/\//i.test(url);
   md.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
     tokens[i].attrSet('rel', 'noopener noreferrer');
@@ -34,7 +35,7 @@ export class ObserverHistory {
     this.entries = new Map();
     this.fields = new Map();
     this.controllers = new Set();
-    this.markdown = createHistoryMarkdown(globalThis.window?.markdownit);
+    this.markdown = createHistoryMarkdown(globalThis.window?.markdownit, t);
     this.root.innerHTML = `<div class="history-controls"><label class="history-session-field"><span data-label="sessions"></span><select data-history="sessions"></select></label><form data-history="search-form"><input data-history="query" type="search" minlength="2" maxlength="200"><button class="action-btn" data-label="search"></button></form><label><input data-history="internal" type="checkbox"><span data-label="internal"></span></label></div><div data-history="status" role="status"></div><div data-history="results" class="history-results" hidden></div><div data-history="timeline" class="history-timeline" tabindex="0"><button class="action-btn" data-history="older" data-label="older" hidden></button><div data-history="entries"></div></div><button class="action-btn history-latest" data-history="latest" data-label="latest" hidden></button>`;
     this.el = name => root.querySelector(`[data-history="${name}"]`);
     const more = doc.createElement('button');

@@ -812,6 +812,7 @@
   "chat.page.ai": "AI",
   "chat.page.dashboardRow": "{channel} · {name}",
   "chat.copy.button": "Copy",
+  "chat.copy.code": "Copy code",
   "chat.copy.copied": "Copied",
   "chat.copy.failed": "Couldn't copy. Select the text instead.",
   "chat.copy.title": "Copy this message",

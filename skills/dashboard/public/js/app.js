@@ -3,7 +3,7 @@ import { readGroupSnapshot, readGroupPage, displayGroupRow, groupDetailPath, ins
 import { waitUntilDeadline } from './request-timeout.js';
 import { createConversationPush } from './wb/conversation-push.js';
 import { consumeDraftReset, createDraftRestoreStore, createComposeRestoreStore, createDraftAuth, draftAuthRoot, draftInstance } from './wb/chat-drafts.js';
-import { createMarkdownRenderer, markdownHtml } from './markdown-config.js';
+import { createMarkdownRenderer, installCodeCopy, markdownHtml } from './markdown-config.js';
 import { mountSessionHostSettings } from './wb/session-host-settings.js';
 import { composeSettings, createSettingsLoader, resetSettingsDrafts } from './wb/settings.js';
 import { createPricingPanel } from './wb/settings-pricing.js';
@@ -484,6 +484,8 @@ if (window.MutationObserver) {
   new MutationObserver(() => { if (state.memory?.ready) renderMemoryPreservingEditor(renderMemory, document); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-detail'] });
 }
+// Copy buttons on Markdown code blocks: memory, components, terminal history and conversations.
+installCodeCopy(document, t, copyText);
 document.addEventListener('dashboard-locale-change', () => { if (state.memory?.ready) renderMemoryPreservingEditor(renderMemory, document); });
 
 function resetMemoryState() {
@@ -631,7 +633,7 @@ function preferredMemoryPath(rows) {
 let markdownRenderer = null;
 
 function renderMarkdown(text) {
-  markdownRenderer ??= createMarkdownRenderer(window.markdownit);
+  markdownRenderer ??= createMarkdownRenderer(window.markdownit, t);
   return markdownHtml(markdownRenderer, text, esc);
 }
 

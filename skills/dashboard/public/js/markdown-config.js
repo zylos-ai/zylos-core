@@ -19,11 +19,60 @@ export function endLinksAtCjkPunctuation(md) {
   return md;
 }
 
+const CODE_COPY_KEY = 'chat.copy.code';
+/**
+ * Puts a copy button beside every code block (fenced or indented); `installCodeCopy` handles its taps.
+ * The markup around markdown-it's own escaped output is fixed, so `html: false` safety is unchanged.
+ * `label` returns the button's title in the current language.
+ */
+export function addCodeCopy(md, label = key => key) {
+  for (const rule of ['fence', 'code_block']) {
+    const render = md.renderer.rules[rule];
+    md.renderer.rules[rule] = (...args) => {
+      const title = md.utils.escapeHtml(label(CODE_COPY_KEY));
+      return `<div class="md-code">${render(...args)}<button type="button" class="md-code-copy" data-code-copy`
+        + ` data-i18n-title="${CODE_COPY_KEY}" title="${title}"><i class="wb-ico wb-ico-copy" aria-hidden="true"></i></button></div>\n`;
+    };
+  }
+  return md;
+}
+/** The code of a block whose copy button is `button`, without the final line break markdown-it keeps. */
+export function codeBlockText(button) {
+  return (button.closest('.md-code')?.querySelector('pre')?.textContent ?? '').replace(/\n$/, '');
+}
+/**
+ * One listener for every code block's copy button on the page. Copied shows a check and "Copied" for
+ * 2 seconds, as the message copy button does; a failed copy says so in the title for 4 seconds.
+ */
+export function installCodeCopy(document, t, copy) {
+  const view = document.defaultView;
+  document.addEventListener('click', async event => {
+    const button = event.target?.closest?.('[data-code-copy]');
+    if (!button) return;
+    // The button belongs to the block alone: a message row does not also treat the tap as its own.
+    event.preventDefault();
+    event.stopPropagation();
+    const copied = await copy(codeBlockText(button), view);
+    view.clearTimeout(Number(button.dataset.copyTimer));
+    const mark = button.querySelector('.wb-ico');
+    mark?.classList.toggle('wb-ico-copy', !copied);
+    mark?.classList.toggle('wb-ico-check', copied);
+    button.dataset.i18nTitle = copied ? 'chat.copy.copied' : 'chat.copy.failed';
+    button.title = t(button.dataset.i18nTitle);
+    button.dataset.copyTimer = String(view.setTimeout(() => {
+      mark?.classList.replace('wb-ico-check', 'wb-ico-copy');
+      button.dataset.i18nTitle = CODE_COPY_KEY;
+      button.title = t(CODE_COPY_KEY);
+    }, copied ? 2000 : 4000));
+  }, true);
+}
+
 // Memory content is semi-trusted (agent-written): html:false keeps raw HTML escaped,
 // and every link opens in a new tab without access to this page.
-export function createMarkdownRenderer(markdownit) {
+export function createMarkdownRenderer(markdownit, label) {
   if (typeof markdownit !== 'function') return null;
   const md = markdownit({ html: false, linkify: true }).use(cjkFriendly);
+  if (label) addCodeCopy(md, label);
   // Only links with a scheme (https://, ftp:// …) become links. Bare file names such as identity.md or
   // notes.md would otherwise turn into links to a .md domain; www. addresses without a scheme stay text too.
   md.linkify.set({ fuzzyLink: false });
