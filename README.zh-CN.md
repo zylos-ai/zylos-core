@@ -431,6 +431,33 @@ zylos search [keyword]        # 搜索组件注册表
 
 ---
 
+### Git 组件仓库
+
+可用非 GitHub 的 HTTPS 地址、SSH URL 或 Git 的 `git@host:path` 写法直接从 Git
+服务器安装组件。GitHub 的 HTTPS 地址继续走 GitHub 来源。例如：
+
+```sh
+zylos add https://gitlab.example/org/zylos-demo.git
+zylos add git@github.com:org/zylos-private.git
+zylos add ssh://git@git.example/org/zylos-demo.git --branch main
+zylos upgrade demo --check
+zylos upgrade https://gitlab.example/org/zylos-demo.git --yes
+```
+
+Git 来源默认使用最高的正式 `vX.Y.Z` tag。可用 `--branch` 显式选择分支，没有 tag
+的仓库也可这样安装。升级时可用 `--beta` 纳入预发布 tag。带构建后缀（如
+`v1.2.3+build.1`）的 tag 即使启用 `--beta` 也不会被选中。组件记录保存 Git 地址、
+实际获取的 tag 或分支及其 commit。Git 来源直接使用主机的 Git 凭据助手或 SSH
+密钥，无需经过 GitHub 上游镜像。
+
+如果无法登录主机，请让主机上的智能体生成 SSH 密钥，并把公钥给你添加为部署密钥。
+使用 HTTPS 时，可在主机上配置 Git 凭据助手。首次连接会自动记录主机密钥。
+主机密钥变化后连接会被拒绝，请先核验指纹，再更新已知主机记录。
+
+Git 安装的完整性由仓库保证，获取时不另做 SHA-256 压缩包校验。旧版 Core 可以读
+取安装记录，但无法使用记录中的 Git 地址升级。若注册表中没有同名组件，旧版
+Core 会报告未配置仓库。请用支持 Git 来源的 Core 升级。
+
 ### 上游路由
 
 通过现有官方方式安装 Zylos 后，可以为 core 的 GitHub API、raw 文件和下载请求

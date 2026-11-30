@@ -8,8 +8,12 @@ import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
 import { loadRegistry, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
+import { fetchLatestGitTag, isGitSourceSpecifier, parseGitSource } from './git-source.js';
 import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
 import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
+import { isLocalPathSpecifier } from './fs-utils.js';
+
+export { isLocalPathSpecifier };
 
 /**
  * Load installed components from components.json
@@ -58,7 +62,7 @@ export function formatComponentSourceError(message, code) {
 }
 
 /**
- * Resolve component target from a registry name, GitHub reference, or local path.
+ * Resolve a registry name, GitHub reference, Git repository, or local path.
  *
  * The returned `source` descriptor is intentionally independent from `add` so
  * the same descriptor can be persisted and consumed by a future upgrade flow.
@@ -71,6 +75,8 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
   if (file) {
     return resolveFileTarget(nameOrUrl, file);
   }
+
+  if (isGitSourceSpecifier(nameOrUrl)) return resolveGitTarget(nameOrUrl, branch);
 
   if (isLocalPathSpecifier(nameOrUrl)) {
     try {
@@ -178,6 +184,38 @@ export async function loadTargetRegistryInfo(resolved) {
   }
   const registry = await loadRegistry();
   return registry[resolved.name] || {};
+}
+
+async function resolveGitTarget(value, branch) {
+  let repository;
+  try {
+    repository = parseGitSource(value);
+  } catch (err) {
+    return { name: 'Git repository', resolutionError: err.message };
+  }
+  const { name, url } = repository;
+  let release;
+  let fetchError = null;
+  if (!branch) {
+    try {
+      release = await fetchLatestGitTag(url);
+    } catch (err) {
+      fetchError = err.message;
+    }
+  }
+  const ref = branch || release?.ref;
+  return {
+    name,
+    repo: null,
+    version: release?.version ?? null,
+    fetchError,
+    isThirdParty: true,
+    source: ref ? { type: 'git', url, ref, refType: branch ? 'branch' : 'tag' } : null,
+    sourceLabel: url,
+    sourceHeading: 'Repository:',
+    sourceReplyLabel: 'Repo',
+    installTarget: url,
+  };
 }
 
 function resolveGitHubTarget({
@@ -296,19 +334,6 @@ function normalizeVersion(value) {
   if (value == null) return null;
   const version = String(value).trim().replace(/^v/, '');
   return version || null;
-}
-
-export function isLocalPathSpecifier(value) {
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(value)) return false;
-  return path.isAbsolute(value)
-    || value === '.'
-    || value === '..'
-    || value.startsWith(`.${path.sep}`)
-    || value.startsWith(`..${path.sep}`)
-    || value.startsWith('./')
-    || value.startsWith('../')
-    || value.startsWith('~/')
-    || /\.(?:tar\.gz|tgz)$/i.test(value);
 }
 
 function localFallbackName(value) {

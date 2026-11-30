@@ -16,6 +16,7 @@ import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessi
 import { readEnvFile, ensureEnvFilePrivate } from '../lib/env.js';
 import { loadComponents } from '../lib/components.js';
 import { fetchLatestTagAsync, compareSemverDesc } from '../lib/github.js';
+import { fetchLatestGitTag } from '../lib/git-source.js';
 import { getCurrentVersion } from '../lib/self-upgrade.js';
 import { commandExists } from '../lib/shell-utils.js';
 import { parseSkillMd } from '../lib/skill.js';
@@ -798,21 +799,28 @@ export async function doctorCommand(args, upstreamSource) {
     }
 
     for (const [name, info] of Object.entries(components)) {
-      if (!info.repo || !info.version) continue;
-      targets.push({ name, repo: info.repo, current: info.version });
+      if (info.source?.type === 'git') {
+        const current = info.source.refType === 'tag' ? info.source.ref?.replace(/^v/, '') : info.version;
+        if (current) targets.push({ name, gitUrl: info.source.url, current });
+      } else if (info.repo && info.version) {
+        targets.push({ name, repo: info.repo, current: info.version });
+      }
     }
 
-    let prepared;
-    try {
-      prepared = await prepareUpstreams({ source: upstreamSource });
-    } catch (err) {
-      console.error(`Upstream version check unavailable: ${err.message}`);
-      throw err;
-    }
-    const results = await withUpstreamSnapshot(prepared, () => concurrentMap(targets, async (target) => {
+    let upstream;
+    const results = await concurrentMap(targets, async target => {
       try {
-        const latest = await fetchLatestTagAsync(target.repo, target.name === 'zylos-core'
-          ? { major: target.current.replace(/^v/, '').split('.')[0] } : {});
+        let latest;
+        if (target.gitUrl) {
+          latest = (await fetchLatestGitTag(target.gitUrl))?.version;
+        } else {
+          upstream ??= prepareUpstreams({ source: upstreamSource }).catch(err => {
+            console.error(`Upstream version check unavailable: ${err.message}`);
+            throw err;
+          });
+          latest = await withUpstreamSnapshot(await upstream, () => fetchLatestTagAsync(target.repo, target.name === 'zylos-core'
+            ? { major: target.current.replace(/^v/, '').split('.')[0] } : {}));
+        }
         if (latest && compareSemverDesc(target.current, latest) > 0) {
           return { ...target, latest };
         }
@@ -820,7 +828,7 @@ export async function doctorCommand(args, upstreamSource) {
         logToFile(`warn: version check failed for ${target.name}: ${err.message}`);
       }
       return null;
-    }, VERSION_CHECK_CONCURRENCY));
+    }, VERSION_CHECK_CONCURRENCY);
 
     const updates = results.filter(Boolean);
 
