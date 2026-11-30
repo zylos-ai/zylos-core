@@ -163,10 +163,6 @@ export function checkForUpdates(component, { beta = false, localPath, branch, ba
     }
     return checkLocalSource(component, skillDir, localPath || installed.source.path, batch);
   }
-  if (batch && (installed?.source?.refType === 'branch' || installed?.branch)) {
-    return { success: false, skipped: true, message: 'Installed from a branch. Upgrade this component individually.' };
-  }
-
   const current = readComponentVersion(skillDir);
   if (!current) {
     return {

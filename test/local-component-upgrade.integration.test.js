@@ -64,11 +64,11 @@ function fixture(t) {
     execFileSync('tar', ['-czf', file, '-C', root, dir], { timeout: 3000 });
     return file;
   };
-  function asGitHub(name, repo, branch) {
+  function asGitHub(name, repo) {
     const entries = records();
     entries[name] = {
       ...entries[name], repo, isThirdParty: !repo.startsWith('zylos-ai/'),
-      source: { type: 'github-release', repo, ref: branch || 'v1.0.0', refType: branch ? 'branch' : 'tag' },
+      source: { type: 'github-release', repo, ref: 'v1.0.0', refType: 'tag' },
     };
     fs.writeFileSync(componentsFile, JSON.stringify(entries));
   }
@@ -180,8 +180,6 @@ test('batch upgrades continue after check and execution failures and report skip
   const f = fixture(t);
   const missing = f.source('missing', 'missing', '1.0.0');
   f.add(missing);
-  f.add(f.source('branch', 'branch', '1.0.0'));
-  f.asGitHub('branch', 'example/zylos-branch', 'feature');
   f.add(f.source('remote', 'remote', '1.0.0'));
   f.asGitHub('remote', 'example/zylos-remote');
   f.add(f.source('unversioned', 'unversioned', '1.0.0'));
@@ -200,12 +198,11 @@ test('batch upgrades continue after check and execution failures and report skip
 
   const upgrade = f.run(['upgrade', '--all', '--yes', '--json', '--skip-eval'], 1, offline);
   assert.equal(upgrade.success, false);
-  assert.equal(upgrade.skipped, 2);
+  assert.equal(upgrade.skipped, 1);
   assert.equal(upgrade.failed, 3);
   const results = byName(upgrade);
   assert.equal(results.missing.status, 'failed');
   assert.equal(results.remote.status, 'failed');
-  assert.equal(results.branch.status, 'skipped');
   assert.equal(results.unversioned.status, 'skipped');
   assert.equal(results.rollback.status, 'failed');
   assert.equal(results.rollback.rollback.performed, true);

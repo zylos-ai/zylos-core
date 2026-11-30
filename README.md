@@ -562,7 +562,7 @@ The package must resolve to the installed component's name and have a higher ver
 Official GitHub components keep their official source.
 
 `zylos upgrade --all --yes --json` runs the upgrades and emits one JSON result.
-Branch installs and components without comparable versions are listed as skipped.
+Components whose versions cannot be read or compared are listed as skipped.
 Failed checks and upgrades are reported per component, and the remaining upgrades proceed.
 
 ### Upstream routing

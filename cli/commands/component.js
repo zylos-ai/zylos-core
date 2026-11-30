@@ -893,10 +893,7 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
   const names = Object.keys(components).filter(name => name !== 'dashboard');
   const results = [];
   const action = checkOnly ? 'check_all' : 'upgrade_all';
-  const needsUpstream = name => {
-    const { source, branch } = components[name];
-    return !isLocalComponentSource(source) && !branch && source?.refType !== 'branch';
-  };
+  const needsUpstream = name => !isLocalComponentSource(components[name].source);
 
   for (const component of names) {
     if (!jsonOutput) console.log(`\nChecking ${bold(component)}...`);
