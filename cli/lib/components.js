@@ -30,9 +30,8 @@ export function loadComponents() {
  * machine came from, not where the component was first installed from.
  *
  * `source` is what was asked for; `acquired` is what the download reports it actually fetched (`ref`, `refType`,
- * `commit`). A GitHub record names the tag or branch actually downloaded — the release tag with its `v`, or `main`
- * when the tag download fell back to the main branch — and the full commit id of the installed code. `commit` is
- * null whenever the download cannot say which commit it was: it is never guessed and never carried over.
+ * `commit`). A GitHub record names the release tag or explicitly selected branch actually downloaded and the full
+ * commit id of the installed code. `commit` is null when the download cannot determine it.
  *
  * @param {object} source
  * @param {{ ref?: string, refType?: 'tag'|'branch', commit?: string|null }} [acquired]

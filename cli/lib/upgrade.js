@@ -18,7 +18,7 @@ import {
 } from './manifest.js';
 import { acquireSource, inspectLocalSource, readComponentVersion } from './download.js';
 import { parseSemver, compareSemver } from './semver.js';
-import { fetchLatestTag, fetchRawFile, compareSemverDesc, sanitizeError } from './github.js';
+import { fetchLatestTag, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
@@ -77,8 +77,7 @@ function checkLocalSource(component, skillDir, sourcePath, batch) {
 }
 
 /**
- * Get the latest version from GitHub (latest tag).
- * Falls back to fetching SKILL.md from GitHub if no tags found.
+ * Get the latest matching release tag from GitHub.
  *
  * @param {string} repo
  * @param {object} [opts]
@@ -87,35 +86,13 @@ function checkLocalSource(component, skillDir, sourcePath, batch) {
 function getLatestVersion(repo, { beta = false } = {}) {
   if (!repo) return { success: false, error: 'No repo configured for component' };
 
-  // Primary: fetch latest tag from GitHub
-  let tagError;
   try {
-    const tagVersion = fetchLatestTag(repo, { includePrerelease: beta });
-    if (tagVersion) {
-      return { success: true, version: tagVersion };
-    }
+    const version = fetchLatestTag(repo, { includePrerelease: beta });
+    if (version) return { success: true, version };
+    return { success: false, skipped: true, error: 'No release tags found' };
   } catch (err) {
-    tagError = err;
+    return remoteVersionFailure(err);
   }
-
-  // Fallback: fetch raw SKILL.md from GitHub (only for non-beta, as SKILL.md has no prerelease info)
-  if (!beta) {
-    try {
-      const content = fetchRawFile(repo, 'SKILL.md');
-      const match = content.match(/^---\n([\s\S]*?)\n---/);
-      if (match) {
-        const versionMatch = match[1].match(/^version:\s*(.+)$/m);
-        if (versionMatch) {
-          return { success: true, version: versionMatch[1].trim() };
-        }
-      }
-      if (!tagError) return { success: false, skipped: true, error: 'Version not found in remote SKILL.md' };
-    } catch (err) {
-      return remoteVersionFailure(tagError || err);
-    }
-  }
-
-  return tagError ? remoteVersionFailure(tagError) : { success: false, skipped: true, error: 'No release tags found' };
 }
 
 function remoteVersionFailure(err) {
@@ -242,11 +219,7 @@ export function downloadToTemp(repo, version, branch, localSource) {
     const source = localSource || {
       type: 'github-release', repo, ref: branch || version, refType: branch ? 'branch' : 'tag',
     };
-    let result = acquireSource(source, tempDir);
-    if (!result.success && !localSource && !branch) {
-      const fallback = acquireSource({ ...source, ref: 'main', refType: 'branch' }, tempDir);
-      if (fallback.success || (fallback.errorCode && !result.errorCode)) result = fallback;
-    }
+    const result = acquireSource(source, tempDir);
     if (!result.success) return result;
 
     staged = true;
