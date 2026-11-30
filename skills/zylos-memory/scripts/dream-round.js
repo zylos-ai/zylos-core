@@ -110,7 +110,7 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
   const invoke = (stage, options) => {
     const tools = stage !== 'stage1' && stage !== 'condense';
     const permissions = tools
-      ? `\nIn this run use read_memory, grep_memory and glob_memory for the read tools and edit_memory for writes. Paths are relative to shared memory. Supply this exact token on every edit_memory call: ${token}.\n`
+      ? '\nIn this run use read_memory, grep_memory and glob_memory for the read tools and edit_memory for writes. Paths are relative to shared memory.\n'
       : '';
     return model({ stage, tools, token, signal, schema: DREAM_RESULT_SCHEMAS[stage], ...options,
       instructions: (options.instructions ?? prompt(stage, variables)) + permissions });

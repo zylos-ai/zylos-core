@@ -12,11 +12,11 @@ import { PAGE_FILENAME_GUIDANCE, pagePath } from './reference-index.js';
 const codes = new Set(['PATH_NOT_ALLOWED', 'TOKEN_MISMATCH', 'FRAGMENT_CONFLICT', 'EXISTS', 'INVALID_INPUT', 'LOCK_TIMEOUT', 'WRITE_FAILED', 'LOCK_UNAVAILABLE', 'LEGACY_READ_ONLY']);
 export const EDIT_MEMORY_TOOL = {
   name: 'edit_memory',
-  description: 'Create or edit an authorized memory fragment. Every call must include the token from the dream instructions.',
+  description: 'Create or edit an authorized memory fragment.',
   inputSchema: {
-    type: 'object', additionalProperties: false, required: ['op', 'path', 'replacement', 'token'],
+    type: 'object', additionalProperties: false, required: ['op', 'path', 'replacement'],
     properties: { op: { type: 'string', enum: ['edit', 'create'] }, path: { type: 'string' },
-      expected: { type: 'string' }, replacement: { type: 'string' }, token: { type: 'string' } },
+      expected: { type: 'string' }, replacement: { type: 'string' } },
   },
 };
 
@@ -24,6 +24,7 @@ export const EDIT_MEMORY_TOOL = {
 export function createMemoryEditor(env = process.env, { fragment = applyFragmentLocked } = {}) {
   const binding = Object.freeze({ ...env });
   const dreamRoot = binding.ZYLOS_MEMORY_DREAM_ROOT;
+  const token = binding.ZYLOS_MEMORY_DREAM_TOKEN;
   const repairPage = dreamRoot && binding.ZYLOS_MEMORY_DREAM_PAGE;
   const checkRepair = repairPage ? (old, next) => {
     const body = text => {
@@ -35,16 +36,16 @@ export function createMemoryEditor(env = process.env, { fragment = applyFragment
   return async input => {
     try {
       if (!input || Array.isArray(input) || typeof input !== 'object' ||
-          Object.keys(input).some(key => !['op', 'path', 'expected', 'replacement', 'token'].includes(key)) ||
+          Object.keys(input).some(key => !Object.hasOwn(EDIT_MEMORY_TOOL.inputSchema.properties, key)) ||
           !['create', 'edit'].includes(input.op) || typeof input.path !== 'string' ||
           typeof input.replacement !== 'string' ||
           ((input.op === 'edit' || Object.hasOwn(input, 'expected')) && typeof input.expected !== 'string')) {
         throw memoryError('INVALID_INPUT', 'Expected an edit or create memory operation');
       }
-      if (!dreamRoot || typeof input.token !== 'string' || !/^[a-f0-9]{32}$/.test(input.token)) {
+      if (!dreamRoot || typeof token !== 'string' || !/^[a-f0-9]{32}$/.test(token)) {
         throw memoryError('TOKEN_MISMATCH', 'A valid dream token is required');
       }
-      return await dreamLock(dreamRoot).guard(input.token, () => {
+      return await dreamLock(dreamRoot).guard(token, () => {
         if (repairPage && (input.path !== repairPage || input.op !== 'edit')) {
           throw memoryError('PATH_NOT_ALLOWED', 'A header repair may only edit the designated page');
         }

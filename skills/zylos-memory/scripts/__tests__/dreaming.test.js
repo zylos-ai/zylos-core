@@ -100,10 +100,12 @@ test('cleaned batches preserve message order, split only oversized groups and pa
 });
 
 test('dream lock rejects a replaced or expired editor token and can take over a dead owner', async t => {
-  const { root } = fixture(t);
-  let now = 0, live = true;
+  const { root, write, read } = fixture(t);
+  let now = Date.now() - 150_001, live = true;
   const owner = dreamLock(root, { now: () => now, alive: () => live });
   const token = await owner.acquire();
+  const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
+  write('memory/identity.md', 'Original');
   assert.equal(await owner.acquire(), null);
   now += 30_000;
   await owner.heartbeat(token);
@@ -111,8 +113,8 @@ test('dream lock rejects a replaced or expired editor token and can take over a 
   await assert.rejects(owner.guard(token, () => assert.fail('expired')), { code: 'TOKEN_MISMATCH' });
   const second = await owner.acquire();
   assert.notEqual(second, token);
-  const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root });
-  assert.equal((await editor({ op: 'create', path: 'identity.md', replacement: 'Test', token })).code, 'TOKEN_MISMATCH');
+  assert.equal((await editor({ op: 'edit', path: 'identity.md', expected: 'Original', replacement: 'Changed' })).code, 'TOKEN_MISMATCH');
+  assert.equal(read('memory/identity.md'), 'Original');
   live = false;
   assert.notEqual(await owner.acquire(), null);
 });
@@ -214,13 +216,14 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   const result = await runDream({ root, config: { alert_target: ' telegram : fixture:owner ' }, date: '2026-12-01', timezone: 'Asia/Singapore',
     database: () => db, send: message => notices.push(message),
     enqueue: args => { controls.push(args); return { ok: true }; },
-    newModel: () => async ({ stage, page, input, token }) => {
+    newModel: () => async ({ stage, page, instructions, input, token }) => {
       if (stage === 'stage1') {
         assert.match(input, /^Day: 2026-11-30 \(Asia\/Singapore\)/);
         return JSON.stringify({ groups: [{ group: 'origin', summary: 'Owner rules', items:
           rules.map(({ text, source, c4_ids }) => ruleItem(text, source, c4_ids)) }] });
       }
       if (stage === 'stage2') {
+        assert.equal(instructions.includes(token) || input.includes(token), false, 'stage two prompts omit the lease token');
         assert.match(input, /^Date: 2026-11-30\n/);
         assert.match(input, /c4_ids: \[96383\]/);
         assert.match(input, /c4_ids: \[96384\]/);
@@ -231,8 +234,8 @@ test('a completed dream queues the rule review for Origin and publishes the diar
       assert.equal(stage, 'repair');
       assert.equal(page, relative);
       assert.match(input, /Invalid Status "done"/);
-      const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_PAGE: page });
-      const response = await edit({ op: 'edit', path: page, expected: '** done', replacement: '** completed', token });
+      const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_PAGE: page, ZYLOS_MEMORY_DREAM_TOKEN: token });
+      const response = await edit({ op: 'edit', path: page, expected: '** done', replacement: '** completed' });
       assert.equal(response.ok, true);
       repaired++;
       return 'repaired';
@@ -538,8 +541,8 @@ test('corrections commit after coverage, prune older dates and review types obse
   ].join('\n');
   write('memory/' + patterns, originalPatterns);
   const recovered = await launch('2026-11-28', async token => {
-    const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root });
-    const edit = (expected, replacement) => editor({ token, op: 'edit', path: patterns, expected, replacement });
+    const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
+    const edit = (expected, replacement) => editor({ op: 'edit', path: patterns, expected, replacement });
     const malformed = '- **Reinforced (2026-11-27, Day 2)**: Added evidence.';
     assert.equal((await edit('Existing body.', 'Existing body.\n\n' + malformed)).ok, true);
     const anchor = '- #800 (Old dangling reference)\n';
