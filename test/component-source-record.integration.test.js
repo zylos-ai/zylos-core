@@ -277,6 +277,26 @@ it('skips a beta-only repository when checking for stable component upgrades', (
   assert.equal(JSON.parse(batch.stdout).components[0].status, 'skipped');
 });
 
+// Boundary: a missing release archive must leave the installed component and
+// its record intact. Run when upgrade acquisition changes. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('preserves the installation when the selected release archive is unavailable', () => {
+  const host = makeHost();
+  host.ok(['add', REPO + '@1.0.0', '--json']);
+  const record = host.record();
+  const payload = host.installed('payload.txt');
+
+  const result = host.run(['upgrade', NAME, '--yes', '--skip-eval', '--json'], {
+    tags: ['v2.0.0'],
+    missing: ['tags/v2.0.0'],
+  });
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).success, false);
+  assert.equal(host.installed('payload.txt'), payload);
+  assert.deepEqual(host.record(), record);
+});
+
 // Boundary: GitHub diagnostics, advice scope and exit status through the real
 // component commands and Core self-check. Run for changes to those contracts,
 // GitHub transport or routing precedence. Skip for unrelated services.
