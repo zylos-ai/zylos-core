@@ -5,7 +5,7 @@ import { createUploadTray } from './chat-upload-tray.js';
 import { createChatAttachment } from './chat-attachments.js';
 import { copyText, element, icon } from './plain-text.js';
 import { asDate } from './conversation-time.js';
-import { formatZoned } from './instance-zone.js';
+import { formatZoned, zonedDay } from './instance-zone.js';
 import { channelIcon, channelIcons } from './board.js';
 import { answersQuestion, countsUnread, createConversationState, isOriginConversation, isOwnChatMessage } from './conversation-state.js';
 import { createListPresence } from './conversation-presence.js';
@@ -1198,7 +1198,13 @@ export function mountConversationPage({
     }
   }
   // Message times and days are written in the instance time zone the history reports (UTC when it does not).
-  const clockText = date => formatZoned(date, document.documentElement?.lang, { hour: '2-digit', minute: '2-digit' }, instanceTimeZone);
+  // A time not from today carries its date (and year when not this year), so a scrolled list still tells the day.
+  const clockText = date => {
+    const clock = formatZoned(date, document.documentElement?.lang, { hour: '2-digit', minute: '2-digit' }, instanceTimeZone);
+    const day = zonedDay(date, instanceTimeZone), today = zonedDay(Date.now(), instanceTimeZone);
+    if (!day || day === today) return clock;
+    return `${day.slice(0, 4) === today?.slice(0, 4) ? day.slice(5) : day} ${clock}`;
+  };
   function dateLabel(row) {
     const date = asDate(row.timestamp ?? row.created_at ?? row.createdAt);
     return date ? formatZoned(date, document.documentElement?.lang, {
