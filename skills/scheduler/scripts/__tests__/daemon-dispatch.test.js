@@ -306,7 +306,7 @@ test('a successful script runs silently and advances its interval from completio
   assert.equal(state.task.next_run_at, time + 22);
 });
 
-function shellFixture(t) {
+function shellFixture(t, taskId) {
   const child = new EventEmitter();
   child.pid = 1234;
   child.stdout = new PassThrough();
@@ -319,7 +319,14 @@ function shellFixture(t) {
       assert.equal(args[0], '-c');
       assert.equal(options.cwd, process.env.ZYLOS_DIR);
       assert.equal(options.detached, true);
-      assert.equal(options.env, undefined);
+      const expectedEnv = {
+        ...process.env,
+        ZYLOS_DIR: process.env.ZYLOS_DIR,
+        ZYLOS_SCHEDULER_TASK_ID: taskId,
+      };
+      for (const [name, value] of Object.entries(expectedEnv)) {
+        assert.ok(options.env[name] === value, `Unexpected shell environment value for ${name}`);
+      }
       return child;
     }),
     killGroup: signals,
@@ -331,7 +338,7 @@ test('a failed script wakes once with its saved routing, exact marker and last 4
     command: 'exit 3', priority: 2, require_idle: 1, reply_channel: 'telegram',
     reply_endpoint: 'chat|msg:9', session_component: 'telegram', session_group_name: 'team',
   });
-  const { child, spawnChild } = shellFixture(t);
+  const { child, spawnChild } = shellFixture(t, task.id);
   const send = t.mock.fn((message, route) => {
     assert.equal(message.split('\n')[0], executionMarker(task.id, read().history[0].id));
     assert.match(message, /Script task: Test \(task-test\)\nCommand: exit 3\nResult: exit code 3/);
@@ -360,7 +367,7 @@ test('a failed script wakes once with its saved routing, exact marker and last 4
 test('timeout escalates on the whole group even if the shell exits after TERM', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { db, task, read } = fixture(t, { command: 'sleep 30', timeout_seconds: 2 });
-  const { child, spawnChild, signals, killGroup } = shellFixture(t);
+  const { child, spawnChild, signals, killGroup } = shellFixture(t, task.id);
   const send = t.mock.fn(message => {
     assert.match(message, /timed out after 2 seconds/);
     return { category: 'success' };
@@ -394,7 +401,7 @@ test('a long-running script keeps its claim while another due task dispatches', 
   const time = Date.parse('2030-01-01T00:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: time });
   const { db, task, read } = fixture(t, { type: 'interval', interval_seconds: 60, command: 'sleep 200' });
-  const { child, spawnChild } = shellFixture(t);
+  const { child, spawnChild } = shellFixture(t, task.id);
   const send = t.mock.fn(() => ({ category: 'success' }));
   const dependencies = { ...base, spawnChild, sendViaC4: send, pendingScripts: new Set() };
   runSchedulerIteration(db, dependencies);
@@ -416,7 +423,7 @@ test('a long-running script keeps its claim while another due task dispatches', 
 test('shutdown kills active scripts and records interruption silently', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { db, task, read } = fixture(t, { command: 'sleep 30' });
-  const { spawnChild, signals, killGroup } = shellFixture(t);
+  const { spawnChild, signals, killGroup } = shellFixture(t, task.id);
   const controller = new AbortController();
   const result = dispatchTask(db, task, {
     ...base, spawnChild, killGroup, signal: controller.signal,
