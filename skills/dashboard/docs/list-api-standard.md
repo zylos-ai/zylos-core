@@ -108,7 +108,7 @@ A received message is a stored message with `direction = 'in'` on a visible chan
 
 6.4 The time shown on a row is its sort time. The preview shows the latest message that the conversation's message page shows, skipping internal relays and scheduled tasks stored as inbound Dashboard messages whose content starts with `[Scheduled Task: `. If no message qualifies, the preview is empty. A received message the message page does not show (such as an Origin scheduled task recorded under `system`) still sets the sort time but is not the preview. Skipped inbound messages also count toward sort time under 6.2. The row says who sent that message; whether the page displays it depends on the space available.
 
-6.5 Pinned rows, and Origin in the conversation list, appear only on the first page, before the ordered rows, and take no part in the cursor order; the cursor holds the last ordered row. Pinned rows do not count toward `limit`.
+6.5 In unfiltered lists, pinned rows appear on the first page before ordinary rows, using the same time order and ID tie-breaker. Origin stays first on the unfiltered first `mine` page. Origin and pins are excluded from `limit` and the cursor, which holds the last ordinary row. With a nonempty `q`, matching pins and Origin take part in the normal order, cursor and limit.
 
 6.6 A page showing a list in this order does not move rows while it stays open. New messages update a row's time, preview and unread marker in place; a row that would move, or a conversation not yet shown, is counted in a bar at the top ("N conversations have new messages"). The list is re-read in the new order when the user clicks that bar, switches tab or reopens the page. This is a page rule; the API always returns the current order.
 
