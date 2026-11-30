@@ -16,7 +16,7 @@ const snapshot = db => ({ layout: db.prepare('SELECT * FROM sqlite_master ORDER 
 function verify(db, before) {
   assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
   const rows = db.prepare('SELECT * FROM tasks ORDER BY id').all();
-  assert.deepEqual(rows.map(({ session_component, session_group_name, ...row }) => row), before.rows);
+  assert.deepEqual(rows.map(({ session_component, session_group_name, command, timeout_seconds, ...row }) => row), before.rows);
   assert.ok(rows.every(row => row.session_component === null && row.session_group_name === null));
 }
 for (const name of ['scheduler-v0.1.0.sql', 'scheduler-v0.9.0-v1.sql']) test(`${name} preserves bytes, no inferred group, repeat entry is inert`, t => {

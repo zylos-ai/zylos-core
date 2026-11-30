@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { sendViaC4 } from '../runtime.js';
 import { realReceive } from './fixtures/real-receive.js';
+
+const executeFile = promisify(execFile);
 const fixture = fileURLToPath(new URL('./fixtures/receive-result.mjs', import.meta.url));
 
 for (const [label, options, route] of [
@@ -12,9 +15,9 @@ for (const [label, options, route] of [
   ['old null pair with reply', {replyChannel:'lark',replyEndpoint:'chat-1'}, ['--channel','lark','--endpoint','chat-1']],
   ['old null pair without reply', {}, ['--no-reply']],
   ['whole component', {sessionComponent:'lark'}, ['--no-reply','--channel','lark']],
-]) test(`four-way receive mapping: ${label}`, t => {
+]) test(`four-way receive mapping: ${label}`, async t => {
   const real = realReceive(t);
-  const result = real.send('literal $HOME `echo x`', {...options,priority:2,requireIdle:true});
+  const result = await real.send('literal $HOME `echo x`', {...options,priority:2,requireIdle:true});
   assert.equal(result.category,'success', result.stdout + result.stderr);
   assert.equal(real.calls[0].command,process.execPath);
   assert.equal(real.calls[0].settings.timeout,45000);
@@ -32,9 +35,9 @@ for (const [label, options, route] of [
 for (const [mode, category] of [
   ['DB_BUSY:[]','T'], ['INTERNAL_ERROR:[]','T'], ['INTERNAL_ERROR:null','U'],
   ['invalid','U'], ['abnormal','U'], ['signal','U'],
-]) test(`synthetic uncertain/retryable receive classification ${mode}`, () => {
-  const result=sendViaC4('x',{}, {receivePath:fixture,execute(command,args,settings) {
-    return execFileSync(command,args,{...settings,env:{...process.env,RECEIVE_FIXTURE_MODE:mode}});
+]) test(`synthetic uncertain/retryable receive classification ${mode}`, async () => {
+  const result=await sendViaC4('x',{}, {receivePath:fixture,execute(command,args,settings) {
+    return executeFile(command,args,{...settings,env:{...process.env,RECEIVE_FIXTURE_MODE:mode}});
   }});
   assert.equal(result.category,category);
   assert.notEqual(result.status,0);

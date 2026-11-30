@@ -19,7 +19,7 @@ const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
 for (const [type, create] of [
   ['recurring', ['--cron', '0 9 * * *']], ['interval', ['--every', '30 minutes']],
 ]) for (const timing of [['--at', '2030-01-01 01:00'], ['--in', '1 hour']]) {
-  test(`${type} ${timing[0]} override returns to its original cadence after delivery without done`, t => {
+  test(`${type} ${timing[0]} override returns to its original cadence after delivery without done`, async t => {
     const initial = Date.parse('2030-01-01T00:00:00Z');
     t.mock.timers.enable({ apis: ['Date'], now: initial });
     const f = fixture(t, { time: initial });
@@ -38,8 +38,8 @@ for (const [type, create] of [
       sends++; assert.doesNotMatch(message, /After completing this task|cli\.js done/);
       t.mock.timers.tick(120000);return { category: 'success' };
     } };
-    t.mock.timers.setTime(target * 1000 - 1000);runSchedulerIteration(f.db, deps);assert.equal(sends, 0);
-    t.mock.timers.setTime(target * 1000);runSchedulerIteration(f.db, deps);assert.equal(sends, 1);
+    t.mock.timers.setTime(target * 1000 - 1000);await runSchedulerIteration(f.db, deps);assert.equal(sends, 0);
+    t.mock.timers.setTime(target * 1000);await runSchedulerIteration(f.db, deps);assert.equal(sends, 1);
     const delivered = f.row(task.id), history = f.history(task.id);
     assert.equal(history.at(-1).status, 'success');assert.equal(history.at(-1).duration_ms, 120000);
     assert.equal(delivered.status, 'pending');

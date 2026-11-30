@@ -1,18 +1,36 @@
 ---
 name: scheduler
-description: Use when user wants to schedule tasks for future, recurring, or interval execution. Manages one-time, cron, and interval tasks dispatched via C4 comm-bridge.
+description: Use when user wants to schedule tasks for future, recurring, or interval execution. Manages one-time, cron, and interval tasks that run shell commands or dispatch prompts via C4 comm-bridge.
 ---
 
 # Task Scheduler (C5)
 
-Enables Claude to work autonomously by dispatching scheduled tasks via C4 comm-bridge.
+Runs scheduled shell commands and dispatches scheduled prompts via C4 comm-bridge.
 
 ## How It Works
 
 1. Scheduler checks for pending tasks that are due.
-2. It submits them to C4 as Core scheduler messages, without reading session health or waiting for an online/idle session.
+2. For a prompt task, it submits the prompt to C4 as a Core scheduler message without reading session health or waiting for an online or idle session.
 3. C4 handles execution control (target group, health gates, idle waiting and priority).
 4. A successful C4 receipt ends this delivery immediately: history becomes success, one-time tasks become completed, and recurring/interval tasks return to pending for the next occurrence. Success means delivered to C4, not that the agent has finished the work. Committed C receipts also count as delivered even when session notification fails; their warning is retained. Unknown U results count as success only after readback confirms receipt.
+
+### Script tasks
+
+With `--command`, scheduler runs `/bin/sh -c` asynchronously in the Zylos directory as its own user, using its inherited environment. Exit 0 records success silently. On failure or timeout, scheduler sends one C4 message using the task's priority, idle setting, reply route, and execution group. The message includes the command, result, last 4 KiB of combined output, and any supplied prompt as instructions. Script output stays out of the scheduler database.
+
+Scripts time out after 10 minutes by default. Set `--timeout` to override it. At timeout or shutdown, scheduler sends SIGTERM to the script process group and follows with SIGKILL after one second. A running script prevents another occurrence of the same task from starting. Cron resumes at the next matching time and intervals resume from completion. Scheduler skips occurrences that passed during execution. On shutdown or when startup finds an interrupted script run, scheduler records `failed` with `INTERRUPTED`, advances a periodic schedule, and neither repeats the occurrence nor wakes the Agent.
+
+Scheduler sets `ZYLOS_DIR` to its Zylos directory, which is also the command's working directory, and `ZYLOS_SCHEDULER_TASK_ID` to the running task's ID. In the command and script, use `"$ZYLOS_DIR/..."` for paths inside Zylos or resolve paths relative to the script with `$(dirname "$0")`. Avoid hard-coded Zylos paths and keep scheduled scripts out of `workspace` and `/tmp`, where cleanup can remove them.
+
+If the script already has a suitable home in a skill, component, or repository, reference it directly. Otherwise, keep `run.sh` and any other files dedicated to the task in `$ZYLOS_DIR/scheduler/scripts/<task-id>/`.
+
+1. Create the task with `add --paused --json --command 'sh "$ZYLOS_DIR/scheduler/scripts/$ZYLOS_SCHEDULER_TASK_ID/run.sh"'` and the desired timing options.
+2. Use the returned `data.task.id` to create the directory and write `run.sh`.
+3. Enable the task with `resume <task-id>`.
+
+When using `remove` on a task created this way, also delete its dedicated directory. Leave scripts referenced from other locations in place.
+
+See [script examples](references/add.md#script-tasks) and [history results](references/query.md#history).
 
 ## CLI
 
@@ -20,7 +38,7 @@ Enables Claude to work autonomously by dispatching scheduled tasks via C4 comm-b
 
 | Command | Description | Reference |
 |---------|-------------|-----------|
-| `add <prompt> [options]` | Add a new task | `references/add.md` |
+| `add [prompt] [options]` | Add a new task | `references/add.md` |
 | `update <task-id> [options]` | Update an existing task | `references/update.md` |
 | `list` / `next` / `running` / `history` | Query tasks | `references/query.md` |
 | `done` / `remove` / `pause` / `resume` | Task lifecycle | `references/lifecycle.md` |
@@ -33,7 +51,7 @@ For recurring and interval tasks, `update --at` or `--in` changes only the next 
 
 `done` is a compatibility no-op for old prompts: it exits 0 and returns `alreadyCompleted: true` with `--json`, without changing the task or history. Delivery messages no longer ask the agent to call it.
 
-There is no work-completion timeout or timeout notification. `running` exists only while receipt is in progress or unconfirmed. At startup and every daemon iteration, an unconfirmed or interrupted delivery older than 180 seconds is closed as failed with `DELIVERY_RESULT_UNKNOWN`, without resending that occurrence or sending a reminder. This bound is four times the 45-second receive timeout, allowing readback/accounting to finish. The latest started history time defines delivery age (task update time is used only when no started row exists). A periodic task schedules its next occurrence; a one-time task remains visibly failed and can be re-enabled with `update`. On upgrade, legacy running tasks and their started histories are treated as delivered once, under the legacy compatibility rule. Migration uses no npm dependencies: all such tasks become completed without calculating cron times or changing saved timing fields. One-time tasks stay completed; the installed daemon advances periodic tasks to their next future occurrence using the saved cadence/timezone. It does not resend the migrated occurrence or catch up downtime cron slots; intervals advance from daemon resumption. This legacy assumption differs from new deliveries whose receipt remains unknown, which fail after the bound above.
+For prompt tasks, `running` covers receipt in progress or unconfirmed. At startup and every daemon iteration, an unconfirmed or interrupted prompt delivery older than 180 seconds is closed as failed with `DELIVERY_RESULT_UNKNOWN`, without resending that occurrence or sending a reminder. This bound is four times the 45-second receive timeout, allowing readback/accounting to finish. The latest started history time defines delivery age (task update time is used only when no started row exists). A periodic task schedules its next occurrence; a one-time task remains visibly failed and can be re-enabled with `update`. On upgrade, legacy running tasks and their started histories are treated as delivered once, under the legacy compatibility rule. Migration uses no npm dependencies: all such tasks become completed without calculating cron times or changing saved timing fields. One-time tasks stay completed; the installed daemon advances periodic tasks to their next future occurrence using the saved cadence/timezone. It does not resend the migrated occurrence or catch up downtime cron slots; intervals advance from daemon resumption. This legacy assumption differs from new deliveries whose receipt remains unknown, which fail after the bound above.
 
 ## Timezone
 
@@ -49,4 +67,4 @@ If an explicit group-local name is already known, `--reply-session-group L` with
 
 The fixed reply address `dashboard` + `origin` always executes in Origin: no query, no saved group, and an explicit `--reply-session-group` is rejected with `INVALID_ARGS`. A task with neither reply address nor saved group also executes in Origin without a reply route.
 
-On execution, a task with a reply address and both saved-group columns empty is queried and conditionally saved once. Existing saved overall groups are retained. If this query fails, the task still executes in the component's overall group for that run; this fallback is not saved, so the next run queries again. History records `SESSION_GROUP_QUERY_FAILED` as a warning (a successful task can retain that error field); bounded details go to scheduler logs. Ordinary receipt success preserves existing task diagnostic details; the query warning stays on its exact history row. A committed receipt notification warning (C) overrides both diagnostic fields while delivery remains successful. A later delivery error takes precedence. A concurrent update is never overwritten; the claimed run keeps its original route and query result. Failed writeback is logged and does not stop dispatch.
+When a prompt task dispatches or a script task needs to wake the Agent, scheduler queries and conditionally saves the group if both saved-group columns are empty and the task has a reply address. Existing saved overall groups are retained. If this query fails, the task still executes in the component's overall group for that run; this fallback is not saved, so the next run queries again. History records `SESSION_GROUP_QUERY_FAILED` as a warning (a successful task can retain that error field); bounded details go to scheduler logs. Ordinary receipt success preserves existing task diagnostic details; the query warning stays on its exact history row. A committed receipt notification warning (C) overrides both diagnostic fields while delivery remains successful. A later delivery error takes precedence. A concurrent update is never overwritten; the claimed run keeps its original route and query result. Failed writeback is logged and does not stop dispatch.

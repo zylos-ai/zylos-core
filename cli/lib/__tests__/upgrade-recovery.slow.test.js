@@ -1,4 +1,4 @@
-// covers: cli/lib/core-db-backup.js cli/lib/runtime/upgrade-context.js cli/lib/upgrade-entry.js cli/lib/self-upgrade.js cli/lib/manifest.js cli/lib/upgrade-protection.js cli/lib/upgrade-resume.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js skills/comm-bridge/scripts/sqlite-schema.js cli/lib/upgrade-maintenance.cjs cli/lib/upgrade-installer.cjs cli/lib/core-db-backup-worker.js cli/lib/__tests__/fixtures/legacy-web-console-schema.js cli/lib/__tests__/helpers/legacy-web-console.js cli/lib/__tests__/helpers/released-snapshot.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/
+// covers: cli/lib/core-db-backup.js cli/lib/runtime/upgrade-context.js cli/lib/upgrade-entry.js cli/lib/self-upgrade.js cli/lib/manifest.js cli/lib/upgrade-protection.js cli/lib/upgrade-resume.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js skills/scheduler/scripts/migrations-v4.js skills/comm-bridge/scripts/sqlite-schema.js cli/lib/upgrade-maintenance.cjs cli/lib/upgrade-installer.cjs cli/lib/core-db-backup-worker.js cli/lib/__tests__/fixtures/legacy-web-console-schema.js cli/lib/__tests__/helpers/legacy-web-console.js cli/lib/__tests__/helpers/released-snapshot.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/
 import nativeTest from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -54,7 +54,7 @@ async function fixture(t,{missing=false,wal=false,formatVersion=3,dashboard=fals
   fs.copyFileSync(path.resolve('skills',item.owner,item.schema),path.join(owner,item.schema));
   const migration=item.owner==='comm-bridge'?'c4-migrations.js':'migrations.js';
   fs.copyFileSync(path.resolve('skills',item.owner,'scripts',migration),path.join(owner,'scripts',migration));
-  if(item.owner==='scheduler')for(const file of ['migrations-v2.js','migrations-v3.js'])fs.copyFileSync(path.resolve('skills/scheduler/scripts',file),path.join(owner,'scripts',file));
+  if(item.owner==='scheduler')for(const file of ['migrations-v2.js','migrations-v3.js','migrations-v4.js'])fs.copyFileSync(path.resolve('skills/scheduler/scripts',file),path.join(owner,'scripts',file));
  }
  for(const file of ['sqlite-schema.js','c4-migrations-v2.js','c4-migrations-v3.js','c4-migrations-v4.js','c4-migrations-v5.js','core-config-loader.js','upgrade-admission.js']) fs.copyFileSync(path.resolve('skills/comm-bridge/scripts',file),path.join(skillsDir,'comm-bridge/scripts',file));
  const loader=await import(pathToFileURL(path.join(skillsDir,'comm-bridge/scripts/core-config-loader.js')));

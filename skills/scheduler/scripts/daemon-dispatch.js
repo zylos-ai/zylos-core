@@ -1,16 +1,14 @@
 /** One Scheduler execution: claim, receive once, and account for that history id. */
 import { now, cleanupHistory } from './database.js';
-import { updateNextRunTime, processCompletedTasks, settleStaleDeliveries } from './daemon-tasks.js';
+import { updateNextRunTime, processCompletedTasks, settleStaleDeliveries, settleScriptRun, settleInterruptedScripts } from './daemon-tasks.js';
+import { runScript, DEFAULT_SCRIPT_TIMEOUT_SECONDS } from './script-runner.js';
 import { sendViaC4 } from './runtime.js';
 import { resolveDispatchSessionGroup } from './dispatch-session-group.js';
 import { getRecentConversations, getConversationsByRange } from '../../comm-bridge/scripts/c4-db.js';
 
 export const executionMarker = (taskId, historyId) => `[Scheduled Task: ${taskId} #${historyId}]`;
 
-export function dispatchTask(db, candidate, dependencies = {}) {
-  const recent = dependencies.getRecentConversations || getRecentConversations;
-  const range = dependencies.getConversationsByRange || getConversationsByRange;
-  const send = dependencies.sendViaC4 || sendViaC4;
+export async function dispatchTask(db, candidate, dependencies = {}) {
   const claim = db.transaction(() => {
     const changed = db.prepare("UPDATE tasks SET status='running', updated_at=? WHERE id=? AND status='pending'")
       .run(now(), candidate.id);
@@ -27,29 +25,18 @@ export function dispatchTask(db, candidate, dependencies = {}) {
   const { task, historyId } = claim;
   console.log(`[Scheduler] Dispatching task ${task.id} (${task.name}) #${historyId}`);
   const marker = executionMarker(task.id, historyId);
-  const prompt = `${marker}\n${task.prompt}`;
-  let result;
-  let lowerId;
-  try {
-    lowerId = recent(1)[0]?.id ?? 0;
-  } catch {
-    result = { category: 'T', code: 'CONVERSATION_BOUND_UNAVAILABLE' };
+  if (task.command != null) {
+    const execution = dispatchScript(db, task, historyId, marker, dependencies);
+    const { pendingScripts } = dependencies;
+    if (!pendingScripts) return execution;
+    const pending = execution.catch(error => {
+      console.error(`[Scheduler] Script accounting failed for ${task.id}: ${error.message}`);
+    });
+    pendingScripts.add(pending);
+    void pending.then(() => pendingScripts.delete(pending));
+    return { claimed: true, historyId };
   }
-  if (!result) {
-    const destination = resolveDispatchSessionGroup(db, task, historyId, dependencies);
-    result = send(prompt, { priority: task.priority, requireIdle: task.require_idle === 1,
-      sessionComponent: destination.session_component, sessionGroupName: destination.session_group_name,
-      replyChannel: task.reply_channel, replyEndpoint: task.reply_endpoint });
-    if (result.category === 'U') {
-      try {
-        const rows = range(lowerId + 1, Number.MAX_SAFE_INTEGER);
-        const committed = rows.some(row => row.direction === 'in' && row.content.split('\n', 1)[0] === marker);
-        result = { ...result, category: committed ? 'success' : 'T', code: committed ? undefined : 'RECEIVE_NOT_COMMITTED', readback: committed ? 'found' : 'absent' };
-      } catch {
-        result = { ...result, category: 'U', code: 'RECEIVE_RESULT_UNKNOWN', readback: 'failed' };
-      }
-    }
-  }
+  const result = await deliver(db, task, historyId, marker, `${marker}\n${task.prompt}`, dependencies);
   // Account only for the claimed task and exact delivery history row.
   db.transaction(() => {
     const live = db.prepare("SELECT 1 FROM tasks t JOIN task_history h ON h.task_id=t.id WHERE t.id=? AND t.status='running' AND h.id=? AND h.status='started'")
@@ -98,6 +85,101 @@ export function dispatchTask(db, candidate, dependencies = {}) {
   return { claimed: true, historyId, ...result };
 }
 
+async function deliver(db, task, historyId, marker, prompt, dependencies) {
+  const receive = () => receiveDelivery(db, task, historyId, marker, prompt, dependencies);
+  return dependencies.enqueueDelivery ? dependencies.enqueueDelivery(receive) : receive();
+}
+
+async function receiveDelivery(db, task, historyId, marker, prompt, dependencies) {
+  const recent = dependencies.getRecentConversations || getRecentConversations;
+  const range = dependencies.getConversationsByRange || getConversationsByRange;
+  const send = dependencies.sendViaC4 || sendViaC4;
+  let result;
+  let lowerId;
+  try {
+    lowerId = recent(1)[0]?.id ?? 0;
+  } catch {
+    result = { category: 'T', code: 'CONVERSATION_BOUND_UNAVAILABLE' };
+  }
+  if (!result) {
+    const destination = resolveDispatchSessionGroup(db, task, historyId, dependencies);
+    result = await send(prompt, { priority: task.priority, requireIdle: task.require_idle === 1,
+      sessionComponent: destination.session_component, sessionGroupName: destination.session_group_name,
+      replyChannel: task.reply_channel, replyEndpoint: task.reply_endpoint });
+    if (result.category === 'U') {
+      try {
+        const rows = range(lowerId + 1, Number.MAX_SAFE_INTEGER);
+        const committed = rows.some(row => row.direction === 'in' && row.content.split('\n', 1)[0] === marker);
+        result = { ...result, category: committed ? 'success' : 'T', code: committed ? undefined : 'RECEIVE_NOT_COMMITTED', readback: committed ? 'found' : 'absent' };
+      } catch {
+        result = { ...result, category: 'U', code: 'RECEIVE_RESULT_UNKNOWN', readback: 'failed' };
+      }
+    }
+  }
+  return result;
+}
+
+async function dispatchScript(db, task, historyId, marker, dependencies) {
+  const timeout = task.timeout_seconds ?? DEFAULT_SCRIPT_TIMEOUT_SECONDS;
+  const run = dependencies.runScript ?? runScript;
+  let outcome;
+  try {
+    outcome = await run(task.command, timeout, { ...dependencies, taskId: task.id });
+  } catch (launchError) {
+    outcome = { launchError };
+  }
+  if (!db.prepare(`SELECT 1 FROM tasks t JOIN task_history h ON h.task_id=t.id
+    WHERE t.id=? AND t.status='running' AND h.id=? AND h.status='started'`).get(task.id, historyId)) {
+    return { claimed: true, historyId };
+  }
+
+  let status = 'failed';
+  let error;
+  let detail;
+  if (outcome.interrupted || dependencies.signal?.aborted) {
+    error = 'INTERRUPTED';
+  } else if (outcome.timedOut) {
+    status = 'timeout';
+    error = 'TIMEOUT';
+    detail = `timed out after ${timeout} seconds`;
+  } else if (outcome.launchError) {
+    error = 'SCRIPT_START_FAILED';
+    detail = `could not start the shell (${outcome.launchError.code ?? 'unknown error'})`;
+  } else if (outcome.code === 0) {
+    status = 'success';
+    error = null;
+  } else if (outcome.exitSignal) {
+    error = `SIGNAL_${outcome.exitSignal}`;
+    detail = `terminated by ${outcome.exitSignal}`;
+  } else {
+    error = `EXIT_${outcome.code}`;
+    detail = `exit code ${outcome.code}`;
+  }
+
+  if (detail) {
+    const message = [
+      marker,
+      `Script task: ${task.name} (${task.id})`,
+      `Command: ${task.command}`,
+      `Result: ${detail}`,
+      `Output tail (stdout and stderr):\n${(outcome.output ?? '').replaceAll('\0', '\uFFFD')}`,
+      ...(task.prompt ? [`Instructions:\n${task.prompt}`] : []),
+    ].join('\n');
+    let receipt;
+    try {
+      receipt = await deliver(db, task, historyId, marker, message, dependencies);
+    } catch (deliveryError) {
+      receipt = { category: 'T', code: deliveryError.code ?? 'RECEIVE_FAILED' };
+    }
+    if (receipt.category !== 'success') {
+      console.error(`[Scheduler] Script wake-up ${task.id} #${historyId}: ${receipt.code} (${receipt.category})`);
+      error += `; ${receipt.code}`;
+    }
+  }
+  settleScriptRun(db, task, historyId, status, error);
+  return { claimed: true, historyId, status, error };
+}
+
 const CHECK_INTERVAL = 5000;
 const CLEANUP_INTERVAL = 3600000;
 
@@ -118,36 +200,51 @@ function dispatchDueTask(db, task, dependencies) {
   return dispatchTask(db, task, dependencies);
 }
 
-export function handleMissedTasks(db, dependencies = {}, alreadyHandled = new Set()) {
+export async function handleMissedTasks(db, dependencies = {}, alreadyHandled = new Set()) {
   const tasks = db.prepare("SELECT * FROM tasks WHERE status='pending' AND type IN ('recurring','interval') AND next_run_at < ?")
     .all(now() - 300);
   for (const task of tasks) {
-    if (!alreadyHandled.has(task.id)) dispatchDueTask(db, task, dependencies);
+    if (dependencies.signal?.aborted) break;
+    if (!alreadyHandled.has(task.id)) await dispatchDueTask(db, task, dependencies);
   }
 }
 
-export function runSchedulerIteration(db, dependencies = {}) {
+export async function runSchedulerIteration(db, dependencies = {}) {
   settleStaleDeliveries(db);
   const task = db.prepare("SELECT * FROM tasks WHERE status='pending' AND next_run_at<=? ORDER BY priority ASC,next_run_at ASC LIMIT 1").get(now());
-  if (task) dispatchDueTask(db, task, dependencies);
+  if (task) await dispatchDueTask(db, task, dependencies);
   processCompletedTasks(db);
-  handleMissedTasks(db, dependencies, new Set(task ? [task.id] : []));
+  await handleMissedTasks(db, dependencies, new Set(task ? [task.id] : []));
 }
 
 export async function mainLoop(db, { shouldRun, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), dependencies = {} }) {
+  settleInterruptedScripts(db);
   settleStaleDeliveries(db);
+  const pendingScripts = new Set();
+  // Script wake-ups share the prompt delivery lane, including receipt readback.
+  let previousDelivery = Promise.resolve();
+  const enqueueDelivery = receive => {
+    const delivery = previousDelivery.then(receive);
+    previousDelivery = delivery.catch(() => {});
+    return delivery;
+  };
+  const iterationDependencies = { ...dependencies, pendingScripts, enqueueDelivery };
   let lastCleanup = Date.now();
-  while (shouldRun()) {
-    try {
-      runSchedulerIteration(db, dependencies);
-      if (Date.now() - lastCleanup > CLEANUP_INTERVAL) {
-        cleanupHistory();
-        lastCleanup = Date.now();
+  try {
+    while (shouldRun()) {
+      try {
+        await runSchedulerIteration(db, iterationDependencies);
+        if (Date.now() - lastCleanup > CLEANUP_INTERVAL) {
+          cleanupHistory();
+          lastCleanup = Date.now();
+        }
+      } catch (error) {
+        // An accounting failure never causes a second receive in this attempt.
+        console.error(`[${new Date().toISOString()}] Scheduler error: ${error.message}`);
       }
-    } catch (error) {
-      // An accounting failure never causes a second receive in this attempt.
-      console.error(`[${new Date().toISOString()}] Scheduler error: ${error.message}`);
+      await sleep(CHECK_INTERVAL);
     }
-    await sleep(CHECK_INTERVAL);
+  } finally {
+    await Promise.allSettled(pendingScripts);
   }
 }

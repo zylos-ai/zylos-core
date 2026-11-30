@@ -17,7 +17,7 @@ for (const health of ['ok', 'auth_failed']) test(`single scheduled delivery reta
   const f = schedulerQueryFixture(t);
   fs.writeFileSync(path.join(f.env.ZYLOS_DIR, '.zylos/config.json'), JSON.stringify({ runtime: 'claude', session_mode: 'single' }));
   const task = f.legacy({ session_component: 'telegram', session_group_name: 'team' });
-  assert.equal(dispatchTask(f.db, task, f.deps).claimed, true);
+  assert.equal((await dispatchTask(f.db, task, f.deps)).claimed, true);
   const store = createStore(f.c4, { readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'single' } }) });
   const row = store.getNextPending({ sessionMode: 'single' });
   assert.equal(row.session_group, 'telegram:team');
