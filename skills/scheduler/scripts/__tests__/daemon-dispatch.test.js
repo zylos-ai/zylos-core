@@ -120,7 +120,7 @@ test('T known zero commit retains original due time and retries with new executi
 
 test('full marker rejects old history, substrings, prefix and outbound false matches',async t=>{
  const {db,task,read}=fixture(t);let marker;
- const result=await dispatchTask(db,task,{...base,sendViaC4(message){marker=message.split('\n')[0];return {category:'U'};},getConversationsByRange(start,end){
+ const result=await dispatchTask(db,task,{...base,async sendViaC4(message){marker=message.split('\n')[0];return {category:'U'};},getConversationsByRange(start,end){
  assert.equal(start,1);assert.equal(end,Number.MAX_SAFE_INTEGER);
  return [{direction:'in',content:executionMarker(task.id,0)+'\nold'},{direction:'in',content:'prefix '+marker},{direction:'in',content:marker+' suffix'}, {direction:'in',content:'other\n'+marker},{direction:'out',content:marker}];}});
  assert.equal(result.category,'T');assert.equal(read().task.status,'pending');assert.equal(read().task.next_run_at,task.next_run_at);
