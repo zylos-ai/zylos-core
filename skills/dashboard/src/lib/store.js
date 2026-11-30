@@ -1,11 +1,29 @@
 import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { inspectDatabase, migrateDatabase } from './schema.js';
 import { loadCoreModule } from './core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
+
+const RETENTION_BATCH_SIZE = 1000;
+
+async function deleteRetentionBatches(statement, params, signal, afterDeletion) {
+  let changes = 0;
+  try {
+    while (!signal?.aborted) {
+      const batch = statement.run({ ...params, limit: RETENTION_BATCH_SIZE });
+      changes += batch.changes;
+      if (batch.changes > 0) await yieldToEventLoop();
+      if (batch.changes < RETENTION_BATCH_SIZE) break;
+    }
+  } finally {
+    if (changes > 0) afterDeletion?.();
+  }
+  return { changes };
+}
 
 export class Store {
   constructor(dbPath, schemaOptions) {
@@ -110,7 +128,11 @@ export class Store {
     `);
 
     this._deleteOldEvents = this.db.prepare(`
-      DELETE FROM runtime_events WHERE timestamp < datetime(@anchor, '-' || @days || ' days')
+      DELETE FROM runtime_events WHERE rowid IN (
+        SELECT rowid FROM runtime_events
+        WHERE timestamp < strftime('%Y-%m-%dT%H:%M:%fZ', @anchor, '-' || @days || ' days')
+        LIMIT @limit
+      )
     `);
 
     this._insertMetric = this.db.prepare(`
@@ -164,11 +186,13 @@ export class Store {
       DELETE FROM metric_points WHERE metric_name LIKE 'pm2_%' AND timestamp < datetime('now', '-' || ? || ' days')
     `);
 
-    this._deleteMetricsByNameAndSource = this.db.prepare(`
-      DELETE FROM metric_points
-      WHERE metric_name LIKE @metric_name_pattern
-        AND source LIKE @source_pattern
-        AND timestamp < datetime(@anchor, '-' || @days || ' days')
+    this._deleteMetricsByExactName = this.db.prepare(`
+      DELETE FROM metric_points WHERE rowid IN (
+        SELECT rowid FROM metric_points
+        WHERE metric_name = @name
+          AND timestamp < strftime('%Y-%m-%dT%H:%M:%fZ', @anchor, '-' || @days || ' days')
+        LIMIT @limit
+      )
     `);
 
     this._deleteMetricsByName = this.db.prepare(`
@@ -178,11 +202,14 @@ export class Store {
     `);
 
     this._deleteMetricsExcludingPatterns = this.db.prepare(`
-      DELETE FROM metric_points
-      WHERE timestamp < datetime(@anchor, '-' || @days || ' days')
-        AND metric_name NOT IN ('usage_event', 'system_summary', 'pm2_summary', 'ttft', 'turn_duration')
-        AND metric_name NOT LIKE 'pm2_%'
-        AND source NOT LIKE 'otel%'
+      DELETE FROM metric_points WHERE rowid IN (
+        SELECT rowid FROM metric_points
+        WHERE timestamp < strftime('%Y-%m-%dT%H:%M:%fZ', @anchor, '-' || @days || ' days')
+          AND metric_name NOT IN ('usage_event', 'system_summary', 'pm2_summary', 'ttft', 'turn_duration')
+          AND metric_name NOT LIKE 'pm2_%'
+          AND source NOT LIKE 'otel%'
+        LIMIT @limit
+      )
     `);
 
     this._upsertPm2State = this.db.prepare(`
@@ -204,7 +231,11 @@ export class Store {
     `);
 
     this._deleteOldSnapshots = this.db.prepare(`
-      DELETE FROM state_snapshots WHERE snapshot_at < datetime(@anchor, '-' || @days || ' days')
+      DELETE FROM state_snapshots WHERE rowid IN (
+        SELECT rowid FROM state_snapshots
+        WHERE snapshot_at < datetime(@anchor, '-' || @days || ' days')
+        LIMIT @limit
+      )
     `);
 
     this._insertFact = this.db.prepare(`
@@ -220,7 +251,11 @@ export class Store {
     `);
 
     this._deleteOldFacts = this.db.prepare(`
-      DELETE FROM activity_facts WHERE timestamp < datetime(@anchor, '-' || @days || ' days')
+      DELETE FROM activity_facts WHERE rowid IN (
+        SELECT rowid FROM activity_facts
+        WHERE timestamp < datetime(@anchor, '-' || @days || ' days')
+        LIMIT @limit
+      )
     `);
 
     this._upsertSourceHealth = this.db.prepare(`
@@ -533,10 +568,11 @@ export class Store {
     return this._eventsSince.all(eventSeq).map(this._parseEventRow);
   }
 
-  deleteEventsOlderThan(days, anchor = 'now') {
-    const result = this._deleteOldEvents.run({ days, anchor });
-    if (result.changes) { this._historyAttribution = null; this.historyRevision++; }
-    return result;
+  deleteEventsOlderThan(days, anchor = 'now', signal) {
+    return deleteRetentionBatches(this._deleteOldEvents, { days, anchor }, signal, () => {
+      this._historyAttribution = null;
+      this.historyRevision++;
+    });
   }
 
   insertMetric(point) {
@@ -612,13 +648,8 @@ export class Store {
     return this._deletePm2Metrics.run(days);
   }
 
-  deleteMetricsByNameAndSource(metricNamePattern, sourcePattern, days, anchor = 'now') {
-    return this._deleteMetricsByNameAndSource.run({
-      metric_name_pattern: metricNamePattern,
-      source_pattern: sourcePattern,
-      days,
-      anchor
-    });
+  deleteMetricsByExactName(name, days, anchor = 'now', signal) {
+    return deleteRetentionBatches(this._deleteMetricsByExactName, { name, days, anchor }, signal);
   }
 
   deleteMetricsByName(metricNamePattern, days) {
@@ -628,8 +659,8 @@ export class Store {
     });
   }
 
-  deleteOtherLegacyMetricsOlderThan(days, anchor = 'now') {
-    return this._deleteMetricsExcludingPatterns.run({ days, anchor });
+  deleteOtherLegacyMetricsOlderThan(days, anchor = 'now', signal) {
+    return deleteRetentionBatches(this._deleteMetricsExcludingPatterns, { days, anchor }, signal);
   }
 
   upsertPm2State(processName, state = {}) {
@@ -661,8 +692,8 @@ export class Store {
     }));
   }
 
-  deleteSnapshotsOlderThan(days, anchor = 'now') {
-    return this._deleteOldSnapshots.run({ days, anchor });
+  deleteSnapshotsOlderThan(days, anchor = 'now', signal) {
+    return deleteRetentionBatches(this._deleteOldSnapshots, { days, anchor }, signal);
   }
 
   walCheckpoint() {
@@ -755,8 +786,8 @@ export class Store {
     }));
   }
 
-  deleteFactsOlderThan(days, anchor = 'now') {
-    return this._deleteOldFacts.run({ days, anchor });
+  deleteFactsOlderThan(days, anchor = 'now', signal) {
+    return deleteRetentionBatches(this._deleteOldFacts, { days, anchor }, signal);
   }
 
   upsertSourceHealth(name, signalType, status, extra) {
