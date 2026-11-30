@@ -26,6 +26,10 @@ process.stdin.on('end', () => {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
   const answer = args.indexOf('--output-last-message');
   if (answer >= 0) fs.writeFileSync(args[answer + 1], 'ok');
+  if (args.some((arg, index) => arg === '--output-format' && args[index + 1] === 'json')) {
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+    return;
+  }
   process.stdout.write(args.includes('stream-json') ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }) : 'ok');
 });
 `, { mode: 0o755 });
