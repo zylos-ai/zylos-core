@@ -7,6 +7,15 @@ import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 const require = createRequire(import.meta.url);
 const m = require('../upgrade-maintenance.cjs');
 
+test('one-shot writers are identified by the Node script argument for this instance', t => {
+  const {j} = serviceRestartFixture(t);
+  const script = path.join(j.skillsDir, 'comm-bridge', 'scripts', 'c4-send.js');
+  const otherScript = path.join(j.zylosDir + '-other', 'c4-send.js');
+  assert.equal(m.installWriter(j, ['/bin/bash', '-c', `${script} x; zylos upgrade --self`]), false);
+  assert.equal(m.installWriter(j, ['node', otherScript, script]), false);
+  assert.equal(m.installWriter(j, [process.execPath, script, 'x']), true);
+});
+
 for (const entry of ['stop', 'stopObserved']) {
   for (const state of [
     {status:'online',pid:4321},
