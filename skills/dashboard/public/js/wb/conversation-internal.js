@@ -1,7 +1,12 @@
 import { element } from './plain-text.js';
 import { createFold } from './fold.js';
+import { scheduledTaskText } from './conversation-folds.js';
 
-/** Internal relays are context between sessions, never user/AI replies or interactive content. */
+/**
+ * Internal relays are context between sessions, never user/AI replies or interactive content. A scheduled task's run
+ * sent into the conversation is drawn the same way under 「定时任务」, without its marker and completion instruction
+ * (Howard, Dashboard 2026-11-30).
+ */
 export function renderInternalMessage({ document, row, t = key => key, onOpenPeer, timeText, timeIso,
   showTechnicalDetails = false, external = false }) {
   const article = element(document, 'article', undefined, 'chat-message conversation-message conversation-internal');
@@ -39,6 +44,19 @@ export function renderInternalMessage({ document, row, t = key => key, onOpenPee
     current = next;
     article.classList.toggle('chat-in', next.direction !== 'out');
     article.classList.toggle('chat-out', next.direction === 'out');
+    const scheduled = scheduledTaskText(next);
+    if (scheduled !== null) {
+      label.textContent = t('chat.scheduled.route');
+      peerSlot.hidden = true;
+      missing.hidden = true;
+      if (text.textContent !== scheduled) text.textContent = scheduled;
+      fold.update();
+      summary.textContent = t('chat.internal.original');
+      original.textContent = next.content;
+      raw.hidden = !technical;
+      return;
+    }
+    peerSlot.hidden = false;
     const info = next.internal ?? {};
     const isOrigin = info.peerSessionGroup === 'origin';
     const canNavigate = !isOrigin && info.peerExists === true && typeof info.peerSessionGroup === 'string' && !!info.peerSessionGroup;
