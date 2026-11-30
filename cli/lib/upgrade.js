@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execSync, spawnSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
-import { loadComponents } from './components.js';
+import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
 import { parseSkillMd } from './skill.js';
 import {
@@ -18,6 +18,7 @@ import {
 } from './manifest.js';
 import { downloadArchive, downloadBranch } from './download.js';
 import { fetchLatestTag, fetchRawFile, compareSemverDesc, sanitizeError } from './github.js';
+import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
@@ -85,13 +86,14 @@ function getLatestVersion(component, repo, { beta = false } = {}) {
   if (!repo) return { success: false, error: 'No repo configured for component' };
 
   // Primary: fetch latest tag from GitHub
+  let tagError;
   try {
     const tagVersion = fetchLatestTag(repo, { includePrerelease: beta });
     if (tagVersion) {
       return { success: true, version: tagVersion };
     }
-  } catch {
-    // Network/API error — fall through to SKILL.md fallback
+  } catch (err) {
+    tagError = err;
   }
 
   // Fallback: fetch raw SKILL.md from GitHub (only for non-beta, as SKILL.md has no prerelease info)
@@ -105,13 +107,21 @@ function getLatestVersion(component, repo, { beta = false } = {}) {
           return { success: true, version: versionMatch[1].trim() };
         }
       }
-      return { success: false, error: 'Version not found in remote SKILL.md' };
+      if (!tagError) return { success: false, error: 'Version not found in remote SKILL.md' };
     } catch (err) {
-      return { success: false, error: `Cannot fetch remote: ${sanitizeError(err.message)}` };
+      return remoteVersionFailure(tagError || err);
     }
   }
 
-  return { success: false, error: 'No release tags found' };
+  return tagError ? remoteVersionFailure(tagError) : { success: false, error: 'No release tags found' };
+}
+
+function remoteVersionFailure(err) {
+  return {
+    success: false,
+    ...(err instanceof UpstreamPrivateRepoError ? { errorCode: err.code } : {}),
+    error: `Cannot fetch remote: ${formatComponentSourceError(sanitizeError(err.message), err.code)}`,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -155,7 +165,7 @@ export function checkForUpdates(component, { beta = false } = {}) {
   if (!latest.success) {
     return {
       success: false,
-      error: 'remote_version_failed',
+      error: latest.errorCode || 'remote_version_failed',
       message: `Cannot determine latest version: ${latest.error}`,
     };
   }
@@ -226,7 +236,7 @@ export function downloadToTemp(repo, version, branch) {
     const branchResult = downloadBranch(repo, branch, tempDir);
     if (!branchResult.success) {
       removeOwnedTree(base, tempDir);
-      return { success: false, error: branchResult.error };
+      return branchResult;
     }
     return { success: true, tempDir, source: fetchedSource(branchResult) };
   }
@@ -237,7 +247,7 @@ export function downloadToTemp(repo, version, branch) {
     const branchResult = downloadBranch(repo, 'main', tempDir);
     if (!branchResult.success) {
       removeOwnedTree(base, tempDir);
-      return { success: false, error: result.error };
+      return branchResult.errorCode && !result.errorCode ? branchResult : result;
     }
     return { success: true, tempDir, source: fetchedSource(branchResult) };
   }

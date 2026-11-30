@@ -11,7 +11,7 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 import { getGitHubToken, sanitizeError, withRateLimitRetrySync } from './github.js';
 import { githubUrl, getUpstreamSnapshot } from './upstreams.js';
-import { githubRequestSync } from './github-http.js';
+import { githubRequestSync, UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree } from './fs-utils.js';
 import { parseSkillMd } from './skill.js';
 
@@ -165,6 +165,7 @@ export function downloadArchive(repo, version, destDir) {
     return {
       success: false,
       extractedDir: null,
+      ...(err instanceof UpstreamPrivateRepoError ? { errorCode: err.code } : {}),
       error: `Failed to download ${repo}@${tag}: ${sanitizeError(err.message)}`,
     };
   }
@@ -322,6 +323,7 @@ export function downloadBranch(repo, branch, destDir) {
     return {
       success: false,
       extractedDir: null,
+      ...(err instanceof UpstreamPrivateRepoError ? { errorCode: err.code } : {}),
       error: `Failed to download ${repo}@${branch}: ${sanitizeError(err.message)}`,
     };
   }

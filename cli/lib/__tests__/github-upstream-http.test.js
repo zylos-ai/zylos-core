@@ -64,6 +64,25 @@ for (const [name, request] of [['sync', githubRequestSync], ['async', githubRequ
     assert(calls().every(call => call.args[0] === '-q' && !call.args.includes('-fsSL')));
   });
 
+  test(`${name}: only tokenless 404s through a custom route get the private-repository diagnosis`, async t => {
+    const mirror = 'https://mirror.test/file';
+    const direct = 'https://api.github.com/file';
+    const unavailable = 'https://mirror.test/unavailable';
+    fixture(t, { [mirror]: { status: 404 }, [direct]: { status: 404 }, [unavailable]: { status: 503 } });
+    const options = {
+      token: 'secret',
+      snapshot: { selectedBy: 'cli', trust: { forwardGitHubToken: true, allowedHosts: ['mirror.test'] } },
+    };
+    const invoke = (url, options) => async () => request(url, options);
+    await assert.rejects(invoke(mirror, { token: 'secret', snapshot: { selectedBy: 'cli' } }), {
+      code: 'upstream_private_repo_unreachable',
+    });
+    const generic = err => err.code !== 'upstream_private_repo_unreachable' && /returned error/.test(err.message);
+    await assert.rejects(invoke(mirror, options), generic);
+    await assert.rejects(invoke(direct), generic);
+    await assert.rejects(invoke(unavailable), generic);
+  });
+
   test(`${name}: public requests never acquire token; plaintext never receives token`, async t => {
     const calls = fixture(t, {
       'https://mirror.test/file': { body: 'ok' }, 'http://127.0.0.1:1234/file': { body: 'local' },

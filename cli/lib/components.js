@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
 import { loadRegistry, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
+import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
 import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
 
 /**
@@ -50,6 +51,11 @@ export function recordedSource(source, acquired = {}) {
  */
 export function saveComponents(components) {
   fs.writeFileSync(COMPONENTS_FILE, JSON.stringify(components, null, 2));
+}
+
+export function formatComponentSourceError(message, code) {
+  if (code !== UPSTREAM_PRIVATE_REPO_UNREACHABLE) return message;
+  return `${message} You can also install the component from a local directory or archive.`;
 }
 
 /**
@@ -111,7 +117,11 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     try {
       return { version: fetchLatestTag(repo) || null, fetchError: null };
     } catch (err) {
-      return { version: null, fetchError: err.message };
+      return {
+        version: null,
+        fetchError: formatComponentSourceError(err.message, err.code),
+        ...(err instanceof UpstreamPrivateRepoError ? { fetchErrorCode: err.code } : {}),
+      };
     }
   }
 
@@ -190,6 +200,7 @@ function resolveGitHubTarget({
     repo,
     version: resolvedVersion,
     fetchError: tag.fetchError,
+    ...(tag.fetchErrorCode ? { fetchErrorCode: tag.fetchErrorCode } : {}),
     isThirdParty,
     source: ref ? {
       type: 'github-release',

@@ -21,7 +21,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
-import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask } from '../lib/components.js';
+import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
@@ -263,9 +263,9 @@ export async function addComponent(args) {
       }
       if (resolved.isThirdParty) reply += '\nWarning: Third-party component';
       if (fetchFailed) {
-        output.error = 'fetch_failed';
+        output.error = resolved.fetchErrorCode || 'fetch_failed';
         output.message = resolved.fetchError;
-        reply += `\n\nCould not check for releases: ${resolved.fetchError}\nUse "add ${resolved.name} --branch main" to install from branch.`;
+        reply += `\n\nCould not check for releases: ${resolved.fetchError}`;
       } else if (noRelease) {
         output.error = 'no_release';
         output.message = `No release found for ${resolved.name}`;
@@ -298,7 +298,6 @@ export async function addComponent(args) {
       if (regInfo.type) console.log(`${heading('Type:')} ${regInfo.type}`);
       if (fetchFailed) {
         console.log(`\n${error(`Could not check for releases: ${resolved.fetchError}`)}`);
-        console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from a branch.`));
       } else if (noRelease) {
         console.log(`\n${warn('No release found for this component.')}`);
         console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from a branch.`));
@@ -385,19 +384,19 @@ export async function addComponent(args) {
   let downloadResult;
   if (!resolved.source) {
     // No release tag found and no --branch specified
-    const errType = resolved.fetchError ? 'fetch_failed' : 'no_release';
+    const errType = resolved.fetchError ? (resolved.fetchErrorCode || 'fetch_failed') : 'no_release';
     const errMsg = resolved.fetchError
       ? `Could not check for releases: ${resolved.fetchError}`
       : `No release found for ${resolved.name}.`;
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: resolved.name, success: false,
-        error: errType, message: `${errMsg} Use --branch to install from a branch.`,
-        reply: `${errMsg} Use "add ${resolved.name} --branch main" to install from the main branch.`,
+        error: errType, message: resolved.fetchError ? errMsg : `${errMsg} Use --branch to install from a branch.`,
+        reply: resolved.fetchError ? errMsg : `${errMsg} Use "add ${resolved.name} --branch main" to install from the main branch.`,
       }, null, 2));
     } else {
       console.error(error(errMsg));
-      console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from the main branch.`));
+      if (!resolved.fetchError) console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from the main branch.`));
     }
     process.exit(1);
   }
@@ -406,14 +405,15 @@ export async function addComponent(args) {
   downloadResult = acquireSource(resolved.acquisition || resolved.source, skillDir);
 
   if (!downloadResult.success) {
+    const message = formatComponentSourceError(downloadResult.error, downloadResult.errorCode);
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: resolved.name, success: false,
-        error: 'download_failed', message: `Download failed: ${downloadResult.error}`,
-        reply: `Failed to download ${resolved.name}: ${downloadResult.error}`,
+        error: downloadResult.errorCode || 'download_failed', message: `Download failed: ${message}`,
+        reply: `Failed to download ${resolved.name}: ${message}`,
       }, null, 2));
     } else {
-      console.error(error(`Download failed: ${downloadResult.error}`));
+      console.error(error(`Download failed: ${message}`));
     }
     cleanup(skillDir);
     process.exit(1);

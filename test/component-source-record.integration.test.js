@@ -121,7 +121,18 @@ const url = new URL(args.at(-1));
 fs.appendFileSync(process.env.FAKE_CURL_LOG, url.href + '\\n');
 const output = args.indexOf('-o') === -1 ? null : args[args.indexOf('-o') + 1];
 const prefix = '/' + process.env.FAKE_REPO;
+const hi = args.indexOf('-D');
+const responseStatus = status => {
+  if (hi >= 0) fs.writeFileSync(args[hi + 1], 'HTTP/1.1 ' + status + ' Fixture\\r\\n\\r\\n');
+};
+if (process.env.FAKE_GITHUB_ERROR && (url.pathname.includes(prefix + '/'))) {
+  const status = url.pathname.endsWith('/tags') ? process.env.FAKE_GITHUB_ERROR : '404';
+  responseStatus(status);
+  process.stderr.write('curl: (22) The requested URL returned error: ' + status);
+  process.exit(22);
+}
 if (url.pathname === '/repos' + prefix + '/tags') {
+  responseStatus(200);
   const page = Number(url.searchParams.get('page') || 1);
   const tags = page === 1 ? process.env.FAKE_TAGS.split(',').filter(Boolean).map(name => ({ name })) : [];
   process.stdout.write(JSON.stringify(tags));
@@ -132,9 +143,11 @@ const archive = url.pathname.startsWith(prefix + '/archive/refs/') && url.pathna
   : null;
 const file = archive && path.join(process.env.FAKE_ARCHIVES, archive + '.tar.gz');
 if (file && output && !process.env.FAKE_MISSING.split(',').includes(archive) && fs.existsSync(file)) {
+  responseStatus(200);
   fs.copyFileSync(file, output);
   process.exit(0);
 }
+responseStatus(404);
 process.stderr.write('curl: (22) The requested URL returned error: 404\\n');
 process.exit(22);
 `);
@@ -164,10 +177,10 @@ process.exit(22);
     assert.ok(env[key].startsWith(root + path.sep), `${key} must be inside the test directory: ${env[key]}`);
   }
 
-  const run = (args, { tags = [], missing = [] } = {}) => {
+  const run = (args, { tags = [], missing = [], extraEnv = {} } = {}) => {
     const result = spawnSync(process.execPath, [CLI, ...args], {
       cwd: root,
-      env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(',') },
+      env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(','), ...extraEnv },
       encoding: 'utf8',
       timeout: CLI_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -239,4 +252,81 @@ describe('components.json records where the installed code came from', () => {
     assert.deepEqual(host.record().source, githubSource('v2.0.0', 'tag', upstream.commits['v2.0.0']));
   });
 
+});
+
+// Boundary: GitHub diagnostics, advice scope and exit status through the real
+// component commands and Core self-check. Run for changes to those contracts,
+// GitHub transport or routing precedence. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('GitHub diagnostics preserve command exit status and scope installation advice to components', () => {
+  const host = makeHost();
+  host.ok(['add', `${REPO}@1.0.0`, '--json']);
+  const profile = path.join(host.root, 'profile.json');
+  fs.writeFileSync(profile, JSON.stringify({
+    schemaVersion: 1, revision: 'fixture', providers: { github: {
+      apiBase: 'https://mirror.example.test/', rawBase: 'https://mirror.example.test/',
+      downloadBase: 'https://mirror.example.test/',
+    } },
+  }));
+  const installedComponents = path.join(host.zylosDir, '.zylos');
+  fs.writeFileSync(path.join(installedComponents, 'upstreams.json'), JSON.stringify({
+    schemaVersion: 1, source: { type: 'local', path: profile },
+  }));
+  const run = (args, expectedStatus, options = {}) => {
+    const result = host.run([...args, '--json'], {
+      ...options, extraEnv: { FAKE_GITHUB_ERROR: '404', ZYLOS_GH_RETRY_DELAY_MS: '', ...options.extraEnv },
+    });
+    assert.equal(result.status, expectedStatus, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const failure = (args, extraEnv) => run(args, 1, { extraEnv });
+  const privateRepoCode = 'upstream_private_repo_unreachable';
+  const componentAdvice = /--upstream-config direct.*local directory or archive/;
+
+  // Resolve an uninstalled name so add reaches release lookup and download paths.
+  const add = ['add', 'other/zylos-private-fixture'];
+  const privateEnv = { FAKE_REPO: 'other/zylos-private-fixture' };
+  const direct = failure([...add, '--upstream-config', 'direct'], privateEnv);
+  assert.equal(direct.error, 'fetch_failed');
+  assert.doesNotMatch(direct.reply, /--branch/);
+  for (const [args, env, selectedBy] of [
+    [[...add, '--upstream-config', profile], { ZYLOS_UPSTREAM_CONFIG: 'direct' }, /selected by --upstream-config/],
+    [add, { ZYLOS_UPSTREAM_CONFIG: profile }, /selected by ZYLOS_UPSTREAM_CONFIG/],
+    [[...add, '--branch', 'main'], {}, /saved upstream set/],
+  ]) {
+    const result = failure(args, { ...privateEnv, ...env });
+    assert.equal(result.error, privateRepoCode);
+    assert.match(result.message, selectedBy);
+    assert.match(result.message, /https:\/\/mirror\.example\.test/);
+    assert.match(result.message, componentAdvice);
+    assert.doesNotMatch(result.reply, /--branch/);
+  }
+
+  const addPreview = run([...add, '--check'], 0, { extraEnv: privateEnv });
+  assert.equal(addPreview.error, privateRepoCode);
+  assert.match(addPreview.message, componentAdvice);
+  assert.equal(run([...add, '--check', '--upstream-config', 'direct'], 0, { extraEnv: privateEnv }).error, 'fetch_failed');
+
+  const upgrade = ['upgrade', NAME];
+  for (const flags of [['--check'], ['--yes'], ['--yes', '--branch', 'missing']]) {
+    const result = failure([...upgrade, ...flags]);
+    assert.equal(result.error, privateRepoCode);
+    assert.match(result.message, componentAdvice);
+  }
+  const branchPreview = run([...upgrade, '--check', '--branch', 'missing'], 0);
+  assert.equal(branchPreview.error, privateRepoCode);
+  const releasePreview = run([...upgrade, '--check'], 0, {
+    tags: ['v2.0.0'], missing: ['tags/v2.0.0', 'heads/main'], extraEnv: { FAKE_GITHUB_ERROR: '' },
+  });
+  assert.equal(releasePreview.hasUpdate, true);
+
+  const core = failure(['upgrade', '--self', '--check', '--branch', 'missing', '--upstream-config', profile], {
+    FAKE_REPO: 'zylos-ai/zylos-core',
+  });
+  assert.match(core.message, /--upstream-config direct/);
+  assert.doesNotMatch(core.message, /local directory or archive/);
+  const tagFailure = failure([...upgrade, '--check'], { FAKE_GITHUB_ERROR: '503' });
+  assert.equal(tagFailure.error, 'remote_version_failed');
+  assert.match(tagFailure.message, /503/);
 });

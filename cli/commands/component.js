@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { loadRegistry } from '../lib/registry.js';
-import { loadComponents, recordedSource, saveComponents } from '../lib/components.js';
+import { formatComponentSourceError, loadComponents, recordedSource, saveComponents } from '../lib/components.js';
 import { checkForUpdates, getLocalSourceUpgradeError, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
 import {
   checkForCoreUpdates,
@@ -725,12 +725,16 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       dlResult = { success: false, error: err.message };
     }
     if (!dlResult.success) {
+      const message = formatComponentSourceError(dlResult.error, dlResult.errorCode);
       if (jsonOutput) {
-        const errOutput = { action: 'upgrade', component, success: false, error: dlResult.error };
-        errOutput.reply = formatC4Reply('error', { message: dlResult.error });
+        const errOutput = {
+          action: 'upgrade', component, success: false, error: dlResult.errorCode || dlResult.error,
+          ...(dlResult.errorCode ? { message } : {}),
+        };
+        errOutput.reply = formatC4Reply('error', { message });
         console.log(JSON.stringify(errOutput, null, 2));
       } else {
-        console.error(`Error: ${dlResult.error}`);
+        console.error(`Error: ${message}`);
       }
       return false;
     }
