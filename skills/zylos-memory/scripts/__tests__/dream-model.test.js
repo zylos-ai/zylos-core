@@ -8,6 +8,8 @@ import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { dreamSettingUpdate } from '../../../../cli/lib/dream-settings.js';
 import { evaluateConfigUpdate } from '../../../../cli/lib/config-store.js';
 
+// Exercises the real launcher and adapter with a stand-in runtime. Run for
+// launch configuration or memory server binding changes; skip for memory content changes.
 test('a saved dream model and effort reach only their own runtime launch, and unset restores the default', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-model-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -34,13 +36,16 @@ process.stdin.on('end', () => {
   for (const name of Object.keys(saved)) process.env[name] = program;
 
   const runtimes = Object.fromEntries(await Promise.all(['claude', 'codex', 'agy'].map(async id => [id, await getRuntime(id)])));
-  // The model and effort arguments of one real dream call on the configured runtime.
-  async function launch(config) {
+  async function launchArgs(config, options = {}) {
     fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify(config));
     fs.rmSync(log, { force: true });
     const model = await createDreamModel(root, JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json'), 'utf8')));
-    assert.equal(await model({ stage: 'stage1', instructions: 'System prompt', input: 'Dream input' }), 'ok');
+    assert.equal(await model({ stage: 'stage1', instructions: 'System prompt', input: 'Dream input', ...options }), 'ok');
     const [args] = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    return args;
+  }
+  async function launch(config) {
+    const args = await launchArgs(config);
     const after = flag => args[args.indexOf(flag) + 1];
     return { claude: () => [after('--model'), after('--effort')],
       codex: () => [after('-m'), args.find(arg => arg.startsWith('model_reasoning_effort='))],
@@ -66,4 +71,9 @@ process.stdin.on('end', () => {
   config = save(config, 'claude', 'effort', null);
   assert.deepEqual(await launch(config), defaults.claude);
   assert.deepEqual(await launch({ ...config, runtime: 'codex' }), ['gpt-6.1-terra', 'model_reasoning_effort="xhigh"']);
+
+  const token = 'a1'.repeat(16);
+  const args = await launchArgs(config, { stage: 'stage2', tools: true, token });
+  const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
+  assert.equal(mcpServers.dream.env.ZYLOS_MEMORY_DREAM_TOKEN, token);
 });
