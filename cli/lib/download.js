@@ -368,7 +368,13 @@ export function resolveLocalPath(localPath) {
 
 function readLocalMetadata(componentDir, fallbackName) {
   const frontmatter = parseSkillMd(componentDir)?.frontmatter || {};
-  const name = normalizeLocalComponentName(frontmatter.name || fallbackName);
+  return {
+    name: normalizeLocalComponentName(frontmatter.name || fallbackName),
+    version: readComponentVersion(componentDir, frontmatter),
+  };
+}
+
+export function readComponentVersion(componentDir, frontmatter = parseSkillMd(componentDir)?.frontmatter || {}) {
   let version = frontmatter.version == null ? null : String(frontmatter.version).trim();
   if (!version) {
     try {
@@ -385,7 +391,7 @@ function readLocalMetadata(componentDir, fallbackName) {
       version = null;
     }
   }
-  return { name, version };
+  return version;
 }
 
 function normalizeLocalComponentName(value) {

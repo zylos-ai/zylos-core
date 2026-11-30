@@ -419,6 +419,16 @@ zylos list                    # 列出已安装组件
 zylos search [keyword]        # 搜索组件注册表
 ```
 
+对于从本地目录或压缩包安装的组件，`zylos upgrade <component>` 会检查原路径。
+要更换路径，可直接将新目录或压缩包作为升级目标，例如
+`zylos upgrade ./build/component.tar.gz --yes`。
+安装包的组件名必须与已安装的组件名一致，且版本必须更高。
+通过 GitHub 安装的官方组件继续使用其官方来源。
+
+`zylos upgrade --all --yes --json` 会执行批量升级，并输出一份 JSON 结果。
+版本无法读取或比较的组件会标为跳过。
+检查或升级失败会按组件报告，其余组件仍会继续升级。
+
 ---
 
 ### 上游路由
