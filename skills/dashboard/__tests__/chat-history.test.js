@@ -118,6 +118,29 @@ test('mine requires the Dashboard namespace binding and exact local endpoint rou
 // Real Dashboard name/pin data and private C4. Run for list search, pin or
 // keyset scope changes. The same isolated fixture owns both databases.
 
+test('pinned Mine conversations follow activity time after Origin', t => {
+  const { add, history, store } = fixture(t, true, () => 'multi');
+  history.conversations = new ChatConversations({ store });
+  const a = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };
+  const b = { channel: 'dashboard', endpoint_id: 'b', session_group: 'dash-owned:b' };
+  const aId = groupId(a.session_group);
+  const bId = groupId(b.session_group);
+  const ordinaryId = groupId('dash-owned:ordinary');
+  add({ ...originAddress, id: 1 });
+  add({ ...a, id: 2, timestamp: '2026-01-01 12:01:00' });
+  history.replacePins([aId]);
+  add({ ...b, id: 3, timestamp: '2026-01-01 12:02:00' });
+  history.replacePins([aId, bId]);
+  add({ id: 4, channel: 'dashboard', endpoint_id: 'ordinary', session_group: 'dash-owned:ordinary',
+    timestamp: '2026-01-01 12:05:00' });
+
+  const firstPageIds = () => history.list({ limit: 1 }).items.map(row => row.id);
+  const before = firstPageIds();
+  add({ ...a, id: 5, timestamp: '2026-01-01 12:03:00' });
+  assert.deepEqual(firstPageIds(), [ORIGIN_ID, aId, bId, ordinaryId]);
+  assert.deepEqual(before, [ORIGIN_ID, bId, aId, ordinaryId]);
+});
+
 test('Dashboard history quotes replies to earlier owner messages', t => {
   const { add, history } = fixture(t);
   const dialog = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };

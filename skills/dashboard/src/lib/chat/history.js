@@ -299,7 +299,7 @@ export class ChatHistory {
         // The existing draft source pages its own timestamp index.
         const slots = page.limit;
         if (tab === 'mine' && this.conversations) rows.push(...this._drafts(slots + 1, after, search, unnamed));
-        pinned.sort((a, b) => (a.pinOrder ?? -1) - (b.pinOrder ?? -1));
+        pinned.sort((a, b) => Number(Boolean(b.origin)) - Number(Boolean(a.origin)) || compareRows(a, b));
         rows.sort(compareRows);
         const items = [...pinned, ...rows.slice(0, slots)].map(row => {
           if (row.draft) return { ...row, unreadCount: 0 };
