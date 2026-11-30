@@ -65,9 +65,11 @@ export function printStep(step) {
   }
 }
 
-function formatUpgradeTarget(component, sourceTarget, branch) {
+function formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply = false }) {
   const target = sourceTarget ? shellQuote(sourceTarget) : component;
-  return branch ? `${target} --branch ${shellQuote(branch)}` : target;
+  if (branch) return `${target} --branch ${shellQuote(branch)}`;
+  if (beta) return `${target} ${forReply ? 'beta' : '--beta'}`;
+  return target;
 }
 
 /**
@@ -77,7 +79,7 @@ function formatUpgradeTarget(component, sourceTarget, branch) {
 export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
-      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch } = data;
+      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch, beta } = data;
       if (!hasUpdate) return `${component} is up to date (v${current})`;
       let r = `${component}: ${current} -> ${latest}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -93,7 +95,8 @@ export function formatC4Reply(type, data) {
         }
         r += `\nRecommendation: ${evaluation.recommendation}`;
       }
-      r += `\n\nReply "upgrade ${formatUpgradeTarget(component, sourceTarget, branch)} confirm" to proceed.`;
+      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply: true });
+      r += `\n\nReply "upgrade ${upgradeTarget} confirm" to proceed.`;
       return r;
     }
     case 'self-check': {
@@ -626,7 +629,9 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (changelog) output.changelog = changelog;
     if (localChanges) output.localChanges = localChanges;
     if (evalResult) output.evaluation = evalResult;
-    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch });
+    output.reply = formatC4Reply('check', {
+      component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta,
+    });
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
@@ -659,7 +664,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
-      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, branch);
+      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta });
       console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {
       // --branch specified but branch version matches installed version
