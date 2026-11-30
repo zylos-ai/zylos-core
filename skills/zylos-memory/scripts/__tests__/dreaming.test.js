@@ -202,10 +202,6 @@ test('a completed dream queues the rule review for Origin and publishes the diar
     message(96383, '<smart-mode>omit this</smart-mode>Owner message about fixtures'),
     message(96384, 'Another source ' + '😀'.repeat(4000)),
   ])]);
-  write('ZYLOS.md', 'Existing rules\n- Rule from c4 96383\n');
-  write('memory/session-groups/origin/rules.md', '- Group rule from c4 96383\n');
-  write('memory/reference/preferences.md', '- Preference from C4 #96383\n');
-  write('.claude/skills/example/SKILL.md', '- Skill rule from c4 96383\n');
   const relative = 'reference/projects/malformed.md';
   const legacyLog = '# Work log\n\nLate entry after the previous snapshot.';
   const diary = '# Day\n' + 'd'.repeat(25 * 1024);
@@ -256,7 +252,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
   const { askOwnerVia, candidates } = JSON.parse(read(materialPath));
   assert.deepEqual(askOwnerVia, { channel: 'telegram', endpoint: 'fixture:owner' });
-  const route = { root, candidates: rules, extracted: [], conversations: [] };
+  const route = { candidates: rules, extracted: [], conversations: [] };
   assert.equal(ruleReviewMaterial(route).askOwnerVia, null);
   assert.deepEqual(ruleReviewMaterial({ ...route, alertTarget: 'default' }).askOwnerVia,
     { channel: 'dashboard', endpoint: 'origin' });
@@ -269,21 +265,15 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.deepEqual(first.originalMessages, [
     { id: 96383, group: 'origin', direction: 'out', text: 'Owner message about fixtures', truncated: false },
   ]);
-  assert.deepEqual(first.matchingRuleLines, [
-    { file: 'ZYLOS.md', line: 2, text: '- Rule from c4 96383' },
-    { file: 'memory/session-groups/origin/rules.md', line: 1, text: '- Group rule from c4 96383' },
-    { file: 'memory/reference/preferences.md', line: 1, text: '- Preference from C4 #96383' },
-    { file: '.claude/skills/example/SKILL.md', line: 1, text: '- Skill rule from c4 96383' },
-  ]);
+  assert.equal(Object.hasOwn(first, 'matchingRuleLines'), false);
   assert.equal(second.text, rules[1].text);
   assert.equal(second.originalMessages[0].id, 96384);
   assert.equal(second.originalMessages[0].truncated, true);
   assert.equal([...second.originalMessages[0].text].length, 4000);
-  assert.equal(second.matchingRuleLines, 'none');
+  assert.equal(Object.hasOwn(second, 'matchingRuleLines'), false);
 });
 
-test('rule citations require integer arrays and are restricted to the extracted group input', t => {
-  const { root } = fixture(t);
+test('rule citations require integer arrays and are restricted to the extracted group input', () => {
   const entry = ruleItem('Care for fixtures', 'Owner conversation', [1, 2, 999]);
   const groups = [{ group: 'origin', summary: 'Rule', items: [entry] },
     { group: 'chat:peer', summary: 'Other conversation', items: [] }];
@@ -299,7 +289,7 @@ test('rule citations require integer arrays and are restricted to the extracted 
   assert.deepEqual(extracted[0].items[0].c4_ids, [1]);
   const { rule_candidates } = parseDreamResult('stage2', merge(candidate));
   const other = { id: 2, get content() { assert.fail('read a message from another group'); } };
-  const { candidates: [review] } = ruleReviewMaterial({ root, candidates: rule_candidates, extracted,
+  const { candidates: [review] } = ruleReviewMaterial({ candidates: rule_candidates, extracted,
     conversations: [raw('origin', [message(1, 'Allowed evidence')]), raw('chat:peer', [other])],
   });
   assert.deepEqual(review.c4_ids, [1]);
@@ -480,12 +470,29 @@ test('first-stage schema accepts work, agent and owner items and rejects missing
   assert.throws(() => parse([{ ...owner, source: undefined }]), /source/);
 });
 
-test('a reusable work lesson contributes to both project pages and rule review', t => {
-  const { root } = fixture(t);
+test('stage two receives reusable work lessons and the full text of available rule files', t => {
+  const { root, write } = fixture(t);
   const lesson = { ...ruleItem('Check the final fixture', 'C4 #1', [1]), from: 'other' };
-  const input = stageTwoInput(root, '2026-11-27', [{ group: 'origin', summary: 'Verified a fixture', items: [lesson] }]);
+  const entries = [{ group: 'origin', summary: 'Verified a fixture', items: [lesson] }];
+  const input = stageTwoInput(root, '2026-11-27', entries);
   assert.match(input, /^- \[project\] Fixtures: Check the final fixture \(C4 #1\)$/m);
   assert.match(input, /^- \[rule, from=other\] Fixtures: Check the final fixture \(C4 #1\) c4_ids: \[1\]$/m);
+  assert.doesNotMatch(input, /## Existing rules|ZYLOS\.md/);
+
+  const files = {
+    'ZYLOS.md': 'Global rule heading\n\n- Check fixture scope.\n- Keep the source.  \n',
+    'memory/session-groups/origin/rules.md': 'Origin rules\n\n- Check local fixture paths.\n',
+    'memory/session-groups/chat:peer/rules.md': 'Peer rules\n\n- Check peer fixtures.\n',
+  };
+  for (const [file, content] of Object.entries(files)) write(file, content);
+  write('memory/session-groups/chat:unconfigured/handoff.md', 'A handoff outside the rules.');
+  write('memory/reference/preferences.md', 'A preference to search through memory tools.');
+  const withRules = stageTwoInput(root, '2026-11-27', entries);
+  assert.ok(withRules.includes('## Existing rules'));
+  for (const [file, content] of Object.entries(files)) {
+    assert.ok(withRules.includes(`### ${file}\n${content}`), file);
+  }
+  assert.doesNotMatch(withRules, /chat:unconfigured|A handoff outside the rules|A preference to search/);
 });
 
 test('corrections commit after coverage, prune older dates and review types observed on a new second date', async t => {

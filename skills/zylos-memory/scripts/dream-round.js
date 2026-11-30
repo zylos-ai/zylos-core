@@ -170,7 +170,7 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     const file = path.resolve(directory, 'rule-review.json');
     await mutate(() => {
       if (review) {
-        const material = ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget,
+        const material = ruleReviewMaterial({ candidates, extracted, conversations, alertTarget,
           personalityCandidates: personality_candidates, skipOwnerApproval });
         publishReferenceFile(file, JSON.stringify(material, null, 2) + '\n');
       }
