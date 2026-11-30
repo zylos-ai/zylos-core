@@ -57,6 +57,8 @@ const originAddressMessages = `c.direction IN ('in','out') AND ${originAddress}`
 const listScope = tab => tab === 'mine' ? dashboardListAddress(false) : "c.channel<>'dashboard'";
 
 const grouped = "c.session_group NOT IN ('', 'origin', '*')";
+const conversationVisibility = (tab, group) => tab === 'external' && group
+  ? `(${visible} OR (${grouped} AND ${tabGroupScope(tab)} AND ${messageVisible}))` : visible;
 const compareRows = (a, b) => b.stamp - a.stamp || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
 const matchesSearch = (row, search) => [row.display_name, row.session_group]
   .some(value => typeof value === 'string' && value.toLowerCase().includes(search));
@@ -217,7 +219,8 @@ export class ChatHistory {
         const { where, parameters } = this._range(tab, id);
         // The committed fence remains visible until Core finishes deletion.
         // Check it together with existence while holding the Dashboard writer lock.
-        const eligible = this._query(`SELECT 1 FROM ${groupIndex} WHERE ${grouped} AND ${tabGroupScope(tab)} AND ${visible} AND ${where}
+        const eligible = this._query(`SELECT 1 FROM ${groupIndex}
+          WHERE ${grouped} AND ${tabGroupScope(tab)} AND ${conversationVisibility(tab, parameters.group)} AND ${where}
           AND NOT EXISTS (SELECT 1 FROM drain_fences f WHERE f.session_group=c.session_group AND f.reason='delete')
           LIMIT 1`, parameters)[0];
         if (!eligible) throw fail('invalid_chat_pin');
@@ -422,8 +425,7 @@ export class ChatHistory {
     const range = this._range(tab, id);
     // The Origin conversation exists without messages; it is empty, not missing.
     if (range.origin) return range;
-    const eligible = tab === 'external' && range.parameters.group
-      ? `(${visible} OR (${grouped} AND ${tabGroupScope(tab)} AND ${messageVisible}))` : visible;
+    const eligible = conversationVisibility(tab, range.parameters.group);
     const row = this._query(`SELECT c.id FROM conversations c WHERE ${eligible} AND ${range.where} LIMIT 1`, range.parameters)[0];
     if (!row) throw fail('chat_conversation_not_found', 404);
     return range;

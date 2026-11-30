@@ -102,7 +102,8 @@ function collect(history, tab, limit = 2, expectedCount) {
 // changes; UI styling may skip. No runtime, socket or child is started.
 
 test('an internal-only session group is an external conversation', t => {
-  const { add, db, history } = fixture(t);
+  const { add, db, history, store } = fixture(t, true);
+  history.conversations = new ChatConversations({ store });
   const group = 'computer-remote';
   const peer = 'tg:dispatcher';
   const latestTime = '2026-01-01 12:01:00';
@@ -117,6 +118,8 @@ test('an internal-only session group is an external conversation', t => {
     [[id, stamp, 'Thanks', 'in']]);
   assert.deepEqual(history.messages(id, { tab: 'external' }).items.map(row => [row.direction, row.internal.content]),
     [['out', 'Work completed'], ['in', 'Thanks']]);
+  assert.deepEqual(history.replacePins([id], 'external'), [id]);
+  assert.equal(history.list({ tab: 'external' }).items[0].pinOrder, 0);
 });
 
 test('mine requires the Dashboard namespace binding and exact local endpoint routing', t => {
