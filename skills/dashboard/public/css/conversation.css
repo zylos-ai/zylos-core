@@ -1381,6 +1381,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   order: 1; flex: 1 1 0; margin: 0; align-self: flex-start;
 }
 .conversation-page :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent) > .chat-question-description > .chat-block-title + .chat-block-text { margin-top: 4px; }
+.conversation-page .chat-block-choice > .chat-question-description > .chat-block-title + .chat-block-text { white-space: pre-line; }
 .conversation-page .chat-question { border-top: 0; padding-top: 0; margin-top: 0; }
 
 .conversation-page .chat-question .chat-error { padding: 8px 12px; font-size: var(--fs-small); line-height: var(--lh-caption); }
