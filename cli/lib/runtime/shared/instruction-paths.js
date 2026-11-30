@@ -31,8 +31,8 @@ export function readUserInstructionFile(file) {
   }
 }
 
-/** Publish bytes without replacing a destination that another writer created. */
-export function createUserInstructionFile(userPath, bytes) {
+/** Stage complete bytes before publishing a private instruction file. */
+function writeUserInstructionFile(userPath, bytes, { replace = false } = {}) {
   const dir = path.dirname(userPath);
   const created = fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!fs.lstatSync(dir).isDirectory()) throw new Error(`Expected instruction directory: ${dir}`);
@@ -45,13 +45,16 @@ export function createUserInstructionFile(userPath, bytes) {
     } finally {
       fs.closeSync(fd);
     }
-    try { fs.linkSync(temporary, userPath); }
+    try {
+      if (replace) fs.renameSync(temporary, userPath);
+      else fs.linkSync(temporary, userPath);
+    }
     catch (error) {
       if (error.code === 'EEXIST') return false;
       throw error;
     }
   } finally {
-    fs.unlinkSync(temporary);
+    try { fs.unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   syncDirectory(dir);
   if (created) syncDirectory(path.dirname(dir));
@@ -63,18 +66,32 @@ function syncDirectory(directory) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-export function relocateLegacyUserInstructions(zylosDir) {
-  const { userPath } = instructionAssetPaths({ zylosDir });
-  if (readUserInstructionFile(userPath) !== null) return false;
+/** Keep the root file until upgrade has published its generated instructions. */
+export function relocateLegacyUserInstructions(zylosDir, { retainLegacy = false, convertedLegacy = null } = {}) {
   const legacyPath = legacyUserInstructionPath(zylosDir);
   const bytes = readUserInstructionFile(legacyPath);
-  if (bytes === null || !createUserInstructionFile(userPath, bytes)) return false;
-  // A concurrent edit to the original still belongs to the owner.
-  if (readUserInstructionFile(legacyPath)?.equals(bytes)) {
+  if (bytes === null) return false;
+  const { userPath } = instructionAssetPaths({ zylosDir });
+  const current = readUserInstructionFile(userPath);
+  const changed = current === null || !bytes.equals(current);
+  const needsWrite = changed && !convertedLegacy?.equals(bytes);
+
+  if (needsWrite) {
+    if (current !== null) {
+      // Use the next available second when more than one backup falls in the same second.
+      for (let time = Date.now(); ; time += 1000) {
+        const stamp = new Date(time).toISOString().slice(0, 19).replaceAll(/[-:]/g, '').replace('T', '-');
+        if (writeUserInstructionFile(`${userPath}.bak-${stamp}`, current)) break;
+      }
+    }
+    writeUserInstructionFile(userPath, bytes, { replace: true });
+  }
+
+  if (!retainLegacy && readUserInstructionFile(legacyPath)?.equals(bytes)) {
     fs.unlinkSync(legacyPath);
     syncDirectory(path.dirname(legacyPath));
   }
-  return true;
+  return needsWrite;
 }
 
 export function instructionPathsFor({ template, output }, { zylosDir = ZYLOS_DIR } = {}) {

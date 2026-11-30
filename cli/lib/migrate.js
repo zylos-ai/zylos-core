@@ -36,9 +36,9 @@ export function migrateClaudeMdToZylosMd({
 } = {}) {
   const root = path.resolve(zylosDir);
   const claudePath = path.join(root, 'CLAUDE.md');
-  const { userPath: zylosPath, markerPath } = instructionAssetPaths({ zylosDir: root });
+  const { userPath: zylosPath } = instructionAssetPaths({ zylosDir: root });
 
-  if ([zylosPath, legacyUserInstructionPath(root), markerPath].some(file =>
+  if ([zylosPath, legacyUserInstructionPath(root)].some(file =>
     fs.lstatSync(file, { throwIfNoEntry: false })
   )) {
     return false;

@@ -37,7 +37,7 @@ Each shard has a per-shard budget (default 10,000 chars / ~2,200 estimated token
 | Who the agent is (personality, principles, assets) | `memory/identity.md` (agent-maintained) |
 | Working conventions consulted on demand | `memory/reference/preferences.md` |
 | Facts, history, work state | `memory/` (state, references, reference/, sessions) |
-| Cross-deployment behavior shipped to every install | `memory/ZYLOS.md` |
+| Cross-deployment behavior shipped to every install | `ZYLOS.md` core template |
 | Complex reusable task-triggered workflows | a skill |
 
 Ownership boundary: `memory/` is maintained by nightly memory dreaming and explicit memory edits. `custom-hooks/` is operator-placed configuration — the agent does not manage it, and writes here only when explicitly asked to make a rule permanent for every session.

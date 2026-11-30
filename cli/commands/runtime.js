@@ -222,10 +222,10 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       warnings.push(...selected.auth.overrideWarnings({ against: 'saved' }));
     }
     const name = runtimeDisplayName(target);
-    const { outputPath: file, userPath } = instructionPaths(target, { zylosDir: ZYLOS_DIR });
+    const { outputPath: file } = instructionPaths(target, { zylosDir: ZYLOS_DIR });
     try {
       // Old split layouts need both generated files and the startup hook refreshed.
-      if (!fs.existsSync(userPath) && (isSplitInstructionsActive() || fs.existsSync(legacyUserInstructionPath(ZYLOS_DIR)))) {
+      if (fs.existsSync(legacyUserInstructionPath(ZYLOS_DIR))) {
         refreshSplitInstructions({ zylosDir: ZYLOS_DIR });
         await syncRuntimeHooks({ zylosDir: ZYLOS_DIR });
       }

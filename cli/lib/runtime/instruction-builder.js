@@ -11,7 +11,7 @@ import {
   needsRebuild as leafNeedsRebuild,
   renderInstruction,
 } from './assembler.mjs';
-import { buildInstructionFor, createUserInstructionFile, instructionAssetPaths, instructionPathsFor,
+import { buildInstructionFor, instructionAssetPaths, instructionPathsFor,
   relocateLegacyUserInstructions, USER_INSTRUCTION_FILENAME } from './shared/instruction-paths.js';
 
 export { instructionAssetPaths };
@@ -500,9 +500,6 @@ export function refreshSplitInstructions({
     return { active: false, pendingMigration: true, markerPath: assets.markerPath };
   }
   const marker = JSON.parse(fs.readFileSync(assets.markerPath, 'utf8'));
-  if (!fs.existsSync(assets.userPath)) {
-    createUserInstructionFile(assets.userPath, fs.readFileSync(path.join(templatesDir, USER_INSTRUCTION_FILENAME)));
-  }
   const userContent = fs.readFileSync(assets.userPath, 'utf8');
   const now = new Date();
   const entries = [];

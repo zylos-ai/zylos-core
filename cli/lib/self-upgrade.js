@@ -31,7 +31,8 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { classifyCutoff, commitCutoff } from './upgrade-cutoff.js';
 import { loadPostUpgradeSync, preparePostCutoff, publishPostCutoff,
-  preserveUpgradeUserInstructions, retireUpgradeUserInstructions } from './upgrade-post-cutoff.js';
+  finishUpgradeUserInstructions } from './upgrade-post-cutoff.js';
+import { relocateLegacyUserInstructions } from './runtime/shared/instruction-paths.js';
 import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from './upgrade-runtime-preparation.js';
 import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
@@ -1136,6 +1137,7 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
   } catch(error) {
     ctx.modeStatus={state:'unavailable',error:{code:error.code || 'SESSION_MODE_STATUS_UNAVAILABLE',message:error.message}};
   }
+  if (ctx.publication?.state === 'done') finishUpgradeUserInstructions(ctx);
   try {
     const restart=await (deps.restart || requestRuntimeRestart)({afterServiceRestart:true});
     completion.sessionRestart=restart.ok ? (restart.data?.result || 'accepted') : 'manual_required';
@@ -1246,12 +1248,6 @@ async function finalizeInstalledUpgrade(ctx, deps) {
     ctx.runtimeWarnings=runtimeClis?.warnings || [];
     maintenanceFor(ctx).update(ctx.transactionDir,ctx.journal,{runtimeWarnings:ctx.runtimeWarnings, corePackageWarnings:ctx.corePackageWarnings || []});
     (deps.dataReady || protectedDataReady)(ctx);
-    const prepared=await (deps.prepareRuntime || prepareUpgradeRuntime)(ctx);
-    ctx.preparationWarnings=prepared.warnings || [];
-    const workDir=ctx.transactionDir;
-    if (!workDir) throw Error('finalizer preparation directory is unavailable');
-    const sync = await loadPostUpgradeSync();
-    const preparation=(deps.stage || preparePostCutoff)({transactionDir:workDir,zylosDir:ctx.zylosDir,...prepared,sync});
       let dashboardInstall=null;
       if (ctx.firstDashboardTakeover) {
         let owner;
@@ -1264,7 +1260,21 @@ async function finalizeInstalledUpgrade(ctx, deps) {
         dashboardInstall={formatVersion:1,classification:fs.existsSync(path.join(ctx.zylosDir,'components/dashboard/dashboard.db'))?'data_only':'absent',dbCopy,
           items:Object.fromEntries(['registration','route'].map(key=>[key,{state:'pending',attempts:0,lastError:null}]))};
       }
-    preserveUpgradeUserInstructions(ctx, preparation);
+    const workDir=ctx.transactionDir;
+    if (!workDir) throw Error('finalizer preparation directory is unavailable');
+    const sync = await loadPostUpgradeSync();
+    const prepare = deps.prepareRuntime || prepareUpgradeRuntime;
+    const stage = deps.stage || preparePostCutoff;
+    const relocate = () => relocateLegacyUserInstructions(ctx.zylosDir, { retainLegacy: true });
+    relocate();
+    let prepared = await prepare(ctx);
+    let preparation = stage({ transactionDir: workDir, zylosDir: ctx.zylosDir, ...prepared, sync });
+    // Pick up an edit made while preparing or staging the upgrade.
+    if (relocate()) {
+      prepared = await prepare(ctx);
+      preparation = stage({ transactionDir: workDir, zylosDir: ctx.zylosDir, ...prepared, sync });
+    }
+    ctx.preparationWarnings = prepared.warnings || [];
     (deps.commitCutoff || commitCutoff)(ctx,{postCutoff:preparation,dashboardInstall});
     return await resumeUpgradeFinalization(ctx,deps);
   } catch(error) {return finalizationFailure(ctx,error,error.step ?? null);}
@@ -1294,7 +1304,6 @@ export async function resumeUpgradeFinalization(ctx, deps = {}) {
     ctx.firstDashboardTakeover=Boolean(j.dashboardInstall);
     const publication=await (deps.publish || publishPostCutoff)(ctx,deps.publication);
     if(!publication.ok) throw Object.assign(Error(publication.lastError?.reason || 'Core publication incomplete'),{code:publication.lastError?.code});
-    retireUpgradeUserInstructions(ctx);
     ctx.publication=publication;
     ctx.settingsChanged=publishedSettingsChanged(ctx.journal.postCutoff);
     return await completeUpgradeFinalization(ctx,deps);

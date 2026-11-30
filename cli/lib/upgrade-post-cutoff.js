@@ -6,8 +6,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { parse as parseToml } from 'smol-toml';
-import { createUserInstructionFile, instructionAssetPaths, legacyUserInstructionPath,
-  readUserInstructionFile } from './runtime/shared/instruction-paths.js';
+import { instructionAssetPaths, relocateLegacyUserInstructions } from './runtime/shared/instruction-paths.js';
+import { instructionTargets } from './runtime/instruction-builder.js';
+import { assembleInstruction } from './runtime/assembler.mjs';
 import { readConfigStrict } from './config-store.js';
 
 const maintenance = createRequire(import.meta.url)('./upgrade-maintenance.cjs');
@@ -85,14 +86,10 @@ export function preparePostCutoff({ transactionDir, zylosDir, replacements, runt
   if (sync === undefined) throw new TypeError('preparePostCutoff requires sync (null when no runtime publishes)');
   const codexGlobalDir = path.join(path.resolve(homeDir), '.codex');
   const targets = [];
-  const { userPath } = instructionAssetPaths({ zylosDir });
   const add = (root, relative, kind, content, id) => {
     const file = contained(root === 'zylos' ? zylosDir : codexGlobalDir, relative);
     if (targets.some(t => path.resolve(t.root === 'zylos' ? zylosDir : codexGlobalDir, t.path) === file)) return;
     const before = existing(file);
-    if (file === userPath && before !== null) {
-      throw Error('Global rules appeared during upgrade preparation; retry with the current rules');
-    }
     const beforeFile = before === null ? null : `post-cutoff/before/${root}/${relative}`;
     if (beforeFile) atomicBytes(contained(transactionDir, beforeFile), before);
     const stagedFile = content === undefined ? null : `runtime-preparation/final/${root}/${relative}`;
@@ -124,34 +121,20 @@ export function preparePostCutoff({ transactionDir, zylosDir, replacements, runt
   return { formatVersion: 1, items: { hooks: { state: 'pending', attempts: 0, lastError: null, codexGlobalDir, warnings: [], targets } } };
 }
 
-function stagedNewUserInstructions(zylosDir, transactionDir, postCutoff) {
-  const { userPath } = instructionAssetPaths({ zylosDir });
+export function finishUpgradeUserInstructions({ zylosDir, transactionDir, journal }) {
+  const { userPath, markerPath } = instructionAssetPaths({ zylosDir });
   const relative = path.relative(zylosDir, userPath);
-  const target = postCutoff?.items?.hooks?.targets?.find(item =>
-    item.root === 'zylos' && item.rule === 'replace' && item.path === relative && !item.beforeExists);
-  if (!target) return null;
-  const bytes = existing(contained(transactionDir, target.stagedFile));
-  if (bytes === null || digest(bytes) !== target.stagedSha256) throw Error('invalid staged user instructions');
-  return { userPath: contained(zylosDir, relative), legacyPath: legacyUserInstructionPath(zylosDir), bytes };
-}
-
-/** Put the memory copy outside compensation; keep the original until cutoff. */
-export function preserveUpgradeUserInstructions(ctx, postCutoff) {
-  const migration = stagedNewUserInstructions(ctx.zylosDir, ctx.transactionDir, postCutoff);
-  if (!migration) return;
-  const legacy = readUserInstructionFile(migration.legacyPath);
-  if (readUserInstructionFile(migration.userPath) !== null ||
-      legacy !== null && (!legacy.equals(migration.bytes) || !createUserInstructionFile(migration.userPath, legacy))) {
-    throw Error('Global rules changed during upgrade preparation; retry with the current rules');
+  const target = journal.postCutoff?.items?.hooks?.targets?.find(item =>
+    item.root === 'zylos' && item.rule === 'replace' && item.path === relative && item.beforeExists);
+  // The old bytes can legitimately differ from the published user layer after
+  // automatic split conversion. The existing before-image proves what was converted.
+  const convertedLegacy = target ? existing(contained(transactionDir, target.beforeFile)) : null;
+  if (target && (convertedLegacy === null || digest(convertedLegacy) !== target.beforeSha256)) {
+    throw Error('Invalid pre-conversion user instruction bytes');
   }
-}
-
-export function retireUpgradeUserInstructions(ctx) {
-  const migration = stagedNewUserInstructions(ctx.zylosDir, ctx.transactionDir, ctx.journal.postCutoff);
-  if (migration && readUserInstructionFile(migration.userPath)?.equals(migration.bytes) &&
-      readUserInstructionFile(migration.legacyPath)?.equals(migration.bytes)) {
-    fs.unlinkSync(migration.legacyPath);
-    syncDir(path.dirname(migration.legacyPath));
+  const changed = relocateLegacyUserInstructions(zylosDir, { convertedLegacy });
+  if (changed && fs.existsSync(markerPath)) {
+    for (const paths of instructionTargets({ zylosDir })) assembleInstruction(paths);
   }
 }
 

@@ -58,7 +58,7 @@ export function writeMigrationPrompt({ zylosDir, analysis, originalSha256, syste
     '# Pending instruction migration',
     '',
     `- Classification: ${analysis?.classification ?? 'C'}`,
-    `- Original ZYLOS.md SHA-256: ${originalSha256 ?? '(unknown)'}`,
+    `- ${userFile} SHA-256 before split conversion: ${originalSha256 ?? '(unknown)'}`,
     `- System template: \`${systemTemplatePath}\``,
     '',
     '## Candidate baselines',
