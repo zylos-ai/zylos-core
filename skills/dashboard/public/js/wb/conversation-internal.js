@@ -49,8 +49,11 @@ export function renderInternalMessage({ document, row, t = key => key, onOpenPee
       label.textContent = t('chat.scheduled.route');
       peerSlot.hidden = true;
       missing.hidden = true;
-      if (text.textContent !== scheduled) text.textContent = scheduled;
-      fold.update();
+      // Measuring the fold lays out the whole page; redrawing an unchanged row must not pay for it on every poll.
+      if (text.textContent !== scheduled) {
+        text.textContent = scheduled;
+        fold.update();
+      }
       summary.textContent = t('chat.internal.original');
       original.textContent = next.content;
       raw.hidden = !technical;
