@@ -380,18 +380,21 @@ export function createConversationMedia({ document, t = key => key, state, attac
     viewer.root.remove();
     viewer = null;
   }
+  // The viewer covers the page, so its keys come first; the panel's Esc, like the group detail's, waits for a menu or
+  // popover in the conversation to take it first.
+  const viewerKeydown = event => {
+    if (!viewer) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeViewer(); aside.focus(); }
+    else if (event.key === 'ArrowLeft') viewer.root.querySelector('.conversation-media-viewer-older')?.click();
+    else if (event.key === 'ArrowRight') viewer.root.querySelector('.conversation-media-viewer-newer')?.click();
+  };
   const keydown = event => {
-    if (viewer) {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeViewer(); aside.focus(); }
-      else if (event.key === 'ArrowLeft') viewer.root.querySelector('.conversation-media-viewer-older')?.click();
-      else if (event.key === 'ArrowRight') viewer.root.querySelector('.conversation-media-viewer-newer')?.click();
-      return;
-    }
     if (event.key !== 'Escape' || event.defaultPrevented || aside.hidden) return;
     event.preventDefault();
     close();
   };
-  document.addEventListener('keydown', keydown, true);
+  document.addEventListener('keydown', viewerKeydown, true);
+  document.addEventListener('keydown', keydown);
 
   function resetAll() {
     for (const list of Object.values(lists)) list.reset();
@@ -435,7 +438,8 @@ export function createConversationMedia({ document, t = key => key, state, attac
     destroy() {
       close({ focus: false });
       destroyed = true;
-      document.removeEventListener('keydown', keydown, true);
+      document.removeEventListener('keydown', viewerKeydown, true);
+      document.removeEventListener('keydown', keydown);
     },
   };
 }
