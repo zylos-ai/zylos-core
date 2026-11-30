@@ -11,6 +11,9 @@ import { fetchLatestTag } from './github.js';
 import { fetchLatestGitTag, isGitSourceSpecifier, parseGitSource } from './git-source.js';
 import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
 import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
+import { isLocalPathSpecifier } from './fs-utils.js';
+
+export { isLocalPathSpecifier };
 
 /**
  * Load installed components from components.json
@@ -331,19 +334,6 @@ function normalizeVersion(value) {
   if (value == null) return null;
   const version = String(value).trim().replace(/^v/, '');
   return version || null;
-}
-
-export function isLocalPathSpecifier(value) {
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(value)) return false;
-  return path.isAbsolute(value)
-    || value === '.'
-    || value === '..'
-    || value.startsWith(`.${path.sep}`)
-    || value.startsWith(`..${path.sep}`)
-    || value.startsWith('./')
-    || value.startsWith('../')
-    || value.startsWith('~/')
-    || /\.(?:tar\.gz|tgz)$/i.test(value);
 }
 
 function localFallbackName(value) {

@@ -8,6 +8,19 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import path from 'node:path';
 import os from 'node:os';
 
+export function isLocalPathSpecifier(value) {
+  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(value)) return false;
+  return path.isAbsolute(value)
+    || value === '.'
+    || value === '..'
+    || value.startsWith(`.${path.sep}`)
+    || value.startsWith(`..${path.sep}`)
+    || value.startsWith('./')
+    || value.startsWith('../')
+    || value.startsWith('~/')
+    || /\.(?:tar\.gz|tgz)$/i.test(value);
+}
+
 function getWritableTmpBase(prefix = 'zylos-copy-probe-') {
   let base = os.tmpdir();
   try {

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
+import { isLocalPathSpecifier } from './fs-utils.js';
 import { shellQuote } from './runtime/session-command.js';
 import { compareSemver, parseSemver } from './semver.js';
 
@@ -8,15 +9,34 @@ const TAG_TIMEOUT_MS = 15_000;
 const CLONE_TIMEOUT_MS = 60_000;
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
 
+function gitSourceKind(value) {
+  if (/^(?:ssh:\/\/|git@)/i.test(value)) return 'git';
+  if (/^https:\/\//i.test(value)) {
+    try { return new URL(value).hostname === 'github.com' ? null : 'git'; }
+    catch { return 'git'; }
+  }
+  if (isLocalPathSpecifier(value)) return null;
+  if (/^http:\/\//i.test(value)) return 'incomplete';
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) return null;
+
+  const slash = value.indexOf('/');
+  const host = slash === -1 ? '' : value.slice(0, slash);
+  if (host.includes('.') && !host.includes('@') && host.toLowerCase() !== 'github.com') {
+    return 'incomplete';
+  }
+  return null;
+}
+
 export function isGitSourceSpecifier(value) {
-  if (/^(?:ssh:\/\/|git@)/i.test(value)) return true;
-  if (!/^https:\/\//i.test(value)) return false;
-  try { return new URL(value).hostname !== 'github.com'; }
-  catch { return true; }
+  return gitSourceKind(value) !== null;
 }
 
 export function parseGitSource(value) {
-  if (!isGitSourceSpecifier(value) || /\s|[\u0000-\u001f\u007f]/.test(value)) {
+  const kind = gitSourceKind(value);
+  if (kind === 'incomplete') {
+    throw new Error('Use a full Git repository address such as https://<host>/<path>, ssh://git@<host>/<path>, or git@<host>:<path>.');
+  }
+  if (!kind || /\s|[\u0000-\u001f\u007f]/.test(value)) {
     throw new Error('Invalid Git repository address.');
   }
   let repositoryPath;
