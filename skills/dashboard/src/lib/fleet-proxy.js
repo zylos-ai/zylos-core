@@ -3,6 +3,7 @@ import { isConversationApiPath, isRetiredConversationApiPath } from './api-route
 import { isSameOriginRequest } from './request-origin.js';
 import { SESSION_HOST_CHANNELS_PATH, SESSION_HOST_PATH } from './session-host-routes.js';
 import { CHAT_SETTINGS_PATH } from './chat/access.js';
+import { attachmentThumbnailRequested } from './chat/attachment-query.js';
 import { isGroupDeletionRoute } from './workbench/group-deletion.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -804,7 +805,9 @@ export class FleetProxy {
       return headers;
     };
     try {
-      if (search) throw fail('invalid_chat_parameters', 400);
+      if (search && (upload || attachmentThumbnailRequested(new URLSearchParams(search)) !== true)) {
+        throw fail('invalid_chat_parameters', 400);
+      }
       if (!localAccess()) throw fail('admin_required', 403);
       if (upload) {
         // A target-authorized config read precedes any access to the browser's
@@ -845,7 +848,7 @@ export class FleetProxy {
         return;
       }
 
-      const response = await fetchRead(suffix);
+      const response = await fetchRead(suffix + search);
       const headers = responseHeaders(response);
       if (!response.ok) {
         const bytes = await smallBody(response);
