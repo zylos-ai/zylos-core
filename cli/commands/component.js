@@ -65,6 +65,11 @@ export function printStep(step) {
   }
 }
 
+function formatUpgradeTarget(component, sourceTarget, branch) {
+  const target = sourceTarget ? shellQuote(sourceTarget) : component;
+  return branch ? `${target} --branch ${shellQuote(branch)}` : target;
+}
+
 /**
  * Generate a pre-formatted C4 (IM channel) reply from command output.
  * Claude can use this reply directly, independent of SKILL.md version.
@@ -72,7 +77,7 @@ export function printStep(step) {
 export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
-      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget } = data;
+      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch } = data;
       if (!hasUpdate) return `${component} is up to date (v${current})`;
       let r = `${component}: ${current} -> ${latest}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -88,7 +93,7 @@ export function formatC4Reply(type, data) {
         }
         r += `\nRecommendation: ${evaluation.recommendation}`;
       }
-      r += `\n\nReply "upgrade ${sourceTarget ? shellQuote(sourceTarget) : component} confirm" to proceed.`;
+      r += `\n\nReply "upgrade ${formatUpgradeTarget(component, sourceTarget, branch)} confirm" to proceed.`;
       return r;
     }
     case 'self-check': {
@@ -621,7 +626,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (changelog) output.changelog = changelog;
     if (localChanges) output.localChanges = localChanges;
     if (evalResult) output.evaluation = evalResult;
-    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget });
+    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch });
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
@@ -654,7 +659,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
-      console.log(`\n${dim(`Run "zylos upgrade ${sourceTarget ? shellQuote(sourceTarget) : component} --yes" to upgrade.`)}`);
+      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, branch);
+      console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {
       // --branch specified but branch version matches installed version
       console.log(success(`${bold(component)} is up to date with branch ${bold(branch)} (v${result.current})`));

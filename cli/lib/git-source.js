@@ -68,8 +68,7 @@ function gitEnvironment() {
     'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_SHALLOW_FILE', 'GIT_QUARANTINE_PATH']) {
     delete env[name];
   }
-  const ssh = (configuredSsh || 'ssh').replace(/^(?:'[^']+'|"[^"]+"|\S+)/,
-    program => program + ' -o BatchMode=yes -o StrictHostKeyChecking=accept-new');
+  const ssh = `${configuredSsh || 'ssh'} -o BatchMode=yes -o StrictHostKeyChecking=accept-new`;
   return {
     ...env,
     GIT_TERMINAL_PROMPT: '0',

@@ -282,7 +282,7 @@ registerSourceResolver('git', {
     const staging = createDownloadTmpDir();
     try {
       const acquired = await acquireGitSource(source, staging);
-      copyTree(staging, destDir);
+      fs.cpSync(staging, destDir, { recursive: true, verbatimSymlinks: true });
       return { ...acquired, extractedDir: destDir };
     } finally {
       removeOwnedTree(path.dirname(staging), staging);

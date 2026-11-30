@@ -75,7 +75,7 @@ function fixture(t) {
 
   const installed = path.join(zylosDir, '.claude', 'skills', name);
   const readRecord = () => JSON.parse(fs.readFileSync(recordFile, 'utf8'))[name];
-  return { publish, run, installed, readRecord };
+  return { publish, run, repo, installed, readRecord };
 }
 
 // Boundary: Git tags drive component installation, upgrade and durable source
@@ -113,4 +113,16 @@ test('skips a Git component without release tags during batch upgrade', t => {
   const batch = f.run(['upgrade', '--all', '--yes', '--json', '--skip-eval']);
   assert.equal(batch.components[0].status, 'skipped');
   assert.deepEqual(f.readRecord().source, { type: 'git', url, ref: 'main', refType: 'branch', commit });
+});
+
+test('preserves relative symbolic links when installing a Git component', t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.repo, 'links'));
+  fs.symlinkSync('../payload.txt', path.join(f.repo, 'links', 'payload.txt'));
+  f.publish('1.0.0');
+
+  assert.equal(f.run(['add', url, '--yes', '--json']).success, true);
+  const installedLink = path.join(f.installed, 'links', 'payload.txt');
+  assert.equal(fs.readlinkSync(installedLink), '../payload.txt');
+  assert.equal(fs.readFileSync(installedLink, 'utf8'), payload);
 });
