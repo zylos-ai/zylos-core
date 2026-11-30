@@ -2,11 +2,12 @@ import { requireChatAccess } from './access.js';
 import { sendJson } from '../http.js';
 import { canDeleteConversations } from '../workbench/group-deletion.js';
 import { listErrorBody, listFailure } from '../list-query.js';
-import { chatCollection, chatQuery } from './history.js';
+import { attachmentQueryOptions, chatCollection, chatQuery, messageQueryOptions } from './history.js';
 
 const text = value => value;
 const queryOptions = {
-  messages: { extras: { direction: ['before', 'after'], anchor: ['read'], recheckIds: text } },
+  messages: messageQueryOptions,
+  attachments: attachmentQueryOptions,
   status: { paging: false, extras: { ids: text } },
   activity: { paging: false, extras: { subtask: text } },
 };
@@ -25,6 +26,7 @@ function historyFailure(error, kind) {
     case 'chat_conversation_not_found':
     case 'chat_message_not_found': return listFailure(404, 'not_found', 'The requested conversation or message does not exist');
     case 'chat_history_unavailable':
+    case 'chat_attachment_core_unavailable':
     case 'chat_activity_unavailable': return listFailure(503, 'unavailable', 'Conversation data is unavailable');
     default: return error.statusCode && error.code ? error
       : listFailure(503, 'unavailable', 'Conversation data is unavailable');
@@ -37,7 +39,7 @@ function historyFailure(error, kind) {
  * it is unknown.
  */
 export async function handleChatHistory(req, res, url, { auth, config, history, activity = null, instanceTz = null }) {
-  const match = /^\/api\/conversations(?:\/([^/]+)\/(messages|status|activity))?$/.exec(url.pathname);
+  const match = /^\/api\/conversations(?:\/([^/]+)\/(messages|attachments|status|activity))?$/.exec(url.pathname);
   if (!match) return false;
   const denied = requireChatAccess(req, auth, config);
   if (denied) { const { status, ...body } = denied; sendJson(res, status, body); return true; }
@@ -53,7 +55,9 @@ export async function handleChatHistory(req, res, url, { auth, config, history, 
     const options = { tab: page.filters.tab, ...page.extras, limit: page.limit, page,
       locale: req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh' };
     if (options.anchor && options.tab !== 'mine') throw invalid('anchor');
+    if (kind === 'messages' && options.tab !== 'mine' && url.searchParams.has('q')) throw invalid('q');
     const result = kind === 'activity' ? await activity.activity(id, options)
+      : kind === 'attachments' ? history.attachmentList(id, options)
       : kind ? history[kind](id, options) : history.list({ ...options, includeSummary: auth.resolveAuthContext(req)?.scope === 'admin' });
     if (!kind || kind === 'messages') result.tz = await readInstanceTz(instanceTz);
     if (!kind) result.deletionAllowed = canDeleteConversations(req, auth, config);

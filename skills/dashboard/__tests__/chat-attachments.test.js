@@ -12,6 +12,7 @@ import { ChatAttachments, ATTACHMENT_SEND_WINDOW_MS, ATTACHMENT_TTL_MS } from '.
 import { buildAnnotatedContent } from '../../comm-bridge/scripts/attachment-annotations.js';
 import { guardDatabase } from '../../comm-bridge/scripts/sqlite-schema.js';
 import * as coreSchema from '../../comm-bridge/scripts/c4-schema.js';
+import { chatCollection, chatQuery, attachmentQueryOptions } from '../src/lib/chat/history.js';
 
 // Exercise real Dashboard migrations, C4 queries and private files. Run when
 // attachment persistence, authorization, linking or collection changes; skip
@@ -142,6 +143,27 @@ test('GC waits thirty minutes and recovers an unacknowledged authoritative refer
   await f.attachments.gc();
   assert.ok(f.saved(result.id));
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM chat_attachment_messages').get().n, 1);
+});
+
+test('attachment cursors preserve all ties and stay bound to the conversation and kind', async t => {
+  const f = fixture(t);
+  const records = await Promise.all([f.upload(), f.upload(), f.upload()]);
+  const row = f.add(buildAnnotatedContent('', f.attachments.prepareSend(f.a, records.map(record => record.id), 'owner-session')));
+  f.attachments.linkRow(row);
+  const conversation = { localId: f.a.localId, namespace: 'dash' };
+  const readQuery = (kind, cursor, id = f.a.localId) => {
+    const params = new URLSearchParams({ kind, limit: '2' });
+    if (cursor) params.set('cursor', cursor);
+    return chatQuery(params, chatCollection(id, 'attachments'), attachmentQueryOptions);
+  };
+  const first = f.attachments.list(conversation, readQuery('file'));
+  const last = f.attachments.list(conversation, readQuery('file', first.nextCursor));
+  assert.equal(first.items.length, 2);
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual([...first.items, ...last.items].map(item => [item.messageId, item.id]),
+    records.map(record => record.id).sort().reverse().map(id => [row.id, id]));
+  assert.throws(() => readQuery('image', first.nextCursor), { code: 'invalid_cursor' });
+  assert.throws(() => readQuery('file', first.nextCursor, f.b.localId), { code: 'invalid_cursor' });
 });
 
 test('media aliases use one storage identity while symlink escapes remain unreadable', async t => {

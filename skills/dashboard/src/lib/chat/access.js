@@ -9,7 +9,7 @@ export function isChatDataRoute(method, pathname) {
   return method === 'GET' && (
     pathname === '/api/conversations' ||
     /^\/api\/conversations\/[^/]+$/.test(pathname) ||
-    /^\/api\/conversations\/[^/]+\/(?:messages|status|activity|questions|uploads\/config|attachments\/[^/]+)$/.test(pathname)
+    /^\/api\/conversations\/[^/]+\/(?:messages|status|activity|questions|uploads\/config|attachments(?:\/[^/]+)?)$/.test(pathname)
   ) || method === 'POST' && (
     pathname === '/api/conversations/drafts' ||
     /^\/api\/conversations\/[^/]+\/(?:send|answers|uploads)$/.test(pathname)

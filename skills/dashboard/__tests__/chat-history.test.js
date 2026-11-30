@@ -10,7 +10,7 @@ import { Store } from '../src/lib/store.js';
 import { C4Reader } from '../src/lib/c4-reader.js';
 import { AuthGate } from '../src/lib/auth.js';
 
-import { ChatHistory } from '../src/lib/chat/history.js';
+import { ChatHistory, messageSearchText } from '../src/lib/chat/history.js';
 import { ChatConversations } from '../src/lib/chat/conversations.js';
 import { handleChatHistory } from '../src/lib/chat/history-routes.js';
 import { sendJson } from '../src/lib/http.js';
@@ -59,6 +59,17 @@ function fixture(t, withAuth = false, readSessionMode) {
 // items are the ordinary conversations after it.
 const ORIGIN_ID = 'g:6F726967696E';
 const originAddress = { channel: 'dashboard', endpoint_id: 'origin', session_group: 'origin' };
+
+test('message search projects displayed body text from the stored content formats', () => {
+  const body = (content, direction = 'in') => messageSearchText({ id: 10, channel: 'dashboard', direction, content });
+  assert.equal(body('周四开会\n[attachment:file /private/agenda.txt name="agenda.txt" 8B]'), '周四开会');
+  const envelope = { version: 1, kind: 'message', messageId: 'search_message', fallbackText: 'whole-message fallback', blocks: [
+    { id: 'body', type: 'markdown', schemaVersion: 1, data: { text: 'Visible reply' } },
+    { id: 'file', type: 'x-zylos.file', schemaVersion: 1, fallbackText: 'attachment fallback',
+      data: { attachmentId: 'private-file', nameSnapshot: 'agenda.txt' } },
+  ] };
+  assert.equal(body(`[C4-JSON]\n${JSON.stringify(envelope)}`, 'out'), 'Visible reply');
+});
 function collect(history, tab, limit = 2, expectedCount) {
   const items = [];
   let cursor;

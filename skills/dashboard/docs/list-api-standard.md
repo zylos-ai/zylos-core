@@ -45,7 +45,7 @@ If the Dashboard restarted between the two requests, the second returns `400 {"o
 
 2.1 Each filter is one parameter named after the row field or concept it filters, for example `side=running`, `runtime=codex`, `runtimeOverridden=true`, `flag=queued`, `tab=external`. A parameter takes one value; the exceptions are `include` and ID lists (such as a message timeline's `recheckIds`), which are comma-separated. Booleans are written `true` or `false`.
 
-2.2 `q` is the text search. It matches names only (display name and, for groups, the group ID/address); it does not search message content. It is trimmed and at most 64 characters; an empty `q` is the same as no `q`. Filters and `q` combine with AND, before paging.
+2.2 `q` is the text search. On conversation and group lists it matches names (display name and, for groups, the group ID/address). On an individual Mine conversation's message collection it matches the message body. It is trimmed and at most 64 characters; an empty `q` is the same as no `q`. Filters and `q` combine with AND, before paging.
 
 2.3 Paging uses `limit` and `cursor` only. `limit` is an integer 1–100, default 50. There is no `offset` or page number. A message timeline, which is read in both directions, also takes `direction=before|after`, and its first page may be opened at an anchor (for example the read position) instead of at the newest message. `direction` and the anchor are paging parameters like `limit`: they choose where to read, not which rows belong to the collection.
 
@@ -115,6 +115,8 @@ A received message is a stored message with `direction = 'in'` on a visible chan
 ### 7. Efficiency (acceptance condition)
 
 7.1 Request cost must not grow with the number of stored messages. It may grow with the number of groups or conversations.
+
+Message body search is scoped to the selected timeline and reads bounded batches until it fills a page or exhausts that timeline. The attachment list can backfill missing links on the first page by reading bounded batches of outbound messages at that address since the earliest unresolved registration.
 
 7.2 Session groups: the group snapshot is projected into rows once per snapshot generation and indexed by ID. Filtering, `q`, sorting, `total` and paging work on those rows in memory; a detail request looks its row up by ID. The sort time of each group is read as in 7.3.
 
