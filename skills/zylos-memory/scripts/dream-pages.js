@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { inspectReferenceHeader, movePage, pagePath, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 
@@ -33,15 +34,6 @@ function candidateIdentifiers({ matter = '', text, source }) {
       && !/^(?:v\d|\d{1,2}[hms])$/.test(word)));
 }
 
-export function matchRuleLines(item, lines) {
-  const patterns = [...candidateIdentifiers(item)].map(termPattern);
-  if (!patterns.length) return [];
-  return lines.filter(({ text }) => {
-    const normalized = normalize(text);
-    return patterns.some(pattern => pattern.test(normalized));
-  });
-}
-
 export function candidatePages(pages) {
   const body = pages.map(page => normalize(page.text.replace(/^[\s\S]*?\r?\n\s*\r?\n/, '')));
   const hits = new Map();
@@ -72,6 +64,25 @@ export function candidatePages(pages) {
     return [...scores.values()].sort((a, b) => b.score - a.score || a.index - b.index).slice(0, 4)
       .map(row => `${row.page} (${[...row.terms].join(', ')})`);
   };
+}
+
+function readIfPresent(read) {
+  try { return read(); }
+  catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    return null;
+  }
+}
+
+function existingRules(root) {
+  const groupsPath = 'memory/session-groups';
+  const entries = readIfPresent(() => fs.readdirSync(path.join(root, groupsPath), { withFileTypes: true })) ?? [];
+  const groups = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+  const files = ['ZYLOS.md', ...groups.map(group => path.join(groupsPath, group, 'rules.md'))];
+  return files.flatMap(file => {
+    const content = readIfPresent(() => fs.readFileSync(path.join(root, file), 'utf8'));
+    return content === null ? [] : [`### ${file}\n${content}`];
+  });
 }
 
 export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatterns) {
@@ -112,6 +123,8 @@ export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatte
       }
     }
   }
+  const rules = existingRules(root);
+  if (rules.length) lines.push('\n## Existing rules', ...rules);
   return [...lines, ...current.map(index => index.content)].join('\n');
 }
 
