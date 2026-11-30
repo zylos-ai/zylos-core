@@ -20,6 +20,9 @@ import { createScrollGesture } from './scroll-gesture.js';
 import { createConversationDeletion, deletionPath } from './conversation-delete.js';
 import { createRowSwipe } from './conversation-swipe.js';
 import { renderInternalMessage } from './conversation-internal.js';
+import { messageRuns, scheduledTaskText } from './conversation-folds.js';
+import { createFold } from './fold.js';
+import { parseC4Content } from './chat-blocks.js';
 import { composeContent, contentBytes, displayRow, previewLine, readableText, shortStamp, storedContent, MAX_CONTENT_BYTES } from './chat-compose-text.js';
 import { createQuoteGesture } from './chat-quote-gesture.js';
 import { createAnnotationUi, quoteAuthor } from './chat-annotations.js';
@@ -88,6 +91,11 @@ export function mountConversationPage({
     fittedHeight = null;
   // The live activity area (created on first use) and the clock tick that keeps its running times current.
   let liveArea = null, liveItem = null;
+  // Long messages and runs of side messages fold (conversation-folds.js). AI replies newer than `liveFrom`, the latest
+  // message when the history opened, arrived while the owner looked and show whole until the conversation is left.
+  let liveFrom = null;
+  const openRuns = new Set(), runRows = new Map(), cards = new Map();
+  let foldedInRun = new Map();
   let settleTimer = null;
   let searchTimer = null, readTimer = null, readCandidate = null, reading = false, attemptedRead = 0;
   // The phone history entry an opened conversation borrows, and the list position to return to.
@@ -222,6 +230,22 @@ export function mountConversationPage({
   const externalRow = (row, s) => s.tab === 'external' || (originPage(s) && row.channel !== 'dashboard');
   // Only the Origin conversation's own rows can be quoted or answered on its page.
   const foreignRow = (row, s) => originPage(s) && !(row.channel === 'dashboard' && row.endpoint_id === 'origin');
+  // Beside the owner's own exchange: relays, scheduled-task runs, and messages to or from another channel (every row
+  // of a hosted conversation). They fold to two lines and, in the owner's conversations, fold together in runs.
+  const sideRow = (row, s) => row.channel === 'internal' || scheduledTaskText(row) !== null || externalRow(row, s);
+  const QUESTION_BLOCKS = new Set(['choice', 'confirmation', 'form_intent']);
+  /** Whether the message has a choice, confirmation or form card; such a message never folds. */
+  function hasCard(row) {
+    const key = String(row.id), cached = cards.get(key);
+    if (cached?.content === row.content) return cached.card;
+    const parsed = typeof row.content === 'string' ? parseC4Content(row.content) : null;
+    const card = parsed?.kind === 'envelope' && Array.isArray(parsed.envelope?.blocks)
+      && parsed.envelope.blocks.some(block => QUESTION_BLOCKS.has(block?.type));
+    cards.set(key, { content: row.content, card });
+    return card;
+  }
+  /** What shows a message on screen: its folded run's row while the run is folded, else its own. */
+  const shownNode = id => foldedInRun.get(String(id)) ?? messages.get(String(id))?.node;
   const messageAuthor = (row, s) => externalRow(row, s)
     ? t(row.direction === 'in' ? 'chat.external.received' : 'chat.external.sent', { channel: channelLabel(row.channel ?? '') })
     : originPage(s) ? t('chat.page.dashboardRow', { channel: channelLabel('dashboard'), name: row.conversationName ?? t('chat.unnamed') })
@@ -1028,7 +1052,7 @@ export function mountConversationPage({
   /** The latest message is reached once its top is above the stream's bottom edge; a row below it, such as the activity card, does not count. */
   function latestStartShown(s) {
     for (let index = s.messages.length - 1; index >= 0; index--) {
-      const article = messages.get(String(s.messages[index].id))?.node;
+      const article = shownNode(s.messages[index].id);
       if (article?.isConnected) return article.getBoundingClientRect().top < stream.getBoundingClientRect().bottom;
     }
     return false;
@@ -1053,7 +1077,8 @@ export function mountConversationPage({
     for (let index = s.messages.length - 1; index >= 0; index--) {
       const row = s.messages[index];
       if (row.id <= Math.max(s.readUpTo, attemptedRead)) break;
-      const rect = messages.get(String(row.id))?.node.getBoundingClientRect();
+      // Seeing a folded run's row counts as reading its newest message.
+      const rect = shownNode(row.id)?.getBoundingClientRect();
       const topShown = rect?.top >= bounds.top && rect?.top < bounds.bottom;
       const bottomShown = rect?.bottom > bounds.top && rect?.bottom <= bounds.bottom;
       if ((topShown || bottomShown) && !isOwnChatMessage(row)) return row.id;
@@ -1194,6 +1219,9 @@ export function mountConversationPage({
     text(selectTextTitle, t('chat.copy.select'));
     const messageText = record.resource.querySelectorAll('.chat-message-text');
     selectTextBody.replaceChildren(...Array.from(messageText, part => part.cloneNode(true)));
+    // The selection view shows the whole text, never a fold's cut.
+    for (const box of selectTextBody.querySelectorAll('.wb-fold')) box.classList.replace('is-cut', 'is-open') || box.classList.add('is-open');
+    for (const toggle of selectTextBody.querySelectorAll('.wb-fold-toggle')) toggle.remove();
     // Keep links readable in the selection view without navigating away.
     for (const link of selectTextBody.querySelectorAll('a[href]')) link.removeAttribute('href');
     selectTextBody.scrollTop = 0;
@@ -1266,17 +1294,30 @@ export function mountConversationPage({
       ? Object.hasOwn(channelIcons, row.channel) ? channelIcons[row.channel] : 'msg'
       : 'monitor';
   }
+  /** Folds a message's text inside its bubble with the shared fold, so the cut fades into the bubble's own fill. */
+  function foldText(part, side) {
+    const box = node('div', undefined, side ? 'conversation-side-fold' : 'conversation-message-fold');
+    const inner = node('div', undefined, part.classList.contains('conversation-markdown') ? 'conversation-markdown' : undefined);
+    inner.append(...part.childNodes);
+    box.append(inner);
+    const fold = createFold({ document, box, t, expandKey: 'chat.internal.expand', collapseKey: 'chat.internal.collapse' });
+    part.append(box, fold.toggle);
+    fold.update();
+    return fold;
+  }
   function makeMessage(row, s) {
-    if (row.channel === 'internal') {
+    // A scheduled task's run is drawn like a received relay: no delivery state, and it cannot be quoted or annotated.
+    const scheduled = scheduledTaskText(row) !== null;
+    if (row.channel === 'internal' || scheduled) {
       const date = asDate(row.timestamp ?? row.created_at ?? row.createdAt);
       const resource = renderInternalMessage({ document, row, t,
         onOpenPeer: (sessionGroup, channel) => openGroup(sessionGroup, { channel }),
         timeText: date ? clockText(date) : null, timeIso: date?.toISOString(),
         showTechnicalDetails: technicalDetails() === true, external: s.tab === 'external' });
-      const quoteButton = quoteAction(row);
-      resource.node.querySelector('.conversation-message-meta')?.append(quoteButton);
-      return { node: resource.node, resource, content: row.content, quoteKey: JSON.stringify(row.quote ?? null), internal: true,
-        attachmentKey: JSON.stringify(row.attachments || []), time: resource.time, date, quoteButton };
+      const quoteButton = scheduled ? null : quoteAction(row);
+      if (quoteButton) resource.node.querySelector('.conversation-message-meta')?.append(quoteButton);
+      return { node: resource.node, resource, content: row.content, quoteKey: JSON.stringify(row.quote ?? null),
+        internal: !scheduled, scheduled, attachmentKey: JSON.stringify(row.attachments || []), time: resource.time, date, quoteButton };
     }
     const article = node('article', undefined, 'chat-message conversation-message ' + (row.direction === 'in' ? 'chat-in' : 'chat-out'));
     article.dataset.messageId = String(row.id);
@@ -1332,6 +1373,13 @@ export function mountConversationPage({
       }
     });
     if (row.quote) content.prepend(quoteBlock(row.quote, s));
+    // A long message folds by kind: two lines beside the owner's exchange, twelve for the owner's messages and the AI's
+    // replies, except an AI reply that arrived while the conversation was shown (Howard, Dashboard 2026-11-29).
+    const side = sideRow(row, s);
+    if (side) article.classList.add('conversation-side');
+    const live = !side && row.direction === 'out' && liveFrom !== null && laterThan(row.id, liveFrom);
+    const textPart = content.querySelector(':scope > .chat-message-text');
+    const fold = textPart && !live && !hasCard(row) ? foldText(textPart, side) : null;
     if (content.classList.contains('conversation-composed-content') || content.classList.contains('conversation-chart-content')) body.classList.add('conversation-message-body-wide');
     const status = node('span', undefined, 'chat-message-status conversation-message-status');
     status.setAttribute('role', 'status');
@@ -1368,7 +1416,9 @@ export function mountConversationPage({
       copyFeedback,
       copyBubbleFeedback,
       time: timeNode,
-      date
+      date,
+      fold,
+      live
     };
     copyButton.addEventListener('click', () => { void copyMessage(record); });
     patchMessage(record, row, s);
@@ -1418,7 +1468,7 @@ export function mountConversationPage({
   function quoteMessage(id) {
     const s = state.snapshot();
     const row = s.messages.find(item => String(item.id) === String(id));
-    if (!row || !quotable(s) || foreignRow(row, s)) return;
+    if (!row || !quotable(s) || foreignRow(row, s) || scheduledTaskText(row) !== null) return;
     locateNotice = null;
     if (!state.setQuote({ id: String(row.id), direction: row.direction === 'out' ? 'out' : 'in',
       timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? ''), text: previewLine(readableText(row)),
@@ -1453,7 +1503,7 @@ export function mountConversationPage({
     const s = state.snapshot();
     const first = s.tab === 'mine' && s.unreadCount > 0
       ? s.messages.find(row => row.id > s.readUpTo && countsUnread(row)) : null;
-    const article = first && messages.get(String(first.id))?.node;
+    const article = first && shownNode(first.id);
     if (!article?.isConnected) return void state.jumpToLatest();
     stream.scrollTop += article.getBoundingClientRect().top - stream.getBoundingClientRect().top - 12;
   }
@@ -1484,6 +1534,8 @@ export function mountConversationPage({
       return;
     }
     if (locateNotice === 'chat.quote.missing') { locateNotice = null; redraw(); }
+    // A message inside a folded run opens the run first.
+    if (foldedInRun.has(target)) { openRuns.add(target); redraw(); }
     // Instant: the page's next fit keeps the visible message in place by writing scrollTop, which would cut a smooth
     // scroll short; once the original is the visible message, the fit keeps it there. The flash marks it.
     article.scrollIntoView({ block: 'center' });
@@ -1553,7 +1605,7 @@ export function mountConversationPage({
       record.quoteButton.title = t('chat.quote.buttonTitle');
       record.quoteButton.setAttribute('aria-label', t('chat.quote.buttonTitle'));
     }
-    if (record.internal) {
+    if (record.internal || record.scheduled) {
       record.resource.update(row, { showTechnicalDetails: technicalDetails() === true, external: s.tab === 'external' });
       return;
     }
@@ -1669,7 +1721,9 @@ export function mountConversationPage({
     const previousHeight = stream.scrollHeight;
     const previousClientHeight = stream.clientHeight;
     const pinned = previousHeight - oldTop - previousClientHeight <= 2;
-    const anchorNode = [...messageList.children].find(el => el.dataset.messageId && el.getBoundingClientRect().bottom > bounds.top && el.getBoundingClientRect().top < bounds.bottom);
+    const anchorNode = [...messageList.children].find(el => (el.dataset.messageId || el.dataset.runOf)
+      && !el.classList.contains('conversation-run-hidden')
+      && el.getBoundingClientRect().bottom > bounds.top && el.getBoundingClientRect().top < bounds.bottom);
     const anchor = anchorNode ? {
       node: anchorNode
     } : null;
@@ -1695,6 +1749,59 @@ export function mountConversationPage({
     else if (before.anchor?.node.isConnected) stream.scrollTop = before.oldTop + before.anchor.node.getBoundingClientRect().top - before.anchorTop;
     scheduleFit();
   }
+  /**
+   * The row of a run of side messages, in its oldest message's place: folded, what they are, where from and when;
+   * open, a 收起 toggle above them. A run the owner opened stays open as it grows (Howard, Dashboard 2026-11-29).
+   */
+  function runRow(members, open) {
+    const key = String(members[0].id);
+    let entry = runRows.get(key);
+    if (!entry) {
+      const row = node('div', undefined, 'conversation-run');
+      row.dataset.runOf = key;
+      const button = node('button', undefined, 'conversation-run-fold');
+      button.type = 'button';
+      const words = node('span', undefined, 'conversation-run-words');
+      const title = node('span', undefined, 'conversation-run-title');
+      const detail = node('span', undefined, 'conversation-run-detail');
+      words.append(title, detail);
+      button.append(words, icon(document, 'chev'));
+      row.append(button);
+      entry = { node: row, button, title, detail, members, open };
+      button.addEventListener('click', () => {
+        if (entry.open) for (const item of entry.members) openRuns.delete(String(item.id));
+        else openRuns.add(String(entry.members[entry.members.length - 1].id));
+        redraw();
+        if (entry.node.getBoundingClientRect().top < stream.getBoundingClientRect().top) entry.node.scrollIntoView?.({ block: 'nearest' });
+      });
+      runRows.set(key, entry);
+    }
+    entry.members = members;
+    entry.open = open;
+    // Scheduled tasks count as internal (Howard, Dashboard 2026-11-30).
+    const internal = members.filter(row => row.channel === 'internal' || scheduledTaskText(row) !== null).length;
+    const count = { count: String(members.length) };
+    const what = t(internal === members.length ? 'chat.run.internal' : internal ? 'chat.run.mixed' : 'chat.run.otherChannels', count);
+    const sources = [];
+    for (const row of members) {
+      const info = row.internal ?? {};
+      const source = row.channel === 'internal'
+        ? info.peerSessionGroup === 'origin' ? t('wb.term.origin') : info.peerDisplayName || info.peerSessionGroup || t('chat.unnamed')
+        : scheduledTaskText(row) !== null ? t('chat.scheduled.route') : channelLabel(row.channel ?? '');
+      if (!sources.includes(source)) sources.push(source);
+    }
+    const names = sources.slice(0, 2).join(t('chat.run.join'));
+    const from = sources.length > 2 ? t('chat.run.andOthers', { names }) : names;
+    const clock = row => { const date = asDate(row.timestamp ?? row.created_at ?? row.createdAt); return date ? clockText(date) : null; };
+    const first = clock(members[0]), last = clock(members[members.length - 1]);
+    const when = first && last && first !== last ? `${first}–${last}` : first ?? last;
+    text(entry.title, open ? `${what} · ${t('chat.internal.collapse')}` : what);
+    text(entry.detail, [from, when].filter(Boolean).join(' · '));
+    entry.detail.hidden = open;
+    entry.button.classList.toggle('is-open', open);
+    entry.button.setAttribute('aria-expanded', String(open));
+    return entry;
+  }
   function reconcileMessages(s, switched, before) {
     instanceTimeZone = s.tz ?? null;
     const {
@@ -1709,11 +1816,30 @@ export function mountConversationPage({
       previousDay = null;
     const ordered = [],
       ids = new Set();
-    for (const row of s.messages) {
-      if (answersQuestion(row)) continue;
+    const openedTimeline = s.historyLoaded && s.timelineRevision !== timelineRevision;
+    if (openedTimeline) {
+      // A newly opened history: what is already there folds, AI replies shown whole since the last visit included.
+      liveFrom = s.messages.length ? String(s.messages[s.messages.length - 1].id) : '0';
+      for (const [id, record] of messages) {
+        if (!record.live) continue;
+        record.resource?.destroy?.();
+        record.node.remove();
+        messages.delete(id);
+      }
+    }
+    const shown = s.messages.filter(row => !answersQuestion(row));
+    // Hosted conversations hold only side messages and are not grouped.
+    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row)) : [];
+    const runOpen = new Map(), usedRuns = new Set();
+    foldedInRun = new Map();
+    for (const [index, row] of shown.entries()) {
       const id = String(row.id);
       ids.add(id);
-      const day = dateLabel(row);
+      const run = runs[index] ?? null;
+      if (run && !runOpen.has(run)) runOpen.set(run, shown.slice(run.first, run.last + 1).some(item => openRuns.has(String(item.id))));
+      const hidden = !!run && !runOpen.get(run);
+      // A folded run shows as one row in its oldest message's place, under that message's day.
+      const day = !hidden || index === run.first ? dateLabel(row) : null;
       if (day && day !== previousDay) {
         let divider = days.get(day);
         if (!divider) {
@@ -1722,6 +1848,14 @@ export function mountConversationPage({
         }
         ordered.push(divider);
         previousDay = day;
+      }
+      if (run && index === run.first) {
+        const members = shown.slice(run.first, run.last + 1);
+        if (hidden && members.some(item => String(item.id) === String(s.unreadDividerId))) ordered.push(unreadDivider);
+        const entry = runRow(members, runOpen.get(run));
+        usedRuns.add(entry);
+        ordered.push(entry.node);
+        if (hidden) for (const item of members) foldedInRun.set(String(item.id), entry.node);
       }
       let record = messages.get(id);
       if (record && (record.content !== row.content || record.quoteKey !== JSON.stringify(row.quote ?? null))) {
@@ -1744,8 +1878,12 @@ export function mountConversationPage({
         }
         patchMessage(record, row, s);
       }
-      if (id === String(s.unreadDividerId)) ordered.push(unreadDivider);
+      if (id === String(s.unreadDividerId) && !hidden) ordered.push(unreadDivider);
+      record.node.classList.toggle('conversation-run-hidden', hidden);
       ordered.push(record.node);
+    }
+    for (const [key, entry] of runRows) {
+      if (!usedRuns.has(entry)) { entry.node.remove(); runRows.delete(key); }
     }
     disposeMissingMessages(messages, ids);
     placeActivity(s, ordered);
@@ -1759,7 +1897,6 @@ export function mountConversationPage({
     if (!ordered.includes(unreadDivider)) unreadDivider.remove();
     positionChildren(messageList, ordered);
     for (const record of messages.values()) record.resource?.mount?.();
-    const openedTimeline = s.historyLoaded && s.timelineRevision !== timelineRevision;
     const follow = switched || openedTimeline || !maxSeenId && s.messages.length || added && pinned && !s.gap
       || pinned && (stream.scrollHeight !== previousHeight || stream.clientHeight !== previousClientHeight);
     if (openedTimeline) timelineRevision = s.timelineRevision;
@@ -1996,6 +2133,11 @@ export function mountConversationPage({
       messages.clear();
       days.clear();
       messageList.replaceChildren();
+      openRuns.clear();
+      runRows.clear();
+      cards.clear();
+      foldedInRun = new Map();
+      liveFrom = null;
     }
     if (switched && s.selectedId) {
       mobileDetail(true);
@@ -2405,8 +2547,9 @@ export function mountConversationPage({
       media.close({ focus: false });
       quickConfig?.update(null);
       annotations.hide();
-      // Leaving the page folds long relays and the activity steps again for the next visit.
-      for (const record of messages.values()) record.resource?.refold?.();
+      // Leaving the page folds long messages, runs and the activity steps again for the next visit.
+      for (const record of messages.values()) { record.resource?.refold?.(); record.fold?.reset(); }
+      openRuns.clear();
       liveArea?.refold();
       page.hidden = true;
       syncMobileFocus();

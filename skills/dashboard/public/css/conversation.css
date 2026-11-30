@@ -1204,17 +1204,42 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
 }
 
 /* Internal relays share the normal directional message geometry. */
-.conversation-internal { --conversation-internal-bg:#f1eee7; }
-:root[data-theme="dark"] .conversation-internal { --conversation-internal-bg:#353027; }
+/* Side messages (scheduled-task runs and messages to or from another channel) and their folded runs share the relay
+   fill (Howard, Dashboard 2026-11-29/30). */
+:is(.conversation-internal, .conversation-side, .conversation-run) { --conversation-internal-bg:#f1eee7; }
+:root[data-theme="dark"] :is(.conversation-internal, .conversation-side, .conversation-run) { --conversation-internal-bg:#353027; }
 .conversation-internal-spacer { visibility:hidden; }
-.conversation-page .conversation-internal.chat-in .chat-message-content,
-.conversation-page .conversation-internal.chat-out .chat-message-content>.chat-message-text {
+.conversation-page :is(.conversation-internal, .conversation-side).chat-in .chat-message-content,
+.conversation-page :is(.conversation-internal, .conversation-side).chat-out .chat-message-content>.chat-message-text {
   background:var(--conversation-internal-bg);
   color:var(--text)
 }
 .conversation-internal-heading { flex-wrap:wrap; }
 .conversation-internal-fold { max-height:calc(2 * var(--lh-body)); max-height:2lh; }
-.conversation-internal-content>.wb-fold-toggle { display:flex; margin-top:4px; font-size:var(--fs-small); }
+.conversation-internal-content>.wb-fold-toggle,
+.conversation-page .chat-message-text>.wb-fold-toggle { display:flex; margin-top:4px; font-size:var(--fs-small); }
+/* Long messages fold by kind: two lines beside the owner's exchange, twelve for the owner's messages and AI replies. */
+.conversation-side-fold { max-height:calc(2 * var(--lh-body)); max-height:2lh; }
+.conversation-message-fold { max-height:calc(12 * var(--lh-body)); max-height:12lh; }
+/* Two or more side messages in a row fold into one row in the oldest one's place; open, a 收起 toggle leads them. */
+.conversation-page .conversation-message.conversation-run-hidden { display:none; }
+.conversation-run { display:flex; margin-inline:37px; }
+.conversation-run-fold {
+  display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:10px 14px; border:0; border-radius:11px;
+  background:var(--conversation-internal-bg); color:var(--text); font:inherit; text-align:start; cursor:pointer;
+}
+.conversation-run-fold:hover { box-shadow:inset 0 0 0 1px var(--wb-line-strong); }
+.conversation-run-fold:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.conversation-run-words { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
+.conversation-run-title { font-size:var(--fs-body-sm); font-weight:var(--fw-strong); }
+.conversation-run-detail { overflow:hidden; color:var(--text-muted); font-size:var(--fs-caption); white-space:nowrap; text-overflow:ellipsis; }
+.conversation-run-detail[hidden] { display:none; }
+.conversation-run-fold > .wb-ico { width:16px; height:16px; flex:none; color:var(--text-muted); transform:rotate(90deg); }
+.conversation-run-fold.is-open { width:auto; min-height:24px; padding:0; background:none; color:var(--text-muted); }
+.conversation-run-fold.is-open:hover { box-shadow:none; color:var(--text); }
+.conversation-run-fold.is-open .conversation-run-title { font-size:var(--fs-small); font-weight:inherit; }
+.conversation-run-fold.is-open > .wb-ico { width:13px; height:13px; transform:rotate(-90deg); }
+@media(max-width:760px) { .conversation-run { margin-inline:0; } }
 .conversation-internal-route {
   display:inline-flex;
   align-items:center;
@@ -1780,21 +1805,21 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-copy-menu[hidden], .conversation-select-text:not([open]) { display:none }
 
 @media (max-width:760px) {
-  .conversation-page :is(.chat-out:not(.conversation-internal), .conversation-activity-message) > .conversation-avatar,
-  .conversation-page :is(.chat-out:not(.conversation-internal), .conversation-activity-message) .chat-message-author { display:none }
-  .conversation-page :is(.chat-out:not(.conversation-internal), .conversation-activity-message) > .conversation-message-body {
+  .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-avatar,
+  .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) .chat-message-author { display:none }
+  .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-message-body {
     width:100%;
     max-width:100%
   }
-  .conversation-page :is(.chat-out:not(.conversation-internal), .conversation-activity-message) .conversation-message-meta { order:1 }
-  .conversation-page .chat-out:not(.conversation-internal) .chat-message-content > .chat-message-text,
-  .conversation-page .chat-out:not(.conversation-internal) .chat-block-markdown {
+  .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) .conversation-message-meta { order:1 }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > .chat-message-text,
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-block-markdown {
     padding:0;
     border-radius:0;
     background:transparent;
     box-shadow:none
   }
-  .conversation-page .chat-out:not(.conversation-internal) .chat-message-content { width:100% }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content { width:100% }
   .conversation-page .chat-out :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent) {
     row-gap:4px
   }
