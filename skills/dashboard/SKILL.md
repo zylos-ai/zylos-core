@@ -353,14 +353,14 @@ it from Settings; the linked guide lists host requirements and cleanup behavior.
 
 ### Settings
 
-The service reads `~/zylos/components/dashboard/config.json`. Nothing is
-collected at install time; edit the file by hand and restart Dashboard
-(`pm2 restart zylos-dashboard`) to change:
+Edit `~/zylos/components/dashboard/config.json` to change these settings.
+Changes to `port` and `host` require `pm2 restart zylos-dashboard`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `port` | `3470` | Listening port. The CLI (`zylos init`, and the first upgrade that takes over Dashboard) writes the `/dashboard/*` Caddy route from this value, so the `http_routes` entry above only shows the default; after changing the port, run `zylos init` to rewrite the route. |
 | `host` | `127.0.0.1` | Bind address. |
+| `usageRetentionDays` | `90` | Days to keep usage history. Set an integer from 7 to 365. Missing or invalid values use 90. The next hourly cleanup applies the change without a restart. See [database maintenance](docs/modules/db-maintenance.md) for how the database file shrinks gradually. |
 
 Do not edit the password in `config.json` by hand: `config.json` keeps only its
 hash. Use `zylos dashboard reset-password` (see above).
