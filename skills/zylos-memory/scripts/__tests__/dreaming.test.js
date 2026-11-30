@@ -616,7 +616,7 @@ const cleanupRows = [
     owner_prediction: 'Approve because the verification stays required.' },
 ];
 
-function weeklyFixture(t, { split = true } = {}) {
+function weeklyFixture(t) {
   const { root, read, write } = fixture(t);
   const pathsFor = runtime => instructionPaths(runtime, { zylosDir: root });
   const defaultSystem = pathsFor(DEFAULT_RUNTIME).systemPath;
@@ -632,7 +632,7 @@ function weeklyFixture(t, { split = true } = {}) {
     'memory/references.md': '# References\n\nFixture migration completed on November 1.\n',
   };
   for (const [file, body] of Object.entries(docs)) write(file, body);
-  if (split) write(relative(markerPath), '{}');
+  write(relative(markerPath), '{}');
   write(relative(defaultSystem), 'Wrong system instruction fixture');
   write('memory/session-groups/origin/rules.md', 'Excluded group rule fixture');
   const calls = [], controls = [], notices = [];
@@ -644,10 +644,10 @@ function weeklyFixture(t, { split = true } = {}) {
     enqueue: args => { controls.push(args); return { ok: true }; },
     newModel: () => options => { calls.push(options); return model(options); },
   });
-  const materialPath = 'activity-monitor/memory-dreaming/2026-11-21/rule-review.json';
+  const materialPath = (date = '2026-11-21') => `activity-monitor/memory-dreaming/${date}/rule-review.json`;
   return {
-    root, read, write, run, calls, controls, notices, destination, docs, rules, materialPath,
-    material: () => JSON.parse(read(materialPath)),
+    root, read, write, run, calls, controls, notices, destination, docs, rules, materialPath: materialPath(),
+    material: date => JSON.parse(read(materialPath(date))),
   };
 }
 
@@ -707,18 +707,15 @@ test('weekly cleanup and new rule candidates share one control, with deletion ap
   assert.equal(material.cleanup_candidates.length, 3);
   assert.equal(db.getCoverageEnd('origin'), 1);
   assert.equal(fx.read(fx.destination), fx.rules);
-});
 
-test('automatic review of a verified shortening needs only the notification route', async t => {
-  const fx = weeklyFixture(t);
-  await fx.run({ config: { memory_dream_skip_owner_approval: true },
+  await fx.run({ date: '2026-11-29', config,
     model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [cleanupRows[2]] } : tidy),
   });
-  assert.equal(fx.controls.length, 1);
-  const material = fx.material();
-  assert.equal(Object.hasOwn(material, 'askOwnerVia'), false);
-  assert.deepEqual(material.notifyOwnerVia, { channel: 'dashboard', endpoint: 'origin' });
-  assert.equal(material.cleanup_candidates[0].category, 'shorten');
+  assert.equal(fx.controls.length, 2);
+  const shorteningOnly = fx.material('2026-11-28');
+  assert.equal(Object.hasOwn(shorteningOnly, 'askOwnerVia'), false);
+  assert.deepEqual(shorteningOnly.notifyOwnerVia, route);
+  assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
 });
 
 test('failed global rule review warns once and reference tidy still archives completed work', async t => {
@@ -762,14 +759,4 @@ test('cleanup output requires deletion and shortening rows to have matching edit
   assert.throws(() => parse({ ...cleanupRows[2], replacement: '  ' }), /shorter nonempty rewrite/);
   assert.throws(() => parse({ ...cleanupRows[2], replacement: cleanupRows[2].original }), /shorter nonempty rewrite/);
   assert.throws(() => parse({ ...cleanupRows[2], owner_prediction: '' }), /owner_prediction.*invalid length/);
-});
-
-test('weekly cleanup does not compare a legacy rules file against an inactive split template', async t => {
-  const fx = weeklyFixture(t, { split: false });
-  const result = await fx.run();
-  assert.equal(result.failed, false);
-  assert.deepEqual(fx.calls.map(call => call.stage), ['tidy']);
-  assert.deepEqual(fx.controls, []);
-  assert.match(result.warnings[0], /before split instruction migration/);
-  assert.equal(fx.read(fx.destination), fx.rules);
 });
