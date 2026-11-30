@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { getRuntime } from '../index.js';
 import { agyConfigurationPaths } from '../agy/hooks.js';
 import { dreamSettings } from '../../dream-settings.js';
+import { DREAM_RESULT_SCHEMAS, parseDreamResult } from '../../../../skills/zylos-memory/scripts/dream-results.js';
 
 test('dream runtime adapters select their default model and medium effort with an isolated tool configuration', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-adapters-'));
@@ -24,7 +25,7 @@ test('dream runtime adapters select their default model and medium effort with a
     const input = id === 'agy' ? 'Dream input\n'.repeat(14_000) + 'End of input' : 'Dream input';
     const options = { cwd, root, env: {}, server: '/private/memory-mcp-server.js',
       serverEnv: { ZYLOS_MEMORY_DREAM_ROOT: root }, instructions: 'System prompt', input, tools: true,
-      schema: { type: 'object' } };
+      schema: DREAM_RESULT_SCHEMAS.stage2 };
     if (id === 'codex') {
       options.env = {
         HOME: process.env.HOME,
@@ -43,11 +44,22 @@ test('dream runtime adapters select their default model and medium effort with a
     if (id !== 'agy') assert.equal(prepared.stdin, input);
     for (const arg of expected) assert.ok(prepared.args.includes(arg), id);
     switch (id) {
-      case 'claude':
+      case 'claude': {
         assert.equal(prepared.env.FORCE_PROMPT_CACHING_5M, '1');
         assert.ok(prepared.args.includes('--strict-mcp-config'));
         assert.equal(prepared.args[prepared.args.indexOf('--tools') + 1], '');
+        assert.ok(prepared.args.includes('--mcp-config'));
+        const extraction = runtime.dream.prepare({ ...options, tools: false, schema: DREAM_RESULT_SCHEMAS.stage1 });
+        assert.ok(!extraction.args.includes('--mcp-config'));
+        for (const [call, stage] of [[extraction, 'stage1'], [prepared, 'stage2']]) {
+          assert.equal(call.args[call.args.indexOf('--output-format') + 1], 'json');
+          assert.deepEqual(JSON.parse(call.args[call.args.indexOf('--json-schema') + 1]), DREAM_RESULT_SCHEMAS[stage]);
+        }
+        const withoutSchema = runtime.dream.prepare({ ...options, schema: undefined });
+        assert.ok(!withoutSchema.args.includes('--json-schema'));
+        assert.equal(withoutSchema.args[withoutSchema.args.indexOf('--output-format') + 1], 'json');
         break;
+      }
       case 'codex':
         assert.ok(!prepared.args.includes('--ignore-user-config'));
         for (const flag of ['--ignore-rules', '--ephemeral']) assert.ok(prepared.args.includes(flag), flag);
@@ -102,6 +114,21 @@ test('dream runtime adapters select their default model and medium effort with a
       }
     }
   }
+});
+
+test('Claude decodes successful dream output for validation and rejects CLI errors', async () => {
+  const runtime = await getRuntime('claude');
+  const { decodeOutput } = runtime.dream;
+  const stdout = name => fs.readFileSync(new URL(`./fixtures/claude-dream-${name}.json`, import.meta.url), 'utf8');
+  const success = stdout('success');
+  const groups = [{ group: 'origin', ids: [42] }];
+  assert.deepEqual(parseDreamResult('stage1', decodeOutput(success), groups), {
+    groups: [{ group: 'origin', summary: 'The deployment passed its smoke check.', items: [] }],
+  });
+  const plain = JSON.parse(success);
+  delete plain.structured_output;
+  assert.equal(decodeOutput(JSON.stringify(plain)), plain.result);
+  assert.throws(() => decodeOutput(stdout('error')), error => error.constructor === Error);
 });
 
 test('Antigravity restricts memory tools and their descriptions to memory mode', () => {
