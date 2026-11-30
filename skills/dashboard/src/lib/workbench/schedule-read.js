@@ -164,18 +164,24 @@ export function targetCondition(target, snapshotRows, columns) {
 const cursorPosition = position => Array.isArray(position) && position.length === 3 && Number.isSafeInteger(position[0]) &&
   Number.isFinite(position[1]) && typeof position[2] === 'string';
 
-function serializeTask(task, history, nowSec, tz, cronUtils, resolve, fullPrompt = false) {
+function serializeTask(task, history, nowSec, tz, cronUtils, resolve, detail = false) {
   const latest = history.at(-1);
   const showLastError = Boolean(latest && BAD.has(latest.status));
   const upcoming = nextRuns(task, 5, nowSec, tz, cronUtils, { until: nowSec + DAY });
   const unavailable = !Array.isArray(upcoming);
   const runs = unavailable ? [] : upcoming.filter(time => time > nowSec);
   const { target, reply } = resolve(task);
-  const characters = fullPrompt ? null : Array.from(String(task.prompt ?? ''));
+  const characters = detail ? null : Array.from(String(task.prompt ?? ''));
+  const command = task.command ?? null;
+  const commandCharacters = detail || command === null ? null : Array.from(command);
   return {
     id: task.id, name: task.name,
-    ...(fullPrompt ? { prompt: task.prompt, promptTruncated: false }
+    ...(detail ? { prompt: task.prompt, promptTruncated: false }
       : { promptSummary: characters.slice(0, 200).join(''), promptTruncated: characters.length > 200 }),
+    ...(detail ? { command }
+      : { commandSummary: commandCharacters?.slice(0, 200).join('') ?? null,
+        commandTruncated: (commandCharacters?.length ?? 0) > 200 }),
+    timeoutSeconds: task.timeout_seconds ?? null,
     type: task.type, status: task.status, cron: task.cron_expression ?? null,
     intervalSeconds: task.interval_seconds ?? null, nextRunAt: task.next_run_at ?? null,
     lastRunAt: task.last_run_at ?? null, updatedAt: task.updated_at ?? null,

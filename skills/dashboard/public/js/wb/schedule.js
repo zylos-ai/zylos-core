@@ -590,7 +590,7 @@ export function mountSchedule({ document = globalThis.document, window = globalT
   function openForm(task, reenable = false) {
     // Only the detail endpoint owns a complete prompt; list summaries never
     // become edit state, even when the summary happens to fit in 200 characters.
-    if (task && (task !== detailTask || task.promptTruncated)) return;
+    if (task && (task !== detailTask || task.promptTruncated || task.command != null)) return;
     const creating = !task;
     if (creating && creation) return;
     if (creating) creationNotice = false;
@@ -918,6 +918,11 @@ export function mountSchedule({ document = globalThis.document, window = globalT
     pill.append(element(document, 'i', undefined, 'wb-dot'), element(document, 'span', t(statusKey(task.status))));
     return pill;
   }
+  function scriptTimeout(task) {
+    return task.timeoutSeconds == null
+      ? t('wb.schedule.timeoutDefault', { span: t('wb.schedule.span.seconds', { n: 600 }) })
+      : missText(task.timeoutSeconds, t);
+  }
   function renderRow(task) {
     // Two sibling buttons: one selects the task, the other opens its target group.
     const row = element(document, 'div', undefined, 'wb-sched-row' + (task.id === selected ? ' active' : ''));
@@ -927,9 +932,17 @@ export function mountSchedule({ document = globalThis.document, window = globalT
     const title = element(document, 'b');
     title.append(element(document, 'span', task.name, 'wb-sched-title'));
     if (level() === 'technical') title.append(element(document, 'span', 'P' + task.priority, 'wb-tag wb-sched-prio'));
-    name.append(title, element(document, 'small', firstSentence(task.promptSummary ?? task.prompt)));
+    const script = task.commandSummary != null;
+    const subtitle = script ? task.commandSummary.split(/\r?\n/, 1)[0] : firstSentence(task.promptSummary ?? task.prompt);
+    name.append(title, element(document, 'small', subtitle));
     const rule = element(document, 'span', scheduleText(task, { t, locale: locale() }), 'wb-sched-rule');
     if (level() === 'technical' && task.cron) rule.append(element(document, 'small', task.cron, 'wb-mono'));
+    if (script) {
+      const timeout = t('wb.schedule.timeoutSummary', { span: scriptTimeout(task) });
+      const label = element(document, 'small', timeout);
+      label.title = timeout;
+      rule.append(label);
+    }
     // The original rule stays reachable in plain view, including rules that are not put into words.
     if (task.cron) rule.title = task.cron;
     const upcoming = nextRun(task);
@@ -1050,6 +1063,8 @@ export function mountSchedule({ document = globalThis.document, window = globalT
     return box;
   }
   function renderDetail(task) {
+    const script = task.command != null;
+    const reenable = !script && task.reenable;
     const panel = element(document, 'div', undefined, 'wb-sched-detail');
     const header = element(document, 'div', undefined, 'wb-detail-header');
     const top = element(document, 'div', undefined, 'wb-d-top');
@@ -1064,7 +1079,7 @@ export function mountSchedule({ document = globalThis.document, window = globalT
       if (task.status === 'pending') acts.append(iconButton(document, 'pause', t('wb.schedule.pause'), () => act(task, 'pause')));
       if (task.status === 'paused') acts.append(iconButton(document, 'play', t('wb.schedule.resume'), () => act(task, 'resume')));
       // An expired one-time task edits through the re-enable form: saving a future time enables it again.
-      acts.append(iconButton(document, 'edit', t('wb.schedule.edit'), () => openForm(task, task.reenable)));
+      if (!script) acts.append(iconButton(document, 'edit', t('wb.schedule.edit'), () => openForm(task, reenable)));
       acts.append(iconButton(document, 'trash', t('wb.schedule.delete'), () => {
         confirmFor = task.id;
         redraw();
@@ -1101,22 +1116,29 @@ export function mountSchedule({ document = globalThis.document, window = globalT
       numbers.append(cell);
     }
     body.append(numbers);
-    if (task.showLastError || task.reenable) {
+    if (task.showLastError || reenable) {
       const card = element(document, 'div', undefined, 'wb-sched-error-card');
       const head = element(document, 'div', undefined, 'wb-now-title');
       head.append(icon(document, 'alert'), element(document, 'span',
         task.showLastError ? t('wb.schedule.lastError', { error: task.lastError ?? t('wb.schedule.result.failed') })
           : t('wb.schedule.reenable'), 'wb-sched-error'));
       card.append(head);
-      if (task.reenable) card.append(element(document, 'p', t('wb.schedule.reenableHint'), 'wb-now-sub'));
-      if (task.reenable && writable()) {
+      if (reenable) card.append(element(document, 'p', t('wb.schedule.reenableHint'), 'wb-now-sub'));
+      if (reenable && writable()) {
         card.append(button(document, t('wb.schedule.reenable'), () => openForm(task, true), 'wb-btn wb-btn-primary wb-sched-reenable'));
       }
       const wrap = element(document, 'section', undefined, 'wb-detail-section');
       wrap.append(card);
       body.append(wrap);
     }
-    body.append(renderPrompt(task));
+    if (script) {
+      const box = element(document, 'section', undefined, 'wb-detail-section');
+      box.append(sectionHead(document, 'code', t('wb.schedule.section.command')),
+        element(document, 'pre', task.command, 'wb-sched-prompt wb-sched-command'),
+        keyValue(document, t('wb.schedule.timeout'), scriptTimeout(task)));
+      body.append(box);
+    }
+    if (!script || task.prompt) body.append(renderPrompt(task));
     const when = element(document, 'section', undefined, 'wb-detail-section');
     when.append(sectionHead(document, 'clock', t('wb.schedule.section.time')));
     const rule = element(document, 'span', scheduleText(task, { t, locale: locale() }));

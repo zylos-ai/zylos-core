@@ -851,6 +851,7 @@ button.wb-sched-target:hover { text-decoration: underline; text-underline-offset
 .wb-sched-error-card .wb-ico { color: var(--wb-err); }
 .wb-sched-error-card .wb-btn { margin-top: 10px; }
 .wb-sched-prompt { margin: 0; padding: 12px 14px; border: 1px solid var(--wb-line-strong); border-radius: 10px; background: var(--wb-panel); font: inherit; font-size: var(--fs-body-sm); line-height: var(--lh-label); white-space: pre-wrap; }
+.wb-sched-prompt.wb-sched-command { font-family: "JetBrains Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
 .wb-sched-prompt.wb-clamped { max-height: 9.6em; overflow: hidden; -webkit-mask: linear-gradient(currentColor 70%, transparent); mask: linear-gradient(currentColor 70%, transparent); }
 .wb-sched-prompt + .wb-link-btn { margin-top: 6px; }
 .wb-kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px; padding: 4px 0; font-size: var(--fs-body-sm); }
