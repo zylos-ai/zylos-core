@@ -81,13 +81,13 @@ async function main() {
   if (commands[command]) {
     const parsed = parseUpstreamArgs(args.slice(1));
     const help = parsed.args.some(arg => ['--help', '-h'].includes(arg));
-    const consumesUpstream = ['init', 'add', 'search'].includes(command);
+    const consumesUpstream = ['init', 'search'].includes(command);
     if (consumesUpstream && !help) {
       const prepared = await prepareUpstreams({ source: parsed.source });
       await withUpstreamSnapshot(prepared, () => commands[command](parsed.args));
-    } else if (command === 'upgrade' && !help) {
+    } else if ((command === 'add' || command === 'upgrade') && !help) {
       let prepared;
-      await upgradeComponent(parsed.args, async fn => {
+      await commands[command](parsed.args, async fn => {
         prepared ??= prepareUpstreams({ source: parsed.source });
         return withUpstreamSnapshot(await prepared, fn);
       });
@@ -184,7 +184,7 @@ Component Management:
                       --check   Show component info without installing
                       --yes/-y  Skip confirmation prompts
   info <name>         Show component details (--json)
-  upgrade <name|local-path>  Upgrade a component
+  upgrade <name|git-url|local-path>  Upgrade a component
   upgrade --all       Upgrade all components
   upgrade --self      Upgrade zylos-core itself
                       Default/--beta: stay within the installed major version

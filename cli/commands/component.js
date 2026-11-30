@@ -24,6 +24,8 @@ import { linkBins, unlinkBins } from '../lib/bin.js';
 import { removeCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { acquireLock, releaseLock } from '../lib/lock.js';
 import { fetchRawFile } from '../lib/github.js';
+import { readComponentVersion } from '../lib/download.js';
+import { isGitSourceSpecifier, parseGitSource } from '../lib/git-source.js';
 import { promptYesNo } from '../lib/prompts.js';
 import { shellQuote } from '../lib/runtime/session-command.js';
 import { evaluateUpgrade } from '../lib/claude-eval.js';
@@ -70,7 +72,7 @@ export function printStep(step) {
 export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
-      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, localPath } = data;
+      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget } = data;
       if (!hasUpdate) return `${component} is up to date (v${current})`;
       let r = `${component}: ${current} -> ${latest}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -86,7 +88,7 @@ export function formatC4Reply(type, data) {
         }
         r += `\nRecommendation: ${evaluation.recommendation}`;
       }
-      r += `\n\nReply "upgrade ${localPath ? shellQuote(localPath) : component} confirm" to proceed.`;
+      r += `\n\nReply "upgrade ${sourceTarget ? shellQuote(sourceTarget) : component} confirm" to proceed.`;
       return r;
     }
     case 'self-check': {
@@ -403,7 +405,7 @@ export async function upgradeComponent(args, withUpstream = fn => fn()) {
 
   // Validate target
   if (!target) {
-    console.error('Usage: zylos upgrade <name|local-path> [options]');
+    console.error('Usage: zylos upgrade <name|git-url|local-path> [options]');
     console.error('       zylos upgrade --all');
     console.error('       zylos upgrade --self');
     console.error('       zylos upgrade --resume-finalize [--status] [--json]');
@@ -428,7 +430,17 @@ export async function upgradeComponent(args, withUpstream = fn => fn()) {
 
   const action = checkOnly ? 'check' : 'upgrade';
   let localPath;
-  if (isLocalPathSpecifier(target)) {
+  let gitUrl;
+  if (isGitSourceSpecifier(target)) {
+    try {
+      ({ name: target, url: gitUrl } = parseGitSource(target));
+    } catch (err) {
+      const failure = reportComponentFailure(action, 'Git repository', { error: 'invalid_args', message: err.message }, jsonOutput);
+      if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+  } else if (isLocalPathSpecifier(target)) {
     const resolved = await resolveTarget(target);
     if (resolved.resolutionError) {
       const failure = reportComponentFailure(action, resolved.name, { error: 'invalid_local_source', message: resolved.resolutionError }, jsonOutput);
@@ -449,16 +461,17 @@ export async function upgradeComponent(args, withUpstream = fn => fn()) {
   }
   const components = loadComponents();
   const skillDir = path.join(SKILLS_DIR, target);
+  const sourceTarget = localPath || gitUrl;
 
   if (!Object.hasOwn(components, target)) {
     const result = {
       action: 'check',
       component: target,
       error: 'component_not_registered',
-      message: localPath
-        ? `Component '${target}' is not installed. Install it with zylos add ${shellQuote(localPath)}.`
+      message: sourceTarget
+        ? `Component '${target}' is not installed. Install it with zylos add ${shellQuote(sourceTarget)}.`
         : `Component '${target}' is not registered in components.json`,
-      reply: localPath ? `Install '${target}' with zylos add ${shellQuote(localPath)}.` : `Component '${target}' is not installed.`,
+      reply: sourceTarget ? `Install '${target}' with zylos add ${shellQuote(sourceTarget)}.` : `Component '${target}' is not installed.`,
     };
     if (jsonOutput) {
       console.log(JSON.stringify(result, null, 2));
@@ -486,15 +499,15 @@ export async function upgradeComponent(args, withUpstream = fn => fn()) {
 
   const run = async () => {
     if (checkOnly) {
-      return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval, localPath });
+      return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval, localPath, gitUrl });
     }
     const result = await handleUpgradeFlow(target, {
-      jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode, localPath,
+      jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode, localPath, gitUrl,
     });
     if (jsonOutput) console.log(JSON.stringify(result, null, 2));
     if (!result.success) process.exitCode = 1;
   };
-  if (localPath || isLocalComponentSource(components[target].source)) return run();
+  if (sourceTarget || isLocalComponentSource(components[target].source) || components[target].source?.type === 'git') return run();
   return withUpstream(run);
 }
 
@@ -510,10 +523,11 @@ function reportComponentFailure(action, component, failure, jsonOutput) {
  * Also fetches changelog, detects local changes, and (unless --skip-eval) runs Claude eval for a complete preview.
  * When --branch is specified, downloads from branch and reads version from its package.json.
  */
-async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath }) {
-  const result = checkForUpdates(component, { beta, branch, localPath });
+async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath, gitUrl }) {
+  const sourceTarget = localPath || gitUrl;
+  const result = await checkForUpdates(component, { beta, branch, localPath, gitUrl });
 
-  if (!result.success && (!branch || result.error === 'invalid_args' || localPath)) {
+  if (!result.success && (!branch || result.error === 'invalid_args' || sourceTarget)) {
     const failure = reportComponentFailure('check', component, result, jsonOutput);
     if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
     process.exitCode = 1;
@@ -534,7 +548,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (repo || result.source) {
       let dlResult;
       try {
-        dlResult = downloadToTemp(repo, result.latest, branch, result.source);
+        dlResult = await downloadToTemp(repo, result.latest, branch, result.source);
       } catch (err) {
         dlResult = { success: false, error: err.message };
       }
@@ -542,7 +556,11 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         tempDir = dlResult.tempDir;
 
         // When using --branch, read version from the downloaded package.json
-        if (branch) {
+        if (branch && result.source?.type === 'git') {
+          result.latest = readComponentVersion(tempDir);
+          result.hasUpdate = result.current !== result.latest;
+          result.branch = branch;
+        } else if (branch) {
           try {
             const branchPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf8'));
             result.latest = branchPkg.version || result.latest;
@@ -603,7 +621,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (changelog) output.changelog = changelog;
     if (localChanges) output.localChanges = localChanges;
     if (evalResult) output.evaluation = evalResult;
-    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult, localPath });
+    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget });
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
@@ -636,7 +654,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
-      console.log(`\n${dim(`Run "zylos upgrade ${localPath ? shellQuote(localPath) : component} --yes" to upgrade.`)}`);
+      console.log(`\n${dim(`Run "zylos upgrade ${sourceTarget ? shellQuote(sourceTarget) : component} --yes" to upgrade.`)}`);
     } else {
       // --branch specified but branch version matches installed version
       console.log(success(`${bold(component)} is up to date with branch ${bold(branch)} (v${result.current})`));
@@ -652,7 +670,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
  *
  * Returns the result for single and batch callers to render or aggregate.
  */
-async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, batch = false }) {
+async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false }) {
   const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
   if (!skipConfirm && !process.stdin.isTTY) {
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
@@ -665,8 +683,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
   if (!lockResult.success) return failure(lockResult.error, lockResult.error);
 
   try {
-    const check = checkForUpdates(component, { beta, branch, localPath, batch });
-    if (!check.success && (!branch || check.error === 'invalid_args' || localPath)) {
+    const check = await checkForUpdates(component, { beta, branch, localPath, gitUrl, batch });
+    if (!check.success && (!branch || check.error === 'invalid_args' || localPath || gitUrl)) {
       return reportComponentFailure('check', component, check, jsonOutput);
     }
 
@@ -687,7 +705,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     let dlResult;
     try {
-      dlResult = downloadToTemp(repo, check.latest, branch, check.source);
+      dlResult = await downloadToTemp(repo, check.latest, branch, check.source);
     } catch (err) {
       dlResult = { success: false, error: err.message };
     }
@@ -708,7 +726,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     if (!jsonOutput) {
       console.log(`\n${bold(component)}: ${dim(check.current)} → ${bold(check.latest)}`);
       const targetVersion = check.latest || (branch ? `branch:${branch}` : 'unknown');
-      const targetRef = check.source?.path || (branch ? `branch:${branch}` : `tag:v${check.latest}`);
+      const targetRef = check.source?.path || check.source?.ref || (branch ? `branch:${branch}` : `tag:v${check.latest}`);
       console.log(dim(`Target package: ${targetVersion} (${targetRef})`));
 
       // Show local modifications (compared to manifest)
@@ -893,7 +911,10 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
   const names = Object.keys(components).filter(name => name !== 'dashboard');
   const results = [];
   const action = checkOnly ? 'check_all' : 'upgrade_all';
-  const needsUpstream = name => !isLocalComponentSource(components[name].source);
+  const needsUpstream = name => {
+    const source = components[name].source;
+    return !isLocalComponentSource(source) && source?.type !== 'git';
+  };
 
   for (const component of names) {
     if (!jsonOutput) console.log(`\nChecking ${bold(component)}...`);

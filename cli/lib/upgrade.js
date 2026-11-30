@@ -17,6 +17,7 @@ import {
   saveMergeBaseline,
 } from './manifest.js';
 import { acquireSource, inspectLocalSource, readComponentVersion } from './download.js';
+import { fetchLatestGitTag } from './git-source.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { fetchLatestTag, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
@@ -37,7 +38,7 @@ export function isLocalComponentSource(source) {
  * Get the repo for a component from components.json or registry.
  */
 export function getRepo(component, installed = loadComponents()[component]) {
-  if (isLocalComponentSource(installed?.source)) return null;
+  if (isLocalComponentSource(installed?.source) || installed?.source?.type === 'git') return null;
   if (installed?.source?.repo || installed?.repo) return installed.source?.repo || installed.repo;
   const registry = loadLocalRegistry();
   if (registry[component]?.repo) return registry[component].repo;
@@ -74,6 +75,40 @@ function checkLocalSource(component, skillDir, sourcePath, batch) {
       message: `Cannot downgrade '${component}' from ${current} to ${latest}.` };
   }
   return { success: true, hasUpdate: comparison > 0, current, latest, repo: null, source: candidate.source };
+}
+
+async function checkGitSource(installed, skillDir, { url, branch, beta, batch }) {
+  const source = installed?.source;
+  const current = source?.type === 'git' && source.refType === 'tag'
+    ? source.ref.replace(/^v/, '') : readComponentVersion(skillDir);
+  if (branch) {
+    return {
+      success: true, hasUpdate: true, current, latest: null,
+      source: { type: 'git', url, ref: branch, refType: 'branch' },
+    };
+  }
+
+  const version = current && parseSemver(current.replace(/^v/, ''));
+  if (!version) {
+    return { success: false, error: 'version_not_found', ...(batch ? { skipped: true } : {}),
+      message: 'Cannot read a comparable installed version.' };
+  }
+
+  let tag;
+  try {
+    tag = await fetchLatestGitTag(url, { includePrerelease: beta });
+  } catch (err) {
+    return { success: false, error: 'remote_version_failed', message: err.message };
+  }
+  if (!tag) {
+    return { success: false, error: 'remote_version_failed', ...(batch ? { skipped: true } : {}),
+      message: 'No release tags found. Use --branch to upgrade from a branch explicitly.' };
+  }
+
+  return {
+    success: true, hasUpdate: compareSemver(parseSemver(tag.version), version) > 0, current, latest: tag.version,
+    source: { type: 'git', url, ref: tag.ref, refType: 'tag' },
+  };
 }
 
 /**
@@ -116,7 +151,7 @@ function remoteVersionFailure(err) {
  * @param {boolean} [opts.beta=false] - Include prerelease (beta) versions
  * @returns {object} { success, hasUpdate, current, latest, repo }
  */
-export function checkForUpdates(component, { beta = false, localPath, branch, batch = false } = {}) {
+export async function checkForUpdates(component, { beta = false, localPath, gitUrl, branch, batch = false } = {}) {
   const installed = loadComponents()[component];
   const skillDir = path.join(SKILLS_DIR, component);
 
@@ -134,12 +169,21 @@ export function checkForUpdates(component, { beta = false, localPath, branch, ba
     return { success: false, error: 'local_source_upgrade_unsupported',
       message: `Cannot switch official component '${component}' to a local source. It would stop receiving official updates.` };
   }
-  if (localPath || local) {
+  if (localPath || (local && !gitUrl)) {
     if (branch) {
-      return { success: false, error: 'invalid_args', message: '--branch requires a GitHub component source.' };
+      return { success: false, error: 'invalid_args', message: '--branch requires a GitHub or Git component source.' };
     }
     return checkLocalSource(component, skillDir, localPath || installed.source.path, batch);
   }
+
+  if (gitUrl && (installed?.isThirdParty === false || /^zylos-ai\//i.test(repo || ''))) {
+    return { success: false, error: 'invalid_args',
+      message: 'An official component must keep its official GitHub source.' };
+  }
+  if (gitUrl || installed?.source?.type === 'git') {
+    return checkGitSource(installed, skillDir, { url: gitUrl || installed.source.url, branch, beta, batch });
+  }
+
   const current = readComponentVersion(skillDir);
   if (!current) {
     return {
@@ -201,7 +245,7 @@ export function getAllowedTmpRoots() {
 /**
  * Acquire the target into a temp directory shared by check and upgrade.
  */
-export function downloadToTemp(repo, version, branch, localSource) {
+export async function downloadToTemp(repo, version, branch, selectedSource) {
   let base = os.tmpdir();
   try {
     base = fs.realpathSync(base);
@@ -216,10 +260,10 @@ export function downloadToTemp(repo, version, branch, localSource) {
 
   let staged = false;
   try {
-    const source = localSource || {
+    const source = selectedSource || {
       type: 'github-release', repo, ref: branch || version, refType: branch ? 'branch' : 'tag',
     };
-    const result = acquireSource(source, tempDir);
+    const result = await acquireSource(source, tempDir);
     if (!result.success) return result;
 
     staged = true;

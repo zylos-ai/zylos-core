@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import { getGitHubToken, sanitizeError, withRateLimitRetrySync } from './github.js';
+import { acquireGitSource } from './git-source.js';
 import { githubUrl, getUpstreamSnapshot } from './upstreams.js';
 import { githubRequestSync, UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree } from './fs-utils.js';
@@ -242,13 +243,13 @@ export function inspectLocalSource(localPath) {
  * @param {string} destDir
  * @returns {{ success: boolean, extractedDir?: string, error?: string }}
  */
-export function acquireSource(source, destDir) {
+export async function acquireSource(source, destDir) {
   const resolver = SOURCE_RESOLVERS.get(source?.type);
   if (!resolver) {
     return { success: false, error: `Unsupported component source: ${source?.type || 'unknown'}` };
   }
   try {
-    return resolver.acquire(source, destDir);
+    return await resolver.acquire(source, destDir);
   } catch (err) {
     return { success: false, error: sanitizeError(err.message) };
   }
@@ -256,7 +257,7 @@ export function acquireSource(source, destDir) {
 
 /**
  * Register an additional source resolver. This is the upgrade/mirror extension
- * seam; v1 ships only GitHub releases/branches and local filesystem sources.
+ * seam for GitHub, Git, and local filesystem sources.
  */
 export function registerSourceResolver(type, resolver) {
   if (!type || typeof resolver?.acquire !== 'function') {
@@ -275,6 +276,8 @@ registerSourceResolver('github-release', {
     return downloadArchive(source.repo, source.ref, destDir);
   },
 });
+
+registerSourceResolver('git', { acquire: acquireGitSource });
 
 registerSourceResolver('local-dir', {
   acquire(source, destDir) {
