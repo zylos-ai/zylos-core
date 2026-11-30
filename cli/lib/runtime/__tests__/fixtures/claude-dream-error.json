@@ -1,0 +1,6 @@
+{
+  "type": "result",
+  "subtype": "error_max_structured_output_retries",
+  "is_error": true,
+  "errors": ["Failed to produce structured output"]
+}

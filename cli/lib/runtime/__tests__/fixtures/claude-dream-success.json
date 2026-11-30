@@ -1,0 +1,15 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "result": "{\"groups\":[{\"group\":\"origin\",\"summary\":\"The deployment passed.\",\"items\":[]}]}",
+  "structured_output": {
+    "groups": [
+      {
+        "group": "origin",
+        "summary": "The deployment passed its smoke check.",
+        "items": []
+      }
+    ]
+  }
+}
