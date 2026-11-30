@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { loadRegistry } from '../lib/registry.js';
-import { loadComponents, recordedSource, saveComponents } from '../lib/components.js';
+import { formatComponentSourceError, loadComponents, recordedSource, saveComponents } from '../lib/components.js';
 import { checkForUpdates, getLocalSourceUpgradeError, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
 import {
   checkForCoreUpdates,
@@ -559,15 +559,6 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         // Read changelog from downloaded package (more reliable than remote fetch)
         const fullChangelog = readChangelog(tempDir);
         changelog = filterChangelog(fullChangelog, result.current);
-      } else if (dlResult.errorCode) {
-        const failure = { success: false, error: dlResult.errorCode, message: dlResult.error };
-        if (jsonOutput) {
-          console.log(JSON.stringify({ action: 'check', component, ...failure,
-            reply: formatC4Reply('error', failure) }, null, 2));
-        } else {
-          console.error(`Error: ${failure.message}`);
-        }
-        process.exit(1);
       } else if (!branch) {
         // Fallback: fetch changelog from remote (only for non-branch)
         try {
@@ -734,15 +725,16 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       dlResult = { success: false, error: err.message };
     }
     if (!dlResult.success) {
+      const message = formatComponentSourceError(dlResult.error, dlResult.errorCode);
       if (jsonOutput) {
         const errOutput = {
           action: 'upgrade', component, success: false, error: dlResult.errorCode || dlResult.error,
-          ...(dlResult.errorCode ? { message: dlResult.error } : {}),
+          ...(dlResult.errorCode ? { message } : {}),
         };
-        errOutput.reply = formatC4Reply('error', { message: dlResult.error });
+        errOutput.reply = formatC4Reply('error', { message });
         console.log(JSON.stringify(errOutput, null, 2));
       } else {
-        console.error(`Error: ${dlResult.error}`);
+        console.error(`Error: ${message}`);
       }
       return false;
     }

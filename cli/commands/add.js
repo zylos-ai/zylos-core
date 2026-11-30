@@ -21,7 +21,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
-import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask } from '../lib/components.js';
+import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
@@ -313,7 +313,6 @@ export async function addComponent(args) {
         console.log(`\n${dim(`Run "zylos add ${installTarget} --yes" to install.`)}`);
       }
     }
-    if (resolved.fetchErrorCode) process.exitCode = 1;
     return;
   }
 
@@ -406,14 +405,15 @@ export async function addComponent(args) {
   downloadResult = acquireSource(resolved.acquisition || resolved.source, skillDir);
 
   if (!downloadResult.success) {
+    const message = formatComponentSourceError(downloadResult.error, downloadResult.errorCode);
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: resolved.name, success: false,
-        error: downloadResult.errorCode || 'download_failed', message: `Download failed: ${downloadResult.error}`,
-        reply: `Failed to download ${resolved.name}: ${downloadResult.error}`,
+        error: downloadResult.errorCode || 'download_failed', message: `Download failed: ${message}`,
+        reply: `Failed to download ${resolved.name}: ${message}`,
       }, null, 2));
     } else {
-      console.error(error(`Download failed: ${downloadResult.error}`));
+      console.error(error(`Download failed: ${message}`));
     }
     cleanup(skillDir);
     process.exit(1);

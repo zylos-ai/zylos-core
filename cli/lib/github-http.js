@@ -10,8 +10,10 @@ const OFFICIAL_ORIGINS = new Set([
   'https://api.github.com', 'https://raw.githubusercontent.com', 'https://github.com',
 ]);
 
+export const UPSTREAM_PRIVATE_REPO_UNREACHABLE = 'upstream_private_repo_unreachable';
+
 export class UpstreamPrivateRepoError extends Error {
-  code = 'upstream_private_repo_unreachable';
+  code = UPSTREAM_PRIVATE_REPO_UNREACHABLE;
 
   constructor(url, initialUrl, snapshot) {
     const selectedBy = {
@@ -24,9 +26,9 @@ export class UpstreamPrivateRepoError extends Error {
     const route = responder === origin ? origin : `${origin} (redirected to ${responder})`;
     const selection = selectedBy ? `, selected by ${selectedBy}` : '';
     super(`GitHub upstream ${route}${selection} returned HTTP 404 without a GitHub token. `
-      + 'This request did not carry host credentials, so a private repository is unreachable. '
-      + 'The repository may also be missing. If this host can reach GitHub directly, retry with '
-      + '--upstream-config direct, or install from a local directory or archive.');
+      + 'Private repositories cannot be accessed through this upstream without host credentials. '
+      + 'The requested resource may also be missing. If this host can reach GitHub directly, retry with '
+      + '--upstream-config direct.');
   }
 }
 

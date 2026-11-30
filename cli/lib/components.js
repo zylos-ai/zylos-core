@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
 import { loadRegistry, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
-import { UpstreamPrivateRepoError } from './github-http.js';
+import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
 import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
 
 /**
@@ -51,6 +51,11 @@ export function recordedSource(source, acquired = {}) {
  */
 export function saveComponents(components) {
   fs.writeFileSync(COMPONENTS_FILE, JSON.stringify(components, null, 2));
+}
+
+export function formatComponentSourceError(message, code) {
+  if (code !== UPSTREAM_PRIVATE_REPO_UNREACHABLE) return message;
+  return `${message} You can also install the component from a local directory or archive.`;
 }
 
 /**
@@ -114,7 +119,7 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     } catch (err) {
       return {
         version: null,
-        fetchError: err.message,
+        fetchError: formatComponentSourceError(err.message, err.code),
         ...(err instanceof UpstreamPrivateRepoError ? { fetchErrorCode: err.code } : {}),
       };
     }

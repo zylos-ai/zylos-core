@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execSync, spawnSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
-import { loadComponents } from './components.js';
+import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
 import { parseSkillMd } from './skill.js';
 import {
@@ -120,7 +120,7 @@ function remoteVersionFailure(err) {
   return {
     success: false,
     ...(err instanceof UpstreamPrivateRepoError ? { errorCode: err.code } : {}),
-    error: `Cannot fetch remote: ${sanitizeError(err.message)}`,
+    error: `Cannot fetch remote: ${formatComponentSourceError(sanitizeError(err.message), err.code)}`,
   };
 }
 
