@@ -1,7 +1,7 @@
 import { element, icon } from './plain-text.js';
 
 const displayName = name => String(name || '').split(/[/\\]/).at(-1).replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 160);
-const sizeLabel = value => !Number.isFinite(value) || value < 0 ? '' : value < 1024 ? `${value} B`
+export const sizeLabel = value => !Number.isFinite(value) || value < 0 ? '' : value < 1024 ? `${value} B`
   : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`;
 
 /** Only history metadata authorizes a same-conversation browser route. */

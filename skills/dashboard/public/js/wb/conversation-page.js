@@ -13,6 +13,7 @@ import { messageState, receiptState } from './chat-delivery-state.js';
 import { renderQuestion } from './chat-questions.js';
 import { conversationErrorKey, renderConversationContent } from './conversation-content.js';
 import { createGroupSide } from './group-side.js';
+import { createConversationMedia } from './conversation-media.js';
 import { createConversationConfig } from './conversation-config.js';
 import { createLiveArea, livePresentation } from './conversation-activity.js';
 import { createScrollGesture } from './scroll-gesture.js';
@@ -364,10 +365,13 @@ export function mountConversationPage({
   streamHint.setAttribute('role', 'status');
   const headerActions = node('div', undefined, 'conversation-header-actions');
   const group = action('chat.page.groupInfo', () => toggleGroupSide(), 'chev');
+  // Search and the images and files of a Dashboard conversation; on phones they are in the conversation menu.
+  const searchTool = action('chat.media.search', () => toggleMedia('search'), 'search');
+  const mediaTool = action('chat.media.title', () => toggleMedia('media'), 'image');
   const menuToggle = action('chat.page.menu', () => openConversationMenu(), 'more', 'wb-icon-btn conversation-menu-toggle');
   menuToggle.setAttribute('aria-haspopup', 'dialog');
   menuToggle.setAttribute('aria-expanded', 'false');
-  headerActions.append(running, streamHint, group, menuToggle);
+  headerActions.append(running, streamHint, searchTool, mediaTool, group, menuToggle);
   titleRow.append(titleLine, headerActions);
   // Collapses the conversation list on wider screens; remembered like the dashboard's other view preferences.
   const listToggle = action('chat.page.hideList', () => toggleList(), 'menu', 'wb-icon-btn conversation-list-toggle');
@@ -548,6 +552,12 @@ export function mountConversationPage({
     row.append(icon(document, symbol), contents);
     return row;
   };
+  const menuSearch = action('chat.media.search', () => { closeConversationMenu(false); toggleMedia('search'); }, 'search',
+    'conversation-menu-item conversation-menu-search');
+  menuSearch.dataset.action = 'page.menuSearch';
+  const menuMedia = action('chat.media.title', () => { closeConversationMenu(false); toggleMedia('media'); }, 'image',
+    'conversation-menu-item conversation-menu-media');
+  menuMedia.dataset.action = 'page.menuMedia';
   const menuRename = action('rename', () => { closeConversationMenu(false); toggleRename(); }, 'edit', 'conversation-menu-item conversation-menu-rename');
   menuRename.dataset.action = 'page.menuRename';
   const menuGroup = action('chat.page.groupInfo', () => { closeConversationMenu(false); toggleGroupSide(); }, 'activity', 'conversation-menu-item conversation-menu-group');
@@ -571,7 +581,7 @@ export function mountConversationPage({
   menuDelete.dataset.action = 'page.menuDelete';
   const menuDeliveryHint = node('span', t('chat.page.sendHint'));
   menuSheet.append(node('div', undefined, 'conversation-menu-grab'), menuInfo('monitor', menuSource),
-    menuInfo('wifi', menuConnection), node('div', undefined, 'conversation-menu-divider'), menuRename, menuGroup, menuDelete,
+    menuInfo('wifi', menuConnection), node('div', undefined, 'conversation-menu-divider'), menuSearch, menuMedia, menuRename, menuGroup, menuDelete,
     menuInfo('info', menuDeliveryHint));
   page.append(menuScrim, menuSheet);
   function closeConversationMenu(focus = true) {
@@ -584,7 +594,7 @@ export function mountConversationPage({
     if (!currentSnapshot?.selectedId || view?.innerWidth > 760) return;
     menuSheet.hidden = menuScrim.hidden = false;
     menuToggle.setAttribute('aria-expanded', 'true');
-    ([menuRename, menuGroup, menuDelete].find(button => !button.hidden && !button.disabled) ?? menuSheet).focus();
+    ([menuSearch, menuMedia, menuRename, menuGroup, menuDelete].find(button => !button.hidden && !button.disabled) ?? menuSheet).focus();
   }
   const menuKeydown = event => {
     if (menuSheet.hidden) return;
@@ -592,7 +602,7 @@ export function mountConversationPage({
       event.preventDefault();
       closeConversationMenu();
     } else if (event.key === 'Tab') {
-      const buttons = [menuRename, menuGroup, menuDelete].filter(button => !button.hidden && !button.disabled);
+      const buttons = [menuSearch, menuMedia, menuRename, menuGroup, menuDelete].filter(button => !button.hidden && !button.disabled);
       const first = buttons[0], last = buttons.at(-1);
       if (!first || event.shiftKey && document.activeElement === first || !event.shiftKey && document.activeElement === last) {
         event.preventDefault();
@@ -785,6 +795,42 @@ export function mountConversationPage({
     page.append(groupSide.element);
     group.setAttribute('aria-expanded', 'false');
   }
+  // The open conversation's search and its images and files share the group detail's place; one shows at a time.
+  let mediaFor = null;
+  const media = createConversationMedia({ document, t, state,
+    attachmentContext: () => ({ conversationId: currentSnapshot?.selectedId, endpoint, fetch: fetcher }),
+    timeText: value => { const date = asDate(value); return date ? clockText(date) : ''; },
+    onJump: id => {
+      // Beside the conversation the panel stays for the next result; over it, it makes way.
+      if (view?.getComputedStyle?.(media.element).position !== 'static') media.close({ focus: false });
+      void jumpToMessage(id);
+    },
+    onClose: ({ focus, hide }) => {
+      mediaFor = null;
+      preserveAttachmentLayout(() => { hide(); page.classList.toggle('conversation-has-side', false); });
+      searchTool.setAttribute('aria-expanded', 'false');
+      mediaTool.setAttribute('aria-expanded', 'false');
+      if (focus) (view?.innerWidth <= 760 ? menuToggle : searchTool).focus();
+    } });
+  page.append(media.element);
+  function toggleMedia(mode) {
+    if (media.open && media.mode === mode) { media.close(); return; }
+    groupSide?.close({ focus: false });
+    mediaFor = currentSnapshot?.selectedId ?? null;
+    preserveAttachmentLayout(() => { media.show(mode); page.classList.toggle('conversation-has-side', true); });
+    searchTool.setAttribute('aria-expanded', String(mode === 'search'));
+    mediaTool.setAttribute('aria-expanded', String(mode === 'media'));
+  }
+  /**
+   * Shows a message found by search or from the images and files: where it is when loaded; otherwise the messages
+   * around it take the place of those loaded, and the newer ones load below. An older Dashboard reads earlier pages
+   * until it appears, as a quote's jump does.
+   */
+  async function jumpToMessage(id) {
+    const target = String(id);
+    if (!messageList.querySelector(`article[data-message-id="${target}"]`)) await state.jumpTo(Number(id));
+    await locate(id);
+  }
   // The list stays shown while no conversation is open: the button to show it again is in the conversation header.
   function applyList() {
     page.classList.toggle('conversation-list-collapsed', listCollapsed && !header.hidden);
@@ -879,6 +925,7 @@ export function mountConversationPage({
   }
   function showGroupSide(key, conversationId, options) {
     if (!key) return;
+    media.close({ focus: false });
     groupSideFor = conversationId;
     // The panel appears inside the preserved change, so the position measured before is the one before it opened.
     preserveAttachmentLayout(() => { void groupSide.show(key, options); page.classList.toggle('conversation-has-side', true); });
@@ -2157,6 +2204,10 @@ export function mountConversationPage({
     const sessionGroup = current?.sessionGroup ?? current?.session_group;
     group.hidden = !groupSide || !sessionGroup || isDraft(s) || origin && s.mode === 'single';
     menuGroup.hidden = group.hidden;
+    // The Dashboard keeps the text and attachments of its own conversations (Origin too), not of other channels'.
+    searchTool.hidden = mediaTool.hidden = !s.selectedId || s.tab !== 'mine' || isDraft(s);
+    menuSearch.hidden = menuMedia.hidden = searchTool.hidden;
+    if (media.open && (searchTool.hidden || s.selectedId !== mediaFor)) media.close({ focus: false });
     const menuItem = deletableItem(s, s.selectedId);
     menuDelete.hidden = !menuItem;
     menuDelete.disabled = !!menuItem && deletion.status(menuItem)?.busy === true;
@@ -2351,6 +2402,7 @@ export function mountConversationPage({
       deletion.invalidate();
       deletionResult = null;
       groupSide?.close({ focus: false });
+      media.close({ focus: false });
       quickConfig?.update(null);
       annotations.hide();
       // Leaving the page folds long relays and the activity steps again for the next visit.
@@ -2360,7 +2412,7 @@ export function mountConversationPage({
       syncMobileFocus();
       state.close();
     },
-    redraw() { redraw(); groupSide?.redraw(); quickConfig?.redraw(); },
+    redraw() { redraw(); groupSide?.redraw(); media.redraw(); quickConfig?.redraw(); },
     clearDrafts(scope) { uploadTray.clearForAuthentication(scope?.instance ? { instance: scope.instance } : undefined); state.clearDrafts(scope); },
     destroy() {
       closeCopyMenu();
@@ -2372,6 +2424,7 @@ export function mountConversationPage({
       document.documentElement.dataset.conversationFocus = 'false';
       deletion.invalidate();
       groupSide?.destroy();
+      media.destroy();
       quickConfig?.destroy();
       destroyed = true;
       presence.destroy();

@@ -889,7 +889,8 @@ export function createConversationState({
       limit,
       direction,
       cursor,
-      anchor: anchor ? 'read' : null,
+      // `true` opens at the read position; a message ID opens around that message.
+      anchor: anchor === true ? 'read' : anchor || null,
       ...(rechecking.length ? { recheckIds: rechecking.map(row => row.id).join(',') } : {})
     })}`, { headers: localeHeaders() });
     if (!valid(e)) return null;
@@ -997,6 +998,71 @@ export function createConversationState({
       failure(err, e, current);
       return false;
     }
+  }
+  /**
+   * Puts the messages around `messageId` in place of those loaded, with cursors both ways, then reads the newer pages
+   * on to the latest. Resolves 'shown' once the target is in the list, 'unsupported' when this Dashboard cannot read
+   * around a message (an older one), or false (another conversation opened meanwhile, the message is not here, or the
+   * read failed).
+   */
+  async function jumpTo(messageId) {
+    const current = cell(), id = selectedId, currentTab = tab, e = epoch;
+    if (!current?.historyLoaded || currentTab !== 'mine' || !Number.isSafeInteger(messageId)) return false;
+    const version = ++current.historyVersion;
+    const stillCurrent = () => valid(e) && current === cell() && id === selectedId && currentTab === tab;
+    let data;
+    try {
+      data = await readPage(current, id, currentTab, 'before', null, e, messageId);
+    } catch (err) {
+      if (err?.status === 400 && errorCode(err) === 'invalid_parameter' && err.payload?.error?.param === 'anchor') {
+        return stillCurrent() && current.messages.length ? 'unsupported' : false;
+      }
+      failure(err, e, current);
+      return false;
+    }
+    if (!data || version !== current.historyVersion || !stillCurrent() || !data.items.some(row => row.id === messageId)) return false;
+    current.messages = [];
+    current.messageCursor = data.nextCursor ?? null;
+    current.afterCursor = data.afterCursor ?? null;
+    current.gap = null;
+    current.recoveryOlder = false;
+    current.olderError = null;
+    applyMessages(current, id, data);
+    current.positionAtUnread = false;
+    current.timelineRevision++;
+    emit();
+    void readNewer(current, id, currentTab, e);
+    return 'shown';
+  }
+  /** After a jump: the newer pages, one after another, until the latest. */
+  async function readNewer(current, id, currentTab, e) {
+    const stillCurrent = () => valid(e) && current === cell() && id === selectedId && currentTab === tab;
+    try {
+      while (stillCurrent() && current.afterCursor) {
+        const cursor = current.afterCursor;
+        const data = await readPage(current, id, currentTab, 'after', cursor, e);
+        // Another read moved the cursor (the poll, a later jump): it carries on from there.
+        if (!data || !stillCurrent() || current.afterCursor !== cursor) return;
+        applyMessages(current, id, data, true);
+        current.afterCursor = data.afterCursor ?? cursor;
+        emit();
+        if (!data.nextCursor || current.afterCursor === cursor) return;
+      }
+    } catch (err) {
+      // The poll reads on from the cursor kept.
+      if (errorCode(err) === 'remote_chat_disabled') failure(err, e);
+    }
+  }
+  /** A page of the open conversation's images or files (`kind`), newest first. */
+  function attachmentPage(kind, cursor = null, limit = 60) {
+    const id = selectedId;
+    return request(`${pathFor(id)}/attachments?${query({ tab: 'mine', kind, limit, cursor })}`);
+  }
+  /** A page of the open conversation's messages containing `text`, from the newest matches back. */
+  function searchPage(text, cursor = null, limit = 30) {
+    const id = selectedId;
+    return request(`${pathFor(id)}/messages?${query({ tab: 'mine', q: text, limit, direction: 'before', cursor })}`,
+      { headers: localeHeaders() });
   }
   async function history(current, id, currentTab, direction, e = epoch, quiet = false, anchor = false) {
     let cursor = direction === 'after' ? current.afterCursor : direction === 'before' ? current.messageCursor : null;
@@ -1723,6 +1789,9 @@ export function createConversationState({
     loadMore: () => list(true),
     loadOlder,
     olderSettled,
+    jumpTo,
+    attachmentPage,
+    searchPage,
     async refreshStatus() {
       const current = cell(),
         id = selectedId,

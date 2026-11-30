@@ -54,3 +54,26 @@ test('unknown send preserves edited input and needs deliberate retry', async () 
   assert.equal(calls.filter(x=>x.options?.method==='POST').length,1); assert.equal(state.snapshot().input,'edited');
   await state.send({retry:true}); assert.equal(calls.filter(x=>x.options?.method==='POST').at(-1).options.body.retry,true); state.destroy();
 });
+test('a jump replaces the loaded messages with the target page, then newer ones load on to the latest', async () => {
+  const row = id => ({ id, channel: 'dashboard', direction: 'out', content: `m${id}`, timestamp: '2026-11-30 12:00:00' });
+  const span = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
+  const {state} = fixture(path => {
+    if (!path.includes('/messages?')) return undefined;
+    const q = new URLSearchParams(path.split('?')[1]);
+    const anchor = q.get('anchor'), cursor = q.get('cursor');
+    if (anchor === 'read') return { items: span(18, 20), nextCursor: 'b20', afterCursor: 'a20', readUpTo: 20, unreadCount: 0 };
+    if (anchor) { const id = Number(anchor); return { items: span(id - 1, id + 1), nextCursor: `b${id - 1}`, afterCursor: `a${id + 1}`, readUpTo: 20, unreadCount: 0 }; }
+    if (q.get('direction') === 'after') {
+      const from = Number(cursor.slice(1)) + 1, to = Math.min(from + 2, 20);
+      return { items: span(from, to), nextCursor: to < 20 ? `a${to}` : null, afterCursor: `a${to}` };
+    }
+    return { items: span(18, 20), nextCursor: 'b18', afterCursor: 'a20' };
+  });
+  await state.open(); await state.select('g:A');
+  const ids = () => state.snapshot().messages.map(message => message.id);
+  assert.deepEqual(ids().slice(-3), [18, 19, 20]);
+  assert.equal(await state.jumpTo(5), 'shown');
+  assert.deepEqual(ids(), [4, 5, 6]);
+  for (let i = 0; i < 100 && ids().at(-1) !== 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(ids(), span(4, 20).map(message => message.id));
+});
