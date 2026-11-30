@@ -28,6 +28,7 @@ ${codexAppServerFixtureSource()}
 `, { mode: 0o700 });
 
 const { executeRuntimeSwitch, runtimeCommand } = await import('../../commands/runtime.js');
+const { activateFreshSplitInstructions, instructionPaths } = await import('../runtime/instruction-builder.js');
 const { readZylosConfigStrict } = await import('../config.js');
 const { codexTrustMarkerPath, isCodexTrustValid } = await import('../runtime/codex/hooks.js');
 
@@ -74,4 +75,20 @@ test('a failed rebuild rejects the switch with its reason and keeps the configur
   assert.equal(appServerStarts(), 1);
   assert.deepEqual(calls, [], 'authentication is not probed after a failed rebuild');
   assert.equal(readZylosConfigStrict().config.runtime, 'claude');
+});
+
+test('switching with the old split layout migrates the user file before rebuilding', async () => {
+  fs.unlinkSync(path.join(root, 'AGENTS.md'));
+  activateFreshSplitInstructions({ zylosDir: root });
+  const { userPath, outputPath } = instructionPaths('codex', { zylosDir: root });
+  const legacy = path.join(root, 'ZYLOS.md');
+  const bytes = Buffer.from('User rules before runtime switch\r\n');
+  fs.renameSync(userPath, legacy);
+  fs.writeFileSync(legacy, bytes);
+
+  const result = await executeRuntimeSwitch('codex', ['--no-validate'], deps);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(fs.readFileSync(userPath), bytes);
+  assert.match(fs.readFileSync(outputPath, 'utf8'), /User rules before runtime switch/);
+  assert.equal(fs.existsSync(legacy), false);
 });

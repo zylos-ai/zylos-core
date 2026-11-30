@@ -86,6 +86,7 @@ describe('emitCustomInject', () => {
     `;
     const result = execFileSync(process.execPath, ['--input-type=module', '-e', source],
       { env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8', timeout: 10000 });
+    assert.match(result, /to memory\/ZYLOS\.md for global rules/);
     assert.match(result, /RULE FOR origin/);
     assert.doesNotMatch(result, /RULE FOR lark:other/);
     assert.match(result, /Save immediately, then confirm only after the write succeeds/);

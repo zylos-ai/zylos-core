@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZYLOS_DIR } from './config.js';
+import { instructionAssetPaths, legacyUserInstructionPath } from './runtime/shared/instruction-paths.js';
 import { migrateModelThresholds } from './model-rotation-thresholds.js';
 
 const PACKAGE_ROOT = path.join(import.meta.dirname, '..', '..');
@@ -35,9 +36,11 @@ export function migrateClaudeMdToZylosMd({
 } = {}) {
   const root = path.resolve(zylosDir);
   const claudePath = path.join(root, 'CLAUDE.md');
-  const zylosPath = path.join(root, 'ZYLOS.md');
+  const { userPath: zylosPath, markerPath } = instructionAssetPaths({ zylosDir: root });
 
-  if (fs.existsSync(zylosPath)) {
+  if ([zylosPath, legacyUserInstructionPath(root), markerPath].some(file =>
+    fs.lstatSync(file, { throwIfNoEntry: false })
+  )) {
     return false;
   }
   if (!fs.existsSync(claudePath)) return false;
@@ -55,7 +58,7 @@ export function migrateClaudeMdToZylosMd({
      use Codex, review this file and remove any Claude-only rules before
      switching runtimes via "zylos init --runtime codex". -->\n\n`;
   const tmpPath = `${zylosPath}.tmp.${process.pid}.${Date.now()}`;
-  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.dirname(zylosPath), { recursive: true });
   try {
     faultInjector('stage:user');
     fs.writeFileSync(tmpPath, migrationNotice + userContent, 'utf8');

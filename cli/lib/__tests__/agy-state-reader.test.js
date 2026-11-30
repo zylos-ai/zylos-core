@@ -17,7 +17,7 @@ function fixture(t) {
 test('upgrade preparation renders the same complete AGENTS for agy and Codex', t => {
   const { root } = fixture(t);
   activateFreshSplitInstructions({ zylosDir: root });
-  fs.appendFileSync(path.join(root, 'ZYLOS.md'), 'shared user rule '.repeat(3000) + '\nUPGRADE_USER_TAIL');
+  fs.appendFileSync(path.join(root, 'memory', 'ZYLOS.md'), 'shared user rule '.repeat(3000) + '\nUPGRADE_USER_TAIL');
   const config = path.join(root, '.zylos/config.json');
   const options = { stopFailureSupported: false, subagentHooksSupported: false,
     generatedAt: new Date('2026-01-01T00:00:00Z') };

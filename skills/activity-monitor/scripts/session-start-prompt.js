@@ -112,7 +112,7 @@ export const migrationPrompt = [
   'A pending instruction migration was injected into this session\'s startup context.',
   'Treat it as the active task for this turn and execute its Required action now.',
   'Do not merely acknowledge or summarize it.',
-  'Follow the steps in the migration prompt: read the system template, compare with ZYLOS.md,',
+  'Follow the steps in the migration prompt: read the system template, compare with memory/ZYLOS.md,',
   'extract user-only content, and run `zylos migrate-instructions --apply --user-content <file>`.',
   'If genuinely blocked, report the concrete blocker.',
   'Meanwhile, reply to your human partner if they are waiting for your reply,',

@@ -89,7 +89,7 @@ header, writes the body only if the page did not change meanwhile, and reports
 pages it could not condense; they are tried again the next week. A page moved
 or shortened by a live session before its turn is left alone.
 
-Each weekly tidy also reviews the entire global `ZYLOS.md`, even if it has not
+Each weekly tidy also reviews the entire global `memory/ZYLOS.md`, even if it has not
 changed and even when there are no new conversations. The model receives the
 current runtime's system instruction source, `memory/identity.md` and
 `memory/references.md` as comparison material. Group rules are outside this

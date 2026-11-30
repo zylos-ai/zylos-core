@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { USER_INSTRUCTION_FILENAME } from '../lib/runtime/shared/instruction-paths.js';
 import { ZYLOS_DIR } from '../lib/config.js';
 import {
   CURRENT_INSTRUCTION_FORMAT_VERSION,
@@ -134,9 +135,9 @@ export async function migrateInstructionsCommand(args, {
     return { exitCode: 0, active: true, a3, versionBackfilled, versionWriteError };
   }
 
-  const originalPath = path.join(root, 'ZYLOS.md');
+  const originalPath = instructionAssetPaths({ zylosDir: root }).userPath;
   if (!fs.existsSync(originalPath)) {
-    error('ZYLOS.md is missing. Run a supported upgrade or `zylos init` before migration.');
+    error(`${originalPath} is missing. Run a supported upgrade or \`zylos init\` before migration.`);
     setExitCode(1);
     return { exitCode: 1, fatal: true };
   }
@@ -208,7 +209,7 @@ export async function migrateInstructionsCommand(args, {
     }
     conservedMatch = conservation.matched;
   } else if (analysis.classification === 'A') {
-    userContent = fs.readFileSync(path.join(templatesDir, 'ZYLOS.md'), 'utf8');
+    userContent = fs.readFileSync(path.join(templatesDir, USER_INSTRUCTION_FILENAME), 'utf8');
     conservation = verifyInstructionConservation({
       strippedContent: analysis.strippedContent,
       userContent: '',

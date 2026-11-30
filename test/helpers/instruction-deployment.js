@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { deployTemplates, syncCoreSkills } from '../../cli/commands/init.js';
-import { buildInstructionFile, instructionPaths } from '../../cli/lib/runtime/instruction-builder.js';
+import { buildInstructionFile, instructionPaths, instructionAssetPaths } from '../../cli/lib/runtime/instruction-builder.js';
 import { prepareUpgradeRuntime } from '../../cli/lib/upgrade-runtime-preparation.js';
 import { loadPostUpgradeSync, preparePostCutoff, publishPostCutoff } from '../../cli/lib/upgrade-post-cutoff.js';
 
@@ -11,18 +11,19 @@ const postUpgradeSync = await loadPostUpgradeSync();
 
 const root = process.env.ZYLOS_DIR;
 const mode = process.argv[2];
+const { userPath } = instructionAssetPaths({ zylosDir: root });
 const user = '# Owner custom instructions\n\nKeep duplicate lines.\nKeep duplicate lines.\n中文与 literal $HOME.\n';
 const sync = syncCoreSkills();
 assert.ok(sync.installed.includes('comm-bridge'));
 await deployTemplates({ freshInstall: true });
-assert.equal(fs.readFileSync(path.join(root, 'ZYLOS.md'), 'utf8'),
+assert.equal(fs.readFileSync(userPath, 'utf8'),
   fs.readFileSync(new URL('../../templates/ZYLOS.md', import.meta.url), 'utf8'));
 for (const runtime of ['claude', 'codex']) {
   const paths = instructionPaths(runtime, { zylosDir: root });
   const seed = fs.readFileSync(paths.userPath, 'utf8');
   assert.ok(fs.readFileSync(paths.outputPath, 'utf8').endsWith(`${seed.trimEnd()}\n`), runtime);
 }
-fs.writeFileSync(path.join(root, 'ZYLOS.md'), user);
+fs.writeFileSync(userPath, user);
 for (const runtime of ['claude', 'codex']) buildInstructionFile(runtime, { zylosDir: root, force: true });
 
 if (mode === 'refresh') {
@@ -36,7 +37,7 @@ if (mode === 'refresh') {
   const preparation = prepareUpgradeRuntime({ zylosDir: root }, {
     homeDir: process.env.HOME, stopFailureSupported: false, subagentHooksSupported: false,
   });
-  assert.equal(preparation.replacements.some(item => item.path === 'ZYLOS.md'), false);
+  assert.equal(preparation.replacements.some(item => item.path === path.relative(root, userPath)), false);
   const transactionDir = path.join(process.env.TMPDIR, 'transaction');
   fs.mkdirSync(transactionDir);
   const postCutoff = preparePostCutoff({ ...preparation, transactionDir, zylosDir: root, sync: postUpgradeSync });
@@ -51,7 +52,7 @@ if (mode === 'refresh') {
   assert.equal(published.ok, true, JSON.stringify(published.lastError));
 }
 
-assert.equal(fs.readFileSync(path.join(root, 'ZYLOS.md'), 'utf8'), user);
+assert.equal(fs.readFileSync(userPath, 'utf8'), user);
 for (const runtime of ['claude', 'codex']) {
   const paths = instructionPaths(runtime, { zylosDir: root });
   const system = fs.readFileSync(paths.systemPath, 'utf8');

@@ -265,7 +265,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(first.text, rules[0].text);
   assert.equal(first.source, rules[0].source);
   assert.equal(first.owner_stated, true);
-  assert.equal(first.destination, 'ZYLOS.md or memory/session-groups/origin/rules.md');
+  assert.equal(first.destination, 'memory/ZYLOS.md or memory/session-groups/origin/rules.md');
   assert.deepEqual(first.c4_ids, [96383]);
   assert.deepEqual(first.originalMessages, [
     { id: 96383, group: 'origin', direction: 'out', text: 'Owner message about fixtures', truncated: false },
@@ -486,7 +486,7 @@ test('stage two receives reusable work lessons and the full text of available ru
   assert.doesNotMatch(input, /## Existing rules|ZYLOS\.md/);
 
   const files = {
-    'ZYLOS.md': 'Global rule heading\n\n- Check fixture scope.\n- Keep the source.  \n',
+    'memory/ZYLOS.md': 'Global rule heading\n\n- Check fixture scope.\n- Keep the source.  \n',
     'memory/session-groups/origin/rules.md': 'Origin rules\n\n- Check local fixture paths.\n',
     'memory/session-groups/chat:peer/rules.md': 'Peer rules\n\n- Check peer fixtures.\n',
   };

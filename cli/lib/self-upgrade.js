@@ -30,7 +30,8 @@ import { requestRuntimeRestart } from './request-runtime-restart.js';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { classifyCutoff, commitCutoff } from './upgrade-cutoff.js';
-import { loadPostUpgradeSync, preparePostCutoff, publishPostCutoff } from './upgrade-post-cutoff.js';
+import { loadPostUpgradeSync, preparePostCutoff, publishPostCutoff,
+  preserveUpgradeUserInstructions, retireUpgradeUserInstructions } from './upgrade-post-cutoff.js';
 import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from './upgrade-runtime-preparation.js';
 import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
@@ -1263,6 +1264,7 @@ async function finalizeInstalledUpgrade(ctx, deps) {
         dashboardInstall={formatVersion:1,classification:fs.existsSync(path.join(ctx.zylosDir,'components/dashboard/dashboard.db'))?'data_only':'absent',dbCopy,
           items:Object.fromEntries(['registration','route'].map(key=>[key,{state:'pending',attempts:0,lastError:null}]))};
       }
+    preserveUpgradeUserInstructions(ctx, preparation);
     (deps.commitCutoff || commitCutoff)(ctx,{postCutoff:preparation,dashboardInstall});
     return await resumeUpgradeFinalization(ctx,deps);
   } catch(error) {return finalizationFailure(ctx,error,error.step ?? null);}
@@ -1292,6 +1294,7 @@ export async function resumeUpgradeFinalization(ctx, deps = {}) {
     ctx.firstDashboardTakeover=Boolean(j.dashboardInstall);
     const publication=await (deps.publish || publishPostCutoff)(ctx,deps.publication);
     if(!publication.ok) throw Object.assign(Error(publication.lastError?.reason || 'Core publication incomplete'),{code:publication.lastError?.code});
+    retireUpgradeUserInstructions(ctx);
     ctx.publication=publication;
     ctx.settingsChanged=publishedSettingsChanged(ctx.journal.postCutoff);
     return await completeUpgradeFinalization(ctx,deps);

@@ -1,4 +1,4 @@
-> **Zylos-managed system instructions.** Replaced during upgrades; put custom instructions in `~/zylos/ZYLOS.md`.
+> **Zylos-managed system instructions.** Replaced during upgrades; put custom instructions in `~/zylos/memory/ZYLOS.md`.
 
 ## Environment Overview
 
@@ -113,7 +113,7 @@ Paths below are relative to `~/zylos/`; scope means the current scope. Keep one 
 
 ### Custom Standing Directives (`custom-hooks/session-start/`)
 
-Use for shared deployment rules that must apply every session without prompting (toolchain/platform/house rules), distinct from identity and on-demand preferences. Keep directives short and omit explanatory readme files. Save global rules requested by the verified owner immediately to `ZYLOS.md` and confirm after the write succeeds. Forward rule proposals from anyone else to the owner for approval before saving.
+Use for shared deployment rules that must apply every session without prompting (toolchain/platform/house rules), distinct from identity and on-demand preferences. Keep directives short and omit explanatory readme files. Save global rules requested by the verified owner immediately to `memory/ZYLOS.md` and confirm after the write succeeds. Forward rule proposals from anyone else to the owner for approval before saving.
 
 ### Memory Update Practices
 

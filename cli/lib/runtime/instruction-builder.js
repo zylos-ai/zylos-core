@@ -11,7 +11,8 @@ import {
   needsRebuild as leafNeedsRebuild,
   renderInstruction,
 } from './assembler.mjs';
-import { buildInstructionFor, instructionAssetPaths, instructionPathsFor } from './shared/instruction-paths.js';
+import { buildInstructionFor, createUserInstructionFile, instructionAssetPaths, instructionPathsFor,
+  relocateLegacyUserInstructions, USER_INSTRUCTION_FILENAME } from './shared/instruction-paths.js';
 
 export { instructionAssetPaths };
 
@@ -170,13 +171,18 @@ export function deployInstructionAssets({
 }
 
 function splitTransactionRoots(zylosDir) {
-  return [path.resolve(zylosDir), instructionAssetPaths({ zylosDir }).instructionsDir];
+  const { instructionsDir, userPath } = instructionAssetPaths({ zylosDir });
+  return [
+    { dir: path.resolve(zylosDir), accepts: () => true },
+    { dir: instructionsDir, accepts: () => true },
+    { dir: path.dirname(userPath), accepts: name => name.startsWith(`${USER_INSTRUCTION_FILENAME}.split-txn.`) },
+  ];
 }
 
 export function hasSplitTransactionResidue(zylosDir) {
-  for (const root of splitTransactionRoots(zylosDir)) {
+  for (const { dir: root, accepts } of splitTransactionRoots(zylosDir)) {
     try {
-      if (fs.readdirSync(root).some(name => name.includes('.split-txn.'))) return true;
+      if (fs.readdirSync(root).some(name => accepts(name) && name.includes('.split-txn.'))) return true;
     } catch { }
   }
   return false;
@@ -186,13 +192,13 @@ function cleanupSplitTemps(zylosDir) {
   const instancePath = path.resolve(zylosDir);
   let ownedRoot;
   try { ownedRoot = fs.realpathSync(instancePath); } catch { return; }
-  for (const root of splitTransactionRoots(zylosDir)) {
+  for (const { dir: root, accepts } of splitTransactionRoots(zylosDir)) {
     let names = [];
     try { names = fs.readdirSync(root); } catch { continue; }
     for (const name of names) {
-      if (!name.includes('.split-txn.')) continue;
+      if (!accepts(name) || !name.includes('.split-txn.')) continue;
       // Backups are recovery records, not disposable temporary files.
-      if (name.endsWith('.bak')) continue;
+      if (/\.bak(?:\.tmp)?$/.test(name)) continue;
       try {
         const relative = path.relative(instancePath, path.join(root, name));
         removeOwnedTree(ownedRoot, path.join(ownedRoot, relative));
@@ -209,11 +215,12 @@ export function recoverSplitTransaction(zylosDir, faultInjector = () => {}) {
   } catch { }
 
   const backups = [];
-  for (const root of splitTransactionRoots(zylosDir)) {
+  for (const { dir: root, accepts } of splitTransactionRoots(zylosDir)) {
     let names = [];
     try { names = fs.readdirSync(root); } catch { continue; }
     for (const name of names) {
-      const match = name.match(/^(.*)\.split-txn\.([^.]+\.[^.]+\.[^.]+)\.bak$/);
+      if (!accepts(name)) continue;
+      const match = name.match(/^(.*)\.split-txn\.([^.]+\.[^.]+\.[^.]+)\.bak(?:\.tmp)?$/);
       if (!match) continue;
       backups.push({
         backupPath: path.join(root, name),
@@ -257,10 +264,13 @@ function commitEntries(entries, markerPath, markerContent, faultInjector = () =>
     for (const entry of entries) {
       faultInjector(`stage:${entry.name}`);
       fs.mkdirSync(path.dirname(entry.path), { recursive: true });
-      const stagePath = `${entry.path}.split-txn.${token}`;
+      // Daily memory snapshots already exclude .tmp files.
+      const suffix = path.basename(entry.path) === USER_INSTRUCTION_FILENAME ? '.tmp' : '';
+      const transactionPath = `${entry.path}.split-txn.${token}`;
+      const stagePath = transactionPath + suffix;
       const existingMode = fs.existsSync(entry.path) ? fs.statSync(entry.path).mode & 0o777 : null;
       fs.writeFileSync(stagePath, entry.content);
-      staged.push({ ...entry, stagePath });
+      staged.push({ ...entry, stagePath, backupPath: `${transactionPath}.bak${suffix}` });
       if (existingMode !== null) fs.chmodSync(stagePath, existingMode);
     }
     faultInjector('stage:marker');
@@ -272,7 +282,7 @@ function commitEntries(entries, markerPath, markerContent, faultInjector = () =>
 
     for (const entry of staged) {
       if (fs.existsSync(entry.path)) {
-        const backupPath = `${entry.path}.split-txn.${token}.bak`;
+        const { backupPath } = entry;
         fs.renameSync(entry.path, backupPath);
         backups.push({ name: entry.name, path: entry.path, backupPath });
       }
@@ -353,7 +363,7 @@ function migratedInstructionEntries({
   ];
   for (const paths of targets) {
     const systemShadow = `${paths.systemPath}.split-render.${process.pid}`;
-    const userShadow = `${paths.userPath}.split-render.${process.pid}`;
+    const userShadow = path.join(paths.instructionsDir, `user.split-render.${process.pid}`);
     fs.mkdirSync(path.dirname(systemShadow), { recursive: true });
     fs.writeFileSync(systemShadow, systems.get(paths.systemPath), 'utf8');
     fs.writeFileSync(userShadow, userContent, 'utf8');
@@ -424,6 +434,7 @@ export function activateFreshSplitInstructions({
   if (fs.existsSync(assets.markerPath)) {
     return refreshSplitInstructions({ zylosDir, templatesDir, assemblerSource, faultInjector });
   }
+  relocateLegacyUserInstructions(zylosDir);
 
   const targets = instructionTargets({ zylosDir });
   const legacyArtifacts = [assets.userPath, ...targets.map(target => target.outputPath)];
@@ -434,7 +445,7 @@ export function activateFreshSplitInstructions({
 
   const userContent = fs.existsSync(assets.userPath)
     ? fs.readFileSync(assets.userPath, 'utf8')
-    : fs.readFileSync(path.join(templatesDir, 'ZYLOS.md'), 'utf8');
+    : fs.readFileSync(path.join(templatesDir, USER_INSTRUCTION_FILENAME), 'utf8');
   const systemEntries = readSystemEntries(targets, templatesDir);
   const systems = new Map(systemEntries.map(entry => [entry.path, entry.content]));
   const now = new Date();
@@ -447,7 +458,7 @@ export function activateFreshSplitInstructions({
   }
   for (const paths of targets) {
     const systemShadow = `${paths.systemPath}.split-render.${process.pid}`;
-    const userShadow = `${paths.userPath}.split-render.${process.pid}`;
+    const userShadow = path.join(paths.instructionsDir, `user.split-render.${process.pid}`);
     fs.mkdirSync(path.dirname(systemShadow), { recursive: true });
     fs.writeFileSync(systemShadow, systems.get(paths.systemPath), 'utf8');
     fs.writeFileSync(userShadow, userContent, 'utf8');
@@ -483,11 +494,15 @@ export function refreshSplitInstructions({
 } = {}) {
   recoverSplitTransaction(zylosDir, faultInjector);
   const assets = instructionAssetPaths({ zylosDir });
+  relocateLegacyUserInstructions(zylosDir);
   if (!fs.existsSync(assets.markerPath)) {
     deployInstructionAssets({ zylosDir, templatesDir, assemblerSource });
     return { active: false, pendingMigration: true, markerPath: assets.markerPath };
   }
   const marker = JSON.parse(fs.readFileSync(assets.markerPath, 'utf8'));
+  if (!fs.existsSync(assets.userPath)) {
+    createUserInstructionFile(assets.userPath, fs.readFileSync(path.join(templatesDir, USER_INSTRUCTION_FILENAME)));
+  }
   const userContent = fs.readFileSync(assets.userPath, 'utf8');
   const now = new Date();
   const entries = [];

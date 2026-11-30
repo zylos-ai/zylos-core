@@ -178,7 +178,9 @@ function assertDataPreserved(f, stateMigrated = true) {
   const db = new Database(path.join(f.root, 'comm-bridge/c4.db'), { readonly: true });
   try { assert.equal(db.prepare('SELECT summary FROM checkpoints WHERE id=17').get().summary, 'keep current data'); }
   finally { db.close(); }
-  assert.equal(f.read('ZYLOS.md'), 'private user instructions\r\n');
+  const migrated = fs.existsSync(path.join(f.root, 'memory/ZYLOS.md'));
+  assert.equal(f.read(migrated ? 'memory/ZYLOS.md' : 'ZYLOS.md'), 'private user instructions\r\n');
+  if (migrated) assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
   const state = 'preserve working state\n';
   if (stateMigrated) {
     assert.equal(f.read('memory/archive/state/origin/state.md'), state);
@@ -211,6 +213,8 @@ test('default protected initial finalizer publishes real preparation, closes jou
   assert.match(f.read('CLAUDE.md'), /private user instructions/);
   assert.match(f.read('AGENTS.md'), /private user instructions/);
   assert.ok(JSON.parse(f.read('.claude/settings.json')).hooks.SessionStart);
+  assert.equal(f.read('memory/ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(fs.existsSync(path.join(f.root, 'ZYLOS.md')), false);
   assert.equal(Object.hasOwn(JSON.parse(f.read('.zylos/config.json')), 'model_rotation_thresholds'), false, 'defaults remain implicit without a legacy user value');
   assert.equal(result.settingsChanged, true);
   assert.equal(Object.hasOwn(result, 'instructionFilesRebuilt'), false);
@@ -402,6 +406,23 @@ for (const [fault, step, code] of [
   assert.equal(fs.readFileSync(archived,'utf8'),'legacy session bytes');
   assert.equal(fs.existsSync(current),false);
   assertDataPreserved(f);
+});
+
+test('failure at cutoff retains both rule files and the next finalizer preserves the conflict', async t => {
+  const f = fixture(t);
+  const result = await f.run({ commitCutoff() { throw Error('injected before compensation cutoff'); } });
+  assert.equal(result.success, false);
+  assert.equal(f.load().phase, 'installing');
+  assert.equal(f.read('ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(f.read('memory/ZYLOS.md'), 'private user instructions\r\n');
+  assert.equal(f.read('CLAUDE.md'), 'old Claude output');
+
+  f.write('ZYLOS.md', 'legacy rules edited after failure\n');
+  const retry = await f.run();
+  assert.equal(retry.success, true, JSON.stringify(retry));
+  assert.equal(f.read('ZYLOS.md'), 'legacy rules edited after failure\n');
+  assert.equal(f.read('memory/ZYLOS.md'), 'private user instructions\r\n');
+  assert.match(f.read('CLAUDE.md'), /private user instructions/);
 });
 
 test('runtime CLI preparation failure stops before migration, cutoff and live publication', async t => {
