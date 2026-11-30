@@ -445,7 +445,8 @@ zylos upgrade https://gitlab.example/org/zylos-demo.git --yes
 ```
 
 Git 来源默认使用最高的正式 `vX.Y.Z` tag。可用 `--branch` 显式选择分支，没有 tag
-的仓库也可这样安装。升级时可用 `--beta` 纳入预发布 tag。组件记录保存 Git 地址、
+的仓库也可这样安装。升级时可用 `--beta` 纳入预发布 tag。带构建后缀（如
+`v1.2.3+build.1`）的 tag 即使启用 `--beta` 也不会被选中。组件记录保存 Git 地址、
 实际获取的 tag 或分支及其 commit。Git 来源直接使用主机的 Git 凭据助手或 SSH
 密钥，无需经过 GitHub 上游镜像。
 

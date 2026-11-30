@@ -581,9 +581,11 @@ zylos upgrade https://gitlab.example/org/zylos-demo.git --yes
 
 Git sources use the highest stable `vX.Y.Z` tag by default. Use `--branch` to
 select a branch explicitly, including for repositories without tags. Use
-`--beta` on upgrade to include prerelease tags. The component record stores the
-Git address, the acquired ref, and its commit. Git source retrieval bypasses
-GitHub upstream mirrors and uses the host's Git credential helper or SSH keys.
+`--beta` on upgrade to include prerelease tags. Tags with build metadata, such
+as `v1.2.3+build.1`, are excluded even with `--beta`. The component record stores
+the Git address, the acquired ref, and its commit. Git source retrieval
+bypasses GitHub upstream mirrors and uses the host's Git credential helper or
+SSH keys.
 
 If you cannot log in to the host, ask its agent to generate an SSH key there
 and send you the public key to add as a deploy key. For HTTPS, configure an

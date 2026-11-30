@@ -135,7 +135,7 @@ export async function fetchLatestGitTag(url, { includePrerelease = false } = {})
   let latest = null;
   for (const line of output.split('\n')) {
     const tag = /^[a-f0-9]+\trefs\/tags\/(v[^\s]+)$/.exec(line)?.[1];
-    if (!tag) continue;
+    if (!tag || tag.includes('+')) continue;
     const version = tag.slice(1);
     const semver = parseSemver(version);
     if (!semver || (semver.pre && !includePrerelease)) continue;
