@@ -77,9 +77,8 @@ export function probeCoreDbSnapshotSync(zylosDir) {
     if(probe) removeOwnedTree(fs.realpathSync(zylosDir),probe);
   }
 }
-// Run before any service is stopped or maintenance marker is published. This
-// opens existing databases read-only using the installed Core native driver.
-export function preflightCoreDbUpgrade(zylosDir, {dashboardOwnerManaged=true,driverRoot,schemaRoot}={}) {
+// Check snapshot safety before stopping any service in either upgrade mode.
+export function checkCoreDbSnapshotDestination(zylosDir) {
   let destination = zylosDir;
   for (const relative of ['.backup', '.backup/db']) {
     const file = path.join(zylosDir, relative);
@@ -92,6 +91,10 @@ export function preflightCoreDbUpgrade(zylosDir, {dashboardOwnerManaged=true,dri
   }
   probeCoreDbSnapshotSync(zylosDir);
   if (destination !== zylosDir) probeCoreDbSnapshotSync(destination);
+}
+
+// On the migration path, inspect live databases using the installed native driver.
+export function preflightCoreDbUpgrade(zylosDir, {dashboardOwnerManaged=true,driverRoot,schemaRoot}={}) {
   return runCoreDbWorker({action:'offline-preflight',zylosDir,formatVersion:3,dashboardOwnerManaged,driverRoot,schemaRoot});
 }
 // Pure owner inspection decides compatibility; Dashboard owns its separate

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { validateUpgradeHandoff, upgradeFailureCode, upgradeFailureMessage } from './upgrade-admission.js';
-import { probeCoreDbVersions, preflightCoreDbUpgrade, inspectFirstDashboardTakeover, inspectCoreManagesDashboardDb, assertDashboardUninstalled } from './core-db-backup.js';
+import { probeCoreDbVersions, checkCoreDbSnapshotDestination, preflightCoreDbUpgrade, inspectFirstDashboardTakeover, inspectCoreManagesDashboardDb, assertDashboardUninstalled } from './core-db-backup.js';
 import { beginUpgrade, saveProtectedCode, prepareProtectedInstall, markInstallationIntent, timeUpgradeStep, recovery, maintenance, maintenanceFor } from './upgrade-protection.js';
 import { saveOriginalPackage } from './upgrade-package.js';
 import { recoveryNext, runningUpgradeNotice } from './upgrade-discovery.js';
@@ -100,7 +100,10 @@ export function inspectUpgradeSource(input, deps = {}) {
   const options = {driverRoot:skillsDir, schemaRoot:path.join(tempDir,'skills'), dashboardOwnerManaged};
   const versions = (deps.probe ?? probeCoreDbVersions)(zylosDir, tempDir, options);
   if (!versions || !Array.isArray(versions.databases) || versions.databases.length !== (dashboardOwnerManaged ? 3 : 2) || typeof versions.needsMigration !== 'boolean') throw new Error('Invalid database version probe result');
-  (deps.preflight ?? preflightCoreDbUpgrade)(zylosDir, options);
+  checkCoreDbSnapshotDestination(zylosDir);
+  if (versions.needsMigration) {
+    (deps.preflight ?? preflightCoreDbUpgrade)(zylosDir, options);
+  }
   return {coreDir, tempDir, zylosDir, skillsDir, from:source.version, to:target.version, newVersion:target.version,
     firstTakeover, dashboardOwnerManaged, snapshotFormatVersion:3, databaseMode:versions.needsMigration ? 'migrate' : 'unchanged',
     databaseVersions:versions, mode:'merge', steps:[], servicesWereRunning:[], servicesStopped:[],
