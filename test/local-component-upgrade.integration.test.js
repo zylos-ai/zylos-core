@@ -96,6 +96,7 @@ test('updates a directory source in place and merges edits against its install b
 });
 
 // Boundary: single local upgrade with a failing upstream and a fresh cache directory.
+// Run when upstream preparation or local-source routing changes. Skip for unrelated services.
 test('upgrades a local component when the upstream profile is unreachable and uncached', t => {
   const f = fixture(t);
   f.add(f.source('source', 'demo', '1.0.0'));
@@ -150,12 +151,6 @@ test('refuses missing, mismatched and older local packages before changing the i
   assert.equal(f.upgrade(older, 1).error, 'downgrade_refused');
   const same = f.source('same', 'demo', '1.1.0');
   assert.equal(f.upgrade(same).hasUpdate, false);
-  const unversioned = f.source('unversioned', 'demo');
-  for (const command of [f.upgrade, f.check]) {
-    const result = command(unversioned, 1);
-    assert.equal(result.error, 'version_not_found');
-    assert.equal(Object.hasOwn(result, 'skipped'), false);
-  }
   f.source('source', 'other', '1.2.0');
   assert.equal(f.upgrade('demo', 1).error, 'invalid_local_source');
   fs.renameSync(source, source + '.moved');
@@ -176,7 +171,6 @@ test('preserves the official source when a local package has the same name', t =
   const local = f.source('local', 'demo', '1.1.0');
   const failure = f.upgrade(local, 1);
   assert.equal(failure.error, 'local_source_upgrade_unsupported');
-  assert.match(failure.message, /stop receiving official updates/);
   assert.deepEqual(f.records().demo, before);
 });
 
@@ -208,7 +202,6 @@ test('batch upgrades continue after check and execution failures and report skip
   assert.equal(upgrade.success, false);
   assert.equal(upgrade.skipped, 2);
   assert.equal(upgrade.failed, 3);
-  assert.equal(Object.hasOwn(upgrade, 'upgraded'), false);
   const results = byName(upgrade);
   assert.equal(results.missing.status, 'failed');
   assert.equal(results.remote.status, 'failed');

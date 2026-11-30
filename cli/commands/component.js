@@ -960,7 +960,7 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
     console.log(JSON.stringify(output, null, 2));
   } else if (updatable.length === 0) {
     if (failed) console.log(`\n${warn('No remotely updatable components found; see checks above.')}`);
-    else if (!skipped) console.log(reply);
+    else if (!skipped) console.log(names.length === 0 ? reply : `\n${success(reply)}`);
   }
   if (failed) process.exitCode = 1;
 }
