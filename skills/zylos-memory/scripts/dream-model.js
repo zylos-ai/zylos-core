@@ -19,7 +19,7 @@ export async function createDreamModel(root, config) {
   const command = runtime.identity.findExecutable(env);
   if (!command) throw new Error('Configured runtime executable is unavailable');
 
-  return async ({ stage, instructions, input, tools = false, page, schema, signal, reportToolStats }) => {
+  return async ({ stage, instructions, input, tools = false, page, schema, token, signal, reportToolStats }) => {
     signal?.throwIfAborted();
     const temporaryRoot = fs.realpathSync(os.tmpdir());
     const cwd = fs.mkdtempSync(path.join(temporaryRoot, 'zylos-dream-'));
@@ -30,6 +30,7 @@ export async function createDreamModel(root, config) {
         server: fileURLToPath(new URL('./memory-mcp-server.js', import.meta.url)),
         serverEnv: {
           ZYLOS_MEMORY_DREAM_ROOT: root,
+          ZYLOS_MEMORY_DREAM_TOKEN: token ?? '',
           ...(page ? { ZYLOS_MEMORY_DREAM_PAGE: page } : {}),
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },

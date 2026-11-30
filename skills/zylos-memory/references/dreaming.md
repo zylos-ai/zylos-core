@@ -33,8 +33,10 @@ is recorded for inspection.
 
 The process owns a lease, renews it every 30 seconds and can replace a lease
 whose process has exited or whose heartbeat is more than two minutes old.
-Every model edit checks the current lease and token. Model calls have
-independent wall-clock limits of ten minutes for extraction, thirty minutes for
+The dream launcher passes its lease token in the memory tool server's
+environment. The server checks the bound token against the current lease on
+every write. The model calls the editor with the requested change.
+Model calls have independent wall-clock limits of ten minutes for extraction, thirty minutes for
 merging, sixty minutes for the weekly tidy review, twenty minutes per page condensing
 call and ten minutes per header repair.
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
