@@ -25,11 +25,19 @@ const tabs = ['mine', 'external'];
 const UNREAD_COUNT_LIMIT = 100;
 // A long legacy conversation ID still produces a bounded cursor scope.
 export const chatCollection = (id, kind) => kind ? `conversations:${kind}:${createHash('sha256').update(id).digest('base64url')}` : 'conversations';
+export const messageQueryOptions = {
+  q: true,
+  extras: { direction: ['before', 'after'], anchor: value => {
+    if (value === 'read') return value;
+    if (/^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+  }, recheckIds: value => value },
+};
+export const attachmentQueryOptions = { filters: { kind: ['image', 'file'] } };
 
 export function chatQuery(tabParams, collection, options) {
   const params = new URLSearchParams(tabParams);
   if (!params.has('tab')) params.set('tab', 'mine');
-  return parseListQuery(collection, params, { ...options, filters: { tab: tabs } });
+  return parseListQuery(collection, params, { ...options, filters: { tab: tabs, ...options?.filters } });
 }
 
 function tabGroupScope(tab, group = 'c.session_group') {
@@ -127,6 +135,30 @@ function rowQuote(row) {
 }
 
 const previewContent = row => rowQuote(row)?.content ?? row?.content ?? '';
+
+export function messageSearchText(row) {
+  if (row.channel === 'internal') return internalContent(row);
+  const parsed = parseC4Content(previewContent(row));
+  if (parsed.kind === 'text') {
+    const text = splitContentAndAttachments(parsed.text).content.replace(/^\[attachment:(?:image|file) [^\r\n]*$/gm, '');
+    return row.channel === 'dashboard' ? text : text.replace(/^\[MEDIA:[^\r\n]*$/gm, '');
+  }
+  if (parsed.kind === 'invalid') return parsed.fallbackText ?? '';
+  const envelope = parsed.envelope;
+  if (envelope.kind === 'answer') {
+    const { question, answer } = answerDisplay(envelope);
+    return [question, answer].join('\n');
+  }
+  if (envelope.kind !== 'message' || !envelope.blocks.length) return envelope.fallbackText;
+  const unsupported = new Set(parsed.unsupportedBlocks?.map(block => block.id));
+  return envelope.blocks.flatMap(block => {
+    if (['x-zylos.image', 'x-zylos.file'].includes(block.type)) return [];
+    if (unsupported.has(block.id)) return [block.fallbackText];
+    if (block.status === 'pending' || block.status === 'error') return [block.fallbackText, block.reason];
+    if (block.type === 'markdown') return [block.data.text || block.fallbackText || envelope.fallbackText];
+    return [block.fallbackText];
+  }).filter(Boolean).join('\n');
+}
 
 function internalContent(row) {
   const prefixes = [
@@ -466,30 +498,49 @@ export class ChatHistory {
     }).immediate();
   }
 
-  messages(id, { tab = 'mine', limit, cursor, direction = 'before', anchor, recheckIds, locale = 'zh', page: query } = {}) {
+  attachmentList(id, { tab, page }) {
+    if (tab !== 'mine') throw listFailure(400, 'invalid_parameter', 'Attachments are only available for Mine conversations', 'tab');
+    if (!page.filters.kind) throw listFailure(400, 'invalid_parameter', 'kind is required', 'kind');
+    const range = this._range(tab, id);
+    const group = range.parameters.group ?? '';
+    const separator = group.indexOf(':');
+    const [namespace, localId] = range.origin ? [ORIGIN, ORIGIN]
+      : separator < 0 ? [] : [group.slice(0, separator), group.slice(separator + 1)];
+    if (!localId) throw fail('chat_conversation_not_found', 404);
+    if (!this.attachments) throw fail('chat_history_unavailable', 503);
+    const result = this.attachments.list({ namespace, localId }, page);
+    return { ...result, items: result.items.map(item => ({ ...item, timestamp: isoTimestamp(item.timestamp) })) };
+  }
+
+  messages(id, { tab = 'mine', limit, cursor, direction = 'before', anchor, q, recheckIds, locale = 'zh', page: query } = {}) {
     if (!query) {
       const parameters = new URLSearchParams({ tab, direction });
       if (limit != null) parameters.set('limit', limit);
       if (cursor != null) parameters.set('cursor', cursor);
       if (anchor != null) parameters.set('anchor', anchor);
-      query = chatQuery(parameters, chatCollection(id, 'messages'), { extras: { direction: ['before', 'after'], anchor: ['read'] } });
+      if (q != null) parameters.set('q', q);
+      if (recheckIds !== undefined) parameters.set('recheckIds', recheckIds);
+      query = chatQuery(parameters, chatCollection(id, 'messages'), messageQueryOptions);
     }
-    limit = query.limit;
+    ({ limit } = query);
+    ({ anchor, direction = 'before', recheckIds } = query.extras);
     const position = query.after;
-    if (anchor && (tab !== 'mine' || position !== null || direction === 'after')) {
-      throw listFailure(400, 'invalid_parameter', 'The read anchor is only available on the first Mine page', 'anchor');
+    if (anchor && (tab !== 'mine' || position !== null || direction === 'after' || query.q)) {
+      throw listFailure(400, 'invalid_parameter', 'An anchor requires the first unfiltered Mine page', 'anchor');
     }
+    if (query.q && tab !== 'mine') throw listFailure(400, 'invalid_parameter', 'Search is only available for Mine conversations', 'q');
     if (direction === 'after' && position === null) throw fail('invalid_chat_cursor');
     const range = this._messageRange(tab, id);
     const recheck = recheckIds === undefined ? [] : this._messageIds(recheckIds);
+    const searchSource = query.q && range.parameters.group;
     const readRows = (operator, order, boundary, count) => this._query(`SELECT c.id, c.timestamp, c.direction, c.channel,
-      c.endpoint_id, c.session_group, c.content, c.status, c.delivery_action FROM conversations c
-      WHERE ${visibleIn(range, true)} AND ${range.where}${boundary === null ? '' : ` AND c.id ${operator} @position`}
+      c.endpoint_id, c.session_group, c.content, c.status, c.delivery_action FROM ${searchSource ? groupIndex : 'conversations c'}
+      WHERE ${visibleIn(range, true)} AND ${range.where}${searchSource ? ' AND c.session_group=@group' : ''}${boundary === null ? '' : ` AND c.id ${operator} @position`}
       ORDER BY c.id ${order} LIMIT @limit`, {
       ...range.parameters, ...(boundary === null ? {} : { position: boundary }), limit: count,
     });
     let page, more, next, readUpTo, unreadCount;
-    if (anchor) {
+    if (anchor === 'read') {
       readUpTo = this.readPosition(id);
       unreadCount = this._unread(range, readUpTo, UNREAD_COUNT_LIMIT);
       const newer = readRows('>', 'ASC', readUpTo, Math.ceil(limit / 2));
@@ -498,6 +549,36 @@ export class ChatHistory {
       more = older.length > olderCount;
       page = [...older.slice(0, olderCount).reverse(), ...newer];
       next = page[0]?.id;
+    } else if (anchor) {
+      const older = readRows('<=', 'DESC', anchor, limit + 1);
+      if (older[0]?.id !== anchor) {
+        throw listFailure(400, 'invalid_parameter', 'The message is outside this conversation', 'anchor');
+      }
+      const newer = readRows('>', 'ASC', anchor, limit - Math.min(older.length, Math.ceil(limit / 2)));
+      const olderCount = limit - newer.length;
+      more = older.length > olderCount;
+      page = [...older.slice(0, olderCount).reverse(), ...newer];
+      next = page[0].id;
+      readUpTo = this.readPosition(id);
+      unreadCount = this._unread(range, readUpTo, UNREAD_COUNT_LIMIT);
+    } else if (query.q) {
+      const before = direction === 'before';
+      const needle = query.q.toLowerCase();
+      let boundary = position;
+      page = [];
+      while (page.length <= limit) {
+        const rows = readRows(before ? '<' : '>', before ? 'DESC' : 'ASC', boundary, 100);
+        for (const row of rows) {
+          if (messageSearchText(row).toLowerCase().includes(needle)) page.push(row);
+          if (page.length > limit) break;
+        }
+        if (rows.length < 100) break;
+        boundary = rows.at(-1).id;
+      }
+      more = page.length > limit;
+      page = page.slice(0, limit);
+      next = page.at(-1)?.id;
+      if (before) page.reverse();
     } else {
       const before = direction === 'before';
       const rows = readRows(before ? '<' : '>', before ? 'DESC' : 'ASC', position, limit + 1);

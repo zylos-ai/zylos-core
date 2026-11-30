@@ -15,6 +15,7 @@ import { sanitizeDisplayName, parseAttachmentAnnotation } from '../../../../comm
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { validateGroupName, validNamespace } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { ORIGIN, isOriginRecord } from './origin.js';
+import { listFailure } from '../list-query.js';
 
 export const ATTACHMENT_SEND_WINDOW_MS = 25 * 60 * 1000;
 export const ATTACHMENT_TTL_MS = 30 * 60 * 1000;
@@ -351,6 +352,68 @@ export class ChatAttachments {
   }
 
   linkRow(row) { return this.metadata([row]).get(Number(row.id)) ?? []; }
+
+  _linkUnseenAgentMessages(group, kind) {
+    const start = this.db.prepare(`SELECT MIN(c4_watermark) FROM chat_attachments a
+      WHERE a.namespace=? AND a.local_id=? AND a.kind=? AND a.source='agent'
+        AND NOT EXISTS(SELECT 1 FROM chat_attachment_messages m WHERE m.attachment_id=a.id)`)
+      .pluck().get(group.namespace, group.localId, kind);
+    if (start === null) return;
+    const upper = this._watermark();
+    const batch = this._core().prepare(`SELECT id,direction,channel,endpoint_id,session_group,content
+      FROM conversations WHERE session_group IN (?, 'origin') AND id>? AND id<=?
+        AND channel='dashboard' AND direction='out' AND ${dashboardConversationIdSql('endpoint_id')}=?
+      ORDER BY id LIMIT ?`);
+    let position = start;
+    while (position < upper) {
+      const rows = batch.all(group.sessionGroup, position, upper, group.localId, BATCH);
+      this.metadata(rows);
+      if (rows.length < BATCH) break;
+      position = rows.at(-1).id;
+    }
+  }
+
+  list(conversation, query) {
+    const group = this._conversation(conversation.localId);
+    if (group.namespace !== conversation.namespace) throw fail('chat_conversation_not_found', 404);
+    const kind = query.filters.kind;
+    // Resolve first-page references for this address using the same rules as
+    // message history. Later pages walk the established links.
+    if (query.after === null) this._linkUnseenAgentMessages(group, kind);
+    const page = this.db.prepare(`SELECT a.*,1 AS linked, MAX(m.c4_id) AS messageId
+      FROM chat_attachments a JOIN chat_attachment_messages m ON m.attachment_id=a.id
+      WHERE a.namespace=@namespace AND a.local_id=@localId AND a.kind=@kind
+      GROUP BY a.id
+      HAVING @messageId IS NULL OR (messageId,a.id)<(@messageId,@id)
+      ORDER BY messageId DESC,a.id DESC LIMIT @limit`);
+    let [messageId, id] = query.after ?? [null, null];
+    const items = [];
+    while (items.length <= query.limit) {
+      const records = page.all({ namespace: group.namespace, localId: group.localId,
+        kind, messageId, id, limit: BATCH });
+      if (!records.length) break;
+      const ids = [...new Set(records.map(record => record.messageId))];
+      const rows = this._core().prepare(`SELECT id,timestamp,direction,channel,endpoint_id,session_group,content
+        FROM conversations WHERE id IN (${placeholders(ids)}) AND session_group IN (?, 'origin')`)
+        .all(...ids, group.sessionGroup);
+      const byId = new Map(rows.map(row => [row.id, { row, references: this._references(row) }]));
+      for (const record of records) {
+        const message = byId.get(record.messageId);
+        if (!message?.references.some(reference => this._matches(record, message.row, reference))) continue;
+        let available = true;
+        try { this._file(record); }
+        catch { available = false; }
+        items.push({ ...this._public(record), available, messageId: record.messageId, timestamp: message.row.timestamp });
+        if (items.length > query.limit) break;
+      }
+      if (records.length < BATCH) break;
+      ({ messageId, id } = records.at(-1));
+    }
+    const more = items.length > query.limit;
+    if (more) items.pop();
+    const last = items.at(-1);
+    return { items, nextCursor: more ? query.nextCursor([last.messageId, last.id]) : null };
+  }
 
   download(conversation, id) {
     const record = this._record(id, conversation);
