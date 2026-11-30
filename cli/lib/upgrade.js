@@ -2,7 +2,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 /**
  * Core upgrade logic for components.
  * Uses staged component sources and filesystem-based backup/rollback.
- * Zero git dependency.
+ * Git is required only for Git repository sources.
  */
 
 import fs from 'node:fs';
@@ -80,7 +80,7 @@ function checkLocalSource(component, skillDir, sourcePath, batch) {
 async function checkGitSource(installed, skillDir, { url, branch, beta, batch }) {
   const source = installed?.source;
   const current = source?.type === 'git' && source.refType === 'tag'
-    ? source.ref.replace(/^v/, '') : readComponentVersion(skillDir);
+    ? source.ref?.replace(/^v/, '') : readComponentVersion(skillDir);
   if (branch) {
     return {
       success: true, hasUpdate: true, current, latest: null,

@@ -1,6 +1,6 @@
 /**
  * Download utilities for component installation and upgrades.
- * Supports GitHub archive tarballs and local paths. No git dependency.
+ * Supports GitHub archives, Git repositories, and local sources.
  */
 
 import fs from 'node:fs';
@@ -277,7 +277,18 @@ registerSourceResolver('github-release', {
   },
 });
 
-registerSourceResolver('git', { acquire: acquireGitSource });
+registerSourceResolver('git', {
+  async acquire(source, destDir) {
+    const staging = createDownloadTmpDir();
+    try {
+      const acquired = await acquireGitSource(source, staging);
+      copyTree(staging, destDir);
+      return { ...acquired, extractedDir: destDir };
+    } finally {
+      removeOwnedTree(path.dirname(staging), staging);
+    }
+  },
+});
 
 registerSourceResolver('local-dir', {
   acquire(source, destDir) {
