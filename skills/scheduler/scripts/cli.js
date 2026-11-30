@@ -412,9 +412,12 @@ function cmdPause(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple pending tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  db.prepare(`
-    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ?
+  const result = db.prepare(`
+    UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'pending'
   `).run(now(), tasks[0].id);
+  if (!result.changes) {
+    reject('TASK_WRONG_STATUS', `Pending task not found: ${taskId}`);
+  }
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Paused task: ${tasks[0].id}`);
@@ -438,9 +441,12 @@ function cmdResume(taskId, options) {
     reject('TASK_AMBIGUOUS', `Ambiguous task ID prefix '${taskId}' matches multiple paused tasks:\n${tasks.map(t => `  - ${t.id}`).join('\n')}\nPlease provide a more specific prefix.`, { matches: tasks.map(t => t.id) });
   }
 
-  db.prepare(`
-    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ?
+  const result = db.prepare(`
+    UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'paused'
   `).run(now(), tasks[0].id);
+  if (!result.changes) {
+    reject('TASK_WRONG_STATUS', `Paused task not found: ${taskId}`);
+  }
 
   if (options.json) return success({ task: db.prepare('SELECT * FROM tasks WHERE id=?').get(tasks[0].id) });
   console.log(`Resumed task: ${tasks[0].id}`);
@@ -534,11 +540,11 @@ function cmdRunning() {
   `).all();
 
   if (tasks.length === 0) {
-    console.log('\n  No deliveries in progress.\n');
+    console.log('\n  No scripts running or prompt deliveries in progress or awaiting confirmation.\n');
     return;
   }
 
-  console.log('\n  Deliveries in progress or awaiting confirmation:\n');
+  console.log('\n  Running scripts and prompt deliveries in progress or awaiting confirmation:\n');
   console.log('  ID              | Started            | Name');
   console.log('  ' + '-'.repeat(60));
 

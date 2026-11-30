@@ -167,7 +167,7 @@ test('delivery row conversion and schema version roll back together on migration
   assert.deepEqual(snapshot(db), before);
 });
 
-test('v3 adds nullable script fields and retains ordinary Agent dispatch', t => {
+test('v3 adds nullable script fields and retains ordinary Agent dispatch', async t => {
   const db = legacy(t, 'scheduler-v0.9.0-v1.sql');
   owner.MIGRATIONS[1].migrate(db);
   owner.MIGRATIONS[2].migrate(db);
@@ -180,7 +180,7 @@ test('v3 adds nullable script fields and retains ordinary Agent dispatch', t => 
   assert.equal(db.pragma('user_version', { simple: true }), 4);
   assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id='old'").get(), { ...old, command: null, timeout_seconds: null });
   let sends = 0;
-  dispatchTask(db, old, {
+  await dispatchTask(db, old, {
     getRecentConversations: () => [],
     sendViaC4(message) {
       sends++;

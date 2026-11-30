@@ -1,10 +1,12 @@
 /** Scheduler transport. A receive receipt proves storage, not task completion. */
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
+const executeFile = promisify(execFile);
 export const RECEIVE_TIMEOUT_MS = 45000;
 const REJECTIONS = new Set(['INVALID_ARGS', 'SESSION_GROUP_INVALID', 'SESSION_GROUP_TOO_LONG']);
 const RETRYABLE = new Set(['DB_BUSY', 'INTERNAL_ERROR']);
@@ -46,17 +48,19 @@ export function classifyReceiveResult(result) {
   return { ...result, category: 'U', code: code || 'RECEIVE_RESULT_UNKNOWN', receipt };
 }
 
-export function sendViaC4(message, options = {}, { execute = execFileSync, receivePath } = {}) {
+export async function sendViaC4(message, options = {}, { execute = executeFile, receivePath } = {}) {
   const args = buildReceiveArgs(message, options, receivePath);
   let result;
   try {
-    const stdout = execute(process.execPath, args, { encoding: 'utf8', stdio: 'pipe', timeout: RECEIVE_TIMEOUT_MS });
+    const { stdout } = await execute(process.execPath, args, { encoding: 'utf8', timeout: RECEIVE_TIMEOUT_MS });
     result = { status: 0, stdout: String(stdout ?? ''), stderr: '', signal: null, spawnCode: null };
   } catch (error) {
-    // execFileSync returns/throws only after the direct child has exited,
-    // including timeout termination. Preserve the evidence for readback.
-    result = { status: error.status ?? null, stdout: String(error.stdout ?? ''),
-      stderr: String(error.stderr ?? ''), signal: error.signal ?? null, spawnCode: error.code ?? null };
+    // Keep the receipt evidence and normalize execFile's error fields.
+    let spawnCode = typeof error.code === 'string' ? error.code : null;
+    if (spawnCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') spawnCode = 'ENOBUFS';
+    if (spawnCode === null && error.killed) spawnCode = 'ETIMEDOUT';
+    result = { status: typeof error.code === 'number' ? error.code : null, stdout: String(error.stdout ?? ''),
+      stderr: String(error.stderr ?? ''), signal: error.signal ?? null, spawnCode };
   }
   return classifyReceiveResult(result);
 }

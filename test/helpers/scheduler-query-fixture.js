@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import Database from '../../skills/comm-bridge/scripts/sqlite-driver.js';
 import { guardDatabase } from '../../skills/comm-bridge/scripts/sqlite-schema.js';
@@ -10,6 +11,8 @@ import * as schedulerSchema from '../../skills/scheduler/scripts/schema.js';
 import * as c4Schema from '../../skills/comm-bridge/scripts/c4-schema.js';
 import { queryComponentSessionGroup } from '../../skills/comm-bridge/scripts/c4-component-session-group.js';
 import { sendViaC4 } from '../../skills/scheduler/scripts/runtime.js';
+
+const executeFile = promisify(execFile);
 
 const cli = fileURLToPath(new URL('../../skills/scheduler/scripts/cli.js', import.meta.url));
 const receiver = fileURLToPath(new URL('../../skills/comm-bridge/scripts/c4-receive.js', import.meta.url));
@@ -65,7 +68,7 @@ export function schedulerQueryFixture(t) {
   };
   const query = target => queryComponentSessionGroup(target, { skillsDir: skills, env });
   const send = (message, options) => sendViaC4(message, options, { receivePath: receiver,
-    execute: (command, args, settings) => execFileSync(command, args, { ...settings, env }) });
+    execute: (command, args, settings) => executeFile(command, args, { ...settings, env }) });
   const deps = { query, getRecentConversations: () => [], getConversationsByRange: () => [], sendViaC4: send };
   return { root, env, db, c4, skills, install, queries, run, cliData, add, read, history, legacy, query, send, deps };
 }

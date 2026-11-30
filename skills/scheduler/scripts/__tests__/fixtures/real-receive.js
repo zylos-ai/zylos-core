@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
 import { guardDatabase } from '../../../../comm-bridge/scripts/sqlite-schema.js';
 import * as schema from '../../../../comm-bridge/scripts/c4-schema.js';
 import { sendViaC4 } from '../../runtime.js';
 import { isolatedTmux, tmuxClientEnv } from '../../../../../test/helpers/isolated-tmux.js';
+
+const executeFile = promisify(execFile);
 
 // Real receive CLI, filesystem validation, route fallback and D1 persistence.
 // The private tmux socket and absent AM socket cannot reach a live instance.
@@ -39,7 +42,7 @@ export function realReceive(t, { health, noticeExit } = {}) {
   const send = (message, options) => sendViaC4(message, options, { receivePath,
     execute(command, args, settings) {
       calls.push({ command, args: args.slice(1), settings });
-      return execFileSync(command, args, { ...settings, env });
+      return executeFile(command, args, { ...settings, env });
     } });
   return { send, calls, db, root, rows: () => db.prepare('SELECT * FROM conversations ORDER BY id').all() };
 }

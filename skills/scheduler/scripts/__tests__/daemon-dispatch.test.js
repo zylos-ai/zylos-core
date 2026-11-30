@@ -6,7 +6,8 @@ import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
 import * as schema from '../schema.js';
@@ -15,6 +16,8 @@ import { dispatchTask, executionMarker } from '../daemon-dispatch.js';
 import { sendViaC4 } from '../runtime.js';
 import { mainLoop, runSchedulerIteration } from '../daemon-dispatch.js';
 import { realReceive } from './fixtures/real-receive.js';
+const executeFile = promisify(execFile);
+
 const receiveFixture=fileURLToPath(new URL('./fixtures/receive-result.mjs',import.meta.url));
 function fixture(t, overrides={}) {
   const db=new Database(':memory:'); guardDatabase(db,schema); t.after(()=>db.close());
@@ -25,14 +28,14 @@ function fixture(t, overrides={}) {
   return {db,task,time,read};
 }
 const base={getRecentConversations:()=>[],getConversationsByRange:()=>[]};
-function receive(mode, options={}) {return (message,route)=>sendViaC4(message,route,{receivePath:receiveFixture,execute(cmd,args,settings){return execFileSync(cmd,args,{...settings,...options,env:{...process.env,...options.env,RECEIVE_FIXTURE_MODE:mode}});}});}
+function receive(mode, options={}) {return (message,route)=>sendViaC4(message,route,{receivePath:receiveFixture,execute(cmd,args,settings){return executeFile(cmd,args,{...settings,...options,env:{...process.env,...options.env,RECEIVE_FIXTURE_MODE:mode}});}});}
 
 // Real scheduler/SQLite boundary: run after delivery accounting or cadence changes;
 // unrelated UI changes may skip. The official runner supplies isolated HOME,
 // ZYLOS_DIR, PM2_HOME, CODEX_HOME, short TMPDIR and private TMUX_TMPDIR. C4 queries
 // and receives are injected; no live socket/network/PM2/database is touched.
 for (const type of ['one-time', 'recurring', 'interval'])
-test(`successful ${type} delivery ends its exact history and advances from delivery time`, t => {
+test(`successful ${type} delivery ends its exact history and advances from delivery time`, async t => {
   const start = Date.parse('2030-01-01T00:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: start });
   const { db, task, read } = fixture(t, { type, cron_expression: type === 'recurring' ? '*/30 * * * *' : null,
@@ -40,7 +43,7 @@ test(`successful ${type} delivery ends its exact history and advances from deliv
     last_error: 'OLD_FAILURE', failed_at: start / 1000 - 99 });
   db.prepare("INSERT INTO task_history(task_id,executed_at,completed_at,status,error,duration_ms) VALUES(?,1,2,'failed','OLD_FAILURE',1000)").run(task.id);
   const previous = read().history[0];
-  const result = dispatchTask(db, task, { ...base, sendViaC4(message) {
+  const result = await dispatchTask(db, task, { ...base, sendViaC4(message) {
     const claimed = read();
     assert.equal(claimed.task.status, 'running');
     assert.equal(claimed.history.at(-1).status, 'started');
@@ -63,24 +66,24 @@ test(`successful ${type} delivery ends its exact history and advances from deliv
 });
 
 for(const mode of ['success','UNHEALTHY_NOTIFY_FAILED','UNHEALTHY_NOTIFY_UNCERTAIN'])
- test(`committed ${mode} keeps its delivery outcome and does not resend`,t=>{
+ test(`committed ${mode} keeps its delivery outcome and does not resend`,async t=>{
   const {db,task,read}=fixture(t,{reply_channel:'telegram',reply_endpoint:'target',session_component:'telegram'});let sends=0;
   const real=realReceive(t,mode==='success'?{}:{health:'unavailable',...(mode==='UNHEALTHY_NOTIFY_UNCERTAIN'?{noticeExit:7}:{})});
-  const deps={...base,sendViaC4(...args){sends++;const result=real.send(...args);
+  const deps={...base,async sendViaC4(...args){sends++;const result=await real.send(...args);
     if(mode!=='success')assert.deepEqual(result.receipt.error.persisted,['D1']);
     return result;}};
-  const result=dispatchTask(db,task,deps);assert.equal(result.claimed,true);
+  const result=await dispatchTask(db,task,deps);assert.equal(result.claimed,true);
   const row=read();assert.equal(row.task.status,'completed');assert.equal(row.history[0].status,'success');
   if(mode!=='success')assert.equal(row.task.last_error,mode.split(':')[0]);
-  assert.deepEqual(dispatchTask(db,task,deps),{claimed:false});assert.equal(sends,1);
+  assert.deepEqual(await dispatchTask(db,task,deps),{claimed:false});assert.equal(sends,1);
   assert.equal(real.rows().filter(row=>row.direction==='in').length,1);
  });
 
-for(const type of ['one-time','recurring','interval']) test(`R fails exact execution and advances only recurring schedule: ${type}`,t=>{
+for(const type of ['one-time','recurring','interval']) test(`R fails exact execution and advances only recurring schedule: ${type}`,async t=>{
  const {db,task,read}=fixture(t,{type,interval_seconds:60,cron_expression:'* * * * *',timezone:'UTC',session_component:'not-installed'});
  const real=realReceive(t);
  db.prepare("INSERT INTO task_history(task_id,executed_at,status) VALUES(?,1,'started')").run(task.id);
- const result=dispatchTask(db,task,{...base,sendViaC4(message,route){const result=real.send(message,route);assert.equal(result.receipt.error.code,'INVALID_ARGS');assert.deepEqual(result.receipt.error.persisted,[]);return result;}});
+ const result=await dispatchTask(db,task,{...base,async sendViaC4(message,route){const result=await real.send(message,route);assert.equal(result.receipt.error.code,'INVALID_ARGS');assert.deepEqual(result.receipt.error.persisted,[]);return result;}});
  assert.deepEqual(real.rows(),[]);
  const row=read(); assert.equal(row.history[0].status,'started'); assert.equal(row.history[1].id,result.historyId);
  assert.equal(row.history[1].status,'failed'); assert.equal(row.history[1].error,'INVALID_ARGS'); assert.ok(row.history[1].completed_at);
@@ -94,9 +97,9 @@ for(const [label, route, expected] of [
  ['saved group with reply',{session_component:'telegram',session_group_name:'team',reply_channel:'telegram',reply_endpoint:'chat|msg:9'},['telegram','chat|msg:9','telegram:team']],
  ['saved group without reply',{session_component:'telegram',session_group_name:'team'},['telegram',null,'telegram:team']],
  ['without reply or saved group',{},['system',null,'origin']],
-]) test(`real Scheduler dispatch D1 routing: ${label}`,t=>{
+]) test(`real Scheduler dispatch D1 routing: ${label}`,async t=>{
  const {db,task,read}=fixture(t,route);const real=realReceive(t);
- const result=dispatchTask(db,task,{...base,sendViaC4:real.send});
+ const result=await dispatchTask(db,task,{...base,sendViaC4:real.send});
  assert.equal(result.category,'success');assert.equal(read().task.status,'completed');
  assert.equal(read().history[0].status,'success');
  const rows=real.rows();assert.equal(rows.length,1);
@@ -106,44 +109,44 @@ for(const [label, route, expected] of [
  assert.ok(row.content.includes(task.prompt));
 });
 
-test('T known zero commit retains original due time and retries with new execution id',t=>{
+test('T known zero commit retains original due time and retries with new execution id',async t=>{
  const {db,task,read}=fixture(t);let sends=0;
  const deps={...base,sendViaC4(...args){sends++;return receive('DB_BUSY:[]')(...args);}};
- const first=dispatchTask(db,task,deps);const second=dispatchTask(db,task,deps);
+ const first=await dispatchTask(db,task,deps);const second=await dispatchTask(db,task,deps);
  assert.notEqual(first.historyId,second.historyId);assert.equal(sends,2);
  assert.equal(read().task.status,'pending');assert.equal(read().task.next_run_at,task.next_run_at);
  assert.ok(read().history.every(row=>row.status==='failed'&&row.error==='DB_BUSY'));
 });
 
-test('full marker rejects old history, substrings, prefix and outbound false matches',t=>{
+test('full marker rejects old history, substrings, prefix and outbound false matches',async t=>{
  const {db,task,read}=fixture(t);let marker;
- const result=dispatchTask(db,task,{...base,sendViaC4(message){marker=message.split('\n')[0];return {category:'U'};},getConversationsByRange(start,end){
+ const result=await dispatchTask(db,task,{...base,sendViaC4(message){marker=message.split('\n')[0];return {category:'U'};},getConversationsByRange(start,end){
  assert.equal(start,1);assert.equal(end,Number.MAX_SAFE_INTEGER);
  return [{direction:'in',content:executionMarker(task.id,0)+'\nold'},{direction:'in',content:'prefix '+marker},{direction:'in',content:marker+' suffix'}, {direction:'in',content:'other\n'+marker},{direction:'out',content:marker}];}});
  assert.equal(result.category,'T');assert.equal(read().task.status,'pending');assert.equal(read().task.next_run_at,task.next_run_at);
 });
 
-for(const category of ['R','T','C','U','success']) test(`late ${category} accounting cannot overwrite an already closed delivery`,t=>{
+for(const category of ['R','T','C','U','success']) test(`late ${category} accounting cannot overwrite an already closed delivery`,async t=>{
  const {db,task,read}=fixture(t);
- dispatchTask(db,task,{...base,sendViaC4(){db.transaction(()=>{
+ await dispatchTask(db,task,{...base,sendViaC4(){db.transaction(()=>{
  db.prepare("UPDATE tasks SET status='completed',last_error='closed elsewhere' WHERE id=?").run(task.id);
  db.prepare("UPDATE task_history SET status='success',completed_at=99 WHERE task_id=?").run(task.id);
  })();return {category,code:'TEST'};},getConversationsByRange(){throw new Error('unknown');}});
  assert.equal(read().task.status,'completed');assert.equal(read().task.last_error,'closed elsewhere');assert.equal(read().history[0].status,'success');assert.equal(read().history[0].completed_at,99);
 });
 
-test('claim and history insertion are one transaction',t=>{
+test('claim and history insertion are one transaction',async t=>{
  const {db,task,read}=fixture(t);db.exec("CREATE TRIGGER fail_history BEFORE INSERT ON task_history BEGIN SELECT RAISE(ABORT,'history fail'); END");
- assert.throws(()=>dispatchTask(db,task,{...base,sendViaC4(){assert.fail('must not send');}}),/history fail/);
+ await assert.rejects(()=>dispatchTask(db,task,{...base,sendViaC4(){assert.fail('must not send');}}),/history fail/);
  assert.equal(read().task.status,'pending');assert.equal(read().history.length,0);
 });
 
-test('result accounting rolls back both writes and never resends on DB failure',t=>{
+test('result accounting rolls back both writes and never resends on DB failure',async t=>{
  const {db,task,read}=fixture(t);let calls=0;
  db.exec("CREATE TRIGGER fail_result BEFORE UPDATE ON tasks WHEN NEW.status='pending' BEGIN SELECT RAISE(ABORT,'account fail'); END");
- assert.throws(()=>dispatchTask(db,task,{...base,sendViaC4(){calls++;return {category:'T',code:'DB_BUSY'};}}),/account fail/);
+ await assert.rejects(()=>dispatchTask(db,task,{...base,sendViaC4(){calls++;return {category:'T',code:'DB_BUSY'};}}),/account fail/);
  assert.equal(calls,1);assert.equal(read().task.status,'running');assert.equal(read().history[0].status,'started');
- assert.equal(dispatchTask(db,task,{...base,sendViaC4(){assert.fail('must not resend');}}).claimed,false);
+ assert.equal((await dispatchTask(db,task,{...base,sendViaC4(){assert.fail('must not resend');}})).claimed,false);
 });
 
 async function withStatusFiles(t,mode,fn) {
@@ -182,17 +185,17 @@ for(const mode of ['single','multi'])
   assert.equal(sends,1);
  });
 
-for(const type of ['one-time','interval']) test(`zero-commit retries stop beyond miss window: ${type}`,t=>{
+for(const type of ['one-time','interval']) test(`zero-commit retries stop beyond miss window: ${type}`,async t=>{
  t.mock.timers.enable({apis:['Date'],now:2000000000000});
  const {db,task,read}=fixture(t,{type,interval_seconds:60});let sends=0;
  const deps={...base,sendViaC4(){sends++;return {category:'T',code:'DB_BUSY'};}};
- runSchedulerIteration(db,deps);assert.equal(sends,1);t.mock.timers.tick(301000);runSchedulerIteration(db,deps);
+ await runSchedulerIteration(db,deps);assert.equal(sends,1);t.mock.timers.tick(301000);await runSchedulerIteration(db,deps);
  assert.equal(sends,1);assert.equal(read().task.status,type==='one-time'?'failed':'pending');
  if(type==='interval')assert.ok(read().task.next_run_at>task.next_run_at);
 });
 
 for (const type of ['one-time', 'recurring', 'interval'])
-test(`unknown ${type} delivery expires in a daemon iteration without resending`, t => {
+test(`unknown ${type} delivery expires in a daemon iteration without resending`, async t => {
   const start = Date.parse('2030-01-01T00:00:00Z');
   t.mock.timers.enable({ apis: ['Date'], now: start });
   const { db, task, read } = fixture(t, { type,
@@ -201,13 +204,13 @@ test(`unknown ${type} delivery expires in a daemon iteration without resending`,
   let sends = 0;
   const deps = { ...base, sendViaC4() { sends++; return { category: 'U' }; },
     getConversationsByRange() { throw new Error('read failed'); } };
-  dispatchTask(db, task, deps);
+  await dispatchTask(db, task, deps);
   const unresolved = read();
   for (const age of [179, 180]) {
-    t.mock.timers.setTime(start + age * 1000); runSchedulerIteration(db, deps);
+    t.mock.timers.setTime(start + age * 1000); await runSchedulerIteration(db, deps);
     assert.deepEqual(read(), unresolved); assert.equal(sends, 1);
   }
-  t.mock.timers.setTime(start + 181000); runSchedulerIteration(db, deps);
+  t.mock.timers.setTime(start + 181000); await runSchedulerIteration(db, deps);
   const after = read();
   assert.equal(sends, 1); assert.equal(after.history[0].status, 'failed');
   assert.equal(after.history[0].error, 'DELIVERY_RESULT_UNKNOWN');
@@ -218,7 +221,7 @@ test(`unknown ${type} delivery expires in a daemon iteration without resending`,
   assert.equal(after.task.failed_at, type === 'one-time' ? start / 1000 + 181 : null);
   if (type !== 'one-time') assert.equal(after.task.next_run_at,
     start / 1000 + (type === 'recurring' ? 1800 : 1981));
-  runSchedulerIteration(db, deps); assert.deepEqual(read(), after); assert.equal(sends, 1);
+  await runSchedulerIteration(db, deps); assert.deepEqual(read(), after); assert.equal(sends, 1);
 });
 
 for (const type of ['one-time', 'recurring', 'interval'])
@@ -268,8 +271,8 @@ test(`invalid saved ${invalid} fails only its abandoned task during daemon ${ent
     await mainLoop(db, { shouldRun: () => iterations < 2, sleep: async () => { iterations++; }, dependencies: deps });
     assert.equal(iterations, 2);
   } else {
-    runSchedulerIteration(db, deps);
-    runSchedulerIteration(db, deps);
+    await runSchedulerIteration(db, deps);
+    await runSchedulerIteration(db, deps);
   }
   const after = read();
   assert.equal(after.task.status, 'failed');
@@ -282,7 +285,7 @@ test(`invalid saved ${invalid} fails only its abandoned task during daemon ${ent
   assert.equal(sent.length, 1); assert.ok(sent[0].startsWith(`[Scheduled Task: ${sibling.id} #`));
   assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(sibling.id).status, 'completed');
   const preserved = JSON.stringify(after);
-  runSchedulerIteration(db, deps);
+  await runSchedulerIteration(db, deps);
   assert.equal(sent.length, 1); assert.equal(JSON.stringify(read()), preserved);
 });
 
@@ -391,7 +394,7 @@ test('a failed wake-up retains the script result and never retries delivery', as
   const { db, task, read } = fixture(t, { command: 'exit 3' });
   const send = t.mock.fn(() => ({ category: 'T', code: 'DB_BUSY' }));
   await dispatchTask(db, task, { ...base, runScript: () => ({ code: 3 }), sendViaC4: send });
-  runSchedulerIteration(db, { ...base, sendViaC4: send });
+  await runSchedulerIteration(db, { ...base, sendViaC4: send });
   assert.equal(send.mock.callCount(), 1);
   assert.equal(read().history[0].status, 'failed');
   assert.equal(read().history[0].error, 'EXIT_3; DB_BUSY');
@@ -404,20 +407,51 @@ test('a long-running script keeps its claim while another due task dispatches', 
   const { child, spawnChild } = shellFixture(t, task.id);
   const send = t.mock.fn(() => ({ category: 'success' }));
   const dependencies = { ...base, spawnChild, sendViaC4: send, pendingScripts: new Set() };
-  runSchedulerIteration(db, dependencies);
+  await runSchedulerIteration(db, dependencies);
   t.mock.timers.tick(200000);
   db.prepare(`INSERT INTO tasks (id,name,prompt,type,next_run_at,created_at,updated_at)
     VALUES ('ordinary','Ordinary','Agent task','one-time',?,?,?)`).run(...Array(3).fill(time / 1000 + 200));
-  runSchedulerIteration(db, dependencies);
+  await runSchedulerIteration(db, dependencies);
   assert.equal(spawnChild.mock.callCount(), 1);
   assert.equal(send.mock.callCount(), 1);
   assert.equal(read().task.status, 'running');
   assert.equal(read().history[0].status, 'started');
-  assert.deepEqual(dispatchTask(db, task, dependencies), { claimed: false });
+  assert.deepEqual(await dispatchTask(db, task, dependencies), { claimed: false });
   child.emit('close', 0, null);
   await Promise.all(dependencies.pendingScripts);
   assert.equal(read().task.next_run_at, time / 1000 + 260);
   assert.equal(read().history.length, 1);
+});
+
+test('a script reaches its timeout while a prompt receipt is pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { db, task, time } = fixture(t, { command: 'sleep 30', timeout_seconds: 1, priority: 1 });
+  db.prepare(`INSERT INTO tasks (id,name,prompt,type,next_run_at,created_at,updated_at)
+    VALUES ('prompt','Prompt task','Deliver this prompt','one-time',?,?,?)`).run(time, time, time);
+  const { spawnChild, signals, killGroup } = shellFixture(t, task.id);
+  let finishReceipt;
+  const receipt = new Promise(resolve => { finishReceipt = resolve; });
+  const send = t.mock.fn(message => message.startsWith('[Scheduled Task: prompt #')
+    ? receipt : { category: 'success' });
+  let iterations = 0;
+  const loop = mainLoop(db, {
+    shouldRun: () => iterations < 2,
+    sleep: async () => { iterations++; },
+    dependencies: { ...base, spawnChild, killGroup, sendViaC4: send },
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(send.mock.callCount(), 1);
+    assert.match(send.mock.calls[0].arguments[0], /^\[Scheduled Task: prompt #/);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(signals.mock.calls[0]?.arguments, [-1234, 'SIGTERM']);
+    assert.equal(db.prepare("SELECT status FROM tasks WHERE id='prompt'").get().status, 'running');
+  } finally {
+    t.mock.timers.tick(1000);
+    t.mock.timers.tick(1000);
+    finishReceipt({ category: 'success' });
+    await loop;
+  }
 });
 
 test('shutdown kills active scripts and records interruption silently', async t => {
