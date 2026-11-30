@@ -55,7 +55,6 @@ export async function handleChatHistory(req, res, url, { auth, config, history, 
     const options = { tab: page.filters.tab, ...page.extras, limit: page.limit, page,
       locale: req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh' };
     if (options.anchor && options.tab !== 'mine') throw invalid('anchor');
-    if (kind === 'messages' && options.tab !== 'mine' && url.searchParams.has('q')) throw invalid('q');
     const result = kind === 'activity' ? await activity.activity(id, options)
       : kind === 'attachments' ? history.attachmentList(id, options)
       : kind ? history[kind](id, options) : history.list({ ...options, includeSummary: auth.resolveAuthContext(req)?.scope === 'admin' });

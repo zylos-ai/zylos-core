@@ -577,7 +577,7 @@ export class ChatHistory {
       more = page.length > limit;
       page = page.slice(0, limit);
       next = page.at(-1)?.id;
-      if (!before) page.reverse();
+      if (before) page.reverse();
     } else {
       const before = direction === 'before';
       const rows = readRows(before ? '<' : '>', before ? 'DESC' : 'ASC', position, limit + 1);
@@ -635,7 +635,7 @@ export class ChatHistory {
         preview: conversationPreview(previewContent(row), { external: externalRow(row), locale }), attachments: rowAttachments(row),
         ...(range.origin && row.channel === 'dashboard' ? { conversationName: names(dashboardConversationId(row.endpoint_id)) } : {}) };
     });
-    const newest = (query.q ? items[0] : items.at(-1))?.id ?? position ?? readUpTo ?? 0;
+    const newest = items.at(-1)?.id ?? position ?? readUpTo ?? 0;
     return { items, nextCursor: more ? query.nextCursor(next) : null, afterCursor: query.nextCursor(newest),
       ...(anchor ? { readUpTo, unreadCount } : {}),
       ...(recheckIds !== undefined ? { attachmentUpdates: rechecked.map(row => ({ id: row.id, attachments: rowAttachments(row) })) } : {}) };
