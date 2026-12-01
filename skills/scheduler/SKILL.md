@@ -30,6 +30,8 @@ If the script already has a suitable home in a skill, component, or repository, 
 
 When using `remove` on a task created this way, also delete its dedicated directory. Leave scripts referenced from other locations in place.
 
+Scheduler keeps no script output after a successful run. If the task needs a record for later review, the script writes its own log, choosing what to keep (for example what it checked, the result, and why it did or did not wake the Agent), and keeps the log bounded, for example by rotating it at a size limit. Keep the log with the task's other files in its dedicated directory.
+
 See [script examples](references/add.md#script-tasks) and [history results](references/query.md#history).
 
 ## CLI
