@@ -531,6 +531,9 @@ else
     _show_source_hint
   else
     echo ""
+    # Exit with zylos init's code (1 = failed, 2 = partially completed) so
+    # scripted installs do not treat a failed init as a successful install.
+    return "$init_exit"
   fi
 fi
 
