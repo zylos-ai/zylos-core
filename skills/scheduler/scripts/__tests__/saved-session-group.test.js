@@ -63,8 +63,10 @@ test('update queries the changed reply target and preserves the saved group on u
     row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['lark', 'group-new']); assert.equal(row.reply_channel, null); assert.equal(row.reply_endpoint, null);
     answer = f.run(['update', task.id, '--reply-channel', 'telegram', '--reply-endpoint', '-1'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
     row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['telegram', null]);
-    answer = f.run(['update', task.id, '--reply-endpoint', '-2'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
-    assert.deepEqual(pair(f.read().find(row => row.id === task.id)), ['telegram', null]);
+    answer = f.run(['update', task.id, '--reply-channel', 'lark', '--reply-endpoint', 'new'], 'tg:editor');
+    assert.equal(answer.status, 0, answer.stderr);
+    answer = f.run(['update', task.id, '--reply-endpoint', 'another'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
+    assert.deepEqual(pair(f.read().find(row => row.id === task.id)), ['lark', 'group-another']);
   }
 });
 
