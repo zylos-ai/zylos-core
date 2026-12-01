@@ -748,8 +748,9 @@ export class SupervisorLifecycle {
     });
   }
 
-  // Each run due for an upgrade restart gets one bound check control. The restart proceeds once that check is
-  // terminal or its short deadline passes; new activity does not cancel it, because the upgrade must restart.
+  // Each run due for an upgrade restart gets one bound check control, delivered even while the session is busy so
+  // a session that stays busy still sees it; the restart itself still waits for an idle session. The restart proceeds
+  // once that check is terminal or its short deadline passes; new activity does not cancel it, because the upgrade must restart.
   async prepareUpgrade(scene, context) {
     if (oldUnique(scene, context)) return true;
     const preparation = this.upgradePreparation.get(scene.runId);
@@ -765,7 +766,7 @@ export class SupervisorLifecycle {
     if (!targetBinding) return true;
     const now = this.now();
     const control = await this.d.db.insertControl(this.prompt('UPGRADE_RESTART_CHECK_PROMPT'), {
-      sessionGroup: scene.sessionGroup, targetBinding, requireIdle: true, appendAckSuffix: true,
+      sessionGroup: scene.sessionGroup, targetBinding, appendAckSuffix: true,
       ackDeadlineAt: Math.floor((now + this.upgradeAckTimeoutMs) / 1000), createdAt: Math.floor(now / 1000),
     });
     this.upgradePreparation.set(scene.runId, { controlId: control.id, at: now, deadline: now + this.upgradeAckTimeoutMs });

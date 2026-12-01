@@ -92,7 +92,7 @@ test('upgrade restart checks every private session first and restarts after the 
     const rows = checks();
     assert.deepEqual(rows.map(row => row.session_group).sort(), [...all].sort(), 'one check per session');
     for (const row of rows) {
-      assert.equal(row.raw_content, UPGRADE_RESTART_CHECK_PROMPT); assert.equal(row.require_idle, 1);
+      assert.equal(row.raw_content, UPGRADE_RESTART_CHECK_PROMPT); assert.equal(row.require_idle, 0);
       assert.equal(JSON.parse(row.target_binding).expectedRunId, row.session_group === 'origin' ? 'run-1' : `run-${row.session_group}`);
       assert.equal(row.ack_deadline_at, Math.floor((asked + 60000) / 1000));
     }

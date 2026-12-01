@@ -299,7 +299,7 @@ test('upgrade restart sends a bound check first and fences only after it is answ
   const [control] = f.controls;
   assert.equal(control.content, 'upgrade check'); assert.equal(control.sessionGroup, 'a');
   assert.deepEqual(control.targetBinding, { expectedRunId: 'run-a' });
-  assert.equal(control.requireIdle, true); assert.equal(control.appendAckSuffix, true);
+  assert.equal(control.requireIdle ?? false, false); assert.equal(control.appendAckSuffix, true);
   assert.equal(control.ackDeadlineAt, Math.floor((asked + 60000) / 1000));
   f.now = asked + 30000; control.status = 'running';
   await f.lifecycle.advanceRestarts(f.context);
