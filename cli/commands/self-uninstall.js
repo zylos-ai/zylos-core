@@ -11,14 +11,18 @@
 
 import { savePm2ProcessList } from '../lib/pm2-save.js';
 import fs from 'node:fs';
+import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { ZYLOS_DIR } from '../lib/config.js';
-import { getActiveAdapter } from '../lib/runtime/index.js';
+import { getRuntime, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
+import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { bold, dim, green, red, cyan, success, warn, heading } from '../lib/colors.js';
 import { promptYesNo } from '../lib/prompts.js';
 import { commandExists } from '../lib/shell-utils.js';
+import { TMUX_COMMAND as C } from '../lib/runtime/tmux-protocol.js';
+import { tmuxClientArgs, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
 
 // Kill both known runtime sessions on uninstall regardless of which is active
 const TMUX_SESSIONS = ['claude-main', 'codex-main'];
@@ -66,8 +70,7 @@ export async function selfUninstall(args) {
 
   // ── Phase 4: Optional cleanup (ask BEFORE removing ~/zylos/) ──
   let removePm2 = false;
-  let removeClaude = false;
-  let removeCodex = false;
+  const removeRuntimeClis = [];
 
   if (!force) {
     console.log(heading('Optional cleanup'));
@@ -80,16 +83,13 @@ export async function selfUninstall(args) {
       );
     }
 
-    if (commandExists('claude')) {
-      removeClaude = await promptYesNo(
-        `  Remove Claude CLI? ${dim('(npm uninstall -g + remove ~/.claude/)')} [y/N] `
-      );
-    }
-
-    if (commandExists('codex')) {
-      removeCodex = await promptYesNo(
-        `  Remove Codex CLI? ${dim('(npm uninstall -g @openai/codex + remove ~/.codex/)')} [y/N] `
-      );
+    for (const id of SUPPORTED_RUNTIMES) {
+      const rt = await getRuntime(id);
+      const uninstall = rt.install.uninstall;
+      if (uninstall === UNSUPPORTED || rt.identity.findExecutable() === null) continue;
+      if (await promptYesNo(`  Remove ${uninstall.label}? ${dim(`(${uninstall.detail})`)} [y/N] `)) {
+        removeRuntimeClis.push(uninstall);
+      }
     }
     console.log();
   }
@@ -123,16 +123,11 @@ export async function selfUninstall(args) {
     console.log(success('PM2 removed'));
   }
 
-  if (removeClaude) {
-    console.log(dim('Removing Claude CLI...'));
-    uninstallClaudeCli();
-    console.log(success('Claude CLI removed'));
-  }
-
-  if (removeCodex) {
-    console.log(dim('Removing Codex CLI...'));
-    uninstallCodexCli();
-    console.log(success('Codex CLI removed'));
+  for (const { label, npmPackage, dataDir } of removeRuntimeClis) {
+    console.log(dim(`Removing ${label}...`));
+    npmUninstallGlobal(npmPackage);
+    removeDirectory(path.join(os.homedir(), dataDir));
+    console.log(success(`${label} removed`));
   }
 
   // ── Phase 5: Data directory removal (explicit opt-in) ──
@@ -149,11 +144,11 @@ export async function selfUninstall(args) {
   }
 
   if (removeData) {
-    removeDirectory(ZYLOS_DIR);
-    console.log(success('zylos data directory removed'));
+    if (removeDirectory(ZYLOS_DIR)) console.log(success('zylos data directory removed'));
+    else console.log(warn(`Data directory retained at ${ZYLOS_DIR}`));
   } else {
-    console.log(dim(`  Data directory preserved at ${cyan('~/zylos/')}`));
-    console.log(dim('  You can remove it later with: rm -rf ~/zylos'));
+    console.log(dim(`  Data directory preserved at ${cyan(ZYLOS_DIR)}`));
+    console.log(dim(`  You can remove ${cyan(ZYLOS_DIR)} later.`));
   }
 
   // ── Done ─────────────────────────────────────────────
@@ -175,9 +170,10 @@ export async function selfUninstall(args) {
 function killTmuxSession() {
   for (const session of TMUX_SESSIONS) {
     try {
-      execFileSync('tmux', ['kill-session', '-t', session], { stdio: 'pipe' });
+      execFileSync('tmux', [...tmuxClientArgs({ utf8: false }), C.killSession, '-t', session], { stdio: 'pipe' });
       console.log(`  Killed tmux session ${dim(session)}`);
-    } catch {
+    } catch (error) {
+      if (isTmuxDirectoryError(error)) throw error;
       // Session not found — normal
     }
   }
@@ -311,9 +307,13 @@ function cleanShellProfiles() {
  */
 function removeDirectory(dirPath) {
   try {
-    fs.rmSync(dirPath, { recursive: true, force: true });
+    if (!fs.lstatSync(dirPath, { throwIfNoEntry: false })) return true;
+    const root = fs.realpathSync(path.dirname(dirPath));
+    removeOwnedTree(root, path.join(root, path.basename(dirPath)));
+    return true;
   } catch (err) {
     console.log(warn(`Could not fully remove ${dirPath}: ${err.message}`));
+    return false;
   }
 }
 
@@ -347,24 +347,4 @@ function uninstallPm2() {
   // Remove PM2 data directory
   const pm2Dir = path.join(os.homedir(), '.pm2');
   removeDirectory(pm2Dir);
-}
-
-/**
- * Remove Claude CLI and its data directory.
- */
-function uninstallClaudeCli() {
-  npmUninstallGlobal('@anthropic-ai/claude-code');
-
-  const claudeDir = path.join(os.homedir(), '.claude');
-  removeDirectory(claudeDir);
-}
-
-/**
- * Remove Codex CLI and its config directory.
- */
-function uninstallCodexCli() {
-  npmUninstallGlobal('@openai/codex');
-
-  const codexDir = path.join(os.homedir(), '.codex');
-  removeDirectory(codexDir);
 }

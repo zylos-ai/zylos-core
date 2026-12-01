@@ -7,7 +7,6 @@ export function saveOriginalPackage(ctx) {
   const dir = ctx.transactionDir;
   const source = path.resolve(ctx.coreDir);
   const metadata = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
-  m.validateSupportedGlobalLayout(source, metadata);
   if (metadata.version !== ctx.from) throw Error('installed source version changed before preservation');
   const snapshot = path.join(dir, 'code', 'original-package');
   if (fs.existsSync(snapshot)) throw Error('original package snapshot already exists');

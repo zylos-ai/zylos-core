@@ -1,8 +1,9 @@
 /**
- * zylos runtime — switch agent runtime without re-running full init.
+ * zylos runtime — set the default agent runtime.
  *
  * Usage:
- *   zylos runtime <name>                        Switch to the specified runtime (claude|codex)
+ *   zylos runtime <name>                        Switch to the specified runtime
+ *   zylos runtime <name> --yes                  Confirm an immediate restart of affected sessions
  *   zylos runtime status                        Show the currently configured runtime
  *   zylos runtime <name> --save-apikey <key>    Save API key and switch (all runtimes)
  *   zylos runtime <name> --save-base-url <url>  Save base URL and switch
@@ -10,40 +11,21 @@
  *   zylos runtime <name> --no-validate          Skip switch-time auth probe
  */
 
+import { DEFAULT_RUNTIME } from '../lib/runtime/descriptors.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
-import { getZylosConfig, updateZylosConfig, ZYLOS_DIR } from '../lib/config.js';
-import { getAdapter, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
-import { buildInstructionFile, isSplitInstructionsActive } from '../lib/runtime/instruction-builder.js';
-import { commandExists } from '../lib/shell-utils.js';
-import { getCoreEcosystemPath, restartManagedProcess } from '../lib/pm2.js';
-import {
-  installClaude,
-  installCodex,
-  isValidBaseUrl,
-  saveApiKey,
-  saveApiKeyToEnv,
-  saveClaudeBaseUrlToEnv,
-  saveSetupToken,
-  saveSetupTokenToEnv,
-  syncClaudeRelayTraffic,
-  relayLoginNotice,
-  claudeSettingsOverrideNotice,
-  saveCodexApiKey,
-  saveCodexBaseUrlToEnv,
-  saveCodexApiKeyToEnv,
-  writeCodexConfig,
-} from '../lib/runtime-setup.js';
+import { readZylosConfigOrThrow, readZylosConfigStrict, readSessionMode, updateZylosConfigLocked, ZYLOS_DIR } from '../lib/config.js';
+import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
+import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../lib/config-restart.js';
+import { instructionPaths, isSplitInstructionsActive, buildInstructionFile, refreshSplitInstructions } from '../lib/runtime/instruction-builder.js';
+import { legacyUserInstructionPath } from '../lib/runtime/shared/instruction-paths.js';
+import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
+import { UNSUPPORTED } from '../lib/runtime/contract.js';
+import { isValidBaseUrl } from '../lib/runtime-setup.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-const green  = (s) => `\x1b[32m${s}\x1b[0m`;
-const yellow = (s) => `\x1b[33m${s}\x1b[0m`;
-const red    = (s) => `\x1b[31m${s}\x1b[0m`;
 const bold   = (s) => `\x1b[1m${s}\x1b[0m`;
-const dim    = (s) => `\x1b[2m${s}\x1b[0m`;
-const cyan   = (s) => `\x1b[36m${s}\x1b[0m`;
 
 // ── Public API ────────────────────────────────────────────────────────────
 
@@ -52,7 +34,7 @@ const cyan   = (s) => `\x1b[36m${s}\x1b[0m`;
  *
  * @param {string[]} args - CLI args after "runtime"
  */
-export async function runtimeCommand(args) {
+export async function runtimeCommand(args, { execute = executeRuntimeSwitch } = {}) {
   const sub = args[0];
 
   if (!sub || sub === 'status') {
@@ -60,94 +42,62 @@ export async function runtimeCommand(args) {
   }
 
   if (sub === '--help' || sub === '-h' || sub === 'help') {
-    return showHelp();
+    return await showHelp();
   }
 
   // zylos runtime <name> [flags]
   if (SUPPORTED_RUNTIMES.includes(sub)) {
-    return switchRuntime(sub, args.slice(1));
+    const result = await execute(sub, args.slice(1));
+    if (args.includes('--json')) console.log(JSON.stringify(result));
+    else if (!result.ok) {
+      for (const warning of result.error.warnings ?? []) console.error(`Warning [${warning.code}]: ${warning.message}`);
+      console.error(`Error [${result.error.code}]: ${result.error.message}`);
+    }
+    else {
+      const data = result.data;
+      console.log(data.result === 'saved' ? `Baseline saved: ${data.previousBaseline} -> ${data.baseline}` : `Already on ${data.baseline} runtime.`);
+      if (data.sessionMode === null) console.log('Sessions started after the first mode switch will use this baseline.');
+      for (const group of data.groups) console.log(`  ${group.sessionGroup}: ${group.restart?.status ?? group.status}${group.restart?.reason ? ` (${group.restart.reason})` : ''}`);
+      if (!data.groupsComplete) console.error('Group observation incomplete:', data.observationErrors.map(error => `${error.source}: ${error.message}`).join('; '));
+      for (const warning of data.warnings) console.error(`Warning [${warning.code}]: ${warning.message}`);
+    }
+    if (!result.ok) process.exitCode = 1;
+    return result;
   }
 
-  console.error(`Unknown subcommand: ${sub}`);
-  showHelp();
-  process.exit(1);
+  if (args.includes('--json')) console.log(JSON.stringify({ ok: false, error: { code: 'RUNTIME_UNSUPPORTED', message: `Unsupported runtime: ${sub}`, persisted: [] } }));
+  else { console.error(`Unknown subcommand: ${sub}`); await showHelp(); }
+  process.exitCode = 1;
 }
 
 // ── Status ────────────────────────────────────────────────────────────────
 
 function showStatus() {
-  const cfg = getZylosConfig();
-  const current = cfg.runtime ?? 'claude';
-  const label = current === 'codex' ? 'Codex (OpenAI)' : 'Claude Code (Anthropic)';
+  const cfg = readRuntimeConfig();
+  const current = cfg.runtime ?? DEFAULT_RUNTIME;
+  const label = runtimeDisplayName(current);
   console.log(`Current runtime: ${bold(label)}`);
-}
-
-export function prepareRuntimeInstruction(target, { zylosDir = ZYLOS_DIR } = {}) {
-  const instructionPath = buildInstructionFile(target, { zylosDir });
-  return {
-    instructionPath,
-    pendingMigration: !isSplitInstructionsActive({ zylosDir }) && !fs.existsSync(instructionPath),
-  };
 }
 
 // ── Credential save helpers ───────────────────────────────────────────────
 
-/**
- * Save credentials for the target runtime and write to .env.
- * Returns true on success, false on failure.
- *
- * @param {string} target - 'claude' | 'codex'
- * @param {{ apiKey?: string, setupToken?: string }} creds
- * @returns {boolean}
- */
-export function applyCredentials(target, creds) {
-  if (target === 'claude') {
-    if (creds.setupToken) {
-      if (!saveSetupToken(creds.setupToken)) return false;
-      saveSetupTokenToEnv(creds.setupToken);
-      return syncClaudeRelayTraffic();
-    }
-    if (creds.apiKey) {
-      if (!saveApiKey(creds.apiKey)) return false;
-      saveApiKeyToEnv(creds.apiKey);
-      return syncClaudeRelayTraffic();
-    }
-  } else if (target === 'codex') {
-    if (creds.apiKey) {
-      return saveCodexApiKey(creds.apiKey);
-    }
-  }
-  return false;
+export function applyCredentials(rt, creds, warnings = []) {
+  const kind = creds.setupToken ? 'setupToken' : creds.apiKey ? 'apiKey' : null;
+  if (!kind || rt.auth.saveCredential === UNSUPPORTED) return false;
+  return rt.auth.saveCredential(kind, creds[kind], warnings);
 }
 
-/** Setup-token login with no new base URL: the notice that a saved relay stays in use, or null. */
-export function relayNoticeAfterSave(target, { setupToken, baseUrl }, notice = relayLoginNotice) {
-  return target === 'claude' && setupToken && !baseUrl ? notice() : null;
-}
-
-/** After a Claude save in this run: settings.json keys that would override it (read only). */
-export function settingsOverrideAfterSave(target, { apiKey, setupToken, baseUrl }, notice = claudeSettingsOverrideNotice) {
-  return target === 'claude' && (apiKey || setupToken || baseUrl) ? notice() : null;
-}
-
-export function applyBaseUrl(target, baseUrl) {
-  if (target === 'claude') {
-    if (!saveClaudeBaseUrlToEnv(baseUrl)) return false;
-    return syncClaudeRelayTraffic();
-  }
-  if (target === 'codex') {
-    if (!saveCodexBaseUrlToEnv(baseUrl)) return false;
-    return writeCodexConfig(ZYLOS_DIR, { openaiBaseUrl: baseUrl });
-  }
-  return false;
+export function applyBaseUrl(rt, baseUrl, warnings = []) {
+  if (rt.auth.saveBaseUrl === UNSUPPORTED) return false;
+  return rt.auth.saveBaseUrl(baseUrl, warnings);
 }
 
 export function parseRuntimeFlags(flags) {
   const apiKeyIdx = flags.indexOf('--save-apikey');
   const setupTokenIdx = flags.indexOf('--save-setup-token');
   const baseUrlIdx = flags.indexOf('--save-base-url');
-
   return {
+    flags,
     apiKey: apiKeyIdx >= 0 ? flags[apiKeyIdx + 1] : null,
     setupToken: setupTokenIdx >= 0 ? flags[setupTokenIdx + 1] : null,
     baseUrl: baseUrlIdx >= 0 ? flags[baseUrlIdx + 1] : null,
@@ -155,226 +105,228 @@ export function parseRuntimeFlags(flags) {
     hasSetupToken: setupTokenIdx >= 0,
     hasBaseUrl: baseUrlIdx >= 0,
     noValidate: flags.includes('--no-validate'),
+    yes: flags.includes('--yes'),
   };
 }
 
-export function validateRuntimeFlags(target, parsed) {
+export function validateRuntimeFlags(rt, parsed) {
+  const valueFlags = new Set(['--save-apikey', '--save-setup-token', '--save-base-url']);
+  const seen = new Set();
+  for (let index = 0; index < (parsed.flags || []).length; index++) {
+    const flag = parsed.flags[index];
+    if (seen.has(flag) || (!valueFlags.has(flag) && !['--json', '--no-validate', '--yes'].includes(flag))) return { error: `Invalid or duplicate option: ${flag}` };
+    seen.add(flag);
+    if (valueFlags.has(flag)) index++;
+  }
+  if (rt.auth.saveBaseUrl === UNSUPPORTED && parsed.hasBaseUrl) return { error: `--save-base-url is not supported for ${rt.id}` };
+  const kinds = rt.auth.credentialKinds === UNSUPPORTED ? {} : rt.auth.credentialKinds;
+  if (parsed.hasSetupToken && !Object.hasOwn(kinds, 'setupToken')) return { error: '--save-setup-token requires claude' };
+  if (parsed.hasApiKey && parsed.hasSetupToken) return { error: 'Choose either API key or setup token' };
   if (parsed.hasApiKey && (!parsed.apiKey || parsed.apiKey.startsWith('--'))) {
     return {
       error: 'Missing value for --save-apikey.',
-      example: target === 'codex'
-        ? 'zylos runtime codex --save-apikey sk-proj-xxx'
-        : 'zylos runtime claude --save-apikey sk-ant-api-xxx',
+      example: `zylos runtime ${rt.id} --save-apikey ${kinds.apiKey}`,
     };
   }
   if (parsed.hasSetupToken && (!parsed.setupToken || parsed.setupToken.startsWith('--'))) {
     return {
       error: 'Missing value for --save-setup-token.',
-      example: 'zylos runtime claude --save-setup-token sk-ant-oat-xxx',
+      example: `zylos runtime ${rt.id} --save-setup-token ${kinds.setupToken}`,
     };
   }
   if (parsed.hasBaseUrl && (!parsed.baseUrl || parsed.baseUrl.startsWith('--'))) {
     return {
       error: 'Missing value for --save-base-url.',
-      example: target === 'codex'
-        ? 'zylos runtime codex --save-base-url https://proxy.example.com/v1'
-        : 'zylos runtime claude --save-base-url https://claude-proxy.example.com',
+      example: `zylos runtime ${rt.id} --save-base-url ${rt.auth.baseUrlExample}`,
     };
   }
   if (parsed.baseUrl && !isValidBaseUrl(parsed.baseUrl)) {
     return {
-      error: `Invalid base URL: "${parsed.baseUrl}".`,
-      example: target === 'codex'
-        ? 'zylos runtime codex --save-base-url https://proxy.example.com/v1'
-        : 'zylos runtime claude --save-base-url https://claude-proxy.example.com',
+      error: 'Invalid base URL. Use an HTTP(S) URL without credentials, query, or fragment.',
+      example: `zylos runtime ${rt.id} --save-base-url ${rt.auth.baseUrlExample}`,
     };
   }
   return null;
 }
 
-export function restartRuntimeServices({
-  services = ['activity-monitor', 'c4-dispatcher'],
-  ecosystemPath = getCoreEcosystemPath(),
-  restartManagedProcessFn = restartManagedProcess,
-  logSuccess = console.log,
-  logWarning = console.error,
-} = {}) {
-  for (const svc of services) {
-    try {
-      restartManagedProcessFn(svc, {
-        ecosystemPath,
-        stdio: 'pipe',
-        fallbackToPlainRestartOnError: true,
-      });
-      logSuccess(`  ${green('✓')} ${svc}`);
-    } catch (e) {
-      logWarning(`  ${yellow(`Warning: failed to restart ${svc} — ${e.message}`)}`);
-    }
-  }
-}
-
-export async function checkRuntimeAuthGate(target, adapter, parsed, {
-  log = console.log,
-  error = console.error,
-  exit = process.exit,
-} = {}) {
-  if (parsed.noValidate) {
-    log(`Skipping ${bold(target)} authentication check (--no-validate).`);
-    return { skipped: true };
-  }
-
-  log(`Checking ${bold(target)} authentication...`);
-  const auth = await adapter.checkAuth();
-  if (auth.status === 'success') {
-    log(`  ${green('✓')} authenticated`);
-    return { skipped: false, status: auth.status };
-  }
-
-  if (auth.status === 'uncertain') {
-    error(red(`\n${bold(target)} authentication check was inconclusive.`));
-    error(yellow('\nRetry after the service/API is reachable, or use --no-validate to skip the probe if you accept the risk.'));
-    error(dim(`Reason: ${auth.reason || 'auth_check_uncertain'}`));
-    error(yellow('\nSwitch aborted — auth could not be verified.'));
-    exit(2);
-    return { skipped: false, status: auth.status };
-  }
-
-  error(red(`\n${bold(target)} is not authenticated.`));
-  error(yellow('\nAuthenticate first, then retry. Options:\n'));
-  if (target === 'codex') {
-    error(`  ${cyan('zylos runtime codex --save-apikey <key>')}     ${dim('OpenAI API key')}`);
-    error(`  ${cyan('codex login --device-auth')}                   ${dim('Device auth (headless, no browser)')}`);
-    error(`  ${cyan('codex login')}                                 ${dim('Browser login (then retry)')}`);
-  } else {
-    error(`  ${cyan('zylos runtime claude --save-apikey <key>')}       ${dim('Anthropic API key (sk-ant-api...)')}`);
-    error(`  ${cyan('zylos runtime claude --save-setup-token <token>')} ${dim('Setup token (sk-ant-oat...)')}`);
-    error(`  ${cyan('claude auth login')}                               ${dim('Browser OAuth (then retry)')}`);
-  }
-  error(yellow('\nSwitch aborted — authenticate first to avoid losing IM access.'));
-  exit(2);
-  return { skipped: false, status: auth.status };
-}
-
 // ── Switch ────────────────────────────────────────────────────────────────
 
-async function switchRuntime(target, flags) {
-  const cfg = getZylosConfig();
-  const current = cfg.runtime ?? 'claude';
-  const monitorDir = path.join(ZYLOS_DIR, 'activity-monitor');
+export async function runtimeHooksReady(target) {
+  const instruction = instructionPaths(target, { zylosDir: ZYLOS_DIR }).outputPath;
+  const pendingMigration = !isSplitInstructionsActive({ zylosDir: ZYLOS_DIR });
+  if (!fs.existsSync(instruction)) return { ready: false, pendingMigration };
+  const rt = await getRuntime(target);
+  return { ready: await rt.hooks.ready({ zylosDir: ZYLOS_DIR }), pendingMigration };
+}
+
+export async function executeRuntimeSwitch(target, flags, { read = readZylosConfigStrict, mode = readSessionMode,
+  runtimeFor = getRuntime, prepareCli, credentials = applyCredentials, baseUrl = applyBaseUrl,
+  hooksReady = runtimeHooksReady, write = updateZylosConfigLocked, observe = observeRuntimeGroups,
+  restart = requestConfigRestart,
+} = {}) {
+  const credentialsSaved = [], warnings = [];
+  // A failure after a save keeps the warnings collected so far (for example a
+  // settings.json key that overrides the saved credential and fails the probe).
+  const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, persisted: [...credentialsSaved],
+    ...(warnings.length ? { warnings: [...warnings] } : {}), ...extra } });
   const parsed = parseRuntimeFlags(flags);
-  const validationError = validateRuntimeFlags(target, parsed);
-  if (validationError) {
-    console.error(red(`\n${validationError.error}`));
-    console.error(dim(`  Example: ${validationError.example}`));
-    process.exit(1);
-  }
-
-  const { apiKey, setupToken, baseUrl } = parsed;
-
-  if (current === target && !apiKey && !setupToken && !baseUrl) {
-    console.log(`Already on ${bold(target)} runtime.`);
-    return;
-  }
-
-  // Step 1: Ensure target runtime CLI is installed.
-  if (!commandExists(target)) {
-    console.log(`${bold(target)} CLI not found — installing...`);
-    const installed = target === 'codex' ? installCodex() : installClaude();
-    if (!installed || !commandExists(target)) {
-      console.error(red(`\nFailed to install ${bold(target)} CLI.`));
-      if (target === 'codex') {
-        console.error(`  ${dim('Install manually: npm install -g @openai/codex')}`);
-      } else {
-        console.error(`  ${dim('Install manually: curl -fsSL https://claude.ai/install.sh | bash')}`);
+  if (!SUPPORTED_RUNTIMES.includes(target)) return fail('RUNTIME_UNSUPPORTED', 'Unsupported runtime');
+  let selected;
+  try { selected = await runtimeFor(target); } catch (error) { return fail('RUNTIME_UNSUPPORTED', error.message); }
+  const invalid = validateRuntimeFlags(selected, parsed);
+  if (invalid) return fail('INVALID_ARGUMENT', invalid.error);
+  const readConfig = () => {
+    const result = read();
+    if (result.state === 'error') throw new Error(result.error?.message || 'Cannot read configuration');
+    return result.state === 'ok' ? result.config : {};
+  };
+  let config;
+  try { config = readConfig(); }
+  catch (error) { return fail('CONFIG_UNREADABLE', error.message); }
+  let previousBaseline = config.runtime ?? DEFAULT_RUNTIME;
+  let baseline = previousBaseline, changed = false;
+  let before, observedMode;
+  const observeFor = async (runtime, sessionMode) => {
+    if (sessionMode === null) return { groups: [], groupsComplete: true, observationErrors: [] };
+    try { return await observe(runtime, sessionMode); }
+    catch (error) { return { groups: [], groupsComplete: false, observationErrors: [{ source: 'session', sessionGroup: null, code: 'READ_FAILED', message: error.message }] }; }
+  };
+  const fullPath = previousBaseline !== target || parsed.hasApiKey || parsed.hasSetupToken || parsed.hasBaseUrl;
+  if (fullPath) {
+    if (selected.identity.findExecutable() === null) {
+      try {
+        const { installCliOnUse } = await import('./init.js');
+        const installation = await installCliOnUse(selected, { prepare: prepareCli });
+        if (!installation.attempted) return fail('RUNTIME_NOT_INSTALLED', `${target} CLI missing; run zylos init`);
+        if (!installation.ok) return fail('RUNTIME_NOT_INSTALLED', installation.message);
+        for (const { message } of installation.notices) {
+          warnings.push({ code: 'RUNTIME_CLI_INSTALL_NOTICE', message });
+        }
+      } catch (error) {
+        return fail('RUNTIME_NOT_INSTALLED', error.message);
       }
-      process.exit(1);
     }
-    console.log(`  ${green('✓')} installed`);
-  }
-
-  // Step 2: Apply credentials if provided via flags.
-  if (apiKey || setupToken) {
-    console.log(`Saving credentials for ${bold(target)}...`);
-    if (!applyCredentials(target, { apiKey, setupToken })) {
-      console.error(red(`\nFailed to save credentials.`));
-      process.exit(1);
+    try {
+      for (const [key, value, save] of [
+        ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings)],
+        ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings)],
+        ['baseUrl', parsed.baseUrl, () => baseUrl(selected, parsed.baseUrl, warnings)],
+      ]) {
+        if (value) { if (!await save()) return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`); credentialsSaved.push(key); }
+      }
+    } catch (error) { return fail('CREDENTIAL_SAVE_FAILED', error.message); }
+    if (credentialsSaved.includes('setupToken') && !parsed.baseUrl && selected.auth.afterLogin !== UNSUPPORTED) {
+      warnings.push(...(await selected.auth.afterLogin()).warnings);
     }
-    console.log(`  ${green('✓')} credentials saved`);
-  }
-
-  if (baseUrl) {
-    console.log(`Saving base URL for ${bold(target)}...`);
-    if (!applyBaseUrl(target, baseUrl)) {
-      console.error(red(`\nFailed to save base URL.`));
-      process.exit(1);
+    if (credentialsSaved.length && selected.auth.overrideWarnings !== UNSUPPORTED) {
+      warnings.push(...selected.auth.overrideWarnings({ against: 'saved' }));
     }
-    console.log(`  ${green('✓')} base URL saved`);
-  }
-
-  const relayNotice = relayNoticeAfterSave(target, { setupToken, baseUrl });
-  if (relayNotice) console.log(`  Note: ${relayNotice}`);
-  const overrideNotice = settingsOverrideAfterSave(target, { apiKey, setupToken, baseUrl });
-  if (overrideNotice) console.error(`  ${yellow(`Warning: ${overrideNotice}`)}`);
-
-  // Step 2b: Write Codex headless config (trust dir, suppress all interactive prompts).
-  // Done before auth check so config is present when checkAuth spawns `codex login status`.
-  if (target === 'codex') {
-    writeCodexConfig(ZYLOS_DIR);
-  }
-
-  // Step 3: Check auth for target runtime unless explicitly skipped.
-  // A confirmed unauthenticated switch leaves the system unreachable via IM.
-  const adapter = getAdapter(target, cfg);
-  await checkRuntimeAuthGate(target, adapter, parsed);
-
-  // Step 4: Persist new runtime in config.
-  updateZylosConfig({ runtime: target });
-
-  // Step 5: Rebuild instruction file for the new runtime.
-  console.log(`Rebuilding instruction file for ${bold(target)}...`);
-  try {
-    const instruction = prepareRuntimeInstruction(target);
-    if (instruction.pendingMigration) {
-      console.error(`  ${yellow('PENDING MIGRATION: no instruction file exists for this runtime')}`);
-      console.error(`  ${dim('Run the split-instruction migration before launching this runtime.')}`);
-    } else {
-      console.log(`  ${green('✓')} done`);
+    const name = runtimeDisplayName(target);
+    const { outputPath: file } = instructionPaths(target, { zylosDir: ZYLOS_DIR });
+    try {
+      // Old split layouts need both generated files and the startup hook refreshed.
+      if (fs.existsSync(legacyUserInstructionPath(ZYLOS_DIR))) {
+        refreshSplitInstructions({ zylosDir: ZYLOS_DIR });
+        await syncRuntimeHooks({ zylosDir: ZYLOS_DIR });
+      }
+      buildInstructionFile(target, { zylosDir: ZYLOS_DIR });
     }
-  } catch (e) {
-    console.error(`  ${yellow(`Warning: failed to rebuild instruction file — ${e.message}`)}`);
-    console.error(`  ${dim('Check that ~/zylos/ZYLOS.md exists (run: zylos init --repair)')}`);
+    catch (error) { return fail('INSTRUCTIONS_UNAVAILABLE', `Could not rebuild ${file}: ${error.message}`); }
+    if (!fs.existsSync(file)) {
+      return fail('INSTRUCTIONS_UNAVAILABLE', 'Instruction file unavailable; run zylos migrate-instructions');
+    }
+
+    let ready;
+    try {
+      if (selected.hooks.syncPolicy === 'opted-in') {
+        await selected.hooks.sync({ zylosDir: ZYLOS_DIR });
+      }
+      ready = await hooksReady(target);
+    } catch (error) {
+      return fail('RUNTIME_SETUP_INCOMPLETE', `Could not check Zylos setup for ${name}: ${error.message}`);
+    }
+    if (!ready.ready) {
+      return fail('RUNTIME_SETUP_INCOMPLETE', `Zylos setup for ${name} is missing or out of date; run zylos init`);
+    }
+    if (ready.pendingMigration) warnings.push({ code: 'INSTRUCTION_PENDING_MIGRATION', message: 'Instruction migration pending; run zylos migrate-instructions' });
+    if (parsed.noValidate) warnings.push({ code: 'AUTH_CHECK_SKIPPED', message: 'Authentication check skipped (--no-validate)' });
+    else {
+      let auth;
+      try { auth = await selected.auth.checkAuth(); } catch { auth = { status: 'uncertain' }; }
+      if (auth.status !== 'success') {
+        const rejected = auth.status === 'failure';
+        const message = rejected
+          ? `${target} credentials rejected or not logged in; ${selected.auth.remedy}`
+          : `${target} authentication could not be confirmed; check network/proxy connectivity, then retry zylos runtime ${target}`;
+        return fail(rejected ? 'AUTH_FAILED' : 'AUTH_NOT_CONFIRMED', message, { authStatus: rejected ? 'failure' : 'uncertain' });
+      }
+    }
+    // A credential save can outlive another command's engine switch.
+    // Recheck the baseline before deciding whether this is still credential-only.
+    if (previousBaseline === target) {
+      try { config = readConfig(); }
+      catch (error) { return fail('CONFIG_UNREADABLE', error.message); }
+      previousBaseline = baseline = config.runtime ?? DEFAULT_RUNTIME;
+    }
+    if (previousBaseline !== target) {
+      observedMode = config.session_mode ?? null;
+      if (observedMode !== null) {
+        before = await observeFor(target, observedMode);
+        const affected = before.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown'].includes(row.status));
+        if (!parsed.yes && (affected.length || !before.groupsComplete)) {
+          const groups = affected.map(row => row.sessionGroup);
+          const message = groups.length ? `This change may interrupt ${groups.join(', ')}.` : 'Could not verify which sessions are running.';
+          return fail('CONFIRMATION_REQUIRED', `${message} Rerun zylos runtime ${target} with --yes to confirm.`, { groups });
+        }
+      }
+      try {
+        const saved = write({ set: { runtime: target } });
+        previousBaseline = saved.previous.runtime ?? DEFAULT_RUNTIME; baseline = saved.config.runtime ?? DEFAULT_RUNTIME;
+        config = saved.config; changed = saved.changed;
+      } catch (error) {
+        return fail(error.code || 'CONFIG_WRITE_FAILED', error.message, { ...(error.phase ? { phase: error.phase } : {}),
+          ...(error.phase === 'after_rename' ? { persisted: null, persistedBeforeConfig: [...credentialsSaved] } : {}) });
+      }
+    }
   }
+  let sessionMode;
+  try { sessionMode = fullPath ? config.session_mode ?? null : mode().mode;
+    if (![null, 'single', 'multi'].includes(sessionMode)) sessionMode = 'unreadable'; }
+  catch { sessionMode = 'unreadable'; }
+  const observed = before ?? await observeFor(baseline, sessionMode);
+  if (changed && previousBaseline !== baseline && before) {
+    await restartObservedGroups(observed, {
+      restart, modeChanged: sessionMode !== observedMode, skipStartingRuntime: baseline,
+    });
+  }
+  return { ok: true, data: { result: changed ? 'saved' : 'unchanged', previousBaseline, baseline,
+    credentialsSaved, sessionMode, ...observed, warnings } };
+}
 
-  // Step 6: Clear stale health state from old runtime.
-  try { fs.unlinkSync(path.join(monitorDir, 'agent-status.json')); } catch {}
-  try { fs.unlinkSync(path.join(monitorDir, 'heartbeat-pending.json')); } catch {}
-  try { fs.unlinkSync(path.join(monitorDir, 'codex-heartbeat-pending.json')); } catch {}
-
-  // Step 7: Restart activity-monitor and c4-dispatcher.
-  // activity-monitor starts the new runtime session on its next cycle and cleans up the old one.
-  // c4-dispatcher caches TMUX_SESSION at startup from config.json — must restart so it picks up
-  // the new session name; otherwise it keeps delivering messages to the old runtime's pane.
-  // NOTE: Do NOT kill the old tmux session here. This command may run from inside the old
-  // session (e.g. via "zylos attach"), and killing its own parent session would terminate
-  // this process before the PM2 restart completes. The activity-monitor handles cleanup:
-  // on startup it kills the other runtime's session (OTHER_SESSION in init()) after a
-  // short delay, then starts the correct new session.
-  console.log('\nRestarting services...');
-  restartRuntimeServices();
-
-  const targetLabel = target === 'codex' ? 'Codex (OpenAI)' : 'Claude Code (Anthropic)';
-  console.log(`\n${green(`Switched to ${bold(targetLabel)}.`)}`);
-  console.log(dim('The new runtime session will be ready in ~10 seconds.'));
+function readRuntimeConfig() {
+  return readZylosConfigOrThrow();
 }
 
 // ── Help ──────────────────────────────────────────────────────────────────
 
-export function showHelp() {
+export async function showHelp() {
+  const authenticationOptions = [];
+  const remedies = [];
+  for (const id of SUPPORTED_RUNTIMES) {
+    const { auth } = await getRuntime(id);
+    const [first, ...rest] = auth.cliHelp;
+    if (first !== undefined) {
+      authenticationOptions.push(`  ${(id + ':').padEnd(9)}${first}`);
+      authenticationOptions.push(...rest.map(line => `           ${line}`));
+    }
+    remedies.push(`       ${id}: ${auth.remedy}`);
+  }
   console.log(`
-zylos runtime — switch agent runtime
+zylos runtime — set the default agent runtime
 
 Usage:
   zylos runtime <name>                        Switch to the specified runtime
+  zylos runtime <name> --yes                  Confirm an immediate restart of affected sessions
   zylos runtime status                        Show currently configured runtime
   zylos runtime <name> --save-apikey <key>    Save API key and switch
   zylos runtime <name> --save-base-url <url>  Save base URL and switch
@@ -384,16 +336,10 @@ Usage:
 Supported runtimes:
   claude    Claude Code (Anthropic) — default
   codex     Codex CLI (OpenAI)
+  agy       Antigravity CLI (Google, Gemini API key only)
 
 Authentication options (if not already authenticated):
-  Claude:  --save-apikey <sk-ant-api...>   Anthropic API key
-           --save-base-url <url>           Claude base URL
-           --save-setup-token <sk-ant-oat...>  Setup token
-           claude auth login               Browser OAuth (then retry)
-  Codex:   --save-apikey <sk-...>          OpenAI API key
-           --save-base-url <url>           Codex base URL
-           codex login --device-auth       Device auth (headless)
-           codex login                     Browser login (then retry)
+${authenticationOptions.join('\n')}
 
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,
@@ -401,8 +347,9 @@ Validation:
 
 Exit codes:
   0  Success
-  1  Fatal error (install failed, credential save failed)
-  2  Auth required — use --save-apikey / --save-setup-token or authenticate first
+  1  Failed; AUTH_FAILED requires new credentials or login:
+${remedies.join('\n')}
+     AUTH_NOT_CONFIRMED requires checking network/proxy before retrying
 
 Examples:
   zylos runtime status

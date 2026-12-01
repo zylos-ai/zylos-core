@@ -1,6 +1,6 @@
 # c4-send.js — Send Interface
 
-Sends messages from Claude to external channels. Records the outgoing message in DB, then delegates to the channel's `send.js` script.
+Sends agent messages to external channels. Commits the outgoing audit row before delegating to the channel's `send.js` script.
 
 ## Usage
 
@@ -38,7 +38,7 @@ Report ready. Contains **markdown** and "special chars".
 EOF
 
 # Broadcast to all subscribers (no endpoint)
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js telegram
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js telegram --stdin
 Hello everyone!
 EOF
 ```
@@ -53,9 +53,109 @@ C4MSG
 
 **Note**: Endpoint structure depends on the channel implementation. Some channels use multi-part endpoints with pipe-separated values. Always quote multi-part endpoints as a single argument.
 
+## Session Groups
+
+Core asks `<skillsDir>/<channel>/scripts/session-group.js <endpoint>` which
+group handles the address before BeforeSend, recording or delivery. The script
+runs through Node argv without a shell, with closed stdin, component cwd and the
+send environment. Queries run for every send, without caching, under a five-second
+timeout and 4 KiB stdout limit. Core removes only one final LF/CRLF; empty output,
+a missing script or NULL endpoint means the overall namespace. Nonempty output
+must match the group-name grammar and 95-character limit. Failure, timeout,
+oversized output or invalid output refuses with `SESSION_GROUP_QUERY_FAILED`,
+without hooks, messages, sends or a fallback. The fixed `dashboard origin`
+address belongs to `origin` for both directions and never queries the script.
+
+Core compares this one result with inherited `ZYLOS_SESSION_GROUP` when the key
+exists. Empty or unknown sender values fail `UNKNOWN_GROUP`; `origin` is checked
+like any group. Different groups fail `CROSS_SESSION_OUTBOUND`, even for a first
+message to a new recipient or a group not yet in history. The error supplies the
+responsible group and an internal command with destination/text/reason placeholders;
+it does not echo the endpoint. Ask the owning thread to deliver the message and
+judge the request; never change your environment to bypass the check. A missing
+namespace binding may be created for this command, but no message is recorded.
+
+Without the sender key, the comparison is skipped and the message is still
+queried and recorded under the component's answer. A `ZYLOS_RUN_ID` alone does
+not activate the check. Message history never chooses ownership. The answer is
+used once for checking, hook options and recording; the transaction does not
+recheck. Legacy trailing `--session-group NAME` is silently accepted and discarded,
+while malformed placement still fails `INVALID_ARGS`. Generated reply-via omits
+it. `--group` is not accepted. Use stdin for literal option tokens in content.
+
+In native single mode (`session_mode: "single"` in `config.json`) only Origin runs
+and it handles every address. Origin and senders without a session environment
+(no `ZYLOS_SESSION_GROUP`) read `session_mode` strictly on every send; a missing
+file or key keeps the rules
+above, and senders with any other group never read it. In native single no
+comparison is made and every outbound row, including system notices, is recorded
+under `origin`. The component is still queried: its answer only feeds the
+BeforeSend hook, and a failed query still refuses. If `config.json` cannot be
+read or holds an invalid mode, the send is not refused: it follows the multi
+rules and prints one `[C4] WARNING` line.
+
+After a switch back to multi, the Origin run that crossed the switch (or the
+first Origin run after it) may still answer the exact channel and endpoint of a
+message delivered to Origin in single mode; that reply is recorded under
+`origin`. This holds only while the latest completed switch targeted multi and
+no Origin run has ended since that switch completed. Any other address, including
+another message id in the same chat, follows the check above.
+
+System notification callers and Core PM2 service startup
+paths clear both session variables from the invoking environment, including
+`zylos start`, init, ecosystem restarts, component registration and upgrade
+recovery. PM2 `--update-env` merges values into each service's saved environment;
+omitting keys does not remove them from an already contaminated service record.
+Such records require `pm2 delete <name>` followed by a fresh start to clear the
+saved session identity. This is a per-service record limitation, not leakage
+from the PM2 daemon's own environment. No automatic record deletion is added.
+OpenMax's direct `comm.send`/`comm.ask` bypass C4 and are outside this guard.
+
+## Absorbed Replies
+
+```bash
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js --absorbed-reply <runId> <id>
+Reply content.
+EOF
+```
+
+This reads the absorbed message's original route from the database. Supply the
+transition UUID and positive decimal message id; do not copy the endpoint from
+message text. The message must still belong to that transition's absorbed set.
+Internal routes delegate to the internal handler. External absorbed replies use
+the same component query and sender check as ordinary sends, rather than the
+absorbed row's old group. If refused, relay the reply text and exact absorbed
+command to the responsible group; do not reconstruct its endpoint.
+
+## Internal Messages
+
+```bash
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js internal telegram:team
+Please check the current status.
+EOF
+```
+
+The sender comes from `ZYLOS_SESSION_GROUP`; the target is a full group. A target
+may be new if its namespace belongs to an installed component; sending creates
+its message/head so its thread can start. Unknown or uninstalled namespaces fail.
+Content is stdin-only. Extra arguments, `--session-group`, and `--group` are
+rejected. A successful command reports that the message was queued. In native
+single mode Origin is the only thread, so internal messages, including absorbed
+internal replies, fail `INTERNAL_SINGLE_MODE` and nothing is written; if
+`config.json` cannot be read, Origin's message is sent under the multi rules with
+one warning line.
+
+## Failures
+
+Empty content and missing component scripts are rejected before writing an audit.
+Endpoints containing NUL or more than 131071 UTF-8 bytes return
+`ENDPOINT_NOT_PASSABLE` before audit or dispatch. Component spawn failures retain
+the audit and return `COMPONENT_SPAWN_FAILED`; a nonzero component exit returns
+`SEND_FAILED`, with external delivery unconfirmed. The command does not retry.
+
 ## The `void` Channel (internal-only messages)
 
-`void` is a virtual channel for internal memos (e.g. session handoffs). Messages sent to it are recorded in c4.db like any other conversation row — so session-start context injection and Memory Sync pick them up — but they are **never dispatched** to any channel send script, and display surfaces (web console, etc.) never show them. The endpoint carries the purpose/topic and is **mandatory**:
+`void` is a virtual channel for internal memos (e.g. session handoffs). Messages sent to it are recorded in c4.db like any other conversation row — so session-start context injection and memory dreaming pick them up — but they are **never dispatched** to any channel send script, and display surfaces (Dashboard, etc.) never show them. The endpoint carries the purpose/topic and is **mandatory**:
 
 ```bash
 cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "void" "session-handoff"
@@ -63,11 +163,19 @@ Handoff summary for the next session...
 EOF
 ```
 
+The recording session must provide `ZYLOS_SESSION_GROUP`, or `ZYLOS_RUN_ID` for
+Origin. The group must exist. `void` does not accept `--session-group`.
+
 ## Channel Interface Contract
 
 Channels are skills installed in `~/zylos/.claude/skills/`. Each channel must provide:
 
 - **Send script**: `~/zylos/.claude/skills/<channel>/scripts/send.js <endpoint_id> <message>`
+- **Optional group query**: `scripts/session-group.js <endpoint_id>` returns the
+  same group name that the component uses for inbound messages. It must be a
+  regular file and follow the bounded query protocol above; no query means the
+  whole component namespace. Dashboard's query refuses `origin`, which Core
+  handles through the shared fixed-address rule.
 - **Config**: `~/zylos/<channel>/config.json` (for data like `primary_dm`)
 
 The send script must return exit code 0 on success, non-zero on failure.

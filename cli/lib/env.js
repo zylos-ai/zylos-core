@@ -6,34 +6,57 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse as parseDotenv } from 'dotenv';
 import { ENV_FILE } from './config.js';
+import { checkPrivateFile, writePrivateFile } from './private-file.js';
+
+/**
+ * Make sure group and other users cannot access a .env file.
+ * A file owned by the current user is tightened to 0600 on the spot; a file
+ * owned by someone else is only reported. Missing or unreadable files, and
+ * platforms without POSIX permission bits, are not checked.
+ *
+ * @param {string} [file]
+ * @returns {{ok: boolean, mode: string|null, fixed: boolean}}
+ */
+export function ensureEnvFilePrivate(file = ENV_FILE, options = {}) {
+  return checkPrivateFile(file, options);
+}
+
+/**
+ * Write a .env file, creating it owner-only and tightening an existing one.
+ *
+ * @param {string} file
+ * @param {string} content
+ */
+export function writeEnvFile(file, content) {
+  writePrivateFile(file, content);
+}
 
 /**
  * Parse the .env file into a Map of key → value.
  * Ignores comments and blank lines.
  *
+ * @param {string} [file]
  * @returns {Map<string, string>}
  */
-export function readEnvFile() {
-  const env = new Map();
-  if (!fs.existsSync(ENV_FILE)) return env;
-
-  const content = fs.readFileSync(ENV_FILE, 'utf8');
-  for (const line of content.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIdx = trimmed.indexOf('=');
-    if (eqIdx === -1) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    // Strip surrounding quotes from value
-    let value = trimmed.slice(eqIdx + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    env.set(key, value);
+export function readEnvFile(file = ENV_FILE) {
+  try {
+    return new Map(Object.entries(parseDotenv(fs.readFileSync(file, 'utf8'))));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return new Map();
   }
-  return env;
+}
+
+export function readWorkspaceTimezone(root) {
+  const timezone = readEnvFile(path.join(root, '.env')).get('TZ') ?? (process.env.TZ || 'UTC');
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone });
+  } catch {
+    throw Object.assign(new Error('Expected a valid workspace TZ in .env or the process environment'), { code: 'INVALID_TZ' });
+  }
+  return timezone;
 }
 
 /**
@@ -76,7 +99,7 @@ export function writeEnvEntries(entries, componentName) {
   // Ensure parent directory exists
   fs.mkdirSync(path.dirname(ENV_FILE), { recursive: true });
 
-  fs.appendFileSync(ENV_FILE, block);
+  writePrivateFile(ENV_FILE, block, { flag: 'a' });
 
   return { written, skipped };
 }

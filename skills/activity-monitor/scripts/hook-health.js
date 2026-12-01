@@ -1,40 +1,41 @@
 #!/usr/bin/env node
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from './is-main-module.js';
 import { getClaudePid } from './claude-pid.js';
-import { readHealthQuota } from './health-quota.js';
 import { matchHealthNoticeText } from './health-notice-match.js';
+import { loadCoreModule } from './core-modules.js';
+const { appendEvent } = await loadCoreModule('event-log.js');
+const { runDirFromEnv, RUN_FILES } = await loadCoreModule('session-group-paths.js');
 import { runtimeRoot } from './runtime-generation.js';
 
+const { DEFAULT_RUNTIME, runtimesWith } = await loadCoreModule('runtime/descriptors.js');
+const { getRuntime } = await loadCoreModule('runtime/index.js');
+
 const EVENTS = { SessionStart: 'session_start', UserPromptSubmit: 'prompt_submit', StopFailure: 'stop_failure', Stop: 'stop' };
-const ERRORS = new Set(['rate_limit', 'authentication_failed', 'billing_error', 'overloaded', 'server_error', 'model_not_found']);
+const ERRORS = new Set(['rate_limit', 'authentication_failed', 'billing_error', 'overloaded', 'server_error', 'network_error', 'model_not_found']);
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value) ? value : null;
 
-export function collectHealthHook(payload, { zylosDir = runtimeRoot(), nowMs = Date.now(), pid = getClaudePid() } = {}) {
+export async function collectHealthHook(payload, { zylosDir = runtimeRoot(), nowMs = Date.now(), pid = getClaudePid(), env = process.env } = {}) {
   if (!payload || payload.agent_id || !EVENTS[payload.hook_event_name]) return null;
   const session = identifier(payload.session_id);
   if (!session || !Number.isSafeInteger(pid) || pid <= 0) return null;
   if (payload.hook_event_name === 'StopFailure' && !identifier(payload.error)) return null;
-  const event = { schema_version: 1, event_id: randomUUID(), source: 'hook', runtime: 'claude',
+  const location = runDirFromEnv({...env, ZYLOS_DIR:zylosDir});
+  let runtime = DEFAULT_RUNTIME;
+  try { runtime = JSON.parse(env.ZYLOS_MODEL_CONFIG || '{}')?.runtime || DEFAULT_RUNTIME; } catch { /* Preserve native Claude publication for malformed optional metadata. */ }
+  if (!runtimesWith('hookHealth').includes(runtime)) return null;
+  const { health } = await getRuntime(runtime);
+  const event = { v:1, session_group:location.kind === 'legacy' ? null : (location.sessionGroup || 'origin'), run_id:env.ZYLOS_RUN_ID || null, schema_version: 1, event_id: randomUUID(), source: 'hook', runtime,
     type: 'runtime_health', session_id: session, prompt_id: identifier(payload.prompt_id),
     event: EVENTS[payload.hook_event_name], error: payload.hook_event_name === 'StopFailure' ? (ERRORS.has(payload.error) ? payload.error : 'unknown') : null,
     received_at: nowMs, ts: nowMs, claude_pid: pid };
   if (event.event === 'stop_failure') {
-    const match = matchHealthNoticeText(payload);
+    const match = matchHealthNoticeText(payload, health.noticeRules);
     if (match) event.notice_match = match;
-    const quota = readHealthQuota({ identity: event, zylosDir, nowMs });
-    if (quota) event.quota = quota;
   }
-  const directory = path.join(zylosDir, 'activity-monitor');
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const fd = fs.openSync(path.join(directory, 'tool-events.jsonl'), 'a', 0o600);
-  try {
-    fs.writeSync(fd, `${JSON.stringify(event)}\n`);
-    fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
+  appendEvent(path.join(location.dir,RUN_FILES.EVENTS),event);
   return event;
 }
 
@@ -49,7 +50,7 @@ export function wakeHealthMonitor({ zylosDir = runtimeRoot(), timeoutMs = 150 } 
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   let input = '', bytes = 0, oversized = false;
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => {
@@ -60,7 +61,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   process.stdin.on('end', async () => {
     try {
       if (oversized) throw new Error('oversized');
-      if (collectHealthHook(JSON.parse(input || '{}'))) await wakeHealthMonitor();
+      if (await collectHealthHook(JSON.parse(input || '{}'))) await wakeHealthMonitor();
     } catch {
       process.stderr.write('Zylos health hook: event could not be persisted; screen fallback remains available.\n');
     }

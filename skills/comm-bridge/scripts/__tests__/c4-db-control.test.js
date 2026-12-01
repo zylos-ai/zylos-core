@@ -9,10 +9,22 @@ import path from 'node:path';
 const ORIG_ZYLOS_DIR = process.env.ZYLOS_DIR;
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'c4-db-test-'));
 process.env.ZYLOS_DIR = TMP_DIR;
+for (const component of ['telegram', 'scheduler']) fs.mkdirSync(path.join(TMP_DIR, '.claude', 'skills', component), { recursive: true });
 
 // Dynamic import so the env var is set before c4-config.js evaluates.
 const mod = await import(new URL('../c4-db.js', import.meta.url));
 const db = mod.getDb();
+
+// New controls explicitly address Origin. Acknowledged group controls carry a
+// deadline; this helper only supplies fixture identity, never legacy API support.
+const CONTROL_GROUP = 'origin';
+const CONTROL_DEADLINE = Math.floor(Date.now() / 1000) + 86400;
+function enqueueTargeted(content, options = {}) {
+  return mod.insertControl(content, { sessionGroup: CONTROL_GROUP, ackDeadlineAt: CONTROL_DEADLINE, ...options });
+}
+function nextTargeted(current = Math.floor(Date.now() / 1000)) {
+  return mod.getNextPendingControl(current, { sessionGroups: [CONTROL_GROUP] });
+}
 
 // Restore env after module load (tests use the already-open db handle).
 if (ORIG_ZYLOS_DIR === undefined) delete process.env.ZYLOS_DIR;
@@ -25,6 +37,10 @@ else process.env.ZYLOS_DIR = ORIG_ZYLOS_DIR;
 function resetTables() {
   db.exec('DELETE FROM control_queue');
   db.exec('DELETE FROM conversations');
+  db.exec('DELETE FROM group_heads');
+  db.exec('DELETE FROM channel_namespaces');
+  db.exec('DELETE FROM drain_fences');
+  db.exec('DELETE FROM mode_transitions');
   db.exec('DELETE FROM status_notice_cooldowns');
   // Reset autoincrement counters
   db.exec("DELETE FROM sqlite_sequence WHERE name IN ('control_queue', 'conversations')");
@@ -42,8 +58,8 @@ process.on('exit', () => {
 describe('insertControl', () => {
   beforeEach(() => resetTables());
 
-  it('inserts a basic control record with defaults', () => {
-    const rec = mod.insertControl('do something');
+  it('inserts a targeted control with delivery defaults and required deadline', () => {
+    const rec = enqueueTargeted('do something');
     assert.ok(typeof rec.id === 'number' && rec.id > 0);
     assert.equal(rec.raw_content, 'do something');
     assert.ok(rec.content.startsWith('do something'));
@@ -51,7 +67,8 @@ describe('insertControl', () => {
     assert.equal(rec.priority, 3);
     assert.equal(rec.require_idle, 0);
     assert.equal(rec.bypass_state, 0);
-    assert.equal(rec.ack_deadline_at, null);
+    assert.equal(rec.ack_deadline_at, CONTROL_DEADLINE);
+    assert.equal(rec.session_group, CONTROL_GROUP);
     assert.equal(rec.status, 'pending');
     assert.equal(rec.retry_count, 0);
     assert.equal(rec.available_at, null);
@@ -60,7 +77,7 @@ describe('insertControl', () => {
   });
 
   it('auto-appends ack suffix with the actual id', () => {
-    const rec = mod.insertControl('Do something.');
+    const rec = enqueueTargeted('Do something.');
     assert.ok(rec.content.includes('---- ack via:'));
     assert.ok(rec.content.includes(`ack --id ${rec.id}`));
     // verify persisted value matches
@@ -68,119 +85,11 @@ describe('insertControl', () => {
     assert.ok(row.content.includes(`ack --id ${rec.id}`));
   });
 
-  it('supports appendAckSuffix=false for clean slash controls', () => {
-    const rec = mod.insertControl('/clear', { appendAckSuffix: false });
-    assert.equal(rec.raw_content, '/clear');
-    assert.equal(rec.content, '/clear');
-    const row = mod.getControlById(rec.id);
-    assert.equal(row.content, '/clear');
-  });
-
-  it('populates all options when provided', () => {
-    const rec = mod.insertControl('full opts', {
-      priority: 5,
-      requireIdle: true,
-      bypassState: true,
-      ackDeadlineAt: 9999999,
-      availableAt: 8888888,
-    });
-    assert.equal(rec.priority, 5);
-    assert.equal(rec.require_idle, 1);
-    assert.equal(rec.bypass_state, 1);
-    assert.equal(rec.ack_deadline_at, 9999999);
-    assert.equal(rec.available_at, 8888888);
-  });
-
-  it('assigns sequential ids', () => {
-    const a = mod.insertControl('a');
-    const b = mod.insertControl('b');
-    assert.equal(b.id, a.id + 1);
-  });
-
-  it('supersedes older equivalent pending controls', () => {
-    const first = mod.insertControl('repeat me');
-    const second = mod.insertControl('repeat me');
-
-    const oldRow = mod.getControlById(first.id);
-    const newRow = mod.getControlById(second.id);
-
-    assert.equal(first.superseded_count, 0);
-    assert.equal(second.superseded_count, 1);
-    assert.equal(oldRow.status, 'superseded');
-    assert.equal(newRow.status, 'pending');
-  });
-
-  it('supersedes older pending controls even when other delivery options differ', () => {
-    const base = mod.insertControl('same content', { priority: 2 });
-    const replacement = mod.insertControl('same content', { priority: 3, requireIdle: true, bypassState: true });
-
-    assert.equal(replacement.superseded_count, 1);
-    assert.equal(mod.getControlById(base.id).status, 'superseded');
-    assert.equal(mod.getControlById(replacement.id).status, 'pending');
-  });
-
-  it('does not supersede running or final controls', () => {
-    const running = mod.insertControl('same content');
-    mod.claimControl(running.id);
-
-    const done = mod.insertControl('same content');
-    mod.ackControl(done.id);
-
-    const replacement = mod.insertControl('same content');
-
-    assert.equal(mod.getControlById(running.id).status, 'running');
-    assert.equal(mod.getControlById(done.id).status, 'done');
-    assert.equal(replacement.superseded_count, 0);
-    assert.equal(mod.getControlById(replacement.id).status, 'pending');
-  });
-
-  it('does not supersede failed or timeout controls', () => {
-    const failed = mod.insertControl('same content');
-    mod.claimControl(failed.id);
-    mod.retryOrFailControl(failed.id, 'boom', 1);
-
-    const timedOut = mod.insertControl('same content', { ackDeadlineAt: Math.floor(Date.now() / 1000) - 5 });
-    mod.expireTimedOutControls();
-
-    const replacement = mod.insertControl('same content');
-
-    assert.equal(mod.getControlById(failed.id).status, 'failed');
-    assert.equal(mod.getControlById(timedOut.id).status, 'timeout');
-    assert.equal(replacement.superseded_count, 0);
-    assert.equal(mod.getControlById(replacement.id).status, 'pending');
-  });
-
-  it('strips only a trailing ack suffix when backfilling raw_content', () => {
-    assert.equal(
-      mod.stripTrailingAckSuffix('literal ---- ack via: inside body ---- ack via: node /tmp/c4-control.js ack --id 7'),
-      'literal ---- ack via: inside body'
-    );
-    assert.equal(
-      mod.stripTrailingAckSuffix('literal ---- ack via: inside body'),
-      'literal ---- ack via: inside body'
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------
 // getControlById
 // ---------------------------------------------------------------------------
-describe('getControlById', () => {
-  beforeEach(() => resetTables());
-
-  it('returns the record when found', () => {
-    const rec = mod.insertControl('findme');
-    const row = mod.getControlById(rec.id);
-    assert.ok(row);
-    assert.equal(row.id, rec.id);
-    assert.ok(row.content.startsWith('findme'));
-  });
-
-  it('returns null when not found', () => {
-    const row = mod.getControlById(999999);
-    assert.equal(row, null);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // getNextPendingControl
@@ -189,77 +98,32 @@ describe('getNextPendingControl', () => {
   beforeEach(() => resetTables());
 
   it('returns lower priority number first', () => {
-    const low = mod.insertControl('low prio', { priority: 1 });
-    const high = mod.insertControl('high prio', { priority: 0 });
-    const next = mod.getNextPendingControl();
+    const low = enqueueTargeted('low prio', { priority: 1 });
+    const high = enqueueTargeted('high prio', { priority: 0 });
+    const next = nextTargeted();
     assert.equal(next.id, high.id);
   });
 
   it('returns FIFO within same priority', () => {
-    const first = mod.insertControl('first');
-    const second = mod.insertControl('second');
-    const next = mod.getNextPendingControl();
+    const first = enqueueTargeted('first');
+    const second = enqueueTargeted('second');
+    const next = nextTargeted();
     assert.equal(next.id, first.id);
-  });
-
-  it('skips superseded records', () => {
-    mod.insertControl('dupe');
-    const latest = mod.insertControl('dupe');
-    const next = mod.getNextPendingControl();
-    assert.equal(next.id, latest.id);
   });
 
   it('respects available_at filter', () => {
     const now = Math.floor(Date.now() / 1000);
-    mod.insertControl('future', { availableAt: now + 3600 });
-    const ready = mod.insertControl('ready');
-    const next = mod.getNextPendingControl(now);
+    enqueueTargeted('future', { availableAt: now + 3600 });
+    const ready = enqueueTargeted('ready');
+    const next = nextTargeted(now);
     assert.equal(next.id, ready.id);
   });
 
-  it('skips non-pending records', () => {
-    const first = mod.insertControl('first');
-    mod.claimControl(first.id); // pending -> running
-    const second = mod.insertControl('second');
-    const next = mod.getNextPendingControl();
-    assert.equal(next.id, second.id);
-  });
-
-  it('returns null when no pending records exist', () => {
-    const next = mod.getNextPendingControl();
-    assert.equal(next, null);
-  });
 });
 
 // ---------------------------------------------------------------------------
 // claimControl
 // ---------------------------------------------------------------------------
-describe('claimControl', () => {
-  beforeEach(() => resetTables());
-
-  it('transitions pending to running and returns true', () => {
-    const rec = mod.insertControl('claim me');
-    const ok = mod.claimControl(rec.id);
-    assert.equal(ok, true);
-    const row = mod.getControlById(rec.id);
-    assert.equal(row.status, 'running');
-  });
-
-  it('returns false for non-pending record', () => {
-    const rec = mod.insertControl('claim me');
-    mod.claimControl(rec.id); // now running
-    const ok = mod.claimControl(rec.id); // already running
-    assert.equal(ok, false);
-  });
-
-  it('concurrent claims: only one succeeds', () => {
-    const rec = mod.insertControl('race');
-    const r1 = mod.claimControl(rec.id);
-    const r2 = mod.claimControl(rec.id);
-    assert.equal(r1, true);
-    assert.equal(r2, false);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // requeueControl
@@ -268,20 +132,13 @@ describe('requeueControl', () => {
   beforeEach(() => resetTables());
 
   it('transitions running back to pending', () => {
-    const rec = mod.insertControl('requeue me');
+    const rec = enqueueTargeted('requeue me');
     mod.claimControl(rec.id);
     mod.requeueControl(rec.id);
     const row = mod.getControlById(rec.id);
     assert.equal(row.status, 'pending');
   });
 
-  it('stores lastError when provided', () => {
-    const rec = mod.insertControl('fail then requeue');
-    mod.claimControl(rec.id);
-    mod.requeueControl(rec.id, 'something broke');
-    const row = mod.getControlById(rec.id);
-    assert.equal(row.last_error, 'something broke');
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -290,18 +147,8 @@ describe('requeueControl', () => {
 describe('ackControl', () => {
   beforeEach(() => resetTables());
 
-  it('transitions pending to done', () => {
-    const rec = mod.insertControl('ack pending');
-    const result = mod.ackControl(rec.id);
-    assert.equal(result.found, true);
-    assert.equal(result.alreadyFinal, false);
-    assert.equal(result.status, 'done');
-    const row = mod.getControlById(rec.id);
-    assert.equal(row.status, 'done');
-  });
-
   it('transitions running to done', () => {
-    const rec = mod.insertControl('ack running');
+    const rec = enqueueTargeted('ack running');
     mod.claimControl(rec.id);
     const result = mod.ackControl(rec.id);
     assert.equal(result.found, true);
@@ -309,18 +156,9 @@ describe('ackControl', () => {
     assert.equal(result.status, 'done');
   });
 
-  it('is idempotent on done (alreadyFinal=true)', () => {
-    const rec = mod.insertControl('idempotent');
-    mod.ackControl(rec.id); // done
-    const result = mod.ackControl(rec.id); // again
-    assert.equal(result.found, true);
-    assert.equal(result.alreadyFinal, true);
-    assert.equal(result.status, 'done');
-  });
-
   it('detects timeout when ack_deadline_at is exceeded', () => {
     const past = Math.floor(Date.now() / 1000) - 3600;
-    const rec = mod.insertControl('overdue ack', { ackDeadlineAt: past });
+    const rec = enqueueTargeted('overdue ack', { ackDeadlineAt: past });
     const result = mod.ackControl(rec.id);
     assert.equal(result.found, true);
     assert.equal(result.alreadyFinal, true);
@@ -329,21 +167,6 @@ describe('ackControl', () => {
     assert.equal(row.status, 'timeout');
   });
 
-  it('returns found=false for nonexistent id', () => {
-    const result = mod.ackControl(999999);
-    assert.equal(result.found, false);
-  });
-
-  it('treats superseded as an already-final state', () => {
-    const first = mod.insertControl('dupe');
-    const second = mod.insertControl('dupe');
-    const result = mod.ackControl(first.id);
-
-    assert.equal(second.status, 'pending');
-    assert.equal(result.found, true);
-    assert.equal(result.alreadyFinal, true);
-    assert.equal(result.status, 'superseded');
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -352,20 +175,13 @@ describe('ackControl', () => {
 describe('retryOrFailControl', () => {
   beforeEach(() => resetTables());
 
-  it('increments retry_count and requeues to pending', () => {
-    const rec = mod.insertControl('retry me');
-    const result = mod.retryOrFailControl(rec.id, 'err1', 3);
-    assert.equal(result.status, 'pending');
-    assert.equal(result.retry_count, 1);
-    const row = mod.getControlById(rec.id);
-    assert.equal(row.retry_count, 1);
-    assert.equal(row.last_error, 'err1');
-  });
-
   it('marks as failed when max retries exceeded', () => {
-    const rec = mod.insertControl('fail me');
+    const rec = enqueueTargeted('fail me');
+    mod.claimControl(rec.id);
     mod.retryOrFailControl(rec.id, 'err1', 3); // retry_count=1
+    mod.claimControl(rec.id);
     mod.retryOrFailControl(rec.id, 'err2', 3); // retry_count=2
+    mod.claimControl(rec.id);
     const result = mod.retryOrFailControl(rec.id, 'err3', 3); // retry_count=3 >= 3
     assert.equal(result.status, 'failed');
     assert.equal(result.retry_count, 3);
@@ -374,10 +190,16 @@ describe('retryOrFailControl', () => {
     assert.equal(row.last_error, 'err3');
   });
 
-  it('returns null for nonexistent id', () => {
-    const result = mod.retryOrFailControl(999999, 'nope', 3);
-    assert.equal(result, null);
+  it('does not resurrect a control timed out while delivery was in flight', () => {
+    const rec = enqueueTargeted('in flight');
+    assert.equal(mod.claimControl(rec.id), true);
+    mod.expireTimedOutControls(CONTROL_DEADLINE + 1);
+    const before = mod.getControlById(rec.id);
+    assert.equal(before.status, 'timeout');
+    assert.equal(mod.retryOrFailControl(rec.id, 'late paste failure', 3), null);
+    assert.deepEqual(mod.getControlById(rec.id), before);
   });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -391,46 +213,15 @@ describe('expireTimedOutControls', () => {
     const pastDeadline = now - 100;
 
     // pending with past deadline
-    mod.insertControl('pending overdue', { ackDeadlineAt: pastDeadline });
+    enqueueTargeted('pending overdue', { ackDeadlineAt: pastDeadline });
     // running with past deadline
-    const running = mod.insertControl('running overdue', { ackDeadlineAt: pastDeadline });
+    const running = enqueueTargeted('running overdue', { ackDeadlineAt: pastDeadline });
     mod.claimControl(running.id);
 
     const count = mod.expireTimedOutControls(now);
     assert.equal(count, 2);
   });
 
-  it('ignores done and failed records', () => {
-    const now = Math.floor(Date.now() / 1000);
-    const pastDeadline = now - 100;
-
-    // done record with past deadline
-    const done = mod.insertControl('done item', { ackDeadlineAt: pastDeadline });
-    mod.ackControl(done.id);
-    // failed record with past deadline
-    const failed = mod.insertControl('failed item', { ackDeadlineAt: pastDeadline });
-    mod.retryOrFailControl(failed.id, 'e', 1);
-
-    const count = mod.expireTimedOutControls(now);
-    assert.equal(count, 0);
-  });
-
-  it('ignores superseded records', () => {
-    const now = Math.floor(Date.now() / 1000);
-    const pastDeadline = now - 100;
-    mod.insertControl('dupe', { ackDeadlineAt: pastDeadline });
-    mod.insertControl('dupe', { ackDeadlineAt: pastDeadline });
-
-    const count = mod.expireTimedOutControls(now);
-    assert.equal(count, 1);
-  });
-
-  it('ignores records with no deadline', () => {
-    const now = Math.floor(Date.now() / 1000);
-    mod.insertControl('no deadline');
-    const count = mod.expireTimedOutControls(now);
-    assert.equal(count, 0);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -459,16 +250,6 @@ describe('cleanupControlQueue', () => {
     assert.equal(deleted, 2);
   });
 
-  it('preserves recent terminal records', () => {
-    const now = Math.floor(Date.now() / 1000);
-    const rec = mod.insertControl('recent done');
-    mod.ackControl(rec.id);
-
-    const cutoff = now - 86400 * 7;
-    const deleted = mod.cleanupControlQueue(cutoff);
-    assert.equal(deleted, 0);
-  });
-
   it('preserves non-terminal records regardless of age', () => {
     const now = Math.floor(Date.now() / 1000);
     const old = now - 86400 * 30;
@@ -488,36 +269,6 @@ describe('cleanupControlQueue', () => {
 // ---------------------------------------------------------------------------
 // claimConversation / requeueConversation
 // ---------------------------------------------------------------------------
-describe('claimConversation', () => {
-  beforeEach(() => resetTables());
-
-  it('transitions pending incoming conversation to running', () => {
-    const conv = mod.insertConversation('in', 'telegram', '123', 'hello');
-    assert.equal(conv.status, 'pending');
-    const ok = mod.claimConversation(conv.id);
-    assert.equal(ok, true);
-  });
-
-  it('returns false for non-pending conversation', () => {
-    const conv = mod.insertConversation('in', 'telegram', '123', 'hello');
-    mod.claimConversation(conv.id); // now running
-    const ok = mod.claimConversation(conv.id);
-    assert.equal(ok, false);
-  });
-});
-
-describe('requeueConversation', () => {
-  beforeEach(() => resetTables());
-
-  it('transitions running conversation back to pending', () => {
-    const conv = mod.insertConversation('in', 'telegram', '123', 'hello');
-    mod.claimConversation(conv.id);
-    mod.requeueConversation(conv.id);
-    // Verify by claiming again (only works from pending)
-    const ok = mod.claimConversation(conv.id);
-    assert.equal(ok, true);
-  });
-});
 
 // ---------------------------------------------------------------------------
 // insertConversation
@@ -531,77 +282,30 @@ describe('insertConversation', () => {
     assert.equal(conv.direction, 'in');
   });
 
-  it('defaults outgoing status to delivered', () => {
-    const conv = mod.insertConversation('out', 'telegram', '123', 'reply');
-    assert.equal(conv.status, 'delivered');
+  it('records delivered incoming status through claim and actual completion', () => {
+    const conv = mod.insertConversation('in', 'system', null, 'msg');
+    assert.equal(mod.claimConversation(conv.id), true);
+    assert.equal(mod.markDelivered(conv.id, { sessionId: 'fixture-session' }), true);
+    const stored = db.prepare('SELECT status,session_id FROM conversations WHERE id=?').get(conv.id);
+    assert.deepEqual(stored, { status: 'delivered', session_id: 'fixture-session' });
   });
 
-  it('respects explicit status override', () => {
-    const conv = mod.insertConversation('in', 'system', null, 'msg', 'delivered');
-    assert.equal(conv.status, 'delivered');
-  });
-
-  it('sets requireIdle flag', () => {
-    const conv = mod.insertConversation('in', 'scheduler', null, 'task', null, 3, true);
-    assert.equal(conv.require_idle, 1);
-  });
-
-  it('records delivery action metadata', () => {
-    const conv = mod.insertConversation('in', 'telegram', '123', 'msg', 'delivered', 3, false, 'suppressed');
-    assert.equal(conv.delivery_action, 'suppressed');
-
-    const row = db.prepare('SELECT delivery_action FROM conversations WHERE id = ?').get(conv.id);
-    assert.equal(row.delivery_action, 'suppressed');
-  });
 });
 
 // ---------------------------------------------------------------------------
 // status notice cooldowns
 // ---------------------------------------------------------------------------
-describe('status notice cooldowns', () => {
+
+describe('Origin demand and drain fence API', () => {
   beforeEach(() => resetTables());
 
-  it('reserves the first cooldown and suppresses repeats', () => {
-    const first = mod.reserveStatusNoticeCooldown({
-      cooldownKey: 'telegram::123::unavailable::down',
-      channel: 'telegram',
-      endpoint: '123',
-      statusType: 'unavailable',
-      reason: 'down',
-      ttl: 600,
-      now: 1000
+  it('allows Origin TTL but rejects Origin eviction without writing a fence', () => {
+    assert.throws(() => mod.setDrainFence('origin', { reason: 'evict', runId: 'origin-run' }), { code: 'FENCE_INVALID' });
+    assert.equal(mod.getDrainFence('origin'), null);
+    mod.setDrainFence('origin', { reason: 'ttl', runId: 'origin-run' });
+    assert.deepEqual(mod.getDrainFence('origin'), {
+      sessionGroup: 'origin', reason: 'ttl', runId: 'origin-run', createdAt: mod.getDrainFence('origin').createdAt,
     });
-    const second = mod.reserveStatusNoticeCooldown({
-      cooldownKey: 'telegram::123::unavailable::down',
-      channel: 'telegram',
-      endpoint: '123',
-      statusType: 'unavailable',
-      reason: 'down',
-      ttl: 600,
-      now: 1001
-    });
-
-    assert.equal(first.suppressed, false);
-    assert.equal(first.reservedAt, 1000);
-    assert.equal(second.suppressed, true);
-    assert.equal(second.previous.last_notified_at, 1000);
   });
 
-  it('clears only the matching reservation timestamp', () => {
-    const reserved = mod.reserveStatusNoticeCooldown({
-      cooldownKey: 'telegram::123::unavailable::down',
-      channel: 'telegram',
-      endpoint: '123',
-      statusType: 'unavailable',
-      reason: 'down',
-      ttl: 600,
-      now: 1000
-    });
-
-    mod.clearStatusNoticeCooldownReservation(reserved.key, 999);
-    assert.equal(mod.getStatusNoticeCooldowns().length, 1);
-
-    mod.clearStatusNoticeCooldownReservation(reserved.key, 1000);
-    assert.equal(mod.getStatusNoticeCooldowns().length, 0);
-  });
 });

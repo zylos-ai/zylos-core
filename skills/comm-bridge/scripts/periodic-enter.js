@@ -12,7 +12,7 @@ export class PeriodicEnter {
 
   // A new paste gets a fresh attempt budget, but an earlier item that is still
   // pending keeps its deadline: text pasted on top of an unsubmitted message
-  // must not push that message's recovery back (#795).
+  // must not push that message's recovery back.
   arm(itemId, itemType) {
     if (!this.enabled) return this.reset('disabled');
     const previous = this.pending;

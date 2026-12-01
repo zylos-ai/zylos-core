@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { instructionAssetPaths } from './runtime/shared/instruction-paths.js';
 import { hookScriptKey } from './hook-utils.js';
+import { PRIVATE_FILE_MODE } from './private-file.js';
 import {
   canonicalAssemblerEntry,
   reconcileAssemblerEntries,
-} from './sync-settings-hooks.js';
+} from './sync-runtime-hooks.js';
 import {
   activateMigratedSplitInstructions,
   hasSplitTransactionResidue,
@@ -50,11 +53,12 @@ export function writeMigrationPrompt({ zylosDir, analysis, originalSha256, syste
   const mkdirSync = io.mkdirSync ?? fs.mkdirSync;
   mkdirSync(path.dirname(filePath), { recursive: true });
   const candidates = (analysis?.candidates ?? []).slice(0, 5);
+  const userFile = path.relative(zylosDir, instructionAssetPaths({ zylosDir }).userPath);
   const lines = [
     '# Pending instruction migration',
     '',
     `- Classification: ${analysis?.classification ?? 'C'}`,
-    `- Original ZYLOS.md SHA-256: ${originalSha256 ?? '(unknown)'}`,
+    `- ${userFile} SHA-256 before split conversion: ${originalSha256 ?? '(unknown)'}`,
     `- System template: \`${systemTemplatePath}\``,
     '',
     '## Candidate baselines',
@@ -65,12 +69,12 @@ export function writeMigrationPrompt({ zylosDir, analysis, originalSha256, syste
     '',
     '## Required action',
     '',
-    '**Do NOT edit ZYLOS.md directly.** Always use the CLI tool below — it handles backup, conservation verification, and atomic activation. Manual edits bypass these safety guarantees.',
+    `**Do NOT edit \`${userFile}\` directly.** Use the CLI tool below to back up the original, verify conservation, and activate split instructions atomically.`,
     '',
     `1. Read the system instruction template at \`${systemTemplatePath}\` — this contains all Zylos-managed system instructions.`,
-    '2. Read your current `~/zylos/ZYLOS.md`.',
-    '3. Compare the two: any content in ZYLOS.md that also appears in the system template is system-managed and should NOT be included as user content.',
-    '4. Extract only content from ZYLOS.md that is NOT present in the system template — this is user-customized content.',
+    `2. Read your current \`${userFile}\` in the Zylos directory.`,
+    '3. Compare the two files. Content that also appears in the system template is system-managed and should be excluded from the user rules.',
+    '4. Extract the user-customized content that is absent from the system template.',
     '5. If there is no user-customized content (the file matches the system template entirely), submit an empty string.',
     '6. Write the user-only content to a temporary file.',
     '7. Run `zylos migrate-instructions --apply --user-content <file>` with that file.',
@@ -282,14 +286,15 @@ function atomicWrite(filePath, content, {
   fsyncSync = fs.fsyncSync,
   closeSync = fs.closeSync,
   unlinkSync = fs.unlinkSync,
-} = {}) {
+} = {}, { mode } = {}) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  const existingMode = existsSync(filePath) ? statSync(filePath).mode & 0o777 : null;
+  // Without a caller-chosen mode the replacement keeps the existing file's mode.
+  const targetMode = mode ?? (existsSync(filePath) ? statSync(filePath).mode & 0o777 : null);
   let fd;
   try {
-    writeFileSync(tempPath, content, 'utf8');
-    if (existingMode !== null) chmodSync(tempPath, existingMode);
+    writeFileSync(tempPath, content, mode === undefined ? 'utf8' : { encoding: 'utf8', mode });
+    if (targetMode !== null) chmodSync(tempPath, targetMode);
     fd = openSync(tempPath, 'r');
     fsyncSync(fd);
     closeSync(fd);
@@ -352,14 +357,17 @@ export function renderMigrationReport({
 
 export function createMigrationBackup({ zylosDir, report, now = new Date(), faultInjector = () => {} }) {
   const timestamp = now.toISOString().replace(/[:.]/g, '-');
-  const timestampRoot = path.join(zylosDir, '.backup', timestamp);
+  fs.mkdirSync(zylosDir, { recursive: true });
+  const root = fs.realpathSync(zylosDir);
+  const timestampRoot = path.join(root, '.backup', timestamp);
   let backupPath = path.join(timestampRoot, 'instruction-migration');
   let collision = 1;
   while (fs.existsSync(backupPath)) {
     backupPath = path.join(timestampRoot, `instruction-migration-${collision++}`);
   }
-  const originals = ['ZYLOS.md', 'CLAUDE.md', 'AGENTS.md']
-    .map(name => ({ name, source: path.join(zylosDir, name), target: path.join(backupPath, name) }))
+  const { userPath } = instructionAssetPaths({ zylosDir });
+  const originals = [userPath, path.join(root, 'CLAUDE.md'), path.join(root, 'AGENTS.md')]
+    .map(source => ({ name: path.basename(source), source, target: path.join(backupPath, path.basename(source)) }))
     .filter(item => fs.existsSync(item.source));
   try {
     fs.mkdirSync(backupPath, { recursive: true });
@@ -374,7 +382,7 @@ export function createMigrationBackup({ zylosDir, report, now = new Date(), faul
     atomicWrite(path.join(backupPath, 'migration-report.md'), report.replaceAll('__BACKUP_PATH__', backupPath));
     return { backupPath, originals };
   } catch (error) {
-    try { fs.rmSync(backupPath, { recursive: true, force: true }); } catch (cleanupError) {
+    try { removeOwnedTree(root, backupPath); } catch (cleanupError) {
       error.backupCleanupWarning = cleanupError;
       error.partialBackupPath = backupPath;
     }
@@ -526,7 +534,8 @@ export function reconcileAssemblerSettingsFile({
   const content = JSON.stringify(copy, null, 2) + '\n';
   try {
     faultInjector('settings:before-write');
-    atomicWrite(settingsPath, content, io);
+    // Claude settings may carry credentials in env; keep them owner-only.
+    atomicWrite(settingsPath, content, io, { mode: PRIVATE_FILE_MODE });
     return { ok: true, changed: true, settingsPath, ...convergence };
   } catch (error) {
     return { ok: false, handledError: true, settingsPath, error, anomalies: [] };

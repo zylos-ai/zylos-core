@@ -9,7 +9,7 @@ export function assertSupportedUpgradeVersion(version) {
   const supported = match && (Number(match[1]) > 0 || Number(match[2]) > 9 ||
     Number(match[2]) === 9 && (Number(match[3]) > 3 || Number(match[3]) === 3 && !match[4]));
   if (!supported) throw Object.assign(new Error(
-    `Core ${version || '(unknown)'} cannot upgrade directly. Run ${UPGRADE_BRIDGE_COMMAND} to reach Core 0.9.3 first.`),
+    `Core ${version || '(unknown)'} cannot upgrade directly. Run ${UPGRADE_BRIDGE_COMMAND} to reach Core ${MINIMUM_UPGRADE_VERSION} first. Run zylos --version to verify Core ${MINIMUM_UPGRADE_VERSION}, then rerun your original upgrade command.`),
   { code: 'UPGRADE_SOURCE_TOO_OLD', persisted: [] });
   return version;
 }

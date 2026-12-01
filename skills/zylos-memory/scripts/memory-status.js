@@ -5,8 +5,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { MEMORY_DIR, BUDGETS, WARN_THRESHOLDS, walkFiles } from './shared.js';
+import { BUDGETS, measureMemoryText } from './memory-budget.js';
+import { isMainModule } from './is-main-module.js';
+import { MEMORY_DIR, OPTIONAL_BUDGET_FILES, walkFiles } from './shared.js';
 
 export function formatBytes(bytes) {
   if (bytes < 1024) {
@@ -39,24 +40,23 @@ function main() {
   for (const [name, budget] of Object.entries(BUDGETS)) {
     const info = fileInfo(path.join(MEMORY_DIR, name));
     if (!info) {
-      lines.push(`${name}: MISSING`);
-      missingCount += 1;
+      if (OPTIONAL_BUDGET_FILES.has(name)) lines.push(`${name}: not created yet`);
+      else {
+        lines.push(`${name}: MISSING`);
+        missingCount += 1;
+      }
       continue;
     }
 
-    const pct = Math.round((info.sizeBytes / budget) * 100);
-    const warnAt = WARN_THRESHOLDS[name];
-    let status = 'OK';
-    if (info.sizeBytes > budget) {
-      status = 'OVER';
-      overBudgetCount += 1;
-    } else if (warnAt && info.sizeBytes > warnAt) {
-      status = 'WARN';
-      warnCount += 1;
-    }
-
+    const check = measureMemoryText(name, fs.readFileSync(path.join(MEMORY_DIR, name), 'utf8'));
+    if (check.status === 'over') overBudgetCount += 1;
+    if (check.status === 'warning') warnCount += 1;
+    const usage = typeof budget === 'number'
+      ? `${formatBytes(info.sizeBytes)} / ${formatBytes(budget)}`
+      : `${check.chars} / ${check.maxChars} chars; ${check.estimatedTokens} / ${check.maxTokens} estimated tokens`;
     const modified = info.modifiedAt.toISOString().slice(0, 16).replace('T', ' ');
-    lines.push(`${name}: ${formatBytes(info.sizeBytes)} / ${formatBytes(budget)} (${pct}%) [${status}] updated ${modified}`);
+    const status = { ok: 'OK', warning: 'WARN', over: 'OVER' }[check.status];
+    lines.push(`${name}: ${usage} (${check.budgetUsagePct}%) [${status}] updated ${modified}`);
   }
 
   const allFiles = walkFiles(MEMORY_DIR);
@@ -86,4 +86,4 @@ function main() {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (isMainModule(import.meta.url)) main();

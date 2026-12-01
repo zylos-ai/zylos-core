@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-base-path="__BASE_PATH__" data-remote-access="__REMOTE_ACCESS__">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7faf9" media="(prefers-color-scheme: light)" data-theme="light">
+<meta name="theme-color" content="#11171d" media="(prefers-color-scheme: dark)" data-theme="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zylos">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="__BASE_PATH__/manifest.json" crossorigin="use-credentials">
+<link rel="apple-touch-icon" sizes="180x180" href="__ASSET_ROOT__/icons/zylos-180.png">
+<link rel="icon" href="__ASSET_ROOT__/icons/favicon.ico">
+<title>Zylos Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="__ASSET_ROOT__/css/style.css">
+<link rel="stylesheet" href="__ASSET_ROOT__/themes/light.css">
+<link rel="stylesheet" href="__ASSET_ROOT__/themes/dark.css">
+<link rel="stylesheet" href="__ASSET_ROOT__/css/wb.css">
+<link rel="stylesheet" href="__ASSET_ROOT__/css/wb-icons.css">
+<link rel="stylesheet" href="__ASSET_ROOT__/css/conversation.css">
+<script src="__ASSET_ROOT__/vendor/chart.umd.js"></script>
+<script src="__ASSET_ROOT__/js/chartjs-adapter-date-fns.bundle.min.js"></script>
+<script src="__ASSET_ROOT__/js/markdown-it.min.js"></script>
+<script type="module" src="__ASSET_ROOT__/js/app.js"></script>
+</head>
+<body>
+<header class="app-header">
+  <div class="header-left">
+    <span class="brand" data-i18n="app.title">Zylos Dashboard</span>
+    <span class="brand-inst" id="tab-bar-agent-name" hidden></span>
+    <span class="brand-ver" id="tab-bar-core-version" hidden></span>
+  </div>
+  <nav class="tab-bar" aria-label="Dashboard sections">
+    <button class="tab active" type="button" data-tab="overview" data-i18n="tab.overview" aria-current="page">Overview</button>
+    <button class="tab" type="button" data-tab="chat" data-i18n="chat.title">Conversations</button>
+    <button class="tab" type="button" data-tab="schedule" data-i18n="wb.nav.schedule">Schedule</button>
+    <button class="tab" type="button" data-tab="memory" data-i18n="tab.memory">Memory</button>
+    <button class="tab" type="button" data-tab="trends" data-i18n="wb.nav.usage">Trends</button>
+    <button class="tab" type="button" data-tab="components" data-i18n="wb.nav.components">Components &amp; skills</button>
+    <button class="tab wb-tab-here" type="button" data-tab="settings" data-i18n="wb.settings">Settings</button>
+  </nav>
+  <div class="header-actions">
+    <button class="wb-tech-btn" id="wb-tech-btn" type="button" aria-pressed="false" data-i18n-title="wb.detail.hint"><span class="wb-tech-long" data-i18n="wb.detail">Technical details</span><span class="wb-tech-short" data-i18n="wb.detail.short">Details</span><i aria-hidden="true"></i></button>
+    <button class="header-icon-btn" id="wb-settings-btn" type="button" data-i18n-title="wb.settings"><i class="wb-ico wb-ico-gear" aria-hidden="true"></i></button>
+    <button class="header-icon-btn" id="fleet-manage-btn" type="button" data-i18n-title="fleet_manage.open"><i class="wb-ico wb-ico-server" aria-hidden="true"></i></button>
+    <button class="header-icon-btn" id="wb-theme-toggle" type="button" data-i18n-title="wb.theme"><i class="wb-ico wb-ico-moon wb-theme-moon" aria-hidden="true"></i><i class="wb-ico wb-ico-sun wb-theme-sun" aria-hidden="true"></i></button>
+  </div>
+</header>
+
+<div class="view-stack" id="view-stack">
+<!-- Agent Fleet — top-level landing view in multi-agent mode -->
+<section class="fleet-view app-view" id="fleet-view" hidden>
+  <div class="wb-page">
+    <div class="wb-page-h agent-fleet-head">
+      <div>
+        <h1 data-i18n="wb.fleet.title">Agent Fleet</h1>
+        <p><span data-i18n="wb.fleet.subtitle">Every machine you can view.</span> <time class="freshness" id="fleet-updated">--</time></p>
+      </div>
+      <span class="wb-grow"></span>
+      <div class="wb-f-page-actions">
+        <div class="wb-seg" id="fleet-layout" role="group" aria-label="Machine view">
+          <button type="button" data-fleet-layout="cards" aria-pressed="true"><i class="wb-ico wb-ico-fleet wb-ico-xs" aria-hidden="true"></i><span data-i18n="wb.fleet.cards">Cards</span></button>
+          <button type="button" data-fleet-layout="list" aria-pressed="false"><i class="wb-ico wb-ico-menu wb-ico-xs" aria-hidden="true"></i><span data-i18n="wb.fleet.list">List</span></button>
+        </div>
+      </div>
+    </div>
+    <div id="agent-fleet-root"></div>
+  </div>
+</section>
+
+<!-- Single-agent dashboard / agent-detail view -->
+<div class="agent-detail app-view" id="agent-detail">
+
+
+<main>
+  <section class="tab-panel active" id="tab-overview">
+    <div id="wb-instance" class="wb-instance"></div><div id="wb-attention" role="status"></div>
+<div class="wb-layout">
+      <section class="wb-board-wrap" aria-label="Groups">
+        <div class="wb-bh wb-grid" id="wb-board-head">
+          <div class="wb-bh-name"><span id="wb-dist" class="wb-dist"></span><button id="wb-auto-name" class="wb-link-btn wb-bot" type="button" data-i18n="wb.name.auto" data-i18n-title="wb.name.autoHint">Auto name</button></div>
+          <div class="wb-bh-state" data-i18n="wb.col.state">State</div>
+          <div class="wb-bh-now"><span data-i18n="wb.col.now">Now</span><label class="wb-search"><i class="wb-ico wb-ico-search wb-ico-xs" aria-hidden="true"></i><input id="wb-search" type="search" aria-label="Search groups" autocomplete="off"></label></div>
+          <div class="wb-bh-strip"><span class="wb-seg-sm" id="wb-range" role="group"></span><span class="wb-bh-right" data-i18n="wb.col.now">Now</span></div>
+          <div class="wb-tech-col" data-i18n="wb.col.queue">Queue</div>
+          <div class="wb-tech-col wb-c-ctx" data-i18n="wb.col.context">Context</div>
+          <div class="wb-tech-col wb-c-model" data-i18n="wb.col.model">Model</div>
+        </div>
+        <div id="wb-board"></div>
+        <div id="wb-legend" class="wb-legend"></div>
+      </section>
+      <aside id="wb-side" class="wb-group-detail" aria-label="Group detail" hidden></aside>
+    </div>
+    <div id="wb-auto-name-dialog" class="wb-auto-name-dialog wb-modal" role="dialog" aria-modal="true" hidden></div>
+  </section>
+
+  <section class="tab-panel" id="tab-memory" hidden>
+    <div class="wb-memory-summary" id="memory-summary" role="status" hidden></div>
+    <div class="wb-memory-charts" id="memory-charts" hidden></div>
+    <div class="memory-layout">
+      <aside class="memory-tree-card" aria-labelledby="memory-title">
+        <h2 id="memory-title" class="wb-vh" data-i18n="memory.title">Memory</h2>
+        <div class="memory-head">
+          <div id="memory-scope"></div>
+          <div class="memory-head-actions">
+            <button class="memory-refresh wb-icon-btn" id="memory-fold" type="button" data-i18n-title="memory.collapse_all"></button>
+            <button class="memory-refresh wb-icon-btn" id="memory-refresh" type="button" data-i18n-title="memory.refresh"><i class="wb-ico wb-ico-restart" aria-hidden="true"></i><span class="wb-vh" data-i18n="memory.refresh">Refresh</span></button>
+          </div>
+        </div>
+        <div class="memory-tree" id="memory-tree"></div>
+      </aside>
+      <section class="memory-viewer" aria-labelledby="memory-file-title">
+        <div class="memory-viewer-head">
+          <button class="memory-back wb-btn" id="memory-back" type="button"><i class="wb-ico wb-ico-back wb-ico-xs" aria-hidden="true"></i><span data-i18n="memory.back">Files</span></button>
+          <div class="memory-viewer-title">
+            <div class="memory-path-line">
+              <h2 id="memory-file-title" class="wb-mono"></h2>
+              <span id="memory-scope-tag"></span>
+            </div>
+            <div class="memory-meta" id="memory-meta"></div>
+          </div>
+          <div class="memory-viewer-actions">
+            <div class="memory-toggle wb-seg" role="group" aria-label="Memory view mode">
+              <button class="memory-mode active" id="memory-rendered-btn" type="button" data-mode="rendered" data-i18n="memory.rendered">Rendered</button>
+              <button class="memory-mode" id="memory-raw-btn" type="button" data-mode="raw" data-i18n="memory.raw">Raw</button>
+            </div>
+            <div class="memory-edit-actions">
+              <button class="memory-action wb-btn" id="memory-edit-btn" type="button"><i class="wb-ico wb-ico-edit wb-ico-xs" aria-hidden="true"></i><span data-i18n="memory.edit">Edit</span></button>
+              <button class="memory-action wb-btn wb-btn-primary primary" id="memory-save-btn" type="button" data-i18n="memory.save" hidden>Save</button>
+              <button class="memory-action wb-btn" id="memory-reset-btn" type="button" data-i18n="memory.reset" hidden>Cancel</button>
+            </div>
+          </div>
+        </div>
+        <div class="memory-status" id="memory-status"></div>
+        <div class="memory-content" id="memory-content"></div>
+      </section>
+    </div>
+  </section>
+
+  <section class="tab-panel observer-panel" id="tab-observer" hidden>
+    <div class="wb-o-empty" id="observer-empty" hidden>
+      <i class="wb-ico wb-ico-term" aria-hidden="true"></i>
+      <b id="observer-empty-title"></b>
+      <span data-i18n="wb.observer.optional">The terminal observer is an optional component.</span>
+      <div class="wb-set-inline"><button class="wb-btn wb-btn-primary" id="observer-empty-settings" type="button" data-i18n="wb.observer.toSettings">Settings</button>
+        <button class="wb-btn" id="observer-empty-back" type="button" data-i18n="wb.observer.back" hidden>Back</button></div>
+    </div>
+    <div class="wb-o-main" id="observer-main">
+      <div class="observer-toolbar wb-o-bar">
+        <button class="wb-icon-btn" id="observer-back" type="button" data-i18n-title="wb.observer.back" hidden><i class="wb-ico wb-ico-back" aria-hidden="true"></i></button>
+        <div class="wb-o-title">
+          <h2 id="observer-title" data-i18n="observer.title">Terminal Observer</h2>
+          <p id="observer-target"></p>
+        </div>
+        <div class="wb-o-picker" id="observer-group-picker" hidden>
+          <label class="wb-vh" for="observer-group-select" data-i18n="wb.observer.chooseGroup">Choose a running group</label>
+          <select class="wb-input" id="observer-group-select"></select>
+          <button class="wb-btn" id="observer-group-more" type="button" data-i18n="wb.groups.more" hidden>Load more groups</button>
+        </div>
+        <p class="wb-note wb-o-scope" data-i18n="wb.observer.scope">One group at a time: switching groups reconnects.</p>
+        <span class="wb-grow"></span>
+        <button class="wb-btn wb-o-size-btn" id="observer-size-toggle" type="button" aria-controls="observer-size-form" aria-expanded="false"><span data-i18n="wb.observer.size">Size</span><span class="wb-o-size-now" id="observer-size-now"></span></button>
+        <form class="observer-size-form wb-o-size" id="observer-size-form" novalidate>
+          <label><span data-i18n="observer.size.cols">Width</span>
+            <input class="wb-input" type="number" id="observer-size-cols" min="20" max="500" step="1" value="120" required></label>
+          <span aria-hidden="true">×</span>
+          <label><span data-i18n="observer.size.rows">Height</span>
+            <input class="wb-input" type="number" id="observer-size-rows" min="5" max="200" step="1" value="50" required></label>
+          <button class="wb-btn" type="submit" id="observer-size-apply" data-i18n="observer.size.apply" data-i18n-title="observer.size.hint">Set size</button>
+          <span class="observer-size-status" id="observer-size-status" role="status" aria-live="polite"></span>
+        </form>
+        <div class="wb-seg2 observer-view-switch" role="group" aria-label="Observer view">
+          <button type="button" data-observer-view="live" aria-pressed="true" data-i18n="observer.history.live">Live terminal</button><button type="button" data-observer-view="history" aria-pressed="false" data-i18n="observer.history.title">History</button>
+        </div>
+      </div>
+      <div class="wb-o-notice">
+        <div class="observer-notice" id="observer-notice" data-state="idle" data-i18n="observer.connecting">Connecting to read-only terminal…</div>
+        <button class="wb-link-btn" id="observer-notice-history" type="button" data-i18n="wb.observer.seeHistory" hidden>See history</button>
+      </div>
+      <div id="observer-history" hidden></div>
+      <div class="observer-frame-shell">
+        <iframe id="observer-frame" title="Read-only terminal observer" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      </div>
+      <p class="wb-note wb-o-wide-hint" data-i18n="wb.observer.wideHint">The terminal is wider than the screen; swipe sideways to see all of it.</p>
+    </div>
+  </section>
+
+  <section class="tab-panel" id="tab-chat" hidden>
+    <div id="wb-chat"></div>
+  </section>
+
+  <section class="tab-panel" id="tab-trends" hidden>
+    <div id="wb-usage"></div>
+  </section>
+
+  <section class="tab-panel" id="tab-components" hidden>
+    <div id="wb-components"></div>
+  </section>
+
+  <section class="tab-panel" id="tab-schedule" hidden>
+    <div class="wb-schedule" id="wb-schedule"></div>
+  </section>
+<section class="tab-panel" id="tab-settings" hidden>
+<label class="wb-detail wb-switch-l"><input id="wb-detail-toggle" class="wb-switch" type="checkbox" role="switch"><span data-i18n="wb.settings.pref.show">Show</span></label>
+    <button class="fleet-sound-toggle wb-switch-btn" id="fleet-sound-toggle" type="button" role="switch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button>
+    <button class="wb-btn logout-btn" id="logout-btn" type="button"><i class="wb-ico wb-ico-power wb-ico-xs" aria-hidden="true"></i><span data-i18n="wb.settings.logout">Log out</span></button>
+</section>
+</main>
+</div>
+</div>
+</body>
+</html>

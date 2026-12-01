@@ -1,0 +1,46 @@
+{
+  "name": "zylos-dashboard",
+  "description": "Observability dashboard and conversation channel for a local Zylos agent, bundled with Zylos Core.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "check": "find src hooks public/js -name '*.js' -print0 | xargs -0 -n1 node --check && find src/lib -name '*.cjs' -print0 | xargs -0 -n1 node --check",
+    "test": "cd ../.. && files=$(node scripts/run-node-tests.js --list | grep '^skills/dashboard/') && node scripts/run-node-tests.js $files",
+    "test:acceptance": "cd ../.. && ACCEPTANCE=1 node scripts/run-node-tests.js skills/dashboard/__tests__/collector-health-acceptance.test.js",
+    "smoke": "node src/index.js --smoke",
+    "smoke:api": "node scripts/smoke-api.js",
+    "build:redaction": "node scripts/build-redaction-rules.js"
+  },
+  "keywords": [
+    "zylos",
+    "dashboard",
+    "observability"
+  ],
+  "author": "Zylos AI",
+  "license": "MIT",
+  "homepage": "https://github.com/zylos-ai/zylos-core/tree/main/skills/dashboard",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zylos-ai/zylos-core.git",
+    "directory": "skills/dashboard"
+  },
+  "bugs": {
+    "url": "https://github.com/zylos-ai/zylos-core/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "chart.js": "4.4.9",
+    "chartjs-adapter-date-fns": "^3.0.0",
+    "date-fns": "^4.1.0",
+    "dotenv": "^16.6.1",
+    "multer": "^2.5.0",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "regexpu-core": "6.4.0",
+    "smol-toml": "1.9.0"
+  }
+}

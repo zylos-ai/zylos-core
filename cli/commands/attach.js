@@ -1,24 +1,38 @@
+import { readSessionMode } from '../lib/config.js';
+import { collectStatus } from '../lib/status-view.js';
+import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
 /**
  * Attach to the active runtime's tmux session with a detach hint.
  */
 
 import { execSync, execFileSync } from 'node:child_process';
 import { bold } from '../lib/colors.js';
-import { getActiveAdapter } from '../lib/runtime/index.js';
+import { resolveCliSession } from '../lib/cli-session.js';
+import { tmuxSessionTarget } from '../lib/session-group-paths.js';
+import { TMUX_COMMAND as C, TMUX_FORMAT as F } from '../lib/runtime/tmux-protocol.js';
+import { tmuxClientArgs, tmuxClientEnvironment, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
 
-let SESSION = 'claude-main';
-let RUNTIME_LABEL = 'Claude';
-try {
-  const adapter = getActiveAdapter();
-  SESSION = adapter.sessionName;
-  RUNTIME_LABEL = adapter.displayName;
-} catch { /* config absent — use Claude defaults */ }
-
-export function attachCommand() {
+export async function attachCommand({ resolve = resolveCliSession, exec = execFileSync, collect = collectStatus } = {}) {
+  const { sessionGroup, live, runtime } = await resolve();
+  const SESSION = tmuxSessionTarget(live.tmuxName);
+  const RUNTIME_LABEL = runtime;
   // Check if tmux session exists
   try {
-    execSync(`tmux has-session -t "${SESSION}" 2>/dev/null`, { stdio: 'pipe' });
-  } catch {
+    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.hasSession, '-t', SESSION], { stdio: 'pipe' });
+  } catch (error) {
+    if (isTmuxDirectoryError(error)) throw error;
+    const nativeSingle = sessionGroup == null && readSessionMode().mode === 'single';
+    if (sessionGroup != null || nativeSingle) {
+      if (sessionGroup === 'origin' || nativeSingle) {
+        const data = await collect();
+        const description = describeOrigin({ ...data, targetRuntime: runtime, nowSec: Math.floor(data.readAt / 1000) });
+        console.error(formatOriginDescription(description, runtime, data.originNeed) ?? `Origin session: ${description.state}.`);
+      } else {
+        console.error(`No active session for ${sessionGroup}. Group sessions start when a message for the group arrives.`);
+      }
+      process.exit(1);
+      return;
+    }
     // No tmux session — check why and give appropriate advice
     let pm2Running = false;
     try {
@@ -40,13 +54,14 @@ export function attachCommand() {
 
   // Show detach hint inside tmux for 3 seconds on attach
   try {
-    execSync(`tmux set-hook -t "${SESSION}" client-attached 'display-message -d 3000 " Tip: Ctrl+B d to detach "'`, { stdio: 'pipe' });
-  } catch {}
+    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.setHook, '-t', `${SESSION}:`, 'client-attached', F.detachHint], { stdio: 'pipe' });
+  } catch (error) { if (isTmuxDirectoryError(error)) throw error; console.error(`Detach hint unavailable: ${error.message}`); }
 
   // Attach — hands over terminal to tmux
   try {
-    execFileSync('tmux', ['attach', '-t', SESSION], { stdio: 'inherit' });
-  } catch {
+    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.attach, '-t', SESSION], { stdio: 'inherit', env: tmuxClientEnvironment() });
+  } catch (error) {
+    if (isTmuxDirectoryError(error)) throw error;
     // Normal exit when detaching
   }
 }

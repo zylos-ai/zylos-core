@@ -10,22 +10,35 @@ const path = require('path');
 const os = require('os');
 
 const fs = require('fs');
+const { createRequire } = require('module');
 
 const HOME = os.homedir();
-const ZYLOS_DIR = path.join(HOME, 'zylos');
+// Match the CLI instance root (cli/lib/config.js), including non-default installs.
+// Keeping one root for every service prevents a custom instance from starting
+// Core services or loading component registrations from the default instance.
+const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(HOME, 'zylos');
 const ZYLOS_META_DIR = path.join(ZYLOS_DIR, '.zylos');
-const SKILLS_DIR = path.join(HOME, 'zylos', '.claude', 'skills');
+const SKILLS_DIR = path.join(ZYLOS_DIR, '.claude', 'skills');
 const BIN_DIR = path.join(ZYLOS_DIR, 'bin');
 const HTTP_DIR = path.join(ZYLOS_DIR, 'http');
 
-// Read a value from .env file (tolerates quotes and spaces around =)
+// Read a value with the same dotenv grammar used by session startup.
 function readEnvValue(key, defaultValue = '') {
+  let content;
   try {
-    const content = fs.readFileSync(path.join(ZYLOS_DIR, '.env'), 'utf8');
-    const match = content.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, 'm'));
-    if (match) return match[1].trim().replace(/^(['"])(.*)\1$/, '$2');
-  } catch {}
-  return defaultValue;
+    content = fs.readFileSync(path.join(ZYLOS_DIR, '.env'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return defaultValue;
+    throw error;
+  }
+  const sourceRoot = path.resolve(__dirname, '../..');
+  const sourceLayout = __dirname === path.join(sourceRoot, 'templates', 'pm2');
+  const loader = sourceLayout
+    ? path.join(sourceRoot, 'skills/comm-bridge/scripts/core-config-loader.js')
+    : path.join(SKILLS_DIR, 'comm-bridge/scripts/core-config-loader.js');
+  const { resolveCoreConfigModule } = require(loader);
+  const { parse } = createRequire(resolveCoreConfigModule())('dotenv');
+  return parse(content)[key] ?? defaultValue;
 }
 
 // Build PATH: Claude locations + user's full shell PATH + PM2's own PATH
@@ -39,9 +52,8 @@ const ENHANCED_PATH = [...new Set([
   ...(process.env.PATH || '').split(':').filter(Boolean),
 ])].join(':');
 
-// Whether Claude should run with --dangerously-skip-permissions
+// CLAUDE_BYPASS_PERMISSIONS and CODEX_BYPASS_PERMISSIONS control runtime prompts.
 const CLAUDE_BYPASS_PERMISSIONS = readEnvValue('CLAUDE_BYPASS_PERMISSIONS', 'true');
-// Whether Codex should run with --dangerously-bypass-approvals-and-sandbox
 const CODEX_BYPASS_PERMISSIONS = readEnvValue('CODEX_BYPASS_PERMISSIONS', 'true');
 
 // Resolve the zylos package root so deployed skills can import CLI modules.
@@ -67,7 +79,7 @@ try {
 
 // Core service names — components must not collide with these
 const CORE_SERVICE_NAMES = new Set([
-  'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'caddy',
+  'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'caddy', 'zylos-dashboard',
 ]);
 
 // Parse SKILL.md YAML frontmatter service block.
@@ -191,21 +203,26 @@ function loadComponentServices() {
 module.exports = {
   apps: [
     {
-      name: 'scheduler',
-      script: path.join(SKILLS_DIR, 'scheduler', 'scripts', 'daemon.js'),
-      cwd: ZYLOS_DIR,
+      name: 'zylos-dashboard',
+      script: path.join(SKILLS_DIR, 'dashboard', 'src', 'index.js'),
+      cwd: path.join(SKILLS_DIR, 'dashboard'),
       env: {
         PATH: ENHANCED_PATH,
-        NODE_ENV: 'production'
+        NODE_ENV: 'production',
+        ZYLOS_DIR,
+        ZYLOS_PACKAGE_ROOT,
       },
       autorestart: true,
       max_restarts: 10,
-      min_uptime: '10s'
+      min_uptime: '10s',
+      error_file: path.join(ZYLOS_DIR, 'components', 'dashboard', 'logs', 'error.log'),
+      out_file: path.join(ZYLOS_DIR, 'components', 'dashboard', 'logs', 'out.log'),
+      log_date_format: 'YYYY-MM-DD HH:mm:ss',
     },
     {
-      name: 'web-console',
-      script: path.join(SKILLS_DIR, 'web-console', 'scripts', 'server.js'),
-      cwd: HOME,
+      name: 'scheduler',
+      script: path.join(SKILLS_DIR, 'scheduler', 'scripts', 'daemon.js'),
+      cwd: ZYLOS_DIR,
       env: {
         PATH: ENHANCED_PATH,
         NODE_ENV: 'production'

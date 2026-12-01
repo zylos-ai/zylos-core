@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
+import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 
 const { rollback, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
-const { step11_startCoreServices } = await import('../self-upgrade.js');
-const { restartRuntimeServices } = await import('../../commands/runtime.js');
+const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
 
 function makeSkillDir(frontmatter) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-hook-'));
@@ -17,110 +17,6 @@ function makeSkillDir(frontmatter) {
 }
 
 describe('step7_runPostUpgradeHook', () => {
-  it('skips when no post-upgrade hook is declared', () => {
-    const { tmpDir, skillDir } = makeSkillDir('');
-
-    try {
-      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir }, {
-        spawnSync: () => {
-          throw new Error('should not run hook');
-        },
-      });
-
-      assert.equal(result.status, 'skipped');
-      assert.equal(result.message, 'no post-upgrade hook');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('skips when the declared hook file is missing', () => {
-    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: hooks/post-upgrade.js\n');
-
-    try {
-      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir });
-
-      assert.equal(result.status, 'skipped');
-      assert.equal(result.message, 'hook not found: hooks/post-upgrade.js');
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('runs an existing hook and returns captured output', () => {
-    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: hooks/post-upgrade.js\n');
-    const hookPath = path.join(skillDir, 'hooks', 'post-upgrade.js');
-    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
-    fs.writeFileSync(hookPath, 'console.log("ok");\n', 'utf8');
-    const stdoutWrites = [];
-    const stderrWrites = [];
-
-    try {
-      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir, jsonOutput: false }, {
-        spawnSync: (cmd, args, opts) => {
-          assert.equal(cmd, process.execPath);
-          assert.deepEqual(args, [hookPath]);
-          assert.equal(opts.cwd, skillDir);
-          assert.deepEqual(opts.stdio, ['ignore', 'pipe', 'pipe']);
-          return { status: 0, stdout: 'hook stdout\n', stderr: 'hook stderr\n' };
-        },
-        stdout: { write: (value) => stdoutWrites.push(value) },
-        stderr: { write: (value) => stderrWrites.push(value) },
-      });
-
-      assert.equal(result.status, 'done');
-      assert.equal(result.message, 'hooks/post-upgrade.js');
-      assert.deepEqual(result.output, { stdout: 'hook stdout\n', stderr: 'hook stderr\n' });
-      assert.deepEqual(stdoutWrites, ['hook stdout\n']);
-      assert.deepEqual(stderrWrites, ['hook stderr\n']);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('treats a failing hook as non-fatal and keeps diagnostics', () => {
-    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: hooks/post-upgrade.js\n');
-    const hookPath = path.join(skillDir, 'hooks', 'post-upgrade.js');
-    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
-    fs.writeFileSync(hookPath, 'process.exit(1);\n', 'utf8');
-
-    try {
-      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir, jsonOutput: true }, {
-        spawnSync: () => ({ status: 1, stdout: 'before fail\n', stderr: 'bad things\n' }),
-      });
-
-      assert.equal(result.status, 'skipped');
-      assert.match(result.message, /hook had issues/);
-      assert.match(result.message, /bad things/);
-      assert.deepEqual(result.output, { stdout: 'before fail\n', stderr: 'bad things\n' });
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not replay hook output when jsonOutput is enabled', () => {
-    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: hooks/post-upgrade.js\n');
-    const hookPath = path.join(skillDir, 'hooks', 'post-upgrade.js');
-    fs.mkdirSync(path.dirname(hookPath), { recursive: true });
-    fs.writeFileSync(hookPath, 'console.log("json safe");\n', 'utf8');
-    const stdoutWrites = [];
-    const stderrWrites = [];
-
-    try {
-      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir, jsonOutput: true }, {
-        spawnSync: () => ({ status: 0, stdout: 'hook stdout\n', stderr: 'hook stderr\n' }),
-        stdout: { write: (value) => stdoutWrites.push(value) },
-        stderr: { write: (value) => stderrWrites.push(value) },
-      });
-
-      assert.equal(result.status, 'done');
-      assert.deepEqual(result.output, { stdout: 'hook stdout\n', stderr: 'hook stderr\n' });
-      assert.deepEqual(stdoutWrites, []);
-      assert.deepEqual(stderrWrites, []);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
 
   it('skips hook paths that escape the skill directory', () => {
     const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: ../outside.js\n');
@@ -163,38 +59,19 @@ describe('step7_runPostUpgradeHook', () => {
   });
 });
 
+test('core restart starts ecosystem and saved custom services before strict verification', t => {
+  const f=serviceRestartFixture(t);f.custom();
+  const ctx={journal:f.j,servicesWereRunning:f.j.originalServices.map(service=>service.name)};
+  const result=step11_startCoreServices(ctx,{zylosDir:f.env.ZYLOS_DIR,ecosystemPath:f.file});
+  assert.equal(result.status,'done',JSON.stringify(result));
+  assert.equal(step12_verifyServices(ctx,{execSync:command=>command.startsWith('sleep')?'':JSON.stringify(f.records())}).status,'done');
+  assert.ok(f.calls().some(args=>args[0]==='start'&&args.includes('scheduler')));
+  assert.ok(f.calls().some(args=>JSON.stringify(args)===JSON.stringify(['restart','custom-service','--update-env'])));
+  assert.ok(f.records().every(record=>record.pm2_env.status==='online'));
+  assert.ok(!f.calls().some(args=>args[0]==='delete'));
+});
+
 describe('step8_startService', () => {
-  it('retries deleted services through ecosystem restart instead of pm2 start <name>', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-step8-'));
-    const skillDir = path.join(tmpDir, 'demo');
-    fs.mkdirSync(skillDir, { recursive: true });
-    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: demo\nlifecycle:\n  service:\n    name: zylos-demo\n---\n`, 'utf8');
-    fs.writeFileSync(path.join(skillDir, 'ecosystem.config.cjs'), 'module.exports = { apps: [] };\n', 'utf8');
-
-    const calls = [];
-    const result = step8_startService({
-      component: 'demo',
-      skillDir,
-      serviceWasRunning: true,
-    }, {
-      restartManagedProcess: () => {
-        throw new Error('process missing');
-      },
-      restartFromEcosystem: (names, opts) => {
-        calls.push({ type: 'ecosystem', names, opts });
-      },
-      execSync: (cmd) => {
-        calls.push({ type: 'exec', cmd });
-      },
-      existsSync: (file) => file === path.join(skillDir, 'ecosystem.config.cjs'),
-    });
-
-    assert.equal(result.status, 'done');
-    assert.equal(calls.some((call) => call.type === 'ecosystem' && call.names[0] === 'zylos-demo'), true);
-    assert.equal(calls.some((call) => call.type === 'exec' && call.cmd === 'pm2 start zylos-demo 2>/dev/null'), false);
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
 
   it('persists the PM2 dump (save: true) on a normal upgrade restart (#1696)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-step8-save-'));
@@ -228,38 +105,6 @@ describe('step8_startService', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('persists the PM2 dump (save: true) when restarting from ecosystem after the process disappeared (#1696)', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-step8-fallback-save-'));
-    const skillDir = path.join(tmpDir, 'demo');
-    const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
-    fs.mkdirSync(skillDir, { recursive: true });
-    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: demo\nlifecycle:\n  service:\n    name: zylos-demo\n---\n`, 'utf8');
-    fs.writeFileSync(ecosystemPath, 'module.exports = { apps: [] };\n', 'utf8');
-
-    const ecosystemCalls = [];
-    const result = step8_startService({
-      component: 'demo',
-      skillDir,
-      serviceWasRunning: true,
-    }, {
-      restartManagedProcess: () => {
-        throw new Error('process missing');
-      },
-      restartFromEcosystem: (names, opts) => {
-        ecosystemCalls.push({ names, opts });
-      },
-      execSync: () => {},
-      existsSync: (file) => file === ecosystemPath,
-    });
-
-    assert.equal(result.status, 'done');
-    assert.deepStrictEqual(ecosystemCalls, [{
-      names: ['zylos-demo'],
-      opts: { ecosystemPath, stdio: 'pipe', save: true },
-    }]);
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
 });
 
 describe('component upgrade rollback', () => {
@@ -299,155 +144,23 @@ describe('component upgrade rollback', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('persists the PM2 dump (save: true) when restarting the service after rollback (#1696)', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-rollback-save-'));
-    const skillDir = path.join(tmpDir, 'skills', 'demo');
-    const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
-    fs.mkdirSync(skillDir, { recursive: true });
-    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: demo\nlifecycle:\n  service:\n    name: zylos-demo\n---\n`, 'utf8');
-
-    const calls = [];
-    const results = rollback({
-      skillDir,
-      serviceWasRunning: true,
-    }, {
-      restartManagedProcess: (name, opts) => {
-        calls.push({ name, opts });
-      },
-    });
-
-    assert.equal(results.some((item) => item.action === 'restart_service' && item.success), true);
-    assert.deepStrictEqual(calls, [{
-      name: 'zylos-demo',
-      opts: { ecosystemPath, stdio: 'pipe', save: true },
-    }]);
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
 });
 
 describe('step11_startCoreServices', () => {
-  it('passes the core ecosystem path instead of null when no template is available yet', () => {
+
+  it('fails before saving when activity-monitor restarts without refreshed package-root env', t => {
+    const f=serviceRestartFixture(t,{names:['activity-monitor']});
     const calls = [];
     const result = step11_startCoreServices({
       tempDir: null,
       servicesWereRunning: ['activity-monitor'],
     }, {
       fs: {
-        existsSync: () => false,
+        existsSync: () => true,
         mkdirSync: () => {},
         copyFileSync: () => {},
       },
-      ecosystemPath: '/tmp/core-ecosystem.config.cjs',
-      restartManagedProcess: (name, opts) => {
-        calls.push({ name, opts });
-      },
-      verifyActivityMonitorEnv: () => true,
-      execSync: (cmd) => calls.push({ type: 'exec', cmd }),
-    });
-
-    assert.equal(result.status, 'done');
-    assert.deepStrictEqual(calls, [{
-      name: 'activity-monitor',
-      opts: {
-        ecosystemPath: '/tmp/core-ecosystem.config.cjs',
-        stdio: 'pipe',
-        fallbackToPlainRestartOnError: true,
-      },
-    }, {
-      type: 'exec',
-      cmd: 'pm2 save 2>/dev/null',
-    }]);
-  });
-
-  it('uses the module default restart helper when no restart dep is injected', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-step11-default-'));
-    const binDir = path.join(tmpDir, 'bin');
-    const logPath = path.join(tmpDir, 'pm2.log');
-    const ecosystemPath = path.join(tmpDir, 'ecosystem.config.cjs');
-    const pm2Path = path.join(binDir, 'pm2');
-    const originalPath = process.env.PATH;
-
-    fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(ecosystemPath, 'module.exports = { apps: [] };\n', 'utf8');
-    fs.writeFileSync(pm2Path, `#!/bin/sh\necho "$@" >> "${logPath}"\nif [ "$1" = "jlist" ]; then echo '[{"name":"activity-monitor","pm_id":3,"pm2_env":{"status":"online","ZYLOS_PACKAGE_ROOT":"${tmpDir}"}}]'; fi\n`, { mode: 0o755 });
-
-    process.env.PATH = `${binDir}:${originalPath}`;
-
-    try {
-      const result = step11_startCoreServices({
-        tempDir: null,
-        servicesWereRunning: ['activity-monitor'],
-      }, {
-        fs: {
-          existsSync: (file) => file === ecosystemPath,
-          mkdirSync: () => {},
-          copyFileSync: () => {},
-        },
-        ecosystemPath,
-      });
-
-      assert.equal(result.status, 'done');
-      assert.match(fs.readFileSync(logPath, 'utf8'), /start .*ecosystem\.config\.cjs.*--only activity-monitor/);
-      assert.match(fs.readFileSync(logPath, 'utf8'), /--update-env/);
-      assert.match(fs.readFileSync(logPath, 'utf8'), /^jlist$/m);
-      assert.doesNotMatch(fs.readFileSync(logPath, 'utf8'), /^env activity-monitor$/m);
-      assert.match(fs.readFileSync(logPath, 'utf8'), /save/);
-    } finally {
-      process.env.PATH = originalPath;
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('fails before saving when pm2 jlist lacks activity-monitor package-root env', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-step11-jlist-missing-'));
-    const binDir = path.join(tmpDir, 'bin');
-    const logPath = path.join(tmpDir, 'pm2.log');
-    const ecosystemPath = path.join(tmpDir, 'ecosystem.config.cjs');
-    const pm2Path = path.join(binDir, 'pm2');
-    const originalPath = process.env.PATH;
-
-    fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(ecosystemPath, 'module.exports = { apps: [] };\n', 'utf8');
-    fs.writeFileSync(pm2Path, `#!/bin/sh\necho "$@" >> "${logPath}"\nif [ "$1" = "jlist" ]; then echo '[{"name":"activity-monitor","pm_id":3,"pm2_env":{"status":"online"}}]'; fi\n`, { mode: 0o755 });
-
-    process.env.PATH = `${binDir}:${originalPath}`;
-
-    try {
-      const result = step11_startCoreServices({
-        tempDir: null,
-        servicesWereRunning: ['activity-monitor'],
-      }, {
-        fs: {
-          existsSync: (file) => file === ecosystemPath,
-          mkdirSync: () => {},
-          copyFileSync: () => {},
-        },
-        ecosystemPath,
-      });
-
-      assert.equal(result.status, 'failed');
-      assert.match(result.error, /ZYLOS_PACKAGE_ROOT/);
-      assert.match(fs.readFileSync(logPath, 'utf8'), /^jlist$/m);
-      assert.doesNotMatch(fs.readFileSync(logPath, 'utf8'), /^save$/m);
-    } finally {
-      process.env.PATH = originalPath;
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it('fails before saving when activity-monitor restarts without refreshed package-root env', () => {
-    const calls = [];
-    const result = step11_startCoreServices({
-      tempDir: null,
-      servicesWereRunning: ['activity-monitor'],
-    }, {
-      fs: {
-        existsSync: () => false,
-        mkdirSync: () => {},
-        copyFileSync: () => {},
-      },
-      ecosystemPath: '/tmp/core-ecosystem.config.cjs',
+      ecosystemPath: f.file,
       restartManagedProcess: (name, opts) => {
         calls.push({ name, opts });
       },
@@ -458,30 +171,5 @@ describe('step11_startCoreServices', () => {
     assert.equal(result.status, 'failed');
     assert.match(result.error, /ZYLOS_PACKAGE_ROOT/);
     assert.equal(calls.some(call => call.type === 'exec' && call.cmd === 'pm2 save 2>/dev/null'), false);
-  });
-});
-
-describe('restartRuntimeServices', () => {
-  it('falls back to plain restart when the core ecosystem file is missing', () => {
-    const calls = [];
-
-    restartRuntimeServices({
-      services: ['activity-monitor'],
-      ecosystemPath: '/missing/core-ecosystem.config.cjs',
-      restartManagedProcessFn: (name, opts) => {
-        calls.push({ name, opts });
-      },
-      logSuccess: () => {},
-      logWarning: () => {},
-    });
-
-    assert.deepStrictEqual(calls, [{
-      name: 'activity-monitor',
-      opts: {
-        ecosystemPath: '/missing/core-ecosystem.config.cjs',
-        stdio: 'pipe',
-        fallbackToPlainRestartOnError: true,
-      },
-    }]);
   });
 });

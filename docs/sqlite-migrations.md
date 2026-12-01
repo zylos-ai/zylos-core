@@ -1,10 +1,52 @@
 # Core SQLite schema migrations
 
-Rules for changing the schema of the three core databases: C4
-(`skills/comm-bridge`), scheduler (`skills/scheduler`) and web-console
-(`skills/web-console`). The self-upgrade path (see
+Rules for changing the schema of the core databases: C4
+(`skills/comm-bridge`), scheduler (`skills/scheduler`) and Dashboard
+(`skills/dashboard`). New upgrade snapshots use format 3 for these owners;
+formats 1 and 2 keep their historical Web Console entries for reading old
+recovery records. The self-upgrade path (see
 [self-upgrade-recovery.md](self-upgrade-recovery.md)) rehearses, runs and
 checks these migrations; this page is the contract a schema change must meet.
+
+## Who runs a migration
+
+Only the upgrade migrates existing data. Ordinary opens (`c4-db.js` and
+`scheduler` `getDb`, `c4-read-store`, group deletion, the Dashboard `Store`) go
+through `guardDatabase` / `Store.checkSchema`, which only check:
+
+- current version: open normally;
+- missing file or empty file: build it at the current layout (a new install);
+- older version, including a version-0 file that already has objects: refuse
+  with `SCHEMA_UPGRADE_REQUIRED`, naming the database, its version and the
+  supported version, without migrating it, so its contents and version stay
+  as they were (a writable open that closes may still checkpoint committed WAL
+  frames into the main file); read-only opens refuse too;
+- newer version: refuse with `SCHEMA_TOO_NEW`.
+
+`migrateDatabase` is the explicit path. It runs in the upgrade worker inside
+the protected transaction, and once more in the first Dashboard takeover: a
+legacy standalone Dashboard database, which the worker skips, is migrated in
+`applyDashboardRegistration` before the service starts, with the copy taken at
+cutoff restored if that fails. A test that needs an older database at the
+current layout must migrate it explicitly first.
+
+When the installed Core is already the latest version, `zylos upgrade --self`
+probes the live databases against the installed package (`pendingDatabaseMigrations`,
+the same version probe the upgrade entry runs). If a present database needs
+migration, the installed package, copied without `node_modules`, becomes the
+target of the normal protected transaction: snapshot, worker migration, readback,
+restart, and snapshot restore on failure. Missing databases do not trigger it.
+`zylos upgrade --self --check` runs the same probe and reports the pending
+databases (`pendingMigrations`) instead of "up to date". Because this is the
+normal transaction, it also runs `npm pack` and `npm install -g` on the
+installed package, so a machine without npm registry access cannot migrate this
+way.
+
+The Dashboard database counts as Core's once its version reaches the
+owner-managed baseline (20), or, at any version, once the installed Core
+already ships Dashboard: the first takeover has then run, so a database it left
+behind (for example after a failed takeover migration) is migrated by the next
+upgrade, including a same-version one.
 
 ## When a migration step is required
 
@@ -129,6 +171,22 @@ needed. A step that inserts or deletes rows in `conversations` would add
   a user-added column blocks the upgrade, which has to be resolved by hand.
 - **Using `maybeTables` / `maybeColumns` to skip checks.** Use them only when
   some released deployments may legitimately already have the object.
+
+The C4 version 2-to-3 step rebuilds `run_endings`. Before replacing it, that
+step checks all tables for foreign keys referencing `run_endings` and
+refuses with the referencing table name if one exists. It does not alter
+foreign-key enforcement or check unrelated deployment foreign keys. The
+original database and schema version remain intact on refusal.
+
+The version 3-to-4 step rebuilds `run_endings` again, removing the `reason`
+`IN (...)` check while retaining `NOT NULL`. `recordRunEnd` validates the
+allowed reasons before writing; adding a reason no longer requires a database
+migration. The rebuild retains deployment columns, generated columns, indexes,
+triggers and views, and refuses incoming foreign keys. A missing, unrecognized
+or ambiguous reason check is refused and the transaction rolls back unchanged.
+Version-3 code refuses a version-4 database with `SCHEMA_TOO_NEW`; reverting an
+upgrade uses the upgrade transaction's code and database snapshot rollback,
+rather than opening the new database with old code.
 
 ## Not checked
 

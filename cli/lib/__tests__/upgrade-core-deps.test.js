@@ -8,7 +8,8 @@ test('protected dependency install does not touch component or user skill packag
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'upgrade-core-deps-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  for(const name of ['core-old','core-new','component','user-skill']){fs.mkdirSync(path.join(root,name));fs.writeFileSync(path.join(root,name,'package.json'),JSON.stringify({dependencies:{dependency:'1'}}));fs.writeFileSync(path.join(root,name,'package-lock.json'),'untouched');}
  const installs=[];
- const result=step6_installSkillDeps({preInstallProtection:true,coreManifest:[{name:'core-old'},{name:'core-new'}]}, {skillsDir:root,execSync:(_command,{cwd})=>installs.push(path.basename(cwd))});
+ const journal={skillsDir:root};
+ const result=step6_installSkillDeps({upgradeProtected:true,transactionDir:'/private/tx',journal,protectedNpmCli:'/trusted/npm-cli.js',maintenance:{runInstaller:(dir,j,options)=>{assert.equal(dir,'/private/tx');assert.equal(j,journal);assert.equal(options.npmCli,'/trusted/npm-cli.js');assert.equal(options.stage,'skill-deps:'+path.basename(options.cwd));assert.equal(options.timeout,180000);assert.deepEqual(options.args,['install','--omit=dev']);installs.push(path.basename(options.cwd));}},coreManifest:[{name:'core-old'},{name:'core-new'}]}, {skillsDir:root});
  assert.equal(result.status,'done');assert.deepEqual(installs.sort(),['core-new','core-old']);
  for(const name of ['component','user-skill'])assert.equal(fs.readFileSync(path.join(root,name,'package-lock.json'),'utf8'),'untouched');
 });

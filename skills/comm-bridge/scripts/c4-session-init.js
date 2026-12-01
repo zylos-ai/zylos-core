@@ -5,19 +5,16 @@
  * uniform `=== LABEL ===` blocks (see session-format.js), shared with the
  * memory injection step so the combined session-start context reads
  * consistently:
- * - Last checkpoint (summary if present, else a `(no summary …)` fallback so
- *   the block never silently disappears when a checkpoint has a null summary)
- * - Unsummarized conversations (all if ≤ threshold, last N if > threshold)
- * - Memory Sync instruction (only if > threshold)
+ * Emits the current scope's delivered tail and on-demand memory pointers.
  *
  * Usage: node c4-session-init.js
  */
 
-let logHookTiming=()=>{},formatSection,withinBudget;
+let logHookTiming=()=>{},formatSection,withinBudget,DEFAULT_SHARD_BUDGET;
 async function normalHelpers(){
  if(formatSection)return;
  const [diagnostic,format,registry]=await Promise.all([import('./c4-diagnostic.js'),import('./session-format.js'),import('../../activity-monitor/scripts/shard-registry.js')]);
- logHookTiming=diagnostic.logHookTiming;formatSection=format.formatSection;withinBudget=registry.withinBudget;
+ logHookTiming=diagnostic.logHookTiming;formatSection=format.formatSection;withinBudget=registry.withinBudget;DEFAULT_SHARD_BUDGET=registry.DEFAULT_SHARD_BUDGET;
 }
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -25,6 +22,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url);
+
+function recoveryText(value, limit) {
+  const text = String(value);
+  return text.length > limit ? text.slice(0, limit - 12) + ' [truncated]' : text;
+}
 
 // Ordinary entrypoints only consult the explicit active marker. Historical
 // transactions are inspected by upgrade admission and explicit recovery tools.
@@ -68,16 +70,32 @@ function recoveryContext() {
     }
     const context = require(entry).bootstrap(root);
     return context.active ? context : null;
-  } catch {
+  } catch (error) {
+    const code = typeof error?.code === 'string' && error.code ? recoveryText(error.code, 128) : 'UPGRADE_RECOVERY_REQUIRED';
+    const reason = recoveryText(error?.message || error, 8192);
+    const next = typeof error?.next === 'string' && error.next
+      ? recoveryText(error.next, 2048)
+      : 'Run zylos recovery status, then zylos recovery resume; preserve ambiguous materials for inspection.';
     return {
       active: true, blocked: true, recovery_required: true,
+      code, error: reason, next,
       prompt: 'SYSTEM RECOVERY TASK: Upgrade discovery failed. Keep normal C4/database access isolated. Use only the fixed file-only upgrade status entry after verifying its ownership and permissions. Preserve transaction materials; report recovery_required if trusted discovery remains unavailable. Do not query C4 or execute journal command strings.',
     };
   }
 }
 
 function recoveryBlock(context) {
-  return `=== UPGRADE RECOVERY TASK ===\n${context.prompt}\n=== END UPGRADE RECOVERY TASK ===`;
+  const details = {};
+  for (const [key, limit] of [['code', 128], ['error', 8192], ['next', 2048]]) {
+    if (typeof context[key] === 'string' && context[key]) details[key] = recoveryText(context[key], limit);
+  }
+  const fields = Object.entries(details);
+  const rendered = fields.every(([key, value]) => {
+    const literal = JSON.stringify(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(JSON.stringify(key) + '\\s*:\\s*' + literal).test(context.prompt);
+  });
+  const diagnostic = fields.length && !rendered ? '\n' + JSON.stringify(details, null, 2) : '';
+  return `=== UPGRADE RECOVERY TASK ===\n${context.prompt}${diagnostic}\n=== END UPGRADE RECOVERY TASK ===`;
 }
 
 function needsRecoveryCue(context) {
@@ -86,10 +104,7 @@ function needsRecoveryCue(context) {
 
 async function withC4Db(label, action) {
   const recovery = recoveryContext();
-  // Checkpoint owns the fallback cue. Conversation shard only suppresses C4,
-  // preventing three copies across initial prompt and the two C4 shards.
-  const cue = label === 'c4 checkpoint init' && needsRecoveryCue(recovery)
-    ? recoveryBlock(recovery) : '';
+  const cue = needsRecoveryCue(recovery) ? recoveryBlock(recovery) : '';
   if (recovery?.blocked) return cue;
   let close = () => {};
   try {
@@ -107,112 +122,125 @@ async function withC4Db(label, action) {
   }
 }
 
-/**
- * Emit the last-checkpoint section, or '' when no checkpoint exists yet.
- * Standalone emitter for the session-start shard orchestrator; also composed
- * into initC4Session() for the legacy single-stdout path.
- */
-export async function emitC4Checkpoint() {
-  return withC4Db('c4 checkpoint init', ({ getLastCheckpoint }) => {
-    const checkpoint = getLastCheckpoint();
-
-    // Always surface the last checkpoint. Summary present → show it; summary
-    // null → emit a fallback so the block never silently disappears.
-    if (!checkpoint) return '';
-    if (checkpoint.summary) {
-      return formatSection('LAST CHECKPOINT SUMMARY', checkpoint.summary);
-    }
-    return formatSection(
-      'LAST CHECKPOINT',
-      `(no summary — checkpoint #${checkpoint.id}, ${checkpoint.timestamp})`,
-    );
-  });
+/** Read the current alert destination without opening C4 or tmux. */
+async function alertTargetInstruction() {
+  let result;
+  let parseServerAlertTarget;
+  try {
+    const [config, observation] = await Promise.all([
+      import('./local-config.js'),
+      import('../../activity-monitor/scripts/supervisor-server-observation.js'),
+    ]);
+    result = config.readZylosConfigStrict();
+    parseServerAlertTarget = observation.parseServerAlertTarget;
+  }
+  catch { return 'Alert target: UNAVAILABLE (instance config unreadable); do not write it.'; }
+  if (result.state === 'error') return 'Alert target: UNAVAILABLE (instance config unreadable); do not write it.';
+  if (result.state === 'missing' || !Object.hasOwn(result.config, 'alert_target')) {
+    return 'Alert target: not set; system alerts (session unobservable, authentication failure) go to the default destination, the pinned Origin conversation at the top of Dashboard\'s conversation list. When the owner next messages you in a private chat on an IM channel (not Dashboard), ask once whether alerts should go to that chat. Before asking, run "zylos config get alert_target"; if another session has set it, do not ask. If the owner agrees, run "zylos config set alert_target <channel>:<endpoint>", where <endpoint> is the address that channel uses to send a new message to this private chat, not a reply to this particular message (see that channel\'s skill for its address format). If the owner declines, run "zylos config set alert_target default".';
+  }
+  const value = result.config.alert_target;
+  const target = parseServerAlertTarget(value);
+  if (!target) return 'Alert target: invalid value; system alerts fall back to the pinned Origin conversation in Dashboard. Tell the owner and agree on a new value before changing it.';
+  if (target.default) return 'Alert target: default (the owner chose the default destination, the pinned Origin conversation at the top of Dashboard\'s conversation list). Do not ask again.';
+  return `Alert target: ${value}. System alerts go there; change it only if the owner asks.`;
 }
 
-/**
- * Emit the unsummarized-conversations section (including the "no new
- * conversations" fallback and, above threshold, the Memory Sync instruction).
- *
- * In shard mode the orchestrator passes the shard's budget, and messages are
- * emitted as ORIGINAL content — never the dispatch-style preview + attachment
- * pointer (#724): the DB stores originals, and compressing them at session
- * start would make the agent's own recent history lossy while budget room
- * goes unused. Over-budget output is packed at MESSAGE granularity instead:
- * whole oldest messages are dropped until the newest ones fit inline. This
- * shard must never rely on the generic tail-trim + spill fallback — that
- * would cut the NEWEST messages (the text is chronological) and depend on
- * the agent following a read-this-file pointer. Dropped messages are not
- * lost: Memory Sync reads c4.db directly, so they are covered by the next
- * checkpoint summary. Only when a SINGLE message alone overflows the whole
- * shard budget does that message fall back to the preview + pointer form —
- * a compressed newest message plus intact section structure beats the
- * orchestrator's blind tail-trim. Without a budget (legacy single-stdout
- * path, no packer to bound the output) behavior is unchanged: per-message
- * spill applies as before and the output is byte-identical to before.
- */
-export async function emitC4Conversations(_payload, budget = null) {
-  return withC4Db('c4 conversations init', async ({
-    getUnsummarizedRange,
-    getUnsummarizedConversations,
-    formatConversationsForAgent,
-  }) => {
-    const { CHECKPOINT_THRESHOLD, SESSION_INIT_RECENT_COUNT } = await import('./c4-config.js');
+async function languageInstruction() {
+  const legacy = 'Program notices keep their original wording (Chinese and English where bilingual).';
+  try {
+    const { NOTICE_LANGUAGES, resolveNoticeLanguage } = await import('./notice-language.js');
+    const { readZylosConfigStrict } = await import('./local-config.js');
+    const current = readZylosConfigStrict();
+    if (current.state === 'error') throw current.error;
+    const language = resolveNoticeLanguage(current.config?.language);
+    if (language) return `Language: ${language}. Program notices use it; change it only if the owner asks.`;
+    const supported = Object.keys(NOTICE_LANGUAGES).join(', ');
+    const guidance = `Supported codes: ${supported}. Infer the owner's usual language from private IM or Dashboard messages. Run "zylos config get language". Only if still unset, run "zylos config set language <code>" without asking. Tell the owner in one sentence which language notices will use and that they can change it in Dashboard or ask you.`;
+    const state = Object.hasOwn(current.config ?? {}, 'language') ? 'invalid value' : 'not set';
+    const invalid = state === 'invalid value' ? ' Tell the owner about the invalid setting.' : '';
+    return `Language: ${state}. ${legacy}${invalid} ${guidance}`;
+  } catch {
+    return `Language: unavailable (instance config unreadable). ${legacy} Do not write it.`;
+  }
+}
 
-    const range = getUnsummarizedRange();
-    if (range.count === 0) {
-      return formatSection('RECENT CONVERSATIONS', 'No new conversations since last checkpoint.');
+/** The handoff's modification time is the start of the conversation tail. */
+export async function emitC4Conversations(payload, budget = null, {
+  scopeReader, withDb = withC4Db,
+  migrationReader = async scope => {
+    const { loadCoreModule } = await import('../../activity-monitor/scripts/bootstrap-scope.js');
+    const { createMigration } = await loadCoreModule('memory-migration.js');
+    return createMigration({ env: { ...process.env, ZYLOS_DIR: scope.root } }).status();
+  },
+} = {}) {
+  return withDb('c4 conversations init', async db => {
+    const { isSubsession } = await import('../../activity-monitor/scripts/bootstrap-identity.js');
+    const readScope = scopeReader ?? (await import('../../activity-monitor/scripts/bootstrap-scope.js')).bootstrapScope;
+    const scope = await readScope();
+    await normalHelpers();
+    const handoffPath = path.join(scope.memoryDir, 'handoff.md');
+    let afterTimestamp;
+    try {
+      const handoff = fs.statSync(handoffPath);
+      if (!handoff.isFile()) throw new Error(`Handoff is not a file: ${handoffPath}`);
+      afterTimestamp = handoff.mtime.toISOString();
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
     }
+    const instructions = [
+      `Scope: ${scope.scope}.`,
+      afterTimestamp
+        ? `Before resuming work, read ${handoffPath} in full, using successive file ranges when needed. Reading does not consume it; retain unfinished items. Also read and follow the handoff procedure in ${path.join(scope.root, '.claude/skills/comm-bridge/references/handoff-follow-up.md')}.`
+        : `No handoff file is available for this scope (${handoffPath}).`,
+    ];
+    if (!isSubsession(payload)) instructions.push(await alertTargetInstruction(), await languageInstruction());
+    if (!isSubsession(payload) && (scope.scope === '*' || scope.scope === 'origin')) {
+      try {
+        const migration = await migrationReader(scope);
+        if (migration.state === 'pending') instructions.push('References migration is pending. Use memory-migration.js status, then follow the references-layout migration instructions; this does not block READY.');
+        else if (migration.state === 'unreadable') instructions.push('References migration record UNAVAILABLE; do not overwrite it.');
+      } catch { instructions.push('References migration record UNAVAILABLE; do not overwrite it.'); }
+    }
+    const shardBudget = budget ?? DEFAULT_SHARD_BUDGET;
+    // Leave room for the orchestrator's numbered envelope.
+    const packBudget = { maxChars: Math.max(0, shardBudget.maxChars - 200), maxTokens: Math.max(0, shardBudget.maxTokens - 60) };
+    const assemble = (messages, notice) => formatSection('RECENT CONVERSATIONS',
+      [...instructions, ...(notice ? [notice] : [])].join('\n') + '\n\n' + messages.join('\n'));
+    // Even empty messages use more than 10 characters for their heading.
+    const limit = afterTimestamp ? Math.max(1, Math.floor(packBudget.maxChars / 10)) : 6;
+    const group = scope.sessionGroup ?? '*';
+    const { rows, older } = db.getRecentDeliveredConversations(group, { afterTimestamp, limit });
+    const messages = [];
+    let i = rows.length - 1;
+    // The newest messages get first claim on the budget. Keep the tail contiguous.
+    for (; i >= 0; i--) {
+      const message = db.formatConversationsForAgent([rows[i]], { spill: false });
+      if (!withinBudget(assemble([message, ...messages]), packBudget)) break;
+      messages.unshift(message);
+    }
+    if (!afterTimestamp || (i < 0 && !older?.count)) return assemble(messages);
 
-    const needsSync = range.count > CHECKPOINT_THRESHOLD;
-
-    // Get conversations: all if under threshold, last N if over
-    const conversations = needsSync
-      ? getUnsummarizedConversations(SESSION_INIT_RECENT_COUNT)
-      : getUnsummarizedConversations();
-
-    const assemble = (kept, { spill = true } = {}) => {
-      // Informational only — no file to read. Kept within the section so it
-      // survives exactly as long as the section does.
-      const note = kept.length < conversations.length
-        ? `(showing the newest ${kept.length} of ${range.count} unsummarized messages inline; older ones are covered by the next Memory Sync checkpoint)\n\n`
-        : '';
-      const sections = [formatSection('RECENT CONVERSATIONS', note + formatConversationsForAgent(kept, { spill }))];
-
-      // If over threshold, append Memory Sync instruction
-      if (needsSync) {
-        sections.push(formatSection(
-          'ACTION REQUIRED',
-          `There are ${range.count} unsummarized conversations (conversation id ${range.begin_id} ~ ${range.end_id}). Please use zylos-memory skill to process them.`,
-        ));
-      }
-
-      return sections.join('\n\n');
+    const { shellQuote } = await import('./c4-query-format.js');
+    const fetchPath = path.join(scope.root, '.claude/skills/comm-bridge/scripts/c4-fetch.js');
+    const scopedOutput = group === '*' ? '' : ` --group ${shellQuote(group)}`;
+    let count = older?.count ?? 0;
+    let firstId = older?.firstId ?? Infinity;
+    let lastId = older?.lastId ?? 0;
+    const includeOmitted = ({ id }) => {
+      count++;
+      firstId = Math.min(firstId, id);
+      lastId = Math.max(lastId, id);
     };
-
-    // Legacy single-stdout path: no packer bounds the output, so keep the
-    // per-message spill exactly as before (byte-identical).
-    if (!budget) return assemble(conversations);
-
-    // Budgeted shard path: original content, whole-message packing.
-    let kept = conversations;
-    let body = assemble(kept, { spill: false });
-
-    // Reserve room for the [k/N] shard header the orchestrator prepends.
-    const packBudget = {
-      maxChars: Math.max(0, budget.maxChars - 200),
-      maxTokens: Math.max(0, budget.maxTokens - 60),
-    };
-    while (kept.length > 1 && !withinBudget(body, packBudget)) {
-      kept = kept.slice(1); // drop the oldest whole message
-      body = assemble(kept, { spill: false });
+    for (let j = 0; j <= i; j++) includeOmitted(rows[j]);
+    // Make room for the notice by removing only the oldest remaining message.
+    while (true) {
+      const notice = `Messages after the handoff omitted from the start of the tail: ${count}. Retrieve them by ID with: node ${shellQuote(fetchPath)} --begin ${firstId} --end ${lastId}${scopedOutput}`;
+      const output = assemble(messages, notice);
+      if (messages.length === 0 || withinBudget(output, packBudget)) return output;
+      messages.shift();
+      includeOmitted(rows[++i]);
     }
-    if (!withinBudget(body, packBudget)) {
-      // The single newest message alone overflows the shard budget: fall
-      // back to its preview + pointer form rather than handing the
-      // orchestrator an over-budget body to tail-trim blindly.
-      body = assemble(kept, { spill: true });
-    }
-    return body;
   });
 }
 
@@ -220,7 +248,7 @@ export async function initC4Session() {
   try {
     const recovery = recoveryContext();
     if (recovery?.blocked) return needsRecoveryCue(recovery) ? recoveryBlock(recovery) + '\n' : '';
-    const sections = [await emitC4Checkpoint(), await emitC4Conversations()].filter(Boolean);
+    const sections = [await emitC4Conversations()].filter(Boolean);
     return `${sections.join('\n\n')}\n`;
   } catch (err) {
     if (err.cause) throw err;

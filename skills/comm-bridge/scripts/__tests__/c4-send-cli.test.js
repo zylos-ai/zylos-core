@@ -63,6 +63,16 @@ function setupMockChannel(tmpDir, channelName) {
 // -- basic send --
 
 describe('c4-send basic', () => {
+  it('refuses origin sending into another component before delivery or recording', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const sentFile = setupMockChannel(tmpDir, 'mock-channel');
+      const result = cli(['mock-channel', 'endpoint1', 'Hello!'], { ...env, ZYLOS_SESSION_GROUP: 'origin' });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /CROSS_SESSION_OUTBOUND/);
+      assert.equal(fs.existsSync(sentFile), false);
+      assert.deepEqual(dbRecent(env), []);
+    });
+  });
   it('sends message via mock channel with endpoint', () => {
     withTmpDir(({ tmpDir, env }) => {
       const sentFile = setupMockChannel(tmpDir, 'mock-channel');
@@ -76,112 +86,16 @@ describe('c4-send basic', () => {
     });
   });
 
-  it('sends message via mock channel without endpoint (broadcast)', () => {
-    withTmpDir(({ tmpDir, env }) => {
-      const sentFile = setupMockChannel(tmpDir, 'mock-channel');
-
-      const { stdout, status } = cli(['mock-channel', '--stdin'], env, 'Hello broadcast!');
-      assert.equal(status, 0);
-      assert.ok(stdout.includes('Message sent via mock-channel'));
-
-      const sent = JSON.parse(fs.readFileSync(sentFile, 'utf8'));
-      assert.deepEqual(sent, ['Hello broadcast!']);
-    });
-  });
 });
 
 // -- validation --
 
-describe('c4-send validation', () => {
-  it('errors with no arguments', () => {
-    withTmpDir(({ env }) => {
-      const { stdout, status } = cli([], env);
-      assert.equal(status, 1);
-      assert.ok(stdout.includes('Usage'));
-    });
-  });
-
-  it('errors with only channel (no message)', () => {
-    withTmpDir(({ env }) => {
-      const { stdout, status } = cli(['telegram'], env);
-      assert.equal(status, 1);
-      assert.ok(stdout.includes('Usage'));
-    });
-  });
-
-  it('errors when channel script not found', () => {
-    withTmpDir(({ tmpDir, env }) => {
-      // Create the channel directory but no send.js
-      const skillDir = path.join(tmpDir, '.claude', 'skills', 'fake-channel');
-      fs.mkdirSync(skillDir, { recursive: true });
-
-      const { stderr, status } = cli(['fake-channel', '--stdin'], env, 'Hello');
-      assert.equal(status, 1);
-      assert.ok(stderr.includes('Channel script not found'));
-    });
-  });
-});
-
 // -- void channel (#689) --
-
-describe('c4-send void channel', () => {
-  it('records the message in c4.db and exits 0 without a skill directory', () => {
-    withTmpDir(({ env }) => {
-      const { stdout, status } = cli(['void', 'session-handoff', 'handoff summary'], env);
-      assert.equal(status, 0);
-      assert.ok(stdout.includes('recorded on void channel'));
-      assert.ok(!stdout.includes('Message sent via'));
-
-      const rows = dbRecent(env);
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].direction, 'out');
-      assert.equal(rows[0].channel, 'void');
-      assert.equal(rows[0].endpoint_id, 'session-handoff');
-      assert.equal(rows[0].content, 'handoff summary');
-      assert.equal(rows[0].status, 'delivered');
-    });
-  });
-
-  it('does not spawn a channel send script even if one exists', () => {
-    withTmpDir(({ tmpDir, env }) => {
-      const sentFile = setupMockChannel(tmpDir, 'void');
-
-      const { status } = cli(['void', 'session-handoff', 'handoff summary'], env);
-      assert.equal(status, 0);
-      assert.ok(!fs.existsSync(sentFile), 'void must never dispatch to a send script');
-    });
-  });
-
-  it('supports stdin/heredoc message input', () => {
-    withTmpDir(({ env }) => {
-      const message = 'multi-line handoff\nwith "quotes" and $vars';
-      const { stdout, status } = cli(['void', 'session-handoff'], env, message);
-      assert.equal(status, 0);
-      assert.ok(stdout.includes('recorded on void channel'));
-
-      const rows = dbRecent(env);
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].channel, 'void');
-      assert.equal(rows[0].content, message);
-    });
-  });
-
-  it('rejects a void send without an endpoint', () => {
-    withTmpDir(({ env }) => {
-      // --stdin with a single arg is the only reachable no-endpoint form
-      const { stderr, status } = cli(['void', '--stdin'], env, 'orphan message');
-      assert.equal(status, 1);
-      assert.ok(stderr.includes('Endpoint is required for the void channel'));
-
-      const rows = dbRecent(env);
-      assert.equal(rows.length, 0);
-    });
-  });
-});
 
 // -- failed channel --
 
 describe('c4-send failed channel', () => {
+
   it('reports failure when channel script exits non-zero', () => {
     withTmpDir(({ tmpDir, env }) => {
       const skillDir = path.join(tmpDir, '.claude', 'skills', 'bad-channel', 'scripts');

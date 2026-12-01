@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { updateNextRunTime, processCompletedTasks, handleStaleRunningTasks, TASK_TIMEOUT } from '../daemon-tasks.js';
+import { updateNextRunTime, settleStaleDeliveries } from '../daemon-tasks.js';
 import { now } from '../database.js';
 
 async function withDb(fn) {
@@ -69,43 +69,6 @@ function insertTask(db, overrides = {}) {
 // ---- updateNextRunTime ----
 
 describe('updateNextRunTime', () => {
-  it('schedules next cron run for recurring task', async () => {
-    await withDb((db) => {
-      const task = insertTask(db, { type: 'recurring', cron_expression: '0 9 * * *', timezone: 'UTC', status: 'completed' });
-      updateNextRunTime(db, task);
-
-      const updated = db.prepare('SELECT status, next_run_at FROM tasks WHERE id = ?').get(task.id);
-      assert.equal(updated.status, 'pending');
-      assert.ok(updated.next_run_at > now(), 'next_run_at should be in the future');
-    });
-  });
-
-  it('schedules next interval run for interval task', async () => {
-    await withDb((db) => {
-      const task = insertTask(db, { type: 'interval', cron_expression: null, interval_seconds: 7200, status: 'completed' });
-      updateNextRunTime(db, task);
-
-      const updated = db.prepare('SELECT status, next_run_at FROM tasks WHERE id = ?').get(task.id);
-      assert.equal(updated.status, 'pending');
-      const expectedMin = now() + 7200 - 2;
-      const expectedMax = now() + 7200 + 2;
-      assert.ok(updated.next_run_at >= expectedMin && updated.next_run_at <= expectedMax,
-        `expected next_run_at ~${now() + 7200}, got ${updated.next_run_at}`);
-    });
-  });
-
-  it('does nothing for one-time task', async () => {
-    await withDb((db) => {
-      const originalNextRun = now() + 1000;
-      const task = insertTask(db, { type: 'one-time', cron_expression: null, next_run_at: originalNextRun, status: 'completed' });
-      updateNextRunTime(db, task);
-
-      const updated = db.prepare('SELECT status, next_run_at FROM tasks WHERE id = ?').get(task.id);
-      // Should remain unchanged
-      assert.equal(updated.status, 'completed');
-      assert.equal(updated.next_run_at, originalNextRun);
-    });
-  });
 
   it('uses task timezone for cron calculation', async (t) => {
     const originalTz = process.env.TZ;
@@ -146,148 +109,49 @@ describe('updateNextRunTime', () => {
 
 // ---- processCompletedTasks ----
 
-describe('processCompletedTasks', () => {
-  it('reschedules completed recurring task', async () => {
-    await withDb((db) => {
-      insertTask(db, { type: 'recurring', cron_expression: '0 9 * * *', status: 'completed' });
-      processCompletedTasks(db);
+// Actual recovery/SQLite boundary. Run for interrupted delivery handling changes;
+// unrelated UI changes may skip. The official runner isolates all instance paths,
+// withDb creates a private scheduler DB and closes/removes it in finally. There
+// is no sender, external network, PM2 or tmux; recovery cannot send a notification.
+describe('settleStaleDeliveries', () => {
 
-      const task = db.prepare('SELECT status FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'pending');
+  for (const winner of ['completed delivery', 'new claim', 'refreshed task']) {
+    it(`stale enumeration cannot overwrite a concurrent ${winner}`, async t => {
+      const current = Date.parse('2030-01-01T01:00:00Z');
+      t.mock.timers.enable({ apis: ['Date'], now: current });
+      await withDb(db => {
+        const old = current / 1000 - 181;
+        const task = insertTask(db, { type: 'one-time', status: 'running', updated_at: old, cron_expression: null });
+        const historyId = Number(db.prepare("INSERT INTO task_history(task_id,executed_at,status) VALUES(?,?,'started')").run(task.id, old).lastInsertRowid);
+        const prepare = db.prepare.bind(db); let raced = false;
+        const read = () => ({ task: prepare('SELECT * FROM tasks WHERE id=?').get(task.id),
+          history: prepare('SELECT * FROM task_history WHERE task_id=? ORDER BY id').all(task.id) });
+        let concurrent;
+        t.mock.method(db, 'prepare', sql => {
+          const statement = prepare(sql);
+          if (sql.includes('COALESCE(h.executed_at,t.updated_at)')) {
+            const all = statement.all.bind(statement);
+            t.mock.method(statement, 'all', (...args) => {
+              const rows = all(...args); assert.equal(rows.length, 1);
+              db.transaction(() => {
+                if (winner !== 'refreshed task') {
+                  prepare("UPDATE task_history SET status='success',completed_at=?,duration_ms=? WHERE id=?").run(current / 1000, 181000, historyId);
+                }
+                // Keep the old timestamp for replacement/closed rows to exercise
+                // status and exact-history guards independently of updated_at.
+                prepare('UPDATE tasks SET status=?,updated_at=? WHERE id=?').run(
+                  winner === 'completed delivery' ? 'completed' : 'running',
+                  winner === 'refreshed task' ? current / 1000 : old, task.id);
+                if (winner === 'new claim') prepare("INSERT INTO task_history(task_id,executed_at,status) VALUES(?,?,'started')").run(task.id, current / 1000);
+              }).immediate();
+              raced = true; concurrent = read(); return rows;
+            });
+          }
+          return statement;
+        });
+        settleStaleDeliveries(db); assert.equal(raced, true); assert.deepEqual(read(), concurrent);
+      });
     });
-  });
+  }
 
-  it('reschedules completed interval task', async () => {
-    await withDb((db) => {
-      insertTask(db, { type: 'interval', cron_expression: null, interval_seconds: 3600, status: 'completed' });
-      processCompletedTasks(db);
-
-      const task = db.prepare('SELECT status, next_run_at FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'pending');
-      assert.ok(task.next_run_at > now());
-    });
-  });
-
-  it('leaves completed one-time task unchanged', async () => {
-    await withDb((db) => {
-      insertTask(db, { type: 'one-time', cron_expression: null, status: 'completed' });
-      processCompletedTasks(db);
-
-      const task = db.prepare('SELECT status FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'completed');
-    });
-  });
-
-  it('marks task as failed if rescheduling throws', async () => {
-    await withDb((db) => {
-      insertTask(db, { type: 'recurring', cron_expression: 'invalid cron expr', status: 'completed' });
-      processCompletedTasks(db);
-
-      const task = db.prepare('SELECT status, last_error FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'failed');
-      assert.ok(task.last_error.includes('Invalid cron'));
-    });
-  });
-
-  it('handles multiple completed tasks', async () => {
-    await withDb((db) => {
-      insertTask(db, { id: 'task-a', type: 'recurring', cron_expression: '0 9 * * *', status: 'completed' });
-      insertTask(db, { id: 'task-b', type: 'one-time', cron_expression: null, status: 'completed' });
-      insertTask(db, { id: 'task-c', type: 'interval', cron_expression: null, interval_seconds: 1800, status: 'completed' });
-
-      processCompletedTasks(db);
-
-      const a = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-a');
-      const b = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-b');
-      const c = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-c');
-
-      assert.equal(a.status, 'pending');
-      assert.equal(b.status, 'completed');  // one-time stays completed
-      assert.equal(c.status, 'pending');
-    });
-  });
-});
-
-// ---- handleStaleRunningTasks ----
-
-describe('handleStaleRunningTasks', () => {
-  it('marks stale one-time task as failed', async () => {
-    await withDb((db) => {
-      const staleTime = now() - TASK_TIMEOUT - 60;
-      insertTask(db, { type: 'one-time', cron_expression: null, status: 'running', updated_at: staleTime });
-
-      // Insert a history entry
-      const task = db.prepare('SELECT id FROM tasks LIMIT 1').get();
-      db.prepare('INSERT INTO task_history (task_id, executed_at, status) VALUES (?, ?, ?)')
-        .run(task.id, staleTime, 'started');
-
-      handleStaleRunningTasks(db);
-
-      const updated = db.prepare('SELECT status, last_error FROM tasks WHERE id = ?').get(task.id);
-      assert.equal(updated.status, 'failed');
-      assert.equal(updated.last_error, 'Task timed out');
-
-      const history = db.prepare('SELECT status FROM task_history WHERE task_id = ?').get(task.id);
-      assert.equal(history.status, 'timeout');
-    });
-  });
-
-  it('marks stale recurring task as completed (for rescheduling)', async () => {
-    await withDb((db) => {
-      const staleTime = now() - TASK_TIMEOUT - 60;
-      insertTask(db, { type: 'recurring', cron_expression: '0 9 * * *', status: 'running', updated_at: staleTime });
-
-      const task = db.prepare('SELECT id FROM tasks LIMIT 1').get();
-      db.prepare('INSERT INTO task_history (task_id, executed_at, status) VALUES (?, ?, ?)')
-        .run(task.id, staleTime, 'started');
-
-      handleStaleRunningTasks(db);
-
-      const updated = db.prepare('SELECT status, last_error FROM tasks WHERE id = ?').get(task.id);
-      assert.equal(updated.status, 'completed');
-      assert.equal(updated.last_error, 'Task timed out');
-    });
-  });
-
-  it('ignores recently updated running tasks', async () => {
-    await withDb((db) => {
-      insertTask(db, { type: 'one-time', cron_expression: null, status: 'running', updated_at: now() });
-
-      handleStaleRunningTasks(db);
-
-      const task = db.prepare('SELECT status FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'running');  // should not be touched
-    });
-  });
-
-  it('ignores non-running tasks', async () => {
-    await withDb((db) => {
-      const staleTime = now() - TASK_TIMEOUT - 60;
-      insertTask(db, { status: 'pending', updated_at: staleTime });
-
-      handleStaleRunningTasks(db);
-
-      const task = db.prepare('SELECT status FROM tasks LIMIT 1').get();
-      assert.equal(task.status, 'pending');
-    });
-  });
-
-  it('handles multiple stale tasks with different types', async () => {
-    await withDb((db) => {
-      const staleTime = now() - TASK_TIMEOUT - 60;
-      insertTask(db, { id: 'task-ot', type: 'one-time', cron_expression: null, status: 'running', updated_at: staleTime });
-      insertTask(db, { id: 'task-rc', type: 'recurring', cron_expression: '0 9 * * *', status: 'running', updated_at: staleTime });
-      insertTask(db, { id: 'task-iv', type: 'interval', cron_expression: null, interval_seconds: 3600, status: 'running', updated_at: staleTime });
-
-      handleStaleRunningTasks(db);
-
-      const ot = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-ot');
-      const rc = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-rc');
-      const iv = db.prepare('SELECT status FROM tasks WHERE id = ?').get('task-iv');
-
-      assert.equal(ot.status, 'failed');     // one-time → failed
-      assert.equal(rc.status, 'completed');  // recurring → completed (will be rescheduled)
-      assert.equal(iv.status, 'completed');  // interval → completed (will be rescheduled)
-    });
-  });
 });

@@ -11,33 +11,45 @@ All `add` timing options (`--in`, `--at`, `--cron`, `--every`) plus:
 | Option | Description |
 |--------|-------------|
 | `--name "<name>"` | Update task name |
-| `--prompt "<prompt>"` | Update task content |
+| `--prompt "<prompt>"` | Update task content or script failure instructions |
+| `--command "<shell>"` | Set or replace the task's script command |
+| `--timeout "<duration>"` | Change the script timeout using the same formats as `--every` |
 | `--priority <1-3>` | Update priority |
 | `--block-queue-until-idle` | Enable block-queue-until-idle behavior |
 | `--no-block-queue-until-idle` | Disable block-queue-until-idle behavior |
 | `--reply-channel "<source>"` | Update reply channel |
 | `--reply-endpoint "<endpoint>"` | Update reply endpoint |
 | `--clear-reply` | Clear reply configuration |
+| `--clear-session-group` | Clear the saved execution group and keep the reply configuration; see [Clear the execution group](#clear-the-execution-group); cannot be combined with `--reply-channel` or `--reply-endpoint` |
 | `--miss-threshold <seconds>` | Update miss threshold |
-| `--json` | Structured success or error result |
+| `--json` | Print a single-line result; see [JSON results](#json-results) |
 
-## Timing and Timezone
+For recurring and interval tasks, `--at` / `--in` changes only `next_run_at`, keeping the type, cron expression, interval and saved schedule timezone. The requested time is parsed in the current configured TZ. After that occurrence is delivered, cron returns to the next matching time in its saved zone; intervals advance from delivery time. `--cron` / `--every` still replaces the periodic schedule/type and syncs the timezone to the current configured TZ. One-time tasks keep their existing timing and timezone behavior.
 
-For recurring and interval tasks, `--at` / `--in` changes only `next_run_at`. The task keeps its type, cron expression or interval, and saved schedule timezone. The requested time is parsed in the current configured TZ. After that execution is completed, cron resumes at its next matching time in the saved timezone; intervals advance from execution time. Text output states that only the next run changed; JSON includes `nextRunOnly: true`.
+Timing updates (`--at`, `--in`, `--cron`, `--every`) to a running task of any type are rejected with `TASK_WRONG_STATUS` (including the current `status`) and nothing is written, because delivery accounting would replace the new time. Wait for delivery to finish (the task returns to `pending`, or for a one-time task `completed`/`failed`) before retrying. A timing update is rejected the same way, with the new `status`, if the task's status changes while the update is being prepared (a delivery is claimed or finishes); retry it. Other edits, such as `--name` or `--prompt`, are still accepted while running.
 
-`--cron` / `--every` replaces the task type and cadence, and syncs its saved timezone to the current configured TZ. One-time task timing and timezone behavior stays unchanged.
+`--command` can convert a prompt task to a script task after any running delivery finishes. On a running script task, edits to the command or timeout take effect on the next execution. `--timeout` requires a saved command or a command supplied in the same update. It returns `INVALID_ARGS` otherwise.
 
-## Re-enable a Failed One-time Task
+## Re-enable a failed or completed one-time task
 
-Update a failed one-time task with a future `--in`, `--at`, `--cron`, or `--every` time. It returns to pending and clears `last_error` and `failed_at`. If the resulting time is not in the future, `RESCHEDULE_NOT_FUTURE` is returned without writing any changes, with exit code 1 in both text and JSON modes. Updating other fields without a new time leaves the task failed.
+Give a failed or completed one-time task a new time (`--in`, `--at`, `--cron` or `--every`) that is in the future. The task returns to `pending`, its failure details are cleared, and the daemon dispatches it at the new time. A time that is not in the future is rejected with `RESCHEDULE_NOT_FUTURE` and nothing is written. An update without a new time leaves its status unchanged. Timing updates to a running task are rejected as described above.
 
-## Reply Configuration
+## Clear the execution group
 
-Reply channel and endpoint must form a nonempty pair. Updates first merge supplied values with the saved reply values, then validate the result. You can change only the endpoint when a channel is already saved, for example. A missing partner or explicit empty value returns `INVALID_ARGS` without changing the task; this new rejection exits 1 in both text and JSON modes. `--clear-reply` clears both.
+`--clear-session-group` empties the saved execution group. Where the next run goes depends on the reply configuration:
 
-## Structured Result
+- With a reply target, the next execution queries that endpoint and saves its group again. A missing script or empty answer selects the component overall group. A failed query uses the overall group for that run without saving it. The fixed `dashboard` + `origin` address executes in Origin without querying.
+- Without a reply target, it goes to Origin.
 
-With `--json`, updates return `{"ok":true,"data":{"task":{...}}}`; periodic `--at` / `--in` results also include `data.nextRunOnly: true`. Errors return `{"ok":false,"error":{"code":"...","message":"..."}}` and exit 1. Without it, the existing text output and exit behavior are retained.
+To send a task to Origin, add `--clear-reply` as well. The task then has no reply target. Running a task in Origin while keeping an external reply target is not supported.
+
+## JSON results
+
+With `--json`, success prints `{"ok":true,"data":{"task":{...},"updatedFields":[...],"reenabled":false}}`. `nextRunOnly: true` is included only when a recurring/interval task receives a next-run-only `--at` / `--in` override; it explicitly means the cadence and saved zone were preserved. `task.next_run_at` is the requested next time. An update never settles an in-flight delivery or changes its history. Every failure prints `{"ok":false,"error":{"code":"...","message":"..."}}` and exits 1.
+
+Use `--json` whenever you need to know the outcome. Without it, some validation errors still exit 0, so the exit code alone does not prove the update was applied.
+
+Error codes: `INVALID_ARGS`, `TASK_NOT_FOUND`, `TASK_AMBIGUOUS` (`matches` lists the task IDs), `TASK_WRONG_STATUS`, `NO_UPDATES`, `RESCHEDULE_NOT_FUTURE`, `SESSION_GROUP_QUERY_FAILED`, `DB_WRITE_FAILED`, `INTERNAL_ERROR`, and the timezone errors.
 
 ## Examples
 
@@ -59,4 +71,19 @@ cli.js update task-abc --clear-reply
 
 # Switch from cron to interval
 cli.js update task-abc --every "2 hours"
+
+# Re-enable a failed or completed one-time task
+cli.js update task-abc --in "30 minutes" --json
+
+# Clear the execution group; the next run queries the reply target again
+cli.js update task-abc --clear-session-group
+
+# Send the task to Origin; it no longer has a reply target
+cli.js update task-abc --clear-session-group --clear-reply
 ```
+
+## Saved execution group
+
+A changed reply target recomputes the saved component/group; omitted L queries the resulting reply endpoint. A missing query script or empty answer selects the component's overall group; query failure rejects the update with `SESSION_GROUP_QUERY_FAILED` and leaves every task field unchanged. Supplying L requires `--reply-channel` in this same command. Explicit channels are checked read-only against installed component directories, without requiring `send.js`; rejection leaves the task unchanged. Endpoint-only edits reuse the existing channel and query the new endpoint. The fixed `dashboard` + `origin` address saves no group, skips querying, and rejects explicit L with `INVALID_ARGS`. After merging the supplied reply fields with the existing route, channel and endpoint must both have values or both be NULL. An endpoint-only edit without an existing channel returns `INVALID_ARGS` and leaves every task field unchanged. `--clear-reply` clears both reply columns and preserves the saved group, including an empty saved group; schedule/prompt/priority-only edits preserve it too. The editor's session never retargets an existing task.
+
+For target discovery and copying Core reply-via, see [Target group and replies](../SKILL.md#target-group-and-replies).

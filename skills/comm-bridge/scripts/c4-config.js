@@ -1,4 +1,3 @@
-import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
@@ -8,6 +7,9 @@ export const POLL_INTERVAL_MAX = 3000;
 export const DELIVERY_DELAY_BASE = 200;
 export const DELIVERY_DELAY_PER_KB = 100;
 export const DELIVERY_DELAY_MAX = 1000;
+
+// Shared READY deadline for every runtime; measured and selected by the owner.
+export const READY_TIMEOUT_MS = 30000;
 
 export const MAX_RETRIES = 2;
 export const RETRY_BASE_MS = 500;
@@ -22,6 +24,7 @@ function positiveInteger(value, fallback) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 ? number : fallback;
 }
+export const PENDING_MAX_AGE_SECONDS = positiveInteger(process.env.C4_PENDING_MAX_AGE_SECONDS, 1800);
 export const PERIODIC_ENTER_ENABLED = (process.env.C4_PERIODIC_ENTER_ENABLED ?? '1') === '1';
 export const PERIODIC_ENTER_INTERVAL_MS = Math.max(1000, positiveInteger(process.env.C4_PERIODIC_ENTER_INTERVAL_MS, 5000));
 export const PERIODIC_ENTER_MAX_ATTEMPTS = Math.min(10, positiveInteger(process.env.C4_PERIODIC_ENTER_MAX_ATTEMPTS, 3));
@@ -48,19 +51,6 @@ export const CONTENT_PREVIEW_CHARS = 100;
 
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 
-// Read active runtime from config.json to dispatch to the correct tmux session.
-// Defaults to 'claude' when config is absent or runtime is unset.
-function _readConfig() {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(ZYLOS_DIR, '.zylos', 'config.json'), 'utf8'));
-  } catch {
-    return {};
-  }
-}
-const _cfg = _readConfig();
-export const STATUS_NOTICE_CONFIG = _cfg.statusNotices ?? {};
-export const ACTIVE_RUNTIME = _cfg.runtime === 'codex' ? 'codex' : 'claude';
-export const TMUX_SESSION = ACTIVE_RUNTIME === 'codex' ? 'codex-main' : 'claude-main';
 export const DATA_DIR = path.join(ZYLOS_DIR, 'comm-bridge');
 export const DB_PATH = path.join(DATA_DIR, 'c4.db');
 export const ACTIVITY_MONITOR_DIR = path.join(ZYLOS_DIR, 'activity-monitor');
@@ -70,12 +60,6 @@ export const API_ACTIVITY_FILE = path.join(ACTIVITY_MONITOR_DIR, 'api-activity.j
 export const PENDING_CHANNELS_FILE = path.join(ACTIVITY_MONITOR_DIR, 'pending-channels.jsonl');
 export const ATTACHMENTS_DIR = path.join(DATA_DIR, 'attachments');
 export const SKILLS_DIR = path.join(ZYLOS_DIR, '.claude', 'skills');
-
-// Single source of truth for the Memory Sync checkpoint threshold (unsummarized
-// conversation count that triggers a sync). Imported by the activity-monitor
-// context-monitor / monitor scripts — do NOT re-declare it as a literal elsewhere.
-export const CHECKPOINT_THRESHOLD = 15;
-export const SESSION_INIT_RECENT_COUNT = 6;  // max conversations returned by session-init when above threshold
 
 export const STALE_STATUS_THRESHOLD = 5000; // ms
 export const TMUX_MISSING_WARN_THRESHOLD = 30;

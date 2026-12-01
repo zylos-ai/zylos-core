@@ -12,13 +12,14 @@ import { promisify } from 'node:util';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from './is-main-module.js';
+import { bootstrapScope } from './bootstrap-scope.js';
 
 const execFileAsync = promisify(execFile);
 
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 const C4_CONTROL = path.join(ZYLOS_DIR, '.claude/skills/comm-bridge/scripts/c4-control.js');
-const STATE_PATH = path.join(ZYLOS_DIR, 'memory', 'state.md');
+const ONBOARDING_PENDING_PATH = path.join(ZYLOS_DIR, '.zylos', 'onboarding-pending');
 const MIGRATION_PROMPT_PATH = path.join(ZYLOS_DIR, 'custom-hooks', 'session-start', '90-migration-prompt.md');
 const DEFAULT_CHILD_TIMEOUT_MS = 2500;
 let diagnosticModule;
@@ -79,17 +80,39 @@ function readStdinSource() {
   });
 }
 
-const prompt = [
-  'reply to your human partner if they are waiting for your reply,',
-  'then continue your ongoing tasks using the startup memory and C4 context already injected in this session,',
-  'and do not query c4.db for recent conversations unless explicitly required.'
+export const startupPrompt = handoff => [
+  ...(handoff ? ['Continue the unfinished work listed in the supplied handoff.'] : []),
+  'If your human partner may be waiting for a reply, use the injected context to decide whether to reply.',
+  'Read working-memory paths on demand.',
+  'Do not query c4.db for recent conversations.'
 ].join(' ');
 
-const migrationPrompt = [
+/** Read independently of the context tail and its checkpoint coverage. */
+export async function readStartupPendingReply(scope, now, { database } = {}) {
+  const db = database ?? await import('../../comm-bridge/scripts/c4-db.js');
+  try {
+    return db.hasPendingStartupReply(scope.sessionGroup ?? '*', {
+      since: new Date(now - 30 * 60 * 1000).toISOString(),
+    });
+  } finally {
+    if (!database) db.close();
+  }
+}
+
+async function hasPendingReply(scope, recentReader, now) {
+  try {
+    return await recentReader(scope, now());
+  } catch {
+    // A failed read must not suppress a reminder to a potentially waiting human.
+    return true;
+  }
+}
+
+export const migrationPrompt = [
   'A pending instruction migration was injected into this session\'s startup context.',
   'Treat it as the active task for this turn and execute its Required action now.',
   'Do not merely acknowledge or summarize it.',
-  'Follow the steps in the migration prompt: read the system template, compare with ZYLOS.md,',
+  'Follow the steps in the migration prompt: read the system template, compare with memory/ZYLOS.md,',
   'extract user-only content, and run `zylos migrate-instructions --apply --user-content <file>`.',
   'If genuinely blocked, report the concrete blocker.',
   'Meanwhile, reply to your human partner if they are waiting for your reply,',
@@ -97,21 +120,21 @@ const migrationPrompt = [
 ].join(' ');
 
 export function isOnboardingPending({
-  statePath = STATE_PATH,
-  readFileSync = fs.readFileSync,
+  pendingPath = ONBOARDING_PENDING_PATH,
+  existsSync = fs.existsSync,
 } = {}) {
-  try {
-    return /^-\s+Status:\s+pending\b/m.test(readFileSync(statePath, 'utf8'));
-  } catch {
-    return false;
-  }
+  return existsSync(pendingPath);
 }
 
 export function isMigrationPending({
   migrationPromptPath = MIGRATION_PROMPT_PATH,
-  existsSync = fs.existsSync,
+  readFileSync = fs.readFileSync,
 } = {}) {
-  return existsSync(migrationPromptPath);
+  try {
+    return readFileSync(migrationPromptPath, 'utf8').trim().length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export async function enqueueStartupPrompt(source, {
@@ -120,26 +143,43 @@ export async function enqueueStartupPrompt(source, {
   childTimeoutMs = DEFAULT_CHILD_TIMEOUT_MS,
   onboardingPending = isOnboardingPending,
   migrationPending = isMigrationPending,
+  scopeReader = bootstrapScope,
+  recentReader = readStartupPendingReply,
+  now = Date.now,
 } = {}) {
-  if (onboardingPending()) return { skipped: true, reason: 'onboarding_pending' };
+  if (!['startup', 'clear'].includes(source)) return { skipped: true, reason: 'source', startupControlIds: [] };
+  if (onboardingPending()) return { skipped: true, reason: 'onboarding_pending', startupControlIds: [] };
+  const scope = await scopeReader();
 
-  const activePrompt = migrationPending() ? migrationPrompt : prompt;
+  let activePrompt;
+  if (migrationPending()) activePrompt = migrationPrompt;
+  else {
+    const handoff = !!scope.memoryDir && fs.existsSync(path.join(scope.memoryDir, 'handoff.md'));
+    if (!handoff && !await hasPendingReply(scope, recentReader, now)) {
+      return { skipped: true, reason: 'nothing_pending', startupControlIds: [] };
+    }
+    activePrompt = startupPrompt(handoff);
+  }
 
   // Async execFile (not execFileSync): keeps the event loop free so this step
   // genuinely runs in parallel with the foreground step, and so the
   // orchestrator's per-step withTimeout budget can actually preempt it.
   // The child's own timeout + SIGKILL remains the hard backstop (bounds the
   // #601-class enqueue hang even if the orchestrator budget is generous).
-  await execFile('node', [
+  const result = await execFile('node', [
     controlPath, 'enqueue',
     '--content', activePrompt,
     '--priority', '2',
-    '--no-ack-suffix'
+    '--no-ack-suffix', '--json',
+    ...(scope.sessionGroup ? ['--group', scope.sessionGroup] : []),
   ], {
     timeout: childTimeoutMs,
     killSignal: 'SIGKILL',
   });
-  return { skipped: false, migration: activePrompt === migrationPrompt };
+  const receipt = JSON.parse(result.stdout);
+  const id = receipt.id ?? receipt.data?.id;
+  if (receipt.ok === false || !Number.isSafeInteger(id) || id <= 0) throw new Error('Startup control did not return a valid id');
+  return { skipped: false, migration: activePrompt === migrationPrompt, startupControlIds: [id] };
 }
 
 async function main() {
@@ -158,7 +198,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch(() => {
     // Best-effort.
   });

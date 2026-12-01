@@ -3,33 +3,36 @@
  */
 
 import fs from 'node:fs';
+import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR } from '../lib/config.js';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { loadRegistry } from '../lib/registry.js';
-import { loadComponents, saveComponents } from '../lib/components.js';
-import { checkForUpdates, getLocalSourceUpgradeError, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
+import { formatComponentSourceError, isLocalPathSpecifier, loadComponents, recordedSource, resolveTarget, saveComponents } from '../lib/components.js';
+import { checkForUpdates, isLocalComponentSource, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
 import {
   checkForCoreUpdates,
   checkCoreTargetVersion,
   downloadCoreToTemp, readChangelog as readCoreChangelog,
   cleanupTemp as cleanupCoreTemp,
+  pendingDatabaseMigrations, copyInstalledCoreToTemp,
 } from '../lib/self-upgrade.js';
-import {
-  resumeUnfinishedUpgrade,
-  runDownloadedUpgrade,
-  upgradeBridgeFailure,
-  validateDownloadedCore,
-} from '../lib/upgrade-bridge.js';
 import { detectChanges } from '../lib/manifest.js';
 import { parseSkillMd } from '../lib/skill.js';
 import { linkBins, unlinkBins } from '../lib/bin.js';
 import { removeCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { acquireLock, releaseLock } from '../lib/lock.js';
 import { fetchRawFile } from '../lib/github.js';
+import { readComponentVersion } from '../lib/download.js';
+import { isGitSourceSpecifier, parseGitSource } from '../lib/git-source.js';
 import { promptYesNo } from '../lib/prompts.js';
+import { shellQuote } from '../lib/runtime/session-command.js';
 import { evaluateUpgrade } from '../lib/claude-eval.js';
+import { resumeFinalize } from '../lib/upgrade-resume.js';
+import { recoverBeforeUpgrade, runningUpgradeNotice } from '../lib/upgrade-discovery.js';
+import { upgradeFailureCode, upgradeFailureMessage } from '../lib/upgrade-admission.js';
+import { inspectDashboardRegistrationCleanup, cleanupDashboardRegistration } from '../lib/dashboard-registration-cleanup.js';
 
 /**
  * Print a single upgrade step result in real time.
@@ -62,6 +65,13 @@ export function printStep(step) {
   }
 }
 
+function formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply = false }) {
+  const target = sourceTarget ? shellQuote(sourceTarget) : component;
+  if (branch) return `${target} --branch ${shellQuote(branch)}`;
+  if (beta) return `${target} ${forReply ? 'beta' : '--beta'}`;
+  return target;
+}
+
 /**
  * Generate a pre-formatted C4 (IM channel) reply from command output.
  * Claude can use this reply directly, independent of SKILL.md version.
@@ -69,7 +79,7 @@ export function printStep(step) {
 export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
-      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation } = data;
+      const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch, beta } = data;
       if (!hasUpdate) return `${component} is up to date (v${current})`;
       let r = `${component}: ${current} -> ${latest}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -85,7 +95,8 @@ export function formatC4Reply(type, data) {
         }
         r += `\nRecommendation: ${evaluation.recommendation}`;
       }
-      r += `\n\nReply "upgrade ${component} confirm" to proceed.`;
+      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply: true });
+      r += `\n\nReply "upgrade ${upgradeTarget} confirm" to proceed.`;
       return r;
     }
     case 'self-check': {
@@ -133,76 +144,21 @@ export function formatC4Reply(type, data) {
       if (skill?.caddy?.notice) r += `\n\nCaddy routes: ${skill.caddy.notice}`;
       return r;
     }
-    case 'self-upgrade': {
-      const { success, from, to, changelog, failedStep, error, rollback, migrationHints, mergeConflicts, mergedFiles, instructionFilesRebuilt, settingsChanged } = data;
-      if (!success) {
-        let r = `zylos-core upgrade failed${failedStep==null?'':` (step ${failedStep})`}: ${error}`;
-        if (rollback?.steps?.length) r += '\nRollback: ' + rollback.steps.map(s => `${s.success ? 'OK' : 'FAIL'}: ${s.action}`).join(', ');
-        const protection=formatSelfUpgradeProtection(data);if(protection)r+='\n'+protection;
-        return r;
-      }
-      let r = `zylos-core upgraded: ${from} -> ${to}`;
-      if (changelog) r += `\n\nChangelog:\n${changelog}`;
-      if (mergedFiles?.length > 0) {
-        r += `\n\nAuto-merged files: ${mergedFiles.join(', ')}`;
-      }
-      if (mergeConflicts?.length > 0) {
-        const withBackup = mergeConflicts.filter(c => c.backupPath);
-        const withoutBackup = mergeConflicts.filter(c => !c.backupPath);
-        if (withBackup.length > 0) {
-          r += '\n\nConflict files (local backed up, new version applied):';
-          for (const c of withBackup) r += `\n  ${c.skill}/${c.file} → backup: ${c.backupPath}`;
-          r += '\n\nUse Claude to review and re-merge backed-up local changes.';
-        }
-        if (withoutBackup.length > 0) {
-          r += `\n\nOverwritten without backup (${withoutBackup.length}): ${withoutBackup.map(c => `${c.skill}/${c.file}`).join(', ')}`;
-        }
-      }
-      if (migrationHints?.length > 0) {
-        r += '\n\nACTION REQUIRED - Hook changes in ~/zylos/.claude/settings.json:';
-        for (const hint of migrationHints) {
-          if (hint.type === 'missing_hook') {
-            r += `\n  [${hint.event}] ADD: ${hint.command} (timeout: ${hint.timeout}ms)`;
-          } else if (hint.type === 'modified_hook') {
-            r += `\n  [${hint.event}] UPDATE: ${hint.command} (timeout: ${hint.timeout}ms)`;
-          } else if (hint.type === 'removed_hook') {
-            r += `\n  [${hint.event}] REMOVE: ${hint.command}`;
-          }
-        }
-        r += '\nPlease update hooks in ~/zylos/.claude/settings.json and restart Claude to apply.';
-      }
-      if (instructionFilesRebuilt || settingsChanged) {
-        const what = [
-          instructionFilesRebuilt && 'instruction files',
-          settingsChanged && 'hook settings',
-        ].filter(Boolean).join(' and ');
-        r += `\n\n${what.charAt(0).toUpperCase() + what.slice(1)} updated — Claude will restart automatically to load the new configuration. No action needed.`;
-      }
-      const protection=formatSelfUpgradeProtection(data);if(protection)r+='\n'+protection;
-      return r;
-    }
     case 'check-all': {
       const { total, updatable, components } = data;
-      const failed = components.filter(c => !c.success);
-      if (updatable === 0 && failed.length === 0) return 'All components are up to date.';
-
       const sections = [];
-      if (failed.length > 0) {
-        let failures = `${failed.length} of ${total} component check(s) failed:`;
-        for (const c of failed) {
-          failures += `\n  ${c.component}: ${c.message || c.error || 'unknown error'}`;
-        }
-        sections.push(failures);
+      for (const [status, label] of [['failed', 'failed'], ['skipped', 'skipped'], ['upgraded', 'upgraded']]) {
+        const entries = components.filter(c => c.status === status);
+        if (entries.length === 0) continue;
+        const details = entries.map(c => `  ${c.component}: ${c.message || c.error || `${c.from ?? c.current} -> ${c.to ?? c.latest}`}`);
+        sections.push(`${entries.length} of ${total} component(s) ${label}:\n${details.join('\n')}`);
       }
-      if (updatable > 0) {
-        let updates = `${updatable} of ${total} component(s) have updates:`;
-        for (const c of components) {
-          if (c.success && c.hasUpdate) updates += `\n  ${c.component}: ${c.current} -> ${c.latest}`;
-        }
-        updates += '\n\nUse "check <name>" to see details, or "upgrade <name>" to preview.';
-        sections.push(updates);
+      const available = components.filter(c => c.status === 'available');
+      if (available.length > 0) {
+        const updates = available.map(c => `  ${c.component}: ${c.current} -> ${c.latest}`);
+        sections.push(`${updatable} of ${total} component(s) have updates:\n${updates.join('\n')}\n\nUse "check <name>" to see details, or "upgrade <name>" to preview.`);
       }
-      return sections.join('\n\n');
+      return sections.join('\n\n') || 'All components are up to date.';
     }
     case 'info': {
       const { name, version, description, type: compType, repo, service } = data;
@@ -252,62 +208,86 @@ export function formatC4Reply(type, data) {
   }
 }
 
-// Shared human/C4 details preserve the independent upgrade and recovery outcomes.
-export function formatSelfUpgradeProtection(data) {
-  const lines=[];
-  for(const dir of data.rehearsalCleanup?.removed || [])lines.push(`Removed rehearsal copy: ${dir}`);
-  for(const warning of data.rehearsalCleanup?.warnings || [])lines.push(`Rehearsal cleanup warning: ${warning}`);
-  if(data.backupOnly){
-    lines.push(`Database snapshot: ${data.dbSnapshotVerified?'verified':'not verified; installation not started'}`);
-    lines.push('Automatic database recovery: disabled; recovery is manual');
-    if(data.protectionUnavailableReason)lines.push(data.protectionUnavailableReason);
-    if(data.backupDir)lines.push(`Code backup: ${data.backupDir}`);
-    lines.push(`Manual recovery required: ${data.manualRecovery?.required?'yes':'no'}`);
-    if(data.manualRecovery?.instructions)lines.push(data.manualRecovery.instructions);
-    for(const warning of data.backupWarnings||[])lines.push(`Backup warning: ${warning}`);
+export function formatSelfUpgradeCompletion(data) {
+  const lines = [];
+  if (data.completion) {
+    for (const [key, label] of [['install', 'Installation'], ['dashboard', 'Dashboard'],
+      ['sessionRestart', 'Session restart'], ['modeTransition', 'Mode transition']]) {
+      lines.push(`${label}: ${data.completion[key] ?? 'unknown'}`);
+    }
   }
-  if(typeof data.preInstallProtection==='boolean')lines.push(`Pre-install protection: ${data.preInstallProtection?'enabled':'unavailable'}`);
-  if(data.preInstallProtection && data.dbSnapshotVerified)lines.push('Database snapshot: verified');
-  if(data.automaticCompensation===true)lines.push('Automatic compensation: available for observed failures after writer exit is confirmed');
-  if(data.automaticResume===false)lines.push('Interrupted upgrade: manual recovery required; automatic takeover is disabled');
-  if(data.dbBackupDir)lines.push(`Database snapshots: ${data.dbBackupDir}`);
-  const databases=data.databases||data.dbManifest?.databases;
-  if(Array.isArray(databases))for(const db of databases){
-    lines.push(`  ${db.source}: ${db.status}${db.userVersion!=null?` (schema ${db.userVersion})`:''}`);
-    for(const table of db.extensions?.tables || [])lines.push(`    Accepted extra table: ${table}`);
-    for(const {table,column} of db.extensions?.columns || [])lines.push(`    Accepted extra column: ${table}.${column}`);
+  for (const item of data.dashboard?.errors || []) {
+    const detail = item.message || item.location;
+    lines.push(`Dashboard ${item.item || 'error'}: ${item.code || 'failed'}${detail ? ': ' + detail : ''}`);
   }
-  if(data.transactionDir)lines.push(`Recovery materials: ${data.transactionDir}`);
-  if(data.archiveDir)lines.push(`Archived recovery materials: ${data.archiveDir}`);
-  const rb=data.rollback;
-  if(rb){
-    const attempted=rb.attempted??rb.performed;
-    const completed=rb.completed??(rb.steps?.length?rb.steps.every(step=>step.success===true):undefined);
-    const boolean=value=>typeof value==='boolean'?String(value):'unknown';
-    lines.push(`Rollback attempted=${boolean(attempted)} completed=${boolean(completed)} stage=${rb.stage||'unknown'}${rb.error?': '+rb.error:''}`);
-  }else if(data.preInstallProtection&&data.success)lines.push('Rollback attempted=false completed=false stage=upgrade_complete');
-  const required=data.recovery_required??rb?.recovery_required??(data.preInstallProtection&&data.success?false:undefined);
-  if(typeof required==='boolean')lines.push(`Recovery required: ${required?'yes; maintenance remains active':'no'}`);
-  for(const warning of new Set(data.serviceWarnings || []))lines.push(`Service warning: ${warning}`);
-  const warnings=[...(data.cleanupWarnings||[]),...(rb?.warnings||[])];
-  for(const warning of new Set(warnings))lines.push(`Cleanup warning: ${warning}`);
+  const restart = data.sessionRestart;
+  if (restart?.requestId || restart?.data?.requestId) lines.push(`Restart request: ${restart.requestId || restart.data.requestId}`);
+  if (restart?.ok === false) {
+    lines.push(`Session restart failed: ${restart.error?.code || 'RESTART_UNAVAILABLE'}${restart.error?.message ? ': ' + restart.error.message : ''}`);
+  }
+  if (data.modeStatus?.state === 'unavailable') {
+    lines.push(`Mode status: unavailable${data.modeStatus.error?.message ? ': ' + data.modeStatus.error.message : ''}`);
+  }
+  for (const warning of data.publication?.warnings || []) {
+    lines.push(`Configuration not published (${warning.targetId || 'unknown target'}): ${warning.code || 'warning'}${warning.error ? ': ' + warning.error : ''}`);
+  }
+  for (const warning of data.preparationWarnings || []) {
+    lines.push(`Preparation warning: ${typeof warning === 'string' ? warning : warning.message || warning.code || JSON.stringify(warning)}`);
+  }
+  for (const warning of data.corePackageWarnings || []) {
+    lines.push(`Core package location warning: ${warning.message || warning.code}`);
+  }
+  for (const warning of data.serviceWarnings || []) lines.push(`Service warning: ${warning}`);
+  for (const warning of data.warnings || []) {
+    lines.push(typeof warning === 'string' ? `Upgrade warning: ${warning}` : `Runtime warning (${warning.runtime}): ${warning.code}: ${warning.message}`);
+  }
+  if (data.settingsChanged) {
+    lines.push('Hook settings updated.');
+    if (!data.completion && !restart) lines.push('Restart the runtime to load the updated configuration.');
+  }
+  if (data.completion?.sessionRestart === 'manual_required' || restart?.ok === false) {
+    lines.push(restart?.error?.code === 'restart_result_unknown'
+      ? 'Restart submission result is unknown; inspect the request before taking further action. Do not resubmit automatically.'
+      : 'Manual runtime restart required after resolving the reported restart failure.');
+  }
+  if (data.next) lines.push(data.next);
+  if (data.recoveryError) lines.push(`Recovery journal error: ${data.recoveryError}`);
   return lines.join('\n');
 }
 
-export function printSelfUpgradeProtection(data) {
-  const text=formatSelfUpgradeProtection(data);if(text)console.log(text);
-}
-
-function printSelfUpgradeFailure(failure, jsonOutput) {
-  if (jsonOutput) {
-    console.log(JSON.stringify(failure));
-    return;
+export function parseUpgradeFinalizeOptions(args) {
+  const resume = args.includes('--resume-finalize');
+  const status = args.includes('--status');
+  const invalid = message => { throw Object.assign(new Error(message), { code: 'INVALID_ARGS', persisted: [] }); };
+  if (status && !resume) invalid('--status requires --resume-finalize.');
+  if (resume) {
+    const allowed = new Set(['--resume-finalize', '--status', '--json']);
+    for (let i = 0; i < args.length; i++) {
+      if (!allowed.has(args[i])) invalid('--resume-finalize accepts only --status and --json.');
+    }
   }
-  console.error(`Error: ${failure.error}`);
-  if (failure.next) console.error(`Next: ${failure.next}`);
+  return { resume, status };
 }
 
-export async function upgradeComponent(args) {
+export function formatFinalizeResult(result) {
+  const lines = [];
+  if (!result.ok) lines.push(`${result.error.code}: ${result.error.message}`);
+  const data = result.data;
+  if (data) {
+    lines.push(`Transaction: ${data.transactionId}`, `Core: ${data.core.state}`, `Dashboard: ${data.dashboard.state}`);
+    for (const item of data.core.failedItems || []) lines.push(`Core failure: ${item.id}${item.targetId ? `/${item.targetId}` : ''}: ${item.code || item.message}`);
+    for (const warning of data.core.warnings || []) {
+      lines.push(`Warning: ${typeof warning === 'string' ? warning : [warning.targetId, warning.code, warning.error || warning.message].filter(Boolean).join(': ')}`);
+    }
+    for (const item of data.dashboard.errors || []) lines.push(`Dashboard failure: ${item.item || item.id}: ${item.code || item.message}`);
+    const completion = formatSelfUpgradeCompletion({...data, dashboard:undefined, next:undefined});
+    if(completion) lines.push(completion);
+    if (data.next) lines.push(`Next: ${data.next}`);
+  }
+  return lines.join('\n');
+}
+
+export async function upgradeComponent(args, withUpstream = fn => fn()) {
   // Parse flags
   const checkOnly = args.includes('--check');
   const jsonOutput = args.includes('--json');
@@ -318,6 +298,28 @@ export async function upgradeComponent(args) {
   const skipEval = args.includes('--skip-eval');
   const beta = args.includes('--beta');
   const hasTempDirFlag = args.includes('--temp-dir');
+  let finalizeOptions;
+  try {
+    finalizeOptions = parseUpgradeFinalizeOptions(args);
+  } catch (err) {
+    const output = { ok: false, error: { code: err.code || 'INVALID_ARGS', message: err.message, persisted: [] } };
+    if (jsonOutput) console.log(JSON.stringify(output, null, 2));
+    else console.error(formatFinalizeResult(output));
+    process.exit(1);
+  }
+  if (finalizeOptions.resume) {
+    let output;
+    try {
+      output = await resumeFinalize(ZYLOS_DIR, { status: finalizeOptions.status });
+    } catch (err) {
+      output = { ok: false, error: { code: err.code || 'FINALIZE_INCOMPLETE', message: err.message, persisted: err.persisted || [] } };
+      if (err.data) output.data = err.data;
+    }
+    if (jsonOutput) console.log(JSON.stringify(output, null, 2));
+    else console.log(formatFinalizeResult(output));
+    if (!output.ok) process.exit(1);
+    return;
+  }
 
   const versionIndex = args.indexOf('--version');
   const version = versionIndex === -1 ? undefined : args[versionIndex + 1];
@@ -331,7 +333,7 @@ export async function upgradeComponent(args) {
     else if (args.includes('--branch') || beta) versionError = '--version cannot be combined with --branch or --beta.';
   }
   if (versionError) {
-    printSelfUpgradeFailure(upgradeBridgeFailure(versionError, { code: 'INVALID_ARGS' }), jsonOutput);
+    printUpgradeArgsFailure(versionError, jsonOutput);
     process.exitCode = 1;
     return;
   }
@@ -376,7 +378,7 @@ export async function upgradeComponent(args) {
 
   // Get target component (filter out flags and flag values)
   const flagsWithValues = new Set(['--branch', '--mode', '--version']);
-  const target = args.find((a, i) => {
+  let target = args.find((a, i) => {
     if (a.startsWith('-')) return false;
     if (a === 'confirm') return false;
     // Skip values that follow flags with arguments
@@ -387,33 +389,34 @@ export async function upgradeComponent(args) {
   // Handle --self: upgrade zylos-core itself
   if (upgradeSelf) {
     if (version !== undefined && target) {
-      printSelfUpgradeFailure(upgradeBridgeFailure('--version cannot be combined with a component name.', { code: 'INVALID_ARGS' }), jsonOutput);
+      printUpgradeArgsFailure('--version cannot be combined with a component name.', jsonOutput);
       process.exitCode = 1;
       return;
     }
     if (mode !== 'merge') {
-      printSelfUpgradeFailure(upgradeBridgeFailure('Core self-upgrade supports only --mode merge.', { code: 'INVALID_ARGS' }), jsonOutput);
-      process.exitCode = 1;
+      await upgradeSelfCore({ mode, jsonOutput });
+      process.exit(1);
       return;
     }
     if (checkOnly) {
-      return handleSelfCheckOnly({ jsonOutput, branch, beta, version });
+      return withUpstream(() => handleSelfCheckOnly({ jsonOutput, branch, beta, version }));
     }
-    const exitCode = await upgradeSelfCore({ branch, beta, version });
-    if (exitCode !== 0) process.exitCode = exitCode;
+    const ok = await withUpstream(() => upgradeSelfCore({ branch, beta, version, mode, jsonOutput, skipConfirm: skipConfirm || explicitConfirm }));
+    if (!ok) process.exit(process.exitCode || 1);
     return;
   }
 
   // Handle --all: upgrade all components
   if (upgradeAll) {
-    return upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEval, beta, mode });
+    return upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEval, beta, mode, withUpstream });
   }
 
   // Validate target
   if (!target) {
-    console.error('Usage: zylos upgrade <name> [options]');
+    console.error('Usage: zylos upgrade <name|git-url|local-path> [options]');
     console.error('       zylos upgrade --all');
     console.error('       zylos upgrade --self');
+    console.error('       zylos upgrade --resume-finalize [--status] [--json]');
     console.log('\nOptions:');
     console.log('  --check        Check for updates only (downloads to temp for comparison)');
     console.log('  --json         Output in JSON format');
@@ -428,42 +431,60 @@ export async function upgradeComponent(args) {
     console.log('  zylos upgrade telegram --check --json');
     console.log('  zylos upgrade --self --check --beta');
     console.log('  zylos upgrade telegram --yes');
+    console.log('  zylos upgrade ./component.tar.gz --yes');
     console.log('  zylos upgrade telegram --mode overwrite');
     process.exit(1);
   }
 
+  const action = checkOnly ? 'check' : 'upgrade';
+  let localPath;
+  let gitUrl;
+  if (isGitSourceSpecifier(target)) {
+    try {
+      ({ name: target, url: gitUrl } = parseGitSource(target));
+    } catch (err) {
+      const failure = reportComponentFailure(action, 'Git repository', { error: 'invalid_args', message: err.message }, jsonOutput);
+      if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+  } else if (isLocalPathSpecifier(target)) {
+    const resolved = await resolveTarget(target);
+    if (resolved.resolutionError) {
+      const failure = reportComponentFailure(action, resolved.name, { error: 'invalid_local_source', message: resolved.resolutionError }, jsonOutput);
+      if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    target = resolved.name;
+    localPath = resolved.source.path;
+  }
+
   // Verify component is installed (both in components.json and skill directory)
+  if (target === 'dashboard') {
+    const result = { action: 'upgrade', success: false, component: target, error: 'core_managed', message: 'Dashboard is bundled with Core; use zylos upgrade --self.' };
+    if (jsonOutput) console.log(JSON.stringify(result)); else console.error(result.message);
+    process.exitCode = 1;
+    return;
+  }
   const components = loadComponents();
   const skillDir = path.join(SKILLS_DIR, target);
+  const sourceTarget = localPath || gitUrl;
 
-  if (!components[target]) {
+  if (!Object.hasOwn(components, target)) {
     const result = {
       action: 'check',
       component: target,
       error: 'component_not_registered',
-      message: `Component '${target}' is not registered in components.json`,
-      reply: `Component '${target}' is not installed.`,
+      message: sourceTarget
+        ? `Component '${target}' is not installed. Install it with zylos add ${shellQuote(sourceTarget)}.`
+        : `Component '${target}' is not registered in components.json`,
+      reply: sourceTarget ? `Install '${target}' with zylos add ${shellQuote(sourceTarget)}.` : `Component '${target}' is not installed.`,
     };
     if (jsonOutput) {
       console.log(JSON.stringify(result, null, 2));
     } else {
       console.error(`Error: ${result.message}`);
-    }
-    process.exit(1);
-  }
-
-  const localSourceError = getLocalSourceUpgradeError(target, components[target]);
-  if (localSourceError) {
-    const result = {
-      action: checkOnly ? 'check' : 'upgrade',
-      component: target,
-      ...localSourceError,
-      reply: localSourceError.message,
-    };
-    if (jsonOutput) {
-      console.log(JSON.stringify(result, null, 2));
-    } else {
-      console.error(`Error: ${localSourceError.message}`);
     }
     process.exit(1);
   }
@@ -484,36 +505,41 @@ export async function upgradeComponent(args) {
     process.exit(1);
   }
 
-  // Mode 1: Check only (--check) — no lock, downloads to temp for file comparison
-  if (checkOnly) {
-    return handleCheckOnly(target, { jsonOutput, branch, beta });
-  }
+  const run = async () => {
+    if (checkOnly) {
+      return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval, localPath, gitUrl });
+    }
+    const result = await handleUpgradeFlow(target, {
+      jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode, localPath, gitUrl,
+    });
+    if (jsonOutput) console.log(JSON.stringify(result, null, 2));
+    if (!result.success) process.exitCode = 1;
+  };
+  if (sourceTarget || isLocalComponentSource(components[target].source) || components[target].source?.type === 'git') return run();
+  return withUpstream(run);
+}
 
-  // Mode 2 & 3: Full upgrade flow (lock-first)
-  const ok = await handleUpgradeFlow(target, { jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode });
-  if (!ok) process.exit(1);
+function reportComponentFailure(action, component, failure, jsonOutput) {
+  const result = { action, component, ...failure, success: false };
+  result.reply = formatC4Reply('error', result);
+  if (!jsonOutput) console.error(`Error: ${result.message || result.error}`);
+  return result;
 }
 
 /**
  * Handle --check flag: check for updates only (no lock needed).
- * Also fetches changelog, detects local changes, and runs Claude eval for a complete preview.
+ * Also fetches changelog, detects local changes, and (unless --skip-eval) runs Claude eval for a complete preview.
  * When --branch is specified, downloads from branch and reads version from its package.json.
  */
-async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) {
-  const result = checkForUpdates(component, { beta });
+async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath, gitUrl }) {
+  const sourceTarget = localPath || gitUrl;
+  const result = await checkForUpdates(component, { beta, branch, localPath, gitUrl });
 
-  if (!result.success) {
-    if (!branch) {
-      if (jsonOutput) {
-        const errOutput = { action: 'check', component, ...result };
-        errOutput.reply = formatC4Reply('error', result);
-        console.log(JSON.stringify(errOutput, null, 2));
-      } else {
-        console.error(`Error: ${result.message}`);
-      }
-      process.exit(1);
-    }
-    // When --branch is specified, version check failure is non-fatal
+  if (!result.success && (!branch || result.error === 'invalid_args' || sourceTarget)) {
+    const failure = reportComponentFailure('check', component, result, jsonOutput);
+    if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+    process.exitCode = 1;
+    return;
   }
 
   // Enrich with changelog, local changes, and Claude eval when update is available
@@ -523,14 +549,14 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
   let tempDir = null;
 
   // With --branch: always download from branch and read version from its package.json
-  const shouldDownload = branch || (result.hasUpdate && result.repo);
+  const shouldDownload = branch || result.hasUpdate;
 
   if (shouldDownload) {
     const repo = result.repo || (branch ? getRepo(component) : null);
-    if (repo) {
+    if (repo || result.source) {
       let dlResult;
       try {
-        dlResult = downloadToTemp(repo, result.latest, branch);
+        dlResult = await downloadToTemp(repo, result.latest, branch, result.source);
       } catch (err) {
         dlResult = { success: false, error: err.message };
       }
@@ -538,7 +564,11 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
         tempDir = dlResult.tempDir;
 
         // When using --branch, read version from the downloaded package.json
-        if (branch) {
+        if (branch && result.source?.type === 'git') {
+          result.latest = readComponentVersion(tempDir);
+          result.hasUpdate = result.current !== result.latest;
+          result.branch = branch;
+        } else if (branch) {
           try {
             const branchPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf8'));
             result.latest = branchPkg.version || result.latest;
@@ -554,6 +584,11 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
         // Read changelog from downloaded package (more reliable than remote fetch)
         const fullChangelog = readChangelog(tempDir);
         changelog = filterChangelog(fullChangelog, result.current);
+      } else if (result.source) {
+        const failure = reportComponentFailure('check', component, { error: 'download_failed', message: dlResult.error }, jsonOutput);
+        if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+        process.exitCode = 1;
+        return;
       } else if (!branch) {
         // Fallback: fetch changelog from remote (only for non-branch)
         try {
@@ -571,8 +606,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
     if (changes && (changes.modified.length > 0 || changes.added.length > 0)) {
       localChanges = { modified: changes.modified, added: changes.added };
 
-      // Claude eval for local changes (only when tempDir is available)
-      if (tempDir) {
+      // Claude eval for local changes (only when tempDir is available and --skip-eval was not given)
+      if (tempDir && !skipEval) {
         try {
           evalResult = await evaluateUpgrade({
             component,
@@ -594,7 +629,9 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
     if (changelog) output.changelog = changelog;
     if (localChanges) output.localChanges = localChanges;
     if (evalResult) output.evaluation = evalResult;
-    output.reply = formatC4Reply('check', { component, ...result, changelog, localChanges, evaluation: evalResult });
+    output.reply = formatC4Reply('check', {
+      component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta,
+    });
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
@@ -627,7 +664,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
-      console.log(`\n${dim(`Run "zylos upgrade ${component} --yes" to upgrade.`)}`);
+      const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta });
+      console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {
       // --branch specified but branch version matches installed version
       console.log(success(`${bold(component)} is up to date with branch ${bold(branch)} (v${result.current})`));
@@ -641,67 +679,34 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false }) 
  * Full upgrade flow with lock-first pattern.
  * Lock wraps the entire operation: check → download → confirm → execute → cleanup.
  *
- * Returns true on success, false on failure.
- * Does NOT call process.exit() — caller decides exit behavior.
+ * Returns the result for single and batch callers to render or aggregate.
  */
-async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge' }) {
+async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false }) {
+  const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
+  if (!skipConfirm && !process.stdin.isTTY) {
+    const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
+    return { ...failure('confirmation_required', message), requiresConfirmation: true };
+  }
   const skillDir = path.join(SKILLS_DIR, component);
   let tempDir = null;
 
-  // 1. Acquire lock
   const lockResult = acquireLock(component);
-  if (!lockResult.success) {
-    if (jsonOutput) {
-      const errOutput = { action: 'upgrade', component, success: false, error: lockResult.error };
-      errOutput.reply = formatC4Reply('error', { message: lockResult.error });
-      console.log(JSON.stringify(errOutput, null, 2));
-    } else {
-      console.error(`Error: ${lockResult.error}`);
-    }
-    return false;
-  }
+  if (!lockResult.success) return failure(lockResult.error, lockResult.error);
 
   try {
-    // 2. Check for updates (skip version comparison when --branch is specified)
-    const check = checkForUpdates(component, { beta });
-
-    if (!check.success) {
-      if (!branch) {
-        if (jsonOutput) {
-          const errOutput = { action: 'check', component, ...check };
-          errOutput.reply = formatC4Reply('error', check);
-          console.log(JSON.stringify(errOutput, null, 2));
-        } else {
-          console.error(`Error: ${check.message}`);
-        }
-        return false;
-      }
-      // When --branch is specified, version check failure is non-fatal
+    const check = await checkForUpdates(component, { beta, branch, localPath, gitUrl, batch });
+    if (!check.success && (!branch || check.error === 'invalid_args' || localPath || gitUrl)) {
+      return reportComponentFailure('check', component, check, jsonOutput);
     }
 
     if (!branch && check.success && !check.hasUpdate) {
-      if (jsonOutput) {
-        const output = { action: 'check', component, ...check };
-        output.reply = formatC4Reply('check', { component, ...check });
-        console.log(JSON.stringify(output, null, 2));
-      } else {
-        console.log(success(`${bold(component)} is up to date (v${check.current})`));
-      }
-      return true;
+      if (!jsonOutput) console.log(success(`${bold(component)} is up to date (v${check.current})`));
+      return { action: 'check', component, ...check, reply: formatC4Reply('check', { component, ...check }) };
     }
 
-    // 3. Download new version to temp (always fresh in confirm/--yes flow)
+    // Acquire fresh material under the component lock.
     const repo = check.repo || (branch ? getRepo(component) : null);
-    if (!repo) {
-      if (jsonOutput) {
-        const errOutput = { action: 'upgrade', component, success: false, error: 'No repo configured' };
-        errOutput.reply = formatC4Reply('error', { message: 'No repo configured' });
-        console.log(JSON.stringify(errOutput, null, 2));
-      } else {
-        console.error('Error: No repo configured for this component');
-      }
-      return false;
-    }
+    if (!repo && !check.source) return failure('No repo configured', 'No repo configured for this component');
 
     const downloadLabel = branch ? `${component} (branch: ${branch})` : `${component}@${check.latest}`;
     if (!jsonOutput) {
@@ -711,19 +716,15 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     let dlResult;
     try {
-      dlResult = downloadToTemp(repo, check.latest, branch);
+      dlResult = await downloadToTemp(repo, check.latest, branch, check.source);
     } catch (err) {
       dlResult = { success: false, error: err.message };
     }
     if (!dlResult.success) {
-      if (jsonOutput) {
-        const errOutput = { action: 'upgrade', component, success: false, error: dlResult.error };
-        errOutput.reply = formatC4Reply('error', { message: dlResult.error });
-        console.log(JSON.stringify(errOutput, null, 2));
-      } else {
-        console.error(`Error: ${dlResult.error}`);
-      }
-      return false;
+      if (check.source) return failure('download_failed', dlResult.error);
+      const message = formatComponentSourceError(dlResult.error, dlResult.errorCode);
+      const diagnostic = dlResult.errorCode ? { error: dlResult.errorCode, message } : { error: message };
+      return reportComponentFailure('upgrade', component, diagnostic, jsonOutput);
     }
     tempDir = dlResult.tempDir;
 
@@ -736,7 +737,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     if (!jsonOutput) {
       console.log(`\n${bold(component)}: ${dim(check.current)} → ${bold(check.latest)}`);
       const targetVersion = check.latest || (branch ? `branch:${branch}` : 'unknown');
-      const targetRef = branch ? `branch:${branch}` : `tag:v${check.latest}`;
+      const targetRef = check.source?.path || check.source?.ref || (branch ? `branch:${branch}` : `tag:v${check.latest}`);
       console.log(dim(`Target package: ${targetVersion} (${targetRef})`));
 
       // Show local modifications (compared to manifest)
@@ -794,16 +795,16 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     // 5. Confirmation
     if (!skipConfirm) {
-      const confirmed = await promptYesNo('Proceed with upgrade? [y/N]: ');
+      const confirmed = await promptYesNo('Proceed with upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout);
       if (!confirmed) {
-        console.log('Upgrade cancelled.');
-        return true; // Not an error — user chose to cancel
+        if (!jsonOutput) console.log('Upgrade cancelled.');
+        return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
       }
     } else if (!jsonOutput) {
       console.log(`Upgrading ${bold(component)}...`);
     }
 
-    // 6. Execute upgrade (5 steps) — show progress in real time
+    // Execute the shared upgrade pipeline and show progress in real time.
     const result = runUpgrade(component, {
       tempDir,
       newVersion: check.latest,
@@ -819,6 +820,20 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       if (components[component]) {
         components[component].version = result.to || components[component].version;
         components[component].upgradedAt = new Date().toISOString();
+        components[component].source = recordedSource(check.source || { type: 'github-release', repo }, dlResult.source);
+        if (check.source) {
+          components[component].repo = null;
+          components[component].isThirdParty = true;
+        }
+        // `branch` names the branch the installed code came from, so it follows the recorded source: kept in step
+        // after an explicit branch upgrade, removed once a release is installed.
+        if (components[component].source.refType === 'branch') {
+          components[component].branch = components[component].source.ref;
+        } else {
+          delete components[component].branch;
+        }
+        // An earlier file delivery no longer describes the installed bytes.
+        delete components[component].deliveredVia;
 
         // Update bin symlinks (remove old, create new)
         const oldBin = components[component].bin;
@@ -838,14 +853,15 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       cleanOldBackups(skillDir);
     }
 
-    // Output result
     if (jsonOutput) {
-      const output = { ...result };
-      if (changelog) output.changelog = changelog;
-      if (evalResult) output.evaluation = evalResult;
-      output.reply = formatC4Reply('upgrade', { component, ...result, changelog });
-      console.log(JSON.stringify(output, null, 2));
-    } else if (result.success) {
+      return {
+        ...result,
+        ...(changelog ? { changelog } : {}),
+        ...(evalResult ? { evaluation: evalResult } : {}),
+        reply: formatC4Reply('upgrade', { component, ...result, changelog }),
+      };
+    }
+    if (result.success) {
       console.log(`\n${success(`${bold(component)} upgraded: ${dim(result.from)} → ${bold(result.to)}`)}`);
       if (changelog) {
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
@@ -866,7 +882,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       }
     }
 
-    return result.success;
+    return result;
   } finally {
     // Always: cleanup temp + release lock
     cleanupTemp(tempDir);
@@ -885,7 +901,8 @@ function cleanOldBackups(skillDir) {
     const entries = fs.readdirSync(backupRoot).sort();
     // Keep the last one, remove the rest
     for (let i = 0; i < entries.length - 1; i++) {
-      fs.rmSync(path.join(backupRoot, entries[i]), { recursive: true, force: true });
+      const root = fs.realpathSync(SKILLS_DIR);
+      removeOwnedTree(root, path.join(root, path.relative(SKILLS_DIR, backupRoot), entries[i]));
     }
   } catch {
     // Non-critical, ignore
@@ -895,102 +912,86 @@ function cleanOldBackups(skillDir) {
 /**
  * Handle --all: upgrade all components
  */
-async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEval, beta = false, mode = 'merge' }) {
-  const components = loadComponents();
-  const names = Object.keys(components);
-
-  if (names.length === 0) {
-    if (jsonOutput) {
-      const output = { action: 'check_all', components: [], message: 'No components installed' };
-      output.reply = 'No components installed.';
-      console.log(JSON.stringify(output, null, 2));
-    } else {
-      console.log('No components installed.');
-    }
+async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEval, beta = false, mode = 'merge', withUpstream }) {
+  if (!checkOnly && !skipConfirm && !process.stdin.isTTY) {
+    reportUpgradeConfirmationRequired({ action: 'upgrade_all' }, jsonOutput);
+    process.exitCode = 1;
     return;
   }
-
-  // Check all components first
+  const components = loadComponents();
+  const names = Object.keys(components).filter(name => name !== 'dashboard');
   const results = [];
+  const action = checkOnly ? 'check_all' : 'upgrade_all';
+  const needsUpstream = name => {
+    const source = components[name].source;
+    return !isLocalComponentSource(source) && source?.type !== 'git';
+  };
 
-  for (const name of names) {
-    if (!jsonOutput) {
-      console.log(`\nChecking ${bold(name)}...`);
+  for (const component of names) {
+    if (!jsonOutput) console.log(`\nChecking ${bold(component)}...`);
+    const check = () => checkForUpdates(component, { beta, batch: true });
+    let result;
+    try {
+      result = await (needsUpstream(component) ? withUpstream(check) : check());
+    } catch (err) {
+      result = { success: false, error: 'remote_version_failed', message: err.message };
     }
+    const status = result.skipped ? 'skipped' : !result.success ? 'failed' : result.hasUpdate ? 'available' : 'current';
+    results.push({ component, ...result, status });
 
-    const check = checkForUpdates(name, { beta });
-    results.push({ component: name, ...check });
+    if (!jsonOutput && status === 'available') console.log(`  ${dim(result.current)} → ${bold(result.latest)}`);
+    if (!jsonOutput && status === 'skipped') console.log(`  ${dim(`Skipped: ${result.message}`)}`);
+    if (!jsonOutput && status === 'failed') console.log(`  ${warn(result.message || result.error)}`);
+  }
 
-    if (!jsonOutput && check.success && check.hasUpdate) {
-      console.log(`  ${dim(check.current)} → ${bold(check.latest)}`);
-    } else if (!jsonOutput && !check.success) {
-      console.log(`  ${warn(check.message || check.error)}`);
+  const updatable = results.filter(r => r.status === 'available');
+  const checksFailed = results.filter(r => r.status === 'failed').length;
+  let cancelled = false;
+  if (updatable.length > 0) {
+    if (!jsonOutput) console.log(`\n${bold(`${updatable.length}`)} component(s) have updates available.`);
+    if (checkOnly) {
+      if (!jsonOutput) console.log(dim('Run "zylos upgrade --all --yes" to upgrade all.'));
+    } else {
+      const confirmed = skipConfirm || await promptYesNo('Upgrade all components? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout);
+      cancelled = !confirmed;
+      if (cancelled && !jsonOutput) console.log('Upgrade cancelled.');
     }
   }
 
-  const updatable = results.filter(r => r.success && r.hasUpdate);
-  const failed = results.filter(r => !r.success);
+  if (!checkOnly && !cancelled) {
+    for (const entry of updatable) {
+      const { component } = entry;
+      if (!jsonOutput) console.log(`\n${heading(`─── ${component} ───`)}`);
+      const upgrade = () => handleUpgradeFlow(component, { jsonOutput, skipConfirm: true, skipEval, beta, mode, batch: true });
+      let result;
+      try {
+        result = await (needsUpstream(component) ? withUpstream(upgrade) : upgrade());
+      } catch (err) {
+        result = reportComponentFailure('upgrade', component, { error: err.message }, jsonOutput);
+      }
+      Object.assign(entry, result, {
+        status: result.skipped ? 'skipped' : !result.success ? 'failed' : result.action === 'check' ? 'current' : 'upgraded',
+      });
+    }
+  }
 
+  const failed = results.filter(r => r.status === 'failed').length;
+  const skipped = results.filter(r => r.status === 'skipped').length;
+  const summary = formatC4Reply('check-all', { total: names.length, updatable: updatable.length, components: results });
+  const reply = names.length === 0 ? 'No components installed.' : cancelled ? `Upgrade cancelled.\n\n${summary}` : summary;
   if (jsonOutput) {
     const output = {
-      action: checkOnly ? 'check_all' : 'upgrade_all',
-      success: failed.length === 0,
-      total: names.length,
-      updatable: updatable.length,
-      failed: failed.length,
-      components: results,
+      action, success: failed === 0, total: names.length, updatable: updatable.length,
+      failed, skipped, components: results, reply,
     };
-    output.reply = formatC4Reply('check-all', { total: names.length, updatable: updatable.length, components: results });
-    if (failed.length > 0) {
-      output.error = 'component_checks_failed';
-      output.message = `${failed.length} component check(s) failed`;
-    }
+    if (failed) output.message = `${failed} component(s) failed`;
+    if (failed && failed === checksFailed) output.error = 'component_checks_failed';
     console.log(JSON.stringify(output, null, 2));
-    if (failed.length > 0) process.exit(1);
-    return;
+  } else if (updatable.length === 0) {
+    if (failed) console.log(`\n${warn('No remotely updatable components found; see checks above.')}`);
+    else if (!skipped) console.log(names.length === 0 ? reply : `\n${success(reply)}`);
   }
-
-  // Unified exit-code contract (#706): component check failures fail the
-  // command in non-JSON mode too, matching --json. process.exitCode (not
-  // process.exit) so the remaining flow — prompts, upgrades, output — still
-  // runs; a later upgrade failure keeps the same non-zero exit.
-  if (failed.length > 0) process.exitCode = 1;
-
-  if (updatable.length === 0) {
-    if (failed.length > 0) {
-      console.log(`\n${warn('No remotely updatable components found; see checks above.')}`);
-    } else {
-      console.log(`\n${success('All components are up to date.')}`);
-    }
-    return;
-  }
-
-  console.log(`\n${bold(`${updatable.length}`)} component(s) have updates available.`);
-
-  if (checkOnly) {
-    console.log(dim('Run "zylos upgrade --all --yes" to upgrade all.'));
-    return;
-  }
-
-  if (!skipConfirm) {
-    const confirmed = await promptYesNo('Upgrade all components? [y/N]: ');
-    if (!confirmed) {
-      console.log('Upgrade cancelled.');
-      return;
-    }
-  }
-
-  // Execute upgrades (lock per component via handleUpgradeFlow)
-  let anyFailed = false;
-  for (const comp of updatable) {
-    if (!jsonOutput) {
-      console.log(`\n${heading(`─── ${comp.component} ───`)}`);
-    }
-    const ok = await handleUpgradeFlow(comp.component, { jsonOutput, skipConfirm: true, skipEval, beta, mode });
-    if (!ok) anyFailed = true;
-  }
-
-  if (anyFailed) process.exit(1);
+  if (failed) process.exitCode = 1;
 }
 
 /**
@@ -1012,6 +1013,16 @@ function detectCoreSkillChanges() {
   return results;
 }
 
+// Already at the latest version, but present databases are older than the
+// installed code: only the protected upgrade migrates them.
+function pendingMigrationsText(migrations) {
+  const list = migrations.map(row => `${row.source} ${row.fromVersion} → ${row.toVersion}`).join(', ');
+  return `${migrations.length} database(s) need migration (${list}). Run "zylos upgrade --self --yes" to migrate them.`;
+}
+function pendingMigrationsReply(current, migrations) {
+  return `zylos-core is up to date (v${current}), but ${pendingMigrationsText(migrations)}`;
+}
+
 /**
  * Handle --self --check: check for zylos-core updates only (no lock needed).
  * Explicit versions check only precedence and tag existence; other checks
@@ -1031,12 +1042,32 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
     process.exit(1);
   }
 
+  // No newer version: the upgrade still runs when a present database is older
+  // than the installed code. A deployment without its directory has none.
+  let migrations = null;
+  if (!check.hasUpdate && !branch) {
+    try {
+      migrations = fs.existsSync(ZYLOS_DIR)
+        ? pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot: path.resolve(import.meta.dirname, '../..') })
+        : [];
+    } catch (error) {
+      const failure = { success: false, code: upgradeFailureCode(error), error: upgradeFailureMessage(error) };
+      if (jsonOutput) console.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check, ...failure,
+        reply: 'Database version check failed: ' + failure.error }, null, 2));
+      else console.error('Error: Database version check failed: ' + failure.error);
+      process.exit(1);
+    }
+  }
+  const pending = migrations?.length ? { pendingMigrations: migrations } : {};
+
   if (version !== undefined) {
     const message = check.hasUpdate
       ? 'Version constraints satisfied and exact release tag found. Starting-version acceptance is determined by the target upgrade entry.'
-      : 'Already at this version (SemVer precedence). No upgrade will run; the target tag and starting-version acceptance were not checked.';
+      : migrations.length
+        ? `Already at this version (SemVer precedence), but ${pendingMigrationsText(migrations)}`
+        : 'Already at this version (SemVer precedence). No upgrade will run; the target tag and starting-version acceptance were not checked.';
     const reply = `zylos-core: ${check.current} -> ${check.latest}. ${message}`;
-    if (jsonOutput) console.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check, message, reply }, null, 2));
+    if (jsonOutput) console.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check, ...pending, message, reply }, null, 2));
     else console.log(reply);
     return;
   }
@@ -1087,10 +1118,15 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
       ? allLocalChanges.map(({ skill, changes }) => ({ skill, modified: changes.modified, added: changes.added }))
       : null;
     if (mappedChanges) output.localChanges = mappedChanges;
-    output.reply = formatC4Reply('self-check', { ...check, changelog, localChanges: mappedChanges });
+    if (migrations?.length) {
+      output.pendingMigrations = migrations;
+      output.reply = pendingMigrationsReply(check.current, migrations);
+    } else output.reply = formatC4Reply('self-check', { ...check, changelog, localChanges: mappedChanges });
     console.log(JSON.stringify(output, null, 2));
   } else {
-    if (!check.hasUpdate && !branch) {
+    if (migrations?.length) {
+      console.log(pendingMigrationsReply(check.current, migrations));
+    } else if (!check.hasUpdate && !branch) {
       console.log(success(`${bold('zylos-core')} is up to date (v${check.current})`));
     } else {
       console.log(`${bold('zylos-core')}: ${dim(check.current)} → ${bold(check.latest)}`);
@@ -1116,128 +1152,183 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
 
 /**
  * Upgrade zylos-core itself.
- * The installed package only resolves and downloads the target. The target
- * package owns every stateful upgrade step through its upgrade-entry.js.
+ * The downloaded package owns all upgrade actions and transaction locking.
+ *
+ * Returns the result for single and batch callers to render or aggregate.
  */
-async function upgradeSelfCore({ branch, beta = false, version } = {}) {
-  const jsonOutput = process.argv.includes('--json');
-  const skipConfirm = process.argv.includes('--yes') || process.argv.includes('-y');
-  let tempDir = null;
-
-  try {
-    if (version !== undefined) {
-      const local = checkCoreTargetVersion(version);
-      if (!local.success) {
-        printSelfUpgradeFailure(upgradeBridgeFailure(local.message, { code: local.error }), jsonOutput);
-        return 1;
-      }
-      if (!local.hasUpdate) {
-        if (jsonOutput) {
-          console.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...local, reply: `zylos-core is already at version ${local.current} (SemVer precedence).` }, null, 2));
-        } else {
-          console.log(success(`zylos-core is already at version ${local.current} (SemVer precedence).`));
-        }
-        return 0;
-      }
-    }
-    if (!fs.existsSync(ZYLOS_DIR)) {
-      printSelfUpgradeFailure(upgradeBridgeFailure(
-        `Zylos is not initialized at ${ZYLOS_DIR}. Run "zylos init" first.`,
-        { code: 'ZYLOS_NOT_INITIALIZED' },
-      ), jsonOutput);
-      return 1;
-    }
-
-    const recovery = resumeUnfinishedUpgrade(ZYLOS_DIR);
-    if (!recovery.success) {
-      printSelfUpgradeFailure(recovery.failure, jsonOutput);
-      return 1;
-    }
-
-    const check = checkForCoreUpdates({ branch, beta, version });
-    if (!check.success) {
-      printSelfUpgradeFailure(upgradeBridgeFailure(check.message || check.error), jsonOutput);
-      return 1;
-    }
-
-    if (!branch && check.success && !check.hasUpdate) {
-      if (jsonOutput) {
-        const output = { action: 'check', target: 'zylos-core', ...check };
-        output.reply = formatC4Reply('self-check', check);
-        console.log(JSON.stringify(output, null, 2));
-      } else {
-        console.log(success(`${bold('zylos-core')} is up to date (v${check.current})`));
-      }
-      return 0;
-    }
-
-    let dlResult;
-    try {
-      dlResult = downloadCoreToTemp(check.latest, branch);
-    } catch (err) {
-      dlResult = { success: false, error: err.message };
-    }
-    if (!dlResult.success) {
-      printSelfUpgradeFailure(upgradeBridgeFailure(dlResult.error), jsonOutput);
-      return 1;
-    }
-    tempDir = dlResult.tempDir;
-
-    const validation = validateDownloadedCore(tempDir);
-    if (!validation.success) {
-      printSelfUpgradeFailure(validation, jsonOutput);
-      return 1;
-    }
-
-    const fullCoreChangelog = readCoreChangelog(tempDir);
-    const coreChangelog = filterChangelog(fullCoreChangelog, check.current);
-    const allLocalChanges = detectCoreSkillChanges();
-
-    if (!jsonOutput) {
-      console.log(`\n${bold('zylos-core')}: ${dim(check.current)} → ${bold(check.latest)}`);
-      const targetVersion = check.latest || (branch ? `branch:${branch}` : 'unknown');
-      const targetRef = branch ? `branch:${branch}` : `tag:v${check.latest}`;
-      console.log(dim(`Target package: ${targetVersion} (${targetRef})`));
-
-      if (allLocalChanges.length > 0) {
-        console.log(`\n${warn('LOCAL MODIFICATIONS DETECTED:')}`);
-        for (const { skill, changes } of allLocalChanges) {
-          for (const f of changes.modified) console.log(`  ${yellow('M')} ${skill}/${f}`);
-          for (const f of changes.added) console.log(`  ${green('A')} ${skill}/${f}`);
-        }
-      }
-
-      if (coreChangelog) {
-        console.log(`\n${heading('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')}`);
-        console.log(heading('CHANGELOG'));
-        console.log(`${heading('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')}`);
-        console.log(coreChangelog);
-        console.log(`${heading('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')}\n`);
-      }
-    }
-
-    if (!skipConfirm) {
-      const confirmed = await promptYesNo('Proceed with zylos-core upgrade? [y/N]: ');
-      if (!confirmed) {
-        console.log('Upgrade cancelled.');
-        return 0;
-      }
-    } else if (!jsonOutput) {
-      console.log(`Upgrading ${bold('zylos-core')}...`);
-    }
-
-    return runDownloadedUpgrade({
-      tempDir: path.resolve(tempDir),
-      fromVersion: check.current,
-      installedRoot: path.resolve(import.meta.dirname, '..', '..'),
-      zylosDir: path.resolve(ZYLOS_DIR),
-    });
-  } finally {
-    cleanupCoreTemp(tempDir);
+function assertDownloadedUpgradePackage(tempDir) {
+  for (const file of ['package.json', 'cli/lib/upgrade-entry.js']) {
+    let stat;
+    try { stat = fs.statSync(path.join(tempDir, file)); }
+    catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
+    if (!stat?.isFile()) throw new Error('Incomplete target package: ' + file);
   }
 }
 
-export async function uninstallComponent(args) {
+export function runDownloadedUpgrade(handoff, { spawn = spawnSync } = {}) {
+  assertDownloadedUpgradePackage(handoff.tempDir);
+  const script = path.join(handoff.tempDir, 'cli/lib/upgrade-entry.js');
+  const child = spawn(process.execPath, [script], {
+    input: JSON.stringify(handoff), stdio: ['pipe', 'inherit', 'inherit'], env: { ...process.env },
+  });
+  if (child.error) throw child.error;
+  return child.status ?? 1;
+}
+
+function printUpgradeArgsFailure(message, jsonOutput) {
+  if (jsonOutput) console.log(JSON.stringify({ success: false, code: 'INVALID_ARGS', error: message, persisted: [] }));
+  else outputSelfUpgradeFailure(console, message);
+}
+
+function outputSelfUpgradeFailure(output, message, next) {
+  output.error(`Error: ${message}`);
+  if (next) output.error(`Next: ${next}`);
+}
+
+function reportUpgradeConfirmationRequired(context, jsonOutput, output = console) {
+  const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
+  if (jsonOutput) {
+    output.log(JSON.stringify({ ...context, success: false, error: 'confirmation_required', message, requiresConfirmation: true }));
+  } else {
+    output.error(`Error: ${message}`);
+  }
+}
+
+export async function upgradeSelfCore({ branch, beta = false, version, mode = 'merge', jsonOutput = false, skipConfirm = false } = {}, deps = {}) {
+  const output = deps.console ?? globalThis.console;
+  const installedRoot = deps.installedRoot ?? path.resolve(import.meta.dirname, '../..');
+  // Already at the target: older databases still go through the protected
+  // transaction, with the installed package as its target. Returns null after
+  // reporting a probe failure.
+  const pendingMigrations = () => {
+    try { return (deps.pendingDatabaseMigrations ?? pendingDatabaseMigrations)({ zylosDir: deps.zylosDir ?? ZYLOS_DIR, installedRoot }); }
+    catch (error) {
+      if (jsonOutput) output.log(JSON.stringify({success:false, code:upgradeFailureCode(error), error:upgradeFailureMessage(error), persisted:[]}));
+      else outputSelfUpgradeFailure(output, 'Database version check failed: ' + upgradeFailureMessage(error));
+      return null;
+    }
+  };
+  let sameVersion = null;
+  if(mode!=='merge') {
+    const failure={success:false,code:'INVALID_ARGS',error:'Core self-upgrade supports only --mode merge.',persisted:[]};
+    if(jsonOutput)output.log(JSON.stringify(failure));
+    else outputSelfUpgradeFailure(output, failure.error);
+    return false;
+  }
+  if (version !== undefined) {
+    // Local explicit-target guard: runs before recovery or remote access.
+    const local = (deps.checkCoreTargetVersion ?? checkCoreTargetVersion)(version);
+    if (!local.success) {
+      if (jsonOutput) output.log(JSON.stringify({success:false, code:local.error, error:local.message, persisted:[]}));
+      else outputSelfUpgradeFailure(output, local.message);
+      return false;
+    }
+    // Already at this version: the database probe below decides, after the
+    // deployment check and recovery.
+    if (!local.hasUpdate) sameVersion = local;
+  }
+  try {
+    const root=deps.zylosDir ?? ZYLOS_DIR;
+    if(!fs.existsSync(root))throw Object.assign(Error('Zylos deployment directory is missing. Initialize this deployment before upgrading.'),{code:'ZYLOS_NOT_INITIALIZED'});
+    (deps.recoverBeforeUpgrade ?? recoverBeforeUpgrade)(root);
+  } catch (error) {
+    const output = deps.console ?? globalThis.console;
+    if (jsonOutput) output.log(JSON.stringify({success:false, code:upgradeFailureCode(error), error:upgradeFailureMessage(error),
+      persisted:error.persisted || [], recovery_required:error.recovery_required === true, ...(error.next ? {next:error.next} : {})}));
+    else {
+      const running = error.recovery_required && runningUpgradeNotice(deps.zylosDir ?? ZYLOS_DIR);
+      outputSelfUpgradeFailure(output, running?.error || error.message, running?.next || error.next);
+    }
+    return false;
+  }
+  let check;
+  try { check = sameVersion ?? (deps.checkForCoreUpdates ?? checkForCoreUpdates)({ branch, beta, version }); }
+  catch (error) {
+    if (jsonOutput) output.log(JSON.stringify({success:false, code:upgradeFailureCode(error), error:upgradeFailureMessage(error), persisted:[]}));
+    else outputSelfUpgradeFailure(output, upgradeFailureMessage(error), error.next);
+    return false;
+  }
+  if (!check.success) {
+    const error = {code:check.code, message:check.message || check.error || 'Core version check failed.'};
+    if (jsonOutput) output.log(JSON.stringify({success:false, code:upgradeFailureCode(error), error:upgradeFailureMessage(error), persisted:[]}));
+    else outputSelfUpgradeFailure(output, upgradeFailureMessage(error), check.next);
+    return false;
+  }
+  let migrations = null;
+  if (!branch && !check.hasUpdate) {
+    migrations = pendingMigrations();
+    if (!migrations) return false;
+    if (!migrations.length) {
+      if (sameVersion) {
+        const reply = `zylos-core is already at version ${check.current} (SemVer precedence).`;
+        if (jsonOutput) output.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check, reply }));
+        else output.log(reply);
+      } else if (jsonOutput) output.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check }));
+      else output.log('zylos-core is up to date (v' + check.current + ')');
+      return true;
+    }
+    // JSON callers cannot answer the prompt: report what is pending instead.
+    if (jsonOutput && !skipConfirm) {
+      output.log(JSON.stringify({ action: 'check', target: 'zylos-core', ...check, pendingMigrations: migrations, requiresConfirmation: true,
+        reply: pendingMigrationsReply(check.current, migrations) }));
+      return true;
+    }
+  }
+  if (!skipConfirm && !process.stdin.isTTY) {
+    reportUpgradeConfirmationRequired({ action: 'self_upgrade', target: 'zylos-core' }, jsonOutput, output);
+    return false;
+  }
+  let tempDir;
+  try {
+    const download = migrations
+      ? (deps.copyInstalledCoreToTemp ?? copyInstalledCoreToTemp)(installedRoot)
+      : (deps.downloadCoreToTemp ?? downloadCoreToTemp)(check.latest, branch);
+    if (!download.success) throw Object.assign(new Error(download.error || download.message || 'Core download failed.'), {code:download.code});
+    tempDir = download.tempDir;
+    assertDownloadedUpgradePackage(tempDir);
+
+    if (migrations && !jsonOutput) {
+      output.log(`${bold('zylos-core')} is up to date (v${check.current}); these databases need migration:`);
+      for (const row of migrations) output.log(`  ${row.source}: ${row.fromVersion} → ${row.toVersion}`);
+    } else if (!jsonOutput) {
+      const fullChangelog = (deps.readCoreChangelog ?? readCoreChangelog)(tempDir);
+      const changelog = (deps.filterChangelog ?? filterChangelog)(fullChangelog, check.current);
+      const localChanges = (deps.detectCoreSkillChanges ?? detectCoreSkillChanges)();
+
+      output.log(`${bold('zylos-core')}: ${dim(check.current)} → ${bold(check.latest)}`);
+      if (localChanges.length > 0) {
+        output.log(`\n${warn('Local modifications:')}`);
+        for (const { skill, changes } of localChanges) {
+          for (const file of changes.modified) output.log(`  ${yellow('M')} ${skill}/${file}`);
+          for (const file of changes.added) output.log(`  ${green('A')} ${skill}/${file}`);
+        }
+      }
+      if (changelog) output.log(`\n${heading('Changelog:')}\n${changelog}`);
+    }
+
+    const question = migrations ? 'Migrate them now (services stop during the migration)? [y/N]: ' : 'Proceed with zylos-core upgrade? [y/N]: ';
+    if (!skipConfirm && !await (deps.promptYesNo ?? promptYesNo)(question)) {
+      if (!jsonOutput) output.log('Upgrade cancelled.');
+      return true;
+    }
+
+    const exitCode = (deps.runDownloadedUpgrade ?? runDownloadedUpgrade)({
+      schemaVersion: 1, fromVersion: check.current, tempDir, jsonOutput,
+      installedRoot,
+      zylosDir: deps.zylosDir ?? ZYLOS_DIR,
+    });
+    process.exitCode = exitCode;
+    return exitCode === 0;
+  } catch (error) {
+    if (jsonOutput) output.log(JSON.stringify({ success: false, code: upgradeFailureCode(error), error: upgradeFailureMessage(error), persisted:[] }));
+    else outputSelfUpgradeFailure(output, upgradeFailureMessage(error), error.next);
+    return false;
+  } finally {
+    if (tempDir) (deps.cleanupCoreTemp ?? cleanupCoreTemp)(tempDir);
+  }
+}
+
+export async function uninstallComponent(args, deps = {}) {
   // zylos uninstall --self → full system uninstall
   if (args.includes('--self')) {
     const hasTarget = args.some(a => !a.startsWith('-'));
@@ -1269,6 +1360,25 @@ export async function uninstallComponent(args) {
     console.log('  --yes, -y  Skip confirmation (keeps data)');
     console.log('  --self     Uninstall zylos entirely from the system');
     process.exit(1);
+  }
+
+  if (target === 'dashboard') {
+    const options = { zylosDir: deps.zylosDir || ZYLOS_DIR };
+    let result = inspectDashboardRegistrationCleanup(options);
+    if (result.success && explicitPurge) {
+      result = { success: false, error: 'purge_not_supported', message: 'Dashboard registration cleanup retains all files and data; --purge is not supported.' };
+    } else if (result.success && !checkOnly) {
+      const confirmed = skipConfirm || explicitConfirm || await (deps.promptYesNo || promptYesNo)('Remove standalone Dashboard registration? Built-in Dashboard, files and data will be retained. [y/N] ', false);
+      result = confirmed ? cleanupDashboardRegistration(options) : { success: false, error: 'cancelled', message: 'Dashboard cleanup cancelled.' };
+    }
+    result = { action: checkOnly ? 'uninstall_check' : 'uninstall', component: target, ...result };
+    if (jsonOutput) console.log(JSON.stringify(result));
+    else {
+      console[result.success ? 'log' : 'error'](result.message || 'Preview: remove standalone Dashboard registration from components.json; data and built-in Dashboard retained.');
+      if (result.manualCleanup) console.log(result.manualCleanup);
+    }
+    if (!result.success) process.exitCode = 1;
+    return result;
   }
 
   if (checkOnly) {
@@ -1514,8 +1624,9 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
   }
 
   // 3. Remove skill directory
-  if (fs.existsSync(skillDir)) {
-    fs.rmSync(skillDir, { recursive: true, force: true });
+  if (fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
+    const root = fs.realpathSync(SKILLS_DIR);
+    removeOwnedTree(root, path.join(root, path.relative(SKILLS_DIR, skillDir)));
     steps.push({ action: 'Skill directory removed', success: true });
     if (!jsonOutput) console.log(`  ${success('Skill directory removed')}`);
   } else {
@@ -1525,8 +1636,9 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
 
   // 4. Remove data directory if --purge
   if (purge) {
-    if (fs.existsSync(dataDir)) {
-      fs.rmSync(dataDir, { recursive: true, force: true });
+    if (fs.lstatSync(dataDir, { throwIfNoEntry: false })) {
+      const root = fs.realpathSync(COMPONENTS_DIR);
+      removeOwnedTree(root, path.join(root, path.relative(COMPONENTS_DIR, dataDir)));
       steps.push({ action: 'Data directory removed', success: true });
       if (!jsonOutput) console.log(`  ${success('Data directory removed')}`);
     } else {
@@ -1564,6 +1676,14 @@ export async function infoComponent(args) {
   if (!target) {
     console.error('Usage: zylos info <name> [--json]');
     process.exit(1);
+  }
+
+  if (target === 'dashboard') {
+    const result = { action: 'info', success: false, component: target, error: 'core_managed',
+      message: 'Dashboard is bundled with Core; use zylos upgrade --self.' };
+    if (jsonOutput) console.log(JSON.stringify(result)); else console.error(result.message);
+    process.exitCode = 1;
+    return;
   }
 
   const components = loadComponents();

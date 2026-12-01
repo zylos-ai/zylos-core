@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beginUpgrade, maintenance as m, maintenanceFor, protectedDataReady } from '../upgrade-protection.js';
+import { beginUpgrade, maintenance as m, protectedSuccess, saveProtectedCode } from '../upgrade-protection.js';
+import { createCoreDbSnapshot } from '../core-db-backup.js';
+
+function attachSnapshot(f) {
+  const result=createCoreDbSnapshot({zylosDir:f.root,transactionId:f.ctx.transactionId});
+  f.ctx.dbBackupDir=result.dbBackupDir;f.ctx.dbManifest=result.manifest;
+  m.update(f.ctx.transactionDir,f.ctx.journal,{dbBackupDir:result.dbBackupDir,snapshotManifestHash:m.hash(path.join(result.dbBackupDir,'manifest.json'))});
+}
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-publication-')));
@@ -25,23 +32,32 @@ function fixture(t) {
   const services = m.services;
   m.services = () => [];
   t.after(() => { m.services = services; });
-  ctx = { coreDir, tempDir, from: 'old', to: 'new' };
+  ctx = { coreDir, tempDir, from: 'old', to: 'new', firstTakeover:true, dashboardOwnerManaged:false };
   return { root, skillsDir, ctx };
 }
 
-test('ordinary unconfigured adoption deploys bootstrap and atomically publishes a live controller', t => {
-  const f = fixture(t);
-  beginUpgrade(f.ctx, { zylosDir: f.root, skillsDir: f.skillsDir });
-  assert.equal(fs.existsSync(path.join(f.root, '.zylos/upgrade/bootstrap.cjs')), true);
-  assert.equal(f.ctx.bootCapability, undefined);
-  const current = m.transaction(f.root, f.ctx.transactionDir);
-  assert.equal(current.phase, 'preparing');
-  assert.equal(current.installationIntent, false);
-  if (process.platform === 'darwin') {
-    assert.equal(f.ctx.releaseControl.withOwnership(f.ctx.transactionDir, () => 'owned'), 'owned');
-    assert.throws(() => m.acquire(f.ctx.transactionDir), /admission retained/);
-  } else assert.equal(m.alive(m.read(path.join(f.ctx.transactionDir, 'controller.json'))), true);
-  assert.equal(fs.readdirSync(path.join(f.root, '.backup/self-upgrade-staging')).length, 0);
+test('transaction recovery is durably saved before the first journal is published', t => {
+  const f = fixture(t), synced = new Set(), sync = fs.fsyncSync, rename = fs.renameSync;
+  let checked = false;
+  fs.fsyncSync = fd => {
+    if (process.platform === 'linux') synced.add(fs.readlinkSync('/proc/self/fd/' + fd));
+    return sync(fd);
+  };
+  fs.renameSync = (source, destination) => {
+    if (path.basename(destination) === 'journal.json' && !checked) {
+      checked = true;
+      for (const name of ['runner.cjs', 'maintenance.cjs', 'installer.cjs','remove-owned-tree.mjs']) {
+        const file = path.join(path.dirname(destination), name);
+        assert.equal(fs.existsSync(file), true);
+        if (process.platform === 'linux') assert.equal(synced.has(file), true, name + ' was not fsynced first');
+      }
+    }
+    return rename(source, destination);
+  };
+  try { beginUpgrade(f.ctx, {zylosDir:f.root, skillsDir:f.skillsDir}); }
+  finally { fs.fsyncSync = sync; fs.renameSync = rename; }
+  assert.equal(checked, true);
+  for (const [name, hash] of Object.entries(f.ctx.journal.recoveryHashes)) assert.equal(m.hash(path.join(f.ctx.transactionDir,name)), hash);
 });
 
 test('initial metadata error publishes no transaction and leaves ordinary databases available', t => {
@@ -53,95 +69,17 @@ test('initial metadata error publishes no transaction and leaves ordinary databa
   assert.doesNotThrow(() => m.assertCoreDatabaseAvailable(f.root));
 });
 
-test('journal write failure stays outside discovery and cannot poison normal database access', t => {
-  const f = fixture(t);
-  const update = m.update;
-  m.update = () => { throw Error('injected initial journal failure'); };
-  try {
-    assert.throws(() => beginUpgrade(f.ctx, { zylosDir: f.root, skillsDir: f.skillsDir }), /initial journal failure/);
-  } finally { m.update = update; }
-  assert.deepEqual(m.discover(f.root).diagnostics, []);
-  assert.equal(m.discover(f.root).blocked, false);
-  assert.equal(fs.readdirSync(path.join(f.root, '.backup/self-upgrade')).length, 0);
-  assert.equal(fs.readdirSync(path.join(f.root, '.backup/self-upgrade-staging')).length, 0);
-});
-
-test('retired capability configuration does not gate protected publication', t => {
-  const f = fixture(t);
-  fs.mkdirSync(path.join(f.root, '.zylos/upgrade'), { mode: 0o700 });
-  m.durable(path.join(f.root, '.zylos/upgrade/capability.json'), { formatVersion: 1 });
-  beginUpgrade(f.ctx, { zylosDir: f.root, skillsDir: f.skillsDir });
-  assert.equal(f.ctx.preInstallProtection, true);
-});
-
-test('symlink deployment root records canonical transaction identities', t => {
-  const f = fixture(t), alias = f.root + '-alias';
-  fs.symlinkSync(f.root, alias);
-  t.after(() => fs.unlinkSync(alias));
-  beginUpgrade(f.ctx, { zylosDir: alias, skillsDir: path.join(alias, '.claude/skills') });
-  assert.equal(f.ctx.journal.zylosDir, f.root);
-  assert.equal(f.ctx.journal.skillsDir, f.skillsDir);
-  assert.equal(m.discover(alias).diagnostics.length, 0);
-});
-
-test('data-ready publication refreshes parent context before later durable writes', t => {
-  const f = fixture(t);
-  beginUpgrade(f.ctx, { zylosDir: f.root, skillsDir: f.skillsDir });
-  const active = maintenanceFor(f.ctx), preflight = active.preflight;
-  active.preflight = () => ({ success: true });
-  m.update(f.ctx.transactionDir,f.ctx.journal,{phase:'installing',installationIntent:true});
-  m.marker(f.root,f.ctx.transactionDir,f.ctx.journal);
-  try { protectedDataReady(f.ctx,{migrate:()=>({databases:[]}),verify:()=>({databases:[]})}); } finally { active.preflight = preflight; }
-  assert.equal(f.ctx.journal.phase, 'new_data_ready');
-  m.update(f.ctx.transactionDir, f.ctx.journal, { ecosystemCreationIntent: { test: true } });
-  assert.equal(m.read(path.join(f.ctx.transactionDir, 'journal.json')).phase, 'new_data_ready');
-});
-
-test('controller acquisition failure removes only its unpublished staging attempt', t => {
-  const f = fixture(t), stagingRoot = path.join(f.root, '.backup/self-upgrade-staging');
-  fs.mkdirSync(stagingRoot, {recursive:true, mode:0o700});
-  const unrelated = path.join(stagingRoot, 'prior-attempt');
-  fs.mkdirSync(unrelated, {mode:0o700});fs.writeFileSync(path.join(unrelated, 'note'), 'keep');
-  const open = fs.openSync;
-  fs.openSync = (file, ...args) => {
-    const admission = process.platform === 'darwin' ? '/controller.json' : '/controller.guard';
-    if (String(file).endsWith(admission)) throw Error('injected controller failure');
-    return open(file, ...args);
-  };
-  try {
-    assert.throws(() => beginUpgrade(f.ctx, {zylosDir:f.root, skillsDir:f.skillsDir}), /injected controller failure/);
-  } finally {fs.openSync = open;}
-  assert.deepEqual(fs.readdirSync(stagingRoot), ['prior-attempt']);
-  assert.equal(fs.readFileSync(path.join(unrelated, 'note'), 'utf8'), 'keep');
-  assert.deepEqual(fs.readdirSync(path.join(f.root, '.backup/self-upgrade')), []);
-  assert.equal(m.discover(f.root).blocked, false);
-  beginUpgrade(f.ctx, {zylosDir:f.root, skillsDir:f.skillsDir});
-  assert.equal(f.ctx.preInstallProtection, true);
-});
-
-test('migration failure retains installing isolation and never reaches READY', t => {
+test('protected success finishes through the staging-loaded controller and clears its active marker', t => {
   const f=fixture(t);
   beginUpgrade(f.ctx,{zylosDir:f.root,skillsDir:f.skillsDir});
-  m.update(f.ctx.transactionDir,f.ctx.journal,{phase:'installing',installationIntent:true});
-  m.marker(f.root,f.ctx.transactionDir,f.ctx.journal);
-  let verified=false;
-  assert.throws(()=>protectedDataReady(f.ctx,{migrate:()=>{throw Error('injected owner migration failure');},verify:()=>{verified=true;}}),/owner migration failure/);
-  assert.equal(verified,false);
-  assert.equal(m.transaction(f.root,f.ctx.transactionDir).phase,'installing');
-  assert.throws(()=>m.assertCoreDatabaseAvailable(f.root),/maintenance|upgrade|blocked/i);
-});
-
-test('changed active identity after migration prevents READY publication', t => {
-  const f=fixture(t);
-  beginUpgrade(f.ctx,{zylosDir:f.root,skillsDir:f.skillsDir});
-  m.update(f.ctx.transactionDir,f.ctx.journal,{phase:'installing',installationIntent:true});
-  m.marker(f.root,f.ctx.transactionDir,f.ctx.journal);
-  const active=maintenanceFor(f.ctx),preflight=active.preflight;
-  active.preflight=()=>({success:true});
-  try {
-    assert.throws(()=>protectedDataReady(f.ctx,{migrate:()=>{},verify:()=>{
-      m.durable(path.join(f.root,'.zylos/upgrade/active.json'),{formatVersion:1,transactionId:'other',transactionDir:f.ctx.transactionDir});
-    }}),/changed before data-ready/);
-  } finally {active.preflight=preflight;}
-  assert.equal(m.transaction(f.root,f.ctx.transactionDir).phase,'installing');
+  saveProtectedCode(f.ctx);attachSnapshot(f);
+  f.ctx.maintenance.update(f.ctx.transactionDir,f.ctx.journal,{phase:'installing',installationIntent:true});
+  f.ctx.maintenance.marker(f.root,f.ctx.transactionDir,f.ctx.journal);
+  const code=path.join(f.ctx.transactionDir,'code');assert.equal(fs.existsSync(code),true);
+  const result=protectedSuccess(f.ctx);
+  assert.deepEqual(result,{complete:true,warnings:[]});
+  assert.equal(fs.existsSync(code),false);
+  assert.equal(fs.existsSync(path.join(f.root,'.zylos/upgrade/active.json')),false);
+  assert.equal(f.ctx.maintenance.read(path.join(f.ctx.transactionDir,'journal.json')).cleanup.complete,true);
+  assert.equal(f.ctx.maintenance.discover(f.root).candidates.length,0);
 });

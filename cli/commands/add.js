@@ -17,11 +17,14 @@
  */
 
 import fs from 'node:fs';
+import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
-import { loadComponents, saveComponents, resolveTarget, loadTargetRegistryInfo, outputTask } from '../lib/components.js';
+import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
+import { isGitSourceSpecifier } from '../lib/git-source.js';
+import { shellQuote } from '../lib/runtime/session-command.js';
 import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
 import { parseSkillMd, detectComponentType } from '../lib/skill.js';
@@ -50,7 +53,7 @@ function printManualCaddyRoutes(result) {
 /**
  * Main entry: zylos add <target> [--check] [--yes] [--json] [--branch <name>]
  */
-export async function addComponent(args) {
+export async function addComponent(args, withUpstream = fn => fn()) {
   const skipConfirm = args.includes('--yes') || args.includes('-y');
   const jsonOutput = args.includes('--json');
   const checkOnly = args.includes('--check');
@@ -149,12 +152,31 @@ export async function addComponent(args) {
     process.exit(1);
   }
 
-  // 1. Resolve target
+  const gitTarget = isGitSourceSpecifier(target);
+  if (gitTarget && file) {
+    fileFlagError('conflict', '--file requires an official component name.');
+    return;
+  }
+  const install = () => addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput, checkOnly });
+  return gitTarget ? install() : withUpstream(install);
+}
+
+async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput, checkOnly }) {
   const resolved = await resolveTarget(target, { branch, file });
+  if (gitTarget && resolved.resolutionError) {
+    fileFlagError('invalid_args', resolved.resolutionError);
+    return;
+  }
+  const installSpecifier = gitTarget ? shellQuote(resolved.installTarget) : resolved.installTarget;
+  const branchTarget = gitTarget ? installSpecifier : resolved.name;
+  if (['internal', 'void', 'dashboard'].includes(resolved.name)) {
+    fileFlagError('reserved_name', `Component name "${resolved.name}" is reserved for a built-in channel.`);
+    return;
+  }
 
   // Validate: --branch conflicts with explicit @version in target
   // (resolved.version may be auto-populated by fetchLatestTag for registry components)
-  const hasExplicitVersion = target.includes('@') && !target.startsWith('http');
+  const hasExplicitVersion = !gitTarget && target.includes('@') && !target.startsWith('http');
   if (branch && hasExplicitVersion) {
     if (jsonOutput) {
       console.log(JSON.stringify({
@@ -168,20 +190,20 @@ export async function addComponent(args) {
     process.exit(1);
   }
 
-  if (branch && resolved.source?.type !== 'github-release') {
+  if (branch && !gitTarget && resolved.source?.type !== 'github-release') {
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: target, success: false,
-        error: 'conflict', message: '--branch can only be used with a GitHub source',
-        reply: 'Error: --branch can only be used with a GitHub source.',
+        error: 'conflict', message: '--branch requires a GitHub or Git source',
+        reply: 'Error: --branch requires a GitHub or Git source.',
       }, null, 2));
     } else {
-      console.error(error('--branch can only be used with a GitHub source.'));
+      console.error(error('--branch requires a GitHub or Git source.'));
     }
     process.exit(1);
   }
 
-  if (!resolved.repo && !resolved.source) {
+  if (!gitTarget && !resolved.repo && !resolved.source) {
     const message = resolved.resolutionError || `Unknown component: ${target}`;
     if (jsonOutput) {
       console.log(JSON.stringify({
@@ -258,17 +280,17 @@ export async function addComponent(args) {
       }
       if (resolved.isThirdParty) reply += '\nWarning: Third-party component';
       if (fetchFailed) {
-        output.error = 'fetch_failed';
+        output.error = resolved.fetchErrorCode || 'fetch_failed';
         output.message = resolved.fetchError;
-        reply += `\n\nCould not check for releases: ${resolved.fetchError}\nUse "add ${resolved.name} --branch main" to install from branch.`;
+        reply += `\n\nCould not check for releases: ${resolved.fetchError}`;
       } else if (noRelease) {
         output.error = 'no_release';
         output.message = `No release found for ${resolved.name}`;
-        reply += `\n\nNo release found. Use "add ${resolved.name} --branch main" to install from branch.`;
+        reply += `\n\nNo release found. Use "add ${branchTarget} --branch main" to install from branch.`;
       } else {
         let confirmTarget = resolved.repo && !branch && resolved.version
           ? `${resolved.name}@${resolved.version}`
-          : resolved.installTarget;
+          : installSpecifier;
         if (branch) confirmTarget += ` --branch ${branch}`;
         if (resolved.deliveredVia) {
           confirmTarget += ` --file ${resolved.deliveredVia.path}`;
@@ -293,14 +315,13 @@ export async function addComponent(args) {
       if (regInfo.type) console.log(`${heading('Type:')} ${regInfo.type}`);
       if (fetchFailed) {
         console.log(`\n${error(`Could not check for releases: ${resolved.fetchError}`)}`);
-        console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from a branch.`));
       } else if (noRelease) {
         console.log(`\n${warn('No release found for this component.')}`);
-        console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from a branch.`));
+        console.log(dim(`Use "zylos add ${branchTarget} --branch main" to install from a branch.`));
       } else {
         let installTarget = resolved.repo && !branch && resolved.version
           ? `${resolved.name}@${resolved.version}`
-          : resolved.installTarget;
+          : installSpecifier;
         if (branch) installTarget += ` --branch ${branch}`;
         if (resolved.deliveredVia) {
           installTarget += ` --file ${resolved.deliveredVia.path}`;
@@ -380,35 +401,36 @@ export async function addComponent(args) {
   let downloadResult;
   if (!resolved.source) {
     // No release tag found and no --branch specified
-    const errType = resolved.fetchError ? 'fetch_failed' : 'no_release';
+    const errType = resolved.fetchError ? (resolved.fetchErrorCode || 'fetch_failed') : 'no_release';
     const errMsg = resolved.fetchError
       ? `Could not check for releases: ${resolved.fetchError}`
       : `No release found for ${resolved.name}.`;
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: resolved.name, success: false,
-        error: errType, message: `${errMsg} Use --branch to install from a branch.`,
-        reply: `${errMsg} Use "add ${resolved.name} --branch main" to install from the main branch.`,
+        error: errType, message: resolved.fetchError ? errMsg : `${errMsg} Use --branch to install from a branch.`,
+        reply: resolved.fetchError ? errMsg : `${errMsg} Use "add ${branchTarget} --branch main" to install from the main branch.`,
       }, null, 2));
     } else {
       console.error(error(errMsg));
-      console.log(dim(`Use "zylos add ${resolved.name} --branch main" to install from the main branch.`));
+      if (!resolved.fetchError) console.log(dim(`Use "zylos add ${branchTarget} --branch main" to install from the main branch.`));
     }
     process.exit(1);
   }
   // Identity/transport split: acquisition (when present) says where the bytes
   // come from this once; resolved.source stays the persisted identity.
-  downloadResult = acquireSource(resolved.acquisition || resolved.source, skillDir);
+  downloadResult = await acquireSource(resolved.acquisition || resolved.source, skillDir);
 
   if (!downloadResult.success) {
+    const message = formatComponentSourceError(downloadResult.error, downloadResult.errorCode);
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: resolved.name, success: false,
-        error: 'download_failed', message: `Download failed: ${downloadResult.error}`,
-        reply: `Failed to download ${resolved.name}: ${downloadResult.error}`,
+        error: downloadResult.errorCode || 'download_failed', message: `Download failed: ${message}`,
+        reply: `Failed to download ${resolved.name}: ${message}`,
       }, null, 2));
     } else {
-      console.error(error(`Download failed: ${downloadResult.error}`));
+      console.error(error(`Download failed: ${message}`));
     }
     cleanup(skillDir);
     process.exit(1);
@@ -428,9 +450,9 @@ export async function addComponent(args) {
   const componentType = detectComponentType(skillDir);
 
   if (componentType === 'declarative') {
-    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch);
+    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult);
   } else {
-    installAI(resolved, skillDir, branch);
+    installAI(resolved, skillDir, branch, downloadResult);
   }
 }
 
@@ -439,7 +461,7 @@ export async function addComponent(args) {
  * Terminal mode: full interactive setup (config → hooks → service start).
  * JSON mode: mechanical install only, outputs metadata for Claude.
  */
-async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch) {
+async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired) {
   if (!jsonOutput) console.log(`\n${heading('Installing (declarative)...')}`);
 
   const skill = parseSkillMd(skillDir);
@@ -507,7 +529,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     installedAt: new Date().toISOString(),
     skillDir,
     dataDir,
-    source: resolved.source,
+    source: recordedSource(resolved.source, acquired),
   };
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
@@ -700,7 +722,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
 /**
  * Install an AI component (no SKILL.md — needs Claude to finish setup).
  */
-function installAI(resolved, skillDir, branch) {
+function installAI(resolved, skillDir, branch, acquired) {
   console.log(`\n${heading('Installing (AI mode — Claude will complete setup)...')}`);
 
   // Resolve version from SKILL.md or package.json when not from a tag
@@ -731,7 +753,7 @@ function installAI(resolved, skillDir, branch) {
     installedAt: new Date().toISOString(),
     skillDir,
     setupComplete: false,
-    source: resolved.source,
+    source: recordedSource(resolved.source, acquired),
   };
   if (branch) aiEntry.branch = branch;
   if (resolved.deliveredVia) aiEntry.deliveredVia = resolved.deliveredVia;
@@ -762,12 +784,12 @@ function installAI(resolved, skillDir, branch) {
  * Clean up a failed installation.
  */
 function cleanup(dir) {
-  if (fs.existsSync(dir)) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // Best effort
-    }
+  try {
+    if (!fs.lstatSync(dir, { throwIfNoEntry: false })) return;
+    const root = fs.realpathSync(SKILLS_DIR);
+    removeOwnedTree(root, path.join(root, path.relative(SKILLS_DIR, dir)));
+  } catch {
+    // Best effort
   }
 }
 
@@ -783,7 +805,7 @@ function printUsage() {
   console.log(`Usage: zylos add <target> [options]
 
 Arguments:
-  target    Component name, org/repo, GitHub URL, local directory, or .tar.gz
+  target    Component name, org/repo, Git repository URL, local directory, or .tar.gz
 
 Options:
   --branch <name>  Install from a specific git branch (for testing)

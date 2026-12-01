@@ -17,11 +17,28 @@ This is a **PM2 service** (not directly invoked by Claude). It runs continuously
 1. **Activity Monitoring**: Tracks the agent's busy/idle state every second
 2. **Status File**: Writes `~/zylos/activity-monitor/agent-status.json` with current state (busy/idle, idle_seconds, health)
 3. **Guardian Mode**: Automatically restarts the agent if it stops or crashes
-4. **Maintenance Awareness**: Waits for restart/upgrade scripts to complete before starting the agent
-5. **Recovery Liveness Detection**: Sends C4 heartbeat probes during recovery and after restarts; healthy sessions have no periodic primary heartbeat
-6. **Health Check**: Periodically enqueues system health checks (PM2, disk, memory) via the C4 control queue
-7. **Daily Upgrade**: Enqueues a Claude Code upgrade via the C4 control queue at 5:00 AM local time daily (disabled by default; enable with `zylos config set daily_upgrade_enabled true`)
-8. **Context Monitoring**: Receives context usage data after every turn; triggers early memory sync and new-session handoff at thresholds read from `config.json` (`new_session_threshold` for Claude, `codex_new_session_threshold` for Codex), each with a built-in runtime fallback if the key is unset
+4. **Recovery Liveness Detection**: Sends C4 heartbeat probes during recovery and after restarts; healthy sessions have no periodic primary heartbeat
+5. **Health Check**: Periodically enqueues system health checks (PM2, disk, memory) via the C4 control queue
+6. **Daily Upgrade**: Enqueues a Claude Code upgrade via the C4 control queue at 5:00 AM local time daily (disabled by default; enable with `zylos config set daily_upgrade_enabled true`)
+7. **Context Monitoring**: Receives context usage data after every turn; triggers the new-session handoff at thresholds read from `config.json` (`model_rotation_thresholds[engine][model]`) for the actual running model; defaults are 75% below 1M and 20% for 1M
+
+## Reference Index
+
+| When you need | Read |
+| --- | --- |
+| Requesting release of your own session; idle TTL, eviction and reclaim settings; reclaim and upgrade-restart checks | [references/multi-session-reclaim.md](references/multi-session-reclaim.md) |
+| What the session does during a reclaim or restart check | [references/session-checks.md](references/session-checks.md) |
+| Recovery of unanswered deliveries and the web tool timeout watchdog | [references/no-response-recovery.md](references/no-response-recovery.md) |
+| Monitor loop and busy/idle detection, recovery probes, unhealthy message routing, machine task schedules and gates, hook entry (`main-process-check.js`), auto-approve mechanism, runtime health evidence retention | [references/guardian-internals.md](references/guardian-internals.md) |
+| Adding session-start context from a component | [references/session-start-shards.md](references/session-start-shards.md) |
+| Upgrade check details | [references/upgrade-check.md](references/upgrade-check.md) |
+
+## Component startup context
+
+For component authors adding session-start context, see
+[Session-start context for components](references/session-start-shards.md).
+Emitters have a fixed 5.5-second wait budget and affect startup ordering; refresh
+context in the background and emit from a local cache.
 
 ## Status File Format
 
@@ -63,120 +80,67 @@ pm2 list
 
 - **Detection**: Checks if the agent is running every second
 - **Restart Delay**: Waits 5 seconds of continuous "not running" before restarting
-- **Maintenance Wait**: Detects restart/upgrade scripts and waits for completion
 - **Recovery Prompt**: Sends catch-up message via C4 after restart
-
-## How It Works
-
-1. **Monitor Loop** (every 1s):
-   - Check if tmux session exists
-   - Check if agent process is running
-   - Detect activity (conversation file mtime for Claude; tmux activity for Codex)
-   - Calculate idle/busy state
-   - Write status to ~/zylos/activity-monitor/agent-status.json
-
-2. **Guardian Logic**:
-   - If agent not running for 5+ seconds → restart
-   - Wait for maintenance scripts to complete
-   - Send recovery prompt via C4 after successful restart
-
-3. **Activity Detection**:
-   - Claude primary: Conversation file modification time (reliable)
-   - Codex / fallback: tmux window activity
-   - Threshold: 3 seconds without activity = idle
-
-## Heartbeat Liveness Detection
-
-The health engine uses the C4 control queue to verify runtime responsiveness during recovery. Healthy sessions do not receive periodic `primary` probes, and there is no heartbeat enable/interval setting. The internal maintenance timer still processes pending probe results and recovery scheduling.
-
-### Recovery Probes
-
-| Phase | Trigger | On Success | On Failure |
-|-------|---------|------------|------------|
-| `recovery` | Unavailable/recovering maintenance retry or user-message recovery | Return to `ok` | Apply existing rate-limit detection or recovery handling |
-| `post_restart` | Restart notification or process-running signal after its grace period | Return to `ok` | Apply existing recovery handling |
-| `down-check` | Legacy `down` state retry interval | Return to `ok` | Stay `down` and retry later |
-
-Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then 60m). Rate-limit cooldown expiry only clears the wait; a later recovery trigger verifies responsiveness. Failed or expired pending probes still run their existing failure handling, including API-error fast scanning while waiting.
-
-Recovery and post-restart probes require end-to-end acknowledgement. The dispatcher retains confirmed-active busy auto-ack for other heartbeat phases; idle heartbeat auto-ack has been removed.
-
-See [Recovery and maintenance behavior](references/health-engine.md) for timing and compatibility details.
-
-### Unhealthy Message Routing
-
-When health is not `ok`, C4 intake still records incoming messages as delivered. The MessageRouter returns an immediate status response for the current message when replies are enabled; `--no-reply` messages are accepted silently. If the router IPC is unavailable, `c4-receive.js` falls back to the status file and follows the same delivered/current-message behavior.
 
 ## Health Check
 
 The activity monitor periodically enqueues system health checks via the C4 control queue.
 
 - **Enabled**: On by default. Disable with `zylos config set health_check_enabled false`
-- **Interval**: Every 24 hours (86400 seconds)
 - **Persisted state**: `~/zylos/activity-monitor/health-check-state.json` (survives restarts)
-- **Priority**: 3 (normal)
-- **Gated by health**: Only enqueued when `health === 'ok'`
-- **Gated by agent**: Only enqueued when the agent process is running
-
-The health check control message instructs Claude to:
-1. Check PM2 services via the health-check skill's sanitized PM2 snapshot helper
-2. Check disk space via `df -h`
-3. Check memory via `free -m`
-4. If issues found, notify the most recent communication channel
-5. Log results to `~/zylos/logs/health.log`
-6. Acknowledge the control message
 
 Raw `pm2 jlist` output must never enter an agent/tool transcript because it
 contains each process's inherited environment.
+
+Interval, priority, gates and the control message: see [guardian-internals](references/guardian-internals.md#health-check).
+
+## Upgrade Check
+
+The activity monitor runs `upgrade-check.js` once per local date at or after
+06:00. `upgrade_check_enabled` defaults to `true`. It uses the resolved Origin
+target runtime's missing-or-`ok` health and requires no Origin session. A mode
+transition defers it; after recovery it catches up later that day. State is
+persisted in `~/zylos/activity-monitor/upgrade-check-state.json`.
+Each run also writes the versions it found to
+`~/zylos/activity-monitor/upgrade-check-result.json`, which Dashboard reads;
+`--no-notify` checks without notifying. See
+[references/upgrade-check.md](references/upgrade-check.md).
 
 ## Daily Upgrade
 
 The activity monitor enqueues a daily Claude Code upgrade via the C4 control queue.
 
 - **Enabled**: Off by default. Enable with `zylos config set daily_upgrade_enabled true`
-- **Schedule**: 5:00 AM local time (configured by `DAILY_UPGRADE_HOUR`)
-- **Timezone**: Loaded from `~/zylos/.env` `TZ` field, falls back to `process.env.TZ`, then `UTC`
+- **Schedule**: At or after 5:00 AM local time; catches up later the same day
 - **Persisted state**: `~/zylos/activity-monitor/daily-upgrade-state.json` (tracks last upgrade date)
-- **Priority**: 3 (normal)
-- **Gated by health**: Only enqueued when `health === 'ok'`
-- **Gated by config**: Only enqueued when `daily_upgrade_enabled` is `true` in config
-- **Once per day**: Checks local date to avoid duplicate enqueues
 
-The control message instructs Claude to use the `upgrade-claude` skill, which handles idle detection, `/exit`, upgrade, and automatic restart.
+Timezone, priority, gates and the control message: see [guardian-internals](references/guardian-internals.md#daily-upgrade).
 
 ## Context Monitoring
 
 Event-driven context monitoring via Claude Code's statusLine feature, replacing the old hourly polling.
 
-- **Mechanism**: `context-monitor.js` runs as a statusLine command — Claude Code pipes context data to it via stdin after every turn (zero turn cost)
 - **Status file**: Writes `~/zylos/activity-monitor/statusline.json` with full context data (used_percentage, remaining_percentage, cost, session_id)
-- **Two thresholds**:
-  - **Early memory sync** at 80% of the configured threshold: Enqueues a prompt for Claude to run memory sync as a background task, so it completes well before the session switch. Only triggers when unsummarized conversation count exceeds the checkpoint threshold.
-  - **New-session handoff** at the threshold configured via `new_session_threshold` (Claude) / `codex_new_session_threshold` (Codex) in `config.json`: Enqueues the new-session trigger. When the key is absent, the runtime applies a built-in fallback. Priority 1, 5-minute cooldown.
-- **Delivery**: Enqueues via C4 control queue with bypass_state — ensures the trigger reaches Claude even during long tasks
-- **Two-stage design**: The trigger message instructs Claude to start the new-session handoff flow; the actual `/clear` is gated by block-queue-until-idle in the new-session skill's final step
 - **Log**: `~/zylos/activity-monitor/context-monitor.log`
 
-The early memory sync decouples memory sync from the session switch. Memory sync is also triggered by the new session's startup hook if unsummarized conversations exceed the threshold, so data is never lost.
+statusLine mechanism, handoff threshold and delivery: see [guardian-internals](references/guardian-internals.md#context-monitoring).
+
+## Memory Dream
+
+The supervisor starts Memory Dream in a separate process at 02:00 by default.
+Set `memory_dream_hour` to another whole hour in the deployment's `.env` time
+zone. If the supervisor starts after that hour, it catches up once that day.
+Set `memory_tidy_weekday` to choose the weekly cleanup day (default Sunday).
+See [Memory Dream](../zylos-memory/SKILL.md) for the process and diagnostics.
 
 ## Daily Memory Commit
 
 The activity monitor runs a daily git commit of the `memory/` directory.
 
 - **Schedule**: 3:00 AM local time
-- **Timezone**: Same as daily upgrade (from `~/zylos/.env` TZ)
 - **Persisted state**: `~/zylos/activity-monitor/daily-memory-commit-state.json`
-- **Script**: Calls `zylos-memory/scripts/daily-commit.js` directly (no C4, no Claude needed)
-- **Once per day, also when it fails**: Date-based deduplication. A failed run is recorded for the day (`last_status: "failed"`, `last_error` truncated) and the next attempt is the next day, not the next tick
-- **Idempotent**: If no memory changes exist, the script skips the commit
-- **Large files**: Files over 50 MB are left out of the commit (untracked ones stay untracked, later changes to tracked ones are not committed) and listed in the activity monitor log
 
-## Timing Guarantees
-
-Both daily tasks (upgrade, memory commit) use the same `DailySchedule` class:
-- **Window**: Each target hour provides a ~3600s window; with ~1s loop interval it is virtually impossible to miss entirely
-- **Dedup**: Date-based (`last_date === today`) ensures exactly-once per day, even with imprecise timing
-- **Persistence**: State files survive activity monitor restarts
+Timezone, script, deduplication and file rules: see [guardian-internals](references/guardian-internals.md#daily-memory-commit).
 
 ## Permission Auto-Approve
 
@@ -184,12 +148,7 @@ When Claude Code shows a permission prompt (PermissionRequest event), the `hook-
 
 **This is intentional by design.** Zylos operates in a full-delegation model where the machine's permissions are entirely granted to the AI agent. Auto-approving permission prompts is the expected behavior, not a security gap.
 
-### How It Works
-
-1. Claude Code fires a PermissionRequest hook when a tool call requires user approval
-2. `hook-auth-prompt.js` logs the event to `hook-timing.log`
-3. If `auto_approve_permission` is true (default), it enqueues a `[KEYSTROKE]Enter` control at priority 0 with bypass-state and 1-second delay
-4. The C4 dispatcher delivers the Enter keystroke to the tmux session, auto-confirming the prompt
+Hook flow: see [guardian-internals](references/guardian-internals.md#permission-auto-approve).
 
 ### Configuration
 

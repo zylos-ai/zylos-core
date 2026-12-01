@@ -9,40 +9,39 @@ import { prepareUpstreams, withUpstreamSnapshot } from '../lib/upstreams.js';
  *          If not, show manual hints.
  */
 
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
-import https from 'node:https';
-import os from 'node:os';
 import path from 'node:path';
-import dns from 'node:dns/promises';
-import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE } from '../lib/config.js';
-import { readEnvFile } from '../lib/env.js';
+import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessionMode, readZylosConfigOrThrow } from '../lib/config.js';
+import { readEnvFile, ensureEnvFilePrivate } from '../lib/env.js';
 import { loadComponents } from '../lib/components.js';
 import { fetchLatestTagAsync, compareSemverDesc } from '../lib/github.js';
+import { fetchLatestGitTag } from '../lib/git-source.js';
 import { getCurrentVersion } from '../lib/self-upgrade.js';
 import { commandExists } from '../lib/shell-utils.js';
 import { parseSkillMd } from '../lib/skill.js';
 import { bold, dim, green, red, yellow, heading } from '../lib/colors.js';
 import { getTmuxCapability, describeTmuxSendKeys } from '../lib/tmux-send-keys.js';
-import { getActiveAdapter } from '../lib/runtime/index.js';
+import { resolveCliSession } from '../lib/cli-session.js';
+import { findRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
+import { UNSUPPORTED } from '../lib/runtime/contract.js';
+import { collectStatus } from '../lib/status-view.js';
+import { resolveTargetRuntime } from '../lib/session-state-reader.js';
+import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
+import { TMUX_COMMAND as C } from '../lib/runtime/tmux-protocol.js';
+import { tmuxClientArgs, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
+import { alertTargetNotice, formatAlertTargetNotice } from '../lib/alert-target-notice.js';
+import { readPoolCapacity } from '../lib/session-pool-config.js';
+import { dashboardAccessAddress } from '../lib/dashboard-access.js';
+import { readSessionModeStatus } from '../lib/session-mode-status.js';
+import { childRuntimeEnv } from '../lib/child-runtime-env.js';
 
-// Resolve active runtime session name and display name at startup.
-// Falls back to 'claude-main' / 'Claude' if config is missing or unknown runtime.
-let SESSION = 'claude-main';
-let AGENT_DISPLAY = 'Claude';
-let ACTIVE_RUNTIME = 'claude';
-let _activeAdapter = null;
-try {
-  _activeAdapter = getActiveAdapter();
-  SESSION = _activeAdapter.sessionName;
-  AGENT_DISPLAY = _activeAdapter.displayName;
-  ACTIVE_RUNTIME = _activeAdapter.config?.runtime ?? 'claude';
-} catch { /* config.json absent or unknown runtime — use Claude defaults */ }
 const LOG_DIR = path.join(ZYLOS_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'doctor.log');
-const API_HOST = ACTIVE_RUNTIME === 'codex' ? 'api.openai.com' : 'api.anthropic.com';
 const VERSION_CHECK_CONCURRENCY = 3;
 const CLAUDE_FIX_TIMEOUT = 300000; // 5 minutes
+
+export const isDiagnosticOnlyIssue = issue => issue.id.startsWith('origin_') || issue.id.startsWith('session_mode_');
 
 // ── Logging ──────────────────────────────────────────────────────
 
@@ -127,120 +126,24 @@ function checkPm2Installed() {
   return { installed: true, version };
 }
 
-async function checkNetwork(env) {
-  const results = { dns: false, proxy: null, reachable: false, details: {} };
-  const proxy = env.get('HTTPS_PROXY') || env.get('https_proxy') || process.env.HTTPS_PROXY || '';
-
-  if (proxy) {
-    results.proxy = proxy;
-  }
-
-  // DNS check
+/** PM2 uses ps to discover descendants when stopping or restarting processes. */
+export function checkPs({ execute = execFileSync } = {}) {
   try {
-    const addrs = await dns.resolve4(API_HOST);
-    results.dns = true;
-    results.details.resolved = addrs[0];
-  } catch (err) {
-    results.details.dnsError = err.code || err.message;
-    return results;
-  }
-
-  // Reachability check
-  if (commandExists('curl')) {
-    try {
-      const curlArgs = ['-s', '--connect-timeout', '5', '--max-time', '10',
-        '-o', '/dev/null', '-w', '%{http_code}'];
-      if (proxy) curlArgs.push('--proxy', proxy);
-      curlArgs.push(`https://${API_HOST}/`);
-      const code = execFileSync('curl', curlArgs, {
-        encoding: 'utf8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'],
-      }).trim();
-      // Any HTTP response (even 4xx) means network works
-      results.reachable = true;
-      results.details.httpCode = code;
-    } catch {
-      // If curl itself fails, check if proxy is the issue
-      if (proxy) {
-        try {
-          const directArgs = ['-s', '--connect-timeout', '5', '--max-time', '10',
-            '-o', '/dev/null', '-w', '%{http_code}', `https://${API_HOST}/`];
-          execFileSync('curl', directArgs, {
-            encoding: 'utf8', timeout: 15000, stdio: ['pipe', 'pipe', 'pipe'],
-          });
-          results.details.proxyIssue = true;
-        } catch {
-          results.details.proxyIssue = false;
-        }
-      }
-    }
-  } else {
-    // Fallback: node https (no proxy support)
-    try {
-      await new Promise((resolve, reject) => {
-        const req = https.request({
-          hostname: API_HOST, port: 443, path: '/', method: 'HEAD', timeout: 10000,
-        }, (res) => {
-          results.reachable = true;
-          results.details.httpCode = String(res.statusCode);
-          res.resume();
-          resolve();
-        });
-        req.on('error', reject);
-        req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-        req.end();
-      });
-    } catch {
-      // Cannot reach — note proxy can't be tested without curl
-      if (proxy) {
-        results.details.noCurl = true;
-      }
-    }
-  }
-
-  return results;
-}
-
-function checkClaudeCli() {
-  if (!commandExists('claude')) return { installed: false };
-  let version = 'unknown';
-  try {
-    version = execFileSync('claude', ['--version'], {
-      encoding: 'utf8', timeout: 30000, stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim();
-  } catch {}
-  return { installed: true, version };
-}
-
-function checkClaudeAuth() {
-  try {
-    const result = spawnSync('claude', ['auth', 'status'], {
-      stdio: 'pipe', encoding: 'utf8', timeout: 30000,
-    });
-    return result.status === 0;
-  } catch {
-    return false;
+    execute('ps', ['-p', String(process.pid)], { stdio: 'ignore', timeout: 5000 });
+    return { available: true };
+  } catch (error) {
+    return { available: false, reason: error.code === 'ENOENT' ? 'not_found' : String(error.code ?? `exit_${error.status}`) };
   }
 }
 
-function checkCodexCli() {
-  if (!commandExists('codex')) return { installed: false };
-  let version = 'unknown';
-  try {
-    version = execFileSync('codex', ['--version'], {
-      encoding: 'utf8', timeout: 10000, stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim().split('\n')[0];
-  } catch {}
-  return { installed: true, version };
+export function psHint() {
+  return 'Without ps, PM2 restarts may leave old processes running and cause duplicate message delivery; install procps';
 }
 
-function checkAutonomousMode() {
-  try {
-    const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
-    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    return !!settings.skipDangerousModePermissionPrompt;
-  } catch {
-    return false;
-  }
+const isRegistered = runtime => SUPPORTED_RUNTIMES.includes(runtime);
+
+function remedyHint(remedy) {
+  return remedy ? remedy[0].toUpperCase() + remedy.slice(1) : 'This runtime does not provide diagnostics';
 }
 
 function checkPm2Services() {
@@ -262,57 +165,125 @@ function checkPm2Services() {
   }
 }
 
-function checkTmuxSession() {
+function checkTmuxSession(session) {
   try {
-    execFileSync('tmux', ['has-session', '-t', SESSION], {
+    execFileSync('tmux', [...tmuxClientArgs({ utf8: false }), C.hasSession, '-t', `=${session}`], {
       stdio: 'pipe', timeout: 30000,
     });
     return true;
-  } catch {
+  } catch (error) {
+    if (isTmuxDirectoryError(error)) throw error;
     return false;
   }
 }
 
 // ── Diagnostics collection ───────────────────────────────────────
 
-async function collectDiagnostics(env) {
-  const networkPromise = checkNetwork(env);
+export async function readDoctorSessionModeStatus({ readStatus = readSessionModeStatus,
+  databaseExists = () => fs.statSync(path.join(ZYLOS_DIR, 'comm-bridge', 'c4.db'), { throwIfNoEntry: false }) !== undefined } = {}) {
+  try {
+    if (!databaseExists()) return { status: null, error: { code: 'DB_NOT_FOUND', message: 'C4 database is not initialized' }, skipped: true };
+    return { status: await readStatus(), error: null, skipped: false };
+  } catch (error) {
+    return { status: null, error: { code: error.code ?? 'READ_FAILED', message: error.message }, skipped: false };
+  }
+}
 
-  const tmux = checkTmuxInstalled();
-  const pm2 = checkPm2Installed();
-  const net = await networkPromise;
+export function formatDoctorSessionModeStatus(value) {
+  if (!value) return [];
+  if (value.error) return [`Session mode status unavailable: ${value.error.code}: ${value.error.message}`];
+  const { transition, globalGate, blocked } = value.status;
+  const lines = [`Mode transition: ${transition ? `${transition.sourceMode} -> ${transition.targetMode} (${transition.phase})` : 'none'}`,
+    `Global gate: ${globalGate.present ? 'present' : 'absent'}`];
+  if (blocked) lines.push(`Mode transition blocked: ${blocked.reason}`);
+  return lines;
+}
 
-  // Runtime-specific CLI/auth checks.
-  // Both runtimes use adapter.checkAuth() for consistency with the running process.
-  let cli, authStatus, autonomous;
-  if (ACTIVE_RUNTIME !== 'codex') {
-    cli = checkClaudeCli();
-    authStatus = cli.installed ? (await _activeAdapter.checkAuth()).status : 'failure';
-    autonomous = cli.installed ? checkAutonomousMode() : false;
-  } else {
-    // Codex runtime — check Codex CLI and auth status.
-    cli = checkCodexCli();
-    authStatus = cli.installed ? (await _activeAdapter.checkAuth()).status : 'failure';
-    autonomous = true; // not applicable for Codex
+export async function collectDiagnostics(env, { resolve = () => resolveCliSession({
+  runtimeFor: findRuntime,
+  resolveRuntime: async group => {
+    try { return await resolveTargetRuntime(group); }
+    catch (error) {
+      // Report an unsupported configured runtime without treating it as Claude.
+      // Other configuration errors keep their existing failure behavior.
+      if (error.code === 'CONFIG_UNREADABLE' && error.cause?.code === 'RUNTIME_UNSUPPORTED') {
+        return readZylosConfigOrThrow().runtime;
+      }
+      throw error;
+    }
+  },
+}),
+  pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus } = {}) {
+  const selected = await resolve();
+  const runtime = selected.runtime;
+  const known = isRegistered(runtime);
+  const display = known ? runtimeDisplayName(runtime) : 'Unknown runtime';
+  const proxy = env.get('HTTPS_PROXY') || env.get('https_proxy') || process.env.HTTPS_PROXY || '';
+
+  const tmux = tmuxCheck();
+  const pm2 = pm2Check();
+  const ps = psCheck();
+  const envFile = ensureEnvFilePrivate();
+
+  let cli = { installed: false, reason: 'runtime_unknown' };
+  let authStatus = 'uncertain';
+  let autonomous = false, autonomousApplicable = false, autonomousHint = null, authRemedy = null;
+  if (known) {
+    const rt = selected.runtimeImpl;
+    const probe = await rt.install.probeVersion({ profile: 'doctor' });
+    cli = probe.installed
+      ? { installed: true, version: probe.probeFailed ? 'unknown' : probe.version }
+      : { installed: false };
+    authStatus = cli.installed ? (await rt.auth.checkAuth()).status : 'failure';
+    autonomousApplicable = rt.launch.checkAutonomous !== UNSUPPORTED;
+    if (!autonomousApplicable) autonomous = true;
+    else if (cli.installed) {
+      const result = rt.launch.checkAutonomous();
+      autonomous = result.accepted;
+      autonomousHint = result.hint;
+    }
+    authRemedy = rt.auth.remedy;
   }
   const auth = authStatus === 'success';
 
   const services = pm2.installed
     ? checkPm2Services()
     : { running: false, total: 0, online: 0, activityMonitor: false, procs: [] };
-  const session = tmux.installed ? checkTmuxSession() : false;
+  const session = tmux.installed ? checkTmuxSession(selected.live.tmuxName) : false;
+  const sessionMode = selected.sessionGroup == null ? 'single' : 'multi';
+  const sessionModeStatus = await modeStatus();
+  let origin = null, targetRuntime = null, originNeed = null;
+  if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && readSessionMode().mode === 'single')) {
+    const status = await collectStatus();
+    originNeed = status.originNeed;
+    try { targetRuntime = await resolveTargetRuntime('origin'); } catch { /* Unknown target leaves health undecided. */ }
+    origin = describeOrigin({ ...status, targetRuntime, nowSec: Math.floor(status.readAt / 1000) });
+  }
 
+  const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
   return {
-    system: { tmux, pm2, network: net },
-    ai: { cli, auth, authStatus, autonomous, networkSkipped: !net.reachable },
+    runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
+    origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
+    system: { tmux, pm2, ps, envFile },
+    ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
     services: { ...services, session },
   };
 }
 
 // ── JSON builder ─────────────────────────────────────────────────
 
-function buildDiagnosticJson(diag, coreVersion) {
+export function buildDiagnosticJson(diag, coreVersion) {
   const issues = [];
+  const modeStatus = diag.sessionModeStatus;
+  if (modeStatus?.error && !modeStatus.skipped) {
+    issues.push({ id: 'session_mode_status_unavailable', label: `Session mode status unavailable: ${modeStatus.error.code}: ${modeStatus.error.message}`,
+      hint: 'Run: zylos session-mode status --json' });
+  } else if (modeStatus?.status?.blocked) {
+    const transition = modeStatus.status.transition;
+    issues.push({ id: 'session_mode_transition_blocked',
+      label: `Mode transition ${transition.sourceMode} -> ${transition.targetMode} (${transition.phase}) blocked: ${modeStatus.status.blocked.reason}`,
+      hint: 'Run: zylos session-mode status --json; inspect the blocker before retrying' });
+  }
 
   if (!diag.system.tmux.installed) {
     issues.push({ id: 'tmux_missing', label: 'tmux not installed', hint: 'Run zylos init' });
@@ -320,33 +291,31 @@ function buildDiagnosticJson(diag, coreVersion) {
   if (!diag.system.pm2.installed) {
     issues.push({ id: 'pm2_missing', label: 'PM2 not installed', hint: 'Run zylos init' });
   }
-  if (!diag.system.network.reachable) {
-    const net = diag.system.network;
-    let hint = 'Check internet connection and firewall settings.';
-    if (net.proxy) {
-      hint = `Check HTTPS_PROXY in .env (current: ${net.proxy})`;
-      if (net.details.proxyIssue) {
-        hint += ' — proxy appears down, direct connection works';
-      }
-    }
-    if (!net.dns && net.details.dnsError) {
-      hint += ` (DNS: ${net.details.dnsError})`;
-    }
-    issues.push({ id: 'network_unreachable', label: `Cannot reach ${API_HOST}`, hint });
+  if (diag.runtime === 'unknown') {
+    issues.push({ id: 'runtime_unknown', label: 'Runtime identity unavailable', hint: 'Inspect the session launch identity before runtime-specific checks' });
+  } else if (!isRegistered(diag.runtime)) {
+    issues.push({ id: 'runtime_unknown', label: `Diagnostics unavailable for runtime: ${diag.runtime}`, hint: 'This runtime does not provide diagnostics' });
   }
-  const runtimeLabel = ACTIVE_RUNTIME === 'codex' ? 'Codex' : 'Claude';
-  if (!diag.ai.cli.installed) {
+  if (diag.system.envFile?.ok === false) {
+    issues.push({ id: 'env_permissions', label: `${ENV_FILE} is accessible to other users (mode ${diag.system.envFile.mode})`,
+      hint: `Could not tighten it automatically; as the file's owner run: chmod 600 ${ENV_FILE}` });
+  }
+  const runtimeLabel = diag.display;
+  if (isRegistered(diag.runtime) && !diag.ai.cli.installed) {
     issues.push({ id: 'cli_missing', label: `${runtimeLabel} CLI not installed`, hint: 'Run zylos init' });
   }
-  if (diag.ai.cli.installed && !diag.ai.networkSkipped && diag.ai.authStatus === 'failure') {
-    const hint = ACTIVE_RUNTIME === 'codex' ? 'Run: codex login' : 'Run zylos init to authenticate';
+  if (diag.ai.cli.installed && diag.ai.authStatus === 'failure') {
+    const hint = remedyHint(diag.authRemedy);
     issues.push({ id: 'cli_not_authed', label: `${runtimeLabel} not authorized`, hint });
   }
-  if (diag.ai.cli.installed && !diag.ai.networkSkipped && diag.ai.authStatus === 'uncertain') {
-    issues.push({ id: 'cli_auth_unverified', label: `${runtimeLabel} auth check inconclusive`, hint: 'Retry after network/API health is stable' });
+  if (diag.ai.cli.installed && diag.ai.authStatus === 'uncertain') {
+    const hint = diag.proxy
+      ? `Check the network and HTTPS_PROXY in .env (current: ${diag.proxy}), then retry`
+      : 'Check the network connection and firewall, then retry';
+    issues.push({ id: 'cli_auth_unverified', label: `${runtimeLabel} auth check inconclusive`, hint });
   }
-  if (ACTIVE_RUNTIME !== 'codex' && diag.ai.cli.installed && diag.ai.auth && !diag.ai.autonomous) {
-    issues.push({ id: 'autonomous_off', label: 'Autonomous mode not accepted', hint: 'Set skipDangerousModePermissionPrompt in ~/.claude/settings.json' });
+  if (diag.ai.autonomousApplicable && diag.ai.cli.installed && diag.ai.auth && !diag.ai.autonomous) {
+    issues.push({ id: 'autonomous_off', label: 'Autonomous mode not accepted', hint: diag.ai.autonomousHint });
   }
   if (diag.system.pm2.installed) {
     if (!diag.services.running || diag.services.total === 0) {
@@ -360,35 +329,59 @@ function buildDiagnosticJson(diag, coreVersion) {
     }
   }
 
+  if (diag.origin?.failure) {
+    const descriptions = {
+      wake_overdue: { id: 'origin_wake_overdue',
+        label: 'Origin has pending work but has not started for over 5 minutes',
+        hint: 'Check router startup diagnostics: ~/zylos/comm-bridge/router-events.jsonl (start_always, activate_failed, wait_health)' },
+      auth_wait: { id: 'origin_auth_wait',
+        label: `Origin is waiting for ${runtimeDisplayName(diag.targetRuntime)} authentication`,
+        hint: remedyHint(diag.targetAuthRemedy) },
+      need_unreadable: { id: 'origin_status_unavailable', label: 'Origin wake status unavailable', hint: 'Run: zylos status --json' },
+    };
+    if (descriptions[diag.origin.state]) issues.push(descriptions[diag.origin.state]);
+  }
+
+  const aiSkipped = !isRegistered(diag.runtime);
   return {
     version: coreVersion.success ? coreVersion.version : null,
+    runtime: diag.runtime,
+    display: diag.display,
     timestamp: new Date().toISOString(),
     passed: issues.length === 0,
     groups: {
       system: {
-        passed: diag.system.tmux.installed && diag.system.pm2.installed && diag.system.network.reachable,
+        passed: diag.system.tmux.installed && diag.system.pm2.installed &&
+          diag.system.envFile?.ok !== false,
         checks: {
           tmux: { ok: diag.system.tmux.installed, version: diag.system.tmux.version || null,
             sendKeysClientFlag: diag.system.tmux.useClientFlag ?? false,
             versionReason: diag.system.tmux.reason ?? null },
           pm2: { ok: diag.system.pm2.installed, version: diag.system.pm2.version || null },
-          network: { ok: diag.system.network.reachable, host: API_HOST, proxy: diag.system.network.proxy || null },
+          // Warning level: an unusable ps never fails the group or the run.
+          ps: diag.system.ps?.available === false
+            ? { ok: false, level: 'warning', reason: diag.system.ps.reason, hint: psHint() }
+            : { ok: true },
+          envFile: { ok: diag.system.envFile?.ok !== false, mode: diag.system.envFile?.mode ?? null,
+            fixed: diag.system.envFile?.fixed === true },
         },
       },
       ai_service: {
-        passed: diag.ai.networkSkipped ? null : (diag.ai.cli.installed && diag.ai.auth && diag.ai.autonomous),
-        skipped: diag.ai.networkSkipped,
+        passed: aiSkipped ? null : (diag.ai.cli.installed && diag.ai.auth && diag.ai.autonomous),
+        skipped: aiSkipped,
         checks: {
           cli: { ok: diag.ai.cli.installed, version: diag.ai.cli.version || null },
           auth: { ok: diag.ai.auth, status: diag.ai.authStatus },
-          autonomous: { ok: diag.ai.autonomous },
+          autonomous: diag.ai.autonomousApplicable ? { ok: diag.ai.autonomous } : { ok: null, skipped: true },
         },
       },
       services: {
         passed: diag.services.running && diag.services.total > 0 &&
-          diag.services.procs.every(p => p.pm2_env?.status === 'online'),
+          diag.services.procs.every(p => p.pm2_env?.status === 'online') && !diag.origin?.failure &&
+          !(modeStatus?.error && !modeStatus.skipped) && !modeStatus?.status?.blocked,
         procs: diag.services.procs.map(p => ({ name: p.name, status: p.pm2_env?.status || 'unknown' })),
-        session: { active: diag.services.session },
+        session: { active: diag.services.session, origin: diag.origin?.state ?? null },
+        sessionModeStatus: modeStatus ?? null,
       },
     },
     issues,
@@ -399,7 +392,7 @@ function buildDiagnosticJson(diag, coreVersion) {
 
 function displaySystemGroup(diag, jsonGroup) {
   const checks = [];
-  const { tmux, pm2: pm2Info, network: net } = diag.system;
+  const { tmux, pm2: pm2Info } = diag.system;
 
   if (tmux.installed) {
     checks.push(describeTmuxSendKeys(tmux));
@@ -413,16 +406,14 @@ function displaySystemGroup(diag, jsonGroup) {
     checks.push(red('PM2 not installed'));
   }
 
-  if (net.reachable) {
-    let label = `network: ${API_HOST} reachable`;
-    if (net.proxy) label += dim(' (via proxy)');
-    checks.push(label);
-  } else {
-    if (!net.dns) {
-      checks.push(red(`network: DNS failed for ${API_HOST}`));
-    } else {
-      checks.push(red(`network: cannot reach ${API_HOST}`));
-    }
+  const ps = jsonGroup.checks.ps;
+  checks.push(ps.ok ? 'ps available'
+    : yellow(`ps ${ps.reason === 'not_found' ? 'not found' : `could not be run (${ps.reason})`}: ${ps.hint}`));
+
+  if (diag.system.envFile?.ok === false) {
+    checks.push(red(`.env accessible to other users (mode ${diag.system.envFile.mode})`));
+  } else if (diag.system.envFile?.fixed) {
+    checks.push(`.env permissions: ${green('fixed')} ${dim(`(${diag.system.envFile.previousMode} → ${diag.system.envFile.mode})`)}`);
   }
 
   displayCheckGroup('System', jsonGroup.passed ? 'pass' : 'fail', checks);
@@ -430,17 +421,15 @@ function displaySystemGroup(diag, jsonGroup) {
 }
 
 function displayAiGroup(diag, jsonGroup) {
-  if (jsonGroup.skipped) {
+  if (!isRegistered(diag.runtime)) {
     console.log(groupHeader('AI Service', 'skip'));
-    console.log(SKIP('skipped (requires network)'));
-    logToFile('check: ai_service — skipped');
+    console.log(SKIP(`This runtime does not provide diagnostics: ${diag.runtime}`));
     return;
   }
-
   const checks = [];
   const { cli, auth, authStatus, autonomous } = diag.ai;
 
-  const cliLabel = ACTIVE_RUNTIME === 'codex' ? 'Codex CLI' : 'Claude CLI';
+  const cliLabel = `${diag.display} CLI`;
   if (cli.installed) {
     checks.push(`${cliLabel} ${dim(cli.version ?? '')}`);
   } else {
@@ -455,7 +444,7 @@ function displayAiGroup(diag, jsonGroup) {
     } else {
       checks.push(red('not authorized'));
     }
-    if (auth) {
+    if (auth && diag.ai.autonomousApplicable) {
       if (autonomous) {
         checks.push('autonomous mode accepted');
       } else {
@@ -472,14 +461,16 @@ function displayAiGroup(diag, jsonGroup) {
 }
 
 function displayServiceGroup(diag, jsonGroup) {
+  const modeChecks = formatDoctorSessionModeStatus(diag.sessionModeStatus);
   if (!diag.system.pm2.installed) {
     console.log(groupHeader('Services', 'skip'));
     console.log(SKIP('skipped (requires PM2)'));
+    for (const check of modeChecks) console.log(SUB_LAST(check));
     logToFile('check: services — skipped');
     return;
   }
 
-  const checks = [];
+  const checks = [...modeChecks];
   const { running, total, procs, activityMonitor, session } = diag.services;
 
   if (!running || total === 0) {
@@ -495,12 +486,18 @@ function displayServiceGroup(diag, jsonGroup) {
     }
   }
 
+  const originMessage = diag.origin && formatOriginDescription(diag.origin, diag.targetRuntime, diag.originNeed);
   if (session) {
-    checks.push(`${AGENT_DISPLAY} session: ${green('active')}`);
+    checks.push(`${diag.display} session: ${green('active')}`);
+  } else if (originMessage) {
+    const color = diag.origin.failure ? red : yellow;
+    checks.push(color(originMessage));
+  } else if (diag.sessionMode === 'multi') {
+    checks.push(dim('session: not running (starts on the next message for this group)'));
   } else if (activityMonitor) {
-    checks.push(yellow(`${AGENT_DISPLAY} session: starting...`));
+    checks.push(yellow(`${diag.display} session: starting...`));
   } else {
-    checks.push(dim(`${AGENT_DISPLAY} session: waiting`));
+    checks.push(dim(`${diag.display} session: waiting`));
   }
 
   displayCheckGroup('Services', jsonGroup.passed ? 'pass' : 'fail', checks);
@@ -509,17 +506,14 @@ function displayServiceGroup(diag, jsonGroup) {
 
 // ── Channel discovery ────────────────────────────────────────────
 
-function getNetworkIP() {
-  const interfaces = os.networkInterfaces();
-  for (const addrs of Object.values(interfaces)) {
-    for (const addr of addrs) {
-      if (addr.family === 'IPv4' && !addr.internal) return addr.address;
-    }
-  }
-  return '';
+export function webConsoleRemovalWarnings({ skillsDir = SKILLS_DIR, env = readEnvFile() } = {}) {
+  const warnings = [];
+  if (fs.existsSync(path.join(skillsDir, 'web-console'))) warnings.push('Old Web Console code remains. Run zylos init to retry cleanup.');
+  if (env.has('WEB_CONSOLE_MAX_UPLOAD_MB')) warnings.push('WEB_CONSOLE_MAX_UPLOAD_MB remains in .env. Run zylos init to retry its rename to DASHBOARD_MAX_UPLOAD_MB.');
+  return warnings;
 }
 
-function discoverChannels(pm2Procs, env, tmuxSession, components) {
+export function discoverChannels(pm2Procs, env, tmuxSession, components, { zylosDir = ZYLOS_DIR } = {}) {
   const channels = [];
 
   // tmux channel — only show when session is active
@@ -532,40 +526,24 @@ function discoverChannels(pm2Procs, env, tmuxSession, components) {
     });
   }
 
-  // Web console — built-in, check PM2
-  const webConsole = pm2Procs.find(p => p.name === 'web-console');
   const caddy = pm2Procs.find(p => p.name === 'caddy');
-  if (webConsole) {
-    const caddyOnline = caddy?.pm2_env?.status === 'online';
-    const wcOnline = webConsole.pm2_env?.status === 'online';
-    const hasPassword = !!(env.get('ZYLOS_WEB_PASSWORD') || env.get('WEB_CONSOLE_PASSWORD'));
-
-    // Use domain URL if Caddy is running, otherwise localhost + network IP
-    const port = process.env.WEB_CONSOLE_PORT || '3456';
-    let action, secondaryAction, warning, hint;
-    warning = null;
-    hint = null;
-    secondaryAction = null;
-    if (caddyOnline) {
-      const domain = env.get('DOMAIN') || 'localhost';
-      const protocol = env.get('PROTOCOL') || 'https';
-      action = `${protocol}://${domain}/console/`;
-      if (!hasPassword) warning = 'no password set';
-    } else {
-      action = `http://localhost:${port}/`;
-      const ip = getNetworkIP();
-      if (ip) secondaryAction = `http://${ip}:${port}/`;
-      hint = `Tip: ${bold('zylos init')} can set up a custom domain for remote access.`;
+  // Dashboard — built-in, check PM2. The address is the one init prints: the public route when Caddy runs,
+  // otherwise the local port.
+  const dashboard = pm2Procs.find(p => p.name === 'zylos-dashboard');
+  if (dashboard) {
+    let action, warning = null;
+    try {
+      action = dashboardAccessAddress({ zylosDir, routed: caddy?.pm2_env?.status === 'online' }).url;
+    } catch (error) {
+      action = 'address unknown';
+      warning = error.message;
     }
-
     channels.push({
-      name: 'Web Console',
+      name: 'Dashboard',
       action,
-      secondaryAction,
       type: 'web',
-      online: wcOnline,
+      online: dashboard.pm2_env?.status === 'online',
       warning,
-      hint,
     });
   }
 
@@ -607,8 +585,8 @@ function discoverChannels(pm2Procs, env, tmuxSession, components) {
 
 function isClaudeReady(diag) {
   // Auto-fix via `claude -p` is only available when Claude is the active runtime.
-  if (ACTIVE_RUNTIME !== 'claude') return false;
-  return diag.ai.cli.installed && diag.ai.auth && diag.ai.autonomous && diag.system.network.reachable;
+  if (diag.runtime !== 'claude') return false;
+  return diag.ai.cli.installed && diag.ai.auth && diag.ai.autonomous;
 }
 
 function runClaudeFix(diagnosticJson) {
@@ -645,6 +623,7 @@ function runClaudeFix(diagnosticJson) {
       : ['--dangerously-skip-permissions'];
     const proc = spawn('claude', ['-p', prompt, ...permArgs], {
       cwd: ZYLOS_DIR,
+      env: childRuntimeEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -768,6 +747,16 @@ export async function doctorCommand(args, upstreamSource) {
   displaySystemGroup(diag, diagnostic.groups.system);
   displayAiGroup(diag, diagnostic.groups.ai_service);
   displayServiceGroup(diag, diagnostic.groups.services);
+  console.log(`  ${formatAlertTargetNotice(alertTargetNotice())}`);
+  for (const warning of webConsoleRemovalWarnings()) console.log(`  ${yellow(warning)}`);
+  try {
+    if (readSessionMode().mode === 'multi') {
+      const capacity = readPoolCapacity();
+      if (capacity.valid && capacity.fresh && capacity.record.reason === 'floor') {
+        console.log('  Memory fits only Origin; running at most 1 conversation at a time');
+      }
+    }
+  } catch { /* Capacity is informational and does not change diagnostic results. */ }
 
   // ── Phase 4: Channels ─────────────────────────────────────────
 
@@ -802,56 +791,63 @@ export async function doctorCommand(args, upstreamSource) {
 
   // ── Phase 5: Updates ──────────────────────────────────────────
 
-  if (diag.system.network.reachable) {
-    try {
-      const targets = [];
+  try {
+    const targets = [];
 
-      if (coreVersion.success) {
-        targets.push({ name: 'zylos-core', repo: 'zylos-ai/zylos-core', current: coreVersion.version });
-      }
+    if (coreVersion.success) {
+      targets.push({ name: 'zylos-core', repo: 'zylos-ai/zylos-core', current: coreVersion.version });
+    }
 
-      for (const [name, info] of Object.entries(components)) {
-        if (!info.repo || !info.version) continue;
+    for (const [name, info] of Object.entries(components)) {
+      if (info.source?.type === 'git') {
+        const current = info.source.refType === 'tag' ? info.source.ref?.replace(/^v/, '') : info.version;
+        if (current) targets.push({ name, gitUrl: info.source.url, current });
+      } else if (info.repo && info.version) {
         targets.push({ name, repo: info.repo, current: info.version });
       }
+    }
 
-      let prepared;
+    let upstream;
+    const results = await concurrentMap(targets, async target => {
       try {
-        prepared = await prepareUpstreams({ source: upstreamSource });
+        let latest;
+        if (target.gitUrl) {
+          latest = (await fetchLatestGitTag(target.gitUrl))?.version;
+        } else {
+          upstream ??= prepareUpstreams({ source: upstreamSource }).catch(err => {
+            console.error(`Upstream version check unavailable: ${err.message}`);
+            throw err;
+          });
+          latest = await withUpstreamSnapshot(await upstream, () => fetchLatestTagAsync(target.repo, target.name === 'zylos-core'
+            ? { major: target.current.replace(/^v/, '').split('.')[0] } : {}));
+        }
+        if (latest && compareSemverDesc(target.current, latest) > 0) {
+          return { ...target, latest };
+        }
       } catch (err) {
-        console.error(`Upstream version check unavailable: ${err.message}`);
-        throw err;
+        logToFile(`warn: version check failed for ${target.name}: ${err.message}`);
       }
-      const results = await withUpstreamSnapshot(prepared, () => concurrentMap(targets, async (target) => {
-        try {
-          const latest = await fetchLatestTagAsync(target.repo, target.name === 'zylos-core'
-            ? { major: target.current.replace(/^v/, '').split('.')[0] } : {});
-          if (latest && compareSemverDesc(target.current, latest) > 0) {
-            return { ...target, latest };
-          }
-        } catch (err) {
-          logToFile(`warn: version check failed for ${target.name}: ${err.message}`);
-        }
-        return null;
-      }, VERSION_CHECK_CONCURRENCY));
+      return null;
+    }, VERSION_CHECK_CONCURRENCY);
 
-      const updates = results.filter(Boolean);
+    const updates = results.filter(Boolean);
 
-      if (updates.length > 0) {
-        console.log(`\n${bold('Updates available')}`);
-        for (const u of updates) {
-          console.log(`  ${u.name.padEnd(16)} ${dim(u.current)} → ${green(u.latest)}`);
-        }
-        console.log(`\n  ${dim("Run")} ${bold('zylos upgrade --all')} ${dim('to update.')}`);
+    if (updates.length > 0) {
+      console.log(`\n${bold('Updates available')}`);
+      for (const u of updates) {
+        console.log(`  ${u.name.padEnd(16)} ${dim(u.current)} → ${green(u.latest)}`);
       }
-    } catch {} // Optional version checks remain silent; profile setup errors are reported above.
-  }
+      console.log(`\n  ${dim("Run")} ${bold('zylos upgrade --all')} ${dim('to update.')}`);
+    }
+  } catch {} // Optional version checks remain silent; profile setup errors are reported above.
 
   // ── Phase 6: Handle issues ────────────────────────────────────
 
   if (diagnostic.passed) {
-    const sessionStarting = diag.services.activityMonitor && !diag.services.session;
+    const sessionStarting = diag.sessionMode !== 'multi' && diag.services.activityMonitor && !diag.services.session;
     console.log(`\n${green('✓ Everything is working.')}`);
+    const originMessage = diag.origin && formatOriginDescription(diag.origin, diag.targetRuntime, diag.originNeed);
+    if (originMessage) console.log(`\n  ${dim(originMessage)}`);
     if (sessionStarting) {
       console.log(`\n  ${dim('Claude session is starting — run')} ${bold('zylos attach')} ${dim('in a moment to connect.')}`);
     }
@@ -860,14 +856,15 @@ export async function doctorCommand(args, upstreamSource) {
     process.exit(0);
   }
 
-  const claudeReady = !checkOnly && isClaudeReady(diag);
+  const fixable = diagnostic.issues.filter(issue => !isDiagnosticOnlyIssue(issue));
+  const claudeReady = !checkOnly && isClaudeReady(diag) && fixable.length > 0;
 
   // Show issues — hide hints when Claude will auto-fix
   console.log(separator('Issues'));
   for (let i = 0; i < diagnostic.issues.length; i++) {
     const issue = diagnostic.issues[i];
     console.log(`\n  ${bold(`[${i + 1}]`)} ${issue.label}`);
-    if (!claudeReady && issue.hint) console.log(`      ${dim(issue.hint)}`);
+    if ((!claudeReady || isDiagnosticOnlyIssue(issue)) && issue.hint) console.log(`      ${dim(issue.hint)}`);
   }
 
   // Layer 2: attempt auto-fix via Claude
@@ -875,7 +872,7 @@ export async function doctorCommand(args, upstreamSource) {
     console.log('');
     logToFile('layer2: starting claude auto-fix');
 
-    const fixResult = await runClaudeFix(diagnostic);
+    const fixResult = await runClaudeFix({ ...diagnostic, issues: fixable });
 
     // Show error if fix failed
     if (!fixResult.ok && fixResult.error) {
@@ -888,8 +885,10 @@ export async function doctorCommand(args, upstreamSource) {
     const reverify = buildDiagnosticJson(rediag, coreVersion);
 
     if (reverify.passed) {
-      const sessionStarting = rediag.services.activityMonitor && !rediag.services.session;
+      const sessionStarting = rediag.sessionMode !== 'multi' && rediag.services.activityMonitor && !rediag.services.session;
       console.log(`\n${green('✓ All issues fixed — everything is working. Enjoy your Zylos!')}`);
+      const originMessage = rediag.origin && formatOriginDescription(rediag.origin, rediag.targetRuntime, rediag.originNeed);
+      if (originMessage) console.log(`\n  ${dim(originMessage)}`);
       if (sessionStarting) {
         console.log(`\n  ${dim('Claude session is starting — run')} ${bold('zylos attach')} ${dim('in a moment to connect.')}`);
       }
@@ -909,8 +908,8 @@ export async function doctorCommand(args, upstreamSource) {
     process.exit(1);
   }
 
-  // No auto-fix — bottom message based on network availability
-  if (!diag.system.network.reachable) {
+  // No auto-fix — suggest a retry if the authorization probe was inconclusive.
+  if (isRegistered(diag.runtime) && diag.ai.cli.installed && diag.ai.authStatus === 'uncertain') {
     console.log(`\n  ${yellow('Check your network connection and run')} ${bold('zylos doctor')} ${yellow('again.')}\n`);
   } else {
     console.log(`\n  ${yellow('Run')} ${bold('zylos init')} ${yellow('to set up your environment.')}\n`);

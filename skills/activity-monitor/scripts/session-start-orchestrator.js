@@ -15,9 +15,11 @@
  */
 
 import fs from 'node:fs';
+import { shardHeader, predecessorWaitNote } from './shard-format.js';
+export { shardHeader } from './shard-format.js';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from './is-main-module.js';
 import { formatSection } from '../../comm-bridge/scripts/session-format.js';
 import {
   SIDE_EFFECT_NAMES,
@@ -202,18 +204,25 @@ async function runC4SessionInit(payload) {
 
 async function runForeground(payload) {
   const { handleSessionForeground } = await import('./session-foreground.js');
-  handleSessionForeground(payload);
+  return handleSessionForeground(payload);
 }
 
 async function runStartupPrompt(payload) {
-  const { enqueueStartupPrompt } = await import('./session-start-prompt.js');
-  return enqueueStartupPrompt(payload?.source || null);
+  const { isSubsession } = await import('./bootstrap-identity.js');
+  if (!['startup', 'clear'].includes(payload?.source) || !payload?.session_id || isSubsession(payload)) return;
+  const { publishBootstrapReady } = await import('./bootstrap-ready.js');
+  if (!process.env.ZYLOS_RUN_ID) {
+    const { enqueueStartupPrompt } = await import('./session-start-prompt.js');
+    return enqueueStartupPrompt(payload?.source || null);
+  }
+  return publishBootstrapReady(payload);
 }
 
 export async function runSessionStartOrchestrator(payload = {}, {
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
   budgets = STEP_BUDGETS_MS,
   stdout = process.stdout,
+  writeSync = fs.writeSync,
   hardBackstopTimer = null,
   actions = {
     memoryInject: runMemoryInject,
@@ -233,6 +242,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
       action: () => actions.memoryInject(payload),
       writeStdout: true,
       stdout,
+      writeSync,
     });
 
     await runStep({
@@ -242,6 +252,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
       action: () => actions.c4SessionInit(payload),
       writeStdout: true,
       stdout,
+      writeSync,
     });
 
     const sideEffects = [
@@ -275,17 +286,6 @@ export async function runSessionStartOrchestrator(payload = {}, {
   }
 }
 
-/**
- * Numbered self-describing shard header. This is the fail-safe half of the
- * ordering design: a crashed shard leaves no trace in context at all (only a
- * transcript-level hook error), so a missing [k/N] number is the ONLY
- * in-context signal that a shard was lost. The header sits within the first
- * 2KB, so it survives the persisted-output preview if a budget is ever blown.
- */
-export function shardHeader({ position, total, name, waitNote = '' }) {
-  return `=== ZYLOS STARTUP CONTEXT [${position}/${total}] ${name}${waitNote ? ` (${waitNote})` : ''} ===`;
-}
-
 export function shardSpillPath(sessionId, shardName, { tmpdir = os.tmpdir() } = {}) {
   const cleaned = String(sessionId || 'nosession').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128);
   return path.join(tmpdir, SPILL_ROOT_NAME, cleaned, `${shardName}.txt`);
@@ -305,14 +305,14 @@ export function composeShardOutput({ header, body, budget, spillPath }) {
   }
 
   const notice = keptChars =>
-    `\n[shard output truncated: first ${keptChars} of ${trimmedBody.length} chars inline; full section saved to: ${spillPath}]`;
-  const worstOverhead = `${header}${notice(trimmedBody.length)}\n`;
+    `[shard output truncated: exceeds startup display limit; showing ${keptChars} of ${trimmedBody.length} chars. Read the full copy first: ${spillPath}]`;
+  const worstOverhead = `${header}\n${notice(trimmedBody.length)}\n\n`;
   const fit = fitToBudget(trimmedBody, {
-    maxChars: Math.max(0, budget.maxChars - (worstOverhead.length + 1)),
+    maxChars: Math.max(0, budget.maxChars - worstOverhead.length),
     maxTokens: Math.max(0, budget.maxTokens - estimateTokens(worstOverhead)),
   });
   return {
-    output: `${header}\n${fit.text}${notice(fit.text.length)}\n`,
+    output: `${header}\n${notice(fit.text.length)}\n${fit.text}\n`,
     truncated: true,
     fullBody: trimmedBody,
   };
@@ -434,7 +434,7 @@ export async function runSessionStartShard(name, payload = {}, {
       ...sequencerOptions,
     });
     waitExtra = `wait=${wait.ok ? 'ok' : 'timeout'}:${wait.waitedMs}`;
-    if (!wait.ok) waitNote = `predecessor "${predecessor.name}" not ready after ${wait.waitedMs}ms, continued`;
+    if (!wait.ok) waitNote = predecessorWaitNote(predecessor.name, wait.waitedMs);
   } else if (!sessionId) {
     console.error(`[session-start-orchestrator] shard "${name}": no session_id in hook payload; emitting without serialization`);
   }
@@ -527,7 +527,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   main().catch((error) => {
     console.error(`[session-start-orchestrator] fatal: ${error?.stack || error?.message || error}`);
     process.exitCode = 0;

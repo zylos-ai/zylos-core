@@ -7,6 +7,8 @@
     "--require-idle": { "takesValue": false },
     "--block-queue-until-idle": { "takesValue": false },
     "--json": { "takesValue": false },
-    "--content": { "takesValue": true }
+    "--content": { "takesValue": true },
+    "--session-group": { "takesValue": true },
+    "--core-source": { "takesValue": true }
   }
 }

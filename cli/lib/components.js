@@ -8,7 +8,12 @@ import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
 import { loadRegistry, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
-import { inspectLocalSource, resolveLocalPath } from './download.js';
+import { fetchLatestGitTag, isGitSourceSpecifier, parseGitSource } from './git-source.js';
+import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
+import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js';
+import { isLocalPathSpecifier } from './fs-utils.js';
+
+export { isLocalPathSpecifier };
 
 /**
  * Load installed components from components.json
@@ -25,14 +30,39 @@ export function loadComponents() {
 }
 
 /**
+ * The `source` to record in components.json after an install or upgrade succeeded: where the code now on this
+ * machine came from, not where the component was first installed from.
+ *
+ * `source` is what was asked for; `acquired` is what the download reports it actually fetched (`ref`, `refType`,
+ * `commit`). A GitHub record names the release tag or explicitly selected branch actually downloaded and the full
+ * commit id of the installed code. `commit` is null when the download cannot determine it.
+ *
+ * @param {object} source
+ * @param {{ ref?: string, refType?: 'tag'|'branch', commit?: string|null }} [acquired]
+ * @returns {object}
+ */
+export function recordedSource(source, acquired = {}) {
+  const commit = acquired.commit ?? null;
+  if (source?.type !== 'github-release') return { ...source, commit };
+  const refType = acquired.refType ?? source.refType;
+  const ref = acquired.ref ?? (source.refType === 'tag' ? releaseTag(source.ref) : source.ref);
+  return { type: source.type, repo: source.repo, ref, refType, commit };
+}
+
+/**
  * Save installed components to components.json
  */
 export function saveComponents(components) {
   fs.writeFileSync(COMPONENTS_FILE, JSON.stringify(components, null, 2));
 }
 
+export function formatComponentSourceError(message, code) {
+  if (code !== UPSTREAM_PRIVATE_REPO_UNREACHABLE) return message;
+  return `${message} You can also install the component from a local directory or archive.`;
+}
+
 /**
- * Resolve component target from a registry name, GitHub reference, or local path.
+ * Resolve a registry name, GitHub reference, Git repository, or local path.
  *
  * The returned `source` descriptor is intentionally independent from `add` so
  * the same descriptor can be persisted and consumed by a future upgrade flow.
@@ -45,6 +75,8 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
   if (file) {
     return resolveFileTarget(nameOrUrl, file);
   }
+
+  if (isGitSourceSpecifier(nameOrUrl)) return resolveGitTarget(nameOrUrl, branch);
 
   if (isLocalPathSpecifier(nameOrUrl)) {
     try {
@@ -90,7 +122,11 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     try {
       return { version: fetchLatestTag(repo) || null, fetchError: null };
     } catch (err) {
-      return { version: null, fetchError: err.message };
+      return {
+        version: null,
+        fetchError: formatComponentSourceError(err.message, err.code),
+        ...(err instanceof UpstreamPrivateRepoError ? { fetchErrorCode: err.code } : {}),
+      };
     }
   }
 
@@ -150,6 +186,38 @@ export async function loadTargetRegistryInfo(resolved) {
   return registry[resolved.name] || {};
 }
 
+async function resolveGitTarget(value, branch) {
+  let repository;
+  try {
+    repository = parseGitSource(value);
+  } catch (err) {
+    return { name: 'Git repository', resolutionError: err.message };
+  }
+  const { name, url } = repository;
+  let release;
+  let fetchError = null;
+  if (!branch) {
+    try {
+      release = await fetchLatestGitTag(url);
+    } catch (err) {
+      fetchError = err.message;
+    }
+  }
+  const ref = branch || release?.ref;
+  return {
+    name,
+    repo: null,
+    version: release?.version ?? null,
+    fetchError,
+    isThirdParty: true,
+    source: ref ? { type: 'git', url, ref, refType: branch ? 'branch' : 'tag' } : null,
+    sourceLabel: url,
+    sourceHeading: 'Repository:',
+    sourceReplyLabel: 'Repo',
+    installTarget: url,
+  };
+}
+
 function resolveGitHubTarget({
   name,
   repo,
@@ -169,6 +237,7 @@ function resolveGitHubTarget({
     repo,
     version: resolvedVersion,
     fetchError: tag.fetchError,
+    ...(tag.fetchErrorCode ? { fetchErrorCode: tag.fetchErrorCode } : {}),
     isThirdParty,
     source: ref ? {
       type: 'github-release',
@@ -265,19 +334,6 @@ function normalizeVersion(value) {
   if (value == null) return null;
   const version = String(value).trim().replace(/^v/, '');
   return version || null;
-}
-
-export function isLocalPathSpecifier(value) {
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(value)) return false;
-  return path.isAbsolute(value)
-    || value === '.'
-    || value === '..'
-    || value.startsWith(`.${path.sep}`)
-    || value.startsWith(`..${path.sep}`)
-    || value.startsWith('./')
-    || value.startsWith('../')
-    || value.startsWith('~/')
-    || /\.(?:tar\.gz|tgz)$/i.test(value);
 }
 
 function localFallbackName(value) {

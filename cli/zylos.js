@@ -6,6 +6,7 @@
  */
 
 import os from 'node:os';
+import { SUPPORTED_RUNTIMES } from './lib/runtime/descriptors.js';
 import { parseUpstreamArgs, prepareUpstreams, withUpstreamSnapshot, setUpstreamSource, clearUpstreamSource, upstreamStatus } from './lib/upstreams.js';
 import { commandExists } from './lib/shell-utils.js';
 import path from 'node:path';
@@ -20,11 +21,9 @@ import { upgradeComponent, uninstallComponent, infoComponent, listComponents, se
 import { addComponent } from './commands/add.js';
 import { initCommand } from './commands/init.js';
 import { configCommand } from './commands/config.js';
-import { attachCommand } from './commands/attach.js';
-import { doctorCommand } from './commands/doctor.js';
 import { shellCommand } from './commands/shell.js';
 import { recoveryCommand } from './commands/recovery.js';
-import { runtimeCommand } from './commands/runtime.js';
+import { authCommand } from './commands/auth.js';
 import { migrateInstructionsCommand } from './commands/migrate-instructions.js';
 
 const commands = {
@@ -32,10 +31,15 @@ const commands = {
   init: initCommand,
   upstream: upstreamCommand,
   config: configCommand,
-  attach: attachCommand,
-  doctor: doctorCommand,
+  dashboard: async (...args) => (await import('./commands/dashboard.js')).dashboardCommand(...args),
+  attach: async (...args) => (await import('./commands/attach.js')).attachCommand(...args),
+  doctor: async (...args) => (await import('./commands/doctor.js')).doctorCommand(...args),
   shell: shellCommand,
-  runtime: runtimeCommand,
+  runtime: async (...args) => (await import('./commands/runtime.js')).runtimeCommand(...args),
+  'session-mode': async (...args) => (await import('./commands/session-mode.js')).sessionModeCommand(...args),
+  auth: authCommand,
+  host: async (...args) => (await import('./commands/host.js')).hostCommand(...args),
+  group: async (...args) => (await import('./commands/group.js')).groupCommand(...args),
   recovery: recoveryCommand,
   'migrate-instructions': migrateInstructionsCommand,
   // Service management
@@ -77,11 +81,16 @@ async function main() {
   if (commands[command]) {
     const parsed = parseUpstreamArgs(args.slice(1));
     const help = parsed.args.some(arg => ['--help', '-h'].includes(arg));
-    const runtimeInstall = command === 'runtime' && ['claude', 'codex'].includes(parsed.args[0]) && !commandExists(parsed.args[0]);
-    const consumesUpstream = ['init', 'add', 'upgrade', 'search'].includes(command) || runtimeInstall;
+    const consumesUpstream = ['init', 'search'].includes(command);
     if (consumesUpstream && !help) {
       const prepared = await prepareUpstreams({ source: parsed.source });
       await withUpstreamSnapshot(prepared, () => commands[command](parsed.args));
+    } else if ((command === 'add' || command === 'upgrade') && !help) {
+      let prepared;
+      await commands[command](parsed.args, async fn => {
+        prepared ??= prepareUpstreams({ source: parsed.source });
+        return withUpstreamSnapshot(await prepared, fn);
+      });
     } else if (command === 'doctor') {
       await commands[command](parsed.args, parsed.source);
     } else if (command === 'upstream') {
@@ -137,15 +146,26 @@ Setup:
   upstream clear      Clear the saved source; retain trust, cache and profile files
   upstream refresh    Refresh the selected remote profile
                       --upstream-config <file|https-url|direct> (this command only, including init)
+  dashboard reset-password  Generate and show a new Dashboard password once
   config              Show all configuration
   config get <key>    Get a config value
   config set <key> <value>  Set a config value
+  config set language <code> Set the system notification language
+  config unset language      Restore legacy system notification wording
+  config unset alert_target  Remove the alert target (alerts go to Dashboard's Origin conversation)
+  config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
   attach              Attach to the Claude tmux session
   doctor              Diagnose and repair Zylos installation
-                      --check   Diagnose only, no repairs
+                      --check   Diagnose only, no repair run
+                                (an own .env is still set to 0600)
   shell               Interactive CLI mode (REPL)
-  runtime <name>      Switch agent runtime (claude|codex)
+  runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
   runtime status      Show currently configured runtime
+  session-mode switch <single|multi> [--json]  Begin a session mode switch
+  session-mode status [--json]  Read session mode and transition status
+  auth <name>         Authenticate a prepared runtime (Codex: --device-code)
+  group <kind>        Read or update group runtime/model configuration, or start a group
+  host <command>      Manage session hosting (attach, detach, list, allow, disallow)
   migrate-instructions  Analyze/migrate legacy mixed instructions (dry-run by default)
                       --apply  Create durable backup and activate split instructions
                       --user-content <file>  User-only content for conservative C-class migration
@@ -164,7 +184,7 @@ Component Management:
                       --check   Show component info without installing
                       --yes/-y  Skip confirmation prompts
   info <name>         Show component details (--json)
-  upgrade <name>      Upgrade a component (9-step pipeline)
+  upgrade <name|git-url|local-path>  Upgrade a component
   upgrade --all       Upgrade all components
   upgrade --self      Upgrade zylos-core itself
                       Default/--beta: stay within the installed major version

@@ -54,7 +54,7 @@ export function inspectLayout(db, name, supported, tables, { allowNew = false, s
     throw new Error(`${name}: invalid schema version ${version}; restore compatible code/data`);
   }
   if (version > supported) {
-    throw new Error(`${name}: schema version ${version} exceeds supported ${supported}; restore compatible code/data`);
+    throw Object.assign(new Error(`${name}: schema version ${version} exceeds supported ${supported}; restore compatible code/data`), {code:'SCHEMA_TOO_NEW'});
   }
   const objects = db.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
   const names = objects.filter(row => row.type === 'table').map(row => row.name);
@@ -328,18 +328,28 @@ export function migrateDatabase(db, owner, { allowNew = false, strict = true, al
       try { db.exec('ROLLBACK'); }
       catch (rollbackError) { error.rollbackError = rollbackError; }
     }
+    error.code ||= 'SCHEMA_MIGRATION_FAILED';
     throw error;
   }
   return owner.inspectSchema(db, options);
 }
 
+function databaseLabel(db) {
+  return db.name && db.name !== ':memory:' ? db.name : 'in-memory database';
+}
+
+// Ordinary openers only check. Migration of existing data belongs to the
+// upgrade transaction (snapshot, worker migration, readback); an ordinary
+// open may only build a missing or empty database at the current layout.
 export function guardDatabase(db, owner, { readonly = false } = {}) {
   readonly ||= db.readonly;
-  if (readonly) {
-    const { steps, target, ...current } = planDatabaseMigration(db, owner, { strict: false });
-    return current;
-  }
-  return migrateDatabase(db, owner, { allowNew: owner.supportsNewDatabase === true, strict: false });
+  const allowNew = !readonly && owner.supportsNewDatabase === true;
+  const { steps, target, ...current } = planDatabaseMigration(db, owner, { allowNew, strict: false });
+  if (!steps.length) return current;
+  if (current.empty && allowNew) return migrateDatabase(db, owner, { allowNew: true, strict: false });
+  throw Object.assign(new Error(`${databaseLabel(db)}: schema version ${current.version} is older than supported ${target} and was not migrated; run "zylos upgrade --self" to migrate it.`), {
+    code: 'SCHEMA_UPGRADE_REQUIRED', schemaVersion: current.version, supportedVersion: target,
+  });
 }
 
 export function preflightDatabase(Database, dbPath, owner, { allowMissing = false } = {}) {

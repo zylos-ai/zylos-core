@@ -11,14 +11,11 @@ Always loaded at session start via SessionStart hook.
 
 ## Size Guideline
 
-Target ≤8KB (warn threshold, reported as WARN by `memory-status.js`);
-hard budget 16KB. Pointer/index only, not prose. A healthy instance core
-is ~4-5KB — sustained growth past the warn threshold means narrative
-content is leaking in and the content rules below are being violated.
+Use the [startup display budget](memory-budget.md): both character and estimated-token limits apply, with an audit warning at 80% of either. Keep this file a pointer/index, not narrative prose. Review growth at warning or over-limit status. Writes are never blocked by the budget.
 
 ## Update Frequency
 
-When services or paths change. Not every sync cycle.
+Update the index when services or paths change.
 
 ## Sections
 
@@ -46,8 +43,8 @@ See `examples/references.md` for a full example.
 
 | Content class | Route to |
 |---------------|----------|
-| Version/upgrade history, breaking-change notes | `reference/decisions.md` |
-| Incident caveats, lessons learned | `reference/decisions.md` |
+| Version/upgrade history, breaking-change notes | `reference/decisions/` |
+| Incident caveats, lessons learned | `reference/decisions/` |
 | Entries for uninstalled/dead components | `archive/` |
 | Values already present in a config file | replace with a pointer |
 
@@ -60,5 +57,5 @@ See `examples/references.md` for a full example.
 3. Keep entries as terse pointers, not explanations. One line per entry;
    no narrative sentences attached to identifiers.
 4. Active IDs section is for IDs needed in current context only.
-5. Memory Sync audits this file against these rules on every sync
-   (see SKILL.md Sync Flow): violations are relocated, not left in place.
+5. When updating references, check this file against these rules
+   and move detail to its appropriate topic page.

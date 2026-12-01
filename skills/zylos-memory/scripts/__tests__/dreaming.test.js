@@ -1,0 +1,762 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { runDream } from '../dream.js';
+import { dreamLock } from '../dream-lock.js';
+import { createMemoryEditor } from '../memory-mcp-server.js';
+import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
+import { createPage, rebuild } from '../reference-index.js';
+import { parseDreamResult } from '../dream-results.js';
+import { ruleReviewMaterial } from '../dream-rule-review.js';
+import { DREAM_BATCH_BYTES, makeDreamBatches } from '../dream-history.js';
+import { instructionPaths } from '../../../../cli/lib/runtime/instruction-builder.js';
+import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/index.js';
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-tests-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  function write(relative, text) {
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
+  return { root, write, read: relative => fs.readFileSync(path.join(root, relative), 'utf8') };
+}
+
+const message = (id, content) => ({ id, content, direction: 'out', timestamp: '2026-11-23 00:00:00' });
+const raw = (group, rows) => ({ group, rows });
+const responses = groups => JSON.stringify({ groups: groups.map(group => ({ group, summary: `Summary of ${group}`, items: [] })) });
+const empty = { diary: '', rule_candidates: [], pages_changed: [], pages_created: [], skipped: [] };
+const ruleItem = (text, source, c4_ids) => ({ about: 'work', matter: 'Fixtures', facets: ['lesson'], reusable: true, from: 'owner', text, source, c4_ids });
+const ruleCandidate = (text, source, c4_ids) => ({ text, source, c4_ids, owner_stated: true, destination: 'rules' });
+const tidy = { merged: [], uncertain: [], read_not_merged: [], status_changes: [] };
+
+function fakeDatabase(conversations) {
+  const coverage = new Map(), checkpoints = [];
+  return { checkpoints, getDreamConversations: () => conversations.map(({ group, rows }) =>
+    raw(group, rows.filter(row => row.id > (coverage.get(group) ?? 0)))).filter(group => group.rows.length),
+  getCoverageEnd: group => coverage.get(group) ?? 0,
+  createCheckpoint: (group, end, summary, options) => { coverage.set(group, end); checkpoints.push({ group, end, summary, ...options }); } };
+}
+
+test('run records keep the stats contract on success and failure', async t => {
+  const extraction = JSON.stringify({ groups: [{ group: 'origin', summary: 'Summary',
+    items: [ruleItem('Today', 'C4 #1', [1])] }] });
+  const merge = JSON.stringify({ ...empty, pages_changed: ['existing.md'], pages_created: ['new.md'],
+    skipped: [{ item: 'diary', why: 'duplicate' }] });
+  const tools = { toolCalls: 2, toolResultBytes: 17, maxToolResultBytes: 11 };
+
+  for (const failed of [false, true]) {
+    const { root, read } = fixture(t);
+    await runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
+      database: () => fakeDatabase([raw('origin', [message(1, 'message')])]), send: () => {},
+      newModel: () => ({ stage, reportToolStats }) => {
+        if (stage === 'stage1') return extraction;
+        assert.equal(stage, 'stage2');
+        reportToolStats(tools);
+        if (failed) throw new Error('fixture model exited');
+        return merge;
+      },
+    });
+    const { status, stats } = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/run.json'));
+    assert.equal(status, failed ? 'failed' : 'ok');
+    const { calls, ...stages } = stats;
+    assert.equal(calls.length, failed ? 4 : 2);
+    assert.deepEqual(stages, {
+      stage1: { batches: 1, failedBatches: 0, extracted: 1 },
+      stage2: { pages_changed: failed ? 0 : 1, pages_created: failed ? 0 : 1, skipped: failed ? 0 : 1 },
+      tidy: { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 },
+    });
+    for (const { durationMs, ...call } of calls) {
+      assert.ok(Number.isInteger(durationMs) && durationMs >= 0);
+      if (call.stage === 'stage1') {
+        assert.deepEqual(call, { stage: 'stage1', ok: true, outputBytes: Buffer.byteLength(extraction),
+          toolCalls: 0, toolResultBytes: 0, maxToolResultBytes: 0 });
+      } else {
+        assert.deepEqual(call, { stage: 'stage2', ok: !failed,
+          outputBytes: failed ? 0 : Buffer.byteLength(merge), ...tools,
+          ...(failed ? { error: 'fixture model exited' } : {}) });
+      }
+    }
+    assert.equal(calls.filter(call => call.stage === 'stage1').length, 1);
+  }
+});
+
+test('cleaned batches preserve message order, split only oversized groups and pack small groups together', () => {
+  const signal = '<smart-mode>omit this</smart-mode><group-context>keep this</group-context>';
+  const { batches } = makeDreamBatches([
+    raw('origin', [message(1, 'a'.repeat(100 * 1024) + signal), message(2, 'b'.repeat(100 * 1024))]),
+    raw('chat:overflow', [message(5, 'e'.repeat(2 * DREAM_BATCH_BYTES))]),
+    raw('chat:small', [message(3, 'c'.repeat(20 * 1024))]),
+    raw('chat:short', [message(4, 'd'.repeat(30 * 1024))]),
+  ], '2026-11-23', 'Asia/Singapore');
+  assert.deepEqual(batches.map(batch => batch.groups.map(group => group.end)), [[1], [2], [null], [null], [5], [3, 4]]);
+  assert.deepEqual(batches.map(batch => batch.groups.map(group => group.ids)),
+    [[[1]], [[2]], [[5]], [[5]], [[5]], [[3], [4]]]);
+  assert.ok(batches.every(batch => Buffer.byteLength(batch.input) <= DREAM_BATCH_BYTES));
+  assert.match(batches[0].input, /2026-11-23 08:00 OUT/);
+  assert.match(batches[0].input, /<group-context>keep this<\/group-context>/);
+  assert.doesNotMatch(batches[0].input, /omit this/);
+});
+
+test('dream lock rejects a replaced or expired editor token and can take over a dead owner', async t => {
+  const { root, write, read } = fixture(t);
+  let now = Date.now() - 150_001, live = true;
+  const owner = dreamLock(root, { now: () => now, alive: () => live });
+  const token = await owner.acquire();
+  const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
+  write('memory/identity.md', 'Original');
+  assert.equal(await owner.acquire(), null);
+  now += 30_000;
+  await owner.heartbeat(token);
+  now += 120_001;
+  await assert.rejects(owner.guard(token, () => assert.fail('expired')), { code: 'TOKEN_MISMATCH' });
+  const second = await owner.acquire();
+  assert.notEqual(second, token);
+  assert.equal((await editor({ op: 'edit', path: 'identity.md', expected: 'Original', replacement: 'Changed' })).code, 'TOKEN_MISMATCH');
+  assert.equal(read('memory/identity.md'), 'Original');
+  live = false;
+  assert.notEqual(await owner.acquire(), null);
+});
+
+test('failed extraction blocks later merge input and coverage in that group, while invalid merge JSON commits the good batches', async t => {
+  const { root, read } = fixture(t);
+  const db = fakeDatabase([
+    raw('origin', [message(1, 'a'.repeat(100 * 1024)), message(2, 'b'.repeat(100 * 1024)), message(3, 'c'.repeat(100 * 1024))]),
+    raw('chat:peer', [message(4, 'd'.repeat(20 * 1024))]),
+  ]);
+  const inputs = [], notices = [];
+  const result = await runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
+    database: () => db, send: message => notices.push(message),
+    newModel: () => ({ stage, input, tools }) => {
+      inputs.push({ stage, input });
+      if (stage === 'stage2') {
+        assert.equal(tools, true);
+        assert.equal(db.checkpoints.length, 0);
+        return 'invalid merge result';
+      }
+      assert.equal(tools, false);
+      if (input.includes('(C4 #2)')) return '{';
+      if (input.includes('(C4 #3)')) return JSON.stringify({ groups: [{ group: 'origin', summary: 'Deferred origin batch', items: [] }] });
+      return responses([input.includes('## Group origin') ? 'origin' : 'chat:peer']);
+    },
+  });
+  assert.equal(result.failed, true);
+  const failed = inputs.filter(({ input }) => input.includes('(C4 #2)'));
+  assert.equal(failed.length, 3);
+  assert.ok(failed[1].input.startsWith(failed[0].input + '\n'));
+  assert.match(failed[1].input, /Validation error/);
+  const merges = inputs.filter(({ stage }) => stage === 'stage2');
+  assert.equal(merges.length, 1);
+  assert.match(merges[0].input, /Summary of origin/);
+  assert.match(merges[0].input, /Summary of chat:peer/);
+  assert.doesNotMatch(merges[0].input, /Deferred origin batch/);
+  assert.deepEqual(db.checkpoints.map(({ group, end }) => [group, end]), [['origin', 1], ['chat:peer', 4]]);
+  assert.deepEqual(db.getDreamConversations().map(group => group.rows.map(row => row.id)), [[2, 3]]);
+  assert.equal(read('activity-monitor/memory-dreaming/2026-11-22/invalid-stage2-response.txt'), 'invalid merge result');
+  assert.equal(fs.existsSync(path.join(root, 'memory/sessions/2026-11-22.md')), false);
+  assert.equal(notices.length, 1);
+});
+
+test('coverage never advances past an oversized message with a failed fragment', async t => {
+  const { root } = fixture(t);
+  const rows = [message(1, 'complete'), message(2, 'x'.repeat(DREAM_BATCH_BYTES) + 'final fragment'), message(3, 'later')];
+  const db = fakeDatabase([raw('origin', rows)]);
+  const result = await runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
+    database: () => db, send: () => {},
+    newModel: () => ({ stage, input }) => {
+      if (stage === 'stage2') return JSON.stringify(empty);
+      if (input.includes('final fragment')) throw new Error('failed extraction');
+      return responses(['origin']);
+    },
+  });
+  assert.equal(result.failedBatches.length, 1);
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  assert.deepEqual(db.getDreamConversations()[0].rows.map(row => row.id), [2, 3]);
+});
+
+test('merge process failure keeps all coverage and alerts once during consecutive failures', async t => {
+  const { root } = fixture(t);
+  const db = fakeDatabase([raw('origin', [message(1, 'message')])]);
+  const notices = [];
+  let calls = 0;
+  for (const date of ['2026-11-22', '2026-11-23', '2026-11-24']) {
+    const result = await runDream({ root, config: {}, date, timezone: 'Asia/Singapore',
+      database: () => db, send: message => notices.push(message),
+      newModel: () => ({ stage }) => {
+        if (stage === 'stage1') return responses(['origin']);
+        calls++;
+        assert.equal(stage, 'stage2');
+        throw new Error('failed inside model process');
+      },
+    });
+    assert.equal(result.failed, true);
+  }
+  assert.equal(calls, 9);
+  assert.equal(db.checkpoints.length, 0);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /two consecutive days/);
+});
+
+test('a completed dream queues the rule review for Origin and publishes the diary and repaired pages', async t => {
+  const { root, read, write } = fixture(t);
+  const db = fakeDatabase([raw('origin', [
+    message(96383, '<smart-mode>omit this</smart-mode>Owner message about fixtures'),
+    message(96384, 'Another source ' + '😀'.repeat(4000)),
+  ])]);
+  const relative = 'reference/projects/malformed.md';
+  const legacyLog = '# Work log\n\nLate entry after the previous snapshot.';
+  const diary = '# Day\n' + 'd'.repeat(25 * 1024);
+  const rules = [
+    ruleCandidate('Care for fixtures', 'Owner conversation', [96383]),
+    ruleCandidate('Keep fixtures small', 'Owner conversation', [96384]),
+  ];
+  const notices = [], controls = [];
+  let repaired = 0;
+  const result = await runDream({ root, config: { alert_target: ' telegram : fixture:owner ' }, date: '2026-12-01', timezone: 'Asia/Singapore',
+    database: () => db, send: message => notices.push(message),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => async ({ stage, page, instructions, input, token }) => {
+      if (stage === 'stage1') {
+        assert.match(input, /^Day: 2026-11-30 \(Asia\/Singapore\)/);
+        return JSON.stringify({ groups: [{ group: 'origin', summary: 'Owner rules', items:
+          rules.map(({ text, source, c4_ids }) => ruleItem(text, source, c4_ids)) }] });
+      }
+      if (stage === 'stage2') {
+        assert.equal(instructions.includes(token) || input.includes(token), false, 'stage two prompts omit the lease token');
+        assert.match(input, /^Date: 2026-11-30\n/);
+        assert.match(input, /c4_ids: \[96383\]/);
+        assert.match(input, /c4_ids: \[96384\]/);
+        write('memory/' + relative, pageText('Broken', 'done', '2026-11-21'));
+        write('memory/sessions/2026-11-30.md', legacyLog);
+        return JSON.stringify({ ...empty, diary, rule_candidates: rules });
+      }
+      assert.equal(stage, 'repair');
+      assert.equal(page, relative);
+      assert.match(input, /Invalid Status "done"/);
+      const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_PAGE: page, ZYLOS_MEMORY_DREAM_TOKEN: token });
+      const response = await edit({ op: 'edit', path: page, expected: '** done', replacement: '** completed' });
+      assert.equal(response.ok, true);
+      repaired++;
+      return 'repaired';
+    },
+  });
+  assert.equal(result.failed, false);
+  assert.equal(repaired, 1);
+  assert.equal(db.getCoverageEnd('origin'), 96384);
+  assert.equal(read('memory/sessions/2026-11-30.md'), `${legacyLog}\n\n${diary}`);
+  assert.equal(notices.length, 0);
+  assert.equal(controls.length, 1);
+  const materialPath = 'activity-monitor/memory-dreaming/2026-11-30/rule-review.json';
+  assert.deepEqual(controls[0].slice(0, 2), ['enqueue', '--content']);
+  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 personality/);
+  assert.ok(controls[0][2].includes(path.join(root, materialPath)));
+  assert.match(controls[0][2], /zylos-memory/);
+  assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
+  const { askOwnerVia, candidates } = JSON.parse(read(materialPath));
+  assert.deepEqual(askOwnerVia, { channel: 'telegram', endpoint: 'fixture:owner' });
+  const route = { root, candidates: rules, extracted: [], conversations: [] };
+  assert.equal(ruleReviewMaterial(route).askOwnerVia, null);
+  assert.deepEqual(ruleReviewMaterial({ ...route, alertTarget: 'default' }).askOwnerVia,
+    { channel: 'dashboard', endpoint: 'origin' });
+  const [first, second] = candidates;
+  assert.equal(first.text, rules[0].text);
+  assert.equal(first.source, rules[0].source);
+  assert.equal(first.owner_stated, true);
+  assert.equal(first.destination, 'memory/ZYLOS.md or memory/session-groups/origin/rules.md');
+  assert.deepEqual(first.c4_ids, [96383]);
+  assert.deepEqual(first.originalMessages, [
+    { id: 96383, group: 'origin', direction: 'out', text: 'Owner message about fixtures', truncated: false },
+  ]);
+  assert.equal(Object.hasOwn(first, 'matchingRuleLines'), false);
+  assert.equal(second.text, rules[1].text);
+  assert.equal(second.originalMessages[0].id, 96384);
+  assert.equal(second.originalMessages[0].truncated, true);
+  assert.equal([...second.originalMessages[0].text].length, 4000);
+  assert.equal(Object.hasOwn(second, 'matchingRuleLines'), false);
+});
+
+test('rule citations require integer arrays and are restricted to the extracted group input', t => {
+  const { root } = fixture(t);
+  const entry = ruleItem('Care for fixtures', 'Owner conversation', [1, 2, 999]);
+  const groups = [{ group: 'origin', summary: 'Rule', items: [entry] },
+    { group: 'chat:peer', summary: 'Other conversation', items: [] }];
+  const batch = [{ group: 'origin', ids: [1] }, { group: 'chat:peer', ids: [2] }];
+  const candidate = ruleCandidate(entry.text, entry.source, [1, 2, 999]);
+  const merge = value => JSON.stringify({ ...empty, rule_candidates: [value] });
+  assert.throws(() => parseDreamResult('stage1', JSON.stringify({ groups: [
+    { ...groups[0], items: [{ ...entry, c4_ids: undefined }] }, groups[1],
+  ] }), batch), /c4_ids/);
+  assert.throws(() => parseDreamResult('stage2', merge({ ...candidate, c4_ids: undefined })), /c4_ids/);
+  assert.throws(() => parseDreamResult('stage2', merge({ ...candidate, c4_ids: [1.5] })), /integer/);
+  const extracted = parseDreamResult('stage1', JSON.stringify({ groups }), batch).groups;
+  assert.deepEqual(extracted[0].items[0].c4_ids, [1]);
+  const { rule_candidates } = parseDreamResult('stage2', merge(candidate));
+  const other = { id: 2, get content() { assert.fail('read a message from another group'); } };
+  const { candidates: [review] } = ruleReviewMaterial({ root, candidates: rule_candidates, extracted,
+    conversations: [raw('origin', [message(1, 'Allowed evidence')]), raw('chat:peer', [other])],
+  });
+  assert.deepEqual(review.c4_ids, [1]);
+  assert.equal(review.originalMessages[0].text, 'Allowed evidence');
+  assert.equal(review.sourceNote, 'Original message unavailable');
+});
+
+test('system notices advance coverage without reaching models or prompting a same-date rerun', async t => {
+  const { root } = fixture(t);
+  const systemNotice = id => ({ ...message(id, 'system-only text'), delivery_action: 'system_notice' });
+  const rows = [message(1, 'first'), systemNotice(2)];
+  const db = fakeDatabase([raw('origin', rows), raw('chat:notice-only', [systemNotice(3)])]);
+  const notices = [];
+  let calls = 0;
+  const launch = () => runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
+    database: () => db, send: text => notices.push(text),
+    newModel: () => ({ stage, input }) => {
+      calls++;
+      if (stage === 'stage1') {
+        assert.match(input, /\(C4 #1\)/);
+        assert.doesNotMatch(input, /system-only text|\(C4 #[23]\)|chat:notice-only/);
+      }
+      return stage === 'stage1' ? responses(['origin']) : JSON.stringify(empty);
+    },
+  });
+  assert.equal((await launch()).failed, false);
+  rows.push(message(4, 'later delivery'));
+  assert.equal((await launch()).skipped, 'already attempted');
+  assert.equal(calls, 2);
+  assert.equal(notices.length, 0);
+  assert.equal(db.getCoverageEnd('origin'), 2);
+  assert.deepEqual(db.checkpoints.find(({ group }) => group === 'chat:notice-only'),
+    { group: 'chat:notice-only', end: 3, summary: null, noContent: true });
+});
+
+function pageText(title, status, date, key = 'Shared Key', body = 'Body') {
+  return `# ${title}\n<!-- zylos:entry kind=projects -->\n- **Status:** ${status}\n- **Updated:** ${date}\n- **Keys:** ${key}\n\n## Current\n${body}\n`;
+}
+
+test('candidate search ranks shared identifiers by rarity and ignores ordinary numbers', () => {
+  const pages = Array.from({ length: 6 }, (_, index) => ({
+    relative: `page-${index}.md`,
+    text: '# Page\n\nZYLO-397 beta.17 2442 8ed23d0 v0.8.2',
+  }));
+  pages.push({ relative: 'rare.md', text: '# Page\n\n#1638' });
+  pages.push({ relative: 'numbers.md', text: '# Page\n\n2026-11-28 11:30 2 24 v2 5m 24h' });
+  const search = candidatePages(pages);
+  assert.deepEqual(search({
+    matter: '#1638 ZYLO-397',
+    text: 'beta.17 2442 8ed23d0 2026-11-28 11:30 2 24 v2 5m 24h',
+    source: 'v0.8.2',
+  }), [
+    'rare.md (#1638)',
+    'page-0.md (zylo 397, beta.17, 2442, 8ed23d0, v0.8.2)',
+    'page-1.md (zylo 397, beta.17, 2442, 8ed23d0, v0.8.2)',
+    'page-2.md (zylo 397, beta.17, 2442, 8ed23d0, v0.8.2)',
+  ]);
+});
+
+test('weekly tidy reviews once, archives by refreshed status, then condenses each large page in its own call', async t => {
+  const { root, read } = fixture(t);
+  const ref = name => `reference/projects/${name}.md`;
+  const add = (name, status, date, key, text) => createPage(root, ref(name), pageText(name, status, date, key, text));
+  add('keep', 'active', '2026-11-01', 'unique pair', 'keep');
+  add('duplicate', 'active', '2026-11-01', 'unique pair', 'x'.repeat(40 * 1024));
+  add('stale', 'active', '2026-10-13');
+  add('still-active', 'active', '2026-10-13', 'ongoing');
+  add('finished', 'completed', '2026-10-22');
+  add('recent', 'completed', '2026-10-24');
+  for (const [index, name] of ['large-0', 'large-1', 'large-2', 'large-3'].entries()) {
+    add(name, 'active', '2026-11-20', name, `## 当前状况\n${'y'.repeat(25 * 1024 + index * 1000)}`);
+  }
+  rebuild(root);
+  const reviews = [], condensed = [];
+  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [],
+    call: async input => {
+      reviews.push(input);
+      assert.doesNotMatch(input, /## Large pages/);
+      assert.match(input, /reference\/projects\/stale\.md \(Updated 2026-10-13\)/);
+      assert.match(input, /reference\/projects\/still-active\.md \(Updated 2026-10-13\)/);
+      assert.match(input, /duplicate\.md and reference\/projects\/keep\.md/);
+      const file = path.join(root, 'memory', ref('stale'));
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** completed'));
+      return { ...tidy, merged: [{ keep: ref('keep'), archive: ref('duplicate'), why: 'Same matter' }] };
+    },
+    condense: async (input, check) => {
+      const file = input.match(/^Page: (\S+)$/m)[1];
+      condensed.push(file);
+      assert.equal(read(`memory/archive/dreaming/2026-11-22/${file}`), read(`memory/${file}`));
+      assert.match(input, /## Header \(kept as is by the script\)\n# large-\d\n<!-- zylos:entry/);
+      assert.throws(() => check(`## Current\n${'z'.repeat(PAGE_SOFT_LIMIT)}`));
+      if (file === ref('large-2')) throw new Error('Dream model call timed out');
+      if (file === ref('large-1')) fs.appendFileSync(path.join(root, 'memory', file), 'live edit\n');
+      return check(`## Current\nCondensed ${file}`);
+    },
+  });
+  assert.equal(reviews.length, 1);
+  assert.deepEqual(condensed, ['large-3', 'large-2', 'large-1', 'large-0'].map(ref));
+  assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref('large-2'), ref('large-1')]);
+  for (const name of ['large-3', 'large-0']) {
+    assert.equal(read(`memory/${ref(name)}`), `${pageText(name, 'active', '2026-11-20', name, '').split('\n\n')[0]}\n\n## Current\nCondensed ${ref(name)}\n`);
+  }
+  assert.match(read(`memory/${ref('large-1')}`), /live edit/);
+  assert.match(read('memory/reference/projects/archive/duplicate.md'), /Merged into: reference\/projects\/keep\.md/);
+  for (const file of ['stale', 'finished']) assert.match(read(`memory/reference/projects/archive/${file}.md`), /Status:\*\* completed/);
+  assert.match(read('memory/reference/projects/INDEX.md'), /recent\.md/);
+  assert.match(read('memory/reference/projects/still-active.md'), /Status:\*\* active/);
+});
+
+test('a body too long for one call is condensed from notes on parts cut at entry starts, again while the notes are too long', async t => {
+  const { root, read } = fixture(t);
+  const ref = 'reference/projects/huge.md';
+  const entries = Array.from({ length: 300 }, (_, index) => `- 2026-11-${String(index % 28 + 1).padStart(2, '0')} entry ${index}\n  ${'w'.repeat(700)}`);
+  const body = `## 当前状况\nold\n\n## 未完成\n${entries.join('\n')}`;
+  createPage(root, ref, pageText('huge', 'active', '2026-11-20', 'huge', body));
+  rebuild(root);
+  const rounds = [[]];
+  let final;
+  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
+    condense: async (input, check) => {
+      const part = input.match(/^## (Body|Notes) part (\d+) of (\d+)\n([\s\S]*)$/m);
+      if (!part) { final = input; return check('## Current\nFrom notes'); }
+      assert.ok(Buffer.byteLength(part[4]) <= 120 * 1024);
+      if (part[2] === '1' && rounds.at(-1).length) rounds.push([]);
+      assert.equal(part[1], rounds.length === 1 ? 'Body' : 'Notes');
+      rounds.at(-1).push(part[4]);
+      // First-round notes are over their target (the notes together exceed one call's input) and are still accepted.
+      return check(rounds.length === 1 ? `## Notes ${part[2]}\n${'- n\n'.repeat(20000)}` : `## Notes\nround 2 notes ${part[2]}`);
+    },
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(rounds.length, 2);
+  assert.ok(rounds[0].length > 1);
+  assert.equal(rounds[0].join('\n'), read(`memory/archive/dreaming/2026-11-22/${ref}`).split(/\r?\n[ \t]*\r?\n/).slice(1).join('\n\n'));
+  assert.ok(rounds[0].slice(1).every(part => part.startsWith('- 2026-11-')));
+  assert.match(rounds[1].join('\n'), /^### Notes on part 1 of 2\n\n## Notes 1\n[\s\S]*\n### Notes on part 2 of 2\n\n## Notes 2\n/);
+  assert.match(final, new RegExp(rounds[1].map((_, index) => `### Notes on part ${index + 1} of ${rounds[1].length}\n\n## Notes\nround 2 notes ${index + 1}`).join('\n\n')));
+  assert.doesNotMatch(final, /entry 0|- n\n/);
+  assert.match(read(`memory/${ref}`), /\n\n## Current\nFrom notes\n$/);
+});
+
+test('notes that do not shorten the text stop condensing the page and leave it unchanged', async t => {
+  const { root, read } = fixture(t);
+  const ref = 'reference/projects/huge.md';
+  const entries = Array.from({ length: 300 }, (_, index) => `- 2026-11-01 entry ${index}\n  ${'w'.repeat(700)}`);
+  createPage(root, ref, pageText('huge', 'active', '2026-11-20', 'huge', `## 未完成\n${entries.join('\n')}`));
+  rebuild(root);
+  const original = read(`memory/${ref}`);
+  const labels = [];
+  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
+    condense: async (input, check) => {
+      const part = input.match(/^## (Body|Notes|Notes on the body)\b.*\n([\s\S]*)$/m);
+      labels.push(part[1]);
+      // Bounds the run if a second round were wrongly started; the assertion below then fails.
+      if (part[1] !== 'Body') throw new Error('unexpected call');
+      return check(`## Notes\n${part[2]}`);
+    },
+  });
+  assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref]);
+  assert.ok(labels.length > 1);
+  assert.ok(labels.every(label => label === 'Body'));
+  assert.equal(read(`memory/${ref}`), original);
+});
+
+test('first-stage schema accepts work, agent and owner items and rejects missing fields or facets', () => {
+  const work = ruleItem('Check the final fixture', 'C4 #1', [1, 2]);
+  const agent = { about: 'agent', matter: '', error_type: 'Verify writes', from: 'other',
+    text: '“Read it back” — skipped verification', source: 'C4 #1' };
+  const owner = { about: 'owner', matter: '', text: 'Verify writes — “read it back”', source: 'C4 #1' };
+  const groups = [{ group: 'origin', ids: [1] }];
+  const parse = items => parseDreamResult('stage1', JSON.stringify({ groups: [
+    { group: 'origin', summary: 'Verified a fixture', items },
+  ] }), groups).groups[0].items;
+  assert.deepEqual(parse([work, agent, owner]), [{ ...work, c4_ids: [1] }, agent, owner]);
+  assert.throws(() => parse([{ ...work, facets: [] }]), /facets.*must not be empty/);
+  assert.throws(() => parse([{ ...work, reusable: undefined }]), /reusable/);
+  assert.throws(() => parse([{ ...agent, error_type: undefined }]), /error_type/);
+  assert.throws(() => parse([{ ...owner, source: undefined }]), /source/);
+});
+
+test('stage two receives reusable work lessons and the full text of available rule files', t => {
+  const { root, write } = fixture(t);
+  const lesson = { ...ruleItem('Check the final fixture', 'C4 #1', [1]), from: 'other' };
+  const entries = [{ group: 'origin', summary: 'Verified a fixture', items: [lesson] }];
+  const input = stageTwoInput(root, '2026-11-27', entries);
+  assert.match(input, /^- \[project\] Fixtures: Check the final fixture \(C4 #1\)$/m);
+  assert.match(input, /^- \[rule, from=other\] Fixtures: Check the final fixture \(C4 #1\) c4_ids: \[1\]$/m);
+  assert.doesNotMatch(input, /## Existing rules|ZYLOS\.md/);
+
+  const files = {
+    'memory/ZYLOS.md': 'Global rule heading\n\n- Check fixture scope.\n- Keep the source.  \n',
+    'memory/session-groups/origin/rules.md': 'Origin rules\n\n- Check local fixture paths.\n',
+    'memory/session-groups/chat:peer/rules.md': 'Peer rules\n\n- Check peer fixtures.\n',
+  };
+  for (const [file, content] of Object.entries(files)) write(file, content);
+  write('memory/session-groups/chat:unconfigured/handoff.md', 'A handoff outside the rules.');
+  write('memory/reference/preferences.md', 'A preference to search through memory tools.');
+  const withRules = stageTwoInput(root, '2026-11-27', entries);
+  assert.ok(withRules.includes('## Existing rules'));
+  for (const [file, content] of Object.entries(files)) {
+    assert.ok(withRules.includes(`### ${file}\n${content}`), file);
+  }
+  assert.doesNotMatch(withRules, /chat:unconfigured|A handoff outside the rules|A preference to search/);
+});
+
+test('corrections commit after coverage, prune older dates and review types observed on a new second date', async t => {
+  const { root, read, write } = fixture(t);
+  const ledger = 'memory/reference/corrections.jsonl';
+  const patterns = 'users/howard/thinking-patterns.md';
+  const recurring = { type: 'Verify writes', date: '2026-11-25', text: '“Read it back”', source: 'C4 #91' };
+  const expired = { ...recurring, type: 'Expired', date: '2026-09-27' };
+  const boundary = { ...recurring, type: 'Boundary', date: '2026-09-28' };
+  const sameDate = { ...recurring, type: 'Existing dates', date: '2026-11-27' };
+  const earlierDate = { ...sameDate, date: '2026-11-24' };
+  const prior = [recurring, expired, boundary, earlierDate, sameDate].map(record => JSON.stringify(record) + '\n').join('');
+  write(ledger, prior);
+  write('memory/references.md', '## Active IDs\n- Owner: Howard (fixture owner)\n');
+  const correction = { about: 'agent', matter: '', error_type: recurring.type, from: 'owner',
+    text: '“Check the published version” — reported before verifying', source: 'C4 #1' };
+  const single = { ...correction, error_type: 'Use precise dates' };
+  const alreadyCountedDate = { ...correction, error_type: sameDate.type };
+  const db = fakeDatabase([raw('origin', [message(1, 'Correction fixture')])]);
+  const checkpoint = db.createCheckpoint;
+  db.createCheckpoint = (...args) => {
+    assert.equal(read(ledger), prior, 'coverage advances before the ledger is replaced');
+    return checkpoint(...args);
+  };
+  const controls = [], notices = [];
+  const launch = (date, merge) => runDream({ root, config: { memory_tidy_weekday: 2 }, date, timezone: 'Asia/Singapore',
+    database: () => db, send: text => notices.push(text),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => ({ stage, token }) => stage === 'stage1' ? JSON.stringify({ groups: [
+      { group: 'origin', summary: 'Correction fixture', items: [correction, single, single, alreadyCountedDate] },
+    ] }) : merge(token),
+  });
+  const failed = await launch('2026-11-27', () => { throw new Error('Stage two failed'); });
+  assert.equal(failed.failed, true);
+  assert.equal(db.getCoverageEnd('origin'), 0);
+  assert.equal(read(ledger), prior);
+  assert.equal(controls.length, 0);
+
+  const originalPatterns = [
+    '## 1. Read the actual output', '', 'Existing body.', '',
+    '## 2. Historical entry', '', '**Reinforced (Day 2)**: Old problem.', '',
+    '**Related patterns:**', '- #800 (Old dangling reference)', '',
+  ].join('\n');
+  write('memory/' + patterns, originalPatterns);
+  const recovered = await launch('2026-11-28', async token => {
+    const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
+    const edit = (expected, replacement) => editor({ op: 'edit', path: patterns, expected, replacement });
+    const malformed = '- **Reinforced (2026-11-27, Day 2)**: Added evidence.';
+    assert.equal((await edit('Existing body.', 'Existing body.\n\n' + malformed)).ok, true);
+    const anchor = '- #800 (Old dangling reference)\n';
+    const newEntry = [
+      '## 3. Verify writes— 「read it back」', '', '**Reinforcing event**: New evidence.', '',
+      '**Related patterns:**', '- #999 (Missing entry) — applies here',
+      '- Connects to Historical entry', '- See other branches', '- Read the actual output — similar',
+      '- #1 (Read the actual output) — supports this method', '- Whitelist over blacklist',
+      '- Contrast with accepting the narrower fix', '- Contrasts with settling for a workaround',
+      '- See Issue #687 and PR #12', '',
+    ].join('\n');
+    assert.equal((await edit(anchor, anchor + '\n' + newEntry)).ok, true);
+    assert.equal(read('memory/' + patterns), originalPatterns.replace('Existing body.', 'Existing body.\n\n' + malformed)
+      + '\n' + newEntry);
+    return 'invalid stage-two JSON after tool edits';
+  });
+  assert.equal(recovered.failed, false);
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  const dated = ({ error_type: type, text, source }) => ({ type, date: '2026-11-27', text, source });
+  assert.deepEqual(read(ledger).trim().split('\n').map(line => JSON.parse(line)),
+    [boundary, earlierDate, sameDate, dated(single), dated(alreadyCountedDate)]);
+  assert.equal(controls.length, 1);
+  const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/rule-review.json'));
+  assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);
+  assert.deepEqual(material.candidates, []);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0], [
+    '记忆做梦更新了你的思维模式。',
+    'Memory dreaming updated your thinking patterns.',
+    'Added: 3. Verify writes— 「read it back」',
+    'Format check: 2 Reinforced header off format (#1, #3); 3 Related reference without #N (#3); 1 dangling reference (#3)',
+  ].join('\n'));
+  assert.match(notices[1], /invalid second-stage result/);
+});
+
+test('review approval setting selects the instructions and owner routing fields', async t => {
+  for (const skip of [undefined, false, true]) {
+    const { root, read } = fixture(t);
+    const controls = [];
+    const rule = ruleItem('Check the final fixture', 'C4 #1', [1]);
+    const config = { alert_target: 'telegram:fixture-owner' };
+    if (skip !== undefined) config.memory_dream_skip_owner_approval = skip;
+    const result = await runDream({ root, config, date: '2026-11-23', timezone: 'Asia/Singapore',
+      database: () => fakeDatabase([raw('origin', [message(1, rule.text)])]), send: () => {},
+      enqueue: args => { controls.push(args); return { ok: true }; },
+      newModel: () => ({ stage }) => stage === 'stage1' ? JSON.stringify({ groups: [
+        { group: 'origin', summary: 'Reusable rule fixture', items: [rule] },
+      ] }) : JSON.stringify({ ...empty, rule_candidates: [ruleCandidate(rule.text, rule.source, rule.c4_ids)] }),
+    });
+    assert.equal(result.failed, false);
+    assert.equal(controls.length, 1);
+    const instructions = skip ? 'dream-review-automatic.md' : 'dream-rule-review.md';
+    assert.ok(controls[0][2].includes(`references/${instructions}`));
+    const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/rule-review.json'));
+    const route = { channel: 'telegram', endpoint: 'fixture-owner' };
+    assert.deepEqual(material.askOwnerVia, skip ? undefined : route);
+    assert.deepEqual(material.notifyOwnerVia, skip ? route : undefined);
+  }
+});
+
+const cleanupRows = [
+  { category: 'duplicate', original: '- Verify fixture scope.', replacement: '',
+    reason: 'Keep the matching rule in the system instructions.', owner_prediction: 'Approve because the system rule covers it.' },
+  { category: 'superseded', original: '- Check the fixture migration by November 1.', replacement: '',
+    reason: 'References record fixture migration completion on November 1.', owner_prediction: 'Approve because the migration is done.' },
+  { category: 'shorten', original: '- Always check the final file by reading it back. (C4 #1)',
+    replacement: '- Read back the final file. (C4 #1)', reason: 'The shorter text preserves the check and source.',
+    owner_prediction: 'Approve because the verification stays required.' },
+];
+
+function weeklyFixture(t) {
+  const { root, read, write } = fixture(t);
+  const pathsFor = runtime => instructionPaths(runtime, { zylosDir: root });
+  const defaultSystem = pathsFor(DEFAULT_RUNTIME).systemPath;
+  const runtime = SUPPORTED_RUNTIMES.find(id => pathsFor(id).systemPath !== defaultSystem);
+  const { userPath, systemPath, markerPath } = pathsFor(runtime);
+  const relative = file => path.relative(root, file);
+  const destination = relative(userPath);
+  const rules = '# Global rules\n\n' + cleanupRows.map(row => row.original).join('\n') + '\n';
+  const docs = {
+    [destination]: rules,
+    [relative(systemPath)]: '# Systems\n\n- Verify fixture scope.\n',
+    'memory/identity.md': '# Identity\n\nI am Fixture.\n',
+    'memory/references.md': '# References\n\nFixture migration completed on November 1.\n',
+  };
+  for (const [file, body] of Object.entries(docs)) write(file, body);
+  write(relative(markerPath), '{}');
+  write(relative(defaultSystem), 'Wrong system instruction fixture');
+  write('memory/session-groups/origin/rules.md', 'Excluded group rule fixture');
+  const calls = [], controls = [], notices = [];
+  const run = ({ date = '2026-11-22', config = {}, db = fakeDatabase([]),
+    model = ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: cleanupRows } : tidy),
+  } = {}) => runDream({
+    root, config: { runtime, ...config }, date, timezone: 'Asia/Singapore', database: () => db,
+    send: notice => notices.push(notice),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => options => { calls.push(options); return model(options); },
+  });
+  const materialPath = (date = '2026-11-21') => `activity-monitor/memory-dreaming/${date}/rule-review.json`;
+  return {
+    root, read, write, run, calls, controls, notices, destination, docs, rules, materialPath: materialPath(),
+    material: date => JSON.parse(read(materialPath(date))),
+  };
+}
+
+test('weekly cleanup reviews the full current instructions without tools or group rules, even without new conversations', async t => {
+  const fx = weeklyFixture(t);
+  assert.equal((await fx.run()).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  const [cleanup] = fx.calls;
+  assert.equal(cleanup.tools, false);
+  for (const [file, body] of Object.entries(fx.docs)) {
+    assert.ok(cleanup.input.includes(`### ${file}\n${body}`), file);
+    assert.equal(fx.read(file), body);
+  }
+  assert.doesNotMatch(cleanup.input, /rules\.md|Excluded group rule fixture|Wrong system instruction fixture/);
+  assert.deepEqual(fx.material(), {
+    askOwnerVia: null,
+    candidates: [],
+    personality_candidates: [],
+    cleanup_candidates: cleanupRows.map(row => ({ ...row, destination: fx.destination })),
+  });
+  assert.equal(fx.controls.length, 1);
+  assert.match(fx.controls[0][2], /3 global rule cleanup suggestion\(s\).*references\/dream-rule-review\.md/);
+
+  assert.equal((await fx.run({ date: '2026-11-29' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy', 'ruleCleanup', 'tidy']);
+  assert.equal(fx.controls.length, 2);
+  assert.equal(fx.read(fx.destination), fx.rules);
+});
+
+test('global rule cleanup makes no model call on a non-tidy date', async t => {
+  const fx = weeklyFixture(t);
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls, []);
+  assert.deepEqual(fx.controls, []);
+});
+
+test('weekly cleanup and new rule candidates share one control, with deletion approval in automatic mode', async t => {
+  const fx = weeklyFixture(t);
+  const config = { memory_dream_skip_owner_approval: true, alert_target: 'telegram:fixture-owner' };
+  const rule = ruleItem('Check fixture coverage', 'C4 #1', [1]);
+  const candidate = ruleCandidate(rule.text, rule.source, rule.c4_ids);
+  const db = fakeDatabase([raw('origin', [message(1, rule.text)])]);
+  await fx.run({ config, db, model: ({ stage }) => JSON.stringify({
+    stage1: { groups: [{ group: 'origin', summary: 'Reusable rule', items: [rule] }] },
+    stage2: { ...empty, rule_candidates: [candidate] },
+    ruleCleanup: { cleanup_candidates: cleanupRows },
+    tidy,
+  }[stage]) });
+  assert.equal(fx.controls.length, 1);
+  assert.match(fx.controls[0][2], /references\/dream-review-automatic\.md/);
+  const material = fx.material();
+  const route = { channel: 'telegram', endpoint: 'fixture-owner' };
+  assert.deepEqual(material.askOwnerVia, route);
+  assert.deepEqual(material.notifyOwnerVia, route);
+  assert.equal(material.candidates.length, 1);
+  assert.equal(material.candidates[0].destination, `${fx.destination} or memory/session-groups/origin/rules.md`);
+  assert.equal(material.cleanup_candidates.length, 3);
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  assert.equal(fx.read(fx.destination), fx.rules);
+
+  await fx.run({ date: '2026-11-29', config,
+    model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [cleanupRows[2]] } : tidy),
+  });
+  assert.equal(fx.controls.length, 2);
+  const shorteningOnly = fx.material('2026-11-28');
+  assert.equal(Object.hasOwn(shorteningOnly, 'askOwnerVia'), false);
+  assert.deepEqual(shorteningOnly.notifyOwnerVia, route);
+  assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
+});
+
+test('failed global rule review warns once and reference tidy still archives completed work', async t => {
+  const fx = weeklyFixture(t);
+  const archived = 'reference/projects/finished.md';
+  fx.write('memory/' + archived, [
+    '# Finished project', '<!-- zylos:entry kind=projects -->', '- **Status:** completed',
+    '- **Updated:** 2026-10-01', '', 'Fixture project finished.', '',
+  ].join('\n'));
+  rebuild(fx.root);
+  const result = await fx.run({ model: ({ stage }) => {
+    if (stage === 'ruleCleanup') throw new Error('Fixture model unavailable');
+    return JSON.stringify(tidy);
+  } });
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.warnings, ['Weekly global rule review could not finish: Fixture model unavailable']);
+  assert.equal(fx.notices.length, 1);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  assert.equal(fs.existsSync(path.join(fx.root, 'memory', archived)), false);
+  assert.match(fx.read('memory/reference/projects/archive/finished.md'), /Fixture project finished/);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.equal(fx.read(fx.destination), fx.rules);
+});
+
+test('an empty weekly cleanup result creates no review material or control', async t => {
+  const fx = weeklyFixture(t);
+  const result = await fx.run({
+    model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy),
+  });
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+});
+
+test('cleanup output requires deletion and shortening rows to have matching edit semantics', () => {
+  const parse = row => parseDreamResult('ruleCleanup', JSON.stringify({ cleanup_candidates: [row] }));
+  assert.throws(() => parse({ ...cleanupRows[0], replacement: 'A replacement' }), /empty deletion replacement/);
+  assert.throws(() => parse({ ...cleanupRows[2], replacement: '  ' }), /shorter nonempty rewrite/);
+  assert.throws(() => parse({ ...cleanupRows[2], replacement: cleanupRows[2].original }), /shorter nonempty rewrite/);
+  assert.throws(() => parse({ ...cleanupRows[2], owner_prediction: '' }), /owner_prediction.*invalid length/);
+});

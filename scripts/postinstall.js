@@ -1,15 +1,14 @@
+import { writeCorePackageLocation } from '../cli/lib/core-package-location.js';
 /**
  * Postinstall script - runs after `npm install -g zylos`
  *
  * Two responsibilities:
- * 1. Sync Core Skills (skipped during self-upgrade — step 5 handles it)
+ * 1. Sync Core Skills (skipped by ZYLOS_SKIP_POSTINSTALL)
  * 2. Sync settings.json hooks/statusLine and refresh Codex config backfills
- *    (ALWAYS runs when zylos is initialized)
  *
- * Settings sync runs even when ZYLOS_SKIP_POSTINSTALL is set because this is
- * the only reliable hook where the NEWLY INSTALLED code executes during
- * self-upgrade. The old version's in-memory upgrader may not know about new
- * config fields or backfills, so this postinstall catches them.
+ * Legacy upgrades still sync settings with ZYLOS_SKIP_POSTINSTALL set.
+ * Protected upgrades use ZYLOS_PROTECTED_INSTALL=1 to defer all writes to
+ * their transaction's post-cutoff publication.
  */
 
 import fs from 'node:fs';
@@ -21,11 +20,20 @@ import { smartSync, formatMergeResult } from '../cli/lib/smart-merge.js';
 import { copyTree } from '../cli/lib/fs-utils.js';
 import { generateManifest, saveManifest, saveOriginals } from '../cli/lib/manifest.js';
 import { deployUpgradeBootstrap } from '../cli/lib/upgrade-protection.js';
+import { printInitializationNotice } from '../cli/lib/postinstall-notice.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
 const SKILLS_DIR = path.join(ZYLOS_DIR, '.claude', 'skills');
 const CORE_SKILLS_SRC = path.join(__dirname, '..', 'skills');
+
+function publishCorePackageLocation(skillDir) {
+  try {
+    writeCorePackageLocation({ skillDir, packageRoot: path.join(__dirname, '..') });
+  } catch (err) {
+    console.log(`  Warning: Core package location record was not updated: ${err.message}. Set ZYLOS_PACKAGE_ROOT to the installed Core package or rerun zylos init.`);
+  }
+}
 
 function syncSkills() {
   if (!fs.existsSync(CORE_SKILLS_SRC)) {
@@ -55,6 +63,7 @@ function syncSkills() {
         saveOriginals(destDir, srcDir);
         console.log(`  + ${entry.name}`);
         added++;
+        if (entry.name === 'comm-bridge') publishCorePackageLocation(destDir);
       } catch (err) {
         console.log(`  Warning: Failed to sync ${entry.name}: ${err.message}`);
       }
@@ -78,6 +87,9 @@ function syncSkills() {
         for (const c of mergeResult.conflicts) {
           if (c.backupPath) console.log(`    Conflict backup: ${c.backupPath}`);
         }
+      }
+      if (entry.name === 'comm-bridge' && !mergeResult.errors?.length) {
+        publishCorePackageLocation(destDir);
       }
     } catch (err) {
       console.log(`  Warning: Failed to update ${entry.name}: ${err.message}`);
@@ -132,10 +144,7 @@ function isSourceCheckoutInstall(env, packageRoot) {
 }
 
 function main() {
-  if (process.env.ZYLOS_PROTECTED_INSTALL === '1') return;
-
-  // CI: skip everything
-  if (process.env.CI) return;
+  if (process.env.CI || process.env.ZYLOS_PROTECTED_INSTALL === '1') return;
 
   // npm install / npm ci in a source checkout: never write to the live instance
   if (isSourceCheckoutInstall(process.env, fs.realpathSync(path.join(__dirname, '..')))) return;
@@ -147,21 +156,19 @@ function main() {
     return;
   }
 
-  const isSelfUpgrade = process.env.ZYLOS_SKIP_POSTINSTALL === '1';
+  const initialized = fs.existsSync(path.join(ZYLOS_DIR, '.zylos', 'components.json'));
 
-  if (!isSelfUpgrade) {
-    // Fresh install or manual `npm install -g` — sync skills
-    // During self-upgrade, step 5 handles skill sync with smart merge
+  if (process.env.ZYLOS_SKIP_POSTINSTALL !== '1') {
     syncSkills();
     try { deployUpgradeBootstrap(ZYLOS_DIR); }
     catch (error) { console.warn('Warning: file-only upgrade recovery bootstrap unavailable: ' + error.message); }
   }
-
-  // Settings sync ALWAYS runs when zylos is initialized.
-  // During self-upgrade this is defense-in-depth: the old version's step 8
-  // may lack knowledge of new config fields. This postinstall is the only
-  // code path where the newly installed version's logic executes.
   syncSettings();
+
+  if (initialized && process.env.npm_lifecycle_event === 'postinstall'
+      && process.env.ZYLOS_SKIP_POSTINSTALL !== '1') {
+    printInitializationNotice();
+  }
 }
 
 main();

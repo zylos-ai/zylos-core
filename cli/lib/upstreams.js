@@ -344,6 +344,7 @@ function snapshot(selection, profile, cache) {
     revision: profile?.revision ?? 'direct',
     allowHttp: selection.allowHttp,
     source: { ...selection.source },
+    selectedBy: selection.selectedBy,
     ...(cache ? { checkedAt: cache.checkedAt } : {}),
   });
 }

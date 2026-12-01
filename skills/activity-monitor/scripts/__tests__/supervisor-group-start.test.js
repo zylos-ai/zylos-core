@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { routerFixture } from '../../../comm-bridge/scripts/__tests__/helpers/router-fixture.js';
+import { PRE_RECLAIM_CHECK_PROMPT } from '../reclaim-prompts.js';
+import { SupervisorLifecycle } from '../supervisor-lifecycle.js';
+
+// Integration boundary: real Router activation, lifecycle start admission and eviction,
+// and Store occupancy/run-ending transactions. Run for group start, continuation or
+// capacity eviction changes; skip unrelated adapters and UI. The official runner isolates
+// HOME/ZYLOS_DIR/PM2_HOME/short TMPDIR/TMUX_TMPDIR; memory SQLite and injected scene/stop
+// I/O create no tmux/socket/process/network resources. Teardown is bound to the fixture.
+async function fixture(t, { capacity = 2, groups = [] } = {}) {
+  const f = routerFixture(t, { poolSize: () => capacity });
+  f.put('origin');
+  for (const [group, age] of groups) {
+    f.put(group, { createdAt: Math.floor((f.now() - age) / 1000),
+      lastActivityAt: f.now() - age, idleSince: f.now() - age, processRunning: true, state: 'idle' });
+  }
+  await f.create().initialize(); await f.rounds(3);
+  f.lifecycle = new SupervisorLifecycle({ db: f.db,
+    observeGroup: async group => {
+      const live = f.scene.get(group);
+      return live ? { ...live, sessionGroup: group, createdAt: live.createdAt * 1000 } : { present: false };
+    },
+    bindTarget: scene => ({ expectedRunId: scene.runId, tmuxTarget: { serverGeneration: 'private-server', sessionId: '$1', paneId: '%1' } }),
+    prompts: { PRE_RECLAIM_CHECK_PROMPT },
+    stop: async () => assert.fail('no group is stopped in this case'),
+  }, { now: f.now });
+  f.context = () => ({ configuration: { mode: 'multi', capacity }, transition: null, restartRequests: [],
+    fences: f.db.listDrainFences(), scenes: [...f.scene].map(([sessionGroup, live]) =>
+      ({ ...live, sessionGroup, createdAt: live.createdAt * 1000 })) });
+  f.start = (sessionGroup, requestId = `start-${sessionGroup}`) =>
+    f.lifecycle.requestStart({ version: 1, type: 'start_group', requestId, sessionGroup }, f.context());
+  f.checks = () => f.sqlite.prepare('SELECT session_group FROM control_queue WHERE raw_content=? ORDER BY id').pluck().all(PRE_RECLAIM_CHECK_PROMPT);
+  return f;
+}
+
+test('a requested start with a free slot is started by the Router without any message', async t => {
+  const f = await fixture(t, { groups: [['test:busy', 600000]] });
+  assert.deepEqual(await f.start('test:warm'), { ok: true, result: 'accepted' });
+  assert.deepEqual(f.db.listRunEndings(['test:warm']).map(({ runId, reason, continuationPending }) => ({ runId, reason, continuationPending })),
+    [{ runId: 'start-test:warm', reason: 'start', continuationPending: 1 }]);
+  // The Router keeps its ordinary continuation backoff before the first start.
+  await f.rounds(2);
+  assert.equal(f.scene.has('test:warm'), false);
+  f.advance(5000); await f.rounds(4);
+  assert.equal(f.scene.has('test:warm'), true);
+  const slot = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:warm');
+  assert.equal(slot.state, 'running');
+  assert.equal(f.db.listPendingContinuations().some(row => row.sessionGroup === 'test:warm'), false);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) FROM conversations WHERE session_group='test:warm'").pluck().get(), 0);
+  assert.deepEqual(await f.start('test:warm', 'start-again'), { ok: true, result: 'already_running', runId: slot.runId });
+});
+
+test('a full pool with only exempt groups answers no_capacity and leaves no start mark', async t => {
+  const f = await fixture(t, { groups: [['test:exempt', 900000], ['test:other', 900000]] });
+  for (const row of f.db.listSlotOccupancy()) f.db.markSlotEvictExempt(row.sessionGroup, { runId: row.runId });
+  assert.deepEqual(await f.start('test:new'), { ok: true, result: 'no_capacity' });
+  assert.deepEqual(f.db.listRunEndings(['test:new']), []);
+  assert.deepEqual(f.db.listPendingContinuations(), []);
+  await f.lifecycle.checkEviction(f.context().scenes, f.context());
+  assert.deepEqual(f.checks(), []);
+});
+
+test('a full pool with an idle candidate accepts the start and capacity eviction makes room', async t => {
+  const f = await fixture(t, { groups: [['test:exempt', 900000], ['test:plain', 600000]] });
+  const exempt = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:exempt');
+  f.db.markSlotEvictExempt('test:exempt', { runId: exempt.runId });
+  assert.deepEqual(await f.start('test:new'), { ok: true, result: 'accepted' });
+  assert.deepEqual(f.db.listPendingContinuations().map(row => row.sessionGroup), ['test:new']);
+  const context = f.context();
+  assert.deepEqual(await f.lifecycle.checkEviction(context.scenes, context),
+    { waiting: 1, free: 0, inflight: 0, need: 1, selected: 0, preparing: 1 });
+  assert.deepEqual(f.checks(), ['test:plain']);
+});
+
+test('a group holding its own slot is accepted even when the pool is full', async t => {
+  const f = await fixture(t, { groups: [['test:held', 900000], ['test:other', 900000]] });
+  const held = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:held');
+  f.db.recordRunEnd('test:held', { runId: held.runId, reason: 'model_config' });
+  f.db.clearContinuation('test:held', { runId: 'someone-else' });
+  f.scene.delete('test:held');
+  f.db.markSlotEvictExempt('test:other', { runId: f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:other').runId });
+  assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:held').state, 'held');
+  assert.deepEqual(await f.start('test:held'), { ok: true, result: 'accepted' });
+  // An existing ending keeps its run identity and reason; only the pending mark is set.
+  assert.deepEqual(f.db.listRunEndings(['test:held']).map(({ runId, reason, continuationPending }) => ({ runId, reason, continuationPending })),
+    [{ runId: held.runId, reason: 'model_config', continuationPending: 1 }]);
+});
+
+// Delivery note: an upgrade/unexpected continuation whose 120 s held slot expired now also
+// counts as demand, so a full pool evicts an idle group for it instead of leaving it waiting.
+test('a continuation without a slot counts as eviction demand after its held slot expires', async t => {
+  const f = await fixture(t, { groups: [['test:upgraded', 900000], ['test:idle', 900000]] });
+  const upgraded = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:upgraded');
+  f.db.recordRunEnd('test:upgraded', { runId: upgraded.runId, reason: 'upgrade' });
+  f.scene.delete('test:upgraded');
+  f.put('test:late', { createdAt: Math.floor(f.now() / 1000), processRunning: true, state: 'busy' });
+  f.db.adoptSlot('test:late', { runId: f.scene.get('test:late').runId });
+  f.advance(121000);
+  assert.deepEqual(f.db.listSlotOccupancy().map(row => row.sessionGroup), ['test:idle', 'test:late']);
+  assert.deepEqual(f.db.listPendingContinuations().map(row => row.sessionGroup), ['test:upgraded']);
+  const context = f.context();
+  assert.equal((await f.lifecycle.checkEviction(context.scenes, context)).need, 1);
+  assert.deepEqual(f.checks(), ['test:idle']);
+});
+
+test('start requests are rejected outside multi mode, during a transition and under a group fence', async t => {
+  const f = await fixture(t, { groups: [['test:fenced', 900000]] });
+  const request = group => ({ version: 1, type: 'start_group', requestId: 'start-x', sessionGroup: group });
+  assert.deepEqual(await f.lifecycle.requestStart(request('test:new'), { ...f.context(), configuration: { mode: 'single', capacity: 2 } }),
+    { ok: false, result: 'rejected', reason: 'not_multi' });
+  const runId = f.db.listSlotOccupancy()[0].runId;
+  f.db.setDrainFence('test:fenced', { reason: 'release', runId });
+  f.scene.delete('test:fenced');
+  assert.deepEqual(await f.start('test:fenced'), { ok: false, result: 'rejected', reason: 'fence_conflict' });
+  f.db.setDrainFence('*');
+  assert.deepEqual(await f.start('test:new'), { ok: false, result: 'rejected', reason: 'transition_open' });
+  assert.deepEqual(f.db.listRunEndings(['test:new', 'test:fenced']), []);
+});

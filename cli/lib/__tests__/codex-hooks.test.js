@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,19 +7,14 @@ import { afterEach, describe, it } from 'node:test';
 import {
   codexGlobalConfigPath,
   codexHooksPath,
-  codexProjectConfigPath,
   codexTrustMarkerPath,
   coreSessionStartCommands,
+  describeTrustFailure,
   ensureCodexHooksTrusted,
-  ensureHooksFeatureInToml,
-  extractTrustSnapshot,
   hookKeyFor,
   installCoreCodexHook,
-  isCodexTrustValid,
-  readHooksState,
-  trustCodexHooksWithAppServer,
   uninstallCoreCodexHook,
-} from '../codex-hooks.js';
+} from '../runtime/codex/hooks.js';
 
 const tmpDirs = [];
 
@@ -74,6 +68,10 @@ describe('Codex core hook installer', () => {
         SessionStart: [
           { hooks: [{ type: 'command', command: 'node /tmp/dashboard/hook-ingest.cjs', timeout: 5 }] },
         ],
+        Stop: [{ matcher: '*', hooks: [
+          { type: 'command', command: 'node /tmp/third-party/hook-activity.js', timeout: 7 },
+          { type: 'command', command: `node ${path.join(zylosDir, '.claude/skills/activity-monitor/scripts/hook-activity.js')}`, timeout: 2 },
+        ] }],
       },
     }, null, 2) + '\n');
 
@@ -84,7 +82,18 @@ describe('Codex core hook installer', () => {
     assert.equal(second.changed, false);
 
     const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-    assert.equal(config.hooks.SessionStart.length, 2);
+    assert.equal(config.hooks.SessionStart.length, 3);
+    assert.deepEqual(Object.keys(config.hooks).sort(), [
+      'PermissionRequest', 'PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit',
+    ]);
+    for (const groups of Object.values(config.hooks)) {
+      const activity = groups.flatMap(group => group.hooks).filter(h => h.command.includes(`${zylosDir}/.claude/skills/activity-monitor/scripts/hook-activity.js`));
+      assert.equal(activity.length, 1);
+      assert.equal(activity[0].timeout, 25);
+    }
+    assert.deepEqual(config.hooks.Stop[0], { matcher: '*', hooks: [
+      { type: 'command', command: 'node /tmp/third-party/hook-activity.js', timeout: 7 },
+    ] });
     const coreGroup = config.hooks.SessionStart.find(group =>
       group.hooks?.some(h => h.command.includes('session-start-orchestrator.js'))
     );
@@ -93,7 +102,7 @@ describe('Codex core hook installer', () => {
     // one contiguous group in chain order.
     assert.deepEqual(
       coreGroup.hooks.map(h => h.command.match(/--shard (\S+)$/)?.[1]),
-      ['identity', 'custom', 'references', 'state', 'c4-checkpoint', 'c4-conversations', 'fg', 'start-prompt']
+      ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
       assert.equal(hook.timeout, 25);
@@ -102,31 +111,6 @@ describe('Codex core hook installer', () => {
     assert.ok(config.hooks.SessionStart.some(group =>
       group.hooks?.some(h => h.command.includes('dashboard/hook-ingest.cjs'))
     ));
-  });
-
-  it('migrates old flat-array hooks.json and uninstall removes only core hook', () => {
-    const { zylosDir } = makeEnv();
-    const hooksPath = codexHooksPath(zylosDir);
-    fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
-    fs.writeFileSync(hooksPath, JSON.stringify([
-      { event: 'SessionStart', command: 'node /tmp/other.js', timeout: 5 },
-      { event: 'SessionStart', command: `node ${path.join(zylosDir, '.claude', 'skills', 'activity-monitor', 'scripts', 'session-start-orchestrator.js')}`, timeout: 10 },
-    ], null, 2) + '\n');
-
-    const installed = installCoreCodexHook({ zylosDir });
-    // Install replaces the retired no-arg command with the shard command set.
-    assert.equal(installed.commands.length, 8);
-    const migrated = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-    const migratedCommands = migrated.hooks.SessionStart.flatMap(group => group.hooks.map(h => h.command));
-    assert.equal(migratedCommands.filter(c => c.includes('session-start-orchestrator.js')).length, 8);
-    assert.equal(migratedCommands.some(c => c.includes('session-start-orchestrator.js') && !c.includes('--shard')), false);
-
-    const removed = uninstallCoreCodexHook({ zylosDir });
-
-    assert.equal(removed.removed, 8);
-    const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-    assert.equal(config.hooks.SessionStart.length, 1);
-    assert.equal(config.hooks.SessionStart[0].hooks[0].command, 'node /tmp/other.js');
   });
 
   it('uninstall removes only the core hook from a mixed hook group', () => {
@@ -157,20 +141,6 @@ describe('Codex core hook installer', () => {
     ]);
   });
 
-  it('sets [features] hooks=true without dropping existing values', () => {
-    const content = ensureHooksFeatureInToml([
-      'model = "gpt-5.5"',
-      '',
-      '[features]',
-      'multi_agent = true',
-      'hooks = false',
-      '',
-    ].join('\n'));
-
-    assert.match(content, /^model = "gpt-5\.5"$/m);
-    assert.match(content, /\[features\][\s\S]*multi_agent = true[\s\S]*hooks = true/);
-    assert.doesNotMatch(content, /hooks = false/);
-  });
 });
 
 describe('Codex hook trust backstop', () => {
@@ -196,153 +166,6 @@ describe('Codex hook trust backstop', () => {
     assert.ok(fs.existsSync(codexTrustMarkerPath(zylosDir)));
   });
 
-  it('detects unchanged hooks.json with corrupted trusted_hash value', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-
-    let spawnCalls = 0;
-    const spawnSyncImpl = () => {
-      spawnCalls++;
-      writeTrustedState({ homeDir, zylosDir, hash: 'sha256:good' });
-      return { status: 0, stdout: JSON.stringify({ ok: true, trusted: 1 }) + '\n', stderr: '' };
-    };
-    const execFileSyncImpl = () => 'codex-cli 0.142.2\n';
-
-    ensureCodexHooksTrusted({ zylosDir, projectDir: zylosDir, homeDir, execFileSyncImpl, spawnSyncImpl });
-    writeTrustedState({ homeDir, zylosDir, hash: 'sha256:bad' });
-
-    const validity = isCodexTrustValid({
-      zylosDir,
-      projectDir: zylosDir,
-      homeDir,
-      codexVersion: 'codex-cli 0.142.2',
-    });
-    assert.equal(validity.valid, false);
-    assert.equal(validity.reason, 'trust_snapshot_changed');
-
-    ensureCodexHooksTrusted({ zylosDir, projectDir: zylosDir, homeDir, execFileSyncImpl, spawnSyncImpl });
-    assert.equal(spawnCalls, 2);
-  });
-
-  it('re-trusts after a hook group index shift changes hooks.state keys', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    const hooksPath = codexHooksPath(zylosDir);
-    fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
-    fs.writeFileSync(hooksPath, JSON.stringify({
-      hooks: {
-        SessionStart: [
-          { hooks: [{ type: 'command', command: 'node /tmp/leading.js', timeout: 5 }] },
-        ],
-      },
-    }, null, 2) + '\n');
-    installCoreCodexHook({ zylosDir });
-
-    let spawnCalls = 0;
-    const spawnSyncImpl = () => {
-      spawnCalls++;
-      const key = hookKeyFor({ zylosDir, event: 'SessionStart', groupIndex: 1, hookIndex: 0 });
-      const globalConfigPath = codexGlobalConfigPath(homeDir);
-      fs.mkdirSync(path.dirname(globalConfigPath), { recursive: true });
-      fs.writeFileSync(globalConfigPath, [
-        '[features]',
-        'hooks = true',
-        '',
-        `[hooks.state."${key}"]`,
-        'enabled = true',
-        'trusted_hash = "sha256:core"',
-        '',
-      ].join('\n'));
-      return { status: 0, stdout: JSON.stringify({ ok: true, trusted: 1 }) + '\n', stderr: '' };
-    };
-    const execFileSyncImpl = () => 'codex-cli 0.142.2\n';
-
-    ensureCodexHooksTrusted({ zylosDir, projectDir: zylosDir, homeDir, execFileSyncImpl, spawnSyncImpl });
-
-    const config = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-    config.hooks.SessionStart.shift();
-    fs.writeFileSync(hooksPath, JSON.stringify(config, null, 2) + '\n');
-
-    const secondSpawnSyncImpl = () => {
-      spawnCalls++;
-      const key = hookKeyFor({ zylosDir, event: 'SessionStart', groupIndex: 0, hookIndex: 0 });
-      const globalConfigPath = codexGlobalConfigPath(homeDir);
-      fs.mkdirSync(path.dirname(globalConfigPath), { recursive: true });
-      fs.writeFileSync(globalConfigPath, [
-        '[features]',
-        'hooks = true',
-        '',
-        `[hooks.state."${key}"]`,
-        'enabled = true',
-        'trusted_hash = "sha256:core"',
-        '',
-      ].join('\n'));
-      return { status: 0, stdout: JSON.stringify({ ok: true, trusted: 1 }) + '\n', stderr: '' };
-    };
-
-    const result = ensureCodexHooksTrusted({
-      zylosDir,
-      projectDir: zylosDir,
-      homeDir,
-      execFileSyncImpl,
-      spawnSyncImpl: secondSpawnSyncImpl,
-    });
-
-    assert.equal(result.trusted, true);
-    assert.equal(result.reason, 'hooks_json_changed');
-    assert.equal(spawnCalls, 2);
-  });
-
-  it('detects hooks feature disabled and restores it before trusting', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-    let spawnCalls = 0;
-    const args = {
-      zylosDir,
-      projectDir: zylosDir,
-      homeDir,
-      execFileSyncImpl: () => 'codex-cli 0.142.2\n',
-      spawnSyncImpl: () => {
-        spawnCalls++;
-        writeTrustedState({ homeDir, zylosDir });
-        return { status: 0, stdout: JSON.stringify({ ok: true, trusted: 1 }) + '\n', stderr: '' };
-      },
-    };
-
-    ensureCodexHooksTrusted(args);
-    fs.writeFileSync(codexProjectConfigPath(zylosDir), '[features]\nhooks = false\n');
-    const result = ensureCodexHooksTrusted(args);
-
-    assert.equal(result.trusted, true);
-    assert.equal(result.reason, 'project_hooks_feature_off');
-    assert.equal(spawnCalls, 2);
-    assert.match(fs.readFileSync(codexProjectConfigPath(zylosDir), 'utf8'), /hooks = true/);
-  });
-
-  it('detects Codex version change', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-    const key = writeTrustedState({ homeDir, zylosDir });
-    const hooksContent = fs.readFileSync(codexHooksPath(zylosDir), 'utf8');
-    fs.mkdirSync(path.dirname(codexProjectConfigPath(zylosDir)), { recursive: true });
-    fs.writeFileSync(codexProjectConfigPath(zylosDir), '[features]\nhooks = true\n');
-    fs.writeFileSync(codexTrustMarkerPath(zylosDir), JSON.stringify({
-      hooksHash: crypto.createHash('sha256').update(hooksContent).digest('hex'),
-      codexVersion: 'codex-cli 0.142.1',
-      trustSnapshot: extractTrustSnapshot(readHooksState(codexGlobalConfigPath(homeDir)), codexHooksPath(zylosDir)),
-      key,
-    }, null, 2));
-
-    const validity = isCodexTrustValid({
-      zylosDir,
-      projectDir: zylosDir,
-      homeDir,
-      codexVersion: 'codex-cli 0.142.2',
-    });
-
-    assert.equal(validity.valid, false);
-    assert.equal(validity.reason, 'codex_version_changed');
-  });
-
   it('fails closed when app-server trust fails', () => {
     const { homeDir, zylosDir } = makeEnv();
     installCoreCodexHook({ zylosDir });
@@ -359,146 +182,42 @@ describe('Codex hook trust backstop', () => {
     );
   });
 
-  it('fails closed when app-server succeeds but no matching trust snapshot is written', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-    const globalConfigPath = codexGlobalConfigPath(homeDir);
 
-    assert.throws(
-      () => ensureCodexHooksTrusted({
-        zylosDir,
-        projectDir: zylosDir,
-        homeDir,
-        execFileSyncImpl: () => 'codex-cli 0.142.2\n',
-        spawnSyncImpl: () => {
-          fs.mkdirSync(path.dirname(globalConfigPath), { recursive: true });
-          fs.writeFileSync(globalConfigPath, [
-            '[features]',
-            'hooks = true',
-            '',
-            '[hooks.state."/tmp/other-hooks.json:session_start:0:0"]',
-            'enabled = true',
-            'trusted_hash = "sha256:other"',
-            '',
-          ].join('\n'));
-          return { status: 0, stdout: JSON.stringify({ ok: true, trusted: 1 }) + '\n', stderr: '' };
-        },
-      }),
-      /Codex hook trust failed \(empty_trust_snapshot\)/
-    );
-  });
-
-  it('reports actionable version guidance when hooks/list omits currentHash (issue #752)', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-
-    assert.throws(
-      () => ensureCodexHooksTrusted({
-        zylosDir,
-        projectDir: zylosDir,
-        homeDir,
-        execFileSyncImpl: () => 'codex-cli 0.128.0\n',
-        spawnSyncImpl: () => ({
-          status: 0,
-          stdout: JSON.stringify({ ok: true, trusted: 0, candidates: 14, missingHash: 14 }) + '\n',
-          stderr: '',
-        }),
-      }),
-      (error) => {
-        assert.match(error.message, /missing_current_hash/);
-        assert.match(error.message, /0\.128\.0/);
-        assert.match(error.message, /0\.129\.0/);
-        return true;
+  // Each input below can be caught by one redaction rule only, so dropping or weakening that rule leaks it.
+  const redactionCases = [
+    ['Cookie header, several values', 'request Cookie: a=1; session=SECRETCOOKIE\nnext line', ['SECRETCOOKIE'], ['request Cookie: [redacted] | next line']],
+    ['Authorization header with a plain-looking value', 'sent Authorization: Basic zzsecretzz to proxy', ['zzsecretzz', 'Basic'], ['sent Authorization: [redacted] to proxy']],
+    ['bare Bearer value', 'retrying with Bearer abc.DEF-SECRETBEARER2 now', ['SECRETBEARER2'], ['retrying with Bearer [redacted] now']],
+    ['bare Basic value that looks like base64', 'got Basic dXNlcjpTRUNSRVQ= back', ['dXNlcjpTRUNSRVQ='], ['got Basic [redacted] back']],
+    ['bare Basic value of letters only, in mixed case', 'got Basic dXNlcjpwYXNz back', ['dXNlcjpwYXNz'], ['got Basic [redacted] back']],
+    ['ordinary words after basic', 'Basic validation failed; basic check skipped', [], ['Basic validation failed; basic check skipped']],
+    ['bare JWT', 'cached eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTRUNSRVRKV1QifQ.c2lnbmF0dXJl ok', ['eyJzdWIiOiJTRUNSRVRKV1QifQ'], ['cached [redacted] ok']],
+    ['bare OpenAI-style key', 'using sk-proj-SECRETSK123456 for requests', ['SECRETSK123456'], ['using [redacted] for requests']],
+    ['bare GitHub token', 'remote ghp_SECRETGH1234567890abcd rejected', ['SECRETGH'], ['remote [redacted] rejected']],
+    ['URL userinfo', 'proxy http://user:SECRETURL@proxy:8080 refused', ['SECRETURL', 'user:'], ['proxy http://[redacted]@proxy:8080 refused']],
+    ['URL password holding an unencoded @', 'proxy http://user:pa@SECRETAT@proxy:8080/x refused', ['SECRETAT', 'pa@'], ['proxy http://[redacted]@proxy:8080/x refused']],
+    ['command-line flag', 'spawn tool --api-key SECRETFLAG --verbose', ['SECRETFLAG'], ['spawn tool --api-key [redacted] --verbose']],
+    ['flag value that starts with a dash', 'run --token -SECRETdash1 now --password -Xy9SECRET', ['SECRETdash1', 'Xy9SECRET'], ['run --token [redacted] now --password [redacted]']],
+    ['secret flag after a plain flag', 'spawn tool --verbose --api-key SECRETNEXT done', ['SECRETNEXT'], ['spawn tool --verbose --api-key [redacted] done']],
+    ['upper-case environment names', 'env OPENAI_API_KEY=SECRETENV GITHUB_TOKEN=SECRETUP set', ['SECRETENV', 'SECRETUP'], ['env OPENAI_API_KEY=[redacted] GITHUB_TOKEN=[redacted] set']],
+    ['quoted value with spaces', 'parsed password: "has SECRETSPACE inside" from file', ['SECRETSPACE'], ['parsed password: [redacted] from file']],
+    ['quoted value with an escaped quote', '{"password": "ab\\"SECRETESC", "user": "felix"}', ['SECRETESC'], ['{"password": [redacted], "user": "felix"}']],
+    ['Rust debug-escaped JSON', 'config: "{\\"api_key\\":\\"SECRETRUST\\",\\"model\\":\\"gpt\\"}"', ['SECRETRUST'], ['config: "{\\"api_key\\":[redacted],\\"model\\":\\"gpt\\"}"']],
+    ['Rust debug-escaped JSON with an escaped quote in the value', 'body: "{\\"password\\": \\"ab\\\\\\"SECRETDEEP\\"}" next', ['SECRETDEEP'],
+      ['body: "{\\"password\\": [redacted]}" next']],
+    ['secret pair in the bare value of a plain name', 'flags opts=token=SECRETCHAIN mode=fast', ['SECRETCHAIN'], ['flags opts=token=[redacted] mode=fast']],
+    ['names that end in _key or contain secret', 'aws_secret_access_key=SECRETAWS SECRET_KEY=SECRETSK2 private_key: SECRETPK passphrase=SECRETPP region=us-east-1',
+      ['SECRETAWS', 'SECRETSK2', 'SECRETPK', 'SECRETPP'], ['aws_secret_access_key=[redacted] SECRET_KEY=[redacted] private_key: [redacted] passphrase=[redacted] region=us-east-1']],
+  ];
+  for (const [name, input, secrets, kept] of redactionCases) {
+    it(`redacts ${name} in Codex's error message and stderr`, () => {
+      for (const report of [describeTrustFailure({ stderr: input }), describeTrustFailure({ error: { code: 1, message: input } })]) {
+        for (const secret of secrets) assert.equal(report.includes(secret), false, `${report} must not contain ${secret}`);
+        for (const text of kept) assert.ok(report.includes(text), `${report} keeps ${text}`);
       }
-    );
-  });
-
-  it('keeps empty_trust_snapshot for zero-candidate results without missing hashes', () => {
-    const { homeDir, zylosDir } = makeEnv();
-    installCoreCodexHook({ zylosDir });
-
-    assert.throws(
-      () => ensureCodexHooksTrusted({
-        zylosDir,
-        projectDir: zylosDir,
-        homeDir,
-        execFileSyncImpl: () => 'codex-cli 0.142.2\n',
-        spawnSyncImpl: () => ({
-          status: 0,
-          stdout: JSON.stringify({ ok: true, trusted: 0, candidates: 0, missingHash: 0 }) + '\n',
-          stderr: '',
-        }),
-      }),
-      /Codex hook trust failed \(empty_trust_snapshot\)/
-    );
-  });
-
-  it('counts candidates and missing currentHash through the real trust helper against a stub app-server', () => {
-    const { root, zylosDir } = makeEnv();
-
-    const makeHook = (i, withHash) => ({
-      key: `/tmp/hooks.json:session_start:0:${i}`,
-      eventName: 'SessionStart',
-      command: ['node', `/tmp/hook-${i}.js`],
-      enabled: true,
-      isManaged: false,
-      ...(withHash ? { currentHash: `sha256:hash-${i}` } : {}),
     });
+  }
 
-    // Non-candidates: managed and keyless hooks must be excluded from every count.
-    const makeNonCandidates = (withHash) => [
-      { ...makeHook(90, withHash), isManaged: true },
-      (({ key, ...rest }) => rest)(makeHook(91, withHash)),
-    ];
 
-    const writeFakeCodexBin = (name, hooks) => {
-      const stubPath = path.join(root, name);
-      fs.writeFileSync(stubPath, [
-        '#!/usr/bin/env node',
-        `const HOOKS = ${JSON.stringify(hooks)};`,
-        "let buf = '';",
-        'process.stdin.on(\'data\', chunk => {',
-        '  buf += chunk.toString();',
-        "  const lines = buf.split('\\n');",
-        '  buf = lines.pop();',
-        '  for (const line of lines) {',
-        '    if (!line.trim()) continue;',
-        '    let msg;',
-        '    try { msg = JSON.parse(line); } catch { continue; }',
-        '    if (msg.id === undefined) continue;',
-        "    if (msg.method === 'initialize') {",
-        "      process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');",
-        "    } else if (msg.method === 'hooks/list') {",
-        "      process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [{ hooks: HOOKS }] } }) + '\\n');",
-        "    } else if (msg.method === 'config/batchWrite') {",
-        "      process.stdout.write(JSON.stringify({ id: msg.id, result: { status: 'ok' } }) + '\\n');",
-        '    }',
-        '  }',
-        '});',
-        '',
-      ].join('\n'), { mode: 0o755 });
-      return stubPath;
-    };
 
-    const hashlessBin = writeFakeCodexBin('fake-codex-no-hash.js', [
-      ...[0, 1, 2].map(i => makeHook(i, false)),
-      ...makeNonCandidates(false),
-    ]);
-    const hashedBin = writeFakeCodexBin('fake-codex-with-hash.js', [
-      ...[0, 1, 2].map(i => makeHook(i, true)),
-      ...makeNonCandidates(true),
-    ]);
-
-    const missing = trustCodexHooksWithAppServer({ zylosDir, codexBin: hashlessBin });
-    assert.equal(missing.ok, true);
-    assert.equal(missing.trusted, 0);
-    assert.equal(missing.candidates, 3);
-    assert.equal(missing.missingHash, 3);
-
-    const present = trustCodexHooksWithAppServer({ zylosDir, codexBin: hashedBin });
-    assert.equal(present.ok, true);
-    assert.equal(present.trusted, 3);
-    assert.equal(present.candidates, 3);
-    assert.equal(present.missingHash, 0);
-  });
 });

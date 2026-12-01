@@ -1,5 +1,6 @@
 /** GitHub transport. Custom routes check local credential consent at every hop. */
 import fs from 'node:fs';
+import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { getUpstreamSnapshot } from './upstreams.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,28 @@ import { execFileSync, execFile } from 'node:child_process';
 const OFFICIAL_ORIGINS = new Set([
   'https://api.github.com', 'https://raw.githubusercontent.com', 'https://github.com',
 ]);
+
+export const UPSTREAM_PRIVATE_REPO_UNREACHABLE = 'upstream_private_repo_unreachable';
+
+export class UpstreamPrivateRepoError extends Error {
+  code = UPSTREAM_PRIVATE_REPO_UNREACHABLE;
+
+  constructor(url, initialUrl, snapshot) {
+    const selectedBy = {
+      cli: '--upstream-config',
+      environment: 'ZYLOS_UPSTREAM_CONFIG',
+      saved: 'the saved upstream set selection',
+    }[snapshot?.selectedBy];
+    const origin = new URL(initialUrl).origin;
+    const responder = new URL(url).origin;
+    const route = responder === origin ? origin : `${origin} (redirected to ${responder})`;
+    const selection = selectedBy ? `, selected by ${selectedBy}` : '';
+    super(`GitHub upstream ${route}${selection} returned HTTP 404 without a GitHub token. `
+      + 'Private repositories cannot be accessed through this upstream without host credentials. '
+      + 'The requested resource may also be missing. If this host can reach GitHub directly, retry with '
+      + '--upstream-config direct.');
+  }
+}
 
 export function canForwardGitHubToken(url, snapshot) {
   const target = new URL(url);
@@ -27,8 +50,9 @@ function validateRedirect(url, allowHttp = false) {
 }
 
 function* request(url, { token, headers = [], output, timeout = 10000, snapshot = getUpstreamSnapshot() } = {}) {
+  const initialUrl = url;
   const direct = OFFICIAL_ORIGINS.has(new URL(url).origin);
-  const temp = direct ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-github-http-'));
+  const temp = direct ? null : fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'zylos-github-http-'));
   try {
     for (let hop = 0; hop <= 10; hop++) {
       if (!direct) url = validateRedirect(url, snapshot?.allowHttp);
@@ -42,27 +66,36 @@ function* request(url, { token, headers = [], output, timeout = 10000, snapshot 
       const headerPath = temp && path.join(temp, 'headers');
       if (headerPath) args.push('-D', headerPath);
       args.push(url);
-      const result = yield {
+      const { stdout, error } = yield {
         args,
         options: {
           encoding: 'utf8', timeout, stdio: ['pipe', 'pipe', 'pipe'],
           ...(lines.length ? { input: lines.join('\n') + '\n' } : {}),
         },
       };
-      if (direct) return result;
+      if (direct) {
+        if (error) throw error;
+        return stdout;
+      }
+      // Preserve transport errors. Curl exit 22 means it received an HTTP error.
+      if (error && ((error.status ?? error.code) !== 22 || !fs.existsSync(headerPath))) throw error;
       // curl can prepend proxy CONNECT/interim headers. Inspect the final block.
       const blocks = fs.readFileSync(headerPath, 'utf8').trim().split(/\r?\n\r?\n/);
       const block = blocks.at(-1);
       const status = Number(block.match(/^HTTP\/\S+\s+(\d+)/)?.[1]);
+      if (error) {
+        if (status === 404 && !sendToken) throw new UpstreamPrivateRepoError(url, initialUrl, snapshot);
+        throw error;
+      }
       if (!status) throw new Error('Invalid GitHub upstream HTTP response');
-      if (![301, 302, 303, 307, 308].includes(status)) return result;
+      if (![301, 302, 303, 307, 308].includes(status)) return stdout;
       const location = block.match(/^location:\s*(.+)$/im)?.[1]?.trim();
       if (!location) throw new Error('GitHub upstream redirect has no Location');
       if (hop === 10) throw new Error('Too many GitHub upstream redirects');
       url = validateRedirect(new URL(location, url).href, snapshot?.allowHttp);
     }
   } finally {
-    if (temp) fs.rmSync(temp, { recursive: true, force: true });
+    if (temp) removeOwnedTree(path.dirname(temp), temp);
   }
 }
 
@@ -72,7 +105,13 @@ export function githubRequestSync(url, options) {
     let step = operation.next();
     while (!step.done) {
       const { args, options: execOptions } = step.value;
-      step = operation.next(execFileSync('curl', args, execOptions));
+      let result;
+      try {
+        result = { stdout: execFileSync('curl', args, execOptions) };
+      } catch (error) {
+        result = { error };
+      }
+      step = operation.next(result);
     }
     return step.value;
   } finally { operation.return(); }
@@ -84,15 +123,15 @@ export async function githubRequestAsync(url, options) {
     let step = operation.next();
     while (!step.done) {
       const { args, options: { input, ...execOptions } } = step.value;
-      const stdout = await new Promise((resolve, reject) => {
+      const result = await new Promise(resolve => {
         const child = execFile('curl', args, execOptions, (err, stdout, stderr) => {
-          if (err) { err.stdout = stdout; err.stderr = stderr; reject(err); }
-          else resolve(stdout);
+          if (err) { err.stdout = stdout; err.stderr = stderr; }
+          resolve({ stdout, error: err });
         });
         child.stdin.on('error', () => {}); // early curl exit is reported by callback
         child.stdin.end(input);
       });
-      step = operation.next(stdout);
+      step = operation.next(result);
     }
     return step.value;
   } finally { operation.return(); }

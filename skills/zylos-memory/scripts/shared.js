@@ -11,23 +11,14 @@ export const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos
 export const MEMORY_DIR = path.join(ZYLOS_DIR, 'memory');
 export const SESSIONS_DIR = path.join(MEMORY_DIR, 'sessions');
 
-export const BUDGETS = {
-  'identity.md': 16 * 1024,
-  'state.md': 16 * 1024,
-  'references.md': 16 * 1024
-};
-
-// Early-warning thresholds below the hard budget: a file over its warn
-// threshold is still within budget, but must be audited on the next
-// Memory Sync before the always-loaded set bloats (#696, #702).
-export const WARN_THRESHOLDS = {
-  'references.md': 8 * 1024,
-  'state.md': 10 * 1024
-};
+export const OPTIONAL_BUDGET_FILES = new Set([
+  'reference/projects/INDEX.md',
+  'reference/decisions/INDEX.md'
+]);
 
 export const REFERENCE_FILES = [
-  'reference/decisions.md',
-  'reference/projects.md',
+  'reference/decisions/INDEX.md',
+  'reference/projects/INDEX.md',
   'reference/preferences.md',
   'reference/ideas.md'
 ];
@@ -37,20 +28,20 @@ export const REFERENCE_FILES = [
  * Side effect: sets process.env.TZ, which changes Date behavior process-wide.
  * @returns {string|null} timezone string or null
  */
-export function loadTimezoneFromEnv() {
-  const envPath = path.join(ZYLOS_DIR, '.env');
+export function loadTimezoneFromEnv(root = ZYLOS_DIR, targetEnv = process.env) {
+  const envPath = path.join(root, '.env');
   try {
     const envText = fs.readFileSync(envPath, 'utf8');
     const env = parse(envText);
     if (env.TZ) {
-      process.env.TZ = env.TZ;
+      targetEnv.TZ = env.TZ;
       return env.TZ;
     }
   } catch {
     // .env may not exist on fresh setups
   }
 
-  return process.env.TZ || null;
+  return targetEnv.TZ || null;
 }
 
 const MAX_WALK_DEPTH = 10;
@@ -96,22 +87,22 @@ export function walkFiles(rootDir, prefix = '', depth = 0) {
 }
 
 export function dateInTimeZone(date, tz) {
+  return calendarInTimeZone(date, tz).date;
+}
+
+export function calendarInTimeZone(date, tz) {
   if (tz) {
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
         timeZone: tz,
         year: 'numeric',
         month: '2-digit',
-        day: '2-digit'
+        day: '2-digit',
+        hour: '2-digit',
+        hourCycle: 'h23',
       }).formatToParts(date);
-
-      const year = parts.find((p) => p.type === 'year')?.value;
-      const month = parts.find((p) => p.type === 'month')?.value;
-      const day = parts.find((p) => p.type === 'day')?.value;
-
-      if (year && month && day) {
-        return `${year}-${month}-${day}`;
-      }
+      const { year, month, day, hour } = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+      return { date: `${year}-${month}-${day}`, hour: Number(hour) };
     } catch {
       // Invalid TZ value falls back to local date below
     }
@@ -120,5 +111,5 @@ export function dateInTimeZone(date, tz) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return { date: `${year}-${month}-${day}`, hour: date.getHours() };
 }

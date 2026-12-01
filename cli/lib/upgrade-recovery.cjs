@@ -3,6 +3,13 @@
 const fs = require('node:fs'),
   path = require('node:path');
 const m = require('./maintenance.cjs');
+const failureCode = value => typeof value?.code === 'string' && value.code.length > 0 ? value.code : 'UPGRADE_FAILED';
+function closedRecoveryError(lastError) {
+  const guidance = 'compensation is closed; use zylos upgrade --resume-finalize';
+  return typeof lastError === 'string' && lastError.trim()
+    ? lastError.includes(guidance) ? lastError : `${lastError}; ${guidance}`
+    : guidance;
+}
 function fail(dir, j, error) {
   try {
     m.marker(j.zylosDir, dir, j);
@@ -13,7 +20,7 @@ function fail(dir, j, error) {
   m.update(dir, j, {
     resumePhase: j.phase === 'recovery_required' ? j.resumePhase : j.phase,
     phase: 'recovery_required',
-    error
+    lastError: error
   });
   return {
     attempted: !!j.installationIntent,
@@ -43,7 +50,7 @@ function originalVerified(dir, j) {
   }
   for (const e of j.coreManifest) {
     const p = m.target(j, e.name);
-    if (e.existedBefore ? !fs.existsSync(p) || m.treeHash(p, {excludeNodeModules: !j.targetOwned}) !== e.originalHash : fs.existsSync(p)) throw Error('original core deployment changed: ' + e.name);
+    if (e.existedBefore ? !fs.existsSync(p) || m.treeHash(p,{excludeNodeModules:false}) !== e.originalHash : fs.existsSync(p)) throw Error('original core deployment changed: ' + e.name);
   }
   const ecosystem = path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
   if (j.initialIdentity.ecosystemHash ? !fs.existsSync(ecosystem) || m.hash(ecosystem) !== j.initialIdentity.ecosystemHash : fs.existsSync(ecosystem)) throw Error('original ecosystem changed');
@@ -56,21 +63,25 @@ function originalVerified(dir, j) {
   let result;
   if (fs.existsSync(path.join(dir, 'descriptor.json'))) result = m.preflight(dir, j, {
     databases: expected
-  });else {
+  }, {originalDeployment:true});else {
     const cp = require('node:child_process');
     if (m.hash(j.initialIdentity.workerPath) !== j.initialIdentity.workerHash) throw Error('original readonly worker identity changed');
     const r = cp.spawnSync(j.nodePath, [j.initialIdentity.workerPath, JSON.stringify({
       action: 'offline-preflight',
       zylosDir: j.zylosDir,
       schemaRoot: j.skillsDir,
-      manifest: {
-        databases: expected
-      }
+      dashboardOwnerManaged: j.dashboardOwnerManaged === true && j.firstTakeover !== true,
+      expectedDatabases: expected,
+      formatVersion: m.ORIGINAL_DEPLOYMENT_FORMAT_VERSION
     })], {
       encoding: 'utf8',
       timeout: 120000
     });
-    if (r.error || r.status !== 0) throw Error(r.error?.message || r.stderr || 'original readonly verification failed');
+    if (r.error || r.status !== 0) {
+      let failure;
+      try {failure=JSON.parse(r.stdout).error;} catch {}
+      throw Object.assign(Error(failure?.message || r.error?.message || 'original readonly verification failed'),{code:failureCode(failure)});
+    }
     result = JSON.parse(r.stdout);
   }
   if (result.success === false) throw Error(result.error || 'original readonly preflight failed');
@@ -84,7 +95,7 @@ function abort(dir, j) {
       stage: j.phase,
       recovery_required: false,
       ...cleanup,
-      warnings: [...new Set([...(j.serviceWarnings || []), ...(cleanup.warnings || [])])]
+      ...(j.serviceWarnings?.length ? {warnings:[...new Set([...(cleanup.warnings || []), ...j.serviceWarnings])]} : {})
     };
   }
   if (!(j.phase === 'aborted_before_install' && j.installationIntent === false && j.terminalEvidence?.verified === true && j.terminalEvidence.kind === 'original_deployment_and_readonly_data')) originalVerified(dir, j);
@@ -108,14 +119,16 @@ function abort(dir, j) {
     stage: 'aborted_before_install',
     recovery_required: false,
     ...cleanup,
-    warnings: [...new Set([...(j.serviceWarnings || []), ...(cleanup.warnings || [])])]
+    ...(j.serviceWarnings?.length ? {warnings:[...new Set([...(cleanup.warnings || []), ...j.serviceWarnings])]} : {})
   };
 }
 function validateSnapshot(dir, j) {
   const file = path.join(j.dbBackupDir, 'manifest.json');
   const manifest = m.read(file);
   if (m.hash(file) !== j.snapshotManifestHash || manifest.id !== j.transactionId || manifest.status !== 'complete') throw Error('snapshot manifest identity mismatch');
-  if (manifest.databases.length !== 3 || manifest.databases.some((d, i) => d.source !== m.DB_PATHS[i])) throw Error('snapshot database manifest incomplete');
+  const sources = m.databasePaths(m.databaseFormatForRows(manifest.databases, manifest.formatVersion));
+  if (!Array.isArray(manifest.databases) || manifest.databases.length !== sources.length || manifest.databases.some((d, i) => d.source !== sources[i])) throw Error('snapshot database manifest incomplete');
+  if (sources.some(source => !j.initialIdentity.databases.some(row => row.source === source))) throw Error('snapshot and original database identity differ');
   m.worker(dir, j, {
     action: 'verify',
     zylosDir: j.zylosDir,
@@ -132,7 +145,7 @@ function rescue(dir, j) {
     mode: 0o700
   });
   // Strict stopped/known-worker-exited gate ran before this physical file capture.
-  for (const source of m.DB_PATHS) for (const suffix of ['', '-wal', '-shm']) {
+  for (const source of m.originalDatabasePaths(j)) for (const suffix of ['', '-wal', '-shm']) {
     const key = source + suffix,
       p = path.join(j.zylosDir, key),
       dest = path.join(root, key.replaceAll('/', '_'));
@@ -168,16 +181,6 @@ function rescue(dir, j) {
     m.update(dir, j);
   }
 }
-function validateCoreBackups(dir, j) {
-  for (const e of j.coreManifest) {
-    const target = m.target(j, e.name);
-    const backup = path.join(dir, 'code', 'skills', e.name);
-    if (!e.existedBefore && fs.existsSync(target) && m.read(path.join(target,'.zylos/upgrade-owner.json')).transactionId !== j.transactionId) throw Error('new core directory provenance unknown: ' + e.name);
-    if (e.existedBefore && (!e.backedUp || !fs.existsSync(backup) || m.treeHash(backup, {excludeNodeModules:!j.targetOwned}) !== e.originalHash)) throw Error('invalid core backup: ' + e.name);
-    if (j.codeRestore?.[e.name]?.complete && e.existedBefore && m.treeHash(m.target(j,e.name), {excludeNodeModules:!j.targetOwned}) !== e.originalHash) throw Error('completed core restore changed: ' + e.name);
-  }
-  if (j.initialIdentity.ecosystemHash && m.hash(path.join(dir,'code/pm2/ecosystem.config.cjs')) !== j.initialIdentity.ecosystemHash) throw Error('ecosystem backup invalid');
-}
 function restoreCore(dir, j) {
   j.codeRestore ||= {};
   for (const e of j.coreManifest) {
@@ -185,19 +188,17 @@ function restoreCore(dir, j) {
       backup = path.join(dir, 'code', 'skills', e.name),
       state = j.codeRestore[e.name];
     if (e.existedBefore) {
-      if (!e.backedUp || !fs.existsSync(backup) || m.treeHash(backup, {excludeNodeModules: !j.targetOwned}) !== e.originalHash) throw Error('invalid core backup: ' + e.name);
+      if (!e.backedUp || !fs.existsSync(backup) || m.treeHash(backup,{excludeNodeModules:false}) !== e.originalHash) throw Error('invalid core backup: ' + e.name);
       if (state?.complete) {
-        if (!fs.existsSync(p) || m.treeHash(p, {excludeNodeModules: !j.targetOwned}) !== e.originalHash) throw Error('completed core restore changed: ' + e.name);
+        if (!fs.existsSync(p) || m.treeHash(p,{excludeNodeModules:false}) !== e.originalHash) throw Error('completed core restore changed: ' + e.name);
         continue;
       }
-      m.sync(backup, p, {excludeNodeModules: !j.targetOwned});
-      if (m.treeHash(p, {excludeNodeModules: !j.targetOwned}) !== e.originalHash) throw Error('core restore verification failed');
+      m.sync(backup, p);
+      if (m.treeHash(p,{excludeNodeModules:false}) !== e.originalHash) throw Error('core restore verification failed');
     } else if (fs.existsSync(p)) {
       const ownership = path.join(p, '.zylos', 'upgrade-owner.json');
       if (!fs.existsSync(ownership) || m.read(ownership).transactionId !== j.transactionId) throw Error('new core directory provenance unknown: ' + e.name);
-      fs.rmSync(p, {
-        recursive: true
-      });
+      m.removeOwnedTree(fs.realpathSync(j.skillsDir), p);
       m.fsyncDir(path.dirname(p));
     }
     j.codeRestore[e.name] = {
@@ -248,9 +249,22 @@ function restoreCore(dir, j) {
     m.update(dir, j);
   }
 }
+// Whether a changed main file is explained by a WAL merge on close: the rescue
+// captured a -wal, both sidecars are now gone from the original place and from
+// the displaced material, and a scan that could run finds no other process
+// holding the database.
+function walMerged(dir, j, source) {
+  const target = path.join(j.zylosDir, source);
+  const displaced = suffix => path.join(dir, 'rescue', 'displaced_' + (source + suffix).replaceAll('/', '_'));
+  if (j.rescue[source + '-wal']?.exists !== true) return false;
+  if (['-wal', '-shm'].some(suffix => fs.existsSync(target + suffix) || fs.existsSync(displaced(suffix)))) return false;
+  const {holders, checked} = m.databaseHolders(['', '-wal', '-shm'].map(suffix => target + suffix));
+  return checked && holders.length === 0;
+}
 function replaceDatabases(dir, j, manifest) {
   j.dbRestore ||= {};
   for (const d of manifest.databases) {
+    if (d.source === 'components/dashboard/dashboard.db' && d.status === 'missing') continue;
     const target = path.join(j.zylosDir, d.source),
       state = j.dbRestore[d.source] || (j.dbRestore[d.source] = {
         complete: false
@@ -268,10 +282,27 @@ function replaceDatabases(dir, j, manifest) {
       if (res.exists) {
         const action = 'displace_' + key.replaceAll('/', '_');
         const intent = j.actions?.[action];
-        if (intent?.done && fs.existsSync(dest) && m.hash(dest) === res.sha256) {} else if (intent && fs.existsSync(dest) && m.hash(dest) === res.sha256 && j.actions?.['install_' + d.source.replaceAll('/', '_')]) {
+        if (!suffix && !state.merged && !intent?.done && fs.existsSync(p) && !fs.existsSync(dest) && m.hash(p) !== res.sha256 && walMerged(dir, j, d.source)) {
+          // The last connection to close merged the captured -wal into the
+          // main file and deleted -wal and -shm. The rescue copies keep the
+          // failed generation; the merged main file is displaced as it is.
+          state.merged = {sha256: m.hash(p)};
+          if (intent) intent.expectedHash = state.merged.sha256;
+          m.update(dir, j);
+        }
+        const expected = !suffix && state.merged ? state.merged.sha256 : res.sha256;
+        if (state.vanished?.includes(suffix)) {
+          if (fs.existsSync(p) || fs.existsSync(dest)) throw Error('vanished sidecar reappeared: ' + key);
+        } else if (intent?.done && fs.existsSync(dest) && m.hash(dest) === expected) {} else if (intent && fs.existsSync(dest) && m.hash(dest) === expected && j.actions?.['install_' + d.source.replaceAll('/', '_')]) {
           intent.done = true;
           m.update(dir, j);
-        } else m.renameIntent(dir, j, action, p, dest, res.sha256);
+        } else if (suffix && !intent?.done && j.actions?.['displace_' + d.source.replaceAll('/', '_')]?.done === true && !fs.existsSync(p) && !fs.existsSync(dest)) {
+          // A connection that closed after the rescue capture merged and
+          // deleted this sidecar before the main file moved. Its rescue copy
+          // stays for diagnosis; the snapshot is what gets restored.
+          (state.vanished ||= []).push(suffix);
+          m.update(dir, j);
+        } else m.renameIntent(dir, j, action, p, dest, expected);
       } else if (fs.existsSync(p) && !j.actions?.['install_' + d.source.replaceAll('/', '_')]) throw Error('unexpected original DB generation');
     }
     if (d.status !== 'missing') {
@@ -306,40 +337,41 @@ function terminalPending(dir, j, error) {
   return {attempted:false, completed:false, stage:j.phase, error, recovery_required:true};
 }
 function validateReady(dir, j) {
-  const restored = j.phase.startsWith('restored');
   let verified = false;
   try {
     m.update(dir, j, {
-      phase: restored ? 'restored_verifying' : 'new_verifying'
+      phase: 'restored_verifying'
     });
+    m.restoreOriginalPackage(dir, j);
+    const staging = m.removeInterruptedInstallStaging(dir, j);
     m.start(j);
     m.verifyServices(j);
     if (j.databaseMode !== 'unchanged') {
       // Normal startup may create missing DBs/write data: use current compatibility, never old hashes.
-      const checked = m.preflight(dir, j, null);
+      const checked = m.preflight(dir, j, null, {originalDeployment:true});
       if (checked.success === false) throw Error(checked.error || 'started code/data incompatible');
     }
     verified = true;
     m.update(dir, j, {
-      phase: restored ? 'restored_complete' : 'upgrade_complete',
+      phase: 'restored_complete',
       terminalEvidence: {
         verified: true,
         kind: 'code_data_services'
       },
       cleanup: {
-        complete: restored,
-        ...(restored ? {} : {codeRemoved:false}),
+        complete: true,
         servicesRestored: true
       }
     });
     const cleanup = m.finishTerminal(dir, j);
+    const warnings = [...new Set([...(cleanup.warnings || []), ...(j.serviceWarnings || []), ...(staging.warning ? [staging.warning] : [])])];
     return {
-      attempted: restored,
-      completed: restored,
+      attempted: true,
+      completed: true,
       stage: j.phase,
       recovery_required: false,
       ...cleanup,
-      warnings: [...new Set([...(j.serviceWarnings || []), ...(cleanup.warnings || [])])]
+      ...(warnings.length ? {warnings} : {})
     };
   } catch (e) {
     const saved = m.transaction(j.zylosDir, dir);
@@ -347,45 +379,12 @@ function validateReady(dir, j) {
     if (verified) return fail(dir, saved, e.message);
     m.marker(j.zylosDir, dir, j);
     m.stop(j);
-    if (restored) return fail(dir, j, e.message);
-    m.update(dir, j, {
-      phase: 'restoring',
-      error: e.message
-    });
-    return null;
-  }
-}
-function finalizerDescriptor(dir, j) {
-  const d = m.read(path.join(dir, 'descriptor.json'));
-  m.validateDescriptor(dir, j, d);
-  return d;
-}
-function verifyFinalizerExit(dir, j) {
-  for (const kind of ['installer', 'finalizer']) {
-    const started = kind + 'Started',
-      confirmed = kind + 'ExitConfirmed',
-      unconfirmed = kind + 'ExitUnconfirmed';
-    if (j[unconfirmed] || j[started] && !j[confirmed]) {
-      const d = finalizerDescriptor(dir, j);
-      for (const name of ['finalizer.cjs', 'maintenance.cjs']) {
-        if (!d.hashes?.[name]) throw Error('missing trusted finalizer exit verification material: ' + name);
-        m.privatePath(path.join(dir, name));
-      }
-      const result = require(path.join(dir, 'finalizer.cjs')).quiesce(dir, j, {
-        terminate: false,
-        kind
-      });
-      if (!result.confirmed) throw Error(result.error || kind + ' exit requires verification before resume');
-      m.update(dir, j, {
-        [unconfirmed]: false,
-        [confirmed]: true
-      });
-    }
+    return fail(dir, j, e.message);
   }
 }
 function resume(dir, {hooks = {}, ownership} = {}) {
-  if (process.platform === 'darwin') {
-    if (typeof ownership !== 'function') throw Error('interrupted macOS upgrade requires manual recovery; automatic resume is unavailable');
+  if (!m.canRecognizeProcesses()) {
+    if (typeof ownership !== 'function') throw Error('interrupted upgrade requires manual recovery because process identities cannot be recognized; automatic resume is unavailable');
     return ownership(path.resolve(dir), () => resumeWithControl(dir, {hooks}, () => () => {}));
   }
   return resumeWithControl(dir, {hooks}, transactionDir => m.acquire(transactionDir));
@@ -417,14 +416,11 @@ function resumeWithControl(dir, {hooks}, acquireControl) {
     // controller. Never restore using the pre-lock snapshot.
     j = m.transaction(root, dir);
     const cutoff = m.classifyCutoff(j);
-    if (cutoff === 'untrusted') return {attempted:false,completed:false,stage:j.phase,error:'untrusted compensation cutoff; manual recovery required',recovery_required:true};
-    verifyFinalizerExit(dir, j);
-    if (cutoff === 'closed' && !m.terminalValid(j)) {
-      m.marker(root, dir, j);
-      m.stop(j);
-      m.update(dir, j, {phase:'recovery_required',resumePhase:j.phase === 'recovery_required' ? j.resumePhase : j.phase,error:'compensation is closed; complete and verify the target deployment manually'});
-      return {attempted:false,completed:false,stage:j.phase,error:j.error,recovery_required:true};
+    if (cutoff === 'untrusted') throw Object.assign(Error('untrusted cutoff requires manual recovery'), {code: 'CUTOFF_UNTRUSTED'});
+    if (cutoff === 'closed' && j.phase !== 'upgrade_complete') {
+      return fail(dir, j, closedRecoveryError(j.lastError));
     }
+    m.verifyFinalizerExit(dir, j);
     if (m.terminalValid(j)) {
       if (j.terminalServicesStopped) {
         m.start(j);
@@ -438,7 +434,7 @@ function resumeWithControl(dir, {hooks}, acquireControl) {
         stage: j.phase,
         recovery_required: false,
         ...cleanup,
-        warnings: [...new Set([...(j.serviceWarnings || []), ...(cleanup.warnings || [])])]
+        ...(j.serviceWarnings?.length ? {warnings:[...new Set([...(cleanup.warnings || []), ...j.serviceWarnings])]} : {})
       };
     }
     if (j.phase === 'recovery_required') {
@@ -447,7 +443,7 @@ function resumeWithControl(dir, {hooks}, acquireControl) {
       m.update(dir, j);
     }
     if (j.installationIntent === false) {
-      if (!['preparing', 'code_saved', 'stopping', 'offline', 'snapshot_saved', 'runner_saved', 'prepared', 'aborted_before_install'].includes(j.phase)) throw Error('unrecognized preinstall recovery phase: ' + j.phase);
+      if (!['preparing', 'code_saved', 'stopping', 'offline', 'snapshot_saved', 'runner_saved', 'prepared', 'installing', 'aborted_before_install'].includes(j.phase)) throw Error('unrecognized preinstall recovery phase: ' + j.phase);
       return abort(dir, j);
     }
     if (j.installationIntent !== true || !m.READY.has(j.phase) && !['installing', 'restoring'].includes(j.phase)) throw Error('unrecognized installed recovery phase: ' + j.phase);
@@ -459,23 +455,17 @@ function resumeWithControl(dir, {hooks}, acquireControl) {
     m.stop(j);
     const d = m.read(path.join(dir, 'descriptor.json'));
     m.validateDescriptor(dir, j, d);
-    if (j.targetOwned) {
-      validateCoreBackups(dir, j);
-      const snapshot = validateSnapshot(dir, j);
-      rescue(dir, j);
+    if (j.databaseMode === 'unchanged') {
+      restoreCore(dir, j);
       m.restoreOriginalPackage(dir, j);
-      restoreCore(dir, j);
-      replaceDatabases(dir, j, snapshot);
-      const checked = m.preflight(dir, j, snapshot);
-      if (checked.success === false) throw Error(checked.error || 'restored preflight failed');
-    } else if (j.databaseMode === 'unchanged') {
-      restoreCore(dir, j);
     } else {
       const snapshot = validateSnapshot(dir, j);
+      m.waitForDatabaseRelease(dir, j);
       rescue(dir, j);
       restoreCore(dir, j);
       replaceDatabases(dir, j, snapshot);
-      const checked = m.preflight(dir, j, snapshot);
+      m.restoreOriginalPackage(dir, j);
+      const checked = m.preflight(dir, j, snapshot, {originalDeployment:true});
       if (checked.success === false) throw Error(checked.error || 'restored preflight failed');
     }
     m.update(dir, j, {
@@ -484,7 +474,7 @@ function resumeWithControl(dir, {hooks}, acquireControl) {
     return validateReady(dir, j);
   } catch (e) {
     // Invalid identity under the lock must not write through untrusted paths.
-    if (!j || j.zylosDir !== root || j.transactionId !== path.basename(dir)) throw e;
+    if (!j || j.zylosDir !== root || j.transactionId !== path.basename(dir) || m.classifyCutoff(j) === 'untrusted') throw e;
     if (m.terminalValid(j)) return terminalPending(dir, j, e.message);
     return fail(dir, j, e.message);
   } finally {

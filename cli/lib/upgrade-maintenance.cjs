@@ -4,28 +4,137 @@
 // Linux uses util-linux flock; macOS retains exclusive admission until release.
 const fs = require('node:fs');
 const path = require('node:path');
+let retainedRemoval;
+// Bind while the transaction still has its staging path; keep the authenticated
+// function after publication renames the directory or npm replaces the package.
+function retainRemoval(expectedHash) {
+  const helper = path.join(__dirname, 'remove-owned-tree.mjs');
+  privatePath(helper);
+  if (!/^[a-f0-9]{64}$/.test(expectedHash || '') || hash(helper) !== expectedHash) throw Error('transaction recovery material changed: remove-owned-tree.mjs');
+  retainedRemoval = require('node:module').createRequire(__filename)(helper).removeOwnedTree;
+}
+function removeOwnedTree(root, target) {
+  if (!retainedRemoval) {
+    const source = path.basename(__filename) === 'upgrade-maintenance.cjs';
+    // Stable bootstrap files are ordinary adjacent deployment dependencies,
+    // just like maintenance.cjs itself; this directory has no transaction journal.
+    const stable = path.basename(__dirname) === 'upgrade' && path.basename(path.dirname(__dirname)) === '.zylos';
+    if (source || stable) {
+      const helper = source ? path.resolve(__dirname, '../../skills/comm-bridge/scripts/remove-owned-tree.js')
+        : path.join(__dirname, 'remove-owned-tree.mjs');
+      privatePath(helper);
+      retainedRemoval = require('node:module').createRequire(__filename)(helper).removeOwnedTree;
+    } else {
+      retainRemoval(read(path.join(__dirname, 'journal.json')).recoveryHashes?.['remove-owned-tree.mjs']);
+    }
+  }
+  return retainedRemoval(root, target);
+}
 const crypto = require('node:crypto');
 const cp = require('node:child_process');
 const {isDeepStrictEqual} = require('node:util');
 const SELF_HASH = crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex');
-const READY = new Set(['new_data_ready', 'new_verifying', 'restored_data_ready', 'restored_verifying']);
+const READY = new Set(['restored_data_ready', 'restored_verifying']);
 const TERMINAL = new Set(['upgrade_complete', 'restored_complete', 'aborted_before_install']);
 const DB_PATHS = ['comm-bridge/c4.db', 'scheduler/scheduler.db', 'web-console/web-console.db'];
+const DASHBOARD_DB = 'components/dashboard/dashboard.db';
+const ORIGINAL_DEPLOYMENT_FORMAT_VERSION = 2;
+function databasePaths(formatVersion) {
+  if (formatVersion === 1) return DB_PATHS;
+  if (formatVersion === 2) return [...DB_PATHS, DASHBOARD_DB];
+  if (formatVersion === 3) return [DB_PATHS[0], DB_PATHS[1], DASHBOARD_DB];
+  throw Error('unsupported snapshot manifest format');
+}
+function databaseFormatForRows(rows, formatVersion) {
+  if (!Array.isArray(rows)) throw Error('invalid database collection');
+  for (const format of formatVersion === undefined ? [1, 2, 3] : [formatVersion]) {
+    const expected = databasePaths(format);
+    if (rows.length === expected.length && expected.every(source => rows.filter(row => row?.source === source).length === 1)) return format;
+  }
+  throw Error('invalid database collection for snapshot format');
+}
+function legacyUpgradeHistory(j) {
+  const paths = j.initialIdentity?.databases?.map(d => d?.source);
+  return j.formatVersion === 1 && j.phase === 'upgrade_complete' &&
+    !Object.hasOwn(j, 'compensationCutoff') && !Object.hasOwn(j, 'recoveryHashes') &&
+    paths?.length === DB_PATHS.length && paths.every((p, i) => p === DB_PATHS[i]);
+}
+function completedLegacyCutoffHistory(j) {
+  // Released three-database records are history only, never recovery authority.
+  const c = j.compensationCutoff;
+  const fields = ['formatVersion', 'closed', 'transactionId', 'from', 'to', 'snapshotManifestHash'];
+  return j.formatVersion === 1 && j.phase === 'upgrade_complete' && j.installationIntent === true &&
+    !['recoveryHashes', 'postCutoff', 'dashboardInstall'].some(key => Object.hasOwn(j, key)) &&
+    j.cleanup?.complete === true && j.cleanup.codeRemoved === true && j.cleanup.servicesRestored === true &&
+    j.terminalEvidence?.verified === true && j.terminalEvidence.kind === 'code_data_services' && !j.terminalServicesStopped &&
+    j.installerStarted === true && j.finalizerStarted === true &&
+    j.installerExitConfirmed === true && j.finalizerExitConfirmed === true &&
+    j.installerExitUnconfirmed === false && j.finalizerExitUnconfirmed === false &&
+    c && !Array.isArray(c) && Object.keys(c).length === fields.length && fields.every(key => Object.hasOwn(c, key)) &&
+    c.formatVersion === 1 && c.closed === true && c.transactionId === j.transactionId &&
+    typeof j.from === 'string' && j.from.length > 0 && c.from === j.from &&
+    typeof j.to === 'string' && j.to.length > 0 && c.to === j.to &&
+    typeof j.snapshotManifestHash === 'string' && /^[a-f0-9]{64}$/.test(j.snapshotManifestHash) && c.snapshotManifestHash === j.snapshotManifestHash;
+}
+function originalDatabasePaths(j, {completedHistory = false} = {}) {
+  const paths = j.initialIdentity?.databases?.map(d => d?.source);
+  const legacyComplete = completedHistory && (legacyUpgradeHistory(j) || completedLegacyCutoffHistory(j) || TERMINAL.has(j.phase) && j.cleanup?.complete === true &&
+    j.cleanup.servicesRestored === true && !Object.hasOwn(j, 'compensationCutoff') && !Object.hasOwn(j, 'recoveryHashes') && paths?.length === DB_PATHS.length && paths.every((p, i) => p === DB_PATHS[i]));
+  const expected = databasePaths(legacyComplete ? 1 : 2);
+  if (!paths || paths.length !== expected.length || paths.some((p,i) => p !== expected[i])) throw Error('invalid data-ready original database collection');
+  return expected;
+}
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
+function classifyCutoff(j) {
+  const present = Object.prototype.hasOwnProperty.call(j, 'compensationCutoff');
+  const closedPhase = j.phase === 'compensation_closed' || j.phase === 'recovery_required' && j.resumePhase === 'compensation_closed';
+  if (!present) return closedPhase ? 'untrusted' : 'none';
+  if (!closedPhase && j.phase !== 'upgrade_complete') return 'untrusted';
+  const c = j.compensationCutoff;
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  if (!c || c.formatVersion !== 1 || c.closed !== true || c.transactionId !== j.transactionId ||
+      !digest(c.snapshotManifestHash) || c.snapshotManifestHash !== j.snapshotManifestHash ||
+      c.writer !== 'finalizer' || typeof c.closedAt !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(c.closedAt) ||
+      !Number.isFinite(Date.parse(c.closedAt))) return 'untrusted';
+  return 'closed';
+}
+// Hash in fixed-size chunks: rollback hashes databases, and readFileSync rejects
+// files over 2 GiB. The digest is identical to a whole-file read.
+const HASH_CHUNK_BYTES = 1024 * 1024;
 function hash(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const digest = crypto.createHash('sha256'),
+    buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES),
+    fd = fs.openSync(file, 'r');
+  try {
+    for (let bytes; (bytes = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) digest.update(buffer.subarray(0, bytes));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return digest.digest('hex');
 }
 function fsyncFd(fd) {
   // Use Node's platform synchronization contract. On macOS libuv attempts
   // F_FULLFSYNC but may fall back; success does not identify the sync level.
   return fs.fsyncSync(fd);
 }
-function platformSupported(platform = process.platform) {
+function assertProcessView() {
+  const own = identity(), parent = process.ppid === 0 ? null : identity(process.ppid);
+  // A parent outside this PID namespace is reported as PID 0 and has no /proc entry.
+  if (own.unsupported || own.absent || parent && (parent.unsupported || parent.absent)) throw Error('process view incomplete; writer exit cannot be confirmed');
+  const mounts = fs.readFileSync('/proc/mounts', 'utf8');
+  if (mounts.split('\n').some(line => /\sproc\s/.test(line) && /(?:^|,)hidepid=(?!0(?:,|$))/.test(line.split(' ')[3] || ''))) throw Error('restricted process view; writer exit cannot be confirmed');
+  for (const pid of fs.readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+    try { fs.readFileSync('/proc/' + pid + '/stat'); fs.readFileSync('/proc/' + pid + '/cmdline'); }
+    catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw Error('process view incomplete; writer exit cannot be confirmed'); }
+  }
+}
+function canRecognizeProcesses(platform = process.platform) {
   try {
-    if (platform !== process.platform || !['linux', 'darwin'].includes(platform)) return false;
-    if (platform === 'darwin') return true; // Node admission; no crash takeover.
+    if (platform !== process.platform || platform !== 'linux') return false;
     const owner = identity();
     if (owner.unsupported || owner.absent || !owner.boot || !owner.start) return false;
+    assertProcessView();
     controllerFlock();
     return true;
   } catch { return false; }
@@ -81,13 +190,14 @@ function transaction(root, dir) {
   return j;
 }
 function validateOriginalJournal(j, {
-  completeBackups = false
+  completeBackups = false, completedHistory = false
 } = {}) {
   const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   const absolute = value => typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value;
   const i = j.initialIdentity;
   if (!i || typeof i !== 'object' || Array.isArray(i) || !absolute(j.nodePath) || i.nodePath !== j.nodePath || j.skillsDir !== path.join(j.zylosDir, '.claude', 'skills')) throw Error('invalid data-ready original deployment identity');
-  if (!absolute(i.packageJson) || !digest(i.packageHash) || !absolute(i.cliRoot) || !digest(i.cliHash) || !absolute(i.workerPath) || !digest(i.workerHash) || i.ecosystemHash !== null && !digest(i.ecosystemHash) || !Array.isArray(i.databases) || i.databases.length !== DB_PATHS.length || i.databases.some((d, index) => !d || d.source !== DB_PATHS[index] || typeof d.exists !== 'boolean')) throw Error('incomplete data-ready original identity');
+  const databases = originalDatabasePaths(j, {completedHistory});
+  if (!absolute(i.packageJson) || !digest(i.packageHash) || !absolute(i.cliRoot) || !digest(i.cliHash) || !absolute(i.workerPath) || !digest(i.workerHash) || i.ecosystemHash !== null && !digest(i.ecosystemHash) || !Array.isArray(i.databases) || i.databases.length !== databases.length || i.databases.some((d, index) => !d || d.source !== databases[index] || typeof d.exists !== 'boolean')) throw Error('incomplete data-ready original identity');
   if (!Array.isArray(j.coreManifest) || !j.coreManifest.length || j.coreManifest.length > 256) throw Error('incomplete data-ready core manifest');
   const members = new Set();
   for (const e of j.coreManifest) {
@@ -96,25 +206,23 @@ function validateOriginalJournal(j, {
   }
   if (!Array.isArray(j.originalServices) || j.originalServices.some(s => !s || typeof s.name !== 'string' || !s.name || typeof s.script !== 'string' || !path.isAbsolute(s.script))) throw Error('invalid data-ready original service set');
 }
-function validateReadyJournal(j) {
+function validateReadyJournal(j, {completedHistory = false} = {}) {
   // data_ready releases normal business writers. Check durable records, never
   // current DB hashes: legitimate writes after data_ready must remain valid.
   if (j.installationIntent !== true) throw Error('invalid data-ready installation identity');
   if (j.dbBackupDir !== path.join(j.zylosDir, '.backup', 'db', j.transactionId) || typeof j.snapshotManifestHash !== 'string' || !/^[a-f0-9]{64}$/.test(j.snapshotManifestHash)) throw Error('invalid data-ready installation/material identity');
   validateOriginalJournal(j, {
-    completeBackups: true
+    completeBackups: true, completedHistory
   });
 }
 function terminalValid(j) {
-  const cutoff = classifyCutoff(j);
-  if (cutoff === 'untrusted' || cutoff === 'closed' && j.phase !== 'upgrade_complete') return false;
   // A verified success awaiting code cleanup must never authorize compensation.
-  // Legacy complete terminals remain readable; only this explicit new shape
-  // permits incomplete cleanup to retain terminal authority.
-  const cleanupPending = j.phase === 'upgrade_complete' && j.cleanup?.complete === false && j.cleanup.codeRemoved === false;
+  // Historical upgrades retained their runner and maintenance after success;
+  // their cleanup progress does not make the deployment unfinished again.
+  const cleanupPending = legacyUpgradeHistory(j) || j.phase === 'upgrade_complete' && j.cleanup?.complete === false && j.cleanup.codeRemoved === false;
   if (!TERMINAL.has(j.phase) || !cleanupPending && j.cleanup?.complete !== true || j.cleanup?.servicesRestored !== true || j.terminalEvidence?.verified !== true) return false;
   try {
-    if (j.phase === 'aborted_before_install') validateOriginalJournal(j);else validateReadyJournal(j);
+    if (j.phase === 'aborted_before_install') validateOriginalJournal(j, {completedHistory:true});else validateReadyJournal(j, {completedHistory:true});
   } catch {
     return false;
   }
@@ -155,14 +263,13 @@ function hasRecoveryHistory(root) {
   // Unmarked clean terminals are history, not authority to execute recovery.
   // Inspect only bounded JSON/structure here, without owner/mode checks or code.
   const cleanTerminal = (j, id) => {
-    const cutoff = classifyCutoff(j);
-    if (cutoff === 'untrusted' || cutoff === 'closed' && j.phase !== 'upgrade_complete') return false;
     const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
     const absolute = value => typeof value === 'string' && path.isAbsolute(value) && path.resolve(value) === value;
-    const dbs = ['comm-bridge/c4.db', 'scheduler/scheduler.db', 'web-console/web-console.db'];
+    let dbs;
+    try { dbs = originalDatabasePaths(j, {completedHistory:true}); } catch { return false; }
     if (!j || j.formatVersion !== 1 || j.transactionId !== id || j.zylosDir !== fs.realpathSync(root) ||
         !['upgrade_complete', 'restored_complete', 'aborted_before_install'].includes(j.phase) ||
-        j.cleanup?.complete !== true || j.cleanup.servicesRestored !== true || j.terminalEvidence?.verified !== true ||
+        !legacyUpgradeHistory(j) && j.cleanup?.complete !== true || j.cleanup?.servicesRestored !== true || j.terminalEvidence?.verified !== true ||
         j.terminalServicesStopped || j.installerExitUnconfirmed || j.finalizerExitUnconfirmed ||
         j.installerStarted && !j.installerExitConfirmed || j.finalizerStarted && !j.finalizerExitConfirmed) return false;
     const aborted = j.phase === 'aborted_before_install', i = j.initialIdentity;
@@ -273,7 +380,7 @@ function discover(root, {
         const dir = path.join(active, ent.name);
         try {
           const j = transaction(root, dir);
-          if (!terminalValid(j) || j.cleanup.complete !== true || j.installerExitUnconfirmed || j.finalizerExitUnconfirmed || j.finalizerStarted && !j.finalizerExitConfirmed || j.installerStarted && !j.installerExitConfirmed || j.terminalServicesStopped || marker?.transactionId === j.transactionId) addCandidate({
+          if (!terminalValid(j) || !legacyUpgradeHistory(j) && j.cleanup.complete !== true || j.installerExitUnconfirmed || j.finalizerExitUnconfirmed || j.finalizerStarted && !j.finalizerExitConfirmed || j.installerStarted && !j.installerExitConfirmed || j.terminalServicesStopped || marker?.transactionId === j.transactionId) addCandidate({
             dir,
             journal: j
           });
@@ -315,7 +422,7 @@ function discoverActive(root) {
     blocked: diagnostics.length > 0 || candidates.some(({journal:j}) =>
       j.installerExitUnconfirmed || j.finalizerExitUnconfirmed ||
       TERMINAL.has(j.phase) && (j.finalizerStarted && !j.finalizerExitConfirmed || j.installerStarted && !j.installerExitConfirmed) ||
-      !READY.has(j.phase) && !terminalValid(j) && !provisionalAbortValid(j))};
+      !READY.has(j.phase) && !((j.phase === 'compensation_closed' || j.phase === 'recovery_required' && j.resumePhase === 'compensation_closed') && classifyCutoff(j) === 'closed' && j.postCutoff?.items?.hooks?.state === 'done') && !terminalValid(j) && !provisionalAbortValid(j))};
 }
 function assertCoreDatabaseAvailable(root) {
   const d = discoverActive(root);
@@ -377,11 +484,6 @@ function controllerFlock() {
     } catch {}
   }
   throw Error('trusted Linux flock executable unavailable');
-}
-function preflightExternalTools(platform = process.platform) {
-  const node = fs.realpathSync(process.execPath), stat = fs.statSync(node);
-  if (!stat.isFile() || !(stat.mode & 0o111)) throw Error('untrusted recovery Node executable');
-  if (platform === 'linux') controllerFlock();
 }
 function serializedController(dir, operation, value) {
   if (operation === 'release' && !fs.existsSync(dir)) return;
@@ -463,7 +565,7 @@ function acquireMac(dir, {publishedDir} = {}) {
 function acquire(dir, {
   publishedDir
 } = {}) {
-  if (process.platform === 'darwin') return acquireMac(dir, {publishedDir});
+  if (!canRecognizeProcesses()) return acquireMac(dir, {publishedDir});
   const value = {
     ...identity(),
     token: crypto.randomBytes(16).toString('hex')
@@ -507,44 +609,37 @@ function acquire(dir, {
     serializedController(location, 'release', value);
   };
 }
-// The cutoff is an immutable fact, not a phase ordering constraint. Manual
-// forward repair can move recovery_required -> new_data_ready -> upgrade_complete.
-function classifyCutoff(j) {
-  if (!j || typeof j !== 'object' || Array.isArray(j)) return 'untrusted';
-  const present = Object.prototype.hasOwnProperty.call(j, 'compensationCutoff');
-  if (!present) {
-    const phase = j.phase === 'recovery_required' ? j.resumePhase : j.phase;
-    return phase === 'compensation_closed' || j.targetOwned === true && ['new_data_ready', 'new_verifying', 'upgrade_complete'].includes(phase)
-      ? 'untrusted' : 'none';
-  }
-  const c = j.compensationCutoff;
-  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  if (!c || typeof c !== 'object' || Array.isArray(c) || c.formatVersion !== 1 || c.closed !== true ||
-      c.transactionId !== j.transactionId || c.from !== j.from || c.to !== j.to ||
-      typeof c.from !== 'string' || !c.from || typeof c.to !== 'string' || !c.to ||
-      !digest(c.snapshotManifestHash) || c.snapshotManifestHash !== j.snapshotManifestHash) return 'untrusted';
-  return 'closed';
-}
 function update(dir, j, changes = {}) {
-  const file = path.join(dir, 'journal.json');
-  const next = {...j, ...changes, updatedAt:new Date().toISOString()};
-  if (fs.existsSync(file)) {
-    const saved = read(file);
+  const savedFile = path.join(dir, 'journal.json');
+  if (fs.existsSync(savedFile)) {
+    const saved = read(savedFile);
     const cutoff = classifyCutoff(saved);
+    const next = {...j, ...changes};
     if (cutoff !== 'none') {
-      if (!isDeepStrictEqual(saved.compensationCutoff, next.compensationCutoff) ||
-          classifyCutoff(next) !== cutoff) throw Error('compensation cutoff facts are immutable');
-    } else if (Object.prototype.hasOwnProperty.call(next, 'compensationCutoff') && classifyCutoff(next) !== 'closed') {
-      throw Error('invalid compensation cutoff facts');
+      if (JSON.stringify(saved.compensationCutoff) !== JSON.stringify(next.compensationCutoff)) throw Error('cutoff facts are immutable');
+      if (cutoff === 'closed' && classifyCutoff(next) !== 'closed') throw Error('cannot reopen compensation after cutoff');
+      if (cutoff === 'closed') {
+        const inputs = value => {
+          const copy = structuredClone(value);
+          for (const item of Object.values(copy?.items || {})) {
+            for (const field of ['state','attempts','lastError','warnings']) delete item[field];
+          }
+          return copy;
+        };
+        if (!isDeepStrictEqual(inputs(saved.postCutoff),inputs(next.postCutoff)) ||
+            !isDeepStrictEqual(inputs(saved.dashboardInstall),inputs(next.dashboardInstall))) throw Error('cutoff publication inputs are immutable');
+      }
+      if (cutoff === 'untrusted' && (next.phase !== saved.phase || next.resumePhase !== saved.resumePhase)) throw Error('untrusted cutoff requires manual recovery');
+    } else if (Object.prototype.hasOwnProperty.call(next, 'compensationCutoff') &&
+        (classifyCutoff(next) !== 'closed' || next.phase !== 'compensation_closed' ||
+         next.postCutoff?.items?.hooks?.state !== 'pending' || !Object.prototype.hasOwnProperty.call(next, 'dashboardInstall'))) {
+      throw Error('cutoff must atomically publish phase and publication inputs');
     }
-  } else if (Object.prototype.hasOwnProperty.call(next, 'compensationCutoff') && classifyCutoff(next) !== 'closed') {
-    throw Error('invalid compensation cutoff facts');
   }
-  durable(file, next);
-  const saved = read(file);
-  if (!isDeepStrictEqual(saved, JSON.parse(JSON.stringify(next)))) throw Error('durable upgrade journal readback mismatch');
-  // Preserve nested references used by the existing backup/restore loops.
-  Object.assign(j, next);
+  Object.assign(j, changes, {
+    updatedAt: new Date().toISOString()
+  });
+  durable(path.join(dir, 'journal.json'), j);
   return j;
 }
 function marker(root, dir, j) {
@@ -571,8 +666,127 @@ function command(bin, args, options = {}) {
     timeout: 30000,
     ...options
   });
+  if (bin === 'ps' && r.error?.code === 'ENOENT') {
+    const error = Error('Cannot confirm that write processes exited because the ps command is unavailable. Install procps, then retry the upgrade.');
+    error.next = 'Install procps so the ps command is available, then retry the upgrade.';
+    throw error;
+  }
   if (r.error || r.status !== 0) throw Error(r.error?.message || String(r.stderr) || `${bin} exited ${r.status}`);
   return r.stdout;
+}
+// Processes other than this one that hold a database file open. Linux reads
+// /proc/<pid>/fd; macOS asks lsof. Descriptors this user cannot read are not
+// visible. checked is false when nothing could be observed: macOS without a
+// working lsof, or another platform.
+function databaseHolders(files) {
+  const wanted = new Map();
+  for (const file of files) {
+    wanted.set(path.resolve(file), file);
+    wanted.set(path.join(realOrRaw(path.dirname(file)), path.basename(file)), file);
+  }
+  const holders = new Map();
+  const add = (pid, file) => holders.set(pid + '\0' + file, {pid, file});
+  if (process.platform === 'linux') {
+    for (const name of fs.readdirSync('/proc').filter(entry => /^\d+$/.test(entry))) {
+      const pid = Number(name);
+      if (pid === process.pid) continue;
+      let fds;
+      try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of fds) {
+        let link;
+        try { link = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+        if (!wanted.has(link)) continue;
+        add(pid, wanted.get(link));
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    const present = files.filter(file => fs.existsSync(file));
+    if (!present.length) return {holders: [], checked: true};
+    // lsof also exits 1 when some listed file is not open; its output still
+    // lists the holders. Without lsof nothing can be observed.
+    const r = cp.spawnSync('lsof', ['-nP', '-Fpn', '--', ...present], {encoding:'utf8', timeout:30000});
+    if (r.error) return {holders: [], checked: false};
+    let pid;
+    for (const line of r.stdout.split('\n')) {
+      if (line[0] === 'p') pid = Number(line.slice(1));
+      else if (line[0] === 'n' && pid !== process.pid && wanted.has(line.slice(1))) add(pid, wanted.get(line.slice(1)));
+    }
+  } else return {holders: [], checked: false};
+  return {holders: [...holders.values()], checked: true};
+}
+// Rollback moves database files; a connection that closes meanwhile can merge
+// and delete its -wal/-shm under it. Before anything is captured or moved,
+// wait briefly for other processes to close the files, then stop untouched.
+// When the platform offers no way to look, the journal says so.
+function waitForDatabaseRelease(dir, j, {timeoutMs = 10000, intervalMs = 500} = {}) {
+  const files = originalDatabasePaths(j).flatMap(source => ['', '-wal', '-shm'].map(suffix => path.join(j.zylosDir, source + suffix)));
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const {holders, checked} = databaseHolders(files);
+    if (!checked) {
+      if (j.databaseHolderCheck !== 'unavailable') update(dir, j, {databaseHolderCheck: 'unavailable'});
+      return;
+    }
+    if (!holders.length) return;
+    if (Date.now() >= deadline) {
+      const pids = [...new Set(holders.map(holder => holder.pid))].sort((a, b) => a - b);
+      throw Error(`Core databases are still open in another process (pid ${pids.join(', ')}). Stop the related services, then run zylos recovery resume.`);
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, intervalMs);
+  }
+}
+function realOrRaw(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+function underRoot(file, roots) {
+  return roots.some(root => file.startsWith(root + path.sep));
+}
+const KNOWN_WRITERS = /^(?:c4-(?:send|db|control|enqueue|queue)|scheduler|database|usage-monitor|core-db-backup-worker)\.(?:js|mjs)$/;
+function installWriter(j, [executable, script]) {
+  if (path.basename(executable || '') !== 'node' || !script || !path.isAbsolute(script) ||
+      !KNOWN_WRITERS.test(path.basename(script))) return false;
+  const roots = [j.skillsDir, j.zylosDir];
+  return underRoot(path.normalize(script), roots) || underRoot(realOrRaw(script), roots.map(realOrRaw));
+}
+function linuxProcessArgv(pid) {
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return [];
+    throw error;
+  }
+}
+function observedWriters(j) {
+  // Linux preserves argument boundaries, including spaces in paths. On
+  // other platforms ps provides a flattened command line.
+  const linux = process.platform === 'linux';
+  const columns = linux ? ['-eo', 'pid='] : ['-ww', '-eo', 'pid=,args='];
+  const writers = [];
+  for (const row of command('ps', columns).split('\n')) {
+    const match = row.trim().match(/^(\d+)(?:\s+(.*))?$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (pid === process.pid || pid === process.ppid) continue;
+    const args = match[2] || '';
+    const argv = linux ? linuxProcessArgv(pid) : args.split(/\s+/, 2);
+    if (installWriter(j, argv)) writers.push({pid, args: linux ? argv.join(' ').trimEnd() : args});
+  }
+  return writers;
+}
+function writerExitTimeout(writers) {
+  const details = writers.map(({pid, args}) => {
+    if (args === undefined) {
+      try { args = linuxProcessArgv(pid).join(' ').trimEnd(); } catch {}
+    }
+    const commandLine = args?.replace(/[\x00-\x1f\x7f]/g, ' ') || 'command line unavailable';
+    const abbreviated = commandLine.length > 300 ? commandLine.slice(0, 297) + '...' : commandLine;
+    return `pid ${pid}: ${abbreviated}`;
+  });
+  return Error(`known CLI/worker exit grace exhausted (${details.join(', ')})`);
 }
 function services(j) {
   const output = command('pm2', ['jlist']);
@@ -585,41 +799,53 @@ function services(j) {
   try {
     roots.push(fs.realpathSync(j.skillsDir));
   } catch {}
-  return list.filter(p => roots.some(root => String(p.pm2_env?.pm_exec_path || '').startsWith(root + path.sep))).map(p => ({
+  // PM2 keeps the script path it was launched with, which may go through a
+  // symlinked HOME or ZYLOS_DIR while the journal records the real path. Only
+  // absolute paths are resolved: a missing or relative path would otherwise
+  // resolve against the current directory of the upgrade command.
+  return list.filter(p => {
+    const script = String(p.pm2_env?.pm_exec_path || '');
+    return underRoot(script, roots) || (path.isAbsolute(script) && underRoot(realOrRaw(script), roots));
+  }).map(p => ({
     name: p.name,
     status: p.pm2_env?.status,
     pid: p.pid,
     script: p.pm2_env.pm_exec_path
   }));
 }
+function confirmServicesStopped(j) {
+  const running = services(j).filter(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0);
+  if (running.length) throw Error('managed services not confirmed stopped: ' + running.map(p => `${p.name} (status=${p.status}, pid=${p.pid})`).join('; '));
+}
 function stop(j) {
-  if (process.platform === 'darwin') return stopBackupOnly(j);
+  if (!canRecognizeProcesses()) return stopObserved(j);
   for (const p of services(j)) if (!['stopped', 'errored'].includes(p.status)) command('pm2', ['stop', p.name]);
-  if (services(j).some(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0)) throw Error('managed services not confirmed stopped');
-  const knownNames = /\/(?:c4-(?:send|db|control|enqueue|queue)|scheduler|database|usage-monitor|core-db-backup-worker)\.(?:js|mjs)(?:\s|$)/;
-  const processRows = command('ps', ['-eo', 'pid=,args=']).split('\n');
-  const found = processRows.map(row => row.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean).filter(r => knownNames.test(r[2]) && (r[2].includes(j.skillsDir) || r[2].includes(j.zylosDir))).map(r => identity(Number(r[1]))).filter(p => p.pid !== process.pid && p.pid !== process.ppid);
+  confirmServicesStopped(j);
+  const found = observedWriters(j).map(({pid, args}) => ({...identity(pid), args})).filter(p => !p.absent);
   const known = [...(j.knownProcesses || []), ...found];
   const deadline = Date.now() + 10000;
-  while (known.some(p => alive(p) && p.pid !== process.pid)) {
-    if (Date.now() >= deadline) throw Error('known CLI/worker exit grace exhausted');
+  for (;;) {
+    const waiting = known.filter(p => p.pid !== process.pid && alive(p));
+    if (!waiting.length) return;
+    if (Date.now() >= deadline) throw writerExitTimeout(waiting);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
-// Backup-only never makes PID ownership decisions or kills processes. PM2
-// confirms its managed writers stopped; ps drains known one-shot writers by
-// observation, without requiring /proc or the Mac identity capability.
-function stopBackupOnly(j) {
+// Live ownership never reclaims a controller or kills observed writers. PM2
+// stops managed services and ps drains known one-shot writers; an incomplete
+// Linux process view cannot establish writer quiescence.
+function stopObserved(j) {
+  // A successful but incomplete Linux ps view cannot prove writer quiescence.
+  if (process.platform === 'linux') {
+    assertProcessView();
+  }
   for (const p of services(j)) if (!['stopped', 'errored'].includes(p.status)) command('pm2', ['stop', p.name]);
-  if (services(j).some(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0)) throw Error('managed services not confirmed stopped');
-  const knownNames = /\/(?:c4-(?:send|db|control|enqueue|queue)|scheduler|database|usage-monitor|core-db-backup-worker)\.(?:js|mjs)(?:\s|$)/;
+  confirmServicesStopped(j);
   const deadline = Date.now() + 10000;
   for (;;) {
-    const writers = command('ps', ['-eo', 'pid=,args=']).split('\n')
-      .map(row => row.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean)
-      .filter(row => ![process.pid, process.ppid].includes(Number(row[1])) && knownNames.test(row[2]) && (row[2].includes(j.skillsDir) || row[2].includes(j.zylosDir)));
+    const writers = observedWriters(j);
     if (!writers.length) return;
-    if (Date.now() >= deadline) throw Error('known CLI/worker exit grace exhausted');
+    if (Date.now() >= deadline) throw writerExitTimeout(writers);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
 }
@@ -653,36 +879,46 @@ function validateSavedServices(j, saved) {
     names.add(service.name);
   }
 }
-function restartService(name) {
-  command('pm2', ['restart', name, '--update-env']);
+function systemSendEnvironment() {
+  // Same rule as c4-system-send-env.js; this frozen recovery copy is builtin-only.
+  const env = {...process.env};
+  delete env.ZYLOS_RUN_ID;
+  delete env.ZYLOS_SESSION_GROUP;
+  return env;
 }
-// Only a verified ecosystem can lower an original service's availability gate.
-function serviceRequirements(j) {
+function restartService(name) {
+  command('pm2', ['restart', name, '--update-env'], {env: systemSendEnvironment()});
+}
+function serviceRequirements(j, {ecosystemPath, allowUpdatedEcosystem = false} = {}) {
   const original = j.originalServices || [];
+  let ecosystem = ecosystemPath || path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
   const originalHash = j.initialIdentity?.ecosystemHash;
-  const ecosystem = path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
-  if (originalHash === null) return {required:original, external:[]};
+  if (originalHash === null) return {required: original, external: []};
   if (typeof originalHash !== 'string' || !/^[a-f0-9]{64}$/.test(originalHash)) throw Error('original ecosystem evidence missing');
-  if (!['new_data_ready', 'new_verifying', 'upgrade_complete'].includes(j.phase)) {
-    privatePath(ecosystem);
-    if (hash(ecosystem) !== originalHash) throw Error('original ecosystem identity changed');
-  }
+  // Forward startup follows the deployment's existing symlink, as PM2 does.
+  // Recovery still requires the original nonsymlink path and verified bytes.
+  if (allowUpdatedEcosystem) ecosystem = fs.realpathSync(ecosystem);
+  else privatePath(ecosystem);
+  // Finalization has already verified publication and intentionally deploys the
+  // new template. Recovery must instead retain the verified original bytes.
+  const published = allowUpdatedEcosystem && classifyCutoff(j) === 'closed' && j.postCutoff?.items?.hooks?.state === 'done';
+  if (!published && j.phase !== 'upgrade_complete' && hash(ecosystem) !== originalHash) throw Error('original ecosystem identity changed');
   const names = new Set(ecosystemServiceNames(ecosystem));
-  return {required:original.filter(service => names.has(service.name)), external:original.filter(service => !names.has(service.name))};
+  return {required: original.filter(service => names.has(service.name)), external: original.filter(service => !names.has(service.name))};
 }
 function start(j) {
   const original = j.originalServices || [];
   if (!original.length) return;
   const {external} = serviceRequirements(j);
-  const externalNames = new Set(external.map(service => service.name));
+  if (external.length) validateSavedServices(j, external);
+  const optional = new Set(external.map(service => service.name));
   if (j.initialIdentity?.ecosystemHash === null) validateSavedServices(j, original);
-  else if (external.length) validateSavedServices(j, external);
   const ecosystem = path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
   for (const saved of original) {
-    if (externalNames.has(saved.name)) {
-      try { restartService(saved.name); } catch { /* Availability is decided by final verification. */ }
+    if (optional.has(saved.name)) {
+      try { restartService(saved.name); } catch { /* Final verification decides whether to warn. */ }
     } else if (j.initialIdentity?.ecosystemHash === null) restartService(saved.name);
-    else command('pm2', ['startOrRestart', ecosystem, '--only', saved.name, '--update-env']);
+    else command('pm2', ['startOrRestart', ecosystem, '--only', saved.name, '--update-env'], {env: systemSendEnvironment()});
   }
 }
 function verifyServices(j) {
@@ -695,7 +931,7 @@ function verifyServices(j) {
     const online = service => all.some(item => item.name === service.name && item.status === 'online' && item.pid > 0);
     if (required.every(online)) {
       j.serviceWarnings = [...new Set(external.filter(service => !online(service)).map(service => service.name))]
-        .map(name => `Service ${name} is not online; restart it manually, then run pm2 save.`);
+        .map(name => `Service ${name} is not online; restart it manually.`);
       if ((j.originalServices || []).length) command('pm2', ['save']);
       return;
     }
@@ -763,38 +999,34 @@ function target(j, name) {
   if (st?.isSymbolicLink()) throw Error('individual core skill symlink rejected');
   return p;
 }
-function sync(src, dest, {excludeNodeModules = true} = {}) {
-  if (!excludeNodeModules) {
-    fs.rmSync(dest, {recursive:true, force:true});
-    copyTreePreservingModes(src, dest);
-    fsyncTree(dest);
-    fsyncDir(path.dirname(dest));
-    return;
-  }
-  fs.mkdirSync(dest, {
-    recursive: true
-  });
-  for (const e of fs.readdirSync(dest)) if (e !== 'node_modules') fs.rmSync(path.join(dest, e), {
-    recursive: true,
-    force: true
-  });
-  fs.cpSync(src, dest, {
-    recursive: true,
-    verbatimSymlinks: true,
-    filter: p => path.relative(src, p).split(path.sep)[0] !== 'node_modules'
-  });
+function sync(src, dest) {
+  removeOwnedTree(fs.realpathSync(path.dirname(dest)), dest);
+  copyTreePreservingModes(src, dest);
   fsyncTree(dest);
   fsyncDir(path.dirname(dest));
 }
 function worker(dir, j, payload) {
   const d = read(path.join(dir, 'descriptor.json'));
   validateDescriptor(dir, j, d);
-  return JSON.parse(command(d.nodePath, [d.workerPath, JSON.stringify({
+  const result=cp.spawnSync(d.nodePath, [d.workerPath, JSON.stringify({
     ...payload,
     driverPath: d.driverPath
   })], {
-    timeout: 120000
-  }));
+    encoding:'utf8'
+  });
+  let response;
+  try {response=JSON.parse(result.stdout);} catch {}
+  if(result.error || result.status!==0) {
+    const error=Object.assign(Error(response?.error?.message || result.error?.message || 'SQLite worker failed'), {
+      code:typeof response?.error?.code === 'string' && response.error.code.length > 0
+        ? response.error.code
+        : 'UPGRADE_FAILED'
+    });
+    if (response?.error?.databaseTimings) error.databaseTimings=response.error.databaseTimings;
+    throw error;
+  }
+  if(!response)throw Error('Invalid SQLite worker response');
+  return response;
 }
 function validateDescriptor(dir, j, d) {
   dir = path.resolve(dir);
@@ -813,7 +1045,8 @@ function validateDescriptor(dir, j, d) {
     driverClosureRoot: closure
   };
   for (const [key, value] of Object.entries(fixed)) if (d[key] !== value) throw Error('recovery material outside fixed layout: ' + key);
-  const names = ['finalizer.cjs', 'maintenance.cjs', 'runner.cjs'];
+  const names = ['installer.cjs', 'maintenance.cjs', 'runner.cjs'];
+  if (j.recoveryHashes?.['remove-owned-tree.mjs'] || d.hashes?.['remove-owned-tree.mjs']) names.push('remove-owned-tree.mjs');
   if (!d.hashes || Array.isArray(d.hashes) || Object.keys(d.hashes).length !== names.length || names.some(name => !Object.hasOwn(d.hashes, name))) throw Error('missing required recovery material hashes');
   for (const name of names) {
     privatePath(path.join(dir, name));
@@ -828,13 +1061,25 @@ function validateDescriptor(dir, j, d) {
   }
 
 }
-function preflight(dir, j, expected) {
+function preflight(dir, j, expected, {originalDeployment = false, reportTimings = false} = {}) {
+  const snapshotFormatVersion = expected ? databaseFormatForRows(expected.databases, expected.formatVersion) : 3;
+  const restored = expected?.status === 'complete' && expected.databases.every(database =>
+    database.status === 'missing' || j.dbRestore?.[database.source]?.complete === true);
+  const originalPresence = originalDeployment && expected && (!restored || snapshotFormatVersion === 3);
+  const presence = originalPresence ? j.initialIdentity.databases.map(database => ({
+    source: database.source, status: database.exists ? 'complete' : 'missing'
+  })) : expected && !restored ? expected.databases.map(database => ({
+    source: database.source, status: database.status === 'missing' ? 'missing' : 'complete'
+  })) : undefined;
   return worker(dir, j, {
     action: 'offline-preflight',
     zylosDir: j.zylosDir,
     schemaRoot: j.skillsDir,
-    manifest: expected,
-    standaloneRestored: j.installationIntent === true && ['installing', 'restoring'].includes(j.phase) && expected?.status === 'complete' && expected.databases.every(database => j.dbRestore?.[database.source]?.complete === true)
+    dashboardOwnerManaged: j.dashboardOwnerManaged === true && !(originalDeployment && j.firstTakeover === true),
+    manifest: restored ? expected : undefined,
+    expectedDatabases: presence,
+    reportTimings,
+    formatVersion: originalDeployment ? ORIGINAL_DEPLOYMENT_FORMAT_VERSION : snapshotFormatVersion
   });
 }
 function renameIntent(dir, j, key, source, dest, expectedHash) {
@@ -869,6 +1114,68 @@ function renameIntent(dir, j, key, source, dest, expectedHash) {
   a.done = true;
   update(dir, j);
 }
+function finishTerminal(dir, j) {
+  if (!terminalValid(j)) throw Error('cannot finish unverified terminal');
+  // Re-read durable authority: the caller may still hold the child's old state.
+  const saved = transaction(j.zylosDir, dir);
+  if (!terminalValid(saved)) throw Error('terminal journal is not durable');
+  if (saved.terminalServicesStopped || saved.installerExitUnconfirmed || saved.finalizerExitUnconfirmed || saved.installerStarted && !saved.installerExitConfirmed || saved.finalizerStarted && !saved.finalizerExitConfirmed) return {complete:false, warnings:[]};
+  if (saved.phase === 'upgrade_complete') {
+    // Only the transaction's fixed code copy is disposable. Recovery programs,
+    // snapshots, rescue files, logs and journals retain their original paths.
+    const code = path.join(dir, 'code');
+    try {
+      if (fs.realpathSync(dir) !== path.resolve(dir)) throw Error('noncanonical transaction cleanup path');
+      if (saved.cleanup.codeRemoved !== false || saved.cleanup.complete !== false) {
+        update(dir, saved, {cleanup:{...saved.cleanup, complete:false, codeRemoved:false}});
+      }
+      let stat;
+      try { stat = fs.lstatSync(code); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (stat) {
+        privatePath(code, {directory:true});
+        // Preflight all entries before unlinking nested links or owned files.
+        removeOwnedTree(dir, code);
+      }
+      // Also sync on ENOENT: a prior attempt may have removed code but failed
+      // before syncing the directory or recording completion.
+      fsyncDir(dir);
+      update(dir, saved, {cleanup:{...saved.cleanup, codeRemoved:true, complete:true}});
+    } catch (error) {
+      return {complete:false, warnings:[`Code cleanup pending at ${code}: ${error.message}`]};
+    }
+  }
+  // Terminal evidence stays durable before removing the final active pointer.
+  unmark(j.zylosDir, saved);
+  return {complete:true, warnings:[]};
+}
+
+function validateRecoveryFiles(dir, j, names = ['runner.cjs', 'maintenance.cjs', 'installer.cjs']) {
+  if (j.recoveryHashes?.['remove-owned-tree.mjs']) names = [...new Set([...names, 'remove-owned-tree.mjs'])];
+  for (const name of names) {
+    const file = path.join(dir, name);
+    privatePath(file);
+    if (!/^[a-f0-9]{64}$/.test(j.recoveryHashes?.[name] || '') || hash(file) !== j.recoveryHashes[name]) throw Error('transaction recovery material changed: ' + name);
+  }
+}
+function runInstaller(dir, j, {stage, npmCli, args, cwd, timeout = 180000}) {
+  validateRecoveryFiles(dir, j);
+  privatePath(npmCli);
+  if (path.basename(npmCli) !== 'npm-cli.js' || !path.isAbsolute(npmCli)) throw Error('untrusted npm CLI');
+  update(dir, j, {installerStarted:true, installerStage:stage, installerPid:null, installerIdentity:null, installerExitConfirmed:false, installerExitUnconfirmed:false});
+  const env={...process.env, ZYLOS_PROTECTED_INSTALL:'1'};
+  delete env.ZYLOS_SKIP_POSTINSTALL;
+  delete env.ZYLOS_UPGRADE_FROM_VERSION;
+  const result = cp.spawnSync(j.nodePath, [path.join(dir, 'installer.cjs'), 'installer', dir], {cwd,
+    input:JSON.stringify({npmCli,args,timeout}), env,
+    encoding:'utf8', stdio:['pipe','pipe','pipe'], detached:true, timeout:timeout+10000, killSignal:'SIGKILL', maxBuffer:4*1024*1024});
+  Object.assign(j, read(path.join(dir, 'journal.json')));
+  const confirmed = require(path.join(dir, 'installer.cjs')).quiesce(dir, j, {terminate:true, kind:'installer'});
+  update(dir, j, {installerExitConfirmed:confirmed.confirmed, installerExitUnconfirmed:!confirmed.confirmed});
+  if (!confirmed.confirmed) throw Error(confirmed.error || 'installer exit unconfirmed');
+  if (result.error || result.status !== 0) throw Error(result.error?.message || result.stderr?.trim() || 'npm ' + stage + ' failed');
+  return result.stdout;
+}
 function packageBins(metadata) {
   const result = new Map();
   const declared = typeof metadata?.bin === 'string'
@@ -877,7 +1184,7 @@ function packageBins(metadata) {
   if (declared === undefined) return result;
   if (!declared || typeof declared !== 'object' || Array.isArray(declared)) throw Error('invalid installed package bin mapping');
   for (const [name, target] of Object.entries(declared)) {
-    if (!name || name === '.' || name === '..' || path.basename(name) !== name || typeof target !== 'string' || !target) throw Error('invalid installed package bin mapping');
+    if (!name || path.basename(name) !== name || typeof target !== 'string' || !target) throw Error('invalid installed package bin mapping');
     result.set(name, target);
   }
   return result;
@@ -897,27 +1204,17 @@ function validateSupportedGlobalLayout(sourceRoot, metadata, {recovery = false} 
   sourceRoot = layout.sourceRoot;
   let rootStat;
   try { rootStat = fs.lstatSync(sourceRoot); } catch (error) {
-    if (!recovery || error.code !== 'ENOENT') throw unsupported('Installed Core must use the supported global npm layout.');
+    if (recovery && error.code === 'ENOENT') return layout;
+    throw unsupported('Installed Core must use the supported global npm layout.');
   }
-  if (rootStat && (!rootStat.isDirectory() || rootStat.isSymbolicLink())) {
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw unsupported('Installed Core must be a real global package directory.');
   }
+  if (recovery) return layout;
   const {binDir} = layout;
   let binStat;
   try { binStat = fs.lstatSync(binDir); } catch { throw unsupported('The global npm bin directory is unavailable.'); }
-  if (!binStat.isDirectory() || binStat.isSymbolicLink() || fs.realpathSync(binDir) !== binDir) throw unsupported('The global npm bin path must be a real directory.');
-  if (rootStat && fs.realpathSync(sourceRoot) !== sourceRoot) throw unsupported('Installed Core must use its canonical global package path.');
-  if (fs.realpathSync(path.dirname(sourceRoot)) !== path.dirname(sourceRoot)) throw unsupported('The global npm package parent must be canonical.');
-  if (metadata?.name !== 'zylos') throw unsupported('Installed Core package identity does not match the global layout.');
-  if (recovery) {
-    for (const [name] of packageBins(metadata)) {
-      const link = path.join(binDir, name);
-      let stat;
-      try { stat = fs.lstatSync(link); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-      if (!stat.isSymbolicLink() || !path.resolve(binDir, fs.readlinkSync(link)).startsWith(sourceRoot + path.sep)) throw unsupported('Global bin path is not owned by the Core package.');
-    }
-    return layout;
-  }
+  if (!binStat.isDirectory() || binStat.isSymbolicLink()) throw unsupported('The global npm bin path must be a real directory.');
   for (const [name, target] of packageBins(metadata)) {
     const expected = path.resolve(sourceRoot, target);
     if (expected === sourceRoot || !expected.startsWith(sourceRoot + path.sep)) throw unsupported('Installed Core declares an unsafe bin target.');
@@ -931,13 +1228,13 @@ function validateSupportedGlobalLayout(sourceRoot, metadata, {recovery = false} 
       throw unsupported('Installed Core bin links do not match package metadata.');
     }
     const resolved = path.resolve(binDir, fs.readlinkSync(link));
-    if (resolved !== expected) throw unsupported('Installed Core bin links do not match package metadata.');
+    if (resolved === sourceRoot || !resolved.startsWith(sourceRoot + path.sep)) throw unsupported('Installed Core bin links do not resolve into the package.');
   }
   return layout;
 }
 function reconcilePackageBins(sourceRoot, originalMetadata) {
   const desired = packageBins(originalMetadata);
-  const {binDir} = validateSupportedGlobalLayout(sourceRoot, originalMetadata, {recovery:true});
+  const {binDir} = globalPackageLayout(sourceRoot);
   for (const [name, target] of desired) {
     const link = path.join(binDir, name), expected = path.resolve(sourceRoot, target);
     if (expected === sourceRoot || !expected.startsWith(sourceRoot + path.sep)) throw Error('installed package bin target escapes package root');
@@ -956,8 +1253,7 @@ function reconcilePackageBins(sourceRoot, originalMetadata) {
   fsyncDir(binDir);
 }
 function restoreOriginalPackage(dir, j) {
-  if (classifyCutoff(j) !== 'none') throw Error('compensation is closed or untrusted; do not restore the original package');
-  verifyContainedExit(dir, j);
+  verifyFinalizerExit(dir, j);
   if (j.installationIntent !== true) return false;
   const original = j.originalPackage;
   const sourceRoot = original?.sourceRoot;
@@ -980,77 +1276,188 @@ function restoreOriginalPackage(dir, j) {
   }
   if (currentHash !== original.treeHash) {
     validateSupportedGlobalLayout(sourceRoot, metadata, {recovery:true});
-    fs.rmSync(sourceRoot, {recursive:true, force:true});
+    removeOwnedTree(fs.realpathSync(path.dirname(sourceRoot)), sourceRoot);
     copyTreePreservingModes(snapshot, sourceRoot);
     fsyncTree(sourceRoot);
     fsyncDir(path.dirname(sourceRoot));
     if (treeHash(sourceRoot, {excludeNodeModules:false, includeModes:true}) !== original.treeHash) throw Error('original package restore verification failed');
   }
-  if (j.originalPackageRestored) validateSupportedGlobalLayout(sourceRoot, metadata);
-  else reconcilePackageBins(sourceRoot, metadata);
+  reconcilePackageBins(sourceRoot, metadata);
   if (!j.originalPackageRestored) update(dir, j, {originalPackageRestored:true});
   if (hash(j.initialIdentity.packageJson) !== j.initialIdentity.packageHash || treeHash(j.initialIdentity.cliRoot) !== j.initialIdentity.cliHash) throw Error('restored installed package identity mismatch');
 }
-function verifyContainedExit(dir, j) {
-  for (const kind of ['installer', 'finalizer']) {
-    if (!j[kind + 'ExitUnconfirmed'] && (!j[kind + 'Started'] || j[kind + 'ExitConfirmed'])) continue;
-    const descriptor = read(path.join(dir, 'descriptor.json'));
-    validateDescriptor(dir, j, descriptor);
-    const result = require(path.join(dir, 'finalizer.cjs')).quiesce(dir, j, {terminate:false, kind});
-    if (!result.confirmed) throw Error(result.error || kind + ' exit requires verification before package restore');
-    update(dir, j, {[kind + 'ExitUnconfirmed']:false, [kind + 'ExitConfirmed']:true});
+// npm moves the installed package aside to one fixed sibling before replacing
+// it and deletes that copy after a successful install (@npmcli/arborist
+// retire-path.js). An installer killed in between leaves the copy behind, and
+// the next install fails with ENOTEMPTY when it moves the package aside again.
+function npmRetiredPath(packageRoot) {
+  const hash = crypto.createHash('sha1').update(packageRoot).digest('base64').replace(/[^a-zA-Z0-9]+/g, '').slice(0, 8);
+  return path.join(path.dirname(packageRoot), '.' + path.basename(packageRoot) + '-' + hash);
+}
+// Returns the first entry of `candidate` that is not identical in `reference`
+// (same type, file bytes or link text), or null when every entry matches.
+function firstDifference(candidate, reference) {
+  const pending = [''];
+  while (pending.length) {
+    const rel = pending.pop(), name = rel || '.';
+    const a = path.join(candidate, rel), b = path.join(reference, rel);
+    const left = fs.lstatSync(a);
+    let right;
+    try { right = fs.lstatSync(b); } catch (error) { if (error.code === 'ENOENT') return name; throw error; }
+    if (left.isSymbolicLink()) {
+      if (!right.isSymbolicLink() || fs.readlinkSync(a) !== fs.readlinkSync(b)) return name;
+    } else if (left.isDirectory()) {
+      if (!right.isDirectory() || right.isSymbolicLink()) return name;
+      for (const child of fs.readdirSync(a)) pending.push(path.join(rel, child));
+    } else if (left.isFile()) {
+      if (!right.isFile() || left.size !== right.size || !fs.readFileSync(a).equals(fs.readFileSync(b))) return name;
+    } else return name;
+  }
+  return null;
+}
+// Runs after the original package has been restored, so the installer exit is
+// confirmed. Only npm's fixed sibling for this transaction's recorded install
+// target is examined, and it is removed only when every entry in it is
+// identical to this transaction's saved original package. Failure never fails
+// recovery: the directory stays and the caller reports the warning.
+function removeInterruptedInstallStaging(dir, j) {
+  if (j.installationIntent !== true) return {};
+  const original = j.originalPackage;
+  let sourceRoot, candidate;
+  try {
+    sourceRoot = globalPackageLayout(original.sourceRoot).sourceRoot;
+    if (sourceRoot !== original.sourceRoot) return {};
+    candidate = npmRetiredPath(sourceRoot);
+  } catch { return {}; }
+  try {
+    let stat;
+    try { stat = fs.lstatSync(candidate); } catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+    if (!stat.isDirectory()) throw Error('it is not a directory');
+    const snapshot = path.join(path.resolve(dir), 'code', 'original-package');
+    if (original.path !== snapshot || sourceRoot !== path.dirname(j.initialIdentity?.packageJson || '') ||
+        typeof original.treeHash !== 'string' || !/^[a-f0-9]{64}$/.test(original.treeHash)) throw Error('the saved original package is not recorded');
+    privatePath(snapshot, {directory:true});
+    if (treeHash(snapshot, {excludeNodeModules:false, includeModes:true}) !== original.treeHash) throw Error('the saved original package changed');
+    const different = firstDifference(candidate, snapshot);
+    if (different !== null) throw Error(different + ' is not identical to the saved original package');
+    const parent = fs.realpathSync(path.dirname(sourceRoot));
+    removeOwnedTree(parent, path.join(parent, path.basename(candidate)));
+    fsyncDir(parent);
+    return {removed:candidate};
+  } catch (error) {
+    return {warning:`npm staging directory ${candidate} was left in place: ${error.message}. ` +
+      'The next upgrade fails with ENOTEMPTY until it is removed; confirm that no npm process is running, inspect it, then remove it manually.'};
   }
 }
-function finishTerminal(dir, j) {
-  if (!terminalValid(j)) throw Error('cannot finish unverified terminal');
-  // Re-read durable authority: the caller may still hold the child's old state.
-  const saved = transaction(j.zylosDir, dir);
-  if (!terminalValid(saved)) throw Error('terminal journal is not durable');
-  if (saved.terminalServicesStopped || saved.installerExitUnconfirmed || saved.finalizerExitUnconfirmed || saved.installerStarted && !saved.installerExitConfirmed || saved.finalizerStarted && !saved.finalizerExitConfirmed) return {complete:false, warnings:[]};
-  if (saved.phase === 'upgrade_complete') {
-    // Only the transaction's fixed code copy is disposable. Recovery programs,
-    // snapshots, rescue files, logs and journals retain their original paths.
-    const code = path.join(dir, 'code');
-    try {
-      if (fs.realpathSync(dir) !== path.resolve(dir)) throw Error('noncanonical transaction cleanup path');
-      if (saved.cleanup.codeRemoved !== false || saved.cleanup.complete !== false) {
-        update(dir, saved, {cleanup:{...saved.cleanup, complete:false, codeRemoved:false}});
-      }
-      let stat;
-      try { stat = fs.lstatSync(code); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (stat) {
-        privatePath(code, {directory:true});
-        // Recursive rm unlinks nested symlinks; it never follows their targets.
-        fs.rmSync(code, {recursive:true});
-      }
-      // Also sync on ENOENT: a prior attempt may have removed code but failed
-      // before syncing the directory or recording completion.
-      fsyncDir(dir);
-      update(dir, saved, {cleanup:{...saved.cleanup, codeRemoved:true, complete:true}});
-    } catch (error) {
-      return {complete:false, warnings:[`Code cleanup pending at ${code}: ${error.message}`]};
+function verifyFinalizerExit(dir, j) {
+  // Legacy detached-finalizer records require manual recovery; new transactions
+  // never launch a finalizer child and cannot safely interpret its ownership.
+  if (j.finalizerExitUnconfirmed || j.finalizerStarted && !j.finalizerExitConfirmed) throw Error('legacy finalizer requires manual recovery');
+  if (j.installerExitUnconfirmed || j.installerStarted && !j.installerExitConfirmed) {
+    const descriptorFile = path.join(dir, 'descriptor.json');
+    if (fs.existsSync(descriptorFile)) validateDescriptor(dir, j, read(descriptorFile));
+    validateRecoveryFiles(dir, j);
+    const result = require(path.join(dir, 'installer.cjs')).quiesce(dir, j, {terminate:true, kind:'installer'});
+    if (!result.confirmed) throw Error(result.error || 'installer exit requires verification before resume');
+    update(dir, j, {installerExitUnconfirmed:false, installerExitConfirmed:true});
+  }
+}
+// Both upgrade admission and the stable bootstrap execute this same boundary.
+// The helper belongs to the caller's maintenance generation, never the frozen runner's.
+const DEFAULT_RECOVERY_NEXT = 'Run zylos recovery status, then zylos recovery resume; preserve ambiguous materials for inspection.';
+const CLOSED_RECOVERY_NEXT = 'Run zylos upgrade --resume-finalize to finish the closed transaction; use zylos upgrade --resume-finalize --status first to inspect it.';
+function isClosedRecovery(found, m = module.exports) {
+  if (found?.diagnostics?.length || found?.candidates?.length !== 1) return false;
+  const journal = found.candidates[0].journal;
+  try {
+    if (journal?.phase !== 'upgrade_complete' && m.canRecognizeProcesses?.() === false) return false;
+    return m.classifyCutoff(journal) === 'closed';
+  } catch { return false; }
+}
+function recoveryNext(found, m = module.exports, fallback = DEFAULT_RECOVERY_NEXT) {
+  return isClosedRecovery(found, m) ? CLOSED_RECOVERY_NEXT : fallback;
+}
+function recoveryFailureDetails(error, {next = DEFAULT_RECOVERY_NEXT} = {}) {
+  return {
+    recovery_required:true,
+    code:typeof error?.code === 'string' && error.code ? error.code.slice(0,128) : 'UPGRADE_RECOVERY_REQUIRED',
+    error:String(error?.message || error || 'Upgrade discovery failed.').slice(0,8192),
+    next:String(error?.next || next).slice(0,2048)
+  };
+}
+function recoverBeforeUpgrade(root, deps = {}) {
+  const m = deps.maintenance ?? module.exports;
+  let found;
+  try {
+    found = m.discover(root);
+    if (!found.candidates.length && !found.diagnostics.length && !found.marker) return {active:false};
+    const reject = (message, code = 'UPGRADE_RECOVERY_REQUIRED') => {
+      throw Object.assign(new Error(message), {code, recovery_required:true, persisted:[], next:recoveryNext(found,m)});
+    };
+    if (found.diagnostics.length || found.candidates.length !== 1) {
+      reject(['Upgrade recovery materials are ambiguous; preserve them for inspection.', ...found.diagnostics].join(' '));
     }
+    if (!m.canRecognizeProcesses()) reject('Process identity cannot be verified; interrupted upgrade requires manual recovery.', 'MANUAL_RECOVERY_REQUIRED');
+    const {dir,journal} = found.candidates[0];
+    const controller = path.join(dir,'controller.json');
+    if (fs.existsSync(controller) && m.alive(m.read(controller))) reject('An upgrade controller is still running.');
+    try {m.validateRecoveryFiles(dir,journal);}
+    catch (error) {reject(error.message);}
+    const child = (deps.spawn ?? cp.spawnSync)(process.execPath,[path.join(dir,'runner.cjs'),'resume','--transaction-dir',dir],
+      {encoding:'utf8',env:{...process.env},maxBuffer:4*1024*1024});
+    if (child.error) reject(child.error.message);
+    const exit = child.signal ? 'signal '+child.signal : 'status '+child.status;
+    let result;
+    try {result=JSON.parse(child.stdout);}
+    catch {
+      reject('Transaction recovery returned an invalid result ('+exit+').'+(child.stderr ? ' '+String(child.stderr).slice(0,8192) : ''));
+    }
+    if (!result || typeof result !== 'object' || Array.isArray(result)) reject('Transaction recovery returned an invalid result ('+exit+').');
+    const reasons = [result.error,result.reason,...(Array.isArray(result.warnings) ? result.warnings : [])]
+      .filter(value=>typeof value==='string' && value.trim()).join('; ');
+    if (child.status !== 0 || result.recovery_required) reject(reasons || 'Transaction recovery did not complete ('+exit+').');
+    const after = m.discover(root);
+    if (after.candidates.length || after.diagnostics.length || after.marker) {
+      reject([reasons,...after.diagnostics,'Transaction recovery still requires attention.'].filter(Boolean).join('; '));
+    }
+    return {active:true,result};
+  } catch (error) {
+    const details=recoveryFailureDetails(error,{next:recoveryNext(found,m)});
+    throw Object.assign(new Error(details.error),details,{persisted:error?.persisted || []});
   }
-  // Terminal evidence stays durable before removing the final active pointer.
-  unmark(j.zylosDir, saved);
-  return {complete:true, warnings:[]};
 }
-
 module.exports = {
+  removeOwnedTree,
+  retainRemoval,
+  recoverBeforeUpgrade,
+  recoveryFailureDetails,
+  recoveryNext,
+  isClosedRecovery,
+  validateRecoveryFiles,
+  runInstaller,
+  restoreOriginalPackage,
+  removeInterruptedInstallStaging,
+  npmRetiredPath,
+  validateSupportedGlobalLayout,
+  copyTreePreservingModes,
+  verifyFinalizerExit,
+  classifyCutoff,
   fsyncFd,
-  platformSupported,
-  preflightExternalTools,
+  canRecognizeProcesses,
   transaction,
+  validateOriginalJournal,
   DB_PATHS,
+  databasePaths,
+  ORIGINAL_DEPLOYMENT_FORMAT_VERSION,
+  databaseFormatForRows,
+  originalDatabasePaths,
+  databaseHolders,
+  waitForDatabaseRelease,
+  legacyUpgradeHistory,
   READY,
   TERMINAL,
   hash,
   treeHash,
-  copyTreePreservingModes,
-  classifyCutoff,
-  validateSupportedGlobalLayout,
-  restoreOriginalPackage,
   fsyncTree,
   durable,
   fsyncDir,
@@ -1068,7 +1475,8 @@ module.exports = {
   unmark,
   services,
   stop,
-  stopBackupOnly,
+  stopObserved,
+  installWriter,
   ecosystemServiceNames,
   serviceRequirements,
   validateSavedServices,

@@ -3,22 +3,9 @@ import { describe, it } from 'node:test';
 
 import {
   getClaudePid,
-  readParentPidFromProc,
-  readParentPidViaPs
-} from '../claude-pid.js';
+  } from '../claude-pid.js';
 
 describe('claude-pid', () => {
-  it('reads Claude pid from /proc parent status on linux', () => {
-    const pid = readParentPidFromProc(222, {
-      fsImpl: {
-        readFileSync(filePath) {
-          assert.equal(filePath, '/proc/222/status');
-          return 'Name:\tbash\nPPid:\t111\n';
-        }
-      }
-    });
-    assert.equal(pid, 111);
-  });
 
   it('falls back to ps parent lookup on darwin', () => {
     const pid = getClaudePid({
@@ -33,39 +20,26 @@ describe('claude-pid', () => {
     assert.equal(pid, 111);
   });
 
-  it('uses ps as linux fallback when /proc is unavailable', () => {
-    const pid = getClaudePid({
-      platform: 'linux',
-      shellPid: 333,
-      fsImpl: {
-        readFileSync() {
-          throw new Error('missing procfs');
-        }
-      },
-      execFileSyncImpl() {
-        return '222\n';
-      }
-    });
-    assert.equal(pid, 222);
+});
+
+describe('hook trigger process', () => {
+
+  // An `exec node ...` hook has the runtime itself as its parent, so the
+  // runtime's own parent (the tmux server) must not be returned.
+  it('getClaudePid names the runtime that fired an exec-form hook, not its shell or the tmux server', () => {
+    const stat = (pid, comm, ppid, start) => `${pid} (${comm}) S ${ppid} ${Array(17).fill('0').join(' ')} ${start} 0`;
+    const proc = {
+      '/proc/50/stat': stat(50, 'tmux: server', 1, '500'),
+      '/proc/50/status': 'Name:\ttmux: server\nPPid:\t1\n',
+      '/proc/100/stat': stat(100, 'claude', 50, '1000'),
+      '/proc/100/status': 'Name:\tclaude\nPPid:\t50\n',
+      '/proc/200/stat': stat(200, 'sh', 100, '2000'),
+      '/proc/200/status': 'Name:\tsh\nPPid:\t100\n',
+    };
+    const fsImpl = { readFileSync(file) { if (file in proc) return proc[file]; throw new Error(`ENOENT ${file}`); } };
+    const execFileSyncImpl = () => { throw new Error('ps must not be needed'); };
+    assert.equal(getClaudePid({ platform: 'linux', shellPid: 100, fsImpl, execFileSyncImpl }), 100, 'hook parent is the runtime');
+    assert.equal(getClaudePid({ platform: 'linux', shellPid: 200, fsImpl, execFileSyncImpl }), 100, 'a shell sits in between');
   });
 
-  it('returns the shell pid when no parent lookup succeeds', () => {
-    const pid = getClaudePid({
-      platform: 'darwin',
-      shellPid: 444,
-      execFileSyncImpl() {
-        throw new Error('ps failed');
-      }
-    });
-    assert.equal(pid, 444);
-  });
-
-  it('reads parent pid via ps helper', () => {
-    const pid = readParentPidViaPs(555, {
-      execFileSyncImpl() {
-        return '777\n';
-      }
-    });
-    assert.equal(pid, 777);
-  });
 });

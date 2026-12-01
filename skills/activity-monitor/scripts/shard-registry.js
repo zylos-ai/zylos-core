@@ -1,31 +1,10 @@
 /**
- * Session-start shard registry.
+ * Session-start shard registry: chain membership, order, emitters and output budgets.
+ * Authoritative component contract, timing limits and lifecycle instructions:
+ * ../references/session-start-shards.md
  *
- * Single source of truth for the session-start injection chain: which shards
- * exist, their chain order, their emitters, and their per-shard output
- * budgets. Consumed by:
- * - session-start-orchestrator.js --shard <name> (runtime emission)
- * - cli/lib/sync-settings-hooks.js (Claude settings hook generation)
- * - cli/lib/codex-hooks.js (Codex hooks.json generation)
- *
- * Core shards occupy chain orders 1-6. Components join the chain via opt-in
- * declaration files in ~/zylos/.zylos/shards.d/<name>.json:
- *
- *   {
- *     "name": "role-inject",            // unique shard name, [a-z0-9_-]
- *     "order": 10,                      // chain slot, components use 10+
- *     "emitter": "skills/role-manager/emit-role.js",  // under ~/zylos/.claude
- *     "budget": { "maxChars": 10000, "maxTokens": 2200 },  // optional
- *     "claimHooks": ["skills/role-manager/role-inject-hook.sh"]  // optional
- *   }
- *
- * `claimHooks` lists the component's OWN legacy SessionStart hook paths
- * (relative to ~/zylos/.claude) that hook sync may remove once the shard
- * command replaces them. Sync only ever consumes these declarations — it
- * never guesses paths and never claims hooks that no declaration names, so
- * user hooks and undeclared component hooks are untouched. Undeclared
- * component hooks keep running outside the chain, unordered, exactly as
- * before the shard split.
+ * Consumed by session-start-orchestrator.js, c4-session-init.js,
+ * sync-runtime-hooks.js and the Codex runtime hook module.
  */
 
 import fs from 'node:fs';
@@ -48,7 +27,8 @@ import { pathToFileURL } from 'node:url';
 export const DEFAULT_SHARD_BUDGET = Object.freeze({ maxChars: 10_000, maxTokens: 2_200 });
 export const COMPONENT_ORDER_MIN = 10;
 
-const SHARD_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const MAX_SHARD_NAME_LENGTH = 32;
+const SHARD_NAME_RE = new RegExp(`^[a-z0-9][a-z0-9_-]{0,${MAX_SHARD_NAME_LENGTH - 1}}$`);
 
 export const SIDE_EFFECT_NAMES = Object.freeze({
   foreground: 'fg',
@@ -78,25 +58,23 @@ export const CORE_SHARDS = Object.freeze([
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('references', payload),
   },
   {
-    name: 'state',
-    order: 4,
-    emit: async payload =>
-      (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('state', payload),
-  },
-  {
-    name: 'c4-checkpoint',
-    order: 5,
-    emit: async payload =>
-      (await import('../../comm-bridge/scripts/c4-session-init.js')).emitC4Checkpoint(payload),
-  },
-  {
     // Passes the shard budget so the emitter packs whole messages
     // newest-first instead of ever falling back to the generic tail-trim +
     // spill (which would cut the newest messages of the chronological text).
     name: 'c4-conversations',
-    order: 6,
+    order: 4,
     emit: async payload =>
       (await import('../../comm-bridge/scripts/c4-session-init.js')).emitC4Conversations(payload, DEFAULT_SHARD_BUDGET),
+  },
+  {
+    name: 'onboarding',
+    order: 5,
+    emit: async () => {
+      if (!fs.existsSync(path.join(defaultZylosDir(), '.zylos', 'onboarding-pending'))) return '';
+      const { resolveCoreConfigModule } = await import('../../comm-bridge/scripts/core-config-loader.js');
+      const packageRoot = path.resolve(path.dirname(resolveCoreConfigModule()), '../..');
+      return fs.readFileSync(path.join(packageRoot, 'templates', 'onboarding.md'), 'utf8');
+    },
   },
 ].map(Object.freeze));
 
@@ -116,12 +94,6 @@ export function shardsDeclarationDir(zylosDir = defaultZylosDir()) {
 
 function normalizedClaudeRoot(zylosDir) {
   return `${path.resolve(zylosDir, '.claude').replaceAll('\\', '/').replace(/\/+$/, '')}/`;
-}
-
-function isRelativeClaimPath(claim) {
-  if (typeof claim !== 'string' || !claim.trim()) return false;
-  if (claim.startsWith('/') || claim.startsWith('~') || /^[A-Za-z]:/.test(claim)) return false;
-  return !claim.split('/').includes('..');
 }
 
 function validateBudget(budget) {
@@ -172,16 +144,8 @@ function validateDeclaration(raw, { zylosDir, takenNames }) {
     return { error: `shard "${name}" has an invalid budget` };
   }
 
-  const claimHooks = [];
-  for (const claim of Array.isArray(raw.claimHooks) ? raw.claimHooks : []) {
-    if (!isRelativeClaimPath(claim)) {
-      return { error: `shard "${name}" claimHooks entries must be paths relative to ${claudeRoot} (got ${JSON.stringify(claim)})` };
-    }
-    claimHooks.push(claim.replace(/^\.\//, ''));
-  }
-
   return {
-    declaration: { name, order: raw.order, emitterPath, budget, claimHooks },
+    declaration: { name, order: raw.order, emitterPath, budget },
   };
 }
 
@@ -215,6 +179,9 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } 
     if (result.error) {
       warnings.push(`${file}: ${result.error}`);
       continue;
+    }
+    if (Object.hasOwn(raw, 'claimHooks')) {
+      warnings.push(`${file}: claimHooks is ignored and no longer removes legacy hooks; the component must remove its old SessionStart hooks in post-upgrade`);
     }
     takenNames.add(result.declaration.name);
     declarations.push(result.declaration);

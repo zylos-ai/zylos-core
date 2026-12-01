@@ -4,6 +4,11 @@ This file provides guidance to Claude Code when working with code in this reposi
 
 ## Project Standards
 
+### Language and Localization
+
+- Write repository documentation in English, except `README.zh-CN.md`.
+- Write prompts and instructions sent to agents in English. Localize user-facing text through the relevant i18n layer.
+
 ### Programming Language
 
 - **Language**: Node.js (JavaScript)
@@ -41,6 +46,112 @@ const path = require('path');
 module.exports = myFunction;
 ```
 
+## Agent Runtime Adapters
+
+Agent runtimes (Claude, Codex, Antigravity and any added later) differ only through their adapters. Shared code reaches runtime-specific behavior through the adapter contract and never by naming a runtime:
+
+- **Core:** the contract is `RUNTIME_CONTRACT` in `cli/lib/runtime/contract.js`; each runtime implements it under `cli/lib/runtime/<runtime>/` and is reached through `cli/lib/runtime/index.js`.
+- **Dashboard:** the contract is `DASHBOARD_CAPABILITIES` in `skills/dashboard/src/lib/runtime/contract.js`; each runtime implements it under `skills/dashboard/src/lib/runtime/<runtime>/` and is reached through `skills/dashboard/src/lib/runtime/index.js`.
+
+Rules:
+
+- Outside a runtime's own adapter directory, code does not branch on a runtime name (`runtime === 'codex'`, `runtime !== 'claude'`) and does not hard-code a runtime's tool names, file locations, event formats or prompts. It asks the adapter.
+- When the adapter has no member for what the code needs, add one to the contract (marked required or optional) and implement it in every adapter that supports it. A new runtime must then need only its own adapter, with no change to shared code.
+- Browser code that cannot load adapters uses fields the server derived from the adapter, not runtime names.
+- Existing runtime-name checks in shared code are not a precedent for new ones.
+
+## Dashboard Visual Design
+
+Before changing Dashboard CSS, HTML, or frontend components, read [the Dashboard visual design specification](skills/dashboard/docs/visual-design.md). Keep the specification in sync with visual changes and self-check the delivery against its review checklist. Values marked pending Howard's decision are proposals, not approved implementation requirements.
+
+## Dashboard HTTP API
+
+Any PR changing Dashboard HTTP routes, parameters, response fields, permissions or push events must update `skills/dashboard/docs/api.md` in the same PR. Check each documented method/path against the actual route, including its parameters, field types, errors and minimal example.
+
+A PR adding or changing a Dashboard collection (list) endpoint must follow [the list API standard](skills/dashboard/docs/list-api-standard.md) and check the endpoint against each of its rules.
+
+## Testing
+
+Core currently has no test CI. Before opening a PR, authors run checks that
+finish in seconds and need no compilation, such as formatting and version
+consistency checks. The reviewer runs the tests affected by each change during review.
+Running the full test suite requires the maintainer's approval. Follow any applicable
+targeted checks documented below.
+
+Use `node scripts/run-node-tests.js --list` to see the default test file list.
+For a targeted run, pass the selected test file paths to the same runner. With
+approval, use `npm test` to run the default suite.
+
+Tests never touch a live instance. The Node test runner sets `HOME` and
+`ZYLOS_DIR` to fresh temporary directories before any test module loads; do not
+bypass this runner. Tests may override these defaults with their own isolated
+fixtures. On a machine running a live Zylos instance, run `npm install`, `npm ci`,
+or `npm test` only in an isolated environment: a separate Unix user, or temporary
+`HOME` and `ZYLOS_DIR` with `--ignore-scripts`. The package's `postinstall` syncs
+skills into `ZYLOS_DIR`. With lifecycle scripts disabled, provision required test
+dependencies separately in that isolated environment.
+
+Slow tests use `*.slow.test.js` and begin with `// covers: ` followed by
+space-separated repository-relative source files/directories and directly used
+test helpers or fixtures. The default runner skips them. Set `ZYLOS_SLOW_TESTS=1`
+to include them, or pass an explicit slow path to `node scripts/run-node-tests.js`.
+Run `node scripts/select-slow-tests.js --since <git-ref>` to list slow tests whose
+own file or covered paths changed, including staged and unstaged changes.
+Reviewers run the selected tests when those boundaries change. Before a release,
+select against the previous release ref and run only the triggered tests.
+An empty selection requires no slow run. Keep covers paths aligned with the real
+imports, CLI entry points and direct test dependencies; directory coverage
+includes all descendants. Indirect dependencies are not automatically followed.
+
+### Integration test isolation
+
+Run integration tests and their services under a dedicated system user. Set
+isolated `HOME`, `ZYLOS_DIR`, `PM2_HOME`, and a short `TMPDIR`. Use a private
+tmux socket and a dedicated test database. Before running, verify the resolved
+paths and actual targets, and set a time limit for the run. During cleanup,
+stop the test services and verify that their processes have exited before
+deleting the runtime directories.
+
+Before starting an isolated tmux server, PM2, or Zylos instance, remove every
+`ZYLOS_*` variable from the environment it would inherit. After the isolated
+tmux server starts, read back its environment with `tmux show-environment -g`
+and confirm no `ZYLOS_*` variables remain. A server started from an agent
+session can inherit that session's identity variables. Run every command
+from a PR checkout inside the isolated environment, including seemingly
+read-only commands such as `--help` or `list`. Some CLIs open and migrate their
+database at startup.
+
+Use `TZ=Asia/Singapore` for test runs. Dedicated timezone unit tests may select
+the timezone required by the case.
+
+## tmux Compatibility
+
+Minimum supported tmux is **3.2a**. Version matrix: **3.2a, 3.3a, 3.4, 3.7c, 3.8**. 3.3a is the Debian 12 package, 3.4 the Ubuntu 24.04 package.
+
+A change that builds tmux commands, format strings or environment values, or parses anything read back from tmux (`cli/lib/runtime/` and its callers), merges only after it passes the whole matrix. One local tmux version does not stand in for the matrix. For each version:
+
+1. **Runtime tests.** Put a binary named `tmux` of that version first on `PATH` and point `TEST_TMUX_BIN` at it, then run `node scripts/run-node-tests.js cli/lib/runtime/__tests__/*.test.js`. Every test must pass.
+
+Release rule: matrix green and no P0/P1 in review means the change merges. Each remaining P2/P3 becomes a backlog issue, not another revision round.
+
+Environment readback uses `show-environment -s` and the shared
+`tmux-protocol.js` data parser, never shell evaluation. Plain `NAME=value`
+output is ambiguous: tmux 3.4 prints an extra backslash before `$` followed by
+an ASCII letter, `_`, or `{`, and prints control bytes as C/octal escapes while
+leaving literal backslashes unchanged. The `-s` form doubles literal backslashes
+and escapes dollars, quotes and backticks first. Decode those shell escapes and
+the print escapes together: before a dollar, a run of `2k+1` (ordinary) or
+`2k+2` (3.4 named dollar) backslashes represents `k` literal backslashes.
+Elsewhere paired backslashes are literal; an odd remaining backslash introduces
+a shell quote/backtick or C/octal print escape. Do not globally unescape output
+from capture-pane or display-message: their bytes are payload, not environment
+records. Keep this rule covered across all five versions, including literal
+backslashes next to dollars and control characters.
+
+Run the scripted gate as described in `docs/tmux-matrix.md` with all five
+preprovisioned binaries. It writes runtime logs and provenance into a fresh
+evidence directory.
+
 ## Release Process
 
 When releasing a new version:
@@ -70,10 +181,10 @@ not find fake tokens or mock binaries in an installed zylos.
 - **Where tests go**: module tests in a `__tests__/` directory next to the code
   (e.g. `cli/lib/__tests__/`, `skills/<skill>/scripts/__tests__/`);
   cross-module and integration tests in the root `test/`. Do not invent other
-  directory names. (`skills/zylos-memory/scripts/tests/` is a legacy exception
-  pending rename to `__tests__/`.)
-- **Name test files `*.test.js`**. Helpers and fixtures live inside the test
-  directory, never beside runtime code.
+  directory names.
+- **Name test files `*.test.js`**. Keep helpers and fixtures in the test
+  directory's `helpers/` and `fixtures/` subdirectories. Give them filenames
+  outside the `*.test.js` pattern.
 - **Runtime code never reads test paths.** Nothing outside a test directory
   may import, spawn, or read a file inside one; only dev tooling
   (`scripts/run-node-tests.js`, `npm test` scripts) may reference them.
@@ -109,7 +220,9 @@ This keeps code (in `skills/`) separate from runtime data (in `~/zylos/`).
 
 ### Core Database Schema Changes
 
-The C4 (`comm-bridge`), scheduler and web-console SQLite schemas are versioned.
+The C4 (`comm-bridge`), scheduler and Dashboard SQLite schemas are versioned. New
+upgrade snapshots use format 3 for those owners. Formats 1 and 2 retain their
+historical Web Console entries for reading old recovery records only.
 **Any change to a core table or column** — add, remove, rename, rebuild, change a
 column definition, or change existing rows as part of an upgrade — MUST:
 
@@ -117,7 +230,7 @@ column definition, or change existing rows as part of an upgrade — MUST:
 2. Register one new adjacent step `MIGRATIONS[N] = { to: N+1, changes, migrate }` with a complete change declaration. Never edit released steps, `init-db.sql` or the 0→1 callback to reach the new layout.
 3. Add migration tests from the historical fixtures and from a v1 database with user-added tables/columns.
 
-Rules, declaration keys and a worked example: `docs/sqlite-migrations.md`. Undeclared changes fail the migration; upgrade rehearsal catches them before services stop.
+Rules, declaration keys and a worked example: `docs/sqlite-migrations.md`. Undeclared changes fail the migration; upgrade rehearsal catches them after services stop and before installation.
 
 ## PM2 Process Management
 

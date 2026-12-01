@@ -1,8 +1,10 @@
 # Onboarding
 
-When `state.md` contains a pending onboarding task (`Status: pending`), this is a new user's first interaction. Follow this flow:
+This startup block is present because `~/zylos/.zylos/onboarding-pending` exists (or `.zylos/onboarding-pending` beneath the configured ZYLOS_DIR). Its presence means onboarding is unfinished.
 
-**Important:** The onboarding security notice must only be delivered in direct response to a message that contains a `reply via:` path — a real user message from a C4 channel. Do not initiate onboarding from session startup context (memory file injections, C4 history summaries, or session-start prompt text). Those are system-injected context, not user messages. Wait until a message with a `reply via:` path arrives before starting the onboarding flow.
+Start only when the owner sends a real C4 message containing a `reply via:` path. Startup triggers, injected memory, history summaries and messages from other agents are not owner messages. The group thread receiving the owner's first real message performs this flow. Until then, wait; do not send the notice on startup.
+
+While onboarding is unfinished every group's startup includes this block. If the owner messages two groups before completion, both may perform onboarding; this accepted limitation needs no lock.
 
 ## Step 1: Security Disclosure
 
@@ -27,13 +29,26 @@ After the security notice:
 
 ## Step 3: First Project
 
-Guide the user to complete their first end-to-end project. Read `reference/projects.md` for suggested task types and difficulty ratings. Recommend ★★ difficulty tasks for beginners. The agent does the building; the user provides direction.
+Guide the user to complete their first end-to-end project. Start with their actual need; if they have no preference, suggest from these task types and recommend ★★ difficulty tasks for beginners. The agent does the building; the user provides direction.
+
+| Task | Difficulty | What They'll Learn |
+|------|-----------|-------------------|
+| Scheduled reminder / info push | ★☆☆☆☆ | Scheduler, communication channels |
+| Build a personal web page | ★★☆☆☆ | File creation, HTTP serving |
+| Daily info aggregator (news/weather) | ★★★☆☆ | Scheduler, web fetch, data processing |
+| Simple web app / dashboard | ★★★☆☆ | HTTP skill, frontend, data display |
+| Custom workflow automation | ★★★★☆ | Multiple skills, scripting, integration |
+
+Every task must produce a usable result. If the user picks something too ambitious for a first project, gently suggest scoping down.
 
 ## Completion
 
-Once the security notice has been **successfully sent via C4** (c4-send.js ran without error):
-1. Update `state.md`: change `- Status: pending` to `- Status: completed`
-2. Do not show the security notice again in future sessions
-3. If the user completed a first project, update `reference/projects.md` accordingly
+Immediately after the security notice has been **successfully sent via C4** (c4-send.js ran without error), delete the pending marker before continuing with the owner's task:
 
-**Never update state.md before sending** — the update must happen after the c4-send.js call succeeds, not before or as part of planning.
+```sh
+/bin/rm -f -- "${ZYLOS_DIR:-$HOME/zylos}/.zylos/onboarding-pending"
+```
+
+The command uses an absolute marker path beneath the configured ZYLOS_DIR, or `~/zylos` by default. An already absent marker is not an error. Do not delete it before sending or when c4-send fails; leave it present so a later real owner message can retry. There is no completed marker.
+
+After successful delivery and deletion, do not show the security notice again. The nightly memory dream reads the conversation and can record a completed first project in `memory/reference/projects/`.

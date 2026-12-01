@@ -3,171 +3,78 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import maintenance from '../upgrade-maintenance.cjs';
-import { closeCompensation, prepareTargetData, protectedDataReady, protectedSuccess, saveProtectedCode } from '../upgrade-protection.js';
+import { createRequire } from 'node:module';
+import { classifyCutoff, commitCutoff } from '../upgrade-cutoff.js';
 
-function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'uc-')));
-  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
-  const dir = path.join(root, '.backup/self-upgrade/tx');
-  fs.mkdirSync(path.join(dir, 'code'), {recursive:true, mode:0o700});
-  const j = {
-    formatVersion:1, transactionId:'tx', targetOwned:true, zylosDir:root,
-    from:'0.9.3', to:'0.9.4', phase:'installing', installationIntent:true, databaseMode:'unchanged',
-    nodePath:process.execPath, skillsDir:path.join(root, '.claude/skills'),
-    dbBackupDir:path.join(root, '.backup/db/tx'), snapshotManifestHash:'a'.repeat(64),
-    coreManifest:[{name:'core', existedBefore:true, backedUp:true, originalHash:'b'.repeat(64)}],
-    originalServices:[], cleanup:{complete:false},
-    initialIdentity:{nodePath:process.execPath, packageJson:path.join(root, 'p/package.json'), packageHash:'c'.repeat(64),
-      cliRoot:path.join(root, 'p/cli'), cliHash:'d'.repeat(64), workerPath:path.join(root, 'p/cli/lib/worker.js'),
-      workerHash:'e'.repeat(64), ecosystemHash:null, databases:maintenance.DB_PATHS.map(source => ({source, exists:true}))},
-  };
-  maintenance.update(dir, j);
-  maintenance.marker(root, dir, j);
-  return {root, dir, j, ctx:{maintenance, transactionDir:dir, transactionId:'tx', journal:j},
-    read:() => maintenance.read(path.join(dir, 'journal.json'))};
+const require = createRequire(import.meta.url);
+const m = require('../upgrade-maintenance.cjs');
+const hash = 'a'.repeat(64);
+
+function journal(phase = 'compensation_closed') {
+  return { transactionId: 'tx', phase, snapshotManifestHash: hash,
+    compensationCutoff: { formatVersion: 1, closed: true, transactionId: 'tx',
+      closedAt: '2026-10-27T00:00:00.000Z', snapshotManifestHash: hash, writer: 'finalizer' } };
 }
 
-function cutoffFor(j) {
-  return {formatVersion:1, closed:true, transactionId:j.transactionId, from:j.from, to:j.to, snapshotManifestHash:j.snapshotManifestHash};
-}
-
-test('closed compensation facts survive manual forward phase transitions and existing terminal cleanup', t => {
-  const f = fixture(t);
-  closeCompensation(f.ctx);
-  const cutoff = f.read().compensationCutoff;
-  assert.deepEqual(cutoff, cutoffFor(f.j));
-  maintenance.update(f.dir, f.ctx.journal, {phase:'recovery_required', resumePhase:'compensation_closed'});
-  assert.equal(f.read().phase, 'recovery_required');
-  assert.deepEqual(f.read().compensationCutoff, cutoff);
-  // Manual publication can return to ready. Phase order must not become a guard.
-  maintenance.update(f.dir, f.ctx.journal, {phase:'new_data_ready'});
-  assert.equal(f.read().phase, 'new_data_ready');
-  assert.deepEqual(f.read().compensationCutoff, cutoff);
-  protectedSuccess(f.ctx);
-  const terminal = f.read();
-  assert.equal(terminal.phase, 'upgrade_complete');
-  assert.deepEqual(terminal.compensationCutoff, cutoff);
-  assert.equal(maintenance.terminalValid(terminal), true);
-  assert.equal(terminal.cleanup.complete, true);
-  assert.equal(fs.existsSync(path.join(f.root, '.zylos/upgrade/active.json')), false);
-});
-
-test('a stale controller cannot drop or alter closed compensation facts', t => {
-  const f = fixture(t);
-  const stale = structuredClone(f.j);
-  closeCompensation(f.ctx);
-  const saved = f.read();
-  assert.throws(() => maintenance.update(f.dir, stale, {phase:'installing'}), /cutoff facts are immutable/);
-  for (const change of [
-    {compensationCutoff:undefined},
-    {compensationCutoff:{...saved.compensationCutoff, closed:false}},
-    {from:'0.9.2'},
-    {to:'0.9.5'},
-    {transactionId:'another'},
-    {snapshotManifestHash:'f'.repeat(64)},
-  ]) {
-    assert.throws(() => maintenance.update(f.dir, structuredClone(saved), change), /cutoff facts are immutable/);
-    assert.deepEqual(f.read(), saved);
+test('journal update preserves cutoff facts and refuses every backwards phase', t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cutoff-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const j=journal(); m.durable(path.join(dir,'journal.json'),j);
+  for(const phase of ['installing','new_data_ready','restoring','restored_complete']) {
+    assert.throws(()=>m.update(dir,structuredClone(j),{phase}),/cannot reopen/);
   }
+  assert.throws(()=>m.update(dir,{...j,compensationCutoff:null}),/immutable/);
+  m.update(dir,structuredClone(j),{phase:'recovery_required',resumePhase:'compensation_closed'});
+  m.update(dir,m.read(path.join(dir,'journal.json')),{phase:'upgrade_complete'});
+  assert.equal(classifyCutoff(m.read(path.join(dir,'journal.json'))),'closed');
 });
 
-test('malformed cutoff identities are untrusted in every phase', t => {
-  const f = fixture(t);
-  const good = {...f.j, compensationCutoff:cutoffFor(f.j)};
-  for (const phase of ['compensation_closed', 'recovery_required', 'new_data_ready', 'new_verifying', 'upgrade_complete']) {
-    assert.equal(maintenance.classifyCutoff({...good, phase}), 'closed');
-    for (const fields of [{closed:false}, {transactionId:'other'}, {from:'0.9.2'}, {to:'0.9.5'}, {snapshotManifestHash:'not-a-hash'}]) {
-      assert.equal(maintenance.classifyCutoff({...good, phase, compensationCutoff:{...good.compensationCutoff, ...fields}}), 'untrusted');
-    }
+test('cutoff commit atomically publishes and verifies all facts; readback mismatch is uncertain', () => {
+  const initial={transactionId:'tx',zylosDir:'/isolated',phase:'installing',installationIntent:true,
+    dbBackupDir:'/isolated/backup',snapshotManifestHash:hash};
+  const ctx={transactionId:'tx',zylosDir:'/isolated',transactionDir:'/isolated/tx'};
+  const postCutoff={formatVersion:1,items:{hooks:{state:'pending',attempts:0}}};
+  let saved=structuredClone(initial), writes=0;
+  const controller={transaction:()=>structuredClone(saved),hash:()=>hash,
+    update:(_dir,_j,changes)=>{writes++; saved={...saved,...changes};}};
+  const result=commitCutoff(ctx,{postCutoff},{maintenance:controller});
+  assert.equal(writes,1); assert.equal(classifyCutoff(result),'closed');
+  assert.deepEqual(result.postCutoff,postCutoff); assert.equal(result.dashboardInstall,null);
+  saved=structuredClone(initial);
+  controller.update=(_dir,_j,changes)=>{saved={...saved,...changes,postCutoff:null};};
+  assert.throws(()=>commitCutoff(ctx,{postCutoff},{maintenance:controller}),{code:'CUTOFF_WRITE_UNCERTAIN'});
+  assert.equal(saved.phase,'compensation_closed');
+});
+
+for (const corrupt of [false,true]) test(`recovery ${corrupt?'rejects untrusted facts without mutation':'retains current data after cutoff'}`, t => {
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cutoff-recovery-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,'.backup/self-upgrade/tx'),stable=path.join(root,'.zylos/upgrade');
+  fs.mkdirSync(dir,{recursive:true});fs.mkdirSync(stable,{recursive:true});
+  for(const [source,target] of [['../../skills/comm-bridge/scripts/remove-owned-tree.js','remove-owned-tree.mjs'],['upgrade-maintenance.cjs','maintenance.cjs'],['upgrade-recovery.cjs','recovery.cjs']]) {
+    fs.copyFileSync(new URL('../'+source,import.meta.url),path.join(stable,target));
   }
-  assert.equal(maintenance.classifyCutoff({...f.j, phase:'compensation_closed'}), 'untrusted');
-  assert.equal(maintenance.classifyCutoff({...f.j, phase:'recovery_required', resumePhase:'compensation_closed'}), 'untrusted');
-  assert.equal(maintenance.classifyCutoff(f.j), 'none');
-  for (const phase of ['new_data_ready', 'new_verifying', 'upgrade_complete']) assert.equal(maintenance.classifyCutoff({...f.j,phase}), 'untrusted');
-});
-
-test('invalid new cutoff facts are refused before durable publication', t => {
-  const f = fixture(t);
-  const saved = f.read();
-  assert.throws(() => maintenance.update(f.dir, f.j, {phase:'compensation_closed', compensationCutoff:{...cutoffFor(f.j), from:'0.9.2'}}), /invalid compensation cutoff facts/);
-  assert.deepEqual(f.read(), saved);
-});
-
-test('cutoff synchronization failure keeps the earlier transaction authoritative', t => {
-  const f = fixture(t);
-  const saved = f.read();
-  const sync = fs.fsyncSync;
-  t.mock.method(fs, 'fsyncSync', () => { throw Error('snapshot storage synchronization failed'); });
-  assert.throws(() => closeCompensation(f.ctx), /synchronization failed/);
-  t.mock.restoreAll();
-  assert.equal(fs.fsyncSync, sync);
-  assert.deepEqual(f.read(), saved);
-  assert.equal(maintenance.classifyCutoff(f.read()), 'none');
-  assert.equal(fs.existsSync(path.join(f.root, '.zylos/upgrade/active.json')), true);
-});
-
-test('target data preparation checks unchanged schemas without running a migration', t => {
-  const f = fixture(t);
-  const calls = [];
-  const databases = maintenance.DB_PATHS.map(source => ({source, compatible:true}));
-  prepareTargetData(f.ctx, {
-    migrate:() => assert.fail('unchanged schemas must not migrate'),
-    verify:payload => {
-      calls.push(payload);
-      return {success:true, databases};
-    },
-  });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].action, 'offline-preflight');
-  assert.equal(calls[0].requireCurrent, true);
-  assert.equal(calls[0].schemaRoot, f.j.skillsDir);
-  assert.deepEqual(f.ctx.databases, databases);
-  assert.equal(maintenance.classifyCutoff(f.read()), 'none');
-});
-
-test('target data migration completes before cutoff and ready publication does not repeat it', t => {
-  const f = fixture(t);
-  maintenance.update(f.dir, f.j, {databaseMode:'migrate'});
-  const calls = [];
-  prepareTargetData(f.ctx, {
-    migrate:payload => calls.push(payload.action),
-    verify:payload => { calls.push(payload.action); return {success:true, databases:[]}; },
-  });
-  assert.deepEqual(calls, ['upgrade-migrate', 'offline-preflight']);
-  closeCompensation(f.ctx);
-  const cutoff = f.read().compensationCutoff;
-  protectedDataReady(f.ctx, {
-    migrate:() => assert.fail('migration repeated after cutoff'),
-    verify:() => assert.fail('legacy data-ready verification repeated'),
-  });
-  assert.equal(f.read().phase, 'new_data_ready');
-  assert.deepEqual(f.read().compensationCutoff, cutoff);
-  assert.deepEqual(calls, ['upgrade-migrate', 'offline-preflight']);
-});
-
-test('failed target verification cannot publish the compensation cutoff or ready state', t => {
-  const f = fixture(t);
-  assert.throws(() => prepareTargetData(f.ctx, {verify:() => ({success:false, error:'Database migrations remain before data-ready'})}), /migrations remain/);
-  assert.equal(f.read().phase, 'installing');
-  assert.equal(maintenance.classifyCutoff(f.read()), 'none');
-  assert.throws(() => protectedDataReady(f.ctx), /closed compensation cutoff/);
-  assert.equal(f.read().phase, 'installing');
-});
-
-
-test('saving multiple core members durably records every verified dependency backup', t => {
-  const f = fixture(t);
-  const skills = path.join(f.root, '.claude/skills');
-  const coreManifest = ['first','second'].map(name => {
-    const dir = path.join(skills,name);
-    fs.mkdirSync(path.join(dir,'node_modules/dependency'),{recursive:true});
-    fs.writeFileSync(path.join(dir,'node_modules/dependency/value'),name);
-    return {name,existedBefore:true,backedUp:false,originalHash:maintenance.treeHash(dir,{excludeNodeModules:false})};
-  });
-  maintenance.update(f.dir,f.j,{coreManifest});
-  saveProtectedCode({...f.ctx,backupDir:path.join(f.dir,'code')});
-  const saved = f.read();
-  assert.deepEqual(saved.coreManifest.map(item => item.backedUp),[true,true]);
-  for (const item of saved.coreManifest) assert.equal(maintenance.treeHash(path.join(f.dir,'code/skills',item.name),{excludeNodeModules:false}),item.originalHash);
+  const controller=require(path.join(stable,'maintenance.cjs')),recovery=require(path.join(stable,'recovery.cjs'));
+  const saved={...journal(),formatVersion:1,zylosDir:root,initialIdentity:{},installationIntent:true};
+  if(corrupt) saved.compensationCutoff.snapshotManifestHash='b'.repeat(64);
+  controller.durable(path.join(dir,'journal.json'),saved);
+  const current=path.join(root,'current.db');fs.writeFileSync(current,'current-generation');
+  const before=fs.readFileSync(path.join(dir,'journal.json'));
+  const calls=[];controller.stop=()=>calls.push('stop');controller.start=()=>calls.push('start');
+  if(process.platform==='darwin') {t.skip('automatic recovery is Linux only');return;}
+  if(corrupt) {
+    assert.throws(()=>recovery.resume(dir),{code:'CUTOFF_UNTRUSTED'});
+    assert.deepEqual(fs.readFileSync(path.join(dir,'journal.json')),before);
+    assert.deepEqual(calls,[]);
+  } else {
+    const result=recovery.resume(dir);
+    assert.equal(result.recovery_required,true);
+    assert.match(result.error,/compensation is closed; use zylos upgrade --resume-finalize/);
+    const after=controller.read(path.join(dir,'journal.json'));
+    assert.equal(after.phase,'recovery_required');assert.equal(after.resumePhase,'compensation_closed');
+    assert.deepEqual(after.compensationCutoff,saved.compensationCutoff);
+    assert.deepEqual(calls,['stop']);
+  }
+  assert.equal(fs.readFileSync(current,'utf8'),'current-generation');
+  assert.equal(fs.existsSync(path.join(dir,'rescue')),false);
 });

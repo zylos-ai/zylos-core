@@ -2,8 +2,8 @@
  * auth-parsers.js — pure parsers for runtime CLI auth-status output.
  *
  * Zero imports / no side effects by design: this leaf module is shared by both
- * `runtime-setup.js` (the `zylos init` flow) and the runtime adapters
- * (`runtime/codex.js`, runtime-switch + health probe) without dragging
+ * runtime adapters (including the `zylos init` flow)
+ * (`runtime/codex/auth.js`, runtime-switch + health probe) without dragging
  * `node:child_process` into adapter test graphs that mock it.
  *
  * Both parsers key off explicit signals rather than process exit codes, which
@@ -27,8 +27,8 @@ export function parseClaudeAuthStatus(stdout) {
 
 /**
  * Classify `codex login status` output into a tristate auth status.
- * The exit code is unusable: `codex login status` exits 0 for BOTH
- * "Logged in using ..." and "Not logged in". So we key off explicit text:
+ * CLI versions can report "Not logged in" with exit 0 or exit 1, so an
+ * exit code alone does not establish auth status. We key off explicit text:
  * "Not logged in" is a confirmed failure, a line beginning with "Logged in"
  * is success, and anything else is inconclusive.
  * NOTE: codex writes the status line to STDERR (stdout is empty) and may emit

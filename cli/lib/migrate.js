@@ -3,11 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZYLOS_DIR } from './config.js';
+import { instructionAssetPaths, legacyUserInstructionPath } from './runtime/shared/instruction-paths.js';
+import { migrateModelThresholds } from './model-rotation-thresholds.js';
 
 const PACKAGE_ROOT = path.join(import.meta.dirname, '..', '..');
 const DEFAULT_TEMPLATES_DIR = path.join(PACKAGE_ROOT, 'templates');
 
-export function runMigrations({
+export async function runMigrations({
   zylosDir = ZYLOS_DIR,
   templatesDir = DEFAULT_TEMPLATES_DIR,
 } = {}) {
@@ -16,7 +18,7 @@ export function runMigrations({
   if (migrateClaudeMdToZylosMd({ zylosDir: root, templatesDir })) {
     migrated.push('v0.4.0/claude-md-to-zylos-md');
   }
-  if (migrateNewSessionThresholdDefaults({ zylosDir: root })) {
+  if (await migrateNewSessionThresholdDefaults({ zylosDir: root })) {
     migrated.push('v0.4.11/new-session-threshold-defaults');
   }
   return { migrated };
@@ -34,9 +36,11 @@ export function migrateClaudeMdToZylosMd({
 } = {}) {
   const root = path.resolve(zylosDir);
   const claudePath = path.join(root, 'CLAUDE.md');
-  const zylosPath = path.join(root, 'ZYLOS.md');
+  const { userPath: zylosPath } = instructionAssetPaths({ zylosDir: root });
 
-  if (fs.existsSync(zylosPath)) {
+  if ([zylosPath, legacyUserInstructionPath(root)].some(file =>
+    fs.lstatSync(file, { throwIfNoEntry: false })
+  )) {
     return false;
   }
   if (!fs.existsSync(claudePath)) return false;
@@ -54,7 +58,7 @@ export function migrateClaudeMdToZylosMd({
      use Codex, review this file and remove any Claude-only rules before
      switching runtimes via "zylos init --runtime codex". -->\n\n`;
   const tmpPath = `${zylosPath}.tmp.${process.pid}.${Date.now()}`;
-  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.dirname(zylosPath), { recursive: true });
   try {
     faultInjector('stage:user');
     fs.writeFileSync(tmpPath, migrationNotice + userContent, 'utf8');
@@ -66,22 +70,6 @@ export function migrateClaudeMdToZylosMd({
   return true;
 }
 
-function migrateNewSessionThresholdDefaults({ zylosDir = ZYLOS_DIR } = {}) {
-  const configPath = path.join(path.resolve(zylosDir), '.zylos', 'config.json');
-  let config = {};
-  try { config = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch { }
-  const updates = {};
-  if (config.new_session_threshold === undefined) updates.new_session_threshold = 70;
-  if (config.codex_new_session_threshold === undefined) updates.codex_new_session_threshold = 75;
-  if (Object.keys(updates).length === 0) return false;
-  Object.assign(config, updates);
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  const tmpPath = `${configPath}.tmp.${process.pid}.${Date.now()}`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
-    fs.renameSync(tmpPath, configPath);
-  } finally {
-    try { fs.unlinkSync(tmpPath); } catch { }
-  }
-  return true;
+export async function migrateNewSessionThresholdDefaults({ zylosDir = ZYLOS_DIR } = {}) {
+  return (await migrateModelThresholds({ zylosDir: path.resolve(zylosDir) })).changed;
 }

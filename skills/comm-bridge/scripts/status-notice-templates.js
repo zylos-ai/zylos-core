@@ -1,4 +1,4 @@
-import { STATUS_NOTICE_CONFIG } from './c4-config.js';
+import { readNoticeConfig, renderNotice } from './notice-language.js';
 import { NOTICE_TEMPLATES } from './status-notice-catalog.js';
 
 const DEFAULTS = {
@@ -13,6 +13,37 @@ const DEFAULTS = {
   unavailable: {
     zh: '当前服务暂时不可用，请稍后重试。',
     en: 'The service is temporarily unavailable. Please try again later.',
+  },
+};
+const CAPACITY_TEMPLATES = {
+  capacity_wait: {
+    zh: '消息已收到。目前同时处理的对话较多，正在排队，空出位置后马上处理。',
+    en: 'Your message was received. Several conversations are being handled at the moment, so it is queued and will be processed as soon as a slot becomes available.',
+  },
+  memory_low: {
+    zh: '这台机器内存快用完了，运行可能变慢或不稳定；如果经常出现，请考虑给这台机器增加内存。',
+    en: 'This machine is almost out of memory, so things may slow down or become unstable. If this happens often, consider adding memory to this machine.',
+  },
+};
+const REPEATED_FAILURE_TEMPLATES = {
+  could_not_restart: {
+    zh: '对话「{group}」连续 {count} 次没能重启。最后一次的原因：{reason}。系统会继续重试；已在排队的消息可能在恢复前失败。',
+    en: 'Conversation "{group}" could not restart: {count} attempts failed in a row. Last failure: {reason}. It keeps retrying. Messages already queued for this conversation can fail before it recovers.',
+  },
+  could_not_restart_others: { zh: '另有 {others} 个对话也重启失败。', en: '{others} other conversations are failing too.' },
+  could_not_restart_launch_error: { zh: '启动报错（{code}）', en: 'launch error ({code})' },
+  could_not_restart_timeout: { zh: '等了 {seconds} 秒还没就绪', en: 'not ready after {seconds} seconds' },
+  ended_unexpectedly: {
+    zh: '对话「{group}」连续 {count} 次启动后不到 10 分钟就意外结束。系统会继续重起；如果一直这样，请检查这个对话正在做的任务或运行环境。',
+    en: 'Conversation "{group}" ended unexpectedly {count} times in a row, each within 10 minutes of starting. It keeps restarting. If this continues, check the task it is working on or its runtime environment.',
+  },
+  group_fence_backlog: {
+    zh: '会话组 {group} 正被挡住（原因 {reason}），从 {oldestAt} 起有 {count} 条消息还没处理，请检查这个组。',
+    en: 'Session group {group} is blocked (reason {reason}) and has had {count} unprocessed messages since {oldestAt}. Please check this group.',
+  },
+  origin_auth_blocked: {
+    zh: '{runtime} 登录失效，Origin 从 {oldestAt} 起有消息还没处理。系统在自动重试，登录恢复后会接着处理；如果一直不恢复，请检查 {runtime} 的登录。',
+    en: '{runtime} sign-in has failed, and Origin has had unprocessed messages since {oldestAt}. The system keeps retrying and will continue once sign-in is restored. If it does not recover, check the {runtime} login.',
   },
 };
 const SUFFIXES = {
@@ -56,24 +87,63 @@ function formatResetTime(resetAt, requestedZone) {
 }
 
 // Configuration is trusted operator input. Runtime error text is never rendered.
-export function messageForStatus({ health, reason, noticeCode, resetAt, context = 'inbound' } = {}, config = STATUS_NOTICE_CONFIG) {
+export function messageForStatus({ health, reason, noticeCode, resetAt, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config, language) {
+  if (language === undefined || config === undefined) {
+    const current = readNoticeConfig();
+    if (config === undefined) config = current.statusNotices;
+    if (language === undefined) language = current.language;
+  }
   config = config && typeof config === 'object' ? config : {};
   const category = Object.hasOwn(DEFAULTS, noticeCode) ? noticeCode : Object.hasOwn(DEFAULTS, health) ? health : 'unavailable';
-  const mode = context === 'failure' ? 'failure' : 'inbound';
+  const mode = context === 'repeated_failure' && Object.hasOwn(REPEATED_FAILURE_TEMPLATES, noticeCode) ? 'repeated_failure'
+    : context === 'capacity' && Object.hasOwn(CAPACITY_TEMPLATES, noticeCode)
+    ? 'capacity' : context === 'failure' ? 'failure' : 'inbound';
   const brand = validText(config.brand, 80) && !/[\r\n]/.test(config.brand) ? config.brand.trim() : 'Zylos';
   const now = Date.now();
   const validReset = Number.isSafeInteger(resetAt) && resetAt > now && resetAt - now <= 8 * 86400000;
   const resetText = validReset ? formatResetTime(resetAt,config.timeZone) : null;
-  let code = Object.hasOwn(NOTICE_TEMPLATES,noticeCode) ? noticeCode : null;
+  const oldestText = Number.isSafeInteger(oldestAt) ? formatResetTime(oldestAt, config.timeZone) : undefined;
+  let code = ['capacity', 'repeated_failure'].includes(mode) ? noticeCode : Object.hasOwn(NOTICE_TEMPLATES,noticeCode) ? noticeCode : null;
   if (code === 'quota_exhausted_reset' && !resetText) code = 'quota_exhausted';
   // Codes and times come from structured, trusted classification. Free-form
-  // reason text is never used as content or interpreted as a template ID.
-  return ['zh','en'].map(locale => {
+  // Health reason text is never used as content or interpreted as a template ID.
+  return renderNotice(locale => {
+    if (mode === 'repeated_failure') {
+      const render = (id, values) => {
+        const override = config.templates?.repeated_failure?.[id]?.[locale];
+        const text = validText(override, 2000) ? override.trim() : REPEATED_FAILURE_TEMPLATES[id][locale];
+        if (!text) return undefined;
+        return text.replace(/\{(group|count|reason|others|code|seconds|runtime|oldestAt)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
+      };
+      const values = { group, count, others, runtime, oldestAt: oldestText };
+      if (noticeCode === 'group_fence_backlog') values.reason = reason;
+      if (noticeCode === 'could_not_restart') {
+        values.reason = reason?.kind === 'timeout'
+          ? render('could_not_restart_timeout', { seconds: reason.seconds })
+          : render('could_not_restart_launch_error', { code: reason?.code ?? 'unknown' });
+      }
+      if (noticeCode === 'could_not_restart' && !values.reason) return undefined;
+      let body = render(noticeCode, values);
+      if (!body) return undefined;
+      if (noticeCode === 'could_not_restart' && others >= 1) {
+        const other = render('could_not_restart_others', values);
+        if (!other) return undefined;
+        body += (locale === 'zh' ? '' : ' ') + other;
+      }
+      return `[${brand}] ${body}`;
+    }
     const override = config.templates?.[mode]?.[code || category]?.[locale];
-    const description = code ? NOTICE_TEMPLATES[code][locale] : (mode === 'failure' ? FAILURE_REASONS : DEFAULTS)[category][locale];
-    const safeOverride = validText(override,2000) && (!override.includes('{resetAt}') || (code === 'quota_exhausted_reset' && resetText));
-    const body = safeOverride ? override.trim() : `${description}${locale === 'en' ? ' ' : ''}${SUFFIXES[mode][locale]}`;
+    const description = mode === 'capacity' ? CAPACITY_TEMPLATES[code][locale]
+      : code ? NOTICE_TEMPLATES[code][locale] : (mode === 'failure' ? FAILURE_REASONS : DEFAULTS)[category][locale];
+    const safeOverride = validText(override,2000) &&
+      (!override.includes('{resetAt}') || (code === 'quota_exhausted_reset' && resetText));
+    const suffix = SUFFIXES[mode]?.[locale];
+    if (!safeOverride && (!description || (mode !== 'capacity' && !suffix))) return undefined;
+    const body = safeOverride ? override.trim() : mode === 'capacity' ? description
+      : `${description}${locale === 'zh' ? '' : ' '}${suffix}`;
     const rendered = code === 'quota_exhausted_reset' ? body.replaceAll('{resetAt}',resetText) : body;
     return `[${brand}] ${rendered}`;
-  }).join('\n');
+  }, { language });
 }
+
+export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];

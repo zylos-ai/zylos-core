@@ -170,8 +170,29 @@ data over the network from the collector is deliberately avoided.
 
 ## Message configuration
 
-AM routing and the C4 fallback use the same templates. Every notice contains
-Chinese followed by English, prefixed with `Zylos`. A first-failure reply says the selected
+Set the instance's system notification language with `zylos config set language zh`
+or `zylos config set language en`. Read it with `zylos config get language`, or run
+`zylos config unset language` to restore the original wording. At the next
+session startup, the agent treats the setting as unset and sets it again once
+it can infer the owner's usual language. Dashboard **This machine → System
+notification language** offers the supported languages.
+When the setting is absent, the control shows that notices keep their original
+wording. Dashboard display language has its own setting.
+
+The next newly rendered program notice uses the saved setting without a service
+restart. This includes delivery receipts, owner alerts, and memory dreaming
+warnings. An unset or invalid value, or an unreadable config file, uses the
+original output: Chinese followed by English for bilingual notices and English
+for notices that were English-only. A supported language without a translation
+for a notice uses English. Previously rendered, queued messages keep their text.
+
+To add a language, add its code and native display name to
+`NOTICE_LANGUAGES` in `skills/comm-bridge/scripts/notice-language.js` and add text
+under that code in the notice templates. The CLI, Dashboard options, and session
+startup instructions use this same list.
+
+AM routing and the C4 fallback use the same templates, prefixed with `Zylos`.
+A first-failure reply says the selected
 request could not complete; an inbound rejection says the new message did not
 enter the queue. A reset time is an estimate from validated quota data, formatted
 in the configured time zone; it never clears health or promises automatic task replay.
@@ -190,14 +211,21 @@ through the normal deployment workflow:
           "zh": "当前服务暂时受限，本次请求未能完成，请稍后重新发送。",
           "en": "The service is rate-limited. This request could not complete. Please resend it later."
         }
+      },
+      "capacity": {
+        "memory_low": {
+          "zh": "这台机器内存紧张，请留意运行情况。",
+          "en": "This machine is low on memory; please watch its operation."
+        }
       }
     }
   }
 }
 ```
 
-The two template contexts are `inbound` and `failure`, each with `zh` and `en`
-text. Stable quota IDs are `quota_exhausted`, `quota_exhausted_reset`,
+The template contexts are `inbound`, `failure`, `capacity`, and `repeated_failure`.
+Each override is keyed by language code. Stable quota IDs for `inbound` and `failure` are
+`quota_exhausted`, `quota_exhausted_reset`,
 `model_quota_exhausted`, `usage_credits_required`, `usage_credits_exhausted`,
 and `quota_allocation_unavailable`. Factual nonquota IDs are `model_unavailable`,
 `billing_error`, and `service_error`; baseline IDs are `auth_failed`,
@@ -207,6 +235,22 @@ supports `{resetAt}`, a validated epoch-millisecond time formatted with an expli
 IANA time-zone label. `timeZone` defaults to the host zone; invalid zones use UTC.
 Missing/expired/invalid reset values select `quota_exhausted` instead.
 
+The `capacity` context has one ID: `memory_low` (valid memory readings reach or
+exceed the danger line for two consecutive calculations, in automatic or fixed
+mode). This is a complete notice without inbound or first-failure suffixes or
+template variables. It is sent at most once every 30 minutes through the
+Supervisor's existing alert destination (`alert_target`), falling back to the
+Origin conversation in Dashboard (address `dashboard origin`) when the target is
+not set, is `default`, cannot be parsed, or fails to send. If
+configuration cannot be read, that round does not read memory, judge pressure,
+or send a capacity notice. Group names, memory readings, and error text remain
+diagnostics and are not inserted into the message.
+Capacity publication failures and cgroup v2 OOM increments produce diagnostics
+only. Unreadable memory still falls back to capacity one in automatic mode;
+entering fallback writes `capacity_inputs_unreadable` once, with no notice or
+repeat diagnostic while fallback persists. Fixed mode does not enter fallback
+or write this diagnostic.
+
 Overrides use only the selected ID. A generic `rate_limited` override cannot
 replace an identified `quota_exhausted_reset` message. The earlier `language`
 switch is ignored: notices always include both
@@ -215,3 +259,28 @@ the brand prefix is added separately. Missing or invalid values use defaults.
 Brand text is limited to 80 characters and each localized body to 2000.
 Runtime diagnostic text is never interpolated into messages. Product-specific
 wording is operator configuration, not content accepted from an incoming user.
+
+### Repeated restart failures
+
+`statusNotices.templates.repeated_failure.<ID>.<zh|en>` overrides these bodies:
+
+| ID | Variables | Purpose |
+| --- | --- | --- |
+| `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation starts that never became ready |
+| `could_not_restart_others` | `{others}` | Appended within each language when at least one other group has five failures |
+| `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
+| `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
+| `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
+
+These notices use the common brand prefix once per language, Chinese then English,
+without inbound/failure suffixes. Invalid overrides use defaults under the same
+nonempty/2000-character/control-character validation as other notices.
+The Router alerts after five failed continuation starts, at most once per machine
+every thirty minutes. Any activation becoming ready resets that group's failures,
+including inbound activation. Alert destination and templates are read at sending;
+unreadable configuration uses defaults and the Origin conversation in Dashboard,
+as does an `alert_target` that is not set, is `default`, cannot be parsed, or
+fails to send. Delivery failures retain
+the window. Sending does not block scheduling or Router shutdown. Ready runs that
+end unexpectedly use the Supervisor's existing per-group counter and cooldown;
+only the text changes. Neither counter nor cooldown is persisted.

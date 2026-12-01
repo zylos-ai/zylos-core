@@ -1,0 +1,69 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { startSupervisor } from '../../skills/activity-monitor/scripts/supervisor-main.js';
+import { SupervisorScenes } from '../../skills/activity-monitor/scripts/supervisor-scenes.js';
+import { createStore } from '../../skills/comm-bridge/scripts/c4-v2-store.js';
+import { RestartRequestStore } from '../../skills/activity-monitor/scripts/restart-request-store.js';
+const Database = createRequire(new URL('../../skills/comm-bridge/package.json', import.meta.url))('better-sqlite3');
+const [socketPath, binary, mode, variant = ''] = process.argv.slice(2);
+const root = process.env.ZYLOS_DIR, database = new Database(path.join(root, 'comm-bridge/c4.db'));
+const runtime = JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json'))).runtime;
+const store = createStore(database, { readConfig: () => ({ state: 'ok', config: { runtime, session_mode: mode } }) });
+let busy = false, stopped = [], events = [], pauseRead = false, releaseRead;
+const barrier = name => { if (variant === name) { process.send({ barrier: name }); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); } };
+const requestStore = new RestartRequestStore({ file: path.join(root, 'activity-monitor/restart-requests.json') });
+const publish = requestStore.publish;
+requestStore.publish = (file, rows) => {
+  barrier(rows.length ? 'before-intent' : 'before-remove'); publish(file, rows); barrier(rows.length ? 'after-intent' : 'after-remove');
+};
+const scenes = new SupervisorScenes({ env: process.env, connectionOptions: { socketPath, binary }, readMode: () => ({ mode, keyPresent: true }),
+  readActivity: () => ({ state: busy ? 'running' : 'idle', idleSince: busy ? null : 1 }), readUsage: () => null });
+const originalReadRun = scenes.readRun.bind(scenes);
+scenes.readRun = async group => {
+  if (pauseRead) { pauseRead = false; process.send({ barrier: 'reading-target' }); await new Promise(resolve => { releaseRead = resolve; }); }
+  return originalReadRun(group);
+};
+const originalStop = scenes.stop.bind(scenes);
+scenes.stop = async scene => { stopped.push({ runId: scene.runId, runtime: scene.runtime, target: scene.tmuxTarget }); const result = await originalStop(scene); barrier('after-stop'); return result; };
+const db = { ...store, getDb: () => database,
+  setDrainFence(...args) { const result = store.setDrainFence(...args); barrier('after-fence'); return result; },
+  clearDrainFence(...args) {
+    events.push({ event: 'before_fence_clear', fence: store.getDrainFence(args[0]),
+      controls: database.prepare('SELECT * FROM control_queue ORDER BY id').all() });
+    const result = store.clearDrainFence(...args); barrier('after-clear'); return result;
+  },
+  recordRunEnd(...args) {
+    events.push({ event: 'before_fence_clear', fence: store.getDrainFence(args[0]),
+      controls: database.prepare('SELECT * FROM control_queue ORDER BY id').all() });
+    const result = store.recordRunEnd(...args); barrier('after-clear'); return result;
+  },
+};
+if (variant === 'waiting') {
+  db.countRunningConversations = group => {
+    const count = store.countRunningConversations(group);
+    if (count > 0 && store.getDrainFence(group)?.reason === 'upgrade') {
+      process.send({ barrier: 'waiting_inflight', count });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    }
+    return count;
+  };
+}
+const service = await startSupervisor({ env: process.env, db, scenes, requestStore,
+  readMode: () => ({ mode, keyPresent: true }), readConfiguration: () => ({ mode, runtime, capacity: 4 }), resolveTargetRuntime: () => runtime,
+  machineTasks: { tick() {}, stop() {} }, legacyStatus: { tick() {}, close() {} },
+  sendAlert: () => {}, log: event => events.push(event), loopOptions: { schedule: () => 1, cancel() {} } });
+const state = async () => ({ requests: service.supervisor.admission.store.read(), fences: store.listDrainFences(),
+  scene: await scenes.observeGroup('origin'), stopped, events,
+  running: store.countGlobalRunningConversations() });
+process.send({ ready: true, ...(await state()) });
+process.on('message', async command => {
+  try {
+    if (command === 'arm-read') pauseRead = true;
+    if (command === 'release-read') releaseRead();
+    if (command === 'tick') await service.supervisor.loop.tick();
+    if (command === 'busy') busy = true;
+    if (command === 'stop') { await service.stop(); database.close(); process.send({ stopped: true }); process.disconnect(); return; }
+    process.send(await state());
+  } catch (error) { process.send({ error: error.stack }); }
+});

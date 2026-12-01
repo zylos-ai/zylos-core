@@ -40,13 +40,13 @@ Each shard has a per-shard budget (default 10,000 chars / ~2,200 estimated token
 | Cross-deployment behavior shipped to every install | `ZYLOS.md` core template |
 | Complex reusable task-triggered workflows | a skill |
 
-Ownership boundary: `memory/` is agent-written and audited/trimmed/archived by Memory Sync. `custom-hooks/` is operator-placed configuration — the agent does not manage it, and writes here only when explicitly asked to make a rule permanent for every session.
+Ownership boundary: `memory/` is maintained by nightly memory dreaming and explicit memory edits. `custom-hooks/` is operator-placed configuration — the agent does not manage it, and writes here only when explicitly asked to make a rule permanent for every session.
 
 ## Pitfalls
 
 - **Never place explanatory/readme `*.md` files inside the directory.** Every `.md` file there is injected into every session — a readme becomes a permanent token tax. Put documentation outside the directory (like this file), or use a non-`.md` filename/dotfile, which the emitter ignores.
 - **Symlinks are followed.** A `*.md` symlink injects its target's content into every session. This supports sharing directive files across deployments (conf.d style), but note what it does to the security boundary: injected content is controlled by write access to the directory **and to every reachable symlink target (and its path)** — anyone who can modify or replace a link target changes what the next session start injects. Only symlink files you own and control; never link anything that may contain secrets or content you don't control.
-- Do not duplicate content that already lives in `memory/` or ZYLOS.md — the directory should hold only directives that genuinely need always-on injection.
+- Do not duplicate content that already lives in `memory/` — the directory should hold only directives that genuinely need always-on injection.
 
 ## Example
 
