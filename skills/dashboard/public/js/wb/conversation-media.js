@@ -198,7 +198,11 @@ export function createConversationMedia({ document, t = key => key, state, attac
       if (url) {
         const image = node('img');
         image.alt = ''; image.loading = 'lazy'; image.decoding = 'async'; image.src = url;
-        image.addEventListener('error', () => { image.replaceWith(icon(document, 'image')); }, { once: true });
+        image.addEventListener('error', () => {
+          const original = attachmentURL(item);
+          if (original && image.getAttribute('src') !== original) image.src = original;
+          else image.replaceWith(icon(document, 'image'));
+        });
         tileButton.append(image);
       } else tileButton.append(icon(document, 'image'));
       entry = { node: tileButton, index };
@@ -298,9 +302,12 @@ export function createConversationMedia({ document, t = key => key, state, attac
     if (viewer) viewer.update();
   }
   const attachmentURL = item => chatAttachmentURL(item, attachmentContext());
-  // A grid tile's picture, the one place a smaller preview of the image would be asked for; the viewer and saving use
-  // the original.
-  const tileURL = item => attachmentURL(item);
+  // A grid tile's picture asks for the Dashboard's small preview; the viewer and saving use the original. A machine
+  // without previews refuses the parameter, and the tile then loads the original.
+  const tileURL = item => {
+    const url = attachmentURL(item);
+    return url && `${url}?thumbnail=true`;
+  };
 
   /** Full-window image viewer over the grid: older images to the left, newer to the right. */
   function openViewer(start) {
