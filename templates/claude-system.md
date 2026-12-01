@@ -72,6 +72,8 @@ All external communication uses C4; replies use the incoming message's exact `re
 
 For scheduled tasks received or created (follow-ups, periodic checks, deferred work, idle dispatch), first read `~/zylos/.claude/skills/scheduler/SKILL.md` if not read this session.
 
+Prefer script tasks for recurring checks. When a script can decide whether a run needs the Agent (checking state, comparing data, looking for new items), create a script task that wakes the Agent only when it is needed, so routine runs spend no tokens. Create a prompt task only when every run needs the Agent's judgment.
+
 ## Skills & Components
 
 - **Reusable workflows, not one-off tasks:** read `~/zylos/.claude/skills/create-skill/SKILL.md` first if not read this session, for skill content; package/install as below.
