@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 700" width="1000" height="700" font-family="'PingFang SC','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei',sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0d9488"/></marker><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#edf7f5"/></linearGradient></defs>
+<rect x="1" y="1" width="998" height="698" rx="22" fill="url(#bg)" stroke="#d3e9e6" stroke-width="2"/>
+<text x="40" y="46" font-size="13" font-weight="700" fill="#0d9488" text-anchor="start">通道</text>
+<rect x="40" y="60" width="215" height="62" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<circle cx="60" cy="91" r="5" fill="#0d9488"/>
+<text x="74" y="87" font-size="17" font-weight="700" fill="#101827" text-anchor="start">Telegram</text>
+<text x="74" y="108" font-size="13" font-weight="400" fill="#526170" text-anchor="start">和你的私聊</text>
+<rect x="275" y="60" width="215" height="62" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<circle cx="295" cy="91" r="5" fill="#0d9488"/>
+<text x="309" y="87" font-size="17" font-weight="700" fill="#101827" text-anchor="start">飞书</text>
+<text x="309" y="108" font-size="13" font-weight="400" fill="#526170" text-anchor="start">团队群</text>
+<rect x="510" y="60" width="215" height="62" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<circle cx="530" cy="91" r="5" fill="#0d9488"/>
+<text x="544" y="87" font-size="17" font-weight="700" fill="#101827" text-anchor="start">Slack</text>
+<text x="544" y="108" font-size="13" font-weight="400" fill="#526170" text-anchor="start">#ops 频道</text>
+<rect x="745" y="60" width="215" height="62" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<circle cx="765" cy="91" r="5" fill="#0d9488"/>
+<text x="779" y="87" font-size="17" font-weight="700" fill="#101827" text-anchor="start">Dashboard</text>
+<text x="779" y="108" font-size="13" font-weight="400" fill="#526170" text-anchor="start">Origin 和其他对话</text>
+<line x1="147.5" y1="126" x2="147.5" y2="162" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="382.5" y1="126" x2="382.5" y2="162" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="617.5" y1="126" x2="617.5" y2="162" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="852.5" y1="126" x2="852.5" y2="162" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<rect x="40" y="166" width="920" height="74" rx="16" fill="#0d9488"/>
+<text x="66" y="209" font-size="22" font-weight="800" fill="#fff" text-anchor="start">C4 通信桥</text>
+<text x="290" y="208" font-size="15" font-weight="400" fill="#e6fffa" text-anchor="start">把每条消息送到它所属对话的会话，再把回复送回去，往返都记进 SQLite。</text>
+<rect x="40" y="290" width="920" height="170" rx="18" fill="#fff" fill-opacity=".6" stroke="#0d9488" stroke-width="1.5" stroke-dasharray="6 5"/>
+<rect x="60" y="310" width="280" height="94" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<text x="80" y="342" font-size="17" font-weight="700" fill="#101827" text-anchor="start">Telegram 私聊</text>
+<text x="80" y="364" font-size="13" font-weight="400" fill="#526170" text-anchor="start">独立会话 · 独立上下文</text>
+<rect x="80" y="374" width="102" height="22" rx="11" fill="#101827"/>
+<text x="91" y="389" font-size="13" font-weight="600" fill="#fff" text-anchor="start">Claude Code</text>
+<rect x="360" y="310" width="280" height="94" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<text x="380" y="342" font-size="17" font-weight="700" fill="#101827" text-anchor="start">飞书团队群</text>
+<text x="380" y="364" font-size="13" font-weight="400" fill="#526170" text-anchor="start">独立会话 · 独立上下文</text>
+<rect x="380" y="374" width="58" height="22" rx="11" fill="#101827"/>
+<text x="391" y="389" font-size="13" font-weight="600" fill="#fff" text-anchor="start">Codex</text>
+<rect x="660" y="310" width="280" height="94" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<text x="680" y="342" font-size="17" font-weight="700" fill="#101827" text-anchor="start">Dashboard Origin</text>
+<text x="680" y="364" font-size="13" font-weight="400" fill="#526170" text-anchor="start">独立会话 · 独立上下文</text>
+<rect x="680" y="374" width="102" height="22" rx="11" fill="#101827"/>
+<text x="691" y="389" font-size="13" font-weight="600" fill="#fff" text-anchor="start">Antigravity</text>
+<text x="60" y="442" font-size="13" font-weight="700" fill="#0d9488" text-anchor="start">AI 运行时 · 每个对话一个会话</text>
+<line x1="200.0" y1="244" x2="200.0" y2="306" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="500.0" y1="244" x2="500.0" y2="306" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="800.0" y1="244" x2="800.0" y2="306" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<line x1="147.5" y1="536" x2="147.5" y2="464" stroke="#0d9488" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="157.5" y="505.0" font-size="12" font-weight="600" fill="#0d9488" text-anchor="start">启动 · 看护 · 回收</text>
+<rect x="40" y="540" width="215" height="104" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<rect x="40" y="540" width="6" height="104" rx="3" fill="#0d9488"/>
+<text x="60" y="570" font-size="17" font-weight="700" fill="#101827" text-anchor="start">活动监控</text>
+<text x="60" y="594" font-size="13" font-weight="400" fill="#526170" text-anchor="start">按需启动会话、看护运行、</text>
+<text x="60" y="613" font-size="13" font-weight="400" fill="#526170" text-anchor="start">空闲回收</text>
+<line x1="382.5" y1="536" x2="382.5" y2="464" stroke="#0d9488" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="392.5" y="505.0" font-size="12" font-weight="600" fill="#0d9488" text-anchor="start">定时任务</text>
+<rect x="275" y="540" width="215" height="104" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<rect x="275" y="540" width="6" height="104" rx="3" fill="#0d9488"/>
+<text x="295" y="570" font-size="17" font-weight="700" fill="#101827" text-anchor="start">调度器</text>
+<text x="295" y="594" font-size="13" font-weight="400" fill="#526170" text-anchor="start">把定时和周期任务</text>
+<text x="295" y="613" font-size="13" font-weight="400" fill="#526170" text-anchor="start">交给对应会话</text>
+<line x1="617.5" y1="536" x2="617.5" y2="464" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="627.5" y="505.0" font-size="12" font-weight="600" fill="#0d9488" text-anchor="start">读写</text>
+<rect x="510" y="540" width="215" height="104" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<rect x="510" y="540" width="6" height="104" rx="3" fill="#0d9488"/>
+<text x="530" y="570" font-size="17" font-weight="700" fill="#101827" text-anchor="start">记忆</text>
+<text x="530" y="594" font-size="13" font-weight="400" fill="#526170" text-anchor="start">文件记忆、交接记录、每晚</text>
+<text x="530" y="613" font-size="13" font-weight="400" fill="#526170" text-anchor="start">Memory Dream，所有会话共用</text>
+<line x1="852.5" y1="536" x2="852.5" y2="464" stroke="#0d9488" stroke-width="2" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="862.5" y="505.0" font-size="12" font-weight="600" fill="#0d9488" text-anchor="start">网页访问</text>
+<rect x="745" y="540" width="215" height="104" rx="14" fill="#fff" stroke="#d3e9e6" stroke-width="1.5"/>
+<rect x="745" y="540" width="6" height="104" rx="3" fill="#0d9488"/>
+<text x="765" y="570" font-size="17" font-weight="700" fill="#101827" text-anchor="start">HTTP 层</text>
+<text x="765" y="594" font-size="13" font-weight="400" fill="#526170" text-anchor="start">Caddy：Dashboard、</text>
+<text x="765" y="613" font-size="13" font-weight="400" fill="#526170" text-anchor="start">文件共享、组件网页路由</text>
+<text x="500.0" y="678" font-size="13" font-weight="400" fill="#526170" text-anchor="middle">全部运行在你自己的 Linux 服务器或 Mac 上</text>
+</svg>

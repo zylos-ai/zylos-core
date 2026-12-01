@@ -21,7 +21,7 @@ the Zylos data directory, with valid environment values taking precedence:
 
 | Config key | Environment variable | Default |
 | --- | --- | --- |
-| `session_hot_ttl_seconds` | [`ZYLOS_SESSION_HOT_TTL_SECONDS`](https://github.com/zylos-ai/zylos-core/blob/main/README.md#idle-reclaim-environment) | 3300 seconds |
+| `session_hot_ttl_seconds` | [`ZYLOS_SESSION_HOT_TTL_SECONDS`](#hot-ttl-environment-scope) | 3300 seconds |
 | `session_evict_min_idle_seconds` | `ZYLOS_SESSION_EVICT_MIN_IDLE_SECONDS` | 300 seconds |
 | `session_reclaim_defer_alert_count` | `ZYLOS_SESSION_RECLAIM_DEFER_ALERT_COUNT` | 4 requests |
 
@@ -35,8 +35,20 @@ positive second values remain valid. The page is editable in native single and
 multi mode. It is read-only before migration or when the environment variable
 is present, and displays the effective
 value (including fallback when that environment value is invalid). The environment
-scope follows the [authoritative README rule](https://github.com/zylos-ai/zylos-core/blob/main/README.md#idle-reclaim-environment).
+scope follows the [rule below](#hot-ttl-environment-scope).
 The eviction minimum remains a startup setting and requires a restart to change.
+
+### Hot TTL environment scope
+
+`ZYLOS_SESSION_HOT_TTL_SECONDS` must be set uniformly in the environment used
+to start the Zylos services, so Dashboard and activity-monitor both inherit it.
+Setting this variable only for an individual PM2 service is unsupported:
+Dashboard cannot detect another service's environment, so its displayed value
+and read-only state may otherwise differ from the effective reclaim setting.
+After changing the variable, restart both services from that environment, for
+example `pm2 restart zylos-dashboard activity-monitor --update-env`.
+`zylos restart` alone is not enough: it restarts activity-monitor with the
+caller's environment but does not restart Dashboard.
 
 Both TTL and capacity eviction use the latest C4 message, runtime creation,
 same-run reclaim cancellation reset, or session activity (hooks/transcript).
