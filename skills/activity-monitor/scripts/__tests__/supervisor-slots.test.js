@@ -146,3 +146,33 @@ test('lower capacity admits a waiting group only after both required idle reclai
   assert.equal(f.db.listPendingContinuations().length, 0);
   assert.equal(f.db.listDrainFences().length, 0);
 });
+
+test('capacity eviction never selects an exempt group; memory-pressure eviction still does', async t => {
+  const f = routerFixture(t, { poolSize: () => 2 });
+  f.put('origin');
+  for (const [group, age] of [['test:exempt', 900000], ['test:plain', 600000]]) {
+    f.put(group, { createdAt: Math.floor((f.now() - age) / 1000),
+      lastActivityAt: f.now() - age, idleSince: f.now() - age, processRunning: true, state: 'idle' });
+  }
+  await f.create().initialize(); await f.rounds(3);
+  const exemptRun = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:exempt').runId;
+  assert.deepEqual(f.db.markSlotEvictExempt('test:exempt', { runId: exemptRun }), { marked: true });
+  const lifecycle = new SupervisorLifecycle({ db: f.db,
+    observeGroup: async group => {
+      const live = f.scene.get(group);
+      return live ? { ...live, sessionGroup: group, createdAt: live.createdAt * 1000 } : { present: false };
+    },
+    bindTarget: scene => ({ expectedRunId: scene.runId, tmuxTarget: { serverGeneration: 'private-server', sessionId: '$1', paneId: '%1' } }),
+    prompts: { PRE_RECLAIM_CHECK_PROMPT },
+    stop: async () => assert.fail('no group is stopped in this case'),
+  }, { now: f.now });
+  const context = { configuration: { mode: 'multi', capacity: 2 }, transition: null, restartRequests: [],
+    fences: f.db.listDrainFences(), scenes: [...f.scene].map(([sessionGroup, live]) =>
+      ({ ...live, sessionGroup, createdAt: live.createdAt * 1000 })) };
+  f.add('test', { groupName: 'waiting' });
+  await lifecycle.checkEviction(context.scenes, context);
+  const checked = f.sqlite.prepare('SELECT session_group FROM control_queue WHERE raw_content=?').pluck().all(PRE_RECLAIM_CHECK_PROMPT);
+  assert.deepEqual(checked, ['test:plain']);
+  assert.deepEqual((await lifecycle.evictionCandidates(context.scenes, context, 'memory_pressure')).map(scene => scene.sessionGroup),
+    ['test:exempt', 'test:plain']);
+});

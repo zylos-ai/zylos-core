@@ -13,6 +13,7 @@ const finite = value => Number.isFinite(value);
 const legacy = context => context.configuration.legacy === true;
 const oldUnique = (scene, context) => !legacy(context) && scene.sessionGroup === 'origin' && scene.sourceScope === null;
 const manualTarget = request => request.sessionGroup ?? 'origin';
+const nonemptyRun = scene => typeof scene.runId === 'string' && scene.runId.length > 0;
 // Capacity eviction waits only briefly for its pre-reclaim check.
 export const EVICTION_CHECK_ACK_TIMEOUT_MS = 60000;
 // An upgrade restart also waits only briefly for its check, and restarts even when the session stays active.
@@ -240,7 +241,7 @@ export class SupervisorLifecycle {
     const fresh = await this.observe(scene.sessionGroup, context);
     if (!fresh.present || !fresh.ready || fresh.runId !== scene.runId) return false;
     if (this.subagentReclaimBlocked(fresh, reason, context)) return false;
-    if (reason === 'evict' && !(await this.evictionCandidates([fresh], context)).length) return false;
+    if (reason === 'evict' && !(await this.evictionCandidates([fresh], context, subreason ?? 'capacity_demand')).length) return false;
     if (!await this.beforeWrite(scene.sessionGroup, context)) return false;
     await this.d.db.setDrainFence(scene.sessionGroup, { reason, runId: scene.runId });
     const saved = await this.d.db.getDrainFence(scene.sessionGroup);
@@ -479,6 +480,34 @@ export class SupervisorLifecycle {
     return { ok: true, result: 'accepted' };
   }
 
+  // A requested start only writes the group's pending-start mark. The Router starts the group from it,
+  // and a full pool makes room through ordinary capacity eviction, so a start is accepted only when a
+  // slot is free, already held by the group, or can be freed by evicting another group.
+  async requestStart(request, context) {
+    const reject = reason => ({ ok: false, result: 'rejected', reason });
+    const group = request.sessionGroup;
+    if (modeOf(context) !== 'multi' || legacy(context)) return reject('not_multi');
+    await this.refreshAuthorities(context);
+    if (context.transition || context.fences.some(fence => fence.sessionGroup === '*')) return reject('transition_open');
+    if (!this.allowed(group, context)) return reject('fence_conflict');
+    const failure = context.scenes.find(scene => scene.observationError);
+    if (failure) throw failure.observationError;
+    const scene = context.scenes.find(item => item.sessionGroup === group && item.present);
+    if (scene) return nonemptyRun(scene) ? { ok: true, result: 'already_running', runId: scene.runId } : reject('identity_unavailable');
+    if (context.configuration.capacityUnavailable === true) return reject('capacity_unavailable');
+    const capacity = context.configuration.capacity;
+    if (!Number.isInteger(capacity) || capacity < 1) throw error('CONFIG_UNREADABLE', 'Pool capacity must be positive');
+    const slots = await this.d.db.listSlotOccupancy();
+    if (!slots.some(row => row.sessionGroup === group) && slots.length >= capacity
+      && !(await this.evictionCandidates(context.scenes, context, 'capacity_demand')).length) {
+      await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'no_capacity' });
+      return { ok: true, result: 'no_capacity' };
+    }
+    await this.d.db.markGroupStart(group, { requestId: request.requestId });
+    await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'accepted' });
+    return { ok: true, result: 'accepted' };
+  }
+
   async workDelivered({ sessionGroup, runId, pastedAt, controlId }) {
     const intent = this.releasePreparation.get(sessionGroup);
     if (intent && intent.runId !== runId) return;
@@ -586,10 +615,12 @@ export class SupervisorLifecycle {
     const failure = scenes.find(scene => scene.observationError);
     if (failure) throw failure.observationError;
     const fences = context.fences;
-    const slots = await this.d.db.listSlotOccupancy(), pending = await this.d.db.listPendingSessionGroups();
+    // A pending continuation (including a requested start) waits for a slot just as queued messages do.
+    const slots = await this.d.db.listSlotOccupancy();
+    const pending = [...await this.d.db.listPendingSessionGroups(), ...await this.d.db.listPendingContinuations()];
     const demand = evictionDemand(slots, pending, fences, context.configuration.capacity);
     if (!demand.need) { this.capacityWaitDiagnostics.clear(); return demand; }
-    const candidates = await this.evictionCandidates(scenes, context);
+    const candidates = await this.evictionCandidates(scenes, context, 'capacity_demand');
     const occupied = new Set(slots.map(row => row.sessionGroup));
     const waiting = new Set(pending.map(row => row.sessionGroup)
       .filter(group => group && group !== 'origin' && !occupied.has(group)));
@@ -645,7 +676,7 @@ export class SupervisorLifecycle {
     const fresh = await this.observe(group, context);
     if (!fresh.present || !fresh.ready || fresh.runId !== scene.runId) return null;
     if (this.subagentReclaimBlocked(fresh, 'evict', context)) return null;
-    if (!(await this.evictionCandidates([fresh], context)).length) return null;
+    if (!(await this.evictionCandidates([fresh], context, subreason)).length) return null;
     if (!await this.beforeWrite(group, context, scene)) return null;
     const targetBinding = await this.bindCurrentRun(scene);
     if (!targetBinding) return null;
@@ -658,11 +689,16 @@ export class SupervisorLifecycle {
     return 'waiting';
   }
 
-  async evictionCandidates(scenes, context) {
+  // Groups marked exempt on their occupancy row are never chosen to make room for another group;
+  // memory-pressure eviction still considers them.
+  async evictionCandidates(scenes, context, subreason) {
     const candidates = [], now = this.now(), minIdle = (context.configuration.evictMinIdleSeconds ?? 300) * 1000;
+    const exempt = subreason === 'memory_pressure' ? new Set()
+      : new Set((await this.d.db.listSlotOccupancy()).filter(row => row.evictExempt).map(row => row.sessionGroup));
     for (const scene of scenes) {
       if (scene.observationError) throw scene.observationError;
       if (!scene.present || !scene.ready || !scene.sessionGroup || scene.sessionGroup === 'origin' || scene.state !== 'idle' || context.fences.some(f => f.sessionGroup === scene.sessionGroup)) continue;
+      if (exempt.has(scene.sessionGroup)) continue;
       if (this.activeSubagents(scene, context)) continue;
       const last = await this.lastActivity(scene, ...this.evictionCheckWindow(scene));
       if (now - last < minIdle) continue;
@@ -679,7 +715,7 @@ export class SupervisorLifecycle {
       const outcome = await this.prepareEviction(scene, context, preparation.subreason);
       if (outcome) return outcome === 'started' ? scene : null;
     }
-    const [candidate] = await this.evictionCandidates(context.scenes, context);
+    const [candidate] = await this.evictionCandidates(context.scenes, context, 'memory_pressure');
     if (!candidate) return null;
     return await this.prepareEviction(candidate, context, 'memory_pressure') === 'started' ? candidate : null;
   }

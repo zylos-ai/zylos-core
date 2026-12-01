@@ -107,6 +107,33 @@ the existing LRU selection; if all are too recent, new groups wait in the queue.
 After a Claude/Codex main turn closes, the existing three-second quiet threshold
 still applies. AGY keeps its native statusLine and 500ms idle stability rule.
 
+A group waiting for a slot is one with queued inbound messages or a pending
+continuation that holds no slot. This includes an upgrade or unexpected-exit
+continuation whose 120-second held slot has expired, so a full pool evicts an
+idle group for it instead of leaving it waiting.
+
+`zylos group start --group <group>` starts a group without a message. The
+supervisor decides inside its serial lifecycle section: a group already running
+answers `already_running`; a free slot, a slot the group itself still holds, or
+a full pool with an evictable group sets the group's pending continuation and
+answers `accepted`; a full pool with no evictable group answers `no_capacity`
+and sets nothing. The Router then starts the group like any other continuation,
+including its five-second first-start backoff. The command waits up to
+`--timeout` seconds (default 60) for the run to start; a timeout only stops
+waiting and leaves the request in place. The command applies `--evict-exempt`
+only when it sees the run start, so after a timeout the group still starts
+but is not exempt; run the same command again once the group is up (it answers
+`already_running`) to apply the exemption. `evictExempt` in the output means
+this call marked the group, not that the group is exempt.
+
+A group started with `zylos group start --evict-exempt` is never selected to
+free a slot for another group. The mark is stored on the group's slot
+occupancy row. It survives rotation and other restarts that hand the held slot
+to the next run, and it ends when the row is deleted (TTL reclaim, eviction,
+release, group deletion, or an expired held slot). TTL reclaim and
+memory-pressure reclaim still apply to exempt groups. When every running group
+is exempt, waiting groups stay queued with the usual capacity notice.
+
 Capacity eviction (a waiting group needs a slot) and memory-pressure reclaim
 first send the same pre-reclaim check to the selected group: bound to the
 current run, require-idle, with the ack suffix, but with a 60-second ack

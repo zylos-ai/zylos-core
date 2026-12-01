@@ -128,7 +128,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,?,'running',NULL,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,state='running',held_until=NULL,created_at=excluded.created_at", sessionGroup, runId, seconds());
       return { adopted: true };
     }),
-    listSlotOccupancy: () => read(c => all(c, `SELECT ${slotColumns} FROM slot_occupancy WHERE state='running' OR held_until>? ORDER BY session_group COLLATE BINARY`, seconds())),
+    listSlotOccupancy: () => read(c => all(c, `SELECT ${slotColumns},evict_exempt AS evictExempt FROM slot_occupancy WHERE state='running' OR held_until>? ORDER BY session_group COLLATE BINARY`, seconds())
+      .map(row => ({ ...row, evictExempt: row.evictExempt === 1 }))),
+    // The mark lives on the occupancy row: a run that takes over a held row keeps it,
+    // and every path that deletes the row (ttl, evict, release, deletion, held expiry) clears it.
+    markSlotEvictExempt: (sessionGroup, options) => write(c => {
+      slotGroup(sessionGroup); slotOptions(options, ['runId']);
+      const { runId } = options; slotRun(runId); multiSlots();
+      return { marked: run(c, "UPDATE slot_occupancy SET evict_exempt=1 WHERE session_group=? AND run_id=? AND state='running'", sessionGroup, runId).changes > 0 };
+    }),
     pruneSlots: options => write(c => {
       slotOptions(options, ['orphans', 'minAgeSeconds']);
       const { orphans, minAgeSeconds } = options;
@@ -155,6 +163,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       const config = baseline();
       if (!config.keyPresent || (config.sessionMode === 'single' && sessionGroup !== 'origin')) throw dataError('INVALID_ARGS', 'Continuations require an active migrated session scope');
       return { cleared: run(c, 'UPDATE run_endings SET continuation_pending=0 WHERE session_group=? AND continuation_pending=1 AND run_id<>?', sessionGroup, runId).changes > 0 };
+    }),
+    // A requested start reuses the continuation marker, so the Router starts the group like any
+    // other continuation. An existing ending keeps its run identity and reason.
+    markGroupStart: (sessionGroup, options) => write(c => {
+      slotGroup(sessionGroup); slotOptions(options, ['requestId']);
+      const { requestId } = options; slotRun(requestId); multiSlots();
+      if (run(c, 'UPDATE run_endings SET continuation_pending=1 WHERE session_group=?', sessionGroup).changes) return { marked: true, created: false };
+      run(c, "INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES(?,?,'start',?,1)", sessionGroup, requestId, seconds());
+      return { marked: true, created: true };
     }),
     clearContinuationsExceptOrigin: () => write(c => ({ cleared: run(c, "UPDATE run_endings SET continuation_pending=0 WHERE continuation_pending=1 AND session_group<>'origin'").changes })),
     getNextPendingControl: (current = seconds(), { sessionGroups } = {}) => {

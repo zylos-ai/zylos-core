@@ -1,13 +1,18 @@
 import { findRuntime } from '../lib/runtime/index.js';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 
-const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes]';
+const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] | zylos group start --group <group> [--evict-exempt] [--timeout <seconds>]';
 
 export async function groupCommand(args, { run, io = process, runtimeFor = findRuntime, prepareCli } = {}) {
   const [kind, ...flags] = args;
   if (kind === 'delete') {
     const { runGroupDeletionCli } = await import('../lib/group-delete-cli.js');
     process.exitCode = await runGroupDeletionCli(['--group', flags[0] ?? '', ...flags.slice(1)], { io });
+    return process.exitCode;
+  }
+  if (kind === 'start') {
+    const { runGroupStartCli } = await import('../lib/group-start-cli.js');
+    process.exitCode = await runGroupStartCli(flags, { io });
     return process.exitCode;
   }
   if (kind === 'overrides') {

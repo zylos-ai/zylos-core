@@ -3,12 +3,13 @@ import { migrateToV2 } from './c4-migrations-v2.js';
 import { migrateToV3 } from './c4-migrations-v3.js';
 import { migrateToV4 } from './c4-migrations-v4.js';
 import { migrateToV5 } from './c4-migrations-v5.js';
+import { migrateToV6 } from './c4-migrations-v6.js';
 import { inspectLayout } from './sqlite-schema.js';
 import { rejectLegacySchemaProbe } from './upgrade-admission.js';
 
 rejectLegacySchemaProbe();
 
-export const SUPPORTED_SCHEMA_VERSION = 5;
+export const SUPPORTED_SCHEMA_VERSION = 6;
 export const supportsNewDatabase = true;
 
 export const COLUMN_DEFINITIONS = {
@@ -134,7 +135,8 @@ export const COLUMN_DEFINITIONS = {
     run_id: { type: 'TEXT', pk: false },
     state: { type: 'TEXT', pk: false },
     held_until: { type: 'INTEGER', pk: false },
-    created_at: { type: 'INTEGER', pk: false }
+    created_at: { type: 'INTEGER', pk: false },
+    evict_exempt: { type: 'INTEGER', pk: false }
   },
   group_model_overrides: {
     session_group: { type: 'TEXT', pk: true },
@@ -157,6 +159,9 @@ export const TABLES = Object.fromEntries(
 );
 
 export const MIGRATIONS = Object.freeze({
+  5: Object.freeze({ to: 6, migrate: migrateToV6, changes: {
+    addColumns: { slot_occupancy: { evict_exempt: COLUMN_DEFINITIONS.slot_occupancy.evict_exempt } },
+  } }),
   4: Object.freeze({ to: 5, migrate: migrateToV5, changes: {
     addTables: {
       session_hosts: COLUMN_DEFINITIONS.session_hosts,
@@ -193,9 +198,9 @@ export const MIGRATIONS = Object.freeze({
           'channel_namespaces', 'group_heads', 'origin_sync_cursors', 'drain_fences',
           'mode_transitions', 'group_runtime_overrides', 'group_model_overrides', 'run_endings', 'slot_occupancy',
         ]
-          .map(table => [table, table === 'drain_fences'
-            ? Object.fromEntries(Object.entries(COLUMN_DEFINITIONS[table]).filter(([name]) => !['operation_id', 'actor'].includes(name)))
-            : COLUMN_DEFINITIONS[table]]),
+          .map(table => [table, Object.fromEntries(Object.entries(COLUMN_DEFINITIONS[table])
+            .filter(([name]) => !(table === 'drain_fences' && ['operation_id', 'actor'].includes(name)) &&
+              !(table === 'slot_occupancy' && name === 'evict_exempt')))]),
       ),
     },
   }),

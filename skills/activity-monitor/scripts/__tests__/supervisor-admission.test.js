@@ -78,3 +78,16 @@ test('release admission pins self run and orders mode, identity and conflicting 
   assert.equal((await f.admission.handle(release({requestId:'retry'}))).result,'already_accepted'); assert.equal(calls,1);
 });
 
+
+test('group start admission runs the lifecycle decision inside the serial queue and never starts origin', async t => {
+  const f = fixture(t); const calls = [];
+  f.admission.startGroup = async request => { calls.push(request.sessionGroup); return { ok: true, result: 'accepted' }; };
+  const start = sessionGroup => ({ version: 1, type: 'start_group', requestId: `start-${sessionGroup}`, sessionGroup });
+  assert.equal((await f.admission.handle(start('origin'))).code, 'invalid_request');
+  assert.equal((await f.admission.handle({ ...start('telegram:a'), sessionGroup: '../x' })).code, 'invalid_request');
+  assert.deepEqual(await f.admission.handle(start('telegram:a')), { version: 1, type: 'start_group', requestId: 'start-telegram:a', ok: true, result: 'accepted' });
+  f.admission.startGroup = async () => { throw Object.assign(new Error('unreadable'), { code: 'requests_unreadable' }); };
+  assert.deepEqual(await f.admission.handle(start('telegram:b')),
+    { version: 1, type: 'start_group', requestId: 'start-telegram:b', ok: false, result: 'rejected', reason: 'requests_unreadable' });
+  assert.deepEqual(calls, ['telegram:a']);
+});

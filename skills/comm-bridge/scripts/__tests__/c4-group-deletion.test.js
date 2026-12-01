@@ -58,7 +58,7 @@ test('finalization deletes terminal group data, releases capacity and retains qu
   const pending = s.insertConversation('in', 'telegram', 'room', 'keep');
   const unbound = s.insertControl('keep new control', { sessionGroup: 'telegram', appendAckSuffix: false });
   s.insertControl('old control', { sessionGroup: 'telegram', targetBinding: binding('old-run'), appendAckSuffix: false });
-  db.exec("INSERT INTO slot_occupancy VALUES('telegram','old-run','held',9999999999,1)");
+  db.exec("INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES('telegram','old-run','held',9999999999,1)");
   s.markDeletionCleanup(options.operationId);
   const audit = s.finalizeGroupDeletion('telegram', { operationId: options.operationId,
     counts: { messages: 90, attachments: 3, files: 9 }, cleanup: () => ({ attachments: 0, files: 0 }) });
@@ -147,7 +147,7 @@ test('the final writer enforces a confirmed cutoff and preserves retained group-
   s.insertControl('keep control without a message cutoff', { sessionGroup: group, appendAckSuffix: false });
   db.prepare("UPDATE control_queue SET status='done' WHERE session_group=?").run(group);
   db.prepare("INSERT INTO group_runtime_overrides(session_group,runtime) VALUES(?,'claude')").run(group);
-  db.prepare("INSERT INTO slot_occupancy VALUES(?,'old-run','held',9999999999,1)").run(group);
+  db.prepare("INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,'old-run','held',9999999999,1)").run(group);
   const later = s.insertConversation('out', group, 'room', 'unconfirmed later row');
   const rowBefore = db.prepare('SELECT * FROM conversations WHERE id=?').get(later.id);
   const controlBefore = db.prepare('SELECT * FROM control_queue WHERE session_group=?').get(group);

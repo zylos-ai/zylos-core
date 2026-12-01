@@ -12,6 +12,7 @@ const migrateExisting = (db, candidate) => migrateDatabase(db, candidate, { allo
 import * as owner from '../c4-schema.js';
 import * as historicalOwner from './helpers/c4-v2-owner.js';
 import { seedV1, oldRows, snapshot } from './helpers/c4-v2-fixtures.js';
+import { migrateToV2 } from '../c4-migrations-v2.js';
 
 const start = 1800000000;
 const take = (store, group = 'test:a', runId = 'first', k = 2) => store.takeSlot(group, { runId, k });
@@ -23,7 +24,7 @@ test('slot creation uses the transaction clock and blocks an existing running id
   db = f.db;
   assert.deepEqual(take(f.store), { taken: true, prior: null });
   assert.equal(samples, 1);
-  assert.deepEqual(rows(db), [{ session_group: 'test:a', run_id: 'first', state: 'running', held_until: null, created_at: start }]);
+  assert.deepEqual(rows(db), [{ session_group: 'test:a', run_id: 'first', state: 'running', held_until: null, created_at: start, evict_exempt: 0 }]);
   const before = rows(db);
   assert.deepEqual(take(f.store, 'test:a', 'second'), { taken: false, reason: 'own_running' });
   assert.deepEqual(rows(db), before);
@@ -113,4 +114,41 @@ test('migration adds empty occupancy with exact constraints and preserves histor
   assert.equal(rows(db).length, 0);
   const insert = db.prepare('INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,?,?,?,?)');
   for (const values of [['origin','r','running',null,1], ['*','r','running',null,1], ['','r','running',null,1], ['a','','running',null,1], ['a','r','unknown',null,1], ['a','r','running',2,1], ['a','r','held',null,1]]) assert.throws(() => insert.run(...values), { code: 'SQLITE_CONSTRAINT_CHECK' });
+});
+
+test('the capacity-eviction exemption follows the occupancy row across run handovers and ends with the row', t => {
+  let now = start * 1000;
+  const { store } = fixture(t, { now: () => now });
+  const exempt = group => store.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt;
+  take(store);
+  assert.deepEqual(store.markSlotEvictExempt('test:a', { runId: 'stale' }), { marked: false });
+  assert.deepEqual(store.markSlotEvictExempt('test:a', { runId: 'first' }), { marked: true });
+  // A restart holds the row; the next run takes it over, and a later observed run adopts it.
+  store.recordRunEnd('test:a', { runId: 'first', reason: 'unexpected' });
+  assert.equal(take(store, 'test:a', 'second').taken, true);
+  assert.equal(exempt('test:a'), true);
+  assert.deepEqual(store.adoptSlot('test:a', { runId: 'third' }), { adopted: true });
+  assert.equal(exempt('test:a'), true);
+  // Reclaim deletes the row; the next ordinary start is not exempt.
+  store.recordRunEnd('test:a', { runId: 'third', reason: 'ttl' });
+  assert.equal(take(store, 'test:a', 'fourth').taken, true);
+  assert.equal(exempt('test:a'), false);
+  // A held row that nobody takes over expires with its exemption.
+  store.markSlotEvictExempt('test:a', { runId: 'fourth' });
+  store.recordRunEnd('test:a', { runId: 'fourth', reason: 'upgrade' });
+  now += 121000;
+  assert.equal(take(store, 'test:b', 'other').taken, true);
+  assert.equal(take(store, 'test:a', 'fifth').taken, true);
+  assert.equal(exempt('test:a'), false);
+});
+
+test('upgrading an existing database adds a non-exempt column and keeps occupancy rows', t => {
+  const db = new Database(':memory:'); t.after(() => db.close());
+  seedV1(db, { extensions: true }); migrateToV2(db); db.pragma('user_version=2');
+  db.exec("INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES('test:a','run','held',100,1),('test:b','run','running',NULL,2)");
+  const before = db.prepare('SELECT * FROM slot_occupancy ORDER BY session_group').all();
+  migrateExisting(db, owner);
+  assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
+  assert.deepEqual(rows(db), before.map(row => ({ ...row, evict_exempt: 0 })));
+  assert.throws(() => db.prepare("UPDATE slot_occupancy SET evict_exempt=2 WHERE session_group='test:a'").run(), { code: 'SQLITE_CONSTRAINT_CHECK' });
 });

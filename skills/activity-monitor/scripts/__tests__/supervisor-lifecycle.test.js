@@ -46,6 +46,7 @@ function fixture(Class = SupervisorLifecycle) {
     expireStaleRunningControls: () => [],
     getLastActivity: () => ({ ts: f.lastActivity }),
     listPendingSessionGroups: () => f.pending,
+    listPendingContinuations: () => f.continuations ?? [],
     getControlById: id => f.controls.find(c => c.id === id),
     insertControl: (content, options) => { const row = { id: f.controls.length + 1, content, ...options, status: 'pending' }; f.controls.push(row); return row; },
   };
