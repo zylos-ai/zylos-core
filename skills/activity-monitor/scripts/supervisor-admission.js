@@ -20,6 +20,7 @@ export function validSupervisorRequest(request) {
       && (!Object.hasOwn(request, 'expectedSessionId') || typeof request.expectedSessionId === 'string')
       && (!Object.hasOwn(request, 'sessionGroup') || validGroup(request.sessionGroup));
     case 'request_release': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId);
+    case 'start_group': return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin';
     case 'defer_reclaim': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId)
       && nonempty(request.reason) && request.reason.trim().length > 0;
     case 'mode_switch': return ['single', 'multi'].includes(request.target);
@@ -31,8 +32,8 @@ export function validSupervisorRequest(request) {
 /** One queue is shared with lifecycle mutations; external waits must stay outside it. */
 export class SupervisorAdmission {
   constructor({ store = new RestartRequestStore(), db, readMode, listRuns, readRun,
-    requestRelease, deferReclaim, modeSwitch, startAttempt, diagnostic = () => {}, now = Date.now } = {}) {
-    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, deferReclaim, modeSwitch, startAttempt, diagnostic, now });
+    requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, diagnostic = () => {}, now = Date.now } = {}) {
+    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, diagnostic, now });
     this.open = false; this.tail = Promise.resolve();
   }
   serialize(operation) {
@@ -65,6 +66,7 @@ export class SupervisorAdmission {
           return reply(await this.deferReclaim(request));
         }
         if (request.type === 'request_release') return reply(await this.release(request));
+        if (request.type === 'start_group') return reply(await this.startGroup(request));
         const rows = this.store.read();
         switch (request.type) {
           case 'delete_group': return reply(await this.deleteGroup(request, rows));
@@ -75,7 +77,7 @@ export class SupervisorAdmission {
       } catch (error) {
         if (request.type === 'delete_group' && ['DELETION_PREVIEW_STALE', 'DELETION_OWNERSHIP_MISMATCH', 'DRAFT_BECAME_ACTIVE'].includes(error.code)) return reply({ ok: false, result: 'rejected', reason: error.code });
         if (error.code !== 'requests_unreadable') throw error;
-        return reply(['manual_restart', 'delete_group', 'defer_reclaim', 'request_release'].includes(request.type)
+        return reply(['manual_restart', 'delete_group', 'defer_reclaim', 'request_release', 'start_group'].includes(request.type)
           ? { ok: false, result: 'rejected', reason: error.code } : { ok: false, code: error.code });
       }
     });

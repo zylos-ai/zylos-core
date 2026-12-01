@@ -13,6 +13,7 @@ const oneOf = (x, values) => values.includes(x);
 const absent = (x, keys) => keys.every(k => !Object.hasOwn(x, k));
 const publicCodes = ['invalid_request', 'entry_not_open'];
 const releaseReasons = ['not_multi', 'transition_open', 'run_changed', 'not_ready', 'other_fence', 'manual_restart_pending', 'requests_unreadable'];
+const startReasons = ['not_multi', 'transition_open', 'fence_conflict', 'identity_unavailable', 'capacity_unavailable', 'requests_unreadable'];
 const manualReasons = ['target_required', 'not_multi', 'transition_open', 'restart_all_pending', 'fence_conflict', 'manual_restart_pending', 'identity_unavailable', 'not_ready', 'requests_unreadable', 'request_conflict', 'wake_failed'];
 
 /** Validate the first reply line, including branch relationships rather than types alone. */
@@ -47,6 +48,9 @@ export function validateReply(request, reply) {
     case 'defer_reclaim':
       return reply.ok ? reply.result === 'accepted'
         : reply.result === 'rejected' && oneOf(reply.reason, ['no_preparation', 'run_changed', 'reclaim_started', 'preparation_expired', 'restart_pending', 'requests_unreadable']);
+    case 'start_group':
+      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
+        : reply.result === 'rejected' && oneOf(reply.reason, startReasons);
     case 'manual_restart':
       return reply.ok ? oneOf(reply.result, ['accepted', 'already_accepted', 'already_stopped'])
         : (reply.result === 'stale_target' && nonempty(reply.currentRunId)) || (reply.result === 'rejected' && oneOf(reply.reason, manualReasons));
@@ -63,7 +67,7 @@ export function submit(request, { deadlineAt, replyMaxMs = 10000, connectRetryEv
   socketPath = path.join(ZYLOS_DIR, 'activity-monitor', 'am.sock'),
   connect = options => net.createConnection(options), now = (() => { const wall = Date.now(); const mono = performance.now(); return () => wall + performance.now() - mono; })(),
 } = {}) {
-  if (!object(request) || !oneOf(request.type, ['start_attempt', 'restart_all', 'request_release', 'defer_reclaim', 'manual_restart', 'mode_switch', 'delete_group'])) throw new TypeError('Unsupported supervisor request');
+  if (!object(request) || !oneOf(request.type, ['start_attempt', 'restart_all', 'request_release', 'defer_reclaim', 'manual_restart', 'mode_switch', 'delete_group', 'start_group'])) throw new TypeError('Unsupported supervisor request');
   if (!Number.isFinite(replyMaxMs) || replyMaxMs <= 0 || (deadlineAt !== undefined && !integer(deadlineAt))
       || (connectRetryEveryMs !== undefined && (!Number.isFinite(connectRetryEveryMs) || connectRetryEveryMs <= 0))) throw new TypeError('Invalid supervisor deadline');
   const deadline = deadlineAt ?? now() + replyMaxMs;

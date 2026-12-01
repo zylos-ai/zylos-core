@@ -164,7 +164,7 @@ Setup:
   session-mode switch <single|multi> [--json]  Begin a session mode switch
   session-mode status [--json]  Read session mode and transition status
   auth <name>         Authenticate a prepared runtime (Codex: --device-code)
-  group <kind>        Read or update group runtime/model configuration
+  group <kind>        Read or update group runtime/model configuration, or start a group
   host <command>      Manage session hosting (attach, detach, list, allow, disallow)
   migrate-instructions  Analyze/migrate legacy mixed instructions (dry-run by default)
                       --apply  Create durable backup and activate split instructions
