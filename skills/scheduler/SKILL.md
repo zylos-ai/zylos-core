@@ -61,6 +61,8 @@ Resolves TZ: `~/zylos/.env` > `process.env.TZ` > `UTC`. Times are parsed and dis
 
 Copy the channel and endpoint from the current Core-generated reply-via into `--reply-channel` and `--reply-endpoint`. Core reply-via no longer supplies a group name. Scheduler asks the reply component for the endpoint's group and saves it when adding or changing the reply target. A missing query script or an empty answer selects the component's overall group. A failed query rejects add/update with `SESSION_GROUP_QUERY_FAILED`, without creating or changing the task. The query is bounded to five seconds and 4 KiB of stdout.
 
+For another chat, use `c4-db.js groups --match <text> --json` to find its owning session and ask that session for the channel and endpoint from its Core-generated reply-via.
+
 Without an explicit reply target, creation uses only the current `ZYLOS_SESSION_GROUP` via a read-only namespace lookup; origin or no group leaves the saved target empty. No recent-message or tmux inference is used.
 
 `--reply-channel` and `--reply-endpoint` must both have values or both be absent. Update merges supplied reply fields with the saved route before checking the pair; an endpoint-only edit queries the new endpoint using the existing channel. `--clear-reply` removes only the reply route, and ordinary field updates preserve the saved group. Keep task prompts self-contained.

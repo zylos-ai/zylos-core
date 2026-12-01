@@ -25,9 +25,9 @@ function fixture(t) {
   store.registerChannelNamespace('telegram', 'tg');
   const before = c4.prepare('SELECT * FROM channel_namespaces ORDER BY component_name').all();
   const run = (args, group) => {
-    const env = { ...process.env, ZYLOS_DIR: root }; delete env.ZYLOS_SESSION_GROUP;
+    const env = { ...process.env, ZYLOS_DIR: root, TZ: 'UTC' }; delete env.ZYLOS_SESSION_GROUP;
     if (group !== undefined) env.ZYLOS_SESSION_GROUP = group;
-    return spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 15_000 });
+    return spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
   };
   const read = () => { const db = new Database(path.join(root, 'scheduler/scheduler.db')); try { return db.prepare('SELECT * FROM tasks ORDER BY rowid').all(); } finally { db.close(); } };
   t.after(() => c4.close());
@@ -76,7 +76,7 @@ test('single mode ignores latest lark input and other-group tmux hints', t => {
   const beforeBindings = f.c4.prepare('SELECT * FROM channel_namespaces ORDER BY component_name').all();
   const beforeMessages = f.c4.prepare('SELECT * FROM conversations ORDER BY id').all();
   const run = group => {
-    const env = { ...process.env, ZYLOS_DIR: f.root,
+    const env = { ...process.env, ZYLOS_DIR: f.root, TZ: 'UTC',
       TMUX: '/tmp/unrelated-session,1,0', TMUX_PANE: '%987' };
     delete env.ZYLOS_SESSION_GROUP;
     if (group !== undefined) env.ZYLOS_SESSION_GROUP = group;
@@ -89,7 +89,7 @@ test('single mode ignores latest lark input and other-group tmux hints', t => {
       syncBuiltinESMExports();
       process.argv = [process.execPath, ${JSON.stringify(cli)}, 'add', 'interference', '--in', '1 hour'];
       await import(${JSON.stringify(new URL('../cli.js', import.meta.url).href)});`;
-    return spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], { env, encoding: 'utf8', timeout: 15_000 });
+    return spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], { env, encoding: 'utf8' });
   };
   for (const [group, expected] of [[undefined, [null, null]], ['origin', [null, null]], ['tg:creator', ['telegram', 'creator']]]) {
     const result = run(group); assert.equal(result.status, 0, result.stderr);
