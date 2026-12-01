@@ -306,7 +306,7 @@ export function createConversationMedia({ document, t = key => key, state, attac
   // without previews refuses the parameter, and the tile then loads the original.
   const tileURL = item => {
     const url = attachmentURL(item);
-    return url && `${url}${url.includes('?') ? '&' : '?'}thumbnail=true`;
+    return url && `${url}?thumbnail=true`;
   };
 
   /** Full-window image viewer over the grid: older images to the left, newer to the right. */
