@@ -32,7 +32,7 @@ LLM 是天才，但每次醒来都失忆：不记得昨天做了什么，联系�
 
 - **你说过的，它记得。** 会话结束也不会忘了你：偏好、相关的人和手上的事都存成你服务器上能直接读、能直接改的 Markdown 文件。
 - **按计划干活。** 提醒、每日简报、定期检查都准时执行，没人找它也一样。
-- **多个对话同时推进。** 每个私聊、群聊、论坛话题和 Dashboard 对话各自进行、互不等待：同一个智能体，同一份记忆。
+- **多个对话同时推进。** 在多会话模式下（新装默认），每个私聊、群聊、论坛话题和 Dashboard 对话各自进行、互不等待：同一个智能体，同一份记忆。
 - **长任务不断线。** 上下文快满之前，它先保存工作笔记，在新的会话里接着干。
 - **换 AI，什么都不丢。** Claude Code、Codex 或 Antigravity，一条命令切换，记忆、技能和通道都保留。
 - **出了问题自己恢复。** 出错后自己重启，没做完的事接着做。
@@ -74,13 +74,13 @@ zylos add telegram
 <details>
 <summary>环境要求和 init 做了什么</summary>
 
-**前置条件：** 一台 Linux 服务器或 Mac，以及 [Claude](https://claude.ai) 订阅、[OpenAI Codex](https://github.com/openai/codex)（Codex CLI v0.129.0 以上，推荐 0.146 以上）或使用 Gemini API key 的 Antigravity 三者之一。缺少 tmux 3.2a+、git、Node.js 20+ 时，安装脚本会自动安装（Node.js 通过 nvm）。安装后请固定使用同一个 Node.js 版本：全局 npm 包（包括 Zylos）跟安装它的 Node.js 版本绑定。
+**前置条件：** 一台 Linux 服务器或 Mac，以及 [Claude](https://claude.ai) 订阅、[OpenAI Codex](https://github.com/openai/codex)（Codex CLI v0.129.0 以上，推荐 0.146 以上）或使用 Gemini API key 的 Antigravity 三者之一。缺少 tmux 3.2a+、git、Node.js 20+ 时，安装脚本会自动安装（Node.js 通过 nvm）；macOS 上 tmux 和 git 用 Homebrew 安装，缺少它们时请先装好 [Homebrew](https://brew.sh)。安装后请固定使用同一个 Node.js 版本：全局 npm 包（包括 Zylos）跟安装它的 Node.js 版本绑定。
 
 Antigravity：`zylos init` 不会询问 Gemini API key。请在环境变量里设置 `GEMINI_API_KEY`，或用 `zylos runtime agy --save-apikey <key>` 保存（写入 `~/zylos/.env`）。
 
 `zylos init` 可重复运行，支持交互式和非交互式两种模式。它会：
 1. 安装缺失的工具（tmux、git、PM2、Claude Code 或 Codex；选择 `agy` 时安装 Antigravity CLI）
-2. 配置认证（Claude：浏览器登录、API key、Bearer token 或 [setup token](https://code.claude.com/docs/en/authentication)；Codex：API key 或 device auth；Antigravity：Gemini API key）
+2. 配置认证（Claude：浏览器登录、API key、Bearer token 或 [setup token](https://code.claude.com/docs/en/authentication)；Codex：OpenAI API key，或用 ChatGPT 账号在浏览器或通过设备码登录；Antigravity：Gemini API key）
 3. 创建 `~/zylos/` 目录，包含记忆、技能和服务
 4. 启动所有后台服务，并在 tmux 会话中启动 AI 智能体
 

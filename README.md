@@ -32,7 +32,7 @@ Not just a chat session. Seven things that happen with Zylos and not in a chat w
 
 - **Remembers what you tell it.** Instead of forgetting you when the session ends, it keeps your preferences, people and ongoing work in Markdown files on your server that you can read and edit.
 - **Works on a schedule.** Reminders, daily briefings and recurring checks run on time, even when nobody is talking to it.
-- **Many conversations at once.** Every DM, group, forum topic and Dashboard conversation moves forward at the same time: one agent, one memory.
+- **Many conversations at once.** In multi-session mode (the default for new installs), every DM, group, forum topic and Dashboard conversation moves forward at the same time: one agent, one memory.
 - **Long tasks keep their thread.** Before the context window fills up, it saves its working notes and carries on in a fresh session.
 - **Switch AI, keep everything.** Claude Code, Codex or Antigravity: switch with one command and keep memory, skills and channels.
 - **Recovers by itself.** When something goes wrong, it restarts and picks up unfinished work.
@@ -74,13 +74,13 @@ Upgrading from 0.9.x? Follow [the upgrade steps](#upgrading-an-existing-installa
 <details>
 <summary>Requirements and what init does</summary>
 
-**Prerequisites:** a Linux server or Mac, and a [Claude](https://claude.ai) subscription, [OpenAI Codex](https://github.com/openai/codex) (Codex CLI v0.129.0+, 0.146+ recommended) or Antigravity with a Gemini API key. The installer adds tmux 3.2a+, git and Node.js 20+ (through nvm) when they are missing. Keep one Node.js version after installation: global npm packages, Zylos included, belong to the Node.js version that installed them.
+**Prerequisites:** a Linux server or Mac, and a [Claude](https://claude.ai) subscription, [OpenAI Codex](https://github.com/openai/codex) (Codex CLI v0.129.0+, 0.146+ recommended) or Antigravity with a Gemini API key. The installer adds tmux 3.2a+, git and Node.js 20+ (through nvm) when they are missing; on macOS it installs tmux and git with Homebrew, so install [Homebrew](https://brew.sh) first if they are missing. Keep one Node.js version after installation: global npm packages, Zylos included, belong to the Node.js version that installed them.
 
 Antigravity: `zylos init` does not ask for the Gemini API key. Set `GEMINI_API_KEY` in the environment, or save it with `zylos runtime agy --save-apikey <key>` (stored in `~/zylos/.env`).
 
 `zylos init` is idempotent and supports both interactive and non-interactive modes. It will:
 1. Install missing tools (tmux, git, PM2, Claude Code or Codex; the Antigravity CLI when you choose `agy`)
-2. Set up authentication (Claude: browser login, API key, Bearer token, or [setup token](https://code.claude.com/docs/en/authentication); Codex: API key or device auth; Antigravity: Gemini API key)
+2. Set up authentication (Claude: browser login, API key, Bearer token, or [setup token](https://code.claude.com/docs/en/authentication); Codex: OpenAI API key, or ChatGPT login in the browser or with a device code; Antigravity: Gemini API key)
 3. Create the `~/zylos/` directory with memory, skills, and services
 4. Start all background services and launch your AI agent in a tmux session
 
