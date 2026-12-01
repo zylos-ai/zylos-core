@@ -19,9 +19,8 @@ All `add` timing options (`--in`, `--at`, `--cron`, `--every`) plus:
 | `--no-block-queue-until-idle` | Disable block-queue-until-idle behavior |
 | `--reply-channel "<source>"` | Update reply channel |
 | `--reply-endpoint "<endpoint>"` | Update reply endpoint |
-| `--reply-session-group "<L>"` | Target group-local name; requires explicit `--reply-channel` |
 | `--clear-reply` | Clear reply configuration |
-| `--clear-session-group` | Clear the saved execution group and keep the reply configuration; see [Clear the execution group](#clear-the-execution-group); cannot be combined with `--reply-channel`, `--reply-endpoint` or `--reply-session-group` |
+| `--clear-session-group` | Clear the saved execution group and keep the reply configuration; see [Clear the execution group](#clear-the-execution-group); cannot be combined with `--reply-channel` or `--reply-endpoint` |
 | `--miss-threshold <seconds>` | Update miss threshold |
 | `--json` | Print a single-line result; see [JSON results](#json-results) |
 
@@ -50,7 +49,7 @@ With `--json`, success prints `{"ok":true,"data":{"task":{...},"updatedFields":[
 
 Use `--json` whenever you need to know the outcome. Without it, some validation errors still exit 0, so the exit code alone does not prove the update was applied.
 
-Error codes: `INVALID_ARGS`, `TASK_NOT_FOUND`, `TASK_AMBIGUOUS` (`matches` lists the task IDs), `TASK_WRONG_STATUS`, `NO_UPDATES`, `RESCHEDULE_NOT_FUTURE`, `SESSION_GROUP_INVALID`, `SESSION_GROUP_TOO_LONG`, `SESSION_GROUP_QUERY_FAILED`, `DB_WRITE_FAILED`, `INTERNAL_ERROR`, and the timezone errors.
+Error codes: `INVALID_ARGS`, `TASK_NOT_FOUND`, `TASK_AMBIGUOUS` (`matches` lists the task IDs), `TASK_WRONG_STATUS`, `NO_UPDATES`, `RESCHEDULE_NOT_FUTURE`, `SESSION_GROUP_QUERY_FAILED`, `DB_WRITE_FAILED`, `INTERNAL_ERROR`, and the timezone errors.
 
 ## Examples
 

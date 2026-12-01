@@ -1,4 +1,4 @@
-import { parseSessionGroup, validateGroupName, dataError } from '../../comm-bridge/scripts/c4-session-group.js';
+import { parseSessionGroup, dataError } from '../../comm-bridge/scripts/c4-session-group.js';
 import { getComponentByNamespace } from '../../comm-bridge/scripts/c4-db.js';
 import { validateChannel } from '../../comm-bridge/scripts/c4-validate.js';
 import { queryComponentSessionGroup, fixedAddressSessionGroup } from '../../comm-bridge/scripts/c4-component-session-group.js';
@@ -6,19 +6,13 @@ import { queryComponentSessionGroup, fixedAddressSessionGroup } from '../../comm
 const has = (value, name) => Object.hasOwn(value, name);
 const empty = () => ({ session_component: null, session_group_name: null });
 
-function resolveReplySessionGroup(target, explicitGroup, { query = queryComponentSessionGroup } = {}) {
+function resolveReplySessionGroup(target, { query = queryComponentSessionGroup } = {}) {
   if (fixedAddressSessionGroup(target.component, target.endpoint)) return empty();
-  const groupName = explicitGroup === undefined ? query(target).groupName : explicitGroup;
+  const { groupName } = query(target);
   return { session_component: target.component, session_group_name: groupName };
 }
 
-export function validateReplyTarget(options, { validate = validateChannel, replyEndpoint = options['reply-endpoint'] } = {}) {
-  if (has(options, 'reply-session-group') && fixedAddressSessionGroup(options['reply-channel'], replyEndpoint)) {
-    throw dataError('INVALID_ARGS', 'Dashboard Origin does not accept --reply-session-group');
-  }
-  if (has(options, 'reply-session-group') && !has(options, 'reply-channel')) {
-    throw dataError('INVALID_ARGS', '--reply-session-group requires --reply-channel');
-  }
+export function validateReplyTarget(options, { validate = validateChannel } = {}) {
   if (has(options, 'reply-channel')) {
     const channel = options['reply-channel'];
     try {
@@ -28,12 +22,6 @@ export function validateReplyTarget(options, { validate = validateChannel, reply
   for (const key of ['reply-channel', 'reply-endpoint']) {
     if (has(options, key) && !options[key]) {
       throw dataError('INVALID_ARGS', `--${key} must have a value`);
-    }
-  }
-  if (has(options, 'reply-session-group')) {
-    try { validateGroupName(options['reply-session-group']); }
-    catch (cause) {
-      throw dataError(cause.code, cause.message.replace(/message was NOT stored/gi, 'Task was not created or updated'), { cause });
     }
   }
 }
@@ -52,7 +40,7 @@ export function resolveSavedSessionGroup(options, { env = process.env, lookup = 
   }
   validateReplyPair(options['reply-channel'], options['reply-endpoint']);
   if (has(options, 'reply-channel')) return resolveReplySessionGroup(
-    { component: options['reply-channel'], endpoint: options['reply-endpoint'] }, options['reply-session-group'], deps);
+    { component: options['reply-channel'], endpoint: options['reply-endpoint'] }, deps);
   const group = env.ZYLOS_SESSION_GROUP;
   if (group === undefined) return empty();
   const parsed = parseSessionGroup(group);
@@ -64,12 +52,12 @@ export function resolveSavedSessionGroup(options, { env = process.env, lookup = 
 }
 
 export function updatedReplyTarget(task, options, deps = {}) {
-  validateReplyTarget(options, { ...deps, replyEndpoint: has(options, 'reply-endpoint') ? options['reply-endpoint'] : task.reply_endpoint });
+  validateReplyTarget(options, deps);
   if (options['clear-reply']) return { reply_channel: null, reply_endpoint: null };
-  if (!['reply-channel', 'reply-endpoint', 'reply-session-group'].some(key => has(options, key))) return {};
+  if (!['reply-channel', 'reply-endpoint'].some(key => has(options, key))) return {};
   const channel = has(options, 'reply-channel') ? options['reply-channel'] : task.reply_channel;
   const endpoint = has(options, 'reply-endpoint') ? options['reply-endpoint'] || null : task.reply_endpoint;
   validateReplyPair(channel, endpoint);
-  const saved = resolveReplySessionGroup({ component: channel, endpoint }, options['reply-session-group'], deps);
+  const saved = resolveReplySessionGroup({ component: channel, endpoint }, deps);
   return { reply_channel: channel, reply_endpoint: endpoint, ...saved };
 }
