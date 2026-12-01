@@ -19,6 +19,7 @@ export const env = Object.freeze({
   fixed: Object.freeze({
     CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
     CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m',
+    CLAUDE_CODE_HARBOR_KITE: '0',
   }),
 });
 export const helpProbe = 'override';
