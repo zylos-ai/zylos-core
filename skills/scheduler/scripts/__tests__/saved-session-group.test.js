@@ -15,6 +15,9 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'saved-group-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const name of ['telegram', 'lark']) fs.mkdirSync(path.join(root, '.claude/skills', name), { recursive: true });
+  const larkScripts = path.join(root, '.claude/skills/lark/scripts');
+  fs.mkdirSync(larkScripts);
+  fs.writeFileSync(path.join(larkScripts, 'session-group.js'), "console.log('group-' + process.argv[2]);\n");
   fs.mkdirSync(path.join(root, 'comm-bridge'));
   const c4 = new Database(path.join(root, 'comm-bridge/c4.db'));
   migrateDatabase(c4, c4Schema, { allowNew: true });
@@ -33,37 +36,37 @@ function fixture(t) {
 const pair = task => [task.session_component, task.session_group_name];
 const add = (f, args = [], group) => { const answer = f.run(['add', 'fixture', '--in', '1 hour', ...args], group); assert.equal(answer.status, 0, answer.stderr); return f.read().at(-1); };
 
-test('actual add covers seven saved-target cases; no namespace allocation or requirement', t => {
+test('add saves the component query result or the creating group without allocating a namespace', t => {
   const f = fixture(t);
   assert.deepEqual(pair(add(f, [], 'tg:g-1')), ['telegram', 'g-1']);
-  assert.deepEqual(pair(add(f, ['--reply-channel', 'telegram', '--reply-endpoint', '-1', '--reply-session-group', 'g-1'], 'tg:dm')), ['telegram', 'g-1']);
   assert.deepEqual(pair(add(f, ['--reply-channel', 'telegram', '--reply-endpoint', '-1'], 'tg:dm')), ['telegram', null]);
   assert.deepEqual(pair(add(f)), [null, null]);
   // Old task shape is still allowed to have a route and no saved target.
   const legacy = add(f); const db = new Database(path.join(f.root, 'scheduler/scheduler.db'));
   db.prepare("UPDATE tasks SET reply_channel='telegram',reply_endpoint='-9' WHERE id=?").run(legacy.id); db.close();
   assert.deepEqual(pair(f.read().at(-1)), [null, null]);
-  assert.deepEqual(pair(add(f, ['--reply-channel', 'lark', '--reply-endpoint', 'chat-new', '--reply-session-group', 'g-new'])), ['lark', 'g-new']);
-  assert.deepEqual(pair(add(f, ['--reply-channel', 'telegram', '--reply-endpoint', '-1001', '--reply-session-group', 'g-1001'], 'tg:dm-1')), ['telegram', 'g-1001']);
+  assert.deepEqual(pair(add(f, ['--reply-channel', 'lark', '--reply-endpoint', 'chat-new'], 'tg:dm-1')), ['lark', 'group-chat-new']);
   assert.deepEqual(pair(add(f, [], 'origin')), [null, null]);
   assert.deepEqual(f.c4.prepare('SELECT * FROM channel_namespaces ORDER BY component_name').all(), f.before);
   assert.equal(f.c4.prepare('SELECT count(*) AS n FROM group_heads').get().n, 0);
 });
 
-test('update recomputes explicit target; clear and ordinary fields preserve saved values, including NULL', t => {
+test('update queries the changed reply target and preserves the saved group on unrelated edits', t => {
   const f = fixture(t);
-  for (const initial of [[], ['--reply-channel', 'telegram', '--reply-endpoint', '-1', '--reply-session-group', 'g-old']]) {
-    const task = add(f, initial);
+  for (const group of [undefined, 'tg:g-old']) {
+    const task = add(f, [], group);
     let answer = f.run(['update', task.id, '--priority', '1'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
     let row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), pair(task));
-    answer = f.run(['update', task.id, '--reply-channel', 'lark', '--reply-endpoint', 'new', '--reply-session-group', 'g-new'], 'tg:editor');
-    assert.equal(answer.status, 0, answer.stderr); row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['lark', 'g-new']);
+    answer = f.run(['update', task.id, '--reply-channel', 'lark', '--reply-endpoint', 'new'], 'tg:editor');
+    assert.equal(answer.status, 0, answer.stderr); row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['lark', 'group-new']);
     answer = f.run(['update', task.id, '--clear-reply'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
-    row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['lark', 'g-new']); assert.equal(row.reply_channel, null); assert.equal(row.reply_endpoint, null);
+    row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['lark', 'group-new']); assert.equal(row.reply_channel, null); assert.equal(row.reply_endpoint, null);
     answer = f.run(['update', task.id, '--reply-channel', 'telegram', '--reply-endpoint', '-1'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
     row = f.read().find(row => row.id === task.id); assert.deepEqual(pair(row), ['telegram', null]);
-    answer = f.run(['update', task.id, '--reply-endpoint', '-2'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
-    assert.deepEqual(pair(f.read().find(row => row.id === task.id)), ['telegram', null]);
+    answer = f.run(['update', task.id, '--reply-channel', 'lark', '--reply-endpoint', 'new'], 'tg:editor');
+    assert.equal(answer.status, 0, answer.stderr);
+    answer = f.run(['update', task.id, '--reply-endpoint', 'another'], 'tg:editor'); assert.equal(answer.status, 0, answer.stderr);
+    assert.deepEqual(pair(f.read().find(row => row.id === task.id)), ['lark', 'group-another']);
   }
 });
 

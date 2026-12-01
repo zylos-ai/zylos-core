@@ -89,7 +89,6 @@ Add Options:
                           Wait for sustained idle, then block subsequent dispatch until execution settles
                           Legacy alias: --require-idle
   --reply-channel "<source>"      Reply channel (e.g., "telegram", "lark")
-  --reply-session-group "<L>"    Group-local name (requires --reply-channel)
   --reply-endpoint "<endpoint>"  Reply endpoint (e.g., "8101553026", "chat_id topic_id")
   --miss-threshold <seconds>  Skip if overdue by more than this (default=300)
 
@@ -570,7 +569,7 @@ function cmdUpdate(taskId, options) {
   if (options.priority && (!Number.isInteger(priority) || priority < 1 || priority > 3)) {
     reject('INVALID_ARGS', 'Priority must be 1-3');
   }
-  if (options['clear-session-group'] && ['reply-channel', 'reply-endpoint', 'reply-session-group'].some(key => Object.hasOwn(options, key))) {
+  if (options['clear-session-group'] && ['reply-channel', 'reply-endpoint'].some(key => Object.hasOwn(options, key))) {
     reject('INVALID_ARGS', '--clear-session-group cannot be combined with reply target options', {}, 1);
   }
   const threshold = options['miss-threshold'] ? parseInt(options['miss-threshold'], 10) : undefined;
