@@ -456,7 +456,7 @@ function cmdHistory(taskId, options) {
   const limit = Object.hasOwn(options, 'limit') ? Number(options.limit) : 20;
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) reject('INVALID_ARGS', 'limit must be an integer from 1 to 1000', {}, 1);
   let query = `
-    SELECT h.id, h.task_id, t.name, t.command, h.executed_at, h.completed_at, h.status, h.duration_ms, h.error
+    SELECT h.id, h.task_id, t.name, h.executed_at, h.completed_at, h.status, h.duration_ms, h.error
     FROM task_history h
     JOIN tasks t ON h.task_id = t.id
   `;
@@ -506,7 +506,7 @@ function cmdHistory(taskId, options) {
     const duration = entry.duration_ms ? `${Math.round(entry.duration_ms / 1000)}s` : '-';
 
     console.log(`  ${time} | ${id} | ${status} | ${duration}`);
-    if (entry.command != null) console.log(`                    └─ Command: ${entry.command.replace(/\n/g, ' ')}`);
+    if (entry.error) console.log(`                    └─ ${entry.error}`);
   }
   console.log();
 }
