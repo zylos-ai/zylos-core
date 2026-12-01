@@ -125,8 +125,9 @@ ANTHROPIC_API_KEY=... zylos init -y --runtime claude
 ```
 
 `api.anthropic.com` 主机名仍检查 `sk-ant-` 前缀，其他主机不作此前缀限制。
-凭据写入 Claude 的 `~/.claude/settings.json` 环境变量和 `~/zylos/.env`；
-切换类型时，会从这两处及当前进程中移除其他 Claude 凭据变量。
+凭据只写入 `~/zylos/.env`；切换类型时，会从该文件及当前进程中移除其他
+Claude 凭据变量。`~/.claude/settings.json` 中已有的值不会被采用或移除，但 Claude Code
+会用它们覆盖 Zylos 传入的环境变量；发生覆盖时 Zylos 会提示，请自行删除其中过期的凭据键。
 setup-token 与 OAuth 订阅登录仍走既有路径。共享机器上宜用环境变量，
 因为凭据参数会出现在进程列表中。
 凭据或地址持久化失败时，init 会报错并在启动服务前停止；原生 settings
@@ -186,6 +187,21 @@ zylos init
 
 ### 升级已有安装
 
+**从 0.9.x 升级到 1.0：**
+
+1. 如果装有独立的 Dashboard 组件（见 `zylos list`），先运行
+   `zylos uninstall dashboard --yes`。其数据会保留，并由 Core 内置的 Dashboard 接管。
+2. 升级 Core：
+   - 0.9.4、0.9.5 或 0.9.6：`zylos upgrade --self --version 1.0.0`
+     （直接运行 `zylos upgrade --self` 仍停留在 0.x）。
+   - 0.9.3：`zylos upgrade --self`。
+   - 0.9.2 或更早：先 `zylos upgrade --self --branch release/0.9.3`，确认
+     `zylos --version` 显示 0.9.3，再按上面的步骤升级。
+3. 不要自己重启旧会话；系统会关闭它并把实例切换为多会话模式。若要保留单会话，
+   升级后运行 `zylos session-mode switch single`。
+
+全部变更见 [1.0.0 更新日志](CHANGELOG.md)。
+
 正常升级请用 `zylos upgrade --self`，不要在已经初始化的机器上直接用
 `npm install -g` 升级。npm 直装只更新程序包，不会完成服务、依赖和数据初始化。
 如果已经这样安装，请运行 `zylos init` 补齐，然后检查：
@@ -197,7 +213,7 @@ sqlite3 -readonly "${ZYLOS_DIR:-$HOME/zylos}/scheduler/scheduler.db" 'PRAGMA use
 
 1.0 的状态中应有四个核心服务且全部 online：`scheduler`、
 `c4-dispatcher`、`activity-monitor`、`zylos-dashboard`（`caddy` 为可选服务）。
-SQLite 命令应输出 `2`。打开 init 输出的 Dashboard URL，确认登录页能加载；
+SQLite 命令应输出 `4`。打开 init 输出的 Dashboard URL，确认登录页能加载；
 默认本地端口可用 `curl --fail --location http://127.0.0.1:3470/` 检查，修改过端口则使用实际端口。
 数据库检查需要安装 SQLite CLI。安装提示本身不会完成上述初始化。
 
