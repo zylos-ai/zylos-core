@@ -126,12 +126,12 @@ ANTHROPIC_API_KEY=... zylos init -y --runtime claude
 
 `api.anthropic.com` 主机名仍检查 `sk-ant-` 前缀，其他主机不作此前缀限制。
 凭据只写入 `~/zylos/.env`；切换类型时，会从该文件及当前进程中移除其他
-Claude 凭据变量。`~/.claude/settings.json` 中已有的值不会被采用或移除，但 Claude Code
-会用它们覆盖 Zylos 传入的环境变量；发生覆盖时 Zylos 会提示，请自行删除其中过期的凭据键。
+Claude 凭据变量。Zylos 不改动 `~/.claude/settings.json`，但 Claude Code 会用其中 `env` 的值
+覆盖 Zylos 传入的环境变量；其中有键会覆盖 Zylos 的值时，Zylos 会提示键名，请自行删除其中过期的凭据键。
 setup-token 与 OAuth 订阅登录仍走既有路径。共享机器上宜用环境变量，
 因为凭据参数会出现在进程列表中。
-凭据或地址持久化失败时，init 会报错并在启动服务前停止；原生 settings
-可能已经更新。含不可打印字符、非 ASCII 字符或无法在 `.env` 中无损表示的
+凭据或地址持久化失败时，init 会报错并在启动服务前停止；`~/.claude.json`
+（key 预批准）或 Codex 自己的配置可能已经更新。含不可打印字符、非 ASCII 字符或无法在 `.env` 中无损表示的
 凭据，会在更改任何凭据存储前返回通用错误。
 共享写入函数也使 `zylos runtime claude --save-apikey` 和 `--save-setup-token`
 清理竞争的 Claude 凭据变量；`zylos runtime ... --save-base-url` 现在与 init
@@ -195,10 +195,10 @@ zylos init
    - 0.9.4、0.9.5 或 0.9.6：`zylos upgrade --self --version 1.0.0`
      （直接运行 `zylos upgrade --self` 仍停留在 0.x）。
    - 0.9.3：`zylos upgrade --self`。
-   - 0.9.2 或更早：先 `zylos upgrade --self --branch release/0.9.3`，确认
-     `zylos --version` 显示 0.9.3，再按上面的步骤升级。
+   - 0.9.2 或更早：先 `zylos upgrade --self --branch release/0.9.3`（需要 CLI 支持
+     `--self --branch`，即 0.1.6 及以后），确认 `zylos --version` 显示 0.9.3，再按上面的步骤升级。
 3. 不要自己重启旧会话；系统会关闭它并把实例切换为多会话模式。若要保留单会话，
-   升级后运行 `zylos session-mode switch single`。
+   等 `zylos session-mode status` 显示 `Session mode: multi` 和 `Transition: none`，再运行 `zylos session-mode switch single`。
 
 全部变更见 [1.0.0 更新日志](CHANGELOG.md)。
 

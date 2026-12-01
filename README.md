@@ -135,14 +135,15 @@ ANTHROPIC_API_KEY=... zylos init -y --runtime claude
 The `sk-ant-` format check remains for the `api.anthropic.com` hostname and is
 not applied to other hosts. Credentials are saved only in `~/zylos/.env`;
 switching credential types removes the other Claude credential variables from
-it and from the current process. Values already in `~/.claude/settings.json`
-are not used or removed, but Claude Code applies them over the environment
-Zylos passes; Zylos warns when they would override its values, so remove stale
-credential keys there yourself. Subscription login remains available through the existing
+it and from the current process. Zylos leaves `~/.claude/settings.json`
+unchanged, but Claude Code applies that file's `env` values over the environment
+Zylos passes; when a key there would override a Zylos value, Zylos names the key,
+so remove stale credential keys there yourself. Subscription login remains available through the existing
 setup-token and OAuth paths. Prefer environment variables on shared machines,
 because credential flags are visible in process listings.
 If credential or base-URL persistence fails, init stops with an error before
-starting services; native settings may already have changed. A credential
+starting services; `~/.claude.json` (key approval) or Codex's own configuration
+may already have changed. A credential
 that contains non-printable or non-ASCII characters, or cannot be represented
 losslessly in `.env`, fails generically before any credential store is changed.
 The shared writers also make `zylos runtime claude --save-apikey` and
@@ -221,11 +222,14 @@ zylos init
    - 0.9.4, 0.9.5 or 0.9.6: `zylos upgrade --self --version 1.0.0` (a plain
      `zylos upgrade --self` stays within 0.x).
    - 0.9.3: `zylos upgrade --self`.
-   - 0.9.2 or older: `zylos upgrade --self --branch release/0.9.3`, check that
+   - 0.9.2 or older: `zylos upgrade --self --branch release/0.9.3` (needs a CLI
+     that supports `--self --branch`, 0.1.6 or later), check that
      `zylos --version` reports 0.9.3, then upgrade as above.
 3. Do not restart the old session yourself; the system closes it and switches
-   the instance to multi-session. To keep a single session, run
-   `zylos session-mode switch single` afterwards.
+   the instance to multi-session. To keep a single session, wait until
+   `zylos session-mode status` shows `Session mode: multi` and
+   `Transition: none`, then run
+   `zylos session-mode switch single`.
 
 See the [1.0.0 changelog](CHANGELOG.md) for everything that changes.
 
