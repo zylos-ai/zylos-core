@@ -124,7 +124,9 @@ expires it at the same deadline.
 An upgrade restart (`restart_all`) sends each running session listed in the
 request, Origin included, its own check control before that session's fence:
 the [upgrade restart check](session-checks.md), opening with the upgrade as the reason, bound to the
-current run, require-idle, with the ack suffix and a 60-second ack deadline.
+current run, with the ack suffix and a 60-second ack deadline. Unlike the
+reclaim checks it is not require-idle: it is delivered at once even while the
+session is busy, and the restart itself still waits for the session to be idle.
 The check names any background work that will be interrupted so the next
 session can rerun or check it; it offers no deferral. The restart begins once
 the check is terminal or the deadline passes. New
