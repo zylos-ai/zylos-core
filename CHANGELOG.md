@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
+A patch release. The Docker image becomes a runtime environment: Zylos is installed into one
+persistent home volume on first start and upgraded from inside the container. Also fixes
+Dashboard initialization and `zylos init` on older databases.
+
+### Upgrade notes
+- Non-Docker instances: `zylos upgrade --self`. No database schema or configuration migration.
+- **Docker: new layout, start on a fresh volume** (#1766). The image now provides only Node.js 24.23.0,
+  PM2 and system tools; one named volume mounted at `/home/zylos` holds Zylos, Claude Code,
+  credentials, settings, workspace data and the saved PM2 process list. Existing Docker deployments
+  (the 1.0.0 image's two-volume layout, or older) have no migration path to this image. See
+  `docs/docker.md`.
+- **`CLAUDE_BYPASS_PERMISSIONS` is no longer used** and was removed from the templates and
+  `docker-compose.yml` (#1759). Only the old Docker startup step read it; a value left in `.env` is
+  ignored. `CODEX_BYPASS_PERMISSIONS` is unchanged.
+
+### Changed
+- **Docker image is a persistent runtime environment** (#1766, replacing the 1.0.0 entrypoint and the
+  interim fixes in #1759 and #1760). On an empty volume the container runs the bundled installer for
+  the latest stable release (Compose `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` are used only for
+  this first setup); later starts and recreations only restore the saved PM2 services, with no
+  re-initialization and no extra agent session. Upgrade with `zylos upgrade --self` inside the container;
+  the installed version survives recreation. Dashboard listens on `0.0.0.0` in new volumes so the
+  published port 3470 works.
+- **Docker image publishing** (#1766): only the `latest` tag, published from the highest stable release
+  tag and only when the Dockerfile, container startup script or host installer changed since the
+  previous stable release. Version tags (`1.0.1`, `1.0`) and `main` are no longer published.
+- **Dashboard: annotation wording** (#1762). Chinese text uses 标注 for the feature and 说明 for the
+  owner's note, matching the App.
+- **Dashboard no longer imports routine delivery events** (#1764): the router's Enter/input-check and
+  periodic-retry events and the supervisor's `reclaim_cancelled` are skipped; deliveries and failures
+  are still imported. Existing rows age out with the usual seven-day retention.
+- **Dashboard instance avatars are stored as WebP** (#1758), at most 256×256, falling back to the
+  uploaded format if conversion is unavailable.
+
+### Fixed
+- **`zylos init` on older databases** (#1763). On a complete installation whose databases are older
+  than the installed Core, `zylos init` first runs the protected same-version self-upgrade
+  (`zylos upgrade --self --version <installed>`), then continues. A failed upgrade stops init with its
+  diagnostics and a nonzero exit; current or absent databases, fresh installs and an upgrade already in
+  progress are unaffected.
+- **Dashboard database initialization** (#1765). A new Dashboard database is built in one transaction,
+  so an interrupted first start leaves it empty and the next start builds it again. Upgrade admission
+  decides the first Dashboard takeover from the instance's own files, not only from the installed
+  package.
+- **Dashboard: unread AI replies show in full** (#1755). Replies that are unread when a conversation
+  opens are no longer folded to 12 lines; they fold the next time the conversation is opened.
+- **Installer**: a failed lookup of the latest release now reports "Could not resolve latest release"
+  and exits nonzero instead of stopping silently (#1766).
+
+### Removed
+- Retired 0.x compatibility code paths in Core (#1761): old settings and hook migrations, the
+  standalone SessionStart prompt entry and legacy socket request formats. Upgrades from 0.9.3 or later
+  are unaffected.
+
+### Documentation
+- `docs/docker.md` rewritten for the new image (#1766): Compose and Docker Run, first-time
+  authentication, outbound proxy, upgrade and image updates; `docs/pm2-log-rotation.md` updated
+  for it.
+- Corrected install, permission, service-command and delete-confirmation texts (#1757): the
+  unsupported-OS hint in `install.sh`, `zylos stop`/`restart` help (core services only), the tmux
+  note in the README, 0.9.6 in `docs/self-upgrade-recovery.md`, and the Dashboard delete confirmation.
+
 ## [1.0.0] - 2026-12-01
 
 Zylos 1.0 is the first stable release of the multi-session line. This section
