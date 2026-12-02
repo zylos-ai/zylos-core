@@ -10,6 +10,7 @@ import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning 
 import { finalizeWebConsoleRemoval } from '../lib/web-console-finalize.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { deployUpgradeBootstrap } from '../lib/upgrade-protection.js';
+import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
 import { githubUrl } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
@@ -1731,7 +1732,12 @@ export async function chooseInitRuntime(choose = promptChoice) {
   return SUPPORTED_RUNTIMES[index - 1];
 }
 
-export async function initCommand(args) {
+async function upgradeInitDatabases(options) {
+  const { upgradeSelfCore } = await import('./component.js');
+  return upgradeSelfCore(options);
+}
+
+export async function initCommand(args, { upgrade = upgradeInitDatabases, withUpstream = run => run() } = {}) {
   const opts = parseInitFlags(args);
 
   // --help: print usage and exit
@@ -1740,8 +1746,33 @@ export async function initCommand(args) {
     return;
   }
 
-  // A damaged existing F1 must fail before auth, installers, or any other write.
-  const existingConfig = readZylosConfigOrThrow();
+  // Read configuration before any write, then reload it if the upgrade changes it.
+  let existingConfig = readZylosConfigOrThrow();
+  if (detectInstallState() === 'complete' && !fs.existsSync(path.join(CONFIG_DIR, 'upgrade', 'active.json'))) {
+    const { getCurrentVersion, pendingDatabaseMigrations } = await import('../lib/self-upgrade.js');
+    let pending = [];
+    try {
+      pending = pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot: PACKAGE_ROOT });
+    } catch (cause) {
+      const installed = getCurrentVersion();
+      const version = installed.success ? installed.version : '"$(zylos --version)"';
+      console.warn(`Warning: Database version check failed: ${upgradeFailureMessage(cause)}. After init repairs the installation, run: zylos upgrade --self --version ${version} --yes`);
+    }
+    if (pending.length) {
+      const installed = getCurrentVersion();
+      if (!installed.success) throw new Error(installed.error);
+      if (!await upgrade({ version: installed.version, skipConfirm: true })) {
+        process.exitCode ||= 1;
+        return;
+      }
+      existingConfig = readZylosConfigOrThrow();
+    }
+  }
+
+  return withUpstream(() => runInit(args, opts, existingConfig));
+}
+
+async function runInit(args, opts, existingConfig) {
   // An installed instance keeps its mode; refuse a different --session-mode before any change.
   const sessionModeConflict = await initSessionModeConflict(opts.sessionMode, detectInstallState());
   if (sessionModeConflict) {

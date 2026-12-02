@@ -81,8 +81,12 @@ async function main() {
   if (commands[command]) {
     const parsed = parseUpstreamArgs(args.slice(1));
     const help = parsed.args.some(arg => ['--help', '-h'].includes(arg));
-    const consumesUpstream = ['init', 'search'].includes(command);
-    if (consumesUpstream && !help) {
+    if (command === 'init' && !help) {
+      await initCommand(parsed.args, { withUpstream: async run => {
+        const prepared = await prepareUpstreams({ source: parsed.source });
+        return withUpstreamSnapshot(prepared, run);
+      } });
+    } else if (command === 'search' && !help) {
       const prepared = await prepareUpstreams({ source: parsed.source });
       await withUpstreamSnapshot(prepared, () => commands[command](parsed.args));
     } else if ((command === 'add' || command === 'upgrade') && !help) {
