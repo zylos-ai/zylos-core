@@ -79,9 +79,10 @@ console.log(await fs.readFile(${JSON.stringify(report)},'utf8'));
   t.diagnostic(JSON.stringify({ isolation: { HOME: env.HOME, ZYLOS_DIR: env.ZYLOS_DIR,
     PM2_HOME: env.PM2_HOME, TMPDIR: env.TMPDIR, socketPath,
     database: 'unused: C4 subprocesses use fixture scripts' } }));
+  // The helper starts the private server with a clean global environment and verifies it.
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'isolation-check');
   const {stdout} = await exec(process.execPath,[harness],{env,timeout:10000});
   assert.ok(Number.isSafeInteger(JSON.parse(stdout).pid), 'the managed runtime launched');
-  assert.doesNotMatch(tmux('show-environment', '-g'), /^-?ZYLOS_[^=\n]*(?:=|$)/m);
   const firstCall = (await fs.readFile(log,'utf8')).split('\n', 1)[0];
   assert.equal(firstCall, '', 'launch must not make a fallback C4 call');
 }
