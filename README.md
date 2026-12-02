@@ -193,14 +193,17 @@ zylos init
 
 ```bash
 docker run -d --name zylos \
-  -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
+  --init --restart unless-stopped \
   -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
+  -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
+
+docker logs -f zylos
 ```
 
-Open `http://localhost:3470/` for the Dashboard and its Origin conversation. Startup logs never show the Dashboard password: run `docker exec -it zylos zylos dashboard reset-password` to set a new one and print it once (this also signs out old Dashboard sessions). See the [Docker Deployment Guide](docs/docker.md) for Docker Compose, environment variables, Synology NAS and more.
+The image automatically installs the latest stable Zylos into the home volume. Later starts restore the saved PM2 services. For optional first-time authentication, add `-e CLAUDE_CODE_OAUTH_TOKEN` or `-e ANTHROPIC_API_KEY` before the image name to pass a variable from your shell. You can also authenticate after installation with `docker exec -it zylos zylos init`.
+
+Open `http://localhost:3470/` for Dashboard. Set its password with `docker exec -it zylos zylos dashboard reset-password`. Upgrade from inside the running container with `docker exec -it zylos zylos upgrade --self`. See the [Docker Deployment Guide](docs/docker.md) for Compose, authentication, image updates, and bind mounts.
 
 </details>
 

@@ -110,7 +110,7 @@ if [ -z "$BRANCH" ]; then
   # No --branch specified: resolve latest release tag (stable version).
   # Uses GitHub API (curl is available; git may not be installed yet).
   LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/zylos-ai/zylos-core/releases/latest" 2>/dev/null \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')" || LATEST_TAG=
   if [ -n "$LATEST_TAG" ]; then
     BRANCH="$LATEST_TAG"
   else

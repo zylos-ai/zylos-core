@@ -1,254 +1,156 @@
 # Docker Deployment
 
-Zylos can be run inside a Docker container — useful for platforms like Synology NAS, VPS, or any environment where running the native install script is impractical.
+The Docker image provides Node.js, PM2, and system tools. A single named volume
+mounted at `/home/zylos` stores Zylos, Claude Code, credentials, settings,
+workspace data, and the saved PM2 process list.
 
-## Prerequisites
+## Start with Docker Compose
 
-- Docker 24+
-- A Claude Code OAuth token or Anthropic API key (Claude runtime), **or** an OpenAI / Codex API key (Codex runtime)
-
-## Quick Start
-
-The `latest` image tracks the highest stable release; `main` is a development
-image. To pin a release, use its explicit image version tag (for example, `:0.9.4`).
-
-### Option A: Docker Run (simplest)
-
-```bash
-docker run -d --name zylos \
-  -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
-  -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
-  ghcr.io/zylos-ai/zylos-core:latest
-```
-
-Open `http://localhost:3470/` to access Dashboard and its Origin conversation.
-
-### Option B: Docker Compose (more config options)
+Download the Compose file and start the container.
 
 ```bash
 mkdir zylos && cd zylos
 curl -fsSLO https://raw.githubusercontent.com/zylos-ai/zylos-core/main/docker-compose.yml
-```
-
-Set your token and start:
-
-```bash
-export CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE
 docker compose up -d
+docker compose logs -f
 ```
 
-The compose file supports timezone, channel tokens (Telegram, Lark), and more — edit it or pass via environment variables.
+On an empty volume the container automatically installs the latest stable
+Zylos. Allow about a minute for the first start and follow the logs for
+progress. If installation cannot save the PM2 process list, for example when
+the network is unavailable, the container exits and Docker retries it.
 
-### Dashboard Password
-
-Container startup runs `zylos init --yes --quiet`. It generates a Dashboard
-password when needed but never prints that password to startup output or
-`docker logs`. After startup, run this directly in your terminal:
+You can supply either `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` for
+first-time setup. Installation also works with both variables empty. To
+configure authentication later, run:
 
 ```bash
-docker exec -it zylos zylos dashboard reset-password
+docker compose exec -it zylos zylos init
 ```
 
-The command generates a new password and displays it once in that terminal.
-Save it privately. Reset enables authentication, clears existing browser/API
-sessions (including remembered logins), and restarts a running Dashboard.
-Outside Docker, use `zylos dashboard reset-password` on the host. Non-quiet
-interactive init continues to display its newly generated password once.
+Once installed, manage authentication and channel tokens inside the container.
+Later starts restore the saved PM2 list without importing Compose tokens into
+the workspace. Tokens left in the container environment can still take
+precedence over a saved login when you run Claude Code. After setup, you can
+clear both Compose variables and recreate the container with
+`docker compose up -d` to remove them from new container shells. PM2 records
+the first-install values in its saved service list, so restored services
+still inherit those values. By default, Claude sessions launched by Zylos use
+credentials from `~/zylos/.env` and are unaffected by the saved PM2 values.
+[Claude Code authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)
 
-### Talk to Your Agent
+Setup may report partial completion if configuring PM2 boot startup requires
+`sudo`. Once PM2 has saved the service list, Docker restores those services
+on later starts.
+
+## Start with Docker Run
 
 ```bash
-# Interactive CLI — the simplest way to chat
-docker exec -it zylos zylos shell
-```
+docker run -d --name zylos \
+  --init --restart unless-stopped \
+  -p 3470:3470 \
+  -v zylos-home:/home/zylos \
+  ghcr.io/zylos-ai/zylos-core:latest
 
-Or open `http://localhost:3470/` and use the Origin conversation in Dashboard.
-
-### Verify
-
-```bash
-# Check services
-docker exec zylos pm2 status
-
-# Follow logs
 docker logs -f zylos
 ```
 
-That's it. Zylos initialises its workspace on first boot and starts all services automatically.
+For optional first-time authentication, add `-e CLAUDE_CODE_OAUTH_TOKEN`
+or `-e ANTHROPIC_API_KEY` before the image name to pass a variable from your
+shell.
 
-## How It Works
+## Use an outbound proxy
 
-On every start, the entrypoint:
-1. Validates that an auth token is set
-2. Runs `zylos init --yes` to create/update the workspace, `.env`, and configure auth
-3. Passes through any channel tokens (Telegram, Lark) to `.env`
-4. Starts PM2 services; the activity monitor then starts the agent sessions in tmux
-
-Running `zylos init` on every startup ensures that template files (skills, PM2 config) stay in sync when the Docker image is updated. It also retries Web Console removal: old code is moved to `.backup`, generated routing and password lines are removed, and the upload limit is renamed to `DASHBOARD_MAX_UPLOAD_MB`. Historical conversations and media remain intact.
-
-## Architecture
-
-```
-docker container: zylos
-├── PM2 services
-│   ├── activity-monitor            ← starts and supervises the agent sessions
-│   ├── c4-dispatcher               ← message routing bridge
-│   ├── scheduler                   ← cron / heartbeat
-│   ├── zylos-dashboard             ← Dashboard (port 3470)
-│   ├── caddy (optional)            ← reverse proxy (port 8080)
-│   └── channel adapters            ← telegram, lark, etc.
-└── tmux sessions (started by activity-monitor)
-    ├── zylos-group-origin          ← Origin: alerts, scheduled work, internal messages
-    └── zylos-group-<group>         ← one per conversation (multi-session mode only)
-```
-
-`zylos session-mode` shows or switches the mode: multi-session (the default for a
-new workspace) or single-session, where only Origin runs.
-
-## Persistent Data
-
-Two named volumes are created automatically:
-
-| Volume | Mounted at | Contents |
-|---|---|---|
-| `zylos-data` | `~/zylos/` | Everything: .env, memory, workspace, logs, components, PM2 config |
-| `claude-config` | `~/.claude/` | Claude Code settings and auth tokens. Persists login state so Claude doesn't need to re-authenticate on container restart. Auth is also re-configured by the entrypoint on each boot, so this volume is optional but recommended. |
-
-> **Back up `zylos-data`**. It contains the agent's configuration, memory, and workspace. Loss = amnesia + reconfiguration.
-
-## Environment Variables
-
-Set variables in `docker-compose.yml`, a `.env` file alongside `docker-compose.yml`, or via `export` before running `docker compose up`.
-
-### Required (choose one auth method)
-
-| Variable | Description |
-|---|---|
-| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code token (Pro/Max subscription) |
-| `ANTHROPIC_API_KEY` | Anthropic API key (usage-based billing) |
-| `OPENAI_API_KEY` | OpenAI API key (Codex runtime) |
-| `CODEX_API_KEY` | Codex API key (Codex runtime) |
-
-When `ZYLOS_RUNTIME` is not set and only `OPENAI_API_KEY` or `CODEX_API_KEY` is
-present (no `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`), the container
-selects the Codex runtime automatically. Otherwise the runtime comes from the
-workspace configuration (Claude by default). Set `ZYLOS_RUNTIME` to choose
-explicitly.
-
-### Optional
-
-| Variable | Default | Description |
-|---|---|---|
-| `TZ` | `UTC` | Timezone for scheduler (IANA format, e.g. `Asia/Singapore`) |
-| `TELEGRAM_BOT_TOKEN` | — | Telegram channel token |
-| `LARK_APP_ID` / `LARK_APP_SECRET` | — | Lark/Feishu app credentials |
-| `DASHBOARD_PORT` | `3470` | Host port mapped to Dashboard's container port 3470 |
-| `HTTP_PORT` | `8080` | Host port for Caddy proxy |
-
-## Mounting Your Own `.env`
-
-Instead of the `environment:` block in `docker-compose.yml`, you can mount a file:
+If the host needs a proxy to reach the internet, pass the proxy settings to
+the container before its first start. The installer uses curl, npm, and Git,
+which read these environment variables. Add the following to the existing
+`zylos` service, keeping its other settings:
 
 ```yaml
-volumes:
-  - ./zylos.env:/home/zylos/zylos/.env:ro
+services:
+  zylos:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      HTTP_PROXY: "http://host.docker.internal:7890"
+      HTTPS_PROXY: "http://host.docker.internal:7890"
+      http_proxy: "http://host.docker.internal:7890"
+      https_proxy: "http://host.docker.internal:7890"
+      NO_PROXY: "127.0.0.1,localhost"
 ```
 
-When a mounted `.env` is detected, the entrypoint skips `.env` generation and uses it directly.
+For Docker Run, pass the same variables with `-e`.
 
-## Synology NAS (DSM)
-
-1. Open **Container Manager** → **Project** → **Create**
-2. Upload `docker-compose.yml` and set environment variables in the GUI
-3. Start the project
-
-Or via SSH:
 ```bash
-ssh admin@<nas-ip>
-cd /volume1/docker/zylos
-docker compose up -d
+proxy_url=http://host.docker.internal:7890
+docker run -d --name zylos --init --restart unless-stopped -p 3470:3470 -v zylos-home:/home/zylos --add-host=host.docker.internal:host-gateway -e HTTP_PROXY="$proxy_url" -e HTTPS_PROXY="$proxy_url" -e http_proxy="$proxy_url" -e https_proxy="$proxy_url" -e NO_PROXY=127.0.0.1,localhost ghcr.io/zylos-ai/zylos-core:latest
 ```
 
-## Updating
+Docker can also inject proxy settings into new containers from the `proxies`
+section of `~/.docker/config.json`.
+[Docker CLI proxy configuration](https://docs.docker.com/engine/cli/proxy/)
 
-These steps update within the same major version. Coming from 0.9.x, follow
-[Upgrading from 0.9.x to 1.0](#upgrading-from-09x-to-10) instead.
+Use a proxy address reachable from the container. Inside the container,
+`127.0.0.1` refers to the container itself, so a proxy listening only on the
+host's loopback address is unreachable at that address. Configure the proxy
+to listen on a host Docker bridge address (for example, `172.17.0.1`) or a
+reachable LAN address. On Linux, the `host-gateway` mapping in the examples
+lets you use `host.docker.internal` for the Docker host. The proxy still needs
+to accept connections on the address that name resolves to.
 
-**Docker Run:**
+## Open Dashboard
+
+Open `http://localhost:3470/` to access Dashboard and the Origin conversation.
+Quiet installation keeps the password out of container logs. Set a password
+from your terminal with the following command. It prints the new password
+once and signs out existing Dashboard sessions.
+
 ```bash
-docker pull ghcr.io/zylos-ai/zylos-core:latest
-docker stop zylos && docker rm zylos
-docker run -d --name zylos \
-  -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
-  -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
-  ghcr.io/zylos-ai/zylos-core:latest
+docker compose exec -it zylos zylos dashboard reset-password
 ```
 
-**Docker Compose:**
+Docker seeds the Dashboard listen address when it first mounts an empty
+named home volume. If you bind-mount a host directory as the container's
+home, set `"host": "0.0.0.0"` in
+`~/zylos/components/dashboard/config.json` in that home before starting the
+container. Preserve any other settings already in the file.
+
+## Upgrade and restart
+
+Upgrade Zylos inside the running container, or ask your agent to upgrade
+it. The installed version stays in the home volume across container
+recreation.
+
+```bash
+docker compose exec zylos zylos upgrade --self
+```
+
+Pull a new image when the runtime environment changes, such as for a Node.js
+security update. The highest stable release publishes a new `latest` image
+when the Dockerfile, container startup script, or host installer changed
+since the previous stable release.
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-## Upgrading from 0.9.x to 1.0
+For Docker Run, recreate the container from the new image with the same
+settings and home volume. Both restart and recreation restore services
+from the saved process list. This layout starts with a fresh home volume.
+Existing two-volume Docker deployments have no migration path to this image.
 
-Core 1.0 uses newer database versions than 0.9.x. The container's startup
-`zylos init` automatically migrates the databases.
+The image stays on Node.js 24. Moving to a new Node.js major version requires
+rebuilding native modules in the persistent volume. Avoid `pm2 kill` and
+`pm2 update` inside the container. Stopping the PM2 daemon exits the
+container, and Docker's restart policy starts it again.
 
-1. **Recreate the container from the 1.0 image on the same data volume.**
-
-   ```bash
-   docker pull ghcr.io/zylos-ai/zylos-core:latest
-   docker stop zylos && docker rm zylos
-   docker run -d --name zylos \
-     -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
-     -p 3470:3470 \
-     -v zylos-data:/home/zylos/zylos \
-     -v claude-config:/home/zylos/.claude \
-     ghcr.io/zylos-ai/zylos-core:latest
-   ```
-
-   With Compose, replace your `docker-compose.yml` with the 1.0 file
-   (`curl -fsSLO https://raw.githubusercontent.com/zylos-ai/zylos-core/main/docker-compose.yml`),
-   keeping your own settings, then run `docker compose pull && docker compose up -d`.
-
-2. **Publish port 3470.** Dashboard listens on 3470 in 1.0; 0.9.x published
-   3456. Use `-p 3470:3470` as above (Compose: `DASHBOARD_PORT`, default
-   3470, replaces `WEB_CONSOLE_PORT`) and open `http://localhost:3470/`.
-
-3. **Do not recreate the container with a 0.9.x image afterwards.** Its
-   startup `zylos init` copies the 0.9.x code back onto the data volume, and
-   those services refuse the migrated databases.
-
-## Troubleshooting
-
-### Agent not starting
+## Check services
 
 ```bash
-# Enter the Origin session (detach with Ctrl+B d)
-docker exec -it zylos zylos attach
-
-# Session status
-docker exec zylos zylos status
-
-# Check Claude auth
-docker exec -it zylos claude auth status
+docker compose exec zylos pm2 status
+docker compose logs -f
 ```
 
-### PM2 services not running
-
-```bash
-docker exec -it zylos pm2 status
-docker exec -it zylos pm2 logs --lines 50
-```
-
-### Volume location on host
-
-```bash
-docker volume inspect zylos-core_zylos-data
-```
-
+On Synology NAS, import the Compose file with **Container Manager** →
+**Project**, then follow the container logs until setup finishes.

@@ -4,13 +4,11 @@
 # Build:  docker build -t zylos .
 # Run:    docker compose up -d   (see docker-compose.yml)
 #
-# This image installs Zylos and its dependencies, then starts all PM2-managed
-# services (scheduler, c4-dispatcher, activity-monitor, Dashboard, channels).
-# The AI loop (Claude Code) runs inside a persistent tmux session so it can
-# receive heartbeat / message commands through the c4-dispatcher bridge.
+# The image supplies the runtime environment. Zylos and agent tools live in
+# the persistent home volume and are installed when it is first used.
 # ────────────────────────────────────────────────────────────────────────────
 
-FROM node:22-slim
+FROM node:24.23.0-slim
 
 LABEL org.opencontainers.image.source="https://github.com/zylos-ai/zylos-core"
 LABEL org.opencontainers.image.description="Zylos — autonomous AI agent infrastructure"
@@ -40,29 +38,14 @@ ENV HOME=/home/zylos
 ENV NPM_CONFIG_PREFIX=/home/zylos/.npm-global
 ENV PATH="/home/zylos/.npm-global/bin:/home/zylos/.local/bin:/usr/local/bin:${PATH}"
 
-# ── Install zylos-core from local source ─────────────────────────────────────
-# COPY the repo (filtered by .dockerignore) and install from it, so the image
-# always matches the exact commit/tag being built.
+# Docker copies this bind address into a new named home volume. Zylos init
+# still provisions the Dashboard password during installation.
 WORKDIR /home/zylos
-COPY --chown=zylos:zylos . /tmp/zylos-core
-RUN npm install -g --install-links /tmp/zylos-core \
-    && rm -rf /tmp/zylos-core \
-    && zylos --version
+RUN umask 077 \
+    && mkdir -p /home/zylos/zylos/components/dashboard \
+    && printf '%s\n' '{"host": "0.0.0.0"}' > /home/zylos/zylos/components/dashboard/config.json
 
-# ── Workspace directories ─────────────────────────────────────────────────────
-# ~/zylos is mounted as a single volume in docker-compose.yml.
-# Creating subdirectories here ensures correct ownership in the image.
-RUN mkdir -p \
-      /home/zylos/zylos/pm2 \
-      /home/zylos/.claude
-
-# ── Copy PM2 ecosystem config ─────────────────────────────────────────────────
-COPY --chown=zylos:zylos templates/pm2/ecosystem.config.cjs /home/zylos/zylos/pm2/ecosystem.config.cjs
-
-# ── Copy entrypoint ───────────────────────────────────────────────────────────
-COPY --chown=zylos:zylos docker/entrypoint.sh /entrypoint.sh
-COPY --chown=zylos:zylos docker/dashboard-host.mjs /dashboard-host.mjs
-RUN chmod +x /entrypoint.sh
+COPY --chmod=755 scripts/install.sh docker/start.sh /usr/local/lib/zylos/
 
 # ── Ports ─────────────────────────────────────────────────────────────────────
 # Dashboard (zylos-dashboard service, default 3470)
@@ -70,7 +53,4 @@ EXPOSE 3470
 # Caddy / reverse proxy (optional, enabled via .env)
 EXPOSE 8080
 
-# Healthcheck is defined in docker-compose.yml (start_period=600s for slow init).
-# No HEALTHCHECK here to avoid a conflicting override.
-
-ENTRYPOINT ["/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/lib/zylos/start.sh"]

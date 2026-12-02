@@ -1,39 +1,23 @@
 # ────────────────────────────────────────────────────────────────────────────
 # Zylos — Docker Compose
 #
-# Quick start:
-#   1. Set environment variables below (or use a .env file in this directory)
-#   2. docker compose up -d
-#   3. docker compose logs -f
+# First installation: docker compose up -d, then docker compose logs -f
 #
-# Upgrading:
-#   docker compose pull && docker compose up -d
+# Later starts restore the saved PM2 services from the home volume.
 # ────────────────────────────────────────────────────────────────────────────
 
 services:
   zylos:
     image: ghcr.io/zylos-ai/zylos-core:latest
     container_name: zylos
+    init: true
     restart: unless-stopped
 
-    # ── Authentication (required — choose ONE) ──────────────────────────────
     environment:
-      # Option A: Claude Code OAuth token (Pro/Max subscription)
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      # Option B: Anthropic API key (usage-based billing)
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-
-      # ── Core config ───────────────────────────────────────────────────────
       TZ: ${TZ:-UTC}
-
-      # ── Dashboard ───────────────────────────────────────────────────────────
-      # Host port shown in the startup message; keep it equal to the mapping below.
-      DASHBOARD_PORT: ${DASHBOARD_PORT:-3470}
-
-      # ── Channel tokens (optional) ─────────────────────────────────────────
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      LARK_APP_ID: ${LARK_APP_ID:-}
-      LARK_APP_SECRET: ${LARK_APP_SECRET:-}
+      # Optional credentials for first-time automatic installation.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
     # ── Ports ────────────────────────────────────────────────────────────────
     ports:
@@ -44,22 +28,8 @@ services:
 
     # ── Volumes ───────────────────────────────────────────────────────────────
     volumes:
-      # Entire zylos workspace — persists .env, memory, components, logs, etc.
-      - zylos-data:/home/zylos/zylos
-
-      # Claude Code settings and auth tokens
-      - claude-config:/home/zylos/.claude
-
-      # Optional: mount your own .env instead of relying on environment block
-      # - ./zylos.env:/home/zylos/zylos/.env:ro
-
-    # ── Health ────────────────────────────────────────────────────────────────
-    healthcheck:
-      test: ["CMD", "pm2", "list"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 600s
+      # Persist the installation, workspace, runtime and user configuration.
+      - zylos-home:/home/zylos
 
     # ── Resources (optional, tune for your host) ──────────────────────────────
     # deploy:
@@ -71,7 +41,5 @@ services:
 
 # ── Named volumes ─────────────────────────────────────────────────────────────
 volumes:
-  zylos-data:
-    driver: local
-  claude-config:
+  zylos-home:
     driver: local
