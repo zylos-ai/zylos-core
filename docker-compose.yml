@@ -25,7 +25,6 @@ services:
 
       # ── Core config ───────────────────────────────────────────────────────
       TZ: ${TZ:-UTC}
-      CLAUDE_BYPASS_PERMISSIONS: ${CLAUDE_BYPASS_PERMISSIONS:-true}
 
       # ── Dashboard ───────────────────────────────────────────────────────────
       # Host port shown in the startup message; keep it equal to the mapping below.

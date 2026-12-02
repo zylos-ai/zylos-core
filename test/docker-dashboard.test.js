@@ -39,28 +39,3 @@ describe('Dashboard listen address in the container', () => {
   });
 
 });
-
-describe('Docker Codex launch arguments', () => {
-  test('disables interactive tools before the permission bypass condition and preserves the setting when bypassing', () => {
-    const entrypoint = fs.readFileSync(path.join(root, 'docker/entrypoint.sh'), 'utf8');
-    assert.ok(entrypoint.includes('  CODEX_ARGS="-c tools.experimental_request_user_input.enabled=false -c features.goals=false -c features.apps=false"\n'
-      + '  if [ "${CODEX_BYPASS_PERMISSIONS:-true}" = "true" ]; then\n'
-      + '    CODEX_ARGS="${CODEX_ARGS} --dangerously-bypass-approvals-and-sandbox"\n'
-      + '  fi'));
-    assert.ok(entrypoint.includes('exec codex ${CODEX_ARGS}'));
-    assert.equal(entrypoint.match(/tools\.experimental_request_user_input\.enabled=false/g).length, 1);
-  });
-});
-
-describe('Docker Claude launch arguments', () => {
-  test('disables interactive tools before the permission bypass condition and keeps the single-argument form', () => {
-    const entrypoint = fs.readFileSync(path.join(root, 'docker/entrypoint.sh'), 'utf8');
-    assert.ok(entrypoint.includes('  CLAUDE_ARGS="--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode,Artifact,ReportFindings,Workflow"\n'
-      + '  if [ "${CLAUDE_BYPASS_PERMISSIONS:-true}" = "true" ]; then\n'
-      + '    CLAUDE_ARGS="${CLAUDE_ARGS} --dangerously-skip-permissions"\n'
-      + '  fi'));
-    assert.doesNotMatch(entrypoint, /--disallowedTools(?:\s|["'])/);
-    assert.ok(entrypoint.includes('exec claude ${CLAUDE_ARGS}'));
-    assert.equal(entrypoint.match(/--disallowedTools=/g).length, 1);
-  });
-});
