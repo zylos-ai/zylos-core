@@ -1732,7 +1732,32 @@ export async function chooseInitRuntime(choose = promptChoice) {
   return SUPPORTED_RUNTIMES[index - 1];
 }
 
-export async function initCommand(args) {
+async function initDatabasesNeedUpgrade() {
+  const [{ default: Database }, { planDatabaseMigration }, c4, scheduler] = await Promise.all([
+    import('../../skills/comm-bridge/scripts/sqlite-driver.js'),
+    import('../../skills/comm-bridge/scripts/sqlite-schema.js'),
+    import('../../skills/comm-bridge/scripts/c4-schema.js'),
+    import('../../skills/scheduler/scripts/schema.js'),
+  ]);
+  return [['comm-bridge/c4.db', c4], ['scheduler/scheduler.db', scheduler]].some(([relative, owner]) => {
+    const file = path.join(ZYLOS_DIR, relative);
+    if (!fs.existsSync(file)) return false;
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      const plan = planDatabaseMigration(db, owner, { allowNew: true, strict: false });
+      return !plan.empty && plan.steps.length > 0;
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function upgradeInitDatabases(options) {
+  const { upgradeSelfCore } = await import('./component.js');
+  return upgradeSelfCore(options);
+}
+
+export async function initCommand(args, { upgrade = upgradeInitDatabases, withUpstream = run => run() } = {}) {
   const opts = parseInitFlags(args);
 
   // --help: print usage and exit
@@ -1741,8 +1766,25 @@ export async function initCommand(args) {
     return;
   }
 
-  // A damaged existing F1 must fail before auth, installers, or any other write.
-  const existingConfig = readZylosConfigOrThrow();
+  // Read configuration before any write, then reload it if the upgrade changes it.
+  let existingConfig = readZylosConfigOrThrow();
+  if (detectInstallState() === 'complete'
+      && !fs.existsSync(path.join(ZYLOS_DIR, '.zylos', 'upgrade', 'active.json'))
+      && await initDatabasesNeedUpgrade()) {
+    const { getCurrentVersion } = await import('../lib/self-upgrade.js');
+    const installed = getCurrentVersion();
+    if (!installed.success) throw new Error(installed.error);
+    if (!await upgrade({ version: installed.version, skipConfirm: true })) {
+      process.exitCode ||= 1;
+      return;
+    }
+    existingConfig = readZylosConfigOrThrow();
+  }
+
+  return withUpstream(() => runInit(args, opts, existingConfig));
+}
+
+async function runInit(args, opts, existingConfig) {
   // An installed instance keeps its mode; refuse a different --session-mode before any change.
   const sessionModeConflict = await initSessionModeConflict(opts.sessionMode, detectInstallState());
   if (sessionModeConflict) {
