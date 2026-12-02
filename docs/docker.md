@@ -168,6 +168,9 @@ docker compose up -d
 
 ## Updating
 
+These steps update within the same major version. Coming from 0.9.x, follow
+[Upgrading from 0.9.x to 1.0](#upgrading-from-09x-to-10) instead.
+
 **Docker Run:**
 ```bash
 docker pull ghcr.io/zylos-ai/zylos-core:latest
@@ -185,6 +188,47 @@ docker run -d --name zylos \
 docker compose pull
 docker compose up -d
 ```
+
+## Upgrading from 0.9.x to 1.0
+
+1.0 uses newer database versions than 0.9.x, and replacing the image does not
+migrate them. Do these steps in order:
+
+1. **Recreate the container from the 1.0 image on the same data volume.**
+
+   ```bash
+   docker pull ghcr.io/zylos-ai/zylos-core:latest
+   docker stop zylos && docker rm zylos
+   docker run -d --name zylos \
+     -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
+     -p 3470:3470 \
+     -v zylos-data:/home/zylos/zylos \
+     -v claude-config:/home/zylos/.claude \
+     ghcr.io/zylos-ai/zylos-core:latest
+   ```
+
+   With Compose, replace your `docker-compose.yml` with the 1.0 file
+   (`curl -fsSLO https://raw.githubusercontent.com/zylos-ai/zylos-core/main/docker-compose.yml`),
+   keeping your own settings, then run `docker compose pull && docker compose up -d`.
+
+2. **After the container has started once, migrate the databases.**
+
+   ```bash
+   docker exec zylos zylos upgrade --self --yes
+   ```
+
+   Until this runs, `scheduler` and `c4-dispatcher` crash and restart with
+   `SCHEMA_UPGRADE_REQUIRED`; that is expected. The command uses the package
+   already in the image and only migrates the databases. Afterwards
+   `docker exec zylos pm2 status` should show every service online.
+
+3. **Publish port 3470.** Dashboard listens on 3470 in 1.0; 0.9.x published
+   3456. Use `-p 3470:3470` as above (Compose: `DASHBOARD_PORT`, default
+   3470, replaces `WEB_CONSOLE_PORT`) and open `http://localhost:3470/`.
+
+4. **Do not recreate the container with a 0.9.x image afterwards.** Its
+   startup `zylos init` copies the 0.9.x code back onto the data volume, and
+   those services refuse the migrated databases.
 
 ## Troubleshooting
 

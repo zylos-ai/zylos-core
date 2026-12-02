@@ -38,6 +38,20 @@ describe('Dashboard listen address in the container', () => {
     assert.ok(!(result.stdout + result.stderr).includes('hash'));
   });
 
+  test('replaces the 127.0.0.1 written by zylos init with 0.0.0.0', () => {
+    const result = run(JSON.stringify({ port: 3470, host: '127.0.0.1' }));
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.after), { port: 3470, host: '0.0.0.0' });
+  });
+
+  test('keeps any other host value unchanged', () => {
+    for (const host of ['192.0.2.1', '0.0.0.0']) {
+      const content = JSON.stringify({ port: 3470, host });
+      const result = run(content);
+      assert.equal(result.status, 0);
+      assert.equal(result.after, content);
+    }
+  });
 });
 
 describe('Docker Codex launch arguments', () => {
