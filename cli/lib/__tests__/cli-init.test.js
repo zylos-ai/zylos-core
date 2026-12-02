@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { COMPONENTS_FILE, CONFIG_FILE, SKILLS_DIR, ZYLOS_DIR } from '../config.js';
 import { initCommand } from '../../commands/init.js';
 
@@ -27,7 +28,10 @@ test('init upgrades existing older database data before proceeding and stops on 
   const exitCode = process.exitCode;
   t.after(() => { process.exitCode = exitCode; });
 
-  fs.mkdirSync(SKILLS_DIR, { recursive: true });
+  const driver = path.dirname(createRequire(import.meta.url).resolve('better-sqlite3/package.json'));
+  const ownerDependencies = path.join(SKILLS_DIR, 'comm-bridge', 'node_modules');
+  fs.mkdirSync(ownerDependencies, { recursive: true });
+  fs.symlinkSync(driver, path.join(ownerDependencies, 'better-sqlite3'), 'dir');
   fs.mkdirSync(path.dirname(COMPONENTS_FILE), { recursive: true });
   fs.writeFileSync(COMPONENTS_FILE, '{}');
   const database = path.join(ZYLOS_DIR, 'scheduler', 'scheduler.db');

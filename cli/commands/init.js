@@ -10,6 +10,7 @@ import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning 
 import { finalizeWebConsoleRemoval } from '../lib/web-console-finalize.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { deployUpgradeBootstrap } from '../lib/upgrade-protection.js';
+import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
 import { githubUrl } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
@@ -1732,26 +1733,6 @@ export async function chooseInitRuntime(choose = promptChoice) {
   return SUPPORTED_RUNTIMES[index - 1];
 }
 
-async function initDatabasesNeedUpgrade() {
-  const [{ default: Database }, { planDatabaseMigration }, c4, scheduler] = await Promise.all([
-    import('../../skills/comm-bridge/scripts/sqlite-driver.js'),
-    import('../../skills/comm-bridge/scripts/sqlite-schema.js'),
-    import('../../skills/comm-bridge/scripts/c4-schema.js'),
-    import('../../skills/scheduler/scripts/schema.js'),
-  ]);
-  return [['comm-bridge/c4.db', c4], ['scheduler/scheduler.db', scheduler]].some(([relative, owner]) => {
-    const file = path.join(ZYLOS_DIR, relative);
-    if (!fs.existsSync(file)) return false;
-    const db = new Database(file, { readonly: true, fileMustExist: true });
-    try {
-      const plan = planDatabaseMigration(db, owner, { allowNew: true, strict: false });
-      return !plan.empty && plan.steps.length > 0;
-    } finally {
-      db.close();
-    }
-  });
-}
-
 async function upgradeInitDatabases(options) {
   const { upgradeSelfCore } = await import('./component.js');
   return upgradeSelfCore(options);
@@ -1768,17 +1749,25 @@ export async function initCommand(args, { upgrade = upgradeInitDatabases, withUp
 
   // Read configuration before any write, then reload it if the upgrade changes it.
   let existingConfig = readZylosConfigOrThrow();
-  if (detectInstallState() === 'complete'
-      && !fs.existsSync(path.join(ZYLOS_DIR, '.zylos', 'upgrade', 'active.json'))
-      && await initDatabasesNeedUpgrade()) {
-    const { getCurrentVersion } = await import('../lib/self-upgrade.js');
-    const installed = getCurrentVersion();
-    if (!installed.success) throw new Error(installed.error);
-    if (!await upgrade({ version: installed.version, skipConfirm: true })) {
-      process.exitCode ||= 1;
+  if (detectInstallState() === 'complete' && !fs.existsSync(path.join(CONFIG_DIR, 'upgrade', 'active.json'))) {
+    const { getCurrentVersion, pendingDatabaseMigrations } = await import('../lib/self-upgrade.js');
+    let pending;
+    try {
+      pending = pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot: PACKAGE_ROOT });
+    } catch (cause) {
+      console.error('Error: Database version check failed: ' + upgradeFailureMessage(cause));
+      process.exitCode = 1;
       return;
     }
-    existingConfig = readZylosConfigOrThrow();
+    if (pending.length) {
+      const installed = getCurrentVersion();
+      if (!installed.success) throw new Error(installed.error);
+      if (!await upgrade({ version: installed.version, skipConfirm: true })) {
+        process.exitCode ||= 1;
+        return;
+      }
+      existingConfig = readZylosConfigOrThrow();
+    }
   }
 
   return withUpstream(() => runInit(args, opts, existingConfig));
