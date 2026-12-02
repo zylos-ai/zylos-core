@@ -35,7 +35,7 @@ test('routine router events and cancelled supervisor releases advance cursors wi
   const f = fixture(t, { batchLines: 1 });
   const router = { stream: 'router', file: path.join(f.root, 'router-events.jsonl') };
   const supervisor = { stream: 'supervisor', file: path.join(f.root, 'supervisor-events.jsonl') };
-  const routerLog = line('periodic_failed') + line('deliver');
+  const routerLog = line('periodic_failed') + line('periodic_attempt');
   const supervisorLog = line('reclaim_done') + line('reclaim_cancelled');
   fs.writeFileSync(router.file, routerLog);
   fs.writeFileSync(supervisor.file, supervisorLog);

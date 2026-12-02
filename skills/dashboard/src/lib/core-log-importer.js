@@ -14,7 +14,7 @@ const identity = row => `${row.file_dev}:${row.file_ino}`;
 const sameSnapshot = (a, b) => a && a.dev === b.dev && a.ino === b.ino
   && a.size === b.size && a.mtimeMs === b.mtimeMs;
 const ROUTINE_ROUTER_EVENTS = new Set([
-  'enter_attempt', 'enter_sent', 'input_check', 'deliver', 'periodic_armed',
+  'enter_attempt', 'enter_sent', 'input_check', 'periodic_armed',
   'periodic_attempt', 'periodic_sent', 'periodic_exhausted', 'periodic_disarmed',
 ]);
 const HOOKS = {
