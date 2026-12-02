@@ -1751,13 +1751,13 @@ export async function initCommand(args, { upgrade = upgradeInitDatabases, withUp
   let existingConfig = readZylosConfigOrThrow();
   if (detectInstallState() === 'complete' && !fs.existsSync(path.join(CONFIG_DIR, 'upgrade', 'active.json'))) {
     const { getCurrentVersion, pendingDatabaseMigrations } = await import('../lib/self-upgrade.js');
-    let pending;
+    let pending = [];
     try {
       pending = pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot: PACKAGE_ROOT });
     } catch (cause) {
-      console.error('Error: Database version check failed: ' + upgradeFailureMessage(cause));
-      process.exitCode = 1;
-      return;
+      const installed = getCurrentVersion();
+      const version = installed.success ? installed.version : '"$(zylos --version)"';
+      console.warn(`Warning: Database version check failed: ${upgradeFailureMessage(cause)}. After init repairs the installation, run: zylos upgrade --self --version ${version} --yes`);
     }
     if (pending.length) {
       const installed = getCurrentVersion();
