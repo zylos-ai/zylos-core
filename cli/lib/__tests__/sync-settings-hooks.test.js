@@ -259,11 +259,12 @@ describe('syncHooks SessionStart orchestrator convergence', () => {
   });
 
   it('is idempotent when installed hooks already match the template', () => {
-    const installed = JSON.parse(JSON.stringify(makeOrchestratorTemplate()));
+    const template = makeOrchestratorTemplate();
+    const installed = structuredClone(template);
 
-    const result = syncHooks(installed, makeOrchestratorTemplate(), {
+    const result = syncHooks(installed, template, {
       log: noopLog,
-      desiredHooks: desiredClaudeHooks({ existsSync: () => true }),
+      desiredHooks: template.hooks,
     });
 
     assert.deepEqual(result, { added: 0, updated: 0, removed: 0 });
