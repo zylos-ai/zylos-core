@@ -95,7 +95,7 @@ export function inspectUpgradeSource(input, deps = {}) {
       if(!stat.isDirectory())throw Object.assign(Error('Installed core skill node_modules must be a real directory or absent: '+name),{code:'INVALID_CORE_DEPENDENCIES',dependencyPath});
     } catch(error) {if(error.code!=='ENOENT')throw error;}
   }
-  const firstTakeover = inspectFirstDashboardTakeover(coreDir);
+  const firstTakeover = inspectFirstDashboardTakeover(coreDir,zylosDir);
   const dashboardOwnerManaged = inspectCoreManagesDashboardDb(zylosDir,coreDir,{driverRoot:skillsDir});
   const options = {driverRoot:skillsDir, schemaRoot:path.join(tempDir,'skills'), dashboardOwnerManaged};
   const versions = (deps.probe ?? probeCoreDbVersions)(zylosDir, tempDir, options);

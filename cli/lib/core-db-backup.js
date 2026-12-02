@@ -17,12 +17,14 @@ export function assertDashboardUninstalled(zylosDir) {
     next:'Run zylos uninstall dashboard --yes while retaining its data before retrying the upgrade.'
   });
 }
-export function inspectFirstDashboardTakeover(installedRoot) {
+export function inspectFirstDashboardTakeover(installedRoot, zylosDir) {
   const directory=path.join(installedRoot,'skills/dashboard');
   try {
     const stat=fs.lstatSync(directory);
     if(!stat.isDirectory()) throw Error('Installed Dashboard must be a regular directory');
     fs.accessSync(directory,fs.constants.R_OK);
+    // A new Docker image can ship Dashboard before the mounted instance has it.
+    fs.accessSync(path.join(zylosDir,'.claude/skills/dashboard/src/lib/schema-owner.js'),fs.constants.F_OK);
     return false;
   } catch(error) {
     if(error.code==='ENOENT')return true;
@@ -34,13 +36,12 @@ export function inspectDashboardOwnerManaged(zylosDir, options={}) {
 }
 // Whether Core migrates the Dashboard database. A version at or above the
 // owner-managed baseline is Core's; so is any existing database once the
-// installed Core already ships Dashboard, because the first takeover has run and
-// no ordinary open migrates it any more.
+// installed package ships Dashboard and the instance has the Core schema owner.
 export function inspectCoreManagesDashboardDb(zylosDir, installedRoot, options={}) {
   if(inspectDashboardOwnerManaged(zylosDir,options)) return true;
   try {fs.lstatSync(path.join(zylosDir,'components/dashboard/dashboard.db'));}
   catch(error) {if(error.code==='ENOENT')return false; throw error;}
-  return !inspectFirstDashboardTakeover(installedRoot);
+  return !inspectFirstDashboardTakeover(installedRoot,zylosDir);
 }
 function syncDir(dir){const fd=fs.openSync(dir,'r');try{maintenance.fsyncFd(fd);}finally{fs.closeSync(fd);}}
 function durableJson(file,value){const fd=fs.openSync(file,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');maintenance.fsyncFd(fd);}finally{fs.closeSync(fd);}syncDir(path.dirname(file));}
