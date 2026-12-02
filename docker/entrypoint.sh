@@ -87,7 +87,7 @@ fi
 ok "Workspace ready"
 
 # ── Dashboard listens on all interfaces so the published port reaches it ─────
-# Only when components/dashboard/config.json has no explicit host; the owner's own value is kept.
+# Only when components/dashboard/config.json has no host or zylos init's 127.0.0.1; any other value is kept.
 if ! node /dashboard-host.mjs "${ZYLOS_DIR}/components/dashboard/config.json"; then
   warn "Dashboard host not set; it may be reachable only inside the container."
 fi

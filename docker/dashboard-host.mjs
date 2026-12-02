@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Lets the published Dashboard port reach Dashboard inside the container: sets `host` to 0.0.0.0 in
-// components/dashboard/config.json when the file has no `host` of its own. An owner's value is kept,
+// components/dashboard/config.json when the file has no `host` or has 127.0.0.1 (the value zylos init
+// writes, which the host can never reach inside a container). Any other value is the owner's and is kept,
 // a missing or unreadable file is left alone but reported (exit 1, so the entrypoint warns that the
 // published port may not reach Dashboard), and the file keeps its permissions.
 import fs from 'node:fs';
@@ -29,10 +30,11 @@ if (!config || typeof config !== 'object' || Array.isArray(config)) {
   console.error('Dashboard config is not a JSON object; host unchanged');
   process.exit(1);
 }
-if (Object.hasOwn(config, 'host')) {
+if (Object.hasOwn(config, 'host') && config.host !== '127.0.0.1') {
   console.log(`Dashboard host kept: ${config.host}`);
   process.exit(0);
 }
+const previous = Object.hasOwn(config, 'host') ? config.host : 'unset';
 config.host = '0.0.0.0';
 const mode = fs.statSync(file).mode & 0o777;
 const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
@@ -45,4 +47,4 @@ try {
   console.error(`Dashboard config not written (${error.code ?? error.message}); host unchanged`);
   process.exit(1);
 }
-console.log('Dashboard listens on 0.0.0.0 inside the container');
+console.log(`Dashboard host set: 0.0.0.0 (was ${previous})`);

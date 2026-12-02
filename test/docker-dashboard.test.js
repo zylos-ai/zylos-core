@@ -29,13 +29,18 @@ function run(content, mode = 0o600) {
 }
 
 describe('Dashboard listen address in the container', () => {
-  test('sets 0.0.0.0 when the file has no host, keeping other keys and permissions', () => {
-    const result = run(JSON.stringify({ port: 3470, auth: { enabled: true, password: 'hash' } }), 0o640);
-    assert.equal(result.status, 0);
-    assert.deepEqual(JSON.parse(result.after), { port: 3470, auth: { enabled: true, password: 'hash' }, host: '0.0.0.0' });
-    assert.equal(result.mode, 0o640);
-    assert.deepEqual(result.entries, ['config.json']);
-    assert.ok(!(result.stdout + result.stderr).includes('hash'));
+  test('sets 0.0.0.0 when host is missing or 127.0.0.1 and keeps any other host, other keys and permissions', () => {
+    for (const host of [undefined, '127.0.0.1']) {
+      const result = run(JSON.stringify({ port: 3470, host, auth: { enabled: true, password: 'hash' } }), 0o640);
+      assert.equal(result.status, 0);
+      assert.deepEqual(JSON.parse(result.after), { port: 3470, auth: { enabled: true, password: 'hash' }, host: '0.0.0.0' });
+      assert.equal(result.mode, 0o640);
+      assert.deepEqual(result.entries, ['config.json']);
+      assert.ok(!(result.stdout + result.stderr).includes('hash'));
+    }
+    const content = JSON.stringify({ port: 3470, host: '192.0.2.1' });
+    const kept = run(content);
+    assert.equal(kept.status, 0);
+    assert.equal(kept.after, content);
   });
-
 });
