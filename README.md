@@ -198,12 +198,12 @@ docker run -d --name zylos \
   -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
 
-docker exec -it zylos bash /usr/local/lib/zylos/install.sh
+docker logs -f zylos
 ```
 
-The image provides Node.js, PM2, and system tools. On first start, run the installer inside the container to configure authentication and start services. Zylos, Claude Code, and user settings persist in the home volume. Later starts restore the saved PM2 services.
+The image automatically installs the latest stable Zylos into the home volume. Later starts restore the saved PM2 services. For optional first-time authentication, add `-e CLAUDE_CODE_OAUTH_TOKEN` or `-e ANTHROPIC_API_KEY` before the image name to pass a variable from your shell. You can also authenticate after installation with `docker exec -it zylos zylos init`.
 
-Open `http://localhost:3470/` for Dashboard and use the password shown during installation. To reset it, run `docker exec -it zylos zylos dashboard reset-password`. Upgrade from inside the running container with `docker exec -it zylos zylos upgrade --self`. See the [Docker Deployment Guide](docs/docker.md) for Compose, image updates, and bind mounts.
+Open `http://localhost:3470/` for Dashboard. Set its password with `docker exec -it zylos zylos dashboard reset-password`. Upgrade from inside the running container with `docker exec -it zylos zylos upgrade --self`. See the [Docker Deployment Guide](docs/docker.md) for Compose, authentication, image updates, and bind mounts.
 
 </details>
 

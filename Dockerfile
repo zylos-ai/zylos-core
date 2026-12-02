@@ -5,7 +5,7 @@
 # Run:    docker compose up -d   (see docker-compose.yml)
 #
 # The image supplies the runtime environment. Zylos and agent tools live in
-# the persistent home volume and are installed from inside the container.
+# the persistent home volume and are installed when it is first used.
 # ────────────────────────────────────────────────────────────────────────────
 
 FROM node:24.23.0-slim
@@ -45,7 +45,7 @@ RUN umask 077 \
     && mkdir -p /home/zylos/zylos/components/dashboard \
     && printf '%s\n' '{"host": "0.0.0.0"}' > /home/zylos/zylos/components/dashboard/config.json
 
-COPY --chmod=755 scripts/install.sh /usr/local/lib/zylos/install.sh
+COPY --chmod=755 scripts/install.sh docker/start.sh /usr/local/lib/zylos/
 
 # ── Ports ─────────────────────────────────────────────────────────────────────
 # Dashboard (zylos-dashboard service, default 3470)
@@ -53,4 +53,4 @@ EXPOSE 3470
 # Caddy / reverse proxy (optional, enabled via .env)
 EXPOSE 8080
 
-ENTRYPOINT ["pm2", "resurrect", "--no-daemon"]
+ENTRYPOINT ["/usr/local/lib/zylos/start.sh"]

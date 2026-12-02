@@ -1,9 +1,7 @@
 # ────────────────────────────────────────────────────────────────────────────
 # Zylos — Docker Compose
 #
-# First installation:
-#   1. docker compose up -d
-#   2. docker compose exec -it zylos bash /usr/local/lib/zylos/install.sh
+# First installation: docker compose up -d, then docker compose logs -f
 #
 # Later starts restore the saved PM2 services from the home volume.
 # ────────────────────────────────────────────────────────────────────────────
@@ -17,6 +15,9 @@ services:
 
     environment:
       TZ: ${TZ:-UTC}
+      # Optional credentials for first-time automatic installation.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
     # ── Ports ────────────────────────────────────────────────────────────────
     ports:

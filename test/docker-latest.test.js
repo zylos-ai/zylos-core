@@ -64,5 +64,8 @@ test('publishes the runtime image only for the highest stable tag with runtime i
   release('v1.0.3', 'Dockerfile', 'FROM node:24.23.0-slim\n');
   assert.equal(publishes('v1.0.3'), true);
   assert.equal(publishes('v1.0.2'), false);
+
+  release('v1.0.4', 'docker/start.sh', '#!/bin/sh\n');
+  assert.equal(publishes('v1.0.4'), true);
   assert.equal(shouldPublishDockerImage('refs/heads/main', root), false);
 });

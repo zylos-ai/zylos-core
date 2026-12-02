@@ -4,7 +4,7 @@ The Docker image provides Node.js, PM2, and system tools. A single named volume
 mounted at `/home/zylos` stores Zylos, Claude Code, credentials, settings,
 workspace data, and the saved PM2 process list.
 
-## Install with Docker Compose
+## Start with Docker Compose
 
 Download the Compose file and start the container.
 
@@ -12,27 +12,36 @@ Download the Compose file and start the container.
 mkdir zylos && cd zylos
 curl -fsSLO https://raw.githubusercontent.com/zylos-ai/zylos-core/main/docker-compose.yml
 docker compose up -d
+docker compose logs -f
 ```
 
-With a fresh volume, PM2 waits for services. Run the host installer inside
-the container and follow its prompts to configure authentication.
+On an empty volume the container automatically installs the latest stable
+Zylos. Allow about a minute for the first start and follow the logs for
+progress. If installation cannot save the PM2 process list, for example when
+the network is unavailable, the container exits and Docker retries it.
+
+You can supply either `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` for
+first-time setup. Installation also works with both variables empty. To
+configure authentication later, run:
 
 ```bash
-docker compose exec -it zylos bash /usr/local/lib/zylos/install.sh
+docker compose exec -it zylos zylos init
 ```
 
-You can pass the same installer flags you use on a host, such as
-`--setup-token`. The installer starts the services and saves their PM2
-process list in the home volume. Manage authentication and channel tokens
-inside the container with the usual Zylos commands or by editing
-`~/zylos/.env`.
+Once installed, manage authentication and channel tokens inside the container.
+Later starts restore the saved PM2 list without importing Compose tokens into
+the workspace. Tokens left in the container environment can still take
+precedence over a saved login when you run Claude Code. After setup, you can
+clear both Compose variables and recreate the container with
+`docker compose up -d` to remove them from new container shells. The home
+volume and its saved configuration stay in place.
+[Claude Code authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)
 
-The installer may report partial completion if configuring PM2 boot
-startup requires `sudo`. You can ignore that specific warning in Docker.
-On later starts, the container runs `pm2 resurrect --no-daemon` and restores
-services from the saved process list.
+Setup may report partial completion if configuring PM2 boot startup requires
+`sudo`. Once PM2 has saved the service list, Docker restores those services
+on later starts.
 
-## Install with Docker Run
+## Start with Docker Run
 
 ```bash
 docker run -d --name zylos \
@@ -41,15 +50,19 @@ docker run -d --name zylos \
   -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
 
-docker exec -it zylos bash /usr/local/lib/zylos/install.sh
+docker logs -f zylos
 ```
+
+For optional first-time authentication, add `-e CLAUDE_CODE_OAUTH_TOKEN`
+or `-e ANTHROPIC_API_KEY` before the image name to pass a variable from your
+shell.
 
 ## Open Dashboard
 
 Open `http://localhost:3470/` to access Dashboard and the Origin conversation.
-The interactive installer prints the Dashboard password once. To set a new
-password, run the following command in your terminal. It prints the new
-password once and signs out existing Dashboard sessions.
+Quiet installation keeps the password out of container logs. Set a password
+from your terminal with the following command. It prints the new password
+once and signs out existing Dashboard sessions.
 
 ```bash
 docker compose exec -it zylos zylos dashboard reset-password
@@ -58,8 +71,8 @@ docker compose exec -it zylos zylos dashboard reset-password
 Docker seeds the Dashboard listen address when it first mounts an empty
 named home volume. If you bind-mount a host directory as the container's
 home, set `"host": "0.0.0.0"` in
-`~/zylos/components/dashboard/config.json` inside that home before installing.
-Preserve any other settings already in the file.
+`~/zylos/components/dashboard/config.json` in that home before starting the
+container. Preserve any other settings already in the file.
 
 ## Upgrade and restart
 
@@ -73,8 +86,8 @@ docker compose exec zylos zylos upgrade --self
 
 Pull a new image when the runtime environment changes, such as for a Node.js
 security update. The highest stable release publishes a new `latest` image
-when the Dockerfile or host installer changed since the previous stable
-release.
+when the Dockerfile, container startup script, or host installer changed
+since the previous stable release.
 
 ```bash
 docker compose pull
@@ -99,4 +112,4 @@ docker compose logs -f
 ```
 
 On Synology NAS, import the Compose file with **Container Manager** →
-**Project**, then use the container terminal to run the same installer.
+**Project**, then follow the container logs until setup finishes.
