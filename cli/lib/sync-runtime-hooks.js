@@ -30,6 +30,7 @@ import {
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 
+// Remove retired hook paths only after the minimum supported upgrade version has removed them from settings.
 export const CORE_MANAGED_HOOKS = new Set([
   'skills/activity-monitor/scripts/context-monitor.js',
   'skills/activity-monitor/scripts/hook-activity.js',
