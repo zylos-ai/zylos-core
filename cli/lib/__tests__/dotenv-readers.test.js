@@ -50,7 +50,6 @@ for (const deployed of [false, true]) test(`PM2 template reads dotenv from an is
   fs.symlinkSync(fileURLToPath(new URL('../../zylos.js', import.meta.url)), path.join(bin, 'zylos'));
   fs.writeFileSync(path.join(root, '.env'), [
     'SYSTEM_PATH=/obsolete', `export SYSTEM_PATH="${bin}:/fixture/saved" # comment`,
-    'CLAUDE_BYPASS_PERMISSIONS=true', 'export CLAUDE_BYPASS_PERMISSIONS="false" # comment',
     "export CODEX_BYPASS_PERMISSIONS='false' # comment",
   ].join('\n'));
   const before = { ZYLOS_DIR: process.env.ZYLOS_DIR, PATH: process.env.PATH, ZYLOS_PACKAGE_ROOT: process.env.ZYLOS_PACKAGE_ROOT };
@@ -76,7 +75,6 @@ for (const deployed of [false, true]) test(`PM2 template reads dotenv from an is
     delete require.cache[template];
     const { apps } = require(template);
     const monitor = apps.find(app => app.name === 'activity-monitor');
-    assert.equal(monitor.env.CLAUDE_BYPASS_PERMISSIONS, 'false');
     assert.equal(monitor.env.CODEX_BYPASS_PERMISSIONS, 'false');
     assert.equal(monitor.env.PATH.split(':').includes('/fixture/saved'), true);
     assert.equal(monitor.env.PATH.includes('/obsolete'), false);

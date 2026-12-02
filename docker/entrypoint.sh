@@ -5,9 +5,8 @@
 # 1. Validates required auth environment variables
 # 2. Runs zylos init (creates/updates .env and workspace — every startup)
 # 3. Passes through channel env vars to .env
-# 4. Starts PM2 services
-# 5. Starts Claude Code inside a persistent tmux session
-# 6. Keeps container alive via PM2 --no-daemon
+# 4. Starts PM2 services; the activity monitor starts the agent sessions
+# 5. Keeps container alive via PM2 --no-daemon
 # ────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -21,7 +20,7 @@ warn()  { echo -e "\033[1;33m[zylos]\033[0m $*"; }
 error() { echo -e "\033[0;31m[zylos]\033[0m $*" >&2; }
 step()  { echo -e "\033[0;36m[zylos]\033[0m ── Step $1/$TOTAL_STEPS: $2"; }
 
-TOTAL_STEPS=4
+TOTAL_STEPS=3
 ZYLOS_VERSION="$(zylos --version 2>/dev/null || echo 'dev')"
 
 echo ""
@@ -112,11 +111,10 @@ upsert_env() {
 upsert_env "TELEGRAM_BOT_TOKEN" "${TELEGRAM_BOT_TOKEN:-}"
 upsert_env "LARK_APP_ID" "${LARK_APP_ID:-}"
 upsert_env "LARK_APP_SECRET" "${LARK_APP_SECRET:-}"
-upsert_env "CLAUDE_BYPASS_PERMISSIONS" "${CLAUDE_BYPASS_PERMISSIONS:-true}"
 upsert_env "CODEX_BYPASS_PERMISSIONS" "${CODEX_BYPASS_PERMISSIONS:-true}"
-# Codex API credentials — persist to .env so the tmux session (which sources
-# .env) and PM2 services (which read .env via ecosystem config) can find them
-# on subsequent restarts without relying on Docker's environment re-injection.
+# Codex API credentials — persist to .env so runtime processes that read them
+# there can find them on subsequent restarts without relying on Docker's
+# environment re-injection.
 upsert_env "OPENAI_API_KEY" "${OPENAI_API_KEY:-}"
 upsert_env "CODEX_API_KEY" "${CODEX_API_KEY:-}"
 
@@ -124,14 +122,13 @@ upsert_env "CODEX_API_KEY" "${CODEX_API_KEY:-}"
 upsert_env "SYSTEM_PATH" "${PATH}"
 
 # ── Graceful shutdown ─────────────────────────────────────────────────────────
-# docker stop sends SIGTERM to PID 1 (this script). Clean up tmux + PM2.
+# docker stop sends SIGTERM to PID 1 (this script). Stop PM2; the agent tmux
+# sessions end with the container.
 SHUTTING_DOWN=false
 cleanup() {
   [ "${SHUTTING_DOWN}" = true ] && return
   SHUTTING_DOWN=true
   info "Shutting down..."
-  tmux kill-session -t claude-main 2>/dev/null || true
-  tmux kill-session -t codex-main 2>/dev/null || true
   pm2 kill 2>/dev/null || true
   # Kill the PM2 --no-daemon process directly in case pm2 kill didn't stop it
   [ -n "${PM2_PID:-}" ] && kill "${PM2_PID}" 2>/dev/null || true
@@ -144,52 +141,7 @@ step 3 "Starting services..."
 pm2 start "${ZYLOS_DIR}/pm2/ecosystem.config.cjs" --no-daemon &
 PM2_PID=$!
 
-# Give PM2 a moment to spin up core services before starting Claude
-sleep 3
 ok "Services started"
-
-# ── Step 4: Start the configured agent runtime in tmux ───────────────────────
-# Determine runtime: ZYLOS_RUNTIME env var always wins; fall back to config.json.
-if [ -z "${ZYLOS_RUNTIME:-}" ]; then
-  export ZYLOS_DIR
-  ZYLOS_RUNTIME=$(node --input-type=module -e "
-    import { pathToFileURL } from 'node:url';
-    const readerPath = process.env.ZYLOS_DIR + '/.claude/skills/comm-bridge/scripts/local-config.js';
-    const { readZylosConfigOrThrow } = await import(pathToFileURL(readerPath).href);
-    const config = readZylosConfigOrThrow();
-    process.stdout.write(config.runtime || 'claude');
-  ")
-fi
-
-step 4 "Starting ${ZYLOS_RUNTIME} agent..."
-
-if [ "${ZYLOS_RUNTIME}" = "codex" ]; then
-  # Kill any stale Codex session
-  tmux kill-session -t codex-main 2>/dev/null || true
-
-  CODEX_ARGS="-c tools.experimental_request_user_input.enabled=false -c features.goals=false -c features.apps=false"
-  if [ "${CODEX_BYPASS_PERMISSIONS:-true}" = "true" ]; then
-    CODEX_ARGS="${CODEX_ARGS} --dangerously-bypass-approvals-and-sandbox"
-  fi
-
-  env -u ZYLOS_RUN_ID -u ZYLOS_MODEL_CONFIG -u ZYLOS_SESSION_GROUP tmux new-session -d -s codex-main -x 220 -y 50 \
-    "cd ${ZYLOS_DIR} && source ${ENV_FILE} 2>/dev/null; exec codex ${CODEX_ARGS}"
-
-  ok "Codex session started"
-else
-  # Kill any stale Claude session
-  tmux kill-session -t claude-main 2>/dev/null || true
-
-  CLAUDE_ARGS="--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode,Artifact,ReportFindings,Workflow"
-  if [ "${CLAUDE_BYPASS_PERMISSIONS:-true}" = "true" ]; then
-    CLAUDE_ARGS="${CLAUDE_ARGS} --dangerously-skip-permissions"
-  fi
-
-  env -u ZYLOS_RUN_ID -u ZYLOS_MODEL_CONFIG -u ZYLOS_SESSION_GROUP tmux new-session -d -s claude-main -x 220 -y 50 \
-    "cd ${ZYLOS_DIR} && source ${ENV_FILE} 2>/dev/null; exec claude ${CLAUDE_ARGS}"
-
-  ok "Claude Code session started"
-fi
 
 # ── All done ──────────────────────────────────────────────────────────────────
 echo ""
@@ -199,6 +151,7 @@ info "=========================================="
 echo ""
 info "Dashboard: http://localhost:${DASHBOARD_PORT:-3470}/"
 info "Set or reset the password: docker exec -it <container> zylos dashboard reset-password"
+info "Use 'docker exec -it <container> zylos attach' to enter the agent session."
 info "Use 'docker exec <container> pm2 list' to check services."
 info "Monitoring PM2..."
 while kill -0 "${PM2_PID}" 2>/dev/null; do

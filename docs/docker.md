@@ -84,7 +84,7 @@ On every start, the entrypoint:
 1. Validates that an auth token is set
 2. Runs `zylos init --yes` to create/update the workspace, `.env`, and configure auth
 3. Passes through any channel tokens (Telegram, Lark) to `.env`
-4. Starts PM2 services and Claude Code in a tmux session
+4. Starts PM2 services; the activity monitor then starts the agent sessions in tmux
 
 Running `zylos init` on every startup ensures that template files (skills, PM2 config) stay in sync when the Docker image is updated. It also retries Web Console removal: old code is moved to `.backup`, generated routing and password lines are removed, and the upload limit is renamed to `DASHBOARD_MAX_UPLOAD_MB`. Historical conversations and media remain intact.
 
@@ -92,14 +92,20 @@ Running `zylos init` on every startup ensures that template files (skills, PM2 c
 
 ```
 docker container: zylos
-├── tmux session: claude-main (or codex-main)  ← AI agent loop (runtime-dependent)
-└── PM2 services
-    ├── scheduler                   ← cron / heartbeat
-    ├── c4-dispatcher               ← message routing bridge
-    ├── activity-monitor            ← liveness / state tracking
-    ├── caddy (optional)            ← reverse proxy (port 8080)
-    └── channel adapters            ← telegram, lark, etc.
+├── PM2 services
+│   ├── activity-monitor            ← starts and supervises the agent sessions
+│   ├── c4-dispatcher               ← message routing bridge
+│   ├── scheduler                   ← cron / heartbeat
+│   ├── zylos-dashboard             ← Dashboard (port 3470)
+│   ├── caddy (optional)            ← reverse proxy (port 8080)
+│   └── channel adapters            ← telegram, lark, etc.
+└── tmux sessions (started by activity-monitor)
+    ├── zylos-group-origin          ← Origin: alerts, scheduled work, internal messages
+    └── zylos-group-<group>         ← one per conversation (multi-session mode only)
 ```
+
+`zylos session-mode` shows or switches the mode: multi-session (the default for a
+new workspace) or single-session, where only Origin runs.
 
 ## Persistent Data
 
@@ -136,7 +142,6 @@ explicitly.
 | Variable | Default | Description |
 |---|---|---|
 | `TZ` | `UTC` | Timezone for scheduler (IANA format, e.g. `Asia/Singapore`) |
-| `CLAUDE_BYPASS_PERMISSIONS` | `true` | Run Claude with `--dangerously-skip-permissions` |
 | `TELEGRAM_BOT_TOKEN` | — | Telegram channel token |
 | `LARK_APP_ID` / `LARK_APP_SECRET` | — | Lark/Feishu app credentials |
 | `DASHBOARD_PORT` | `3470` | Host port mapped to Dashboard's container port 3470 |
@@ -188,11 +193,14 @@ docker compose up -d
 
 ## Troubleshooting
 
-### Claude Code not starting
+### Agent not starting
 
 ```bash
-# Check tmux session
-docker exec -it zylos tmux attach -t claude-main   # or codex-main for Codex runtime
+# Enter the Origin session (detach with Ctrl+B d)
+docker exec -it zylos zylos attach
+
+# Session status
+docker exec zylos zylos status
 
 # Check Claude auth
 docker exec -it zylos claude auth status

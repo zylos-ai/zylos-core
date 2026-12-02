@@ -52,10 +52,8 @@ const ENHANCED_PATH = [...new Set([
   ...(process.env.PATH || '').split(':').filter(Boolean),
 ])].join(':');
 
-// Passed through to the activity monitor environment. CLAUDE_BYPASS_PERMISSIONS is
-// read only by the Docker entrypoint; native installs always start Claude without
-// permission prompts. CODEX_BYPASS_PERMISSIONS sets the Codex project permission defaults.
-const CLAUDE_BYPASS_PERMISSIONS = readEnvValue('CLAUDE_BYPASS_PERMISSIONS', 'true');
+// Passed through to the activity monitor environment. CODEX_BYPASS_PERMISSIONS sets
+// the Codex project permission defaults.
 const CODEX_BYPASS_PERMISSIONS = readEnvValue('CODEX_BYPASS_PERMISSIONS', 'true');
 
 // Resolve the zylos package root so deployed skills can import CLI modules.
@@ -252,8 +250,6 @@ module.exports = {
       env: {
         PATH: ENHANCED_PATH,
         NODE_ENV: 'production',
-        // Native installs read only CODEX_BYPASS_PERMISSIONS; see the note above.
-        CLAUDE_BYPASS_PERMISSIONS,
         CODEX_BYPASS_PERMISSIONS,
         ...(ZYLOS_PACKAGE_ROOT ? { ZYLOS_PACKAGE_ROOT } : {}),
       },

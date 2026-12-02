@@ -77,29 +77,3 @@ test('installed read-only consumers work without Core, never invoke npm, and ret
     assert.equal(fs.readFileSync(fx.count, 'utf8'), '');
   }
 });
-
-test('Docker F1 fallback executes local reader without Core or npm and preserves environment priority', t => {
-  const fx = fixture(t);
-  fs.unlinkSync(path.join(fx.bin, 'npm'));
-  const source = fs.readFileSync(path.join(packageRoot, 'docker/entrypoint.sh'), 'utf8');
-  const branch = source.match(/if \[ -z "\$\{ZYLOS_RUNTIME:-\}" \]; then\n  export ZYLOS_DIR\n[\s\S]*?\nfi/);
-  assert.ok(branch, 'actual runtime fallback branch must be present');
-  const run = env => spawnSync('/bin/bash', ['-c', 'set -e\n' + branch[0] + '\nprintf "%s" "$ZYLOS_RUNTIME"'], {
-    env: { ...fx.env, ...env }, encoding: 'utf8', timeout: 10000,
-  });
-  for (const [config, runtime] of [[null, 'claude'], [{}, 'claude'], [{ runtime: 'codex' }, 'codex']]) {
-    fs.rmSync(fx.file, { force: true });
-    if (config !== null) fs.writeFileSync(fx.file, JSON.stringify(config));
-    const result = run({});
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, runtime);
-  }
-  fs.writeFileSync(fx.file, '{');
-  const bad = run({});
-  assert.notEqual(bad.status, 0);
-  assert.match(bad.stderr, /CONFIG_UNREADABLE/);
-  const override = run({ ZYLOS_RUNTIME: 'codex' });
-  assert.equal(override.status, 0, override.stderr);
-  assert.equal(override.stdout, 'codex');
-  assert.equal(fs.readFileSync(fx.count, 'utf8'), '');
-});
