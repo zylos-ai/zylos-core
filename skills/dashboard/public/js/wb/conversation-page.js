@@ -91,9 +91,10 @@ export function mountConversationPage({
     fittedHeight = null;
   // The live activity area (created on first use) and the clock tick that keeps its running times current.
   let liveArea = null, liveItem = null;
-  // Long messages and runs of side messages fold (conversation-folds.js). AI replies newer than `liveFrom`, the latest
-  // message when the history opened, arrived while the owner looked and show whole until the conversation is left.
-  let liveFrom = null;
+  // Long messages and runs of side messages fold (conversation-folds.js). AI replies newer than `liveFrom` show whole
+  // until the conversation is left: those still unread when the history opened, and those that arrived while the owner
+  // looked. `left` marks a conversation the phone went back from, which is shown afresh when opened again.
+  let liveFrom = null, left = false;
   const openRuns = new Set(), runRows = new Map(), cards = new Map();
   let foldedInRun = new Map();
   let settleTimer = null;
@@ -1019,6 +1020,7 @@ export function mountConversationPage({
     }
     closeRowMenu(false);
     page.classList.toggle('conversation-detail-open', open);
+    if (!open && wasOpen) left = true;
     if (!open) quickConfig?.close();
     closeConversationMenu(false);
     syncMobileFocus();
@@ -1374,7 +1376,8 @@ export function mountConversationPage({
     });
     if (row.quote) content.prepend(quoteBlock(row.quote, s));
     // A long message folds by kind: two lines beside the owner's exchange, twelve for the owner's messages and the AI's
-    // replies, except an AI reply that arrived while the conversation was shown (Howard, Dashboard 2026-11-29).
+    // replies, except an AI reply still unread when the conversation was opened or that arrived while it was shown
+    // (Howard, Dashboard 2026-11-29 and 2026-12-02).
     const side = sideRow(row, s);
     if (side) article.classList.add('conversation-side');
     const live = !side && row.direction === 'out' && liveFrom !== null && laterThan(row.id, liveFrom);
@@ -1818,8 +1821,15 @@ export function mountConversationPage({
       ids = new Set();
     const openedTimeline = s.historyLoaded && s.timelineRevision !== timelineRevision;
     if (openedTimeline) {
-      // A newly opened history: what is already there folds, AI replies shown whole since the last visit included.
-      liveFrom = s.messages.length ? String(s.messages[s.messages.length - 1].id) : '0';
+      // A newly opened history: what the owner has read folds, AI replies shown whole on the last visit included; what is
+      // still unread shows whole for this visit (Howard, Dashboard 2026-12-02). Reading starts as soon as a message's
+      // start is on screen, so the read position is taken here, once, rather than folding a reply as it is read.
+      const latest = s.messages.length ? String(s.messages[s.messages.length - 1].id) : '0';
+      const unread = s.tab === 'mine' && s.unreadCount > 0 && Number.isSafeInteger(s.readUpTo);
+      const from = unread && laterThan(latest, s.readUpTo) ? String(s.readUpTo) : latest;
+      // Read again while shown (a jump, or the open conversation chosen again): what showed whole stays whole.
+      liveFrom = liveFrom === null || left || !laterThan(from, liveFrom) ? from : liveFrom;
+      left = false;
       for (const [id, record] of messages) {
         if (!record.live) continue;
         record.resource?.destroy?.();
