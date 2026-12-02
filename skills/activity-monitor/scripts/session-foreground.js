@@ -1,9 +1,6 @@
-#!/usr/bin/env node
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isMainModule } from './is-main-module.js';
 import { bootstrapScope } from './bootstrap-scope.js';
 import { isSubsession, readBootstrapIdentity } from './bootstrap-identity.js';
 
@@ -44,24 +41,4 @@ export async function handleSessionForeground(payload, {
   };
   atomicWriteJson(FOREGROUND_SESSION_FILE, record);
   return record;
-}
-
-function runCli() {
-  let input = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    input += chunk;
-  });
-  process.stdin.on('end', async () => {
-    try {
-      const payload = JSON.parse(input || '{}');
-      await handleSessionForeground(payload);
-    } catch {
-      // Best-effort.
-    }
-  });
-}
-
-if (isMainModule(import.meta.url)) {
-  runCli();
 }

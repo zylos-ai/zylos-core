@@ -1,11 +1,9 @@
-import { removeOwnedTree } from '../../../comm-bridge/scripts/remove-owned-tree.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 
 const DEFAULT_LOCK_TIMEOUT_MS = 2_000;
-const DEFAULT_STALE_LOCK_MS = 10_000;
 const DEFAULT_RETRY_MS = 20;
 
 export class ConfigMutationError extends Error {
@@ -18,49 +16,6 @@ export class ConfigMutationError extends Error {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isProcessAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
-
-async function readLockOwner(lockPath) {
-  try {
-    const value = JSON.parse(await fs.promises.readFile(path.join(lockPath, 'owner.json'), 'utf8'));
-    return value && typeof value === 'object' ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-async function recoverLegacyStaleLock(lockPath, staleLockMs, now = Date.now()) {
-  let stat;
-  try {
-    stat = await fs.promises.lstat(lockPath);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return true;
-    throw error;
-  }
-  if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-  if (now - stat.mtimeMs < staleLockMs) return false;
-  const owner = await readLockOwner(lockPath);
-  if (owner && isProcessAlive(Number(owner.pid))) return false;
-  const quarantinePath = `${lockPath}.stale-${crypto.randomBytes(12).toString('hex')}`;
-  try {
-    await fs.promises.rename(lockPath, quarantinePath);
-    const root = await fs.promises.realpath(path.dirname(lockPath));
-    removeOwnedTree(root, path.join(root, path.basename(quarantinePath)));
-    return true;
-  } catch (error) {
-    if (error?.code === 'ENOENT') return true;
-    return false;
-  }
 }
 
 function sqliteBusy(error) {
@@ -89,10 +44,8 @@ async function ensurePrivateLockDatabase(lockPath) {
 }
 
 async function acquireLock(configPath, options) {
-  const legacyLockPath = `${configPath}.lock`;
   const lockPath = `${configPath}.lock.sqlite`;
   const timeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
-  const staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
   const retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   const deadline = Date.now() + timeoutMs;
   await fs.promises.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
@@ -108,25 +61,10 @@ async function acquireLock(configPath, options) {
       database = new Database(lockPath, { timeout: 0 });
       database.pragma('busy_timeout = 0');
       database.exec('BEGIN IMMEDIATE');
-      const legacyExists = await fs.promises.lstat(legacyLockPath).then(() => true).catch((error) => {
-        if (error?.code === 'ENOENT') return false;
-        throw error;
-      });
-      if (legacyExists && !await recoverLegacyStaleLock(legacyLockPath, staleLockMs)) {
-        database.exec('ROLLBACK');
-        database.close();
-        database = null;
-        if (Date.now() >= deadline) {
-          throw new ConfigMutationError('lock_timeout', `Timed out waiting for legacy config lock: ${configPath}`);
-        }
-        await delay(Math.min(retryMs, Math.max(1, deadline - Date.now())));
-        continue;
-      }
       return { database };
     } catch (error) {
       try { if (database?.inTransaction) database.exec('ROLLBACK'); } catch {}
       try { database?.close(); } catch {}
-      if (error instanceof ConfigMutationError) throw error;
       if (!sqliteBusy(error)) {
         throw new ConfigMutationError('lock_failed', `Failed to acquire config lock: ${error.message}`, error);
       }

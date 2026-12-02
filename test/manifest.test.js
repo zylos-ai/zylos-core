@@ -62,7 +62,6 @@ describe('saveMergeBaseline', () => {
 
     assert.equal(loadManifest(component).files['a.js'], manifest.files['a.js']);
     assert.equal(getOriginalContent(component, 'a.js'), 'new-content');
-    assert.equal(fs.existsSync(path.join(component, '.zylos', 'originals.bak')), false);
   });
 
   test('originals staging failure leaves the live baseline pair untouched', () => {

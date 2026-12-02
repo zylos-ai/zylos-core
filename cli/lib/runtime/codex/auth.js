@@ -192,25 +192,6 @@ export function saveCodexApiKey(apiKey) {
 }
 
 /**
- * Write OPENAI_API_KEY to ~/zylos/.env for runtime processes that still read it there.
- * @param {string} apiKey - The OpenAI API key (sk-...)
- * @returns {boolean}
- */
-export function saveCodexApiKeyToEnv(apiKey) {
-  const envPath = path.join(ZYLOS_DIR, '.env');
-  try {
-    let content = '';
-    try { content = fs.readFileSync(envPath, 'utf8'); } catch {}
-    content = upsertEnvValue(content, 'OPENAI_API_KEY', apiKey, 'OpenAI API key for Codex (set by zylos init)');
-    writeEnvFile(envPath, content);
-    process.env.OPENAI_API_KEY = apiKey;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Set OPENAI_BASE_URL in process.env for the current process.
  * @param {string} baseUrl
  * @returns {boolean}

@@ -40,7 +40,6 @@ import {
   buildInstructionFile,
 } from '../lib/runtime/instruction-builder.js';
 import { deployManifestTemplate } from '../lib/runtime/tmux-env.js';
-import { runMigrations } from '../lib/migrate.js';
 import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
 import { runtimeHooksReady } from './runtime.js';
 import { installGlobalPackage, isValidBaseUrl, credentialFilePermissionWarnings } from '../lib/runtime-setup.js';
@@ -1914,7 +1913,7 @@ export async function initCommand(args) {
   }
   const sessionModeUpdate = initSessionModeUpdate(installState, opts.sessionMode, { keyPresent: sessionModeKeyPresent });
   if (sessionModeUpdate) updateZylosConfigLocked(sessionModeUpdate);
-  await runMigrations({ zylosDir: ZYLOS_DIR, templatesDir: TEMPLATES_SRC });
+  await ensureNewSessionThresholdDefaults();
   try { await deployTemplates({ freshInstall: installState === 'fresh' }); }
   catch (error) { preparation.failed.push({ item: 'templates', message: error.message }); }
   await prepareInitRuntimeAssets({ result: preparation, runtimes: preparedRuntimes });

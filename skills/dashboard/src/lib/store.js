@@ -941,25 +941,6 @@ export class Store {
     return row.total;
   }
 
-  aggregateCacheRate({ since, until, sessionId } = {}) {
-    const { clause, params } = this._metricBoundsWhere({ since, until, sessionId });
-    const sql = `
-      SELECT COALESCE(SUM(cache_read), 0) AS cache_read,
-             COALESCE(SUM(total_input), 0) AS total_input
-      FROM (
-        SELECT json_extract(dimensions, '$.cache_read') AS cache_read,
-               metric_value AS total_input
-        FROM metric_points WHERE metric_name = 'api_request_tokens'${clause}
-        UNION ALL
-        SELECT json_extract(dimensions, '$.cache_read') AS cache_read,
-               metric_value AS total_input
-        FROM metric_points WHERE metric_name = 'usage_event'${clause}
-      )`;
-    const row = this.db.prepare(sql).get(params);
-    if (!row || row.total_input === 0) return null;
-    return row.cache_read / row.total_input;
-  }
-
   getProjectDistribution({ since, until, toolWeights = {} } = {}) {
     const s = since || '1970-01-01T00:00:00Z';
     const u = until || '2099-12-31T23:59:59Z';

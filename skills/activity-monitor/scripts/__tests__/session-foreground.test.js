@@ -27,7 +27,6 @@ describe('session-foreground hook', () => {
   });
   it('writes foreground-session.json from SessionStart input', async () => {
     process.env.ZYLOS_DIR = tmpDir;
-    process.env.SESSION_FOREGROUND_DISABLE_MAIN = '1';
     const modulePath = new URL('../session-foreground.js', import.meta.url);
     const { handleSessionForeground } = await import(`${modulePath.href}?t=${Date.now()}-${Math.random()}`);
 

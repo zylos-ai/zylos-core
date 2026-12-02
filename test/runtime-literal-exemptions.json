@@ -70,16 +70,6 @@
     "reason": "legacy: Handles the fixed pre-group resident session set."
   },
   {
-    "file": "skills/comm-bridge/scripts/runtime-delivery.js",
-    "text": "return readZylosConfigOrThrow().runtime === 'codex' ? 'codex-main' : 'claude-main';",
-    "reason": "legacy: Reads fixed single-session names and identity fields from legacy data."
-  },
-  {
-    "file": "skills/comm-bridge/scripts/runtime-delivery.js",
-    "text": "return { runtime:'claude', session_id:foreground.session_id, claude_pid:foreground.claude_pid };",
-    "reason": "legacy: Reads fixed single-session names and identity fields from legacy data."
-  },
-  {
     "file": "skills/dashboard/src/lib/observer-containment-tmux.js",
     "text": "const target = origin ? origin.tmuxName : runtime === 'codex' ? 'codex-main' : runtime === 'claude' ? 'claude-main' : null;",
     "reason": "legacy: Resolves fixed pre-group tmux session names."

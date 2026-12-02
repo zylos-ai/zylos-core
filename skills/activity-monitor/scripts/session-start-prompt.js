@@ -1,10 +1,8 @@
-#!/usr/bin/env node
 /**
  * Session start hook: enqueues a startup prompt via control queue
- * that tells Claude to resume work or reply to waiting partners.
+ * that tells the agent to resume work or reply to waiting partners.
  *
- * Delivered as a control message so Claude is actively triggered,
- * not just given passive context.
+ * The control queue delivers it as a new turn.
  */
 
 import { execFile } from 'child_process';
@@ -12,7 +10,6 @@ import { promisify } from 'node:util';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { isMainModule } from './is-main-module.js';
 import { bootstrapScope } from './bootstrap-scope.js';
 
 const execFileAsync = promisify(execFile);
@@ -22,64 +19,6 @@ const C4_CONTROL = path.join(ZYLOS_DIR, '.claude/skills/comm-bridge/scripts/c4-c
 const ONBOARDING_PENDING_PATH = path.join(ZYLOS_DIR, '.zylos', 'onboarding-pending');
 const MIGRATION_PROMPT_PATH = path.join(ZYLOS_DIR, 'custom-hooks', 'session-start', '90-migration-prompt.md');
 const DEFAULT_CHILD_TIMEOUT_MS = 2500;
-let diagnosticModule;
-let diagnosticLoadAttempted = false;
-
-async function getDiagnosticModule() {
-  if (!diagnosticLoadAttempted) {
-    diagnosticLoadAttempted = true;
-    try {
-      diagnosticModule = await import('../../comm-bridge/scripts/c4-diagnostic.js');
-    } catch {
-      diagnosticModule = null;
-    }
-  }
-  return diagnosticModule;
-}
-
-async function logHookTimingSafe(name, durationMs) {
-  const module = await getDiagnosticModule();
-  if (module?.logHookTiming) {
-    module.logHookTiming(name, durationMs);
-  }
-}
-
-/**
- * Read stdin JSON to extract the hook event source.
- * SessionStart stdin format: {"type":"event","event":"session_start","session_id":"...","source":"startup|resume|clear|compact"}
- */
-function readStdinSource() {
-  return new Promise((resolve) => {
-    let input = '';
-    let done = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      process.stdin.off('data', onData);
-      process.stdin.off('end', onEnd);
-    };
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      cleanup();
-      resolve(value);
-    };
-    const onData = chunk => { input += chunk; };
-    const onEnd = () => {
-      try {
-        const data = JSON.parse(input || '{}');
-        finish(data.source || null);
-      } catch {
-        finish(null);
-      }
-    };
-    const timer = setTimeout(() => finish(null), 500);
-    timer.unref?.();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', onData);
-    process.stdin.on('end', onEnd);
-  });
-}
-
 export const startupPrompt = handoff => [
   ...(handoff ? ['Continue the unfinished work listed in the supplied handoff.'] : []),
   'If your human partner may be waiting for a reply, use the injected context to decide whether to reply.',
@@ -180,26 +119,4 @@ export async function enqueueStartupPrompt(source, {
   const id = receipt.id ?? receipt.data?.id;
   if (receipt.ok === false || !Number.isSafeInteger(id) || id <= 0) throw new Error('Startup control did not return a valid id');
   return { skipped: false, migration: activePrompt === migrationPrompt, startupControlIds: [id] };
-}
-
-async function main() {
-  const startMs = Date.now();
-  const source = await readStdinSource();
-  const hookName = source
-    ? `session-start-prompt[${source}]`
-    : 'session-start-prompt';
-
-  try {
-    await enqueueStartupPrompt(source);
-  } catch {
-    // Silently fail — session still starts even if enqueue fails
-  } finally {
-    await logHookTimingSafe(hookName, Date.now() - startMs);
-  }
-}
-
-if (isMainModule(import.meta.url)) {
-  main().catch(() => {
-    // Best-effort.
-  });
 }

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Session Start Injection
  *
@@ -9,31 +8,8 @@ import fs from 'fs';
 import { MEMORY_PARTS } from './memory-budget.js';
 export { MEMORY_PARTS } from './memory-budget.js';
 import path from 'path';
-import { isMainModule } from './is-main-module.js';
 import { MEMORY_DIR } from './shared.js';
 import { formatSection } from '../../comm-bridge/scripts/session-format.js';
-
-let diagnosticModule;
-let diagnosticLoadAttempted = false;
-
-async function getDiagnosticModule() {
-  if (!diagnosticLoadAttempted) {
-    diagnosticLoadAttempted = true;
-    try {
-      diagnosticModule = await import('../../comm-bridge/scripts/c4-diagnostic.js');
-    } catch {
-      diagnosticModule = null;
-    }
-  }
-  return diagnosticModule;
-}
-
-async function logHookTimingSafe(name, durationMs) {
-  const module = await getDiagnosticModule();
-  if (module?.logHookTiming) {
-    module.logHookTiming(name, durationMs);
-  }
-}
 
 function readFileSafe(filePath) {
   try {
@@ -70,21 +46,4 @@ export function injectMemory() {
   ];
 
   return `${parts.join('\n\n')}\n`;
-}
-
-async function runCli() {
-  const startMs = Date.now();
-  try {
-    process.stdout.write(injectMemory());
-  } catch (err) {
-    console.error(`session-start-inject error: ${err.message}`);
-  } finally {
-    await logHookTimingSafe('session-start-inject', Date.now() - startMs);
-  }
-}
-
-if (isMainModule(import.meta.url)) {
-  runCli().catch(() => {
-    // Best-effort.
-  });
 }

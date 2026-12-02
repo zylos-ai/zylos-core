@@ -9,7 +9,6 @@ import { renderInstruction } from './runtime/assembler.mjs';
 import { instructionAssetPaths, instructionPaths, instructionTargets, readInstructionFormatVersion, CURRENT_INSTRUCTION_FORMAT_VERSION,
   hasSplitTransactionResidue, activateMigratedSplitInstructions } from './runtime/instruction-builder.js';
 import { USER_INSTRUCTION_FILENAME } from './runtime/shared/instruction-paths.js';
-import { migrateClaudeMdToZylosMd } from './migrate.js';
 import { loadInstructionCatalog, classifyInstructionBaseline, verifyInstructionConservation,
   createMigrationBackup, renderMigrationReport, migrationPromptPath, writeMigrationPrompt } from './instruction-migration.js';
 import { removeLegacyDashboardHooks } from './upgrade-post-cutoff.js';
@@ -29,8 +28,6 @@ async function readRuntimeOverrides(ctx) {
   const { default: Database } = await import('../../skills/comm-bridge/scripts/sqlite-driver.js');
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 5000 });
   try {
-    // Pre-multi databases have no D10 overrides. Never migrate during preparation.
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_runtime_overrides'").get()) return [];
     const { createStore } = await import('../../skills/comm-bridge/scripts/c4-v2-store.js');
     return createStore(db).listGroupRuntimeOverrides();
   } finally { db.close(); }
@@ -150,18 +147,7 @@ export function prepareUpgradeRuntime(ctx, {
         add('.zylos/instruction-format-version', `${CURRENT_INSTRUCTION_FORMAT_VERSION}\n`);
         clearPendingPrompt();
       } else {
-        // The historical v0.4 migration is safe in scratch and conserves CLAUDE.md.
-        let originalBytes = readRegular(assets.userPath, { optional: true });
-        if (originalBytes === null) {
-          const oldClaude = readRegular(path.join(zylosDir, 'CLAUDE.md'), { optional: true });
-          if (oldClaude !== null) {
-            if (!Buffer.from(oldClaude.toString('utf8')).equals(oldClaude)) throw Error('Legacy CLAUDE.md is not valid UTF-8');
-            fs.writeFileSync(path.join(scratch, 'CLAUDE.md'), oldClaude);
-            migrateClaudeMdToZylosMd({ zylosDir: scratch, templatesDir });
-            originalBytes = readRegular(instructionAssetPaths({ zylosDir: scratch }).userPath);
-            add(userRelative, originalBytes);
-          }
-        }
+        const originalBytes = readRegular(assets.userPath, { optional: true });
         let analysis;
         let conservation;
         if (originalBytes !== null) {
@@ -262,10 +248,6 @@ export function prepareUpgradeRuntime(ctx, {
 
     // Dream launches this server in a separate runtime process.
     readRegular(path.join(sourceRoot, 'skills/zylos-memory/scripts/memory-mcp-server.js'));
-    const manifest = '.zylos/runtime-env.manifest';
-    if (readRegular(path.join(zylosDir, manifest), { optional: true }) === null) {
-      add(manifest, readRegular(path.join(templatesDir, 'runtime-env.manifest.example')));
-    }
     return { replacements, runtime, homeDir: path.resolve(homeDir), warnings };
   } finally { removeOwnedTree(path.dirname(scratch), scratch); }
 }

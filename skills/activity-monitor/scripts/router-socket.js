@@ -29,7 +29,7 @@ export function createRouterReply(socket, log = () => {}) {
 }
 
 /** Each connection consumes exactly one line; disconnects do not cancel durable work. */
-export function createSupervisorConnectionHandler({ admission, router, readRun, readMode,
+export function createSupervisorConnectionHandler({ admission, router, readRun,
   onDelivered = () => {}, onDeliveryFailed = () => {}, onHealthEvents = () => {}, isOpen = () => true, log = () => {} } = {}) {
   const pendingRequests = new Set();
   const handler = socket => {
@@ -73,22 +73,15 @@ export function createSupervisorConnectionHandler({ admission, router, readRun, 
           reply({ version: 1, type: 'ack', requestId: request.requestId }); return;
         }
         if (request.type === 'notify_delivered') {
-          if (![1, 2].includes(request.version) || typeof request.requestId !== 'string' || !request.requestId) { reply({ ok: false, code: 'invalid_request' }); return; }
-          if (Object.hasOwn(request, 'controlId') && (request.version !== 2
-              || !Number.isSafeInteger(request.controlId) || request.controlId <= 0
+          if (request.version !== 2 || typeof request.requestId !== 'string' || !request.requestId) { reply({ ok: false, code: 'invalid_request' }); return; }
+          if (Object.hasOwn(request, 'controlId') && (!Number.isSafeInteger(request.controlId) || request.controlId <= 0
               || Object.hasOwn(request, 'conversationId'))) { reply({ ok: false, code: 'invalid_request' }); return; }
-          if (request.version === 2) {
-            if (request.sessionGroup !== null) assertSessionGroup(request.sessionGroup);
-            if (typeof request.runId !== 'string' || !request.runId || typeof request.runtime !== 'string'
-                || !Number.isSafeInteger(request.pastedAt) || request.pastedAt < 0) { reply({ ok: false, code: 'invalid_request' }); return; }
-          }
-          const group = request.version === 2 ? request.sessionGroup : ((await readMode()).mode === 'multi' ? 'origin' : null);
-          const live = await readRun(group);
-          if (live && (request.version === 1 || (live.runId === request.runId && live.runtime === request.runtime))) {
-            if (request.version === 1 || Number.isSafeInteger(request.pastedAt)) {
-              await onDelivered({ ...request, pastedAt: request.version === 1 ? request.deliveredAt : request.pastedAt,
-                sessionGroup: group, runId: live.runId, runtime: live.runtime }, live);
-            }
+          if (request.sessionGroup !== null) assertSessionGroup(request.sessionGroup);
+          if (typeof request.runId !== 'string' || !request.runId || typeof request.runtime !== 'string'
+              || !Number.isSafeInteger(request.pastedAt) || request.pastedAt < 0) { reply({ ok: false, code: 'invalid_request' }); return; }
+          const live = await readRun(request.sessionGroup);
+          if (live?.runId === request.runId && live.runtime === request.runtime) {
+            await onDelivered(request, live);
           } else log('Ignoring stale delivery notification');
           reply({ version: 1, type: 'ack', requestId: request.requestId }); return;
         }

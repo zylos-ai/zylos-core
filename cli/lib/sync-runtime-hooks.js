@@ -31,24 +31,15 @@ import {
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 
 export const CORE_MANAGED_HOOKS = new Set([
-  // Current template hooks. Keep this append-only: when a core hook is retired,
-  // leave its path here so upgrades can still remove stale installed copies.
   'skills/activity-monitor/scripts/context-monitor.js',
   'skills/activity-monitor/scripts/hook-activity.js',
   'skills/activity-monitor/scripts/hook-health.js',
   'skills/activity-monitor/scripts/hook-auth-prompt.js',
   'skills/activity-monitor/scripts/session-start-orchestrator.js',
-  // Retired SessionStart hooks replaced by the orchestrator.
-  'skills/zylos-memory/scripts/session-start-inject.js',
-  'skills/comm-bridge/scripts/c4-session-init.js',
-  'skills/activity-monitor/scripts/session-foreground.js',
-  'skills/activity-monitor/scripts/session-start-prompt.js',
 ]);
 
 export function isCoreManaged(hook, { zylosDir = ZYLOS_DIR } = {}) {
-  // Base key (shard-arg stripped): every --shard variant of a core-managed
-  // script is core-managed, and the retired no-arg orchestrator command keys
-  // to the same path so upgrades sweep it out.
+  // Every shard variant resolves to the same core-managed script.
   if (!hook || hook.type !== 'command') return false;
   const key = hookScriptBaseKey(hook.command);
   return CORE_MANAGED_HOOKS.has(key)

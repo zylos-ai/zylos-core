@@ -152,34 +152,6 @@ export function saveOriginals(componentDir, sourceDir) {
 
 const MANIFEST_TMP = MANIFEST_FILE + '.tmp';
 const ORIGINALS_NEW = ORIGINALS_DIR + '.new';
-const ORIGINALS_LEGACY_BAK = ORIGINALS_DIR + '.bak';
-
-/**
- * Check that a directory of original copies is exactly the generation the
- * manifest describes: same file membership, every hash matching.
- *
- * Deliberately compares manifest ↔ originals ONLY — live installed files
- * never participate. Live files are allowed to carry local modifications
- * (that is why originals exist as a merge base); including them would make
- * any legitimate local edit look like a broken baseline.
- */
-function dirMatchesManifest(dir, manifest) {
-  if (!manifest || !manifest.files) return false;
-  if (!fs.existsSync(dir)) return false;
-  const present = collectFiles(dir, dir).sort();
-  const tracked = Object.keys(manifest.files).sort();
-  if (present.length !== tracked.length) return false;
-  for (let i = 0; i < present.length; i++) {
-    if (present[i] !== tracked[i]) return false;
-  }
-  for (const [relPath, hash] of Object.entries(manifest.files)) {
-    const filePath = path.join(dir, relPath);
-    assertWithinDir(filePath, dir, relPath);
-    if (hashFile(filePath) !== hash) return false;
-  }
-  return true;
-}
-
 /**
  * Recover an interrupted baseline transaction. Idempotent — safe to run any
  * number of times, and safe to re-run if recovery itself is interrupted.
@@ -190,15 +162,8 @@ function dirMatchesManifest(dir, manifest) {
  *   discard all staged artifacts, live pair untouched.
  * - staged originals present, no staged manifest → committed, originals swap
  *   interrupted → roll forward: staged originals become live.
- * - legacy `originals.bak` (pre-transaction staging scheme) → three-state:
- *   live originals exactly match the manifest → committed generation, drop
- *   the backup; else the backup exactly matches the manifest → provably the
- *   right generation, restore it; else neither matches → do NOT guess or
- *   delete either side — throw a recovery error and preserve the site for
- *   manual inspection.
  *
  * @param {string} componentDir - Installed component root directory
- * @throws {Error} legacy-backup state where neither candidate matches the manifest
  */
 export function recoverMergeBaseline(componentDir) {
   if (!fs.lstatSync(componentDir, { throwIfNoEntry: false })) return;
@@ -209,7 +174,6 @@ export function recoverMergeBaseline(componentDir) {
   const originalsDir = path.join(zylosDir, ORIGINALS_DIR);
   const stagedManifest = path.join(zylosDir, MANIFEST_TMP);
   const stagedOriginals = path.join(zylosDir, ORIGINALS_NEW);
-  const legacyBackup = path.join(zylosDir, ORIGINALS_LEGACY_BAK);
 
   if (fs.lstatSync(stagedManifest, { throwIfNoEntry: false })) {
     // Commit never happened — discard staging, live pair is the baseline.
@@ -226,25 +190,6 @@ export function recoverMergeBaseline(componentDir) {
     // Manifest committed but originals swap interrupted — roll forward
     removeOwnedTree(componentDir, originalsDir);
     fs.renameSync(stagedOriginals, originalsDir);
-  }
-
-  if (fs.lstatSync(legacyBackup, { throwIfNoEntry: false })) {
-    const manifest = loadManifest(componentDir);
-    if (dirMatchesManifest(originalsDir, manifest)) {
-      // Live originals are the committed generation — backup is stale
-      removeOwnedTree(componentDir, legacyBackup);
-    } else if (dirMatchesManifest(legacyBackup, manifest)) {
-      // Backup provably matches the live manifest — restore it
-      removeOwnedTree(componentDir, originalsDir);
-      fs.renameSync(legacyBackup, originalsDir);
-    } else {
-      // Neither candidate matches the manifest (disk damage, unknown
-      // history): guessing could "repair" into a different inconsistency.
-      // Preserve the site and surface the state.
-      throw new Error(
-        `baseline recovery: ${ORIGINALS_LEGACY_BAK} present but neither active originals nor the backup match the manifest — manual inspection required in ${zylosDir}`
-      );
-    }
   }
 }
 

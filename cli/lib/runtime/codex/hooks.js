@@ -131,21 +131,8 @@ export function readCodexHooksConfig(filePath) {
     return {};
   }
 
-  if (!Array.isArray(raw)) return raw && typeof raw === 'object' ? raw : {};
-
-  const config = { hooks: {} };
-  for (const entry of raw) {
-    if (!entry?.event || !entry?.command) continue;
-    const event = entry.event;
-    if (!Array.isArray(config.hooks[event])) config.hooks[event] = [];
-    const hook = { type: 'command', command: entry.command };
-    if (entry.timeout != null) hook.timeout = entry.timeout;
-    if (entry.async != null) hook.async = entry.async;
-    const group = { hooks: [hook] };
-    if (entry.matcher != null) group.matcher = entry.matcher;
-    config.hooks[event].push(group);
-  }
-  return config;
+  if (Array.isArray(raw)) throw new Error(`Expected a hooks config object in ${filePath}`);
+  return isSection(raw) ? raw : {};
 }
 
 export function installCoreCodexHook({ zylosDir, dryRun = false, onWrite = () => {} }) {
