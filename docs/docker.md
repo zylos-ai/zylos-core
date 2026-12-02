@@ -214,12 +214,13 @@ migrate them. Do these steps in order:
 2. **After the container has started once, migrate the databases.**
 
    ```bash
-   docker exec zylos zylos upgrade --self --yes
+   docker exec zylos sh -c 'zylos upgrade --self --version "$(zylos --version)" --yes'
    ```
 
    Until this runs, `scheduler` and `c4-dispatcher` crash and restart with
-   `SCHEMA_UPGRADE_REQUIRED`; that is expected. The command uses the package
-   already in the image and only migrates the databases. Afterwards
+   `SCHEMA_UPGRADE_REQUIRED`; that is expected. Pinned to the image's own
+   version, the command uses the package already in the image and only
+   migrates the databases. Afterwards
    `docker exec zylos pm2 status` should show every service online.
 
 3. **Publish port 3470.** Dashboard listens on 3470 in 1.0; 0.9.x published
