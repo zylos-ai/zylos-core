@@ -33,8 +33,10 @@ Later starts restore the saved PM2 list without importing Compose tokens into
 the workspace. Tokens left in the container environment can still take
 precedence over a saved login when you run Claude Code. After setup, you can
 clear both Compose variables and recreate the container with
-`docker compose up -d` to remove them from new container shells. The home
-volume and its saved configuration stay in place.
+`docker compose up -d` to remove them from new container shells. PM2 records
+the first-install values in its saved service list, so restored services
+still inherit those values. By default, Claude sessions launched by Zylos use
+credentials from `~/zylos/.env` and are unaffected by the saved PM2 values.
 [Claude Code authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence)
 
 Setup may report partial completion if configuring PM2 boot startup requires
