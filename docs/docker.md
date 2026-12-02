@@ -59,6 +59,45 @@ For optional first-time authentication, add `-e CLAUDE_CODE_OAUTH_TOKEN`
 or `-e ANTHROPIC_API_KEY` before the image name to pass a variable from your
 shell.
 
+## Use an outbound proxy
+
+If the host needs a proxy to reach the internet, pass the proxy settings to
+the container before its first start. The installer uses curl, npm, and Git,
+which read these environment variables. Add the following to the existing
+`zylos` service, keeping its other settings:
+
+```yaml
+services:
+  zylos:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      HTTP_PROXY: "http://host.docker.internal:7890"
+      HTTPS_PROXY: "http://host.docker.internal:7890"
+      http_proxy: "http://host.docker.internal:7890"
+      https_proxy: "http://host.docker.internal:7890"
+      NO_PROXY: "127.0.0.1,localhost"
+```
+
+For Docker Run, pass the same variables with `-e`.
+
+```bash
+proxy_url=http://host.docker.internal:7890
+docker run -d --name zylos --init --restart unless-stopped -p 3470:3470 -v zylos-home:/home/zylos --add-host=host.docker.internal:host-gateway -e HTTP_PROXY="$proxy_url" -e HTTPS_PROXY="$proxy_url" -e http_proxy="$proxy_url" -e https_proxy="$proxy_url" -e NO_PROXY=127.0.0.1,localhost ghcr.io/zylos-ai/zylos-core:latest
+```
+
+Docker can also inject proxy settings into new containers from the `proxies`
+section of `~/.docker/config.json`.
+[Docker CLI proxy configuration](https://docs.docker.com/engine/cli/proxy/)
+
+Use a proxy address reachable from the container. Inside the container,
+`127.0.0.1` refers to the container itself, so a proxy listening only on the
+host's loopback address is unreachable at that address. Configure the proxy
+to listen on a host Docker bridge address (for example, `172.17.0.1`) or a
+reachable LAN address. On Linux, the `host-gateway` mapping in the examples
+lets you use `host.docker.internal` for the Docker host. The proxy still needs
+to accept connections on the address that name resolves to.
+
 ## Open Dashboard
 
 Open `http://localhost:3470/` to access Dashboard and the Origin conversation.
