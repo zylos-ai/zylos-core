@@ -53,7 +53,10 @@ export class Store {
   // or the first Dashboard takeover; an empty file is built at the current layout.
   checkSchema(schemaOptions) {
     const empty = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get() === undefined;
-    if (empty) { migrateDatabase(this.db, schemaOptions); return; }
+    if (empty) {
+      this.db.transaction(() => migrateDatabase(this.db, schemaOptions))();
+      return;
+    }
     const { currentVersion, targetVersion, needsMigration } = inspectDatabase(this.db);
     if (currentVersion > targetVersion) {
       throw Object.assign(new Error(`Dashboard schema ${currentVersion} is newer than supported ${targetVersion}`), { code: 'SCHEMA_TOO_NEW' });

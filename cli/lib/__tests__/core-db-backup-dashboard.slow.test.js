@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import {legacy as dashboardSchema13} from '../../../skills/dashboard/__tests__/fixtures/dashboard-history.js';
 import {Store} from '../../../skills/dashboard/src/lib/store.js';
 import {TARGET_SCHEMA_VERSION} from '../../../skills/dashboard/src/lib/schema.js';
+import {inspectUpgradeSource} from '../upgrade-entry.js';
 import {createCoreDbSnapshot,runCoreDbWorker,validateSnapshotManifest,probeCoreDbVersions,rehearseCoreDbUpgrade,inspectDashboardOwnerManaged,inspectCoreManagesDashboardDb} from '../core-db-backup.js';
 
 const installed=process.env.CORE_DB_TEST_SKILL || path.resolve('skills/comm-bridge');
@@ -109,6 +110,30 @@ function controlledMigration(t, dashboardOwnerManaged, options) {
   m.durable(path.join(transactionDir,'journal.json'),j);m.marker(root,transactionDir,j);
   return {...f, request:{action:'upgrade-migrate',zylosDir:root,schemaRoot:driverRoot,transactionDir,transactionId:j.transactionId}};
 }
+
+// Upgrade admission with private package/volume paths and a real v13 SQLite
+// database. Run for Dashboard ownership changes; skip service-only changes.
+test('a package with Dashboard treats a legacy volume missing its schema owner as a first takeover', t => {
+  const { root, target, schemaRoot, source } = fixture(t, { realDashboard: true });
+  const prefix = path.join(root, 'prefix');
+  const installedRoot = path.join(prefix, 'lib/node_modules/zylos');
+  fs.mkdirSync(installedRoot, { recursive: true });
+  fs.mkdirSync(path.join(prefix, 'bin'));
+  fs.symlinkSync(schemaRoot, path.join(installedRoot, 'skills'));
+  const version = '1.0.0';
+  for (const directory of [installedRoot, target]) {
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: 'zylos', version }));
+  }
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  dashboardSchema13(source);
+
+  const result = inspectUpgradeSource({
+    schemaVersion: 1, fromVersion: version, zylosDir: root, installedRoot, tempDir: target,
+  });
+  assert.equal(result.firstTakeover, true);
+  assert.equal(result.dashboardOwnerManaged, false);
+  assert.equal(result.databaseVersions.databases.some(row => row.source === 'components/dashboard/dashboard.db'), false);
+});
 
 // A first takeover that could not migrate the standalone database leaves it at
 // 13 under a Core that ships Dashboard. It is Core's from then on: the probe,

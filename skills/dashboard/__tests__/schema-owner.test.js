@@ -39,6 +39,32 @@ test('migration 20 DDL failure rolls back all its changes and version', t => {
   assert.equal(db.prepare('SELECT COUNT(*) n FROM runtime_events').get().n,1);
 });
 
+// Private SQLite only. Run for empty Store initialization or schema changes;
+// skip UI-only edits. No services or child processes.
+test('a failed empty Dashboard initialization rolls back and can be retried', t => {
+  const file = fixture(t);
+  const failure = new Error('conversation high-water lookup failed');
+  assert.throws(() => new Store(file, {
+    conversationHighwater() { throw failure; },
+  }), error => error === failure);
+
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table'").get().count, 0);
+  } finally {
+    db.close();
+  }
+
+  const store = new Store(file);
+  try {
+    const { currentVersion, needsMigration } = owner.inspectSchema(store.db);
+    assert.equal(currentVersion, TARGET_SCHEMA_VERSION);
+    assert.equal(needsMigration, false);
+  } finally {
+    store.close();
+  }
+});
+
 test('supported version missing Store required column is rejected', t => {
   const file=fixture(t);const store=new Store(file);store.close();
   const db=new Database(file);db.exec('ALTER TABLE activity_facts DROP COLUMN project');db.close();
