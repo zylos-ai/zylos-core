@@ -27,6 +27,8 @@
 env TZ
 
 # ── Agent permissions ─────────────────────────────────────────────────────────
+# Only the Docker entrypoint reads CLAUDE_BYPASS_PERMISSIONS; native installs
+# always start Claude without permission prompts, so forwarding it changes nothing.
 # env CLAUDE_BYPASS_PERMISSIONS
 
 # ── Observability (OTel) ──────────────────────────────────────────────────────

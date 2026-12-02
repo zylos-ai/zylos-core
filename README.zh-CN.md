@@ -74,7 +74,7 @@ zylos add telegram
 <details>
 <summary>环境要求和 init 做了什么</summary>
 
-**前置条件：** 一台 Linux 服务器或 Mac，以及 [Claude](https://claude.ai) 订阅、[OpenAI Codex](https://github.com/openai/codex)（Codex CLI v0.129.0 以上，推荐 0.146 以上）或使用 Gemini API key 的 Antigravity 三者之一。缺少 tmux 3.2a+、git、Node.js 20+ 时，安装脚本会自动安装（Node.js 通过 nvm）；macOS 上 tmux 和 git 用 Homebrew 安装，缺少它们时请先装好 [Homebrew](https://brew.sh)。安装后请固定使用同一个 Node.js 版本：全局 npm 包（包括 Zylos）跟安装它的 Node.js 版本绑定。
+**前置条件：** 一台 Linux 服务器或 Mac，以及 [Claude](https://claude.ai) 订阅、[OpenAI Codex](https://github.com/openai/codex)（Codex CLI v0.129.0 以上，推荐 0.146 以上）或使用 Gemini API key 的 Antigravity 三者之一。安装脚本只在缺少时安装 tmux、git、Node.js 20+（Node.js 通过 nvm）。Zylos 需要 tmux 3.2a 及以上，已安装的 tmux 不会被升级；macOS 上 tmux 和 git 用 Homebrew 安装，缺少它们时请先装好 [Homebrew](https://brew.sh)。安装后请固定使用同一个 Node.js 版本：全局 npm 包（包括 Zylos）跟安装它的 Node.js 版本绑定。
 
 Antigravity：`zylos init` 不会询问 Gemini API key。请在环境变量里设置 `GEMINI_API_KEY`，或用 `zylos runtime agy --save-apikey <key>` 保存（写入 `~/zylos/.env`）。
 

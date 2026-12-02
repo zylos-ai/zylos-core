@@ -174,8 +174,8 @@ Service Management:
   status              Show system status
   logs [type]         Show logs (activity|scheduler|caddy|pm2)
   start               Start all services
-  stop                Stop all services
-  restart             Restart all services
+  stop                Stop core services (activity-monitor, scheduler, c4-dispatcher)
+  restart             Restart core services (activity-monitor, scheduler, c4-dispatcher)
 
 Component Management:
   add <target>        Add a component

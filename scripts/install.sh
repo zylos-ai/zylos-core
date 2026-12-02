@@ -126,7 +126,7 @@ detect_os() {
   case "$OS" in
     Linux)  OS="linux" ;;
     Darwin) OS="macos" ;;
-    *)      fail "Unsupported operating system: $OS. Try installing via SSH: claude --ssh user@linux-server" ;;
+    *)      fail "Unsupported operating system: $OS. Log in to a Linux server with ssh (for example: ssh user@linux-server), then run this install script there." ;;
   esac
 
   case "$ARCH" in

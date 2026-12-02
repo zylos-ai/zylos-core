@@ -5,7 +5,7 @@ Zylos can be run inside a Docker container — useful for platforms like Synolog
 ## Prerequisites
 
 - Docker 24+
-- A Claude Code OAuth token **or** Anthropic API key
+- A Claude Code OAuth token or Anthropic API key (Claude runtime), **or** an OpenAI / Codex API key (Codex runtime)
 
 ## Quick Start
 
@@ -122,6 +122,14 @@ Set variables in `docker-compose.yml`, a `.env` file alongside `docker-compose.y
 |---|---|
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code token (Pro/Max subscription) |
 | `ANTHROPIC_API_KEY` | Anthropic API key (usage-based billing) |
+| `OPENAI_API_KEY` | OpenAI API key (Codex runtime) |
+| `CODEX_API_KEY` | Codex API key (Codex runtime) |
+
+When `ZYLOS_RUNTIME` is not set and only `OPENAI_API_KEY` or `CODEX_API_KEY` is
+present (no `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`), the container
+selects the Codex runtime automatically. Otherwise the runtime comes from the
+workspace configuration (Claude by default). Set `ZYLOS_RUNTIME` to choose
+explicitly.
 
 ### Optional
 

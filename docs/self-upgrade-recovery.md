@@ -4,9 +4,10 @@
 its upgrade entry. Supported sources start at 0.9.3; older installations use
 `zylos upgrade --self --branch release/0.9.3` to reach the fixed 0.9.3 bridge
 first. Run `zylos --version` to verify Core 0.9.3, then rerun the original upgrade
-command. Stable 0.9.3 and later sources, including 0.9.4 and 0.9.5, are supported;
-0.9.3 prereleases are not. An already current installation does not download or
-retry an upgrade.
+command. Stable 0.9.3 and later sources, including 0.9.4, 0.9.5 and 0.9.6, are
+supported; 0.9.3 prereleases are not. From 0.9.4–0.9.6, upgrade with
+`zylos upgrade --self --version 1.0.0`. An already current installation does not
+download or retry an upgrade.
 
 ## Terminal and JSON output
 

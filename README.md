@@ -74,7 +74,7 @@ Upgrading from 0.9.x? Follow [the upgrade steps](#upgrading-an-existing-installa
 <details>
 <summary>Requirements and what init does</summary>
 
-**Prerequisites:** a Linux server or Mac, and a [Claude](https://claude.ai) subscription, [OpenAI Codex](https://github.com/openai/codex) (Codex CLI v0.129.0+, 0.146+ recommended) or Antigravity with a Gemini API key. The installer adds tmux 3.2a+, git and Node.js 20+ (through nvm) when they are missing; on macOS it installs tmux and git with Homebrew, so install [Homebrew](https://brew.sh) first if they are missing. Keep one Node.js version after installation: global npm packages, Zylos included, belong to the Node.js version that installed them.
+**Prerequisites:** a Linux server or Mac, and a [Claude](https://claude.ai) subscription, [OpenAI Codex](https://github.com/openai/codex) (Codex CLI v0.129.0+, 0.146+ recommended) or Antigravity with a Gemini API key. The installer adds tmux, git and Node.js 20+ (through nvm) only when they are missing. Zylos needs tmux 3.2a or later, and the installer does not upgrade a tmux that is already installed. On macOS it installs tmux and git with Homebrew, so install [Homebrew](https://brew.sh) first if they are missing. Keep one Node.js version after installation: global npm packages, Zylos included, belong to the Node.js version that installed them.
 
 Antigravity: `zylos init` does not ask for the Gemini API key. Set `GEMINI_API_KEY` in the environment, or save it with `zylos runtime agy --save-apikey <key>` (stored in `~/zylos/.env`).
 
