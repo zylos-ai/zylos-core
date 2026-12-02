@@ -31,6 +31,33 @@ function fixture(t, options = {}) {
   };
 }
 
+test('routine router events and cancelled supervisor releases advance cursors without being stored', async t => {
+  const f = fixture(t, { batchLines: 1 });
+  const router = { stream: 'router', file: path.join(f.root, 'router-events.jsonl') };
+  const supervisor = { stream: 'supervisor', file: path.join(f.root, 'supervisor-events.jsonl') };
+  const routerLog = line('periodic_failed') + line('periodic_attempt');
+  const supervisorLog = line('reclaim_done') + line('reclaim_cancelled');
+  fs.writeFileSync(router.file, routerLog);
+  fs.writeFileSync(supervisor.file, supervisorLog);
+
+  await f.importer.importStream(router);
+  await f.importer.importStream(supervisor);
+
+  const eventTypes = () => f.events().map(event => event.event_type).sort();
+  assert.deepEqual(eventTypes(), ['periodic_failed', 'reclaim_done']);
+  const cursor = stream => f.rows().find(row => row.stream === stream);
+  assert.equal(cursor('router').byte_offset, Buffer.byteLength(routerLog));
+  assert.equal(cursor('supervisor').byte_offset, Buffer.byteLength(supervisorLog));
+
+  const appended = line('periodic_failed');
+  fs.appendFileSync(router.file, appended);
+  await f.importer.importStream(router);
+
+  assert.deepEqual(eventTypes(), ['periodic_failed', 'periodic_failed', 'reclaim_done']);
+  assert.equal(cursor('router').byte_offset, Buffer.byteLength(routerLog + appended));
+  assert.deepEqual(f.diagnostics(), []);
+});
+
 // Real importer/files/SQLite: run for active snapshot invalidation changes;
 // skip unrelated UI. Official runner isolates HOME/ZYLOS_DIR/PM2_HOME/TMPDIR;
 // no services, tmux or children; fixture cleanup closes importer and database.

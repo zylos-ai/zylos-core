@@ -13,6 +13,10 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const identity = row => `${row.file_dev}:${row.file_ino}`;
 const sameSnapshot = (a, b) => a && a.dev === b.dev && a.ino === b.ino
   && a.size === b.size && a.mtimeMs === b.mtimeMs;
+const ROUTINE_ROUTER_EVENTS = new Set([
+  'enter_attempt', 'enter_sent', 'input_check', 'periodic_armed',
+  'periodic_attempt', 'periodic_sent', 'periodic_exhausted', 'periodic_disarmed',
+]);
 const HOOKS = {
   session_start: ['SessionStart', 'session_start', 'session'],
   prompt: ['UserPromptSubmit', 'user_prompt_submit', 'turn'],
@@ -320,6 +324,8 @@ export class CoreLogImporter {
     try { row = JSON.parse(text); } catch { return { warning: 'malformed_line' }; }
     if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isInteger(row.v) || row.v < 1 ||
       !Number.isSafeInteger(row.ts) || row.ts < 0 || Number.isNaN(new Date(row.ts).valueOf())) return { warning: 'invalid_record' };
+    if ((stream === 'router' && ROUTINE_ROUTER_EVENTS.has(row.event)) ||
+      (stream === 'supervisor' && row.event === 'reclaim_cancelled')) return {};
     if (stream === 'children' || stream.startsWith('children:')) return childTranscriptMapping(row);
     const healthEvent = stream.startsWith('events:') && row.type === 'runtime_health';
     const hook = stream.startsWith('events:') && !healthEvent ? HOOKS[row.event] : null;
