@@ -29,6 +29,14 @@ function run(content, mode = 0o600) {
 }
 
 describe('Dashboard listen address in the container', () => {
+  test('first boot prepares a private listen config before init starts Dashboard', () => {
+    const result = run(undefined);
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.after), { host: '0.0.0.0' });
+    assert.equal(result.mode, 0o600);
+    assert.deepEqual(result.entries, ['config.json']);
+  });
+
   test('sets 0.0.0.0 when host is missing or 127.0.0.1 and keeps any other host, other keys and permissions', () => {
     for (const host of [undefined, '127.0.0.1']) {
       const result = run(JSON.stringify({ port: 3470, host, auth: { enabled: true, password: 'hash' } }), 0o640);

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Lets the published Dashboard port reach Dashboard inside the container: sets `host` to 0.0.0.0 in
 // components/dashboard/config.json when the file has no `host` or has 127.0.0.1 (the value zylos init
-// writes, which the host can never reach inside a container). Any other value is the owner's and is kept,
-// a missing or unreadable file is left alone but reported (exit 1, so the entrypoint warns that the
-// published port may not reach Dashboard), and the file keeps its permissions.
+// writes, which the host can never reach inside a container). On first boot seed the
+// host before init provisions auth and starts Dashboard. Keep any custom host
+// and existing file permissions.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,13 +13,16 @@ if (!file) {
   process.exit(2);
 }
 let text;
-try { text = fs.readFileSync(file, 'utf8'); } catch (error) {
-  if (error.code === 'ENOENT') {
-    console.error('Dashboard config not found; host unchanged');
+let mode = 0o600;
+try {
+  text = fs.readFileSync(file, 'utf8');
+  mode = fs.statSync(file).mode & 0o777;
+} catch (error) {
+  if (error.code !== 'ENOENT') {
+    console.error(`Dashboard config unreadable (${error.code ?? error.message}); host unchanged`);
     process.exit(1);
   }
-  console.error(`Dashboard config unreadable (${error.code ?? error.message}); host unchanged`);
-  process.exit(1);
+  text = '{}';
 }
 let config;
 try { config = JSON.parse(text); } catch {
@@ -36,9 +39,9 @@ if (Object.hasOwn(config, 'host') && config.host !== '127.0.0.1') {
 }
 const previous = Object.hasOwn(config, 'host') ? config.host : 'unset';
 config.host = '0.0.0.0';
-const mode = fs.statSync(file).mode & 0o777;
 const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
 try {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', { mode, flag: 'wx' });
   fs.chmodSync(temporary, mode);
   fs.renameSync(temporary, file);

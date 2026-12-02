@@ -1,6 +1,10 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isLatestStableTag } from '../scripts/docker-latest.js';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { isLatestStableTag, shouldPublishDockerImage } from '../scripts/docker-latest.js';
 
 describe('latest stable version selection', () => {
   for (const [name, current, tags, expected] of [
@@ -24,4 +28,38 @@ describe('latest stable version selection', () => {
       assert.equal(isLatestStableTag(current, tags), expected);
     });
   }
+});
+
+// Runtime image gate against a private Git repository. Run for workflow or
+// release gate changes; skip for Docker documentation alone. No Docker or services.
+test('publishes the runtime image only for the highest stable tag with runtime input changes', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'docker-tags-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', [
+    '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    ...args,
+  ], { cwd: root, stdio: 'pipe', timeout: 10000 });
+  const release = (tag, file, content) => {
+    const destination = path.join(root, file);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, content);
+    git('add', '--', file);
+    git('commit', '--no-gpg-sign', '-m', tag);
+    git('tag', '--no-sign', tag);
+  };
+  const publishes = tag => shouldPublishDockerImage(`refs/tags/${tag}`, root);
+
+  git('init', '--quiet');
+  release('v1.0.0', 'Dockerfile', 'FROM node:24-slim\n');
+  assert.equal(publishes('v1.0.0'), true);
+
+  release('v1.0.1', 'package.json', '{"version":"1.0.1"}\n');
+  assert.equal(publishes('v1.0.1'), false);
+
+  release('v1.0.2-rc.1', 'scripts/install.sh', 'exit 0\n');
+  assert.equal(publishes('v1.0.2-rc.1'), false);
+  git('tag', '--no-sign', 'v1.0.2');
+  assert.equal(publishes('v1.0.2'), true);
+  assert.equal(publishes('v1.0.0'), false);
+  assert.equal(shouldPublishDockerImage('refs/heads/main', root), false);
 });

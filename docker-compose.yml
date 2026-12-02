@@ -6,8 +6,8 @@
 #   2. docker compose up -d
 #   3. docker compose logs -f
 #
-# Upgrading:
-#   docker compose pull && docker compose up -d
+# Upgrading Zylos:
+#   docker compose exec zylos zylos upgrade --self
 # ────────────────────────────────────────────────────────────────────────────
 
 services:
@@ -44,18 +44,15 @@ services:
 
     # ── Volumes ───────────────────────────────────────────────────────────────
     volumes:
-      # Entire zylos workspace — persists .env, memory, components, logs, etc.
-      - zylos-data:/home/zylos/zylos
-
-      # Claude Code settings and auth tokens
-      - claude-config:/home/zylos/.claude
+      # Persist the installation, workspace, runtime and user configuration.
+      - zylos-home:/home/zylos
 
       # Optional: mount your own .env instead of relying on environment block
       # - ./zylos.env:/home/zylos/zylos/.env:ro
 
     # ── Health ────────────────────────────────────────────────────────────────
     healthcheck:
-      test: ["CMD", "pm2", "list"]
+      test: ["CMD", "pgrep", "-f", '^PM2 v[^ ]+: God Daemon \(']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -71,7 +68,5 @@ services:
 
 # ── Named volumes ─────────────────────────────────────────────────────────────
 volumes:
-  zylos-data:
-    driver: local
-  claude-config:
+  zylos-home:
     driver: local

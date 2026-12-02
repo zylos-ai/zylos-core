@@ -195,10 +195,11 @@ zylos init
 docker run -d --name zylos \
   -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
   -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
+  -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
 ```
+
+The image provides the runtime environment. Zylos and Claude Code persist in the home volume. Upgrade Zylos inside the container with `docker exec -it zylos zylos upgrade --self`. Pull a new image when the runtime environment changes.
 
 Open `http://localhost:3470/` for the Dashboard and its Origin conversation. Startup logs never show the Dashboard password: run `docker exec -it zylos zylos dashboard reset-password` to set a new one and print it once (this also signs out old Dashboard sessions). See the [Docker Deployment Guide](docs/docker.md) for Docker Compose, environment variables, Synology NAS and more.
 

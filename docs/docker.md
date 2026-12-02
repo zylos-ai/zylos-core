@@ -9,8 +9,9 @@ Zylos can be run inside a Docker container — useful for platforms like Synolog
 
 ## Quick Start
 
-The `latest` image tracks the highest stable release; `main` is a development
-image. To pin a release, use its explicit image version tag (for example, `:0.9.4`).
+The `latest` image supplies Node.js, PM2, and system dependencies. On first
+start, the host installer installs the latest stable Zylos into the persistent
+home volume. Later starts use the version already installed in that volume.
 
 ### Option A: Docker Run (simplest)
 
@@ -18,8 +19,7 @@ image. To pin a release, use its explicit image version tag (for example, `:0.9.
 docker run -d --name zylos \
   -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
   -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
+  -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
 ```
 
@@ -80,13 +80,13 @@ That's it. Zylos initialises its workspace on first boot and starts all services
 
 ## How It Works
 
-On every start, the entrypoint:
-1. Validates that an auth token is set
-2. Runs `zylos init --yes` to create/update the workspace, `.env`, and configure auth
-3. Passes through any channel tokens (Telegram, Lark) to `.env`
-4. Starts PM2 services; the activity monitor then starts the agent sessions in tmux
-
-Running `zylos init` on every startup ensures that template files (skills, PM2 config) stay in sync when the Docker image is updated. It also retries Web Console removal: old code is moved to `.backup`, generated routing and password lines are removed, and the upload limit is renamed to `DASHBOARD_MAX_UPLOAD_MB`. Historical conversations and media remain intact.
+On startup the entrypoint checks authentication and installs Zylos into
+`~/.npm-global` if needed. It sets the Dashboard listen address and runs
+`zylos init --yes --quiet` to prepare the workspace and start its services.
+For the Claude runtime, init installs Claude Code into `~/.local` if it is
+missing. The entrypoint writes channel settings to `.env`, starts any
+ecosystem applications init did not register, and stays up while the PM2
+daemon is alive. Stopping the container shuts down PM2.
 
 ## Architecture
 
@@ -109,14 +109,14 @@ new workspace) or single-session, where only Origin runs.
 
 ## Persistent Data
 
-Two named volumes are created automatically:
+Compose mounts a single named volume, `zylos-home`, at `/home/zylos`.
+It keeps the Zylos installation, workspace, Claude Code, runtime credentials
+and settings, user tool configuration, and PM2 state across container
+recreation. Back up this volume with credentials included in your backup
+protections.
 
-| Volume | Mounted at | Contents |
-|---|---|---|
-| `zylos-data` | `~/zylos/` | Everything: .env, memory, workspace, logs, components, PM2 config |
-| `claude-config` | `~/.claude/` | Claude Code settings and auth tokens. Persists login state so Claude doesn't need to re-authenticate on container restart. Auth is also re-configured by the entrypoint on each boot, so this volume is optional but recommended. |
-
-> **Back up `zylos-data`**. It contains the agent's configuration, memory, and workspace. Loss = amnesia + reconfiguration.
+This layout starts with a fresh home volume. Existing two-volume Docker
+deployments have no migration path to this image.
 
 ## Environment Variables
 
@@ -173,56 +173,32 @@ docker compose up -d
 
 ## Updating
 
-These steps update within the same major version. Coming from 0.9.x, follow
-[Upgrading from 0.9.x to 1.0](#upgrading-from-09x-to-10) instead.
+Upgrade Zylos from inside the running container, or ask your agent to run the
+upgrade. The installed version persists across container recreation.
 
-**Docker Run:**
 ```bash
-docker pull ghcr.io/zylos-ai/zylos-core:latest
-docker stop zylos && docker rm zylos
-docker run -d --name zylos \
-  -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
-  -p 3470:3470 \
-  -v zylos-data:/home/zylos/zylos \
-  -v claude-config:/home/zylos/.claude \
-  ghcr.io/zylos-ai/zylos-core:latest
+docker exec -it zylos zylos upgrade --self
+# Or with Compose
+docker compose exec zylos zylos upgrade --self
 ```
 
-**Docker Compose:**
+Pull a new image when the runtime environment changes, such as a Node.js
+security update. The highest stable Zylos release publishes a new `latest`
+image when the Dockerfile, Docker support files, or host installer changed
+since the previous stable release.
+
+**Docker Compose**
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-## Upgrading from 0.9.x to 1.0
+For Docker Run, pull the image, then recreate the container with the same
+settings and `-v zylos-home:/home/zylos`.
 
-Core 1.0 uses newer database versions than 0.9.x. The container's startup
-`zylos init` automatically migrates the databases.
-
-1. **Recreate the container from the 1.0 image on the same data volume.**
-
-   ```bash
-   docker pull ghcr.io/zylos-ai/zylos-core:latest
-   docker stop zylos && docker rm zylos
-   docker run -d --name zylos \
-     -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
-     -p 3470:3470 \
-     -v zylos-data:/home/zylos/zylos \
-     -v claude-config:/home/zylos/.claude \
-     ghcr.io/zylos-ai/zylos-core:latest
-   ```
-
-   With Compose, replace your `docker-compose.yml` with the 1.0 file
-   (`curl -fsSLO https://raw.githubusercontent.com/zylos-ai/zylos-core/main/docker-compose.yml`),
-   keeping your own settings, then run `docker compose pull && docker compose up -d`.
-
-2. **Publish port 3470.** Dashboard listens on 3470 in 1.0; 0.9.x published
-   3456. Use `-p 3470:3470` as above (Compose: `DASHBOARD_PORT`, default
-   3470, replaces `WEB_CONSOLE_PORT`) and open `http://localhost:3470/`.
-
-3. **Do not recreate the container with a 0.9.x image afterwards.** Its
-   startup `zylos init` copies the 0.9.x code back onto the data volume, and
-   those services refuse the migrated databases.
+The image stays on Node.js 24. Moving to a new Node.js major version requires
+rebuilding native modules in the persistent volume.
 
 ## Troubleshooting
 
@@ -249,6 +225,6 @@ docker exec -it zylos pm2 logs --lines 50
 ### Volume location on host
 
 ```bash
-docker volume inspect zylos-core_zylos-data
+docker volume inspect zylos_zylos-home
 ```
 
