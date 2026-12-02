@@ -47,16 +47,11 @@ function evaluate(fx, source) {
   });
 }
 
-test('installed read-only consumers work without Core, never invoke npm, and retain strict action boundaries', t => {
+test('installed read-only consumers work without Core, never invoke npm, with missing or malformed config', t => {
   const fx = fixture(t);
-  const urls = Object.fromEntries(['runtime-delivery', 'status-notice-templates']
-    .map(name => [name, pathToFileURL(path.join(fx.scripts, name + '.js')).href]));
-  const source = [
-    'const d = await import(' + JSON.stringify(urls['runtime-delivery']) + ');',
-    'const s = await import(' + JSON.stringify(urls['status-notice-templates']) + ');',
-    'd.readDeliveryIdentity();',
-    'console.log(s.messageForStatus({health:"auth_failed"}));',
-  ].join('\n');
+  const noticeUrl = pathToFileURL(path.join(fx.scripts, 'status-notice-templates.js')).href;
+  const source = 'const notice = await import(' + JSON.stringify(noticeUrl)
+    + '); console.log(notice.messageForStatus({health:"auth_failed"}));';
   for (const npmAvailable of [true, false]) {
     if (!npmAvailable) fs.unlinkSync(path.join(fx.bin, 'npm'));
     fs.writeFileSync(fx.file, '{"runtime":"codex","statusNotices":{"brand":"Product"}}');
@@ -67,10 +62,7 @@ test('installed read-only consumers work without Core, never invoke npm, and ret
     const missing = evaluate(fx, source);
     assert.equal(missing.status, 0, missing.stderr);
     fs.writeFileSync(fx.file, '{ broken');
-    const corruptDelivery = evaluate(fx, 'const m=await import(' + JSON.stringify(urls['runtime-delivery']) + ');m.readDeliveryIdentity();');
-    assert.notEqual(corruptDelivery.status, 0);
-    assert.match(corruptDelivery.stderr, /CONFIG_UNREADABLE/);
-    const corruptNotice = evaluate(fx, 'const s=await import(' + JSON.stringify(urls['status-notice-templates']) + ');console.log(s.messageForStatus({health:"auth_failed"}));');
+    const corruptNotice = evaluate(fx, source);
     assert.equal(corruptNotice.status, 0, corruptNotice.stderr);
     assert.match(corruptNotice.stdout, /当前认证不可用/);
     assert.match(corruptNotice.stdout, /Authentication is currently unavailable/);

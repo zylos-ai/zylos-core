@@ -8,21 +8,6 @@ import { dashboardSource, readOwnerName } from '../dashboard-source.js';
 
 const sendPath = path.join(SKILLS_DIR, 'comm-bridge', 'scripts', 'c4-send.js');
 
-// Only remove a complete trailing legacy command. An embedded example followed
-// by prose is message content. Multiline routes require exact original D1 args.
-function withoutLegacyRoute(content, row) {
-  const offset = content.lastIndexOf('---- reply via: node');
-  if (offset < 0) return content;
-  const suffix = content.slice(offset);
-  const prefix = /^---- reply via: node [^\r\n]*\bc4-send\.js /;
-  const match = suffix.match(prefix);
-  if (!match) return content;
-  const args = suffix.slice(match[0].length);
-  const originalArgs = `"${row.channel}" "${row.endpoint_id}"`;
-  if (args !== originalArgs && !/^"[^"\r\n]*" "[^"\r\n]*"$/.test(args)) return content;
-  return content.slice(0, offset).trimEnd();
-}
-
 export function queueNotice(row, now) {
   if (row.direction !== 'in' || typeof row.timestamp !== 'string') return '';
   const received = parseC4Timestamp(row.timestamp);
@@ -52,7 +37,7 @@ export function formatConversation(row, {
   scriptPath = sendPath, ownerName = readOwnerName, lookupQuote, pasteCharThreshold,
   now = Date.now(), notice = queueNotice(row, now),
 } = {}) {
-  const projected = withoutLegacyRoute(projectC4Content(row.content || '', { c4Id: row.id }), row);
+  const projected = projectC4Content(row.content || '', { c4Id: row.id });
   const content = row.channel === 'dashboard' && row.direction === 'in' ? dashboardSource(projected, ownerName(), { row, lookupQuote }) : projected;
   const attachmentHint = row.channel === 'dashboard' && row.direction === 'in'
     && splitContentAndAttachments(projected).attachments.length

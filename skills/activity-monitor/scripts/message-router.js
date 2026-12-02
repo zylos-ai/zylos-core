@@ -16,10 +16,9 @@ export const validAuthCompletedRequest = request => object(request) && request.v
   && request.type === 'auth_completed' && typeof request.requestId === 'string' && request.requestId.length > 0
   && runtimeValid(request.runtime) && request.runtime !== 'unknown';
 export function validRouteRequest(request) {
-  if (!object(request) || ![1, 2].includes(request.version) || request.type !== 'route'
+  if (!object(request) || request.version !== 2 || request.type !== 'route'
       || typeof request.requestId !== 'string' || !request.requestId || typeof request.noReply !== 'boolean'
       || !Number.isSafeInteger(request.receivedAt)) return false;
-  if (request.version === 1) return true;
   if (!Object.hasOwn(request, 'channel') || !Object.hasOwn(request, 'endpoint')
       || !Object.hasOwn(request, 'componentName') || !Object.hasOwn(request, 'sessionGroup')) return false;
   if (request.channel !== null && typeof request.channel !== 'string') return false;
@@ -40,9 +39,8 @@ export class MessageRouter {
   clearLegacyCache(file = path.join(runtimeRoot(), 'activity-monitor', 'message-router-probe-cache.json')) {
     try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') this.log(`Cannot clear old probe cache: ${error.message}`); }
   }
-  async route(input) {
-    if (!validRouteRequest(input)) throw Object.assign(new Error('Invalid route request'), { code: 'invalid_request' });
-    const request = input.version === 1 ? { ...input, sessionGroup: null, coreSide: false, componentName: input.channel ?? null } : input;
+  async route(request) {
+    if (!validRouteRequest(request)) throw Object.assign(new Error('Invalid route request'), { code: 'invalid_request' });
     if (await this.getModeTransition()) return this.decision(request, 'unknown', { health: 'unavailable', reason: 'transition_open', decision: 'pending', transitionHold: true });
     const resolution = await this.resolveTargetRuntime(request.sessionGroup);
     const runtime = typeof resolution === 'string' ? resolution : resolution?.runtime;

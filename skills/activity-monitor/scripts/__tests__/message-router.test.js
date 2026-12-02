@@ -19,15 +19,13 @@ function fixture(t, overrides = {}) {
   return { router, states, calls, coordinator, cacheDirectory };
 }
 
-test('v2 requires all fields; v1 maps target to null', async t => {
+test('v2 route requests require valid routing fields', () => {
   for (const field of ['componentName', 'sessionGroup', 'channel', 'endpoint', 'receivedAt', 'noReply']) {
     const input = request(); delete input[field]; assert.equal(validRouteRequest(input), false, field);
   }
   assert.equal(validRouteRequest(request({ coreSide: true })), false);
   assert.equal(validRouteRequest(request({ coreSide: true, coreSource: 'scheduler' })), true);
   assert.equal(validRouteRequest(request({ sessionGroup: '../bad' })), false);
-  const f = fixture(t); const result = await f.router.route(request({ version: 1 }));
-  assert.deepEqual(f.calls.targets, [null]); assert.equal(result.version, 1); assert.equal(result.recovered, true);
 });
 test('transition holds before target resolution or probe', async t => {
   const f = fixture(t, { getModeTransition: () => ({ phase: 'gating' }) });

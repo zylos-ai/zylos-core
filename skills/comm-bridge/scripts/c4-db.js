@@ -472,7 +472,6 @@ export const listGroupRuntimeOverrides = (...args) => store.listGroupRuntimeOver
 export const listOverridesForGroups = (...args) => store.listOverridesForGroups(...args);
 export const listRuntimeOverridesPage = (...args) => store.listRuntimeOverridesPage(...args);
 export const readBaseline = (...args) => store.readBaseline(...args);
-export const legacyBaselineEnd = (...args) => store.legacyBaselineEnd(...args);
 export const getCoverageEnd = (...args) => store.getCoverageEnd(...args);
 export const getGlobalCoverageEnd = (...args) => store.getGlobalCoverageEnd(...args);
 export const getDeliveredFrontier = (...args) => store.getDeliveredFrontier(...args);

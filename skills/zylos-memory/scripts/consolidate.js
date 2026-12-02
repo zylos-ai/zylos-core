@@ -29,7 +29,7 @@ function sessionArchiveCandidates(tz) {
   const cutoffStr = dateInTimeZone(cutoffDate, tz);
 
   for (const fileName of fs.readdirSync(SESSIONS_DIR)) {
-    if (fileName === 'current.md' || fileName.startsWith('.')) {
+    if (fileName.startsWith('.')) {
       continue;
     }
 

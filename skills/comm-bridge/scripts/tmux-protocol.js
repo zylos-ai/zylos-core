@@ -178,11 +178,6 @@ export function parseTmuxVersion(output) {
     useClientFlag: major > 3 || (major === 3 && minor >= 4), reason: null };
 }
 
-export function parseLegacyPanePid(output) {
-  const pid = parseInt(output.trim().split('\n')[0], 10);
-  return Number.isInteger(pid) && pid > 0 ? pid : 0;
-}
-
 export function parseGroupSessionRows(output, groupFromTmuxName) {
   const result = [];
   for (const line of String(output).split('\n')) {

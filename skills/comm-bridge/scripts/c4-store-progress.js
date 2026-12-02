@@ -102,7 +102,6 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
   }
   const groupRead = (group, operation) => { requireGroup(group); return snapshot(c => operation(c, group)); };
   const api = {
-    legacyBaselineEnd: () => read(baseline),
     getCoverageEnd: group => groupRead(group, coverage),
     getGlobalCoverageEnd: () => read(c => coverage(c, '*')),
     getDeliveredFrontier: group => groupRead(group, frontier),

@@ -3,10 +3,9 @@ import { writeCorePackageLocation } from '../cli/lib/core-package-location.js';
  * Postinstall script - runs after `npm install -g zylos`
  *
  * Two responsibilities:
- * 1. Sync Core Skills (skipped by ZYLOS_SKIP_POSTINSTALL)
+ * 1. Sync Core Skills
  * 2. Sync settings.json hooks/statusLine and refresh Codex config backfills
  *
- * Legacy upgrades still sync settings with ZYLOS_SKIP_POSTINSTALL set.
  * Protected upgrades use ZYLOS_PROTECTED_INSTALL=1 to defer all writes to
  * their transaction's post-cutoff publication.
  */
@@ -158,15 +157,12 @@ function main() {
 
   const initialized = fs.existsSync(path.join(ZYLOS_DIR, '.zylos', 'components.json'));
 
-  if (process.env.ZYLOS_SKIP_POSTINSTALL !== '1') {
-    syncSkills();
-    try { deployUpgradeBootstrap(ZYLOS_DIR); }
-    catch (error) { console.warn('Warning: file-only upgrade recovery bootstrap unavailable: ' + error.message); }
-  }
+  syncSkills();
+  try { deployUpgradeBootstrap(ZYLOS_DIR); }
+  catch (error) { console.warn('Warning: file-only upgrade recovery bootstrap unavailable: ' + error.message); }
   syncSettings();
 
-  if (initialized && process.env.npm_lifecycle_event === 'postinstall'
-      && process.env.ZYLOS_SKIP_POSTINSTALL !== '1') {
+  if (initialized && process.env.npm_lifecycle_event === 'postinstall') {
     printInitializationNotice();
   }
 }

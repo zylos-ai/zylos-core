@@ -2,16 +2,9 @@
 /**
  * SessionStart orchestrator.
  *
- * Two modes:
- * - `--shard <name>`: emit a single injection shard (or run a single
- *   side-effect step). Hook sync installs one command per shard so each
- *   shard gets its own hook stdout budget; the shard sequencer pins the
- *   injection order to chain order (see shard-sequencer.js).
- * - no arguments (legacy): run every startup step in-process with a single
- *   combined stdout. Kept for installs whose settings.json still points at
- *   the un-sharded command.
- *
- * Stdout is reserved for context injection payloads in both modes.
+ * `--shard <name>` emits an injection shard or runs a side-effect step.
+ * Each shard gets its own hook stdout budget, and the sequencer pins the
+ * injection order to the chain order (see shard-sequencer.js).
  */
 
 import fs from 'node:fs';
@@ -223,7 +216,6 @@ export async function runSessionStartOrchestrator(payload = {}, {
   budgets = STEP_BUDGETS_MS,
   stdout = process.stdout,
   writeSync = fs.writeSync,
-  hardBackstopTimer = null,
   actions = {
     memoryInject: runMemoryInject,
     c4SessionInit: runC4SessionInit,
@@ -232,7 +224,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
   },
 } = {}) {
   const source = payload?.source || null;
-  const totalTimer = hardBackstopTimer || installProcessBackstop({ totalBudgetMs });
+  const totalTimer = installProcessBackstop({ totalBudgetMs });
 
   try {
     await runStep({
@@ -282,7 +274,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
 
     await Promise.all(sideEffects);
   } finally {
-    if (!hardBackstopTimer) clearTimeout(totalTimer);
+    clearTimeout(totalTimer);
   }
 }
 
@@ -510,18 +502,12 @@ export function parseShardArg(argv) {
 }
 
 async function main() {
-  const hardBackstopTimer = installProcessBackstop();
   const shardName = parseShardArg(process.argv.slice(2));
-  const payload = await readStdinPayload();
+  if (!shardName) return;
+  const hardBackstopTimer = installProcessBackstop();
   try {
-    if (shardName) {
-      await runSessionStartShard(shardName, payload);
-    } else {
-      await runSessionStartOrchestrator(payload, {
-        totalBudgetMs: DEFAULT_TOTAL_BUDGET_MS,
-        hardBackstopTimer,
-      });
-    }
+    const payload = await readStdinPayload();
+    await runSessionStartShard(shardName, payload);
   } finally {
     clearTimeout(hardBackstopTimer);
   }

@@ -5,17 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import { stringify } from 'smol-toml';
-import { installCoreCodexHook, codexHooksPath, codexTrustMarkerPath, ensureHooksFeature } from '../../runtime/codex/hooks.js';
 
 const exec = promisify(execFile);
-const promptHook = fileURLToPath(new URL('../../../../skills/activity-monitor/scripts/session-start-prompt.js', import.meta.url));
 const tmuxBinary = process.env.TEST_TMUX_BIN || 'tmux';
 
-async function launchFixture(t, runtime, withHook) {
-  const {dir,socketPath}=isolatedTmux(t,{prefix:'session-runtime-sp-',tmuxArgs:['-u'],timeout:2000});
+async function launchFixture(t) {
+  const {dir,socketPath,tmux}=isolatedTmux(t,{prefix:'session-runtime-sp-',tmuxArgs:['-u'],timeout:2000});
   const root = await fs.realpath(dir);
   const runnerRoot = await fs.realpath(path.dirname(process.env.HOME));
   assert.match(path.basename(runnerRoot), /^zylos-tests-/);
@@ -27,13 +22,12 @@ async function launchFixture(t, runtime, withHook) {
   const command = path.join(root, 'runtime.mjs');
   const harness = path.join(root, 'launch.mjs');
   const env = {PATH:process.env.PATH, HOME:root, ZYLOS_DIR:root,
-    PM2_HOME:path.join(root,'pm2'), TMPDIR:path.join(root,'tmp'), CODEX_HOME:path.join(root,'codex'),
-    C4_CALL_LOG:log, C4_PRODUCER:'adapter'};
-  for (const dir of ['.claude/skills/comm-bridge/scripts','memory','pm2','tmp','codex']) {
+    PM2_HOME:path.join(root,'pm2'), TMPDIR:path.join(root,'tmp'), TZ:'Asia/Singapore',
+    C4_CALL_LOG:log};
+  for (const dir of ['.claude/skills/comm-bridge/scripts','pm2','tmp']) {
     await fs.mkdir(path.join(root,dir),{recursive:true});
   }
   await fs.writeFile(log,'');
-  await fs.writeFile(path.join(root,'memory/state.md'),'- Status: completed\n');
   // Real C4 CLI execution is replaced at its isolated installation path. The
   // recorder below observes every C4 subprocess API call, not just enqueue.
   for (const name of ['control','receive','send']) {
@@ -49,7 +43,7 @@ for(const api of ['exec','execSync','execFile','execFileSync','spawn','spawnSync
   childProcess[api]=function(...args) {
     const words=[String(args[0]),...(Array.isArray(args[1])?args[1].map(String):[])];
     if(words.some(word=>/c4-[a-z-]+\\.[cm]?js/.test(word))) {
-      fs.appendFileSync(log,JSON.stringify({api,words,producer:process.env.C4_PRODUCER,pid:process.pid})+'\\n');
+      fs.appendFileSync(log,JSON.stringify({api,words,pid:process.pid})+'\\n');
       if(!words.some(word=>word.includes(root+'/.claude/skills/comm-bridge/scripts/c4-'))) {
         throw new Error('C4 call escaped isolated installation');
       }
@@ -61,49 +55,20 @@ syncBuiltinESMExports();
 `);
   env.NODE_OPTIONS = `--import=${recorder}`;
   await fs.writeFile(path.join(root,'.env'),
-    `ZYLOS_TMUX_INHERIT=NODE_OPTIONS,C4_CALL_LOG,C4_PRODUCER,PM2_HOME,TMPDIR,CODEX_HOME\n`);
-  if (withHook) {
-    // The fixture tests who enqueues, so supply scoped unfinished work to make
-    // the formal hook send without needing a live/recent C4 database.
-    await fs.writeFile(path.join(root,'memory/handoff.md'),'Unfinished fixture work.\n');
-    await fs.writeFile(path.join(root,'.claude/settings.json'),JSON.stringify({hooks:{SessionStart:[{
-      hooks:[{type:'command',command:`node ${promptHook}`}],
-    }]}}));
-  }
-  // This startup-prompt fixture is already trusted. Trust repair has its own
-  // app-server regression fixture; an unexpected app-server call here must fail.
-  if (runtime === 'codex') {
-    installCoreCodexHook({ zylosDir: root });
-    ensureHooksFeature({ projectDir: root, homeDir: root, codexHome: env.CODEX_HOME });
-    const hooksHash = createHash('sha256').update(await fs.readFile(codexHooksPath(root))).digest('hex');
-    const trustSnapshot = { [`${codexHooksPath(root)}:session_start:0:0`]: { enabled: true, trusted_hash: hooksHash } };
-    await fs.writeFile(path.join(env.CODEX_HOME, 'config.toml'), stringify({ features: { hooks: true }, hooks: { state: trustSnapshot } }));
-    await fs.writeFile(codexTrustMarkerPath(root), JSON.stringify({ hooksHash, codexVersion: 'codex-fixture', trustSnapshot }));
-  }
+    `ZYLOS_TMUX_INHERIT=NODE_OPTIONS,C4_CALL_LOG,PM2_HOME,TMPDIR\n`);
   await fs.writeFile(command,`#!${process.execPath}
 import fs from 'node:fs';
-import {execFileSync} from 'node:child_process';
-if(process.argv.includes('--version')) { console.log('codex-fixture'); }
-else if(process.argv.includes('app-server')) { process.exit(2); }
-else if(process.argv.includes('--help')) { console.log(' --no-daemon --model MODEL --effort EFFORT '); }
+if (process.argv.includes('--help')) console.log(' --no-daemon --model MODEL --effort EFFORT ');
 else {
-  let settings={};try{settings=JSON.parse(fs.readFileSync(${JSON.stringify(path.join(root,'.claude/settings.json'))},'utf8'));}catch{}
-  const hooks=settings.hooks?.SessionStart?.flatMap(entry=>entry.hooks)||[];
-  for(const hook of hooks) {
-    if(hook.command===${JSON.stringify(`node ${promptHook}`)}) {
-      execFileSync(process.execPath,[${JSON.stringify(promptHook)}],{
-        env:{...process.env,C4_PRODUCER:'formal-hook'},input:JSON.stringify({source:'startup'}),timeout:5000});
-    }
-  }
-  fs.writeFileSync(${JSON.stringify(report)},JSON.stringify({argv:process.argv.slice(2),pid:process.pid,hooks:hooks.length}));
-  setInterval(()=>{},1000);
+  fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid }));
+  setInterval(() => {}, 1000);
 }
 `,{mode:0o700});
   await fs.writeFile(harness,`
 import fs from 'node:fs/promises';
 import { launchSession } from ${JSON.stringify(new URL('../launch-flow.js',import.meta.url).href)};
-const options={root:${JSON.stringify(root)},env:{...process.env,${runtime.toUpperCase()}_BIN:${JSON.stringify(command)}},tmux:{binary:${JSON.stringify(tmuxBinary)},socketPath:${JSON.stringify(socketPath)},configFile:'/dev/null'}};
-const launched=launchSession({runtime:${JSON.stringify(runtime)},sessionGroup:null,runId:'startup-producer-test',sessionMode:'single',launchConfig:{runtime:${JSON.stringify(runtime)},mode:'default'}}, options);
+const options={root:${JSON.stringify(root)},env:{...process.env,CLAUDE_BIN:${JSON.stringify(command)}},tmux:{binary:${JSON.stringify(tmuxBinary)},socketPath:${JSON.stringify(socketPath)},configFile:'/dev/null'}};
+const launched=launchSession({runtime:'claude',sessionGroup:null,runId:'startup-producer-test',sessionMode:'single',launchConfig:{runtime:'claude',mode:'default'}}, options);
 await launched;
 for(let i=0;i<200;i++){try{await fs.access(${JSON.stringify(report)});break;}catch{}await new Promise(r=>setTimeout(r,10));}
 console.log(await fs.readFile(${JSON.stringify(report)},'utf8'));
@@ -113,37 +78,18 @@ console.log(await fs.readFile(${JSON.stringify(report)},'utf8'));
   }
   t.diagnostic(JSON.stringify({ isolation: { HOME: env.HOME, ZYLOS_DIR: env.ZYLOS_DIR,
     PM2_HOME: env.PM2_HOME, TMPDIR: env.TMPDIR, socketPath,
-    database: 'unused: scoped handoff short-circuits recent query',
-    handoff: withHook ? path.join(root,'memory/handoff.md') : null }, runtime, withHook }));
+    database: 'unused: C4 subprocesses use fixture scripts' } }));
+  // The helper starts the private server with a clean global environment and verifies it.
+  tmux('-f', '/dev/null', 'new-session', '-d', '-s', 'isolation-check');
   const {stdout} = await exec(process.execPath,[harness],{env,timeout:10000});
-  const observed = JSON.parse(stdout.trim());
-  const calls = (await fs.readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
-  t.diagnostic(JSON.stringify({runtime,withHook,calls}));
-  return {observed,calls};
+  assert.ok(Number.isSafeInteger(JSON.parse(stdout).pid), 'the managed runtime launched');
+  const firstCall = (await fs.readFile(log,'utf8')).split('\n', 1)[0];
+  assert.equal(firstCall, '', 'launch must not make a fallback C4 call');
 }
 
-// Real adapter/formal-hook integration with a stub runtime and isolated C4
-// subprocess recorder. Run for startup producer, hook or adapter changes;
-// unrelated UI may skip. Official runner and fixture isolate HOME/ZYLOS_DIR/
-// PM2_HOME/short TMPDIR, private tmux socket and handoff paths, verified above
-// before launch. No model/PM2/live DB starts; isolatedTmux teardown kills this
-// private server and its runtime loop and removes fixture files on failure too.
-// Top-level tests are serial; simultaneous tmux creation is outside this scope.
-for (const withHook of [false,true]) {
-  test(`Claude launch ${withHook?'with':'without'} SessionStart prompt hook has no adapter C4 fallback`,async t=>{
-    const {observed,calls}=await launchFixture(t,'claude',withHook);
-    assert.equal(observed.hooks,withHook?1:0);
-    assert.deepEqual(calls.filter(call=>call.producer==='adapter'),[],
-      'adapter / legacy guardian seam must not enqueue a fallback prompt');
-    assert.equal(calls.length,withHook?1:0,'record every C4 child call; only the formal hook may produce one');
-    if(withHook) {
-      const [call]=calls;
-      assert.equal(call.producer,'formal-hook');
-      assert.match(call.words.join(' '),/c4-control\.js enqueue/);
-      const content=call.words[call.words.indexOf('--content')+1];
-      assert.match(content,/use the injected context to decide whether to reply/);
-      assert.equal(call.words[call.words.indexOf('--priority')+1],'2');
-      assert.ok(call.words.includes('--no-ack-suffix'));
-    }
-  });
-}
+// Real adapter launch with a stub runtime and isolated C4 subprocess recorder.
+// Run for startup producer or adapter changes. Unrelated UI changes may skip.
+// The runner and fixture isolate HOME, ZYLOS_DIR, PM2_HOME, TMPDIR and tmux.
+// No model, PM2 or database starts. Fixture teardown stops the private tmux
+// server and its runtime loop, including after failure.
+test('Claude launch without a SessionStart prompt hook has no adapter C4 fallback', launchFixture);

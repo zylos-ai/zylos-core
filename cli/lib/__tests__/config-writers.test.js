@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { migrateNewSessionThresholdDefaults } from '../migrate.js';
+import { migrateModelThresholds } from '../model-rotation-thresholds.js';
 
 const rootDir = path.resolve(import.meta.dirname, '../../..');
 let root;
@@ -43,11 +43,11 @@ describe('production config writers', () => {
     assert.deepEqual(JSON.parse(fs.readFileSync(configFile)), { custom: 'value' });
   });
 
-  it('refuses to overwrite malformed F1 during migration', async () => {
+  it('refuses to overwrite malformed config during migration', async () => {
     const configFile = path.join(root, '.zylos', 'config.json');
     fs.mkdirSync(path.dirname(configFile), { recursive: true });
     fs.writeFileSync(configFile, '{');
-    await assert.rejects(migrateNewSessionThresholdDefaults({ zylosDir: root }), error => error.code === 'CONFIG_UNREADABLE');
+    await assert.rejects(migrateModelThresholds({ zylosDir: root }), error => error.code === 'CONFIG_UNREADABLE');
     assert.equal(fs.readFileSync(configFile, 'utf8'), '{');
   });
 
@@ -55,7 +55,7 @@ describe('production config writers', () => {
     nativeModels();
     const configUrl = pathToFileURL(path.join(rootDir, 'cli', 'lib', 'config.js')).href;
     const initUrl = pathToFileURL(path.join(rootDir, 'cli', 'commands', 'init.js')).href;
-    const migrateUrl = pathToFileURL(path.join(rootDir, 'cli', 'lib', 'migrate.js')).href;
+    const migrateUrl = pathToFileURL(path.join(rootDir, 'cli', 'lib', 'model-rotation-thresholds.js')).href;
     const syncUrl = pathToFileURL(path.join(rootDir, 'cli', 'lib', 'runtime', 'claude', 'hooks.js')).href;
     const script = `
       const config = await import(${JSON.stringify(configUrl)});
@@ -65,10 +65,10 @@ describe('production config writers', () => {
       config.updateZylosConfigLocked({ set: { runtime: 'claude', unknown: false } });
       await init.seedFreshInstallNewSessionThresholdDefault();
       config.updateZylosConfigLocked({ setIfAbsent: { session_mode: 'multi' } });
-      await migrate.migrateNewSessionThresholdDefaults({ zylosDir: process.env.ZYLOS_DIR });
+      await migrate.migrateModelThresholds({ zylosDir: process.env.ZYLOS_DIR });
       await sync.syncModelCoupledNewSessionThreshold({ modelBackfilled: true, log: () => {} });
       config.updateZylosConfigLocked({ set: { runtime: 'codex' } });
-      await migrate.migrateNewSessionThresholdDefaults({ zylosDir: process.env.ZYLOS_DIR });
+      await migrate.migrateModelThresholds({ zylosDir: process.env.ZYLOS_DIR });
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       env: { ...process.env, ZYLOS_DIR: root },

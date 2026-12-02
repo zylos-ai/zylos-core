@@ -26,7 +26,8 @@ function fixture(t, checkAuth, create = createSupervisor, mode = 'multi') {
   }
   return { state, supervisor, db, start: () => supervisor.loop.deps.readConfiguration(),
     tick: () => supervisor.loop.deps.writeMetricsAndMaintain({scenes:[],fences:[]}),
-    route: () => supervisor.router.route({ version: 1, type: 'route', requestId: 'incoming', noReply: false, receivedAt: state.now }) };
+    route: () => supervisor.router.route({ version: 2, type: 'route', requestId: 'incoming', channel: null, endpoint: null,
+      componentName: null, sessionGroup: null, noReply: false, receivedAt: state.now }) };
 }
 
 test('pending auth demand retries no more than once per minute per runtime, including adapter errors', async t => {

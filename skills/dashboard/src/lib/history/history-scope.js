@@ -36,9 +36,6 @@ export function createHistoryScope({ config = {}, store, load = loadCoreModule, 
         // The Dashboard already samples the managed runtime identity. A missing
         // live single session is authoritative even if an old ready file remains.
         current = await readCurrentSessionId() ?? null;
-      } else {
-        try { current = JSON.parse(await fs.readFile(path.join(root, 'activity-monitor', 'statusline.json'), 'utf8')).session_id || null; }
-        catch { /* Legacy single-session installations may have no sample. */ }
       }
     }
     const currentRuntime = selected.find(row => row.session_id === current)?.runtime ?? null;

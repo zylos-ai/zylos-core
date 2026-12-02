@@ -410,7 +410,7 @@ export function createSupervisor(deps) {
       }
     },
   },deps.loopOptions);
-  const connectionHandler=createSupervisorConnectionHandler({admission,router,isOpen:()=>admission.open && !stopping,readRun:group=>scenes.readRun(group),readMode,
+  const connectionHandler=createSupervisorConnectionHandler({admission,router,isOpen:()=>admission.open && !stopping,readRun:group=>scenes.readRun(group),
     onDelivered:async(notification,current)=>{
       const delivered={...notification,sessionGroup:notification.sessionGroup ?? 'origin'};
       if(notification.controlId===undefined){

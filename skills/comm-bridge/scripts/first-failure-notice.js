@@ -6,7 +6,6 @@ import { PENDING_MAX_AGE_SECONDS } from './c4-config.js';
 import { createStore } from './c4-v2-store.js';
 import { reserveStatusNotice, sendStatusNotice, logStatusNotice } from './status-notice.js';
 import { messageForStatus } from './status-notice-templates.js';
-import { readDeliveryIdentity } from './runtime-delivery.js';
 import { runtimeRoot } from '../../activity-monitor/scripts/runtime-generation.js';
 import { currentOutageNotice } from '../../activity-monitor/scripts/outage-notice.js';
 
@@ -89,7 +88,7 @@ export function sendNoticeWorker(claim, message, route, { zylosDir = runtimeRoot
   });
 }
 
-export async function processFirstFailureNotices({ store, database = getDb(), identity = readDeliveryIdentity,
+export async function processFirstFailureNotices({ store, database = getDb(), identity,
   reserve = reserveStatusNotice, send = sendNoticeWorker, now = Date.now,
   quota = () => null, quotaWaitMs = 0, zylosDir = runtimeRoot(), sessionGroup = 'origin', mutate = operation => operation() } = {}) {
   const intent = store.read(sessionGroup).pending_notice;

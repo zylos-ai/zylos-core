@@ -130,13 +130,10 @@ export function scheduleListQuery(searchParams) {
  * or `origin`. deliveryTarget maps a task's component to the namespace of the first snapshot row of that
  * component; this inverts it, so a group matches tasks of the components that map to its namespace, by
  * session_component and session_group_name, or, for a bare namespace, by reply_channel when session_component
- * is empty. Origin is a task with neither. `columns` lists the task table's columns, which older schemas lack.
+ * is empty. Origin is a task with neither.
  */
-export function targetCondition(target, snapshotRows, columns) {
-  const session = columns.has('session_component');
-  const reply = columns.has('reply_channel');
-  const noSession = session ? 'session_component IS NULL' : '1 = 1';
-  if (target === 'origin') return { sql: `(${noSession} AND ${reply ? 'reply_channel IS NULL' : '1 = 1'})`, params: [] };
+export function targetCondition(target, snapshotRows) {
+  if (target === 'origin') return { sql: '(session_component IS NULL AND reply_channel IS NULL)', params: [] };
   const colon = target.indexOf(':');
   const namespace = colon < 0 ? target : target.slice(0, colon);
   const name = colon < 0 ? null : target.slice(colon + 1);
@@ -150,12 +147,12 @@ export function targetCondition(target, snapshotRows, columns) {
   const components = [...owners].filter(([, owner]) => owner === namespace).map(([component]) => component);
   const list = components.map(() => '?').join(', ');
   const parts = [], params = [];
-  if (components.length && session) {
+  if (components.length) {
     parts.push(`(session_component IN (${list}) AND session_group_name ${name === null ? 'IS NULL' : '= ?'})`);
     params.push(...components, ...(name === null ? [] : [name]));
   }
-  if (components.length && reply && name === null) {
-    parts.push(`(${noSession} AND reply_channel IN (${list}))`);
+  if (components.length && name === null) {
+    parts.push(`(session_component IS NULL AND reply_channel IN (${list}))`);
     params.push(...components);
   }
   return parts.length ? { sql: `(${parts.join(' OR ')})`, params } : { sql: '0 = 1', params: [] };
@@ -297,7 +294,7 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
         db.function('schedule_name_match', value => Number(String(value ?? '').toLowerCase().includes(needle)));
       }
       const byTarget = target === null ? null
-        : targetCondition(target, snapshotRows, new Set(db.pragma('table_info(tasks)').map(column => column.name)));
+        : targetCondition(target, snapshotRows);
       const where = `${STATUS_WHERE[status]}${query.q ? ' AND schedule_name_match(name)' : ''}${byTarget ? ` AND ${byTarget.sql}` : ''}`;
       const whereParams = byTarget?.params ?? [];
       const after = query.after ? 'WHERE (section_rank, section_key, id) > (?, ?, ?)' : '';

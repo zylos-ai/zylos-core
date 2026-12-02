@@ -20,7 +20,6 @@ import {
   assembleInstruction,
   needsRebuild as leafNeedsRebuild,
 } from '../runtime/assembler.mjs';
-import { runMigrations } from '../migrate.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const TEMPLATES_DIR = path.join(REPO_ROOT, 'templates');
@@ -210,7 +209,7 @@ describe('global rules location', () => {
     assert.deepEqual(leftovers(root), []);
   });
 
-  it('moves the old bytes before re-init refreshes active split instructions', async t => {
+  it('moves the original user rules when refreshing active split instructions', t => {
     const root = fixture();
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     activateFreshSplitInstructions({ zylosDir: root });
@@ -221,26 +220,9 @@ describe('global rules location', () => {
     fs.writeFileSync(legacy, bytes);
     fs.rmdirSync(path.dirname(userPath));
 
-    await runMigrations({ zylosDir: root });
     assert.equal(refreshSplitInstructions({ zylosDir: root }).active, true);
     assert.deepEqual(fs.readFileSync(userPath), bytes);
     assert.equal(fs.existsSync(legacy), false);
     assert.match(fs.readFileSync(outputPath, 'utf8'), /# Existing rules/);
   });
-});
-
-describe('pre-v0.4 migration', () => {
-
-  it('uses an explicit root, preserves CLAUDE.md, and does not activate split mode', async () => {
-    const root = fixture();
-    const legacy = Buffer.from('# Legacy\ncustom\n');
-    fs.writeFileSync(path.join(root, 'CLAUDE.md'), legacy);
-    const result = await runMigrations({ zylosDir: root, templatesDir: TEMPLATES_DIR });
-    assert.ok(result.migrated.includes('v0.4.0/claude-md-to-zylos-md'));
-    assert.deepEqual(fs.readFileSync(path.join(root, 'CLAUDE.md')), legacy);
-    assert.ok(fs.readFileSync(path.join(root, 'memory', 'ZYLOS.md'), 'utf8').endsWith(legacy.toString()));
-    assert.equal(fs.existsSync(instructionPaths('claude', { zylosDir: root }).markerPath), false);
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-
 });

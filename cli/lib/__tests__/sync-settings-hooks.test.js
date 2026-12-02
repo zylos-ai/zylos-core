@@ -29,10 +29,6 @@ function fixtureZylosDir() {
   return path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 }
 
-function zylosHookPath(relativePath) {
-  return path.join(fixtureZylosDir(), '.claude', relativePath).replaceAll('\\', '/');
-}
-
 const CORE_SHARD_SEQUENCE = [
   'identity',
   'custom',
@@ -219,30 +215,9 @@ function makeHook(scriptPath, timeout = 10000) {
   return { type: 'command', command: `node ${scriptPath}`, timeout };
 }
 
-function makeMatcherGroup(matcher, scriptPaths) {
-  return {
-    matcher,
-    hooks: scriptPaths.map(p => makeHook(p)),
-  };
-}
-
-function makeStandardOldSessionStartGroup(matcher) {
-  return {
-    matcher,
-    hooks: [
-      makeHook(zylosHookPath('skills/zylos-memory/scripts/session-start-inject.js'), 10000),
-      makeHook(zylosHookPath('skills/comm-bridge/scripts/c4-session-init.js'), 10000),
-      makeHook(zylosHookPath('skills/activity-monitor/scripts/session-foreground.js'), 5000),
-      makeHook(zylosHookPath('skills/activity-monitor/scripts/session-start-prompt.js'), 5000),
-    ],
-  };
-}
-
-
 function makeOrchestratorTemplate() {
-  return {
-    hooks: desiredClaudeHooks({ existsSync: () => true }),
-  };
+  const { SessionStart } = desiredClaudeHooks({ existsSync: () => true });
+  return { hooks: { SessionStart } };
 }
 
 function assertSessionStartUsesOrchestrator(settings) {
@@ -259,14 +234,13 @@ function assertSessionStartUsesOrchestrator(settings) {
 describe('syncHooks SessionStart orchestrator convergence', () => {
   const noopLog = () => {};
 
-  it('preserves user command hooks and non-command hooks while removing retired core hooks', () => {
+  it('preserves user command hooks and non-command hooks while installing core shards', () => {
     const installed = {
       hooks: {
         SessionStart: [
           {
             matcher: 'startup',
             hooks: [
-              ...makeStandardOldSessionStartGroup('startup').hooks,
               makeHook('/custom/my-session-start.js', 5000),
               { type: 'prompt', prompt: 'keep me' },
             ],
@@ -275,21 +249,22 @@ describe('syncHooks SessionStart orchestrator convergence', () => {
       },
     };
 
-    syncHooks(installed, makeOrchestratorTemplate(), { log: noopLog });
+    const template = makeOrchestratorTemplate();
+    syncHooks(installed, template, { desiredHooks: template.hooks, log: noopLog });
 
     const startup = installed.hooks.SessionStart.find(group => group.matcher === 'startup');
     assert.ok(startup.hooks.some(h => h.command?.includes('session-start-orchestrator.js')));
     assert.ok(startup.hooks.some(h => h.command?.includes('/custom/my-session-start.js')));
     assert.ok(startup.hooks.some(h => h.type === 'prompt'));
-    assert.equal(startup.hooks.some(h => h.command?.includes('session-start-inject.js')), false);
   });
 
   it('is idempotent when installed hooks already match the template', () => {
-    const installed = JSON.parse(JSON.stringify(makeOrchestratorTemplate()));
+    const template = makeOrchestratorTemplate();
+    const installed = structuredClone(template);
 
-    const result = syncHooks(installed, makeOrchestratorTemplate(), {
+    const result = syncHooks(installed, template, {
       log: noopLog,
-      desiredHooks: desiredClaudeHooks({ existsSync: () => true }),
+      desiredHooks: template.hooks,
     });
 
     assert.deepEqual(result, { added: 0, updated: 0, removed: 0 });
@@ -297,104 +272,33 @@ describe('syncHooks SessionStart orchestrator convergence', () => {
   });
 });
 
-// --- syncHooks (forward + reverse pass) tests ---
-describe('syncHooks forward pass', () => {
+describe('syncHooks SessionStart matcher reconciliation', () => {
   const noopLog = () => {};
 
   it('adds missing template hooks to existing matcher groups while preserving user hooks', () => {
+    const template = makeOrchestratorTemplate();
+    const startup = template.hooks.SessionStart.find(group => group.matcher === 'startup');
+    const userHook = makeHook('/custom/user-hook.js', 5000);
     const installed = {
-      hooks: {
-        SessionStart: [
-          { matcher: 'startup', hooks: [
-            { type: 'command', command: 'node ~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js', timeout: 10000 },
-            { type: 'command', command: 'node ~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js', timeout: 10000 },
-            { type: 'command', command: 'node /custom/user-hook.js', timeout: 5000 },
-          ]},
-        ],
-      },
-    };
-    const template = {
-      hooks: {
-        SessionStart: [
-          makeMatcherGroup('startup', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-          makeMatcherGroup('clear', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-          makeMatcherGroup('compact', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-        ],
-      },
+      hooks: { SessionStart: [{ ...startup, hooks: [...startup.hooks.slice(0, -1), userHook] }] },
     };
 
-    const result = syncHooks(installed, template, { log: noopLog, desiredHooks: template.hooks });
+    syncHooks(installed, template, { desiredHooks: template.hooks, log: noopLog });
 
-    const startupGroup = installed.hooks.SessionStart.find(g => g.matcher === 'startup');
-    assert.equal(startupGroup.hooks.length, 4);
-    assert.ok(startupGroup.hooks.some(h => h.command.includes('session-start-prompt.js')));
-    assert.ok(startupGroup.hooks.some(h => h.command.includes('/custom/user-hook.js')));
-
-    // clear and compact should be added
-    assert.equal(installed.hooks.SessionStart.length, 3);
-    const clearGroup = installed.hooks.SessionStart.find(g => g.matcher === 'clear');
-    const compactGroup = installed.hooks.SessionStart.find(g => g.matcher === 'compact');
-    assert.ok(clearGroup);
-    assert.ok(compactGroup);
-    assert.equal(clearGroup.hooks.length, 3);
-    assert.equal(compactGroup.hooks.length, 3);
-    assert.equal(result.added, 7);
+    assertSessionStartUsesOrchestrator(installed);
+    assert.ok(installed.hooks.SessionStart.find(group => group.matcher === 'startup').hooks.includes(userHook));
   });
 
-  it('handles the full migration scenario: catch-all → specific matchers', () => {
+  it('moves core hooks from a catch-all group to specific matchers', () => {
+    const template = makeOrchestratorTemplate();
+    const startup = template.hooks.SessionStart.find(group => group.matcher === 'startup');
     const installed = {
-      hooks: {
-        SessionStart: [
-          makeMatcherGroup('', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-        ],
-      },
-    };
-    const template = {
-      hooks: {
-        SessionStart: [
-          makeMatcherGroup('startup', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-          makeMatcherGroup('clear', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-          makeMatcherGroup('compact', [
-            '~/zylos/.claude/skills/comm-bridge/scripts/c4-session-init.js',
-            '~/zylos/.claude/skills/zylos-memory/scripts/session-start-inject.js',
-            '~/zylos/.claude/skills/activity-monitor/scripts/session-start-prompt.js',
-          ]),
-        ],
-      },
+      hooks: { SessionStart: [{ matcher: '', hooks: startup.hooks.map(hook => ({ ...hook })) }] },
     };
 
-    syncHooks(installed, template, { log: noopLog, desiredHooks: template.hooks });
+    syncHooks(installed, template, { desiredHooks: template.hooks, log: noopLog });
 
-    assert.equal(installed.hooks.SessionStart.length, 3);
-    const matchers = installed.hooks.SessionStart.map(g => g.matcher).sort();
-    assert.deepEqual(matchers, ['clear', 'compact', 'startup']);
-    for (const group of installed.hooks.SessionStart) {
-      assert.equal(group.hooks.length, 3);
-    }
+    assert.deepEqual(installed.hooks.SessionStart.map(group => group.matcher).sort(), ['clear', 'compact', 'startup']);
+    assertSessionStartUsesOrchestrator(installed);
   });
-
 });
