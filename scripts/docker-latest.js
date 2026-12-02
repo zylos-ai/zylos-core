@@ -51,7 +51,7 @@ export function shouldPublishDockerImage(ref, cwd = process.cwd()) {
   // The first stable tag publishes the baseline image.
   if (!previous) return true;
   const changed = git(['diff', '--name-only', `refs/tags/${previous.tag}`, ref, '--',
-    'Dockerfile', 'docker/', 'scripts/install.sh']);
+    'Dockerfile', 'scripts/install.sh']);
   return changed.length > 0;
 }
 

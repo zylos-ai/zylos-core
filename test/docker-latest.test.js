@@ -60,6 +60,9 @@ test('publishes the runtime image only for the highest stable tag with runtime i
   assert.equal(publishes('v1.0.2-rc.1'), false);
   git('tag', '--no-sign', 'v1.0.2');
   assert.equal(publishes('v1.0.2'), true);
-  assert.equal(publishes('v1.0.0'), false);
+
+  release('v1.0.3', 'Dockerfile', 'FROM node:24.23.0-slim\n');
+  assert.equal(publishes('v1.0.3'), true);
+  assert.equal(publishes('v1.0.2'), false);
   assert.equal(shouldPublishDockerImage('refs/heads/main', root), false);
 });

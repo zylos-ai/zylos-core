@@ -5,7 +5,7 @@
 # Run:    docker compose up -d   (see docker-compose.yml)
 #
 # The image supplies the runtime environment. Zylos and agent tools live in
-# the persistent home volume and are installed on first start.
+# the persistent home volume and are installed from inside the container.
 # ────────────────────────────────────────────────────────────────────────────
 
 FROM node:24.23.0-slim
@@ -38,10 +38,14 @@ ENV HOME=/home/zylos
 ENV NPM_CONFIG_PREFIX=/home/zylos/.npm-global
 ENV PATH="/home/zylos/.npm-global/bin:/home/zylos/.local/bin:/usr/local/bin:${PATH}"
 
-# ── Entrypoint and installer ────────────────────────────────────────────────
+# Docker copies this bind address into a new named home volume. Zylos init
+# still provisions the Dashboard password during installation.
 WORKDIR /home/zylos
-COPY --chmod=755 docker/entrypoint.sh /usr/local/lib/zylos/entrypoint.sh
-COPY scripts/install.sh docker/dashboard-host.mjs /usr/local/lib/zylos/
+RUN umask 077 \
+    && mkdir -p /home/zylos/zylos/components/dashboard \
+    && printf '%s\n' '{"host": "0.0.0.0"}' > /home/zylos/zylos/components/dashboard/config.json
+
+COPY --chmod=755 scripts/install.sh /usr/local/lib/zylos/install.sh
 
 # ── Ports ─────────────────────────────────────────────────────────────────────
 # Dashboard (zylos-dashboard service, default 3470)
@@ -49,7 +53,4 @@ EXPOSE 3470
 # Caddy / reverse proxy (optional, enabled via .env)
 EXPOSE 8080
 
-# Healthcheck is defined in docker-compose.yml (start_period=600s for slow init).
-# No HEALTHCHECK here to avoid a conflicting override.
-
-ENTRYPOINT ["/usr/local/lib/zylos/entrypoint.sh"]
+ENTRYPOINT ["pm2", "resurrect", "--no-daemon"]

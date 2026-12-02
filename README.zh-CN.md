@@ -188,15 +188,17 @@ zylos init
 
 ```bash
 docker run -d --name zylos \
-  -e CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN_HERE \
+  --init --restart unless-stopped \
   -p 3470:3470 \
   -v zylos-home:/home/zylos \
   ghcr.io/zylos-ai/zylos-core:latest
+
+docker exec -it zylos bash /usr/local/lib/zylos/install.sh
 ```
 
-镜像提供运行环境，Zylos 和 Claude Code 安装在持久化的 home 卷中。用 `docker exec -it zylos zylos upgrade --self` 在容器内升级 Zylos，运行环境变化时再拉取新镜像。
+镜像提供 Node.js、PM2 和系统工具。首次启动后，在容器内运行安装脚本，按提示配置认证并启动服务。Zylos、Claude Code 和用户配置保存在 home 卷中，后续启动会恢复已保存的 PM2 服务。
 
-打开 `http://localhost:3470/` 访问 Dashboard 和 Origin 对话。启动日志不会显示 Dashboard 密码：运行 `docker exec -it zylos zylos dashboard reset-password` 设置新密码并显示一次（同时让旧的 Dashboard 登录失效）。Docker Compose、环境变量、群晖 NAS 等见 [Docker 部署指南](docs/docker.md)。
+打开 `http://localhost:3470/` 访问 Dashboard，使用安装时显示的密码。忘记密码可运行 `docker exec -it zylos zylos dashboard reset-password`。在运行的容器内用 `docker exec -it zylos zylos upgrade --self` 升级。Compose、镜像更新和绑定挂载见 [Docker 部署指南](docs/docker.md)。
 
 </details>
 
