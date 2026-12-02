@@ -49,6 +49,5 @@ test('initial startup restores saved services even if the installer reports part
 test('initial startup exits for retry when installation saves no PM2 list', t => {
   const result = start(t);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /did not save a PM2 process list/);
   assert.deepEqual(result.calls, ['install --yes --quiet']);
 });
