@@ -251,9 +251,9 @@ Example: `GET /fleet/worker/api/instance/avatar`.
 
 **Access:** Admin, including the Fleet write proxy (`PUT /fleet/<agent>/api/instance/avatar`). The machine name stays local-only (see `PUT /api/instance/name`).
 
-**Body:** Raw PNG, JPEG or WebP bytes with matching `Content-Type` (`image/png`, `image/jpeg` or `image/webp`), up to 512 KiB. The client crops and scales the image to 256×256 before upload. Dashboard checks the format signature and stores the submitted bytes.
+**Body:** Raw PNG, JPEG or WebP bytes with matching `Content-Type` (`image/png`, `image/jpeg` or `image/webp`), up to 512 KiB. The client crops and scales the image to 256×256 before upload. After checking the format signature, Dashboard stores a WebP bounded to 256×256 without upscaling and preserves transparency. If conversion is unavailable or fails, Dashboard stores the submitted bytes in their original format.
 
-Returns `{ok:true,avatar_version:string}`. The version is also published by `GET /api/instance` under `agent.avatar_version` and by `GET /api/fleet` on the machine's status row.
+Returns `{ok:true,avatar_version:string}` with the SHA-256 hex digest of the stored file bytes. The version is also published by `GET /api/instance` under `agent.avatar_version` and by `GET /api/fleet` on the machine's status row.
 
 **Errors:** 400 `invalid_image` for a mismatched or missing signature, 413 `payload_too_large`, 415 `unsupported_image_type` for a missing or unsupported content type. Common write errors also apply.
 

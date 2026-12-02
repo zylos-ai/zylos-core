@@ -12,6 +12,30 @@ const IMAGE_TYPES = {
 };
 const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 
+let sharpModule;
+
+function loadAvatarSharp() {
+  sharpModule ??= import('sharp').then(module => module.default).catch(() => {
+    console.warn('[dashboard] sharp could not be loaded. Instance avatars will be stored in the uploaded format.');
+    return null;
+  });
+  return sharpModule;
+}
+
+async function encodeAvatarWebp(bytes, loadSharp) {
+  try {
+    const sharp = await loadSharp();
+    if (!sharp) return null;
+    return await sharp(bytes)
+      .autoOrient()
+      .resize(256, 256, { fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 85 })
+      .toBuffer();
+  } catch {
+    return null;
+  }
+}
+
 export function avatarFileInfo(filename) {
   const match = typeof filename === 'string' && /^avatar-([a-f0-9]{64})\.(png|jpg|webp)$/.exec(filename);
   return match ? { version: match[1], type: IMAGE_TYPES[match[2]] } : null;
@@ -65,7 +89,7 @@ async function writeAvatarFile(dataDir, filename, bytes) {
   }
 }
 
-export async function handleInstanceAvatar(req, res, { dataDir, avatar, saveAvatar }) {
+export async function handleInstanceAvatar(req, res, { dataDir, avatar, saveAvatar, loadSharp = loadAvatarSharp }) {
   if (req.method === 'GET' || req.method === 'HEAD') {
     const image = avatarFileInfo(avatar);
     if (!image) {
@@ -110,11 +134,13 @@ export async function handleInstanceAvatar(req, res, { dataDir, avatar, saveAvat
     return;
   }
 
-  const version = createHash('sha256').update(bytes).digest('hex');
-  const filename = `avatar-${version}.${extension}`;
+  const webp = await encodeAvatarWebp(bytes, loadSharp);
+  const storedBytes = webp ?? bytes;
+  const version = createHash('sha256').update(storedBytes).digest('hex');
+  const filename = `avatar-${version}.${webp ? 'webp' : extension}`;
   // Publish the config pointer only after the complete image is available.
   // A failed config write leaves the previous image readable.
-  await writeAvatarFile(dataDir, filename, bytes);
+  await writeAvatarFile(dataDir, filename, storedBytes);
   await saveAvatar(filename);
   sendJson(res, 200, { ok: true, avatar_version: version });
 }
