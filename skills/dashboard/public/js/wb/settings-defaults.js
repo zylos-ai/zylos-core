@@ -310,14 +310,13 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   async function checkUnrecordedRuntimes() {
     if (!checkRuntimeAuth || !writable()) return;
     const runtimes = SUPPORTED_RUNTIMES.filter(unrecorded);
-    const results = new Map(runtimes.map(runtime => [runtime, 'checking']));
-    checked = results;
+    checked = new Map(runtimes.map(runtime => [runtime, 'checking']));
     redrawEngine();
     await Promise.all(runtimes.map(async runtime => {
       let status;
       try { ({ status } = await checkRuntimeAuth(runtime)); } catch { /* Unknown. */ }
-      if (destroyed || checked !== results) return;
-      results.set(runtime, status === 'success' ? 'available' : status === 'failure' ? 'unavailable' : 'unknown');
+      if (destroyed) return;
+      checked.set(runtime, status === 'success' ? 'available' : status === 'failure' ? 'unavailable' : 'unknown');
       redrawEngine();
     }));
   }
@@ -560,7 +559,6 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   dream = renderDream(root, { instance, metadata, document, t, execute, confirm, technical,
     writable: () => !destroyed && writable() });
   redrawEngine(); redrawModels();
-  void checkUnrecordedRuntimes();
   return {
     destroy() { destroyed = true; engineFeedback.reset(); modelFeedback.reset(); },
     refreshLocks, selectedRuntime, refreshVersion: drawVersion, applyInstance,
