@@ -7,9 +7,9 @@ const c4Ids = array({ type: 'integer' });
 const extractionFields = { matter: string, text: string, source: string };
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 
-export const DREAM_RESULT_SCHEMAS = {
-  stage1: object({ groups: array(object({
-    group: string, summary: { ...string, minLength: 1, maxLength: 600 },
+function stageOneSchema(group) {
+  return object({ groups: array(object({
+    group, summary: { ...string, minLength: 1, maxLength: 600 },
     items: array({ anyOf: [
       object({ about: oneOf('work'), ...extractionFields,
         facets: { ...array(oneOf('outcome', 'decision', 'lesson')), minItems: 1 },
@@ -17,7 +17,15 @@ export const DREAM_RESULT_SCHEMAS = {
       object({ about: oneOf('agent'), ...extractionFields, error_type: { ...string, minLength: 1 }, from: oneOf('owner', 'other') }),
       object({ about: oneOf('owner'), ...extractionFields }),
     ] }),
-  })) }),
+  })) });
+}
+
+export function stageOneBatchSchema(batchGroups) {
+  return stageOneSchema(oneOf(...batchGroups.map(({ group }) => group)));
+}
+
+export const DREAM_RESULT_SCHEMAS = {
+  stage1: stageOneSchema(string),
   stage2: object({
     diary: string,
     rule_candidates: array(object({ text: string, source: string, owner_stated: boolean, c4_ids: c4Ids,
@@ -80,11 +88,16 @@ export function parseDreamResult(stage, answer, batchGroups) {
     }
   }
   if (batchGroups) {
-    const actual = new Set(result.groups.map(entry => entry.group));
-    if (result.groups.length !== batchGroups.length || batchGroups.some(({ group }) => !actual.has(group))) {
-      throw new Error('Return each input group exactly once');
-    }
     const allowedByGroup = new Map(batchGroups.map(({ group, ids }) => [group, new Set(ids)]));
+    // Validate membership separately from the model schema so retries can name every mismatch.
+    const missing = new Set(allowedByGroup.keys());
+    const extra = [];
+    for (const { group } of result.groups) {
+      if (!missing.delete(group)) extra.push(group);
+    }
+    if (missing.size || extra.length) {
+      throw new Error(`Return each input group exactly once. Missing groups: ${JSON.stringify([...missing])}. Extra groups (including duplicates): ${JSON.stringify(extra)}`);
+    }
     for (const { group, items } of result.groups) {
       const allowed = allowedByGroup.get(group);
       for (const item of items) {
