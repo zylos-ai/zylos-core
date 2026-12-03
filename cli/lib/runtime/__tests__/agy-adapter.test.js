@@ -61,6 +61,25 @@ for (const separator of ['\r', '\n', '\r\n']) test(`agy auth rejects ${JSON.stri
   assert.equal(calls, 0);
 });
 
+test('agy subscription probe distinguishes a missing login from an inconclusive process failure', async t => {
+  const fixtureOptions = await fixture(t);
+  for (const [error, output, expected] of [
+    [null, 'Models available', 'success'],
+    [{ code: 1 }, 'Please sign in to view available models.', 'failure'],
+    [{ code: 1 }, 'Service could not be reached.', 'uncertain'],
+    [{ signal: 'SIGKILL', code: null }, 'Please sign in', 'uncertain'],
+  ]) {
+    const probe = await checkAuth({ ...fixtureOptions, command: '/fixture/agy', execFile(command, args, options, callback) {
+      assert.equal(command, '/fixture/agy');
+      assert.deepEqual(args, ['--settings', '{"modelProvider":""}', 'models']);
+      assert.equal(options.env.GEMINI_API_KEY, undefined);
+      callback(error, '', output);
+    } });
+    assert.equal(probe.status, expected);
+    if (expected === 'failure') assert.equal(probe.reason, 'not_logged_in');
+  }
+});
+
 test('agy always uses one guarded bracketed paste even when the caller disables it', async () => {
   const calls = [];
   let file;

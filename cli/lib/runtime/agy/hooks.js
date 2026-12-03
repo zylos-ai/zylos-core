@@ -6,13 +6,17 @@ import { ZYLOS_DIR } from '../../config.js';
 import { writePrivateFile } from '../../private-file.js';
 import { runDirFromEnv } from '../../session-group-paths.js';
 import { UNSUPPORTED } from '../contract.js';
+import { readLaunchDotenv } from '../session-command.js';
 import { buildKickPrompt } from '../kick-prompt.js';
 import { selectToolInput } from '../shared/tool-input.js';
 import { sessionSwitch } from './switch.js';
 
 function objectFile(file) {
   try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const content = fs.readFileSync(file, 'utf8');
+    // The native CLI can create an empty MCP configuration on first use.
+    if (content.trim() === '') return {};
+    const value = JSON.parse(content);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
     return value;
   } catch (error) {
@@ -33,7 +37,25 @@ export function agyConfigurationPaths(home = os.homedir()) {
   };
 }
 
-export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRun = false } = {}) {
+export function agyCredentialPaths(home = os.homedir()) {
+  return [
+    path.join(home, '.gemini/antigravity-cli/antigravity-oauth-token'),
+    path.join(home, '.config/antigravity/credential-user-scope'),
+  ];
+}
+
+export function agyApiKey(root) {
+  return readLaunchDotenv(root).GEMINI_API_KEY ?? process.env.GEMINI_API_KEY;
+}
+
+export function providerSettings(settings, apiKey) {
+  const desired = { ...settings };
+  if (apiKey) desired.modelProvider = 'gemini';
+  else delete desired.modelProvider;
+  return desired;
+}
+
+export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRun = false, apiKey = agyApiKey(zylosDir) } = {}) {
   const root = path.resolve(zylosDir);
   const files = agyConfigurationPaths(home);
   // Read every file before writing any, so malformed user configuration is never replaced.
@@ -49,8 +71,8 @@ export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRu
   }
   const command = event => `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/agy-hooks.js'))} ${event}`;
   const desired = {
-    settings: { ...current.settings, modelProvider: 'gemini', userDataCollectionForceDisabled: true,
-      statusLine: { ...current.settings.statusLine, type: 'command', command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/context-monitor.js'))}` } },
+    settings: providerSettings({ ...current.settings, userDataCollectionForceDisabled: true,
+      statusLine: { ...current.settings.statusLine, type: 'command', command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/context-monitor.js'))}` } }, apiKey),
     // Register only in HOME: agy executes global and workspace hook copies independently.
     hooks: { ...current.hooks, zylos: {
       ...Object.fromEntries(['SessionStart', 'PreInvocation', 'Stop'].map(event => [event, [{ type: 'command', command: command(event), timeout: 60 }]])),

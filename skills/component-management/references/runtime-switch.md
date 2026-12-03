@@ -21,8 +21,10 @@ This also applies to credential flags used as part of a switch.
   network/proxy connectivity is confirmed healthy but the result remains
   `AUTH_NOT_CONFIRMED`, follow the corresponding runtime's credential steps below.
 
-Credentials are always stored in **two places** so auth persists across
-restarts: the runtime's own credential store and `~/zylos/.env`.
+Credential storage depends on the runtime and authentication method. Claude
+and Codex API credentials can be saved in their runtime settings and
+`~/zylos/.env`. For Antigravity, the API key is saved in `~/zylos/.env` and
+Google login credentials stay in the native credential store.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -65,11 +67,22 @@ Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 
 ## Switching to Antigravity (`agy`)
 
-For `AUTH_FAILED`, replace the rejected or missing Gemini API key with a new
-key using `zylos runtime agy --save-apikey <key> --yes`. Subscription login is not
-supported here. For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity and
-that `curl` is available, then retry `zylos runtime agy --yes` before replacing a key.
-See [Antigravity runtime](../../../docs/runtime/antigravity.md) for probe details.
+For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
+`zylos runtime agy --yes`. API-key validation also requires `curl`.
+
+For `AUTH_FAILED`, ask which authentication method the user prefers.
+
+- **Option 1 — Gemini API key**: Use `zylos runtime agy --save-apikey <key> --yes`
+  with a new key from the user.
+- **Option 2 — Google subscription login**: In a tmux window, run
+  `zylos auth agy` and relay the Google login link in the same conversation.
+  Collect the authorization code through a private, one-time form and submit
+  it as literal input to the running CLI with tmux `send-keys`. If private
+  one-time input is unavailable, direct the user to run `zylos auth agy` in
+  their terminal. After sign-in, type `/exit` and wait for Zylos to verify
+  authentication. A saved or exported `GEMINI_API_KEY` takes precedence in the
+  check, so have the user remove it if they want to use their subscription.
+  Then send the transition notice and retry `zylos runtime agy --yes`.
 
 ## After authentication succeeds
 

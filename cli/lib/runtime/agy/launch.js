@@ -1,8 +1,8 @@
 import { buildInstructionFor } from '../shared/instruction-paths.js';
 import { instructions } from './instructions.js';
-import { adapterError, launchEnvironment } from '../session-command.js';
+import { launchEnvironment } from '../session-command.js';
 import { ZYLOS_DIR } from '../../config.js';
-import { syncAgyConfig } from './hooks.js';
+import { agyApiKey, providerSettings, syncAgyConfig } from './hooks.js';
 import { buildKickPrompt } from '../kick-prompt.js';
 import { UNSUPPORTED } from '../contract.js';
 
@@ -19,14 +19,13 @@ export const overrideHelpFlags = UNSUPPORTED;
 export function buildArgs(_config, { root, bypassPermissions = true }) {
   const args = [];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
-  args.push('--settings', JSON.stringify({ modelProvider: 'gemini', trustedWorkspaces: [root] }), '-i', buildKickPrompt());
+  args.push('--settings', JSON.stringify(providerSettings({ trustedWorkspaces: [root] }, agyApiKey(root))), '-i', buildKickPrompt());
   return args;
 }
 
 export async function prepare(options = {}) {
   const root = options.root || ZYLOS_DIR;
   const sessionEnv = launchEnvironment(root, options.env || process.env, { runtimeEnv: env });
-  if (!sessionEnv.GEMINI_API_KEY) throw adapterError('LAUNCH_FAILED', 'Antigravity requires GEMINI_API_KEY; account login is not supported');
-  syncAgyConfig({ zylosDir: root, home: sessionEnv.HOME });
+  syncAgyConfig({ zylosDir: root, home: sessionEnv.HOME, apiKey: sessionEnv.GEMINI_API_KEY ?? '' });
   buildInstructionFor(instructions, { zylosDir: root });
 }

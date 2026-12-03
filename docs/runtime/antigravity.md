@@ -1,6 +1,6 @@
 # Antigravity runtime
 
-Zylos supports Antigravity CLI (`agy`) as a tmux runtime using a Gemini API key.
+Zylos supports Antigravity CLI (`agy`) as a tmux runtime with a Gemini API key by default, or with Google subscription login.
 Install the CLI from Google's official distribution first, then prepare Zylos
 with `zylos init --runtime agy`. Set `GEMINI_API_KEY` in the instance environment
 or save a key when switching:
@@ -10,8 +10,7 @@ zylos runtime agy --save-apikey <key>
 zylos runtime status
 ```
 
-Personal Google AI Pro/Ultra subscription login and Vertex are unsupported.
-Authentication validation uses the Gemini models HTTP endpoint; `agy models`
+API-key validation uses the Gemini models HTTP endpoint; `agy models`
 does not establish that a key is valid. The HTTP probe sends its key in a header
 and returns only fixed status reasons. The bounded curl probe uses the saved
 HTTPS_PROXY setting used for runtime launch. Authentication checks require `curl`
@@ -28,7 +27,29 @@ from the CLI, before Zylos receives Stop.
 `proxyconnect` and connection-refused errors retain the sanitized
 `network_error` reason under the existing `unavailable` health state.
 
-The per-HOME setup merges Gemini provider settings, a Zylos statusLine command,
+## Google subscription login
+
+Uses your own Google AI subscription. [Google's terms](https://antigravity.google/terms)
+permit running the unmodified Antigravity CLI through tools such as Zylos; do
+not share one subscription between people.
+
+Run `zylos auth agy` in an interactive terminal. When authentication is needed,
+interactive `zylos init --runtime agy` also offers Google subscription login.
+Complete sign-in and type `/exit` to return to Zylos. If `GEMINI_API_KEY` is set
+in the instance's `~/zylos/.env` or exported in the shell, the native login can
+still run and Zylos checks the API key. To use the subscription for Zylos
+sessions, remove the saved key and unset any exported copy.
+
+Antigravity stores the login in
+`~/.gemini/antigravity-cli/antigravity-oauth-token` and
+`~/.config/antigravity/credential-user-scope`. Zylos checks login with
+`agy models` and copies both files with owner-only permissions into the
+temporary home used for memory dreaming. To switch back to key authentication,
+run `zylos runtime agy --save-apikey <key>`. The saved key takes precedence.
+
+## Runtime configuration
+
+The per-HOME setup merges provider settings, a Zylos statusLine command,
 Zylos hook entries and the memory MCP server. Hooks are written only to
 `~/.gemini/config/hooks.json`, never workspace `.agents/hooks.json`, because
 Antigravity runs both copies when an event is registered in both locations.
@@ -49,10 +70,11 @@ the inspected native CLI binary contains the JSON field
 `UserDataCollectionForceDisabled` with tag `userDataCollectionForceDisabled,omitempty`.
 This is evidence for the setting name, not a verified privacy guarantee. Neither
 the checkbox default nor effective collection behavior has been established by
-this integration. Launch also selects the Gemini
-provider and workspace trust explicitly without changing global trust settings.
+this integration. Launch sets workspace trust explicitly without changing global trust settings.
+Zylos sets `modelProvider` to `gemini` in API-key mode and removes it in
+subscription mode, preserving other settings.
 Each launch prepares the agy configuration before tmux starts, including the first
-launch through a group runtime override. A missing API key fails before setup.
+launch through a group runtime override.
 The `PreToolUse` hook denies `ask_question` with a plain-text questioning
 alternative, preventing an unattended session from opening a keyboard dialog.
 Matching `run_command` PreToolUse/PostToolUse events track tool activity across
