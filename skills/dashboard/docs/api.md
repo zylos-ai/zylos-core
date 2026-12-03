@@ -617,7 +617,7 @@ A `UsagePeriod` contains `since:string`, `until:string`, `tokens:number`, `input
 
 **Access:** Read. **Parameters:** none.
 
-Returns the [usage summary](#usage-summary-fields) with `scope:"all_groups"`. Window boundaries use the instance time zone.
+Returns the [usage summary](#usage-summary-fields) with `scope:"all_groups"`. Window boundaries use the instance time zone. The response may be reused for up to five minutes. The first request after local midnight, a time-zone change, or a detected clock rollback recomputes it.
 
 **Errors:** common read errors, including 500 `internal_error` for unavailable queries.
 
@@ -694,6 +694,8 @@ Backlog counts and oldest timestamps can be null. `budgets` is an object or null
 ## Schedules
 
 All reads allow read scope; all writes require admin and browser same origin. A schedule ID is an ASCII letter/digit followed by at most 127 letters, digits, `_` or `-`. Writes go through the scheduler CLI and return `{ok:true,data}`. A rejected CLI result becomes an HTTP error; an unknown outcome is HTTP 502 `scheduler_cli_failed` and must not be automatically repeated.
+
+The list's 24-hour preview (`kpi.next24h`, `kpi.partialPreview`, and `timelineTasks` run times) may be reused for up to 60 seconds. A change to the instance time zone or an enabled task's scheduling fields refreshes the preview on the next request.
 
 | Method/path | Parameters and result | Errors / example |
 |---|---|---|
@@ -917,7 +919,7 @@ Opening the stream samples current session state immediately. While at least one
 
 Fleet shows instance and group summaries only. It does not fetch Origin group detail, read Origin session metadata, or expose `model`, `effort`, `context_pct` or `new_session_threshold` on Fleet records. These observations remain in group detail and runtime settings. Single-session cards show only the actual state pill. Fleet records do not include current-action text or feeds; aggregate `BUSY` retains the Working label without implying a thinking or tool-activity observation. A known runtime authentication failure remains an error for a running-list row whose activity state is unknown. Its independent no-response count comes from `counts.running.flags.noResponse`; problem durations use `flags.noResponse.since`. Error precedence still keeps the summary categories mutually exclusive, so its no-response category can be smaller than the independent no-response count.
 
-The self Fleet record's `daily_cost` and `weekly_cost` (in `GET /api/fleet`) are the `today.cost` and `sevenDay.cost` of `GET /api/usage/summary` at the time they are read. The self record may reuse them for up to 30 seconds. A new instance-local day or a time-zone change reads them again immediately. `GET /api/usage/summary` and group usage reads are not cached.
+The self Fleet record's `daily_cost` and `weekly_cost` (in `GET /api/fleet`) use the same local-day windows and cost calculation as `GET /api/usage/summary`. The self record may reuse its own results for up to 30 seconds. A new instance-local day or a time-zone change reads them again immediately. Group usage reads query current data on every request.
 
 Multi-session Fleet `group_summary` optionally includes `attention`, projected from the same observations as Overview. Supported kinds are `channel_send_failed`, `channel_restarting`, `start_failed`, `rate_limited` and `data_unreadable`. Items carry only applicable bounded text fields (`group`, `displayName`, `runtime`, `channel`, `service`, `reasonCode`, `source`), nonnegative `count`/`count30m`, and `until:string|null` (ISO UTC recovery time; null means unknown). Channel items have no group link. Group unreadability includes the group name/key and diagnostic reason; clients render reason text through text nodes. Existing running/counts/problems semantics remain unchanged, and older remote summaries without `attention` remain valid. Offline start failures use the existing filtered offline resource, including pagination; a failed read remains a diagnostic observation.
 

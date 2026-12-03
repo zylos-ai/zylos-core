@@ -88,7 +88,7 @@ import { createGroupActions } from './lib/workbench/group-actions.js';
 import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
-import { usageSummary, usagePricing, createUsageCostReader } from './lib/workbench/usage-api.js';
+import { usageSummary, usagePricing, createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
 import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { usageSeries } from './lib/workbench/usage-series.js';
@@ -459,8 +459,8 @@ async function refreshDashboardState({ fresh = false } = {}) {
   return workbench.getSnapshot(undefined, { cachedObservations: true });
 }
 
-// Fleet records reuse a cost summary for at most 30 s; usage HTTP reads do not.
 const readFleetCost = createUsageCostReader(store);
+const readUsageSummary = createUsageSummaryReader(store);
 
 function selfFleetState(instance, counts, snapshot, running = groupListRows(snapshot, 'running')) {
   return fleetStateFromObjects(instance, counts, readFleetCost({ tz: instanceTz() }), {
@@ -915,9 +915,13 @@ async function handleApi(req, res, pathname, url, history) {
   }
   const usageRoute = pathname.match(/^\/api\/groups\/([^/]+)\/usage$/);
   if (pathname === '/api/usage/summary' || usageRoute) {
-    try { sendJson(res, 200, usageSummary(store, { tz: (await scheduleTz()).tz,
-      ...(usageRoute ? { group: await groupsApi.readKey(workbenchGroupDetailKey(usageRoute[1])) } : {}) })); }
-    catch (error) { workbenchFailure(res, error); }
+    try {
+      const tz = (await scheduleTz()).tz;
+      const summary = usageRoute
+        ? usageSummary(store, { tz, group: await groupsApi.readKey(workbenchGroupDetailKey(usageRoute[1])) })
+        : readUsageSummary({ tz });
+      sendJson(res, 200, summary);
+    } catch (error) { workbenchFailure(res, error); }
     return true;
   }
   const restartRoute = pathname.match(/^\/api\/groups\/([^/]+)\/restarts\/([^/]+)$/);

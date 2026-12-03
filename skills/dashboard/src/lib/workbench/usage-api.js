@@ -3,6 +3,7 @@ import { costRows, resolveUsageTimezone, usageBounds, usageTokenRows } from './c
 import { loadCoreModule } from '../core-modules.js';
 
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
+const USAGE_SUMMARY_MAX_AGE_MS = 300_000;
 
 function emptyUsage() {
   return { tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheHitRate: null, cost: 0 };
@@ -29,14 +30,35 @@ function summarizePeriod(store, bounds, group) {
   return { since: bounds.since, until: bounds.until, ...total, byRuntime };
 }
 
+function summarizeUsage(store, timezone, today, sevenDay, group) {
+  return { ...timezone, scope: group === undefined ? 'all_groups' : 'group',
+    ...(group === undefined ? {} : { group }),
+    today: summarizePeriod(store, today, group),
+    sevenDay: summarizePeriod(store, sevenDay, group) };
+}
+
 // Summary and per-group reads share exactly the same records and calendar
 // boundaries, so grouping cannot change the instance's token or cost totals.
 export function usageSummary(store, { tz, now = new Date(), group } = {}) {
   const timezone = resolveUsageTimezone(tz);
-  return { ...timezone, scope: group === undefined ? 'all_groups' : 'group',
-    ...(group === undefined ? {} : { group }),
-    today: summarizePeriod(store, dayBoundsUTC(timezone.tz, 0, now), group),
-    sevenDay: summarizePeriod(store, dayBoundsUTC(timezone.tz, 6, now), group) };
+  return summarizeUsage(store, timezone, dayBoundsUTC(timezone.tz, 0, now), dayBoundsUTC(timezone.tz, 6, now), group);
+}
+
+// Reuse the instance-wide response across polls within the same local day.
+export function createUsageSummaryReader(store, { now = Date.now } = {}) {
+  let cached = null;
+  return ({ tz } = {}) => {
+    const at = now(), date = new Date(at), timezone = resolveUsageTimezone(tz);
+    const today = dayBoundsUTC(timezone.tz, 0, date), sevenDay = dayBoundsUTC(timezone.tz, 6, date);
+    const key = [timezone.tz, timezone.tzFallback, today.since, sevenDay.since].join('\n');
+    if (cached?.key === key && at >= cached.lastSeenAt && at - cached.readAt < USAGE_SUMMARY_MAX_AGE_MS) {
+      cached.lastSeenAt = at;
+      return cached.value;
+    }
+    const value = summarizeUsage(store, timezone, today, sevenDay);
+    cached = { key, readAt: at, lastSeenAt: at, value };
+    return value;
+  };
 }
 
 function periodCost(store, bounds) {

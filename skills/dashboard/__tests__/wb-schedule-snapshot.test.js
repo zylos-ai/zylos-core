@@ -53,3 +53,55 @@ test('a failed snapshot read releases its transaction and connection', async t =
   assert.equal(page.counts.completed, 1);
   assert.equal(page.items[0].status, 'completed');
 });
+
+test('the list preview expires and refreshes with the enabled schedules or time zone', async t => {
+  const f = scheduleEnv(t);
+  f.agent(['list']);
+  const db = f.open();
+  const add = db.prepare(`INSERT INTO tasks
+    (id, name, prompt, type, status, cron_expression, next_run_at, created_at, updated_at)
+    VALUES (?, ?, 'Prompt', 'recurring', 'pending', '0 8 * * *', ?, ?, ?)`);
+  add.run('daily', 'Daily', NOW + 86400, NOW, NOW);
+  let at = NOW * 1000;
+  let tz = 'UTC';
+  const cronModule = 'data:text/javascript,' + encodeURIComponent(`
+    export let reads = 0;
+    export function createCronIterator(expression, tz, from) {
+      reads++;
+      let next = from.getTime() / 1000;
+      return { next() { return next += 86400; } };
+    }
+  `);
+  const cron = await import(cronModule);
+  const { createScheduleRead, scheduleListQuery } = await import('../src/lib/workbench/schedule-read.js');
+  const reader = createScheduleRead({ zylosDir: f.zylosDir, now: () => at, scheduleTz: async () => ({ tz }), cronModule });
+  // Exclude enabled rows from the page so the counter only measures the list-wide preview.
+  const query = scheduleListQuery(new URLSearchParams({ status: 'completed' }));
+  const read = () => reader.read(undefined, query);
+
+  const first = await read();
+  assert.equal(first.kpi.next24h, 1);
+  assert.equal(cron.reads, 1);
+  at += 59_999;
+  db.prepare("UPDATE tasks SET name = 'Renamed', priority = 2 WHERE id = 'daily'").run();
+  const hit = await read();
+  assert.equal(cron.reads, 1);
+  assert.deepEqual(hit.timelineTasks, [{ ...first.timelineTasks[0], name: 'Renamed', priority: 2 }]);
+
+  at++;
+  assert.equal((await read()).kpi.next24h, 1);
+  assert.equal(cron.reads, 2);
+  db.prepare("UPDATE tasks SET cron_expression = '0 10 * * *' WHERE id = 'daily'").run();
+  await read();
+  assert.equal(cron.reads, 3);
+  db.prepare("UPDATE tasks SET status = 'paused' WHERE id = 'daily'").run();
+  assert.equal((await read()).kpi.next24h, 0);
+  assert.equal(cron.reads, 3);
+  add.run('new', 'New', NOW + 86400, NOW, NOW);
+  assert.equal((await read()).timelineTasks[0].id, 'new');
+  assert.equal(cron.reads, 4);
+
+  tz = 'America/New_York';
+  await read();
+  assert.equal(cron.reads, 5);
+});
