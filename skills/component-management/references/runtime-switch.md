@@ -21,7 +21,10 @@ This also applies to credential flags used as part of a switch.
   network/proxy connectivity is confirmed healthy but the result remains
   `AUTH_NOT_CONFIRMED`, follow the corresponding runtime's credential steps below.
 
-Credential storage depends on the runtime and the selected login method.
+Credential storage depends on the runtime and authentication method. Claude
+and Codex API credentials can be saved in their runtime settings and
+`~/zylos/.env`. For Antigravity, the API key is saved in `~/zylos/.env` and
+Google login credentials stay in the native credential store.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -67,26 +70,19 @@ Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
 `zylos runtime agy --yes`. API-key validation also requires `curl`.
 
-For `AUTH_FAILED`, offer a Gemini API key first. Use
-`zylos runtime agy --save-apikey <key> --yes` with a new key from the user.
-If the user chooses Google subscription login, send this warning before starting it:
+For `AUTH_FAILED`, ask which authentication method the user prefers.
 
-> Warning: Google's terms for personal plans do not allow using Antigravity through third-party agents such as Zylos, and Google may suspend or terminate the account. Google accounts from mainland China, Hong Kong and Macau cannot use it. A Gemini API key is the supported option. Continue with subscription login?
-
-For a Chinese conversation, use:
-
-> 注意：Google 个人订阅条款不允许通过 Zylos 这类第三方 agent 使用 Antigravity，账号可能被暂停或封禁；中国大陆、香港、澳门的 Google 账号无法使用。推荐用 Gemini API key。确定要用订阅登录吗？
-
-Wait for explicit consent. Without it, use the API-key option only. If
-`GEMINI_API_KEY` is configured, tell the user it takes precedence and have
-them remove it before continuing. In an interactive shell run
-`zylos auth agy`, answer `y` after the user's consent, and relay the Google login
-link printed by the native CLI in the same conversation. Collect the
-authorization code through a private, one-time form and submit it to the
-running CLI. When private one-time input is unavailable, have the user run
-`zylos auth agy` in their terminal. After sign-in, type `/exit` and wait for
-Zylos to confirm authentication. Then send the transition notice and run
-`zylos runtime agy --yes`.
+- **Option 1 — Gemini API key**: Use `zylos runtime agy --save-apikey <key> --yes`
+  with a new key from the user.
+- **Option 2 — Google subscription login**: In a tmux window, run
+  `zylos auth agy` and relay the Google login link in the same conversation.
+  Collect the authorization code through a private, one-time form and submit
+  it as literal input to the running CLI with tmux `send-keys`. If private
+  one-time input is unavailable, direct the user to run `zylos auth agy` in
+  their terminal. After sign-in, type `/exit` and wait for Zylos to verify
+  authentication. A saved or exported `GEMINI_API_KEY` takes precedence in the
+  check, so have the user remove it if they want to use their subscription.
+  Then send the transition notice and retry `zylos runtime agy --yes`.
 
 ## After authentication succeeds
 

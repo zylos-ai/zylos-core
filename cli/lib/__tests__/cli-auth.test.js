@@ -49,19 +49,3 @@ test('failed or unconfirmed authentication never sends a recovery notification',
     assert.equal(calls, 0);
   }
 });
-
-
-test('JSON auth never enables an adapter’s interactive login', async () => {
-  const result = await executeAuth(['agy', '--json'], {
-    interactive: true,
-    findRuntime: id => runtimeAuthFixture(id, { auth: {
-      nativeLogin: ({ interactive }) => {
-        assert.equal(interactive, false);
-        return { code: 'AUTH_FAILED', message: 'Use an interactive terminal.' };
-      },
-    } }),
-    spawn: () => assert.fail('JSON auth must not launch interactive login'),
-    notifyRecovery: () => assert.fail('A refused login cannot notify recovery'),
-  });
-  assert.equal(result.error.code, 'AUTH_FAILED');
-});

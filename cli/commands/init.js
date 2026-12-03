@@ -1,4 +1,4 @@
-import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeDisplayName, runtimeInstallPolicy } from '../lib/runtime/index.js';
+import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, findRuntime, getRuntime, runtimeDisplayName, runtimeInstallPolicy } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { writeCorePackageLocation } from '../lib/core-package-location.js';
 import { migrateModelThresholds } from '../lib/model-rotation-thresholds.js';
@@ -1921,24 +1921,9 @@ async function runInit(args, opts, existingConfig) {
 
   // Prepare the required CLIs and authenticate the selected runtime.
   const preparedRuntimes = [...new Set([...alwaysInstalledIds(), selectedRuntime])];
-  const selectedAdapter = await getRuntime(selectedRuntime);
-  const earlyAuth = selectedAdapter.auth.initAuthenticateBeforeSetup === true;
-  const authenticate = () => runInitAuthentication(opts, {
-    runtime: selectedRuntime, skipConfirm: skipConfirm || (earlyAuth && args.includes('--json')), quiet,
-  });
-  let authentication;
-  if (earlyAuth && selectedAdapter.identity.findExecutable() !== null) {
-    authentication = await authenticate();
-    if (consumeInitAuthenticationResult(authentication).shouldStop) return;
-  }
-
   const preparation = await prepareInitRuntimeClis({ runtimes: preparedRuntimes });
   if (preparation.failed.length) exitCode = 1;
   reportInitPreparation(preparation);
-  if (earlyAuth && !authentication) {
-    authentication = await authenticate();
-    if (consumeInitAuthenticationResult(authentication, exitCode).shouldStop) return;
-  }
   const installState = detectInstallState();
   if (installState === 'incomplete' && !skipConfirm) {
     const answer = await prompt('Continue previous installation or start fresh? [c/f] (c): ');
@@ -1968,12 +1953,13 @@ async function runInit(args, opts, existingConfig) {
   await ensureInitMemoryMigration({ freshInstall: installState === 'fresh' });
   const installedRuntimes = await Promise.all(preparation.installed.map(getRuntime));
   const localBinInstalled = installedRuntimes.some(rt => rt.install.installsToLocalBin === true);
-  authentication ??= await authenticate();
+  const authentication = await runInitAuthentication(opts, { runtime: selectedRuntime, skipConfirm, quiet });
   const authenticationState = consumeInitAuthenticationResult(authentication, exitCode);
   if (authenticationState.shouldStop) return;
   exitCode = authenticationState.exitCode;
 
   // Prepare first-launch acceptance even if credentials will be configured later.
+  const selectedAdapter = await findRuntime(selectedRuntime);
   const preAccept = selectedAdapter?.launch.preAccept;
   if (selectedAdapter && preAccept !== UNSUPPORTED && preAccept()) {
     if (!quiet) console.log(`  ${success('Claude Code terms pre-accepted')}`);
@@ -2018,7 +2004,7 @@ async function runInit(args, opts, existingConfig) {
     await ensureNewSessionThresholdDefaults();
 
     if (!quiet) console.log(heading('Deploying templates...'));
-    // Runtime assets are ready before credentials are persisted.
+    // Assets were prepared for both runtimes before selected-runtime auth.
     console.log(nonSelectedHint);
 
     return continueInitAfterPersistence(authentication.pending, async () => {
@@ -2076,6 +2062,7 @@ async function runInit(args, opts, existingConfig) {
   updateZylosConfigLocked({ setIfAbsent: { session_mode: 'multi' } });
 
   // Step 7: Assets and data migrations are already prepared.
+  // Assets and W7 were prepared before selected-runtime auth.
   console.log(nonSelectedHint);
 
   return continueInitAfterPersistence(authentication.pending, async () => {

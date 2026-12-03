@@ -10,7 +10,10 @@ import { groupCommand } from '../../commands/group.js';
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-setup-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  return { home, zylosDir: path.join(home, 'zylos'), env: { GEMINI_API_KEY: 'fixture-key' } };
+  const zylosDir = path.join(home, 'zylos');
+  fs.mkdirSync(zylosDir);
+  fs.writeFileSync(path.join(zylosDir, '.env'), 'GEMINI_API_KEY=fixture-key\n');
+  return { home, zylosDir };
 }
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -55,10 +58,11 @@ test('Antigravity switches the provider in launch arguments and home settings wh
   const { settings } = agyConfigurationPaths(options.home);
   fs.mkdirSync(path.dirname(settings), { recursive: true });
   fs.writeFileSync(settings, '{"theme":"dark"}');
-  for (const env of [options.env, {}, options.env]) {
-    const provider = env.GEMINI_API_KEY ? 'gemini' : undefined;
-    syncAgyConfig({ ...options, env });
-    const args = buildArgs(null, { root: options.zylosDir, env });
+  for (const key of ['fixture-key', '', 'fixture-key']) {
+    fs.writeFileSync(path.join(options.zylosDir, '.env'), `GEMINI_API_KEY=${key}\n`);
+    const provider = key ? 'gemini' : undefined;
+    syncAgyConfig(options);
+    const args = buildArgs(null, { root: options.zylosDir });
     assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).modelProvider, provider);
     assert.equal(read(settings).modelProvider, provider);
     assert.equal(read(settings).theme, 'dark');

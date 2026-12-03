@@ -1,6 +1,5 @@
 import { createSessionOps } from '../session-ops.js';
-import { auth, checkAuth } from '../agy/auth.js';
-import { agyConfigurationPaths } from '../agy/config.js';
+import { checkAuth } from '../agy/auth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -79,31 +78,6 @@ test('agy subscription probe distinguishes a missing login from an inconclusive 
     assert.equal(probe.status, expected);
     if (expected === 'failure') assert.equal(probe.reason, 'not_logged_in');
   }
-});
-
-test('agy subscription requires explicit consent before native login changes settings', async t => {
-  const { env } = await fixture(t);
-  const { settings } = agyConfigurationPaths(env.HOME);
-  await fs.mkdir(path.dirname(settings), { recursive: true });
-  await fs.writeFile(settings, '{"modelProvider":"gemini","theme":"dark"}');
-  const options = { env, command: '/fixture/agy', interactive: true,
-    confirm: () => 'n', spawn: () => assert.fail('Native login must not start without consent') };
-  assert.equal((await auth.nativeLogin(options)).code, 'AUTH_CANCELLED');
-  assert.equal(await fs.readFile(settings, 'utf8'), '{"modelProvider":"gemini","theme":"dark"}');
-});
-
-test('agy subscription verifies saved credentials even when native login exits by Ctrl+C', async t => {
-  const { env } = await fixture(t);
-  const result = await auth.nativeLogin({ env, command: '/fixture/agy', interactive: true,
-    confirm: () => 'y', report: () => {},
-    spawn(command, args) {
-      assert.equal(command, '/fixture/agy');
-      assert.deepEqual(args, []);
-      return { signal: 'SIGINT' };
-    },
-    check: () => ({ status: 'success' }),
-  });
-  assert.equal(result.checked.status, 'success');
 });
 
 test('agy always uses one guarded bracketed paste even when the caller disables it', async () => {

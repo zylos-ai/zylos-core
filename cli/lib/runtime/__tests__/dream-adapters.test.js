@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getRuntime } from '../index.js';
-import { agyConfigurationPaths, agyCredentialPaths } from '../agy/config.js';
+import { agyConfigurationPaths, agyCredentialPaths } from '../agy/hooks.js';
 import { dreamSettings } from '../../dream-settings.js';
 import { DREAM_RESULT_SCHEMAS, parseDreamResult } from '../../../../skills/zylos-memory/scripts/dream-results.js';
 

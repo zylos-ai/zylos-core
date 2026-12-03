@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './config.js';
+import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './hooks.js';
 import { copyPrivateFile } from '../../private-file.js';
 import { UNSUPPORTED } from '../contract.js';
 
@@ -31,9 +30,9 @@ export const dream = Object.freeze({
       fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
     }
     write(path.join(cwd, 'AGENTS.md'), instructions);
-    const settings = providerSettings({ trustedWorkspaces: [cwd] }, env);
+    const settings = providerSettings({ trustedWorkspaces: [cwd] }, env.GEMINI_API_KEY);
     if (!env.GEMINI_API_KEY) {
-      const source = agyCredentialPaths(env.HOME ?? os.homedir());
+      const source = agyCredentialPaths(env.HOME);
       const target = agyCredentialPaths(home);
       for (const [index, file] of target.entries()) {
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

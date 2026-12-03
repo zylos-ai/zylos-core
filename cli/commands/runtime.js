@@ -163,7 +163,6 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   runtimeFor = getRuntime, prepareCli, credentials = applyCredentials, baseUrl = applyBaseUrl,
   hooksReady = runtimeHooksReady, write = updateZylosConfigLocked, observe = observeRuntimeGroups,
   restart = requestConfigRestart,
-  interactive = process.stdin.isTTY && process.env.CI !== 'true' && process.env.NONINTERACTIVE !== '1',
 } = {}) {
   const credentialsSaved = [], warnings = [];
   // A failure after a save keeps the warnings collected so far (for example a
@@ -192,40 +191,20 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     try { return await observe(runtime, sessionMode); }
     catch (error) { return { groups: [], groupsComplete: false, observationErrors: [{ source: 'session', sessionGroup: null, code: 'READ_FAILED', message: error.message }] }; }
   };
-  const adapterAuthenticates = !parsed.noValidate && typeof selected.auth.switchAuthenticate === 'function';
-  const fullPath = previousBaseline !== target || parsed.hasApiKey || parsed.hasSetupToken || parsed.hasBaseUrl || adapterAuthenticates;
+  const fullPath = previousBaseline !== target || parsed.hasApiKey || parsed.hasSetupToken || parsed.hasBaseUrl;
   if (fullPath) {
-    let executable = selected.identity.findExecutable();
-    if (executable === null) {
+    if (selected.identity.findExecutable() === null) {
       try {
         const { installCliOnUse } = await import('./init.js');
         const installation = await installCliOnUse(selected, { prepare: prepareCli });
         if (!installation.attempted) return fail('RUNTIME_NOT_INSTALLED', `${target} CLI missing; run zylos init`);
         if (!installation.ok) return fail('RUNTIME_NOT_INSTALLED', installation.message);
-        executable = selected.identity.findExecutable();
         for (const { message } of installation.notices) {
           warnings.push({ code: 'RUNTIME_CLI_INSTALL_NOTICE', message });
         }
       } catch (error) {
         return fail('RUNTIME_NOT_INSTALLED', error.message);
       }
-    }
-    let authenticated = false;
-    if (adapterAuthenticates && !parsed.hasApiKey && !parsed.hasSetupToken && !parsed.hasBaseUrl && executable !== null) {
-      let result;
-      try {
-        result = await selected.auth.switchAuthenticate({
-          command: executable, interactive: interactive && !parsed.yes && !flags.includes('--json'),
-        });
-      } catch {
-        return fail('AUTH_NOT_CONFIRMED', `Authentication could not be confirmed; ${selected.auth.remedy}`, { authStatus: 'uncertain' });
-      }
-      if (result.code) {
-        const authStatus = { AUTH_FAILED: 'failure', AUTH_NOT_CONFIRMED: 'uncertain' }[result.code];
-        return fail(result.code, result.message, authStatus ? { authStatus } : {});
-      }
-      authenticated = result.authenticated;
-      parsed.apiKey = result.apiKey ?? null;
     }
     try {
       for (const [key, value, save] of [
@@ -271,7 +250,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     }
     if (ready.pendingMigration) warnings.push({ code: 'INSTRUCTION_PENDING_MIGRATION', message: 'Instruction migration pending; run zylos migrate-instructions' });
     if (parsed.noValidate) warnings.push({ code: 'AUTH_CHECK_SKIPPED', message: 'Authentication check skipped (--no-validate)' });
-    else if (!authenticated) {
+    else {
       let auth;
       try { auth = await selected.auth.checkAuth(); } catch { auth = { status: 'uncertain' }; }
       if (auth.status !== 'success') {

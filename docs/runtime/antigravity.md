@@ -29,19 +29,16 @@ from the CLI, before Zylos receives Stop.
 
 ## Google subscription login
 
-Remove `GEMINI_API_KEY` from the instance's `~/zylos/.env` and unset it in the
-shell if it is exported there. In an interactive terminal, run `zylos auth agy`.
-When authentication is needed, `zylos init --runtime agy` and
-`zylos runtime agy` also offer Google subscription login. Read the risk warning
-and enter `y` to start Antigravity's browser login. Complete sign-in and type
-`/exit` to return to Zylos. JSON and non-interactive invocation cannot start
-a subscription login.
+Uses your own Google AI subscription. [Google's terms](https://antigravity.google/terms)
+permit running the unmodified Antigravity CLI through tools such as Zylos; do
+not share one subscription between people.
 
-Google's [terms](https://antigravity.google/terms) govern how personal credentials
-and entitlements can be used. Use outside the permitted scope can lead to
-account suspension or termination. Antigravity is available only in Google's
-[supported countries and territories](https://antigravity.google/docs/faq).
-Use a Gemini API key for the supported Zylos configuration.
+Run `zylos auth agy` in an interactive terminal. When authentication is needed,
+interactive `zylos init --runtime agy` also offers Google subscription login.
+Complete sign-in and type `/exit` to return to Zylos. If `GEMINI_API_KEY` is set
+in the instance's `~/zylos/.env` or exported in the shell, the native login can
+still run and Zylos checks the API key. To use the subscription for Zylos
+sessions, remove the saved key and unset any exported copy.
 
 Antigravity stores the login in
 `~/.gemini/antigravity-cli/antigravity-oauth-token` and
