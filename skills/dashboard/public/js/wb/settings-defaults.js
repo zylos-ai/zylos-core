@@ -12,8 +12,10 @@ export function runtimeNotFound(snapshot, runtime) {
   return runtimeInstallPolicy(runtime) === 'whenUsed' && snapshot?.instance?.versions?.[runtime]?.installed === null;
 }
 
-export function runtimeHealth(instance, runtime) {
-  const health = instance?.runtimeHealth?.[runtime]?.health;
+export function runtimeHealth(instance, runtime, checked) {
+  const record = instance?.runtimeHealth?.[runtime];
+  if (record?.source === 'missing') return checked ?? 'unknown';
+  const health = record?.health;
   return health === 'auth_failed' ? 'unavailable' : health == null ? 'unknown' : 'available';
 }
 const groupName = (row, t) => row.displayName ?? fallbackName({ ...row, sessionGroup: row.id }, t);
@@ -86,7 +88,7 @@ export function runtimeSaveConfirmation(runtime, page, t = key => key) {
 }
 
 export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}, sessionRoot, document = root.ownerDocument,
-  t = key => key, read, recheck, execute, confirm = async () => false, writable = () => true, onGroup = () => {}, version = () => {},
+  t = key => key, read, recheck, checkRuntimeAuth, execute, confirm = async () => false, writable = () => true, onGroup = () => {}, version = () => {},
   operation = () => instance?.operation_in_progress ?? null, onInstance = () => {} } = {}) {
   root.replaceChildren();
   let baselineRuntime = instance?.default_runtime ?? null, destroyed = false, dream = null;
@@ -203,7 +205,10 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const operationNote = element(document, 'p', '', 'wb-note');
   operationNote.id = 'settings-runtime-operation';
   operationNote.setAttribute('role', 'status');
-  const unavailable = () => runtimeHealth(instance, view) === 'unavailable';
+  let checked = new Map();
+  const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
+  const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
+  const unavailable = () => health(view) === 'unavailable';
   const notFound = () => runtimeNotFound({ instance }, view);
   lock(select, () => savingRuntime || savingModels);
   lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || unavailable() || notFound());
@@ -270,7 +275,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const installText = element(document, 'span');
   const recheckResult = element(document, 'p', '', 'wb-note wb-action-result');
   recheckResult.setAttribute('role', 'status');
-  const recheckButton = element(document, 'button', t('wb.recheck'), 'wb-btn wb-btn-sm');
+  const recheckButton = element(document, 'button', t('wb.settings.checkSignIn'), 'wb-btn wb-btn-sm');
   recheckButton.type = 'button';
   installNote.append(installText, recheckButton);
   lock(recheckButton, () => !writable() || recheckBusy);
@@ -278,6 +283,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     if (recheckButton.disabled || recheckBusy) return;
     recheckBusy = true;
     refreshLocks();
+    const checks = checkUnrecordedRuntimes();
     try {
       await recheck();
       if (destroyed) return;
@@ -289,6 +295,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     } catch (error) {
       recheckResult.textContent = t('status.failed', { error: error.message });
     } finally {
+      await checks;
       recheckBusy = false;
       refreshLocks();
     }
@@ -300,10 +307,24 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const modelSettings = element(document, 'div', undefined, 'wb-engine-models');
   engine.card.append(line, operationNote, loginNote, installNote, recheckResult, engineVersion, split, modelSettings);
   root.append(engine.card);
+  async function checkUnrecordedRuntimes() {
+    if (!checkRuntimeAuth || !writable()) return;
+    const runtimes = SUPPORTED_RUNTIMES.filter(unrecorded);
+    checked = new Map(runtimes.map(runtime => [runtime, 'checking']));
+    redrawEngine();
+    await Promise.all(runtimes.map(async runtime => {
+      let status;
+      try { ({ status } = await checkRuntimeAuth(runtime)); } catch { /* Unknown. */ }
+      if (destroyed) return;
+      checked.set(runtime, status === 'success' ? 'available' : status === 'failure' ? 'unavailable' : 'unknown');
+      redrawEngine();
+    }));
+  }
+
   function redrawEngine() {
     for (const option of options) {
       const runtime = option.value;
-      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + runtimeHealth(instance, runtime)),
+      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + health(runtime)),
         ...(runtime === baselineRuntime ? [t('wb.settings.defaultEngineBadge')] : [])].join(' · ');
     }
     select.value = view;
@@ -314,8 +335,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     engineResult.hidden = engineResultRuntime !== view;
     setDefault.hidden = isDefault && (engineResult.hidden || !engineResult.textContent);
     loginNote.hidden = isDefault || !signedOut || missing;
-    installNote.hidden = isDefault || !missing;
-    if (!installNote.hidden) {
+    installText.hidden = isDefault || !missing;
+    installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(unrecorded);
+    if (!installText.hidden) {
       installText.textContent = t('wb.runtimeNotFound', { runtime: runtimeName(view), command: `zylos runtime ${view}` });
     }
     split.hidden = isDefault || signedOut || missing;

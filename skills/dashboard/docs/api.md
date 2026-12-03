@@ -35,7 +35,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | Permission | Routes |
 |---|---|
 | `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
-| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli` |
+| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth` |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.read` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
 | `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop` |
@@ -316,6 +316,17 @@ Refreshes installed versions for Zylos and all registered runtimes using the sam
 **Errors:** Common write errors, including 403 `insufficient_scope` and `same_origin_required`, or 500 `internal_error` if the refresh fails.
 
 Example request: `POST /api/instance/actions/recheck-runtime-cli` with an empty body.
+
+### POST /api/instance/actions/check-runtime-auth
+
+**Access:** Admin or an API key with `instance.settings`, including supported admin Fleet proxy access.
+**Body:** `{ "runtime": "<supported runtime ID>" }`.
+
+Runs the runtime adapter's sign-in probe for the requested engine without storing the result. The response is `200 {"status":"success"}`, `{"status":"failure"}`, or `{"status":"uncertain"}` (including when the probe throws). Settings calls this action for engines with missing health records only when Check sign-in is pressed. Check sign-in also refreshes the versions through the separate action above.
+
+**Errors:** Missing or unsupported runtime returns 400 `runtime_unsupported`. Common request errors include malformed JSON, a body over 4096 bytes, `insufficient_scope`, and `same_origin_required`.
+
+Example body: `{"runtime":"codex"}`.
 
 ## Session Groups
 

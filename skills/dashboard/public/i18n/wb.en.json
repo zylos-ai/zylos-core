@@ -369,6 +369,8 @@
   "wb.settings.moreGroups": "and others, {count} groups in total",
   "wb.settings.health.unavailable": "Not signed in",
   "wb.settings.health.unknown": "State unknown",
+  "wb.settings.health.checking": "Checking...",
+  "wb.settings.checkSignIn": "Check sign-in",
   "wb.settings.health.available": "Signed in",
   "wb.settings.saveFailed": "Could not save the settings.",
   "wb.settings.runtimeOperation.switching": "Switching the default runtime to {runtime}…",

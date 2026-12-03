@@ -18,7 +18,7 @@ const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/settings\/(?:timezone|pricing|chat)$/, 'instance.read'],
   [['PUT'], /^\/api\/instance\/(?:defaults|name)$/, 'instance.settings'],
   [['PUT'], /^\/api\/settings\/(?:pricing|timezone)$/, 'instance.settings'],
-  [['POST'], /^\/api\/instance\/actions\/recheck-runtime-cli$/, 'instance.settings'],
+  [['POST'], /^\/api\/instance\/actions\/(?:recheck-runtime-cli|check-runtime-auth)$/, 'instance.settings'],
   [['POST'], /^\/api\/instance\/actions\/(?:switch-mode|switch-runtime|upgrade-runtime)$/, 'instance.ops'],
   [['POST'], /^\/api\/settings\/timezone\/actions\/restart-services$/, 'instance.ops'],
   [['GET'], /^\/api\/groups(?:\/(?:counts|activity))?$/, 'groups.read'],

@@ -95,6 +95,14 @@ test('a scope change applies to an existing token at its next request and to lon
   assert.equal(gate.revalidateAuthContext(terminal, { permission: 'terminal.control' }).scope, 'admin');
 });
 
+test('checking runtime sign-in requires the instance settings permission', async t => {
+  const { key, send } = gateWithKey(t, 'instance.read');
+  const path = '/api/instance/actions/check-runtime-auth';
+  assert.deepEqual(await send('POST', path), { status: 403, required: 'instance.settings' });
+  key.scope = 'instance.settings';
+  assert.deepEqual(await send('POST', path), { status: 'pass' });
+});
+
 function keyRoutes(t) {
   const store = new Store(':memory:');
   t.after(() => store.close());
