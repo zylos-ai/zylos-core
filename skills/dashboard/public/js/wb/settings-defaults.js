@@ -275,7 +275,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const installText = element(document, 'span');
   const recheckResult = element(document, 'p', '', 'wb-note wb-action-result');
   recheckResult.setAttribute('role', 'status');
-  const recheckButton = element(document, 'button', t('wb.recheck'), 'wb-btn wb-btn-sm');
+  const recheckButton = element(document, 'button', t('wb.settings.checkSignIn'), 'wb-btn wb-btn-sm');
   recheckButton.type = 'button';
   installNote.append(installText, recheckButton);
   lock(recheckButton, () => !writable() || recheckBusy);

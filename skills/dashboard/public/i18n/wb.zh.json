@@ -370,6 +370,7 @@
   "wb.settings.health.unavailable": "未登录",
   "wb.settings.health.unknown": "状态未知",
   "wb.settings.health.checking": "检查中…",
+  "wb.settings.checkSignIn": "检查登录",
   "wb.settings.health.available": "已登录",
   "wb.settings.saveFailed": "未能保存设置。",
   "wb.settings.runtimeOperation.switching": "正在切换默认运行时到 {runtime}…",

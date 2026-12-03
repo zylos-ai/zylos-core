@@ -322,7 +322,7 @@ Example request: `POST /api/instance/actions/recheck-runtime-cli` with an empty 
 **Access:** Admin or an API key with `instance.settings`, including supported admin Fleet proxy access.
 **Body:** `{ "runtime": "<supported runtime ID>" }`.
 
-Runs the runtime adapter's sign-in probe for the requested engine without storing the result. The response is `200 {"status":"success"}`, `{"status":"failure"}`, or `{"status":"uncertain"}` (including when the probe throws). Settings calls this action for engines with missing health records only when Check again is pressed. Check again also refreshes the versions through the separate action above.
+Runs the runtime adapter's sign-in probe for the requested engine without storing the result. The response is `200 {"status":"success"}`, `{"status":"failure"}`, or `{"status":"uncertain"}` (including when the probe throws). Settings calls this action for engines with missing health records only when Check sign-in is pressed. Check sign-in also refreshes the versions through the separate action above.
 
 **Errors:** Missing or unsupported runtime returns 400 `runtime_unsupported`. Common request errors include malformed JSON, a body over 4096 bytes, `insufficient_scope`, and `same_origin_required`.
 
