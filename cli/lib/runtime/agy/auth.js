@@ -11,6 +11,7 @@ import { credentialEnvValue, upsertEnvValue, warnUnrestrictedCredentialFiles } f
 import { UNSUPPORTED } from '../contract.js';
 
 const MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const subscriptionSettingsArgs = Object.freeze(['--settings', '{"modelProvider":""}']);
 
 /** curl uses the same proxy environment as agy; the key is supplied only on stdin. */
 export function requestAgyModels({ env, key, execute = execFile }) {
@@ -51,7 +52,7 @@ function checkSubscription(command, env, execute) {
   return new Promise(resolve => {
     const uncertain = { status: 'uncertain', reason: 'subscription_probe_unconfirmed' };
     if (command === null) return resolve(uncertain);
-    execute(command, ['models'], {
+    execute(command, [...subscriptionSettingsArgs, 'models'], {
       env, cwd: env.HOME, encoding: 'utf8', timeout: 11_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
     }, (error, stdout, stderr) => {
       if (!error) return resolve({ status: 'success', reason: 'subscription_probe_ok' });
@@ -92,7 +93,7 @@ export function saveAgyApiKey(apiKey) {
 const { findExecutable } = createIdentity('agy');
 
 const nativeLogin = Object.freeze({
-  args: Object.freeze(['--settings', '{"modelProvider":""}']),
+  args: subscriptionSettingsArgs,
   deviceArgs: null,
 });
 const remedy = 'set a Gemini API key with zylos runtime agy --save-apikey <key> or run zylos auth agy in an interactive terminal';

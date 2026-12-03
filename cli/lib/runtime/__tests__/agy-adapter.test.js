@@ -71,7 +71,7 @@ test('agy subscription probe distinguishes a missing login from an inconclusive 
   ]) {
     const probe = await checkAuth({ ...fixtureOptions, command: '/fixture/agy', execFile(command, args, options, callback) {
       assert.equal(command, '/fixture/agy');
-      assert.deepEqual(args, ['models']);
+      assert.deepEqual(args, ['--settings', '{"modelProvider":""}', 'models']);
       assert.equal(options.env.GEMINI_API_KEY, undefined);
       callback(error, '', output);
     } });
