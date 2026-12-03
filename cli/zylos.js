@@ -56,7 +56,8 @@ const commands = {
   remove: uninstallComponent,
   list: listComponents,
   search: searchComponents,
-  // Help
+  // Other
+  dream: async (...args) => (await import('./commands/dream.js')).dreamCommand(...args),
   help: showHelp,
 };
 
@@ -202,6 +203,7 @@ Component Management:
   search [keyword]    Search available components
 
 Other:
+  dream               Run today's memory dreaming round
   --version, -v       Print installed Core version (only as the first argument)
   help                Show this help
 
