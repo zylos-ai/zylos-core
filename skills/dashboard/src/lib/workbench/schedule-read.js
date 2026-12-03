@@ -12,6 +12,7 @@ const ENABLED = new Set(['pending', 'running']);
 const BAD = new Set(['failed']);
 const DAY = 86400;
 const PREVIEW_RUNS = 3;
+const LIST_PREVIEW_MAX_AGE_MS = 60_000;
 const MAX_RUNS = 2000;
 
 const httpError = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
@@ -239,10 +240,38 @@ export function deliveryTarget(task, snapshotRows, names = new Map()) {
   };
 }
 
+function computeListPreview(tasks, from, tz, cronUtils) {
+  const until = from + DAY;
+  const runsByTask = new Map();
+  let next24h = 0;
+  let partialPreview = false;
+  for (const task of tasks) {
+    const upcoming = nextRuns(task, 1, from, tz, cronUtils, { until });
+    if (!Array.isArray(upcoming) || upcoming.truncated) partialPreview = true;
+    const in24h = Array.isArray(upcoming) ? upcoming.filter(time => time > from && time <= until) : [];
+    next24h += in24h.length;
+    if (in24h.length) runsByTask.set(task.id, in24h);
+  }
+  return { next24h, partialPreview, runsByTask };
+}
+
 export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async () => null,
   displayNames = { listAll: () => new Map() }, now = Date.now,
   cronModule = CRON_MODULE, timeModule = TIME_MODULE } = {}) {
   const dbFile = path.join(zylosDir, 'scheduler', 'scheduler.db');
+  let cachedPreview = null;
+
+  function listPreview(tasks, at, tz, cronUtils) {
+    const byId = tasks.toSorted((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const key = JSON.stringify([tz, byId.map(task => [
+      task.id, task.type, task.status, task.cron_expression, task.interval_seconds, task.next_run_at,
+    ])]);
+    const age = at - cachedPreview?.readAt;
+    if (cachedPreview?.key === key && age >= 0 && age < LIST_PREVIEW_MAX_AGE_MS) return cachedPreview.value;
+    const value = computeListPreview(tasks, Math.floor(at / 1000), tz, cronUtils);
+    cachedPreview = { key, readAt: at, value };
+    return value;
+  }
 
   async function delivery(tasks) {
     if (!tasks.some(task => task.session_component != null || task.reply_channel)) {
@@ -319,6 +348,7 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     const zone = await scheduleTz();
     const tz = zone.tz ?? 'UTC';
     const cronUtils = [...enabledTasks, ...page].some(task => task.type === 'recurring') ? await importOrNull(cronModule) : null;
+    const preview = listPreview(enabledTasks, at, tz, cronUtils);
     const byTask = new Map();
     for (const row of recent) {
       const list = byTask.get(row.task_id) ?? [];
@@ -336,13 +366,12 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     }
     kpi.enabled = counts.enabled;
     kpi.paused = counts.paused;
+    kpi.next24h = preview.next24h;
+    kpi.partialPreview = preview.partialPreview;
     const timelineTasks = [];
     for (const task of enabledTasks) {
-      const upcoming = nextRuns(task, 5, nowSec, tz, cronUtils, { until: nowSec + DAY });
-      if (!Array.isArray(upcoming) || upcoming.truncated) kpi.partialPreview = true;
-      const in24h = Array.isArray(upcoming) ? upcoming.filter(time => time > nowSec && time <= nowSec + DAY) : [];
-      kpi.next24h += in24h.length;
-      if (in24h.length) timelineTasks.push({ id: task.id, name: task.name, priority: task.priority, nextRuns: { in24h } });
+      const in24h = preview.runsByTask.get(task.id);
+      if (in24h) timelineTasks.push({ id: task.id, name: task.name, priority: task.priority, nextRuns: { in24h } });
     }
     const days = [];
     for (let back = 6; back >= 0; back--) {
