@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `zylos group evict-exempt clear --group <group>` restores a running group's eligibility for capacity eviction while keeping the session running.
+
 ## [1.0.1] - 2026-12-03
 
 A patch release. The Docker image becomes a runtime environment: Zylos is installed into one

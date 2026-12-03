@@ -176,3 +176,34 @@ test('capacity eviction never selects an exempt group; memory-pressure eviction 
   assert.deepEqual((await lifecycle.evictionCandidates(context.scenes, context, 'memory_pressure')).map(scene => scene.sessionGroup),
     ['test:exempt', 'test:plain']);
 });
+
+test('clearing an eviction exemption lets a full pool select the same run for capacity eviction', async t => {
+  const f = routerFixture(t, { poolSize: () => 1 });
+  const sessionGroup = 'test:call';
+  const idleSince = f.now() - 900000;
+  f.put('origin');
+  f.put(sessionGroup, { createdAt: Math.floor(idleSince / 1000), lastActivityAt: idleSince,
+    idleSince, processRunning: true, state: 'idle' });
+  await f.create().initialize();
+  await f.rounds(3);
+  const live = { ...f.scene.get(sessionGroup), sessionGroup, createdAt: f.scene.get(sessionGroup).createdAt * 1000 };
+  assert.deepEqual(f.db.markSlotEvictExempt(sessionGroup, { runId: live.runId }), { marked: true });
+
+  const lifecycle = new SupervisorLifecycle({ db: f.db,
+    observeGroup: async group => group === sessionGroup ? live : { present: false },
+    bindTarget: scene => ({ expectedRunId: scene.runId, tmuxTarget: { serverGeneration: 'private-server', sessionId: '$1', paneId: '%1' } }),
+    prompts: { PRE_RECLAIM_CHECK_PROMPT },
+    stop: async () => assert.fail('candidate selection leaves the run in place'),
+  }, { now: f.now });
+  const context = { configuration: { mode: 'multi', capacity: 1 }, transition: null, restartRequests: [],
+    fences: [], scenes: [live] };
+  f.add('test', { groupName: 'waiting' });
+
+  assert.deepEqual(await lifecycle.checkEviction(context.scenes, context),
+    { waiting: 1, free: 0, inflight: 0, need: 1, selected: 0, preparing: 0 });
+  assert.deepEqual(f.db.clearSlotEvictExempt(sessionGroup), { runId: live.runId });
+  assert.deepEqual(await lifecycle.checkEviction(context.scenes, context),
+    { waiting: 1, free: 0, inflight: 0, need: 1, selected: 0, preparing: 1 });
+  const checked = f.sqlite.prepare('SELECT session_group FROM control_queue WHERE raw_content=?').pluck().all(PRE_RECLAIM_CHECK_PROMPT);
+  assert.deepEqual(checked, [sessionGroup]);
+});

@@ -141,10 +141,16 @@ this call marked the group, not that the group is exempt.
 A group started with `zylos group start --evict-exempt` is never selected to
 free a slot for another group. The mark is stored on the group's slot
 occupancy row. It survives rotation and other restarts that hand the held slot
-to the next run, and it ends when the row is deleted (TTL reclaim, eviction,
-release, group deletion, or an expired held slot). TTL reclaim and
-memory-pressure reclaim still apply to exempt groups. When every running group
-is exempt, waiting groups stay queued with the usual capacity notice.
+to the next run. Use `zylos group evict-exempt clear --group <full-group-name>`
+to clear the mark while the session keeps running. The group then becomes
+eligible for ordinary capacity eviction. The command returns `cleared`
+(exit 0) for a running group, including if the mark was already clear, or
+`not_running` (exit 6) when there is no running slot. Errors exit 1.
+
+The mark also ends when the row is deleted (TTL reclaim, eviction, release,
+group deletion, or an expired held slot). TTL reclaim and memory-pressure
+reclaim still apply to exempt groups. When every running group is exempt,
+waiting groups stay queued with the usual capacity notice.
 
 Capacity eviction (a waiting group needs a slot) and memory-pressure reclaim
 first send the same pre-reclaim check to the selected group: bound to the
