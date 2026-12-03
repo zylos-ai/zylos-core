@@ -44,23 +44,6 @@ export function usageSummary(store, { tz, now = new Date(), group } = {}) {
   return summarizeUsage(store, timezone, dayBoundsUTC(timezone.tz, 0, now), dayBoundsUTC(timezone.tz, 6, now), group);
 }
 
-// Reuse the instance-wide response across polls within the same local day.
-export function createUsageSummaryReader(store, { now = Date.now } = {}) {
-  let cached = null;
-  return ({ tz } = {}) => {
-    const at = now(), date = new Date(at), timezone = resolveUsageTimezone(tz);
-    const today = dayBoundsUTC(timezone.tz, 0, date), sevenDay = dayBoundsUTC(timezone.tz, 6, date);
-    const key = [timezone.tz, timezone.tzFallback, today.since, sevenDay.since].join('\n');
-    if (cached?.key === key && at >= cached.lastSeenAt && at - cached.readAt < USAGE_SUMMARY_MAX_AGE_MS) {
-      cached.lastSeenAt = at;
-      return cached.value;
-    }
-    const value = summarizeUsage(store, timezone, today, sevenDay);
-    cached = { key, readAt: at, lastSeenAt: at, value };
-    return value;
-  };
-}
-
 function periodCost(store, bounds) {
   const byRuntime = Object.fromEntries(runtimesWith('usage').map(runtime => [runtime, 0]));
   for (const row of costRows(store, { ...bounds, bucket: 'total' })) {
@@ -82,20 +65,32 @@ export function usageCostSummary(store, { tz, now = new Date() } = {}) {
   return costSummary(store, timezone, dayBoundsUTC(timezone.tz, 0, now), dayBoundsUTC(timezone.tz, 6, now));
 }
 
-// A cost summary may be reused for maxAgeMs. The key holds the resolved
-// timezone and both period starts, so a new local day reads again immediately.
-export function createUsageCostReader(store, { now = Date.now, maxAgeMs = 30_000 } = {}) {
+function createWindowReader(read, now, maxAgeMs, detectRollbackBetweenHits = false) {
   let cached = null;
   return ({ tz } = {}) => {
     const at = now(), date = new Date(at), timezone = resolveUsageTimezone(tz);
     const today = dayBoundsUTC(timezone.tz, 0, date), sevenDay = dayBoundsUTC(timezone.tz, 6, date);
     const key = [timezone.tz, timezone.tzFallback, today.since, sevenDay.since].join('\n');
-    const age = at - cached?.readAt;
-    if (cached?.key === key && age >= 0 && age < maxAgeMs) return cached.value;
-    const value = costSummary(store, timezone, today, sevenDay);
-    cached = { key, readAt: at, value };
-    return value;
+    if (cached?.key === key && at >= cached.lastSeenAt && at - cached.readAt < maxAgeMs) {
+      if (detectRollbackBetweenHits) cached.lastSeenAt = at;
+      return cached.value;
+    }
+    const entry = { key, readAt: at, lastSeenAt: at };
+    entry.value = Promise.resolve(read({ tz, now: date })).catch(error => {
+      if (cached === entry) cached = null;
+      throw error;
+    });
+    cached = entry;
+    return entry.value;
   };
+}
+
+export function createUsageSummaryReader(read, { now = Date.now } = {}) {
+  return createWindowReader(read, now, USAGE_SUMMARY_MAX_AGE_MS, true);
+}
+
+export function createUsageCostReader(read, { now = Date.now, maxAgeMs = 30_000 } = {}) {
+  return createWindowReader(read, now, maxAgeMs);
 }
 
 export function usagePricing(store, { tz, now = new Date() } = {}) {

@@ -11,7 +11,7 @@ const usageRuntimes = await Promise.all(runtimesWith('usage').map(id => getDashb
 
 export { usageBounds } from './cost-query.js';
 
-export function usageSeries(store, c4Reader, options = {}) {
+export function readUsageSeries(store, options = {}) {
   const now = options.now ?? new Date();
   const bounds = usageBounds({ ...options, now });
   const { since, until } = bounds;
@@ -45,9 +45,6 @@ export function usageSeries(store, c4Reader, options = {}) {
   `).all({ since, until });
   const toolTotal = runtimeEventsUnknown ? null : store.db.prepare(`SELECT COUNT(*) AS count FROM runtime_events
     WHERE event_type = 'post_tool_use' AND timestamp BETWEEN ? AND ?`).get(since, until).count;
-  const messageSeries = c4Reader.getMessageSeries({ since, until, intervals });
-  const messages = messageSeries.points;
-  const messageTotal = messageSeries.total;
   const costTotals = summarizeCosts(costs);
   // Part of the instance total that no group owns; see costRows.
   const otherCost = summarizeCosts(costRows(store, { ...bounds, bucket: 'total', other: true })).total;
@@ -58,13 +55,13 @@ export function usageSeries(store, c4Reader, options = {}) {
       toolWeights[project] = (toolWeights[project] || 0) + count;
     }
   }
-  return { ...bounds, buckets: intervals.map(({ at }) => at), scope: 'all_groups',
+  const series = { ...bounds, buckets: intervals.map(({ at }) => at), scope: 'all_groups',
     cache,
     totals: { inputTokens, cacheReadTokens, cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : null, tokens: tokens.reduce((total, row) => total + row.value, 0), cost: costTotals.total,
-      costByRuntime: costTotals.byRuntime, otherCost, messages: messageTotal,
+      costByRuntime: costTotals.byRuntime, otherCost,
       rotations: rotations === null ? null : rotations.reduce((total, row) => total + row.value, 0), tools: toolTotal },
-    costByRuntime: costs, tokensByRuntime: tokens, messages,
-    messagesReason: messageSeries.reason ?? null, messagesSampledAt: messageSeries.sampledAt ?? null,
+    costByRuntime: costs, tokensByRuntime: tokens,
     rotations, tools,
     runtimeEventsUnknown, projects: store.getProjectDistribution({ since, until, toolWeights }) };
+  return { series, intervals };
 }

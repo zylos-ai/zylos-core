@@ -1,10 +1,8 @@
 import { Worker } from 'node:worker_threads';
 
-// One reusable worker keeps regex execution off the HTTP event loop at every
-// field size. A deadline covers both waiting and execution; a stuck worker is
-// replaced before queued work resumes. Bursts wait instead of failing admission;
-// each queued job retains its deadline. Only one worker executes at a time.
-export function createRedactionWorker({ workerURL, timeoutMs, failure }) {
+// One worker handles requests in order. Each deadline covers queue time and
+// execution. A stuck worker is replaced before the next queued request starts.
+export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }) {
   let worker;
   let active;
   let sequence = 0;
@@ -30,7 +28,7 @@ export function createRedactionWorker({ workerURL, timeoutMs, failure }) {
   }
 
   function startWorker() {
-    const current = new Worker(workerURL);
+    const current = new Worker(workerURL, { workerData });
     worker = current;
     current.on('message', (message) => {
       if (worker !== current || !active || message.id !== active.id) return;
@@ -43,6 +41,7 @@ export function createRedactionWorker({ workerURL, timeoutMs, failure }) {
       if (active) finish(active, failure());
       pump();
     };
+    current.on('messageerror', failed);
     current.on('error', failed);
     current.on('exit', failed);
   }
@@ -57,7 +56,7 @@ export function createRedactionWorker({ workerURL, timeoutMs, failure }) {
     try {
       if (!worker) startWorker();
       worker.ref();
-      worker.postMessage({ id: active.id, text: active.text, options: active.options });
+      worker.postMessage({ ...active.payload, id: active.id });
     } catch {
       retire();
       finish(active, failure());
@@ -66,11 +65,11 @@ export function createRedactionWorker({ workerURL, timeoutMs, failure }) {
   }
 
   return {
-    run(text, options) {
+    run(payload) {
       if (closed)
         return Promise.resolve(failure());
       return new Promise((resolve) => {
-        const job = { id: ++sequence, text, options, resolve, done: false };
+        const job = { id: ++sequence, payload, resolve, done: false };
         job.timer = setTimeout(() => {
           if (job.done) return;
           if (active === job) retire();

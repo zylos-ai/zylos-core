@@ -27,19 +27,21 @@ async function deleteRetentionBatches(statement, params, signal, afterDeletion) 
 
 export class Store {
   constructor(dbPath, schemaOptions) {
+    const readonly = schemaOptions?.readonly === true;
     // History attribution and transcript discovery stay warm between imports.
     // This generation is process-local; opening the store always starts cold.
     this.historyRevision = 0;
     const dir = path.dirname(dbPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!readonly && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(dbPath);
-    // Empty databases can enable pointer maps without rewriting existing data.
-    if (this.db.pragma('page_count', { simple: true }) === 0) {
-      this.db.pragma('auto_vacuum = INCREMENTAL');
-    }
-    this.db.pragma('busy_timeout = 5000');
+    this.db = new Database(dbPath, { readonly, fileMustExist: readonly });
     try {
+      // Empty databases can enable pointer maps without rewriting existing data.
+      if (!readonly && this.db.pragma('page_count', { simple: true }) === 0) {
+        this.db.pragma('auto_vacuum = INCREMENTAL');
+      }
+      this.db.pragma('busy_timeout = 5000');
+      if (readonly) return;
       this.checkSchema(schemaOptions);
       this.db.pragma('journal_mode = WAL');
       this._prepareStatements();

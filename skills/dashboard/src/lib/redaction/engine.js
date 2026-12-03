@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createRedactionWorker } from './worker-client.js';
+import { createWorkerClient } from '../worker-client.js';
 import { rules, globalAllowlist, RULE_VERSION } from './rules.generated.js';
 import { dashboardSpans } from './layers/dashboard-tokens.js';
 import { SENSITIVE_KEY, keynameSpans } from './layers/keyname.js';
@@ -230,7 +230,7 @@ export function createRedactor({
   allowlist = [...allowlist];
   const known = new KnownValues(zylosDir);
   const cache = new Map();
-  const worker = createRedactionWorker({ workerURL, timeoutMs, failure: fail });
+  const worker = createWorkerClient({ workerURL, timeoutMs, failure: fail });
   let cacheBytes = 0;
   let refreshPromise;
   let closed = false;
@@ -256,7 +256,7 @@ export function createRedactor({
         return hit.result;
       }
       const options = { knownValues: current.knownValues, allowlist };
-      const result = await worker.run(text, options);
+      const result = await worker.run({ text, options });
       if (!result.failed) {
         const size = Buffer.byteLength(result.text) + 256;
         if (size <= maxCacheBytes) {

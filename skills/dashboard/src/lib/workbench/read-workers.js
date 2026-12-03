@@ -1,0 +1,28 @@
+import { createWorkerClient } from '../worker-client.js';
+import { listFailure } from '../list-query.js';
+
+const workerURL = new URL('./read-worker.js', import.meta.url);
+
+export function createWorkbenchReadWorkers(dbPath) {
+  const openLane = (lane, timeoutMs) => createWorkerClient({
+    workerURL, timeoutMs, workerData: { dbPath, lane }, failure: () => ({ unavailable: true }),
+  });
+  const realtime = openLane('realtime', 10_000);
+  const reports = openLane('reports', 30_000);
+
+  async function request(client, operation, options) {
+    const result = await client.run({ operation, options });
+    if (result.invalidRange) throw listFailure(400, 'invalid_range', 'invalid_range');
+    if (result.unavailable) throw listFailure(503, 'unavailable', 'Dashboard data is temporarily unavailable');
+    return result.value;
+  }
+
+  return {
+    readEvents: options => request(realtime, 'snapshot', options),
+    report: (operation, options) => request(reports, operation, options),
+    close() {
+      realtime.close();
+      reports.close();
+    },
+  };
+}

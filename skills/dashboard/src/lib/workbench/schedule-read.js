@@ -3,17 +3,17 @@ import path from 'node:path';
 import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
 import { cronText } from '../../../public/js/wb/cron-text.js';
 import { dateKey, localToOffsetIso } from './schedule-tz.js';
-import { cachedDateTimeFormat } from '../date-format-cache.js';
+import { importOrNull, nextRuns, readSchedulePreviews, scheduleFields, CRON_MODULE } from './schedule-preview.js';
+
+export { nextRuns } from './schedule-preview.js';
 import { listFailure, parseListQuery } from '../list-query.js';
 
-const CRON_MODULE = new URL('../../../../scheduler/scripts/cron-utils.js', import.meta.url).href;
 const TIME_MODULE = new URL('../../../../scheduler/scripts/time-utils.js', import.meta.url).href;
 const ENABLED = new Set(['pending', 'running']);
 const BAD = new Set(['failed']);
 const DAY = 86400;
 const PREVIEW_RUNS = 3;
 const LIST_PREVIEW_MAX_AGE_MS = 60_000;
-const MAX_RUNS = 2000;
 
 const httpError = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
 
@@ -31,75 +31,6 @@ function historyRow(row) {
     duration: duration(row),
     error: row.error ?? null,
   };
-}
-
-async function importOrNull(specifier) {
-  try {
-    return await import(specifier);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Upcoming runs of one task. A task whose cron cannot be evaluated is marked
- * unavailable without affecting the others.
- */
-export function nextRuns(task, n, from, tz, cronUtils, { until = null } = {}) {
-  if (!ENABLED.has(task.status)) return [];
-  if (task.type === 'recurring') {
-    if (!cronUtils) return { unavailable: true, reason: 'cron_preview_unavailable' };
-    try {
-      const iterator = cronUtils.createCronIterator(task.cron_expression, tz, new Date(from * 1000));
-      // Dense minute rules use one parsed boundary, then epoch-minute arithmetic.
-      // Check local minutes for steps that do not divide the hour or cross an
-      // offset change; this preserves the rule across half-hour DST changes too.
-      const fields = String(task.cron_expression).trim().split(/\s+/);
-      if (fields.length === 5 && fields.slice(1).every(field => field === '*') &&
-        /^(?:\*|\*\/[1-9]\d*|0-59)$/.test(fields[0])) {
-        const first = iterator.next();
-        const step = fields[0].startsWith('*/') ? Number(fields[0].slice(2)) : 1;
-        if (step === 1) return runSeries(first, 60, n, until);
-        const minute = cachedDateTimeFormat('en-US', { timeZone: tz, minute: 'numeric', numberingSystem: 'latn' });
-        const runs = [];
-        const limit = until === null ? n : MAX_RUNS;
-        for (let at = first; runs.length < limit; at += 60) {
-          if (Number(minute.format(new Date(at * 1000))) % step !== 0) continue;
-          runs.push(at);
-          if (until !== null && runs.length >= n && at > until) return runs;
-        }
-        if (until !== null) runs.truncated = true;
-        return runs;
-      }
-      const runs = [];
-      const limit = until === null ? n : MAX_RUNS;
-      for (let index = 0; index < limit; index++) {
-        const at = iterator.next();
-        runs.push(at);
-        if (until !== null && runs.length >= n && at > until) return runs;
-      }
-      if (until !== null) runs.truncated = true;
-      return runs;
-    } catch {
-      return { unavailable: true, reason: 'cron_preview_unavailable' };
-    }
-  }
-  if (task.type === 'interval') {
-    if (!(task.interval_seconds > 0) || task.next_run_at == null) return [];
-    const step = task.interval_seconds;
-    // Old anchors are advanced arithmetically, without walking past executions.
-    const start = task.next_run_at > from ? task.next_run_at
-      : task.next_run_at + (Math.floor((from - task.next_run_at) / step) + 1) * step;
-    return runSeries(start, step, n, until);
-  }
-  return task.next_run_at == null ? [] : [task.next_run_at];
-}
-
-function runSeries(start, step, n, until) {
-  const required = until === null ? n : Math.max(n, Math.floor((until - start) / step) + 2);
-  const runs = Array.from({ length: Math.min(required, MAX_RUNS) }, (_, k) => start + k * step);
-  if (required > MAX_RUNS) runs.truncated = true;
-  return runs;
 }
 
 // Status filters of the list; `enabled` covers both waiting and currently running tasks.
@@ -162,12 +93,9 @@ export function targetCondition(target, snapshotRows) {
 const cursorPosition = position => Array.isArray(position) && position.length === 3 && Number.isSafeInteger(position[0]) &&
   Number.isFinite(position[1]) && typeof position[2] === 'string';
 
-function serializeTask(task, history, nowSec, tz, cronUtils, resolve, detail = false) {
+function serializeTask(task, history, preview, resolve, detail = false) {
   const latest = history.at(-1);
   const showLastError = Boolean(latest && BAD.has(latest.status));
-  const upcoming = nextRuns(task, 5, nowSec, tz, cronUtils, { until: nowSec + DAY });
-  const unavailable = !Array.isArray(upcoming);
-  const runs = unavailable ? [] : upcoming.filter(time => time > nowSec);
   const { target, reply } = resolve(task);
   const characters = detail ? null : Array.from(String(task.prompt ?? ''));
   const command = task.command ?? null;
@@ -185,8 +113,7 @@ function serializeTask(task, history, nowSec, tz, cronUtils, resolve, detail = f
     lastRunAt: task.last_run_at ?? null, updatedAt: task.updated_at ?? null,
     priority: task.priority, requireIdle: Boolean(task.require_idle), missThreshold: task.miss_threshold,
     showLastError, lastError: showLastError ? task.last_error ?? null : null, recent: history,
-    nextRuns: unavailable ? upcoming : { runs: runs.slice(0, 5), in24h: runs.filter(time => time <= nowSec + DAY),
-      ...(upcoming.truncated ? { truncated: true } : {}) },
+    nextRuns: preview,
     target, reply, reenable: task.status === 'failed' && task.type === 'one-time',
   };
 }
@@ -240,37 +167,30 @@ export function deliveryTarget(task, snapshotRows, names = new Map()) {
   };
 }
 
-function computeListPreview(tasks, from, tz, cronUtils) {
-  const until = from + DAY;
-  const runsByTask = new Map();
-  let next24h = 0;
-  let partialPreview = false;
-  for (const task of tasks) {
-    const upcoming = nextRuns(task, 1, from, tz, cronUtils, { until });
-    if (!Array.isArray(upcoming) || upcoming.truncated) partialPreview = true;
-    const in24h = Array.isArray(upcoming) ? upcoming.filter(time => time > from && time <= until) : [];
-    next24h += in24h.length;
-    if (in24h.length) runsByTask.set(task.id, in24h);
-  }
-  return { next24h, partialPreview, runsByTask };
-}
-
 export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async () => null,
   displayNames = { listAll: () => new Map() }, now = Date.now,
-  cronModule = CRON_MODULE, timeModule = TIME_MODULE } = {}) {
+  cronModule = CRON_MODULE, timeModule = TIME_MODULE,
+  readPreviews = options => readSchedulePreviews(options, cronModule) } = {}) {
   const dbFile = path.join(zylosDir, 'scheduler', 'scheduler.db');
   let cachedPreview = null;
 
-  function listPreview(tasks, at, tz, cronUtils) {
-    const byId = tasks.toSorted((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const key = JSON.stringify([tz, byId.map(task => [
-      task.id, task.type, task.status, task.cron_expression, task.interval_seconds, task.next_run_at,
-    ])]);
+  function listPreview(tasks, at, tz) {
+    const sorted = tasks.toSorted((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const key = JSON.stringify([tz, sorted]);
     const age = at - cachedPreview?.readAt;
     if (cachedPreview?.key === key && age >= 0 && age < LIST_PREVIEW_MAX_AGE_MS) return cachedPreview.value;
-    const value = computeListPreview(tasks, Math.floor(at / 1000), tz, cronUtils);
-    cachedPreview = { key, readAt: at, value };
-    return value;
+    const entry = { key, readAt: at };
+    entry.value = readPreviews({ tasks, from: Math.floor(at / 1000), tz, list: true }).catch(error => {
+      if (cachedPreview === entry) cachedPreview = null;
+      throw error;
+    });
+    cachedPreview = entry;
+    return entry.value;
+  }
+
+  function taskPreviews(tasks, from, tz) {
+    if (!tasks.length) return [];
+    return readPreviews({ tasks: tasks.map(scheduleFields), from, tz });
   }
 
   async function delivery(tasks) {
@@ -347,15 +267,15 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     page = page.slice(0, query.limit);
     const zone = await scheduleTz();
     const tz = zone.tz ?? 'UTC';
-    const cronUtils = [...enabledTasks, ...page].some(task => task.type === 'recurring') ? await importOrNull(cronModule) : null;
-    const preview = listPreview(enabledTasks, at, tz, cronUtils);
+    const [preview, previews, resolve] = await Promise.all([
+      listPreview(enabledTasks.map(scheduleFields), at, tz), taskPreviews(page, nowSec, tz), delivery(page),
+    ]);
     const byTask = new Map();
     for (const row of recent) {
       const list = byTask.get(row.task_id) ?? [];
       list.push(historyRow(row));
       byTask.set(row.task_id, list);
     }
-    const resolve = await delivery(page);
     const counts = { all: 0, enabled: 0, paused: 0, failed: 0, completed: 0 };
     const kpi = { enabled: 0, paused: 0, running: 0, next24h: 0, partialPreview: false, runs7d: 0, bad7d: 0, successRate7d: null };
     for (const row of statusRows) {
@@ -392,7 +312,7 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     kpi.successRate7d = success + kpi.bad7d === 0 ? null : success / (success + kpi.bad7d);
     const last = page.at(-1);
     return {
-      items: page.map(task => serializeTask(task, (byTask.get(task.id) ?? []).slice().reverse(), nowSec, tz, cronUtils, resolve)),
+      items: page.map((task, index) => serializeTask(task, (byTask.get(task.id) ?? []).slice().reverse(), previews[index], resolve)),
       nextCursor: more ? query.nextCursor([last.section_rank, last.section_key, last.id]) : null,
       ...(withTotal ? { total } : {}),
       available: true,
@@ -422,9 +342,10 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     }
     if (!task) throw httpError(404, 'task_not_found');
     const zone = await scheduleTz();
-    const cronUtils = task.type === 'recurring' ? await importOrNull(cronModule) : null;
-    const resolve = await delivery([task]);
-    return { task: serializeTask(task, recent.reverse().map(historyRow), Math.floor(at / 1000), zone.tz ?? 'UTC', cronUtils, resolve, true) };
+    const [[preview], resolve] = await Promise.all([
+      taskPreviews([task], Math.floor(at / 1000), zone.tz ?? 'UTC'), delivery([task]),
+    ]);
+    return { task: serializeTask(task, recent.reverse().map(historyRow), preview, resolve, true) };
   }
 
   function history(id, query) {
