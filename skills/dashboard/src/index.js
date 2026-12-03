@@ -1411,6 +1411,24 @@ export function createServer() {
       return;
     }
 
+    if (pathname === '/api/instance/actions/check-runtime-auth' && req.method === 'POST') {
+      let body;
+      try { body = await readJsonBody(req, 4096, { allowEmpty: true }); }
+      catch (error) { workbenchFailure(res, error); return; }
+      if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) {
+        sendJson(res, 400, { error: { code: 'runtime_unsupported', message: 'Choose a supported runtime' } });
+        return;
+      }
+      let status = 'uncertain';
+      try {
+        const runtime = await getRuntime(body.runtime);
+        const result = await runtime.auth.checkAuth({ root: config.zylosDir });
+        if (result?.status === 'success' || result?.status === 'failure') status = result.status;
+      } catch { /* A failed probe leaves the sign-in state unknown. */ }
+      sendJson(res, 200, { status });
+      return;
+    }
+
     const instanceAction = pathname.match(/^\/api\/instance\/actions\/(switch-mode|switch-runtime|upgrade-runtime)$/);
     if ((instanceAction && req.method === 'POST') || (pathname === '/api/instance/defaults' && req.method === 'PUT')) {
       try {

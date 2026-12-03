@@ -2582,6 +2582,9 @@ function settingsWiring() {
   return settingsWiring.value ??= wireSettingsConfirmations({
     document, t, runner: pageActions(),
     recheck: () => requestAgentJson('/api/instance/actions/recheck-runtime-cli', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+    checkRuntimeAuth: runtime => requestAgentJson('/api/instance/actions/check-runtime-auth', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtime }),
+    }),
     setBusy: setModalBodyDisabled, remoteTarget: viewedRemoteTarget,
     keyPage: {
       request: async (method, path, body) => {

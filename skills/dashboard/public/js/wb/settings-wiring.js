@@ -54,7 +54,7 @@ export async function keyStillListed(readPage, name) {
  *   (the one shown now, or null), `status(text, kind)`, `busy(on)` and `errorText(code, fallback)`. The page
  *   decides nothing about which request an action makes or what its answer shows.
  */
-export function wireSettingsConfirmations({ document, t, runner, keyPage, remoteTarget = () => null, setBusy = () => {}, writable, onGroup, engineVersion, recheck, operation, onInstance }) {
+export function wireSettingsConfirmations({ document, t, runner, keyPage, remoteTarget = () => null, setBusy = () => {}, writable, onGroup, engineVersion, recheck, checkRuntimeAuth, operation, onInstance }) {
   const confirm = (body, { title = t('wb.settings.confirmTitle'), ok = t('btn.confirm'), danger = true } = {}) =>
     confirmDialog(document, { title, body, ok, cancel: t('btn.cancel'), danger });
   // Changes to another machine (defaults, keys, hosting) name it and keep the page locked while asking.
@@ -90,7 +90,7 @@ export function wireSettingsConfirmations({ document, t, runner, keyPage, remote
   };
   const editScope = key => scopeDialog(document, { t, name: key.name, scope: key.scope });
   const keyTableOptions = () => ({ t, confirm: confirmChange, editScope, onAction, remote: Boolean(keyPage.remote?.()) });
-  const defaultsOptions = (value, read) => ({ ...value, t, read, recheck, writable, onGroup, version: engineVersion, confirm: confirmChange, execute, operation, onInstance });
+  const defaultsOptions = (value, read) => ({ ...value, t, read, recheck, checkRuntimeAuth, writable, onGroup, version: engineVersion, confirm: confirmChange, execute, operation, onInstance });
   return {
     confirm,
     /** Asks like `confirm`, naming the other machine when the change acts on one. */
