@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ENV_FILE } from './config.js';
+import { writePrivateFile } from './private-file.js';
 
 /**
  * Parse the .env file into a Map of key → value.
@@ -76,7 +77,7 @@ export function writeEnvEntries(entries, componentName) {
   // Ensure parent directory exists
   fs.mkdirSync(path.dirname(ENV_FILE), { recursive: true });
 
-  fs.appendFileSync(ENV_FILE, block);
+  writePrivateFile(ENV_FILE, block, { flag: 'a' });
 
   return { written, skipped };
 }

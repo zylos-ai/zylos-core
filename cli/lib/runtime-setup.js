@@ -17,6 +17,7 @@ import { ZYLOS_DIR, CLAUDE_BUILTIN_ENV_KEYS } from './config.js';
 import { commandExists } from './shell-utils.js';
 import { parseClaudeAuthStatus, parseCodexLoginStatus } from './auth-parsers.js';
 import { installCoreCodexHook } from './codex-hooks.js';
+import { writePrivateFile } from './private-file.js';
 
 /**
  * Every .env line that sets `key`, as dotenv reads it: `KEY=value` or
@@ -215,7 +216,7 @@ export function saveApiKeyToEnv(apiKey) {
     let content = '';
     try { content = fs.readFileSync(envPath, 'utf8'); } catch {}
     content = upsertEnvValue(content, 'ANTHROPIC_API_KEY', apiKey, 'Anthropic API key (set by zylos init)');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
   } catch {}
 }
 
@@ -249,7 +250,7 @@ export function saveSetupTokenToEnv(token) {
     content = upsertEnvValue(content, 'CLAUDE_CODE_OAUTH_TOKEN', token, 'Claude Code setup token (set by zylos init)');
     content = content.replace(/^# Anthropic API key \(set by zylos init\)\n/m, '');
     content = content.replace(envAssignments('ANTHROPIC_API_KEY'), '');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
   } catch {}
 }
 
@@ -281,7 +282,7 @@ export function saveClaudeBaseUrlToEnv(baseUrl) {
     let content = '';
     try { content = fs.readFileSync(envPath, 'utf8'); } catch {}
     content = upsertEnvValue(content, 'ANTHROPIC_BASE_URL', baseUrl, 'Anthropic base URL for Claude Code (set by zylos init)');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
     process.env.ANTHROPIC_BASE_URL = baseUrl;
     return true;
   } catch {
@@ -352,7 +353,7 @@ function setClaudeRelayTrafficFlag(on) {
       let next = (content ?? '').replace(assignment, '')
         .split('\n').filter(line => line.trim() !== `# ${CLAUDE_RELAY_TRAFFIC_COMMENT}`).join('\n');
       next = on ? upsertEnvValue(next, name, '1', CLAUDE_RELAY_TRAFFIC_COMMENT) : next.replace(/\n+$/, '\n');
-      fs.writeFileSync(envPath, next);
+      writePrivateFile(envPath, next);
     }
     if (on) process.env[name] = '1';
     else delete process.env[name];
@@ -688,7 +689,7 @@ export function saveCodexApiKeyToEnv(apiKey) {
     let content = '';
     try { content = fs.readFileSync(envPath, 'utf8'); } catch {}
     content = upsertEnvValue(content, 'OPENAI_API_KEY', apiKey, 'OpenAI API key for Codex (set by zylos init)');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
     process.env.OPENAI_API_KEY = apiKey;
     return true;
   } catch {
@@ -721,7 +722,7 @@ export function saveCodexBaseUrlToEnv(baseUrl) {
     let content = '';
     try { content = fs.readFileSync(envPath, 'utf8'); } catch {}
     content = upsertEnvValue(content, 'OPENAI_BASE_URL', baseUrl, 'OpenAI base URL for Codex (set by zylos init)');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
     process.env.OPENAI_BASE_URL = baseUrl;
     return true;
   } catch {

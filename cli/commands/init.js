@@ -11,6 +11,7 @@ import { githubRequestSync } from '../lib/github-http.js';
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { writePrivateFile, copyPrivateFile } from '../lib/private-file.js';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
@@ -182,7 +183,7 @@ function saveSystemPath(envPath) {
   } else {
     content = content.trimEnd() + '\n\n# System PATH captured by zylos init (used by PM2 services)\n' + line + '\n';
   }
-  fs.writeFileSync(envPath, content);
+  writePrivateFile(envPath, content);
 }
 
 // ── Timezone configuration ───────────────────────────────────
@@ -262,7 +263,7 @@ function writeEnvTimezone(tz) {
   } else {
     content = content.trimEnd() + `\nTZ=${tz}\n`;
   }
-  fs.writeFileSync(envPath, content);
+  writePrivateFile(envPath, content);
 }
 
 /**
@@ -769,7 +770,7 @@ export function deployTemplates({ freshInstall = false } = {}) {
   const envSrc = path.join(TEMPLATES_SRC, '.env.example');
   const envDest = path.join(ZYLOS_DIR, '.env');
   if (fs.existsSync(envSrc) && !fs.existsSync(envDest)) {
-    fs.copyFileSync(envSrc, envDest);
+    copyPrivateFile(envSrc, envDest);
     console.log(`  ${success('Created .env from template')}`);
   }
 
@@ -924,7 +925,7 @@ function ensureWebConsolePassword(explicitPassword = null) {
     } else {
       content = content.trimEnd() + `\n# Web Console password\n${newKey}=${explicitPassword}\n`;
     }
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
     return explicitPassword;
   }
 
@@ -938,7 +939,7 @@ function ensureWebConsolePassword(explicitPassword = null) {
   // Generate new password
   const password = crypto.randomBytes(12).toString('base64url').slice(0, 16);
   const entry = `\n# Web Console password\n${newKey}=${password}\n`;
-  fs.writeFileSync(envPath, content.trimEnd() + entry);
+  writePrivateFile(envPath, content.trimEnd() + entry);
   return password;
 }
 
@@ -980,7 +981,7 @@ function migrateWebConsolePassword() {
     content = content.replace(/^WEB_CONSOLE_PASSWORD=/m, 'ZYLOS_WEB_PASSWORD=');
     // Update comment if present
     content = content.replace(/^# Web Console password \(auto-generated\)$/m, '# Web Console password');
-    fs.writeFileSync(envPath, content);
+    writePrivateFile(envPath, content);
   }
 }
 
