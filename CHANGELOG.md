@@ -7,8 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-04
+
+A patch release. Fixes nightly memory dreaming failures, adds Google subscription login for
+Antigravity, and makes the Dashboard lighter on routine polling.
+
+### Upgrade notes
+- `zylos upgrade --self`, on Docker from inside the container. No database schema or configuration
+  migration. The Docker image is unchanged and is not republished.
+
 ### Added
-- `zylos group evict-exempt clear --group <group>` restores a running group's eligibility for capacity eviction while keeping the session running.
+- **Antigravity: Google subscription login** (#1774). Interactive `zylos init` offers a Gemini API key
+  or Google subscription login. A configured `GEMINI_API_KEY` still takes precedence; instances
+  without one use the CLI's own Google login. See `docs/runtime/antigravity.md`.
+- **`zylos dream`** (#1775) runs today's memory dreaming round on demand. It skips when a round is
+  running or today's round has succeeded, and moves a failed or interrupted round aside before retrying.
+- **`zylos group evict-exempt clear --group <group>`** (#1776) restores a running group's eligibility
+  for capacity eviction while keeping the session running.
+- **Dashboard: Check sign-in** (#1778). Settings shows State unknown for engines without a health
+  record instead of Signed in; Check sign-in probes them through the runtime's existing sign-in check.
+
+### Fixed
+- **Nightly dreaming extraction** (#1771). The first stage may only return the groups in its batch, and
+  a validation retry names every missing and extra group, so batches no longer fail on wrong or
+  duplicated group names.
+- **Dashboard responsiveness** (#1777, #1779). The schedule list's 24-hour preview is reused for up to
+  60 seconds and the all-groups usage summary for up to five minutes. Group snapshot evidence, usage,
+  cost and schedule previews are read on two worker threads with read-only database connections, so
+  routine polling no longer blocks the server for seconds. A read that times out returns the existing
+  `503 unavailable` response.
 
 ## [1.0.1] - 2026-12-03
 
