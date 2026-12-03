@@ -137,6 +137,10 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       const { runId } = options; slotRun(runId); multiSlots();
       return { marked: run(c, "UPDATE slot_occupancy SET evict_exempt=1 WHERE session_group=? AND run_id=? AND state='running'", sessionGroup, runId).changes > 0 };
     }),
+    clearSlotEvictExempt: sessionGroup => write(c => {
+      slotGroup(sessionGroup);
+      return get(c, "UPDATE slot_occupancy SET evict_exempt=0 WHERE session_group=? AND state='running' RETURNING run_id AS runId", sessionGroup) ?? null;
+    }),
     pruneSlots: options => write(c => {
       slotOptions(options, ['orphans', 'minAgeSeconds']);
       const { orphans, minAgeSeconds } = options;
