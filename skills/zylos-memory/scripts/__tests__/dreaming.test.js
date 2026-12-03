@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runDream } from '../dream.js';
-import { dreamLock } from '../dream-lock.js';
+import { dreamLock, DREAM_LEASE_MS } from '../dream-lock.js';
 import { createMemoryEditor } from '../memory-mcp-server.js';
 import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
 import { createPage, rebuild } from '../reference-index.js';
@@ -116,6 +116,26 @@ test('cleaned batches preserve message order, split only oversized groups and pa
   assert.match(batches[0].input, /2026-11-23 08:00 OUT/);
   assert.match(batches[0].input, /<group-context>keep this<\/group-context>/);
   assert.doesNotMatch(batches[0].input, /omit this/);
+});
+
+test('dream lease inspection is read-only and requires a fresh heartbeat from a live process', t => {
+  const { root, write, read } = fixture(t);
+  const file = 'activity-monitor/memory-dreaming/lease.json';
+  const heartbeat = Date.now();
+  const record = JSON.stringify({ pid: 123, token: 'a'.repeat(32), heartbeat });
+  let now = heartbeat, live = true;
+  const lease = dreamLock(root, { now: () => now, alive: () => live });
+  assert.equal(lease.isActive(), false);
+  assert.deepEqual(fs.readdirSync(root), []);
+  write(file, record);
+  assert.equal(lease.isActive(), true);
+  live = false;
+  assert.equal(lease.isActive(), false);
+  live = true;
+  now += DREAM_LEASE_MS + 1;
+  assert.equal(lease.isActive(), false);
+  assert.equal(read(file), record);
+  assert.deepEqual(fs.readdirSync(path.join(root, path.dirname(file))), ['lease.json']);
 });
 
 test('dream lock rejects a replaced or expired editor token and can take over a dead owner', async t => {

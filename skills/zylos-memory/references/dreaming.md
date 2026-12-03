@@ -9,6 +9,14 @@ defers the launch. The schedule, dates and weekly day use the workspace's
 `.env` timezone. The memory snapshot remains scheduled at 03:00. Results from
 a late dream enter the following snapshot.
 
+Run `zylos dream` to start today's round manually using the workspace's calendar date.
+Use it after an interrupted or failed round, or to verify a fix. If a round is
+already running or today's round succeeded, the command prints the reason and
+exits. A failed or interrupted round's records are kept in a sibling
+`<date>.retry-<id>/` directory before a fresh attempt. If there is no prior run
+record, the command starts the round directly. A round can take several minutes
+to an hour. Agents should run the command in the background and collect its result.
+
 Dream calls use the instance's configured runtime. Each runtime has its own
 dream model and effort: `zylos config set memory_dream_model <model>` and
 `zylos config set memory_dream_effort <effort>` save them for the currently
