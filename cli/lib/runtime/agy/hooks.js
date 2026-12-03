@@ -13,7 +13,10 @@ import { sessionSwitch } from './switch.js';
 
 function objectFile(file) {
   try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const content = fs.readFileSync(file, 'utf8');
+    // The native CLI can create an empty MCP configuration on first use.
+    if (content.trim() === '') return {};
+    const value = JSON.parse(content);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
     return value;
   } catch (error) {

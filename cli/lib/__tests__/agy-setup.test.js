@@ -69,6 +69,18 @@ test('Antigravity switches the provider in launch arguments and home settings wh
   }
 });
 
+test('Antigravity setup accepts the empty MCP configuration created by the native CLI', t => {
+  const options = fixture(t);
+  const { mcp, settings } = agyConfigurationPaths(options.home);
+  fs.mkdirSync(path.dirname(mcp), { recursive: true });
+  fs.writeFileSync(mcp, '');
+
+  assert.equal(syncAgyConfig(options).changed, true);
+  assert.equal(read(settings).modelProvider, 'gemini');
+  assert.equal(hasAgyZylosHooks(options.home), true);
+  assert.equal(isAgyConfigReady(options), true);
+});
+
 test('Antigravity setup refuses malformed user JSON before any writes', t => {
   const f = fixture(t), files = agyConfigurationPaths(f.home);
   fs.mkdirSync(path.dirname(files.hooks), { recursive: true });
