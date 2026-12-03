@@ -5,7 +5,7 @@ import { readOwnerName } from '../../comm-bridge/scripts/dashboard-source.js';
 import { durableJson } from '../../activity-monitor/scripts/runtime-generation.js';
 import { makeDreamBatches } from './dream-history.js';
 import { repairPageHeaders, stageTwoInput, tidyReference, unparsableHeaderWarning, PAGE_SOFT_LIMIT } from './dream-pages.js';
-import { DREAM_RESULT_SCHEMAS, parseDreamResult } from './dream-results.js';
+import { DREAM_RESULT_SCHEMAS, parseDreamResult, stageOneBatchSchema } from './dream-results.js';
 import { publishReferenceFile } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { reviewGlobalRules, ruleReviewMaterial } from './dream-rule-review.js';
@@ -122,7 +122,8 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
       const index = next++;
       const batch = batches[index];
       try {
-        const result = await retry(input => invoke('stage1', { input }), batch.input,
+        const schema = stageOneBatchSchema(batch.groups);
+        const result = await retry(input => invoke('stage1', { input, schema }), batch.input,
           answer => parseDreamResult('stage1', answer, batch.groups));
         durableJson(path.join(directory, `batch-${index + 1}.json`), result);
         results[index] = result;

@@ -41,6 +41,23 @@ function fakeDatabase(conversations) {
   createCheckpoint: (group, end, summary, options) => { coverage.set(group, end); checkpoints.push({ group, end, summary, ...options }); } };
 }
 
+test('the first-stage model schema restricts group names to the current batch', async t => {
+  const { root } = fixture(t);
+  const groups = ['origin', 'telegram:group-example'];
+  const db = fakeDatabase(groups.map((group, index) => raw(group, [message(index + 1, 'message')])));
+  const groupSchemas = [];
+  const result = await runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
+    database: () => db, send: () => {},
+    newModel: () => ({ stage, schema }) => {
+      if (stage !== 'stage1') return JSON.stringify(empty);
+      groupSchemas.push(schema.properties.groups.items.properties.group);
+      return responses(groups);
+    },
+  });
+  assert.equal(result.failed, false);
+  assert.deepEqual(groupSchemas, [{ type: 'string', enum: groups }]);
+});
+
 test('run records keep the stats contract on success and failure', async t => {
   const extraction = JSON.stringify({ groups: [{ group: 'origin', summary: 'Summary',
     items: [ruleItem('Today', 'C4 #1', [1])] }] });
