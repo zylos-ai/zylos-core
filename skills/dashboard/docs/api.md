@@ -179,7 +179,7 @@ Transition `createdAt`/`updatedAt`, last-completion `updatedAt`, blocked `since`
 
 The overview composes reminders from `supervisorPaused`, runtime health/account limits, `services.channels`, group counts/pool, offline `flag=startFailed`, row `flags.unreadable`, `counts.listKnown` and request failures. It does not receive a second instance-level attention list.
 
-**Errors:** common authentication errors; an unavailable request dependency produces a server error. Individual missing observations can be represented by null fields.
+**Errors:** common authentication errors; 503 `unavailable` if the session-group snapshot event read fails. Individual missing observations can be represented by null fields.
 
 Example: `GET /api/instance`.
 
@@ -375,13 +375,15 @@ A running group needs a readable or tolerated stale activity-monitor sample to q
 
 Flags are independent: a working row can carry both `queued` and `blocked`. Missing keys mean that condition was not established. A main-agent response clears `noResponse`; a new run never inherits an earlier run’s reminder. Child-agent activity alone does not clear it. Historical group names and flags remain available through the offline list.
 
+Reads that need a fresh group snapshot return HTTP 503 `unavailable` if its event read fails. Snapshot event reads have a 10-second deadline. Usage, Fleet cost, and schedule list and detail previews have a separate 30-second deadline.
+
 ### GET /api/groups/counts
 
 **Access:** Read. **Parameters:** none.
 
 Returns `readAt:string`, `listKnown:boolean`, `running:{total:number,states:Record<PrimaryState,number>,flags:Record<Flag,number>}`, `offline:{total:number,waitingSlot:number,startFailed:number}`, and `pool:{used:number|null,capacity:number|null}|null`. Running state counts include working, idle, starting, stopping and unknown. `running.flags.noResponse` counts the independent no-response flag, including a row also flagged with an error. All count/pool observations are numeric or null; there are no rows, mode or capacity-provenance records. Session mode comes only from `/api/instance`. Pool capacity provenance is not exposed by instance or counts.
 
-**Errors:** 502 `GROUP_CATALOG_UNREADABLE`; common read errors. Other source availability is represented by nullable observations. In counts, `listKnown` additionally requires a readable C4 catalog.
+**Errors:** 502 `GROUP_CATALOG_UNREADABLE`; 503 `unavailable` if the snapshot event read fails; common read errors. Other source availability is represented by nullable observations. In counts, `listKnown` additionally requires a readable C4 catalog.
 
 Example: `GET /api/groups/counts`.
 
@@ -403,7 +405,7 @@ Example: `GET /api/groups/counts`.
 
 Returns `{items:Array<RunningRow|OfflineRow>,nextCursor:string|null,total?:number,readAt:string,listKnown:boolean}`. Origin sorts first when it matches. Other groups sort descending by `lastActivityAt` (null sorts as zero), then ascending by ID. Received messages count when their direction is inbound and their channel is neither empty, `void`, nor `control`. Outgoing replies do not update the sort time. Pass the cursor unchanged with the same filters and `q`; after `invalid_cursor`, reload the first page. `listKnown` is false if the live list is incomplete or an override filter depends on unreadable evidence.
 
-**Errors:** 400 `invalid_parameter` with `error.param` for an unknown, repeated, or invalid query parameter; 400 `invalid_cursor`; 503 `unavailable` for an unreadable catalog or sort observations; common read errors.
+**Errors:** 400 `invalid_parameter` with `error.param` for an unknown, repeated, or invalid query parameter; 400 `invalid_cursor`; 503 `unavailable` for an unreadable catalog, sort observations or snapshot events; common read errors.
 
 Example: `GET /api/groups?side=running&runtime=codex&modelOverridden=false&limit=8&include=total`.
 
@@ -417,7 +419,7 @@ In single-session mode, `groups.origin` combines current `origin` and historical
 
 After switching from multi-session to single-session mode, inbound markers within the selected window (up to six hours) also include messages handled by other groups before the switch, because single-session mode reads all external inbound messages.
 
-**Errors:** 400 `invalid_range`; 400 `INVALID_IDS` when `ids` is missing, contains an empty entry or has more than 100 entries; source read failures and common read errors.
+**Errors:** 400 `invalid_range`; 400 `INVALID_IDS` when `ids` is missing, contains an empty entry or has more than 100 entries; 503 `unavailable` if the snapshot event read fails; other source read failures and common read errors.
 
 Example: `GET /api/groups/activity?range=6h&ids=origin,telegram%3Aexample`.
 
@@ -437,7 +439,7 @@ When requested, `raw:string|null` contains sanitized first-message content and `
 
 Group IDs other than Origin are namespaced. The retired paths `/api/groups/running`, `/api/groups/offline`, `/api/groups/search`, and `/api/groups/runtime-overrides` return 404 `not_found`.
 
-**Errors:** 400 `SESSION_GROUP_INVALID` or `invalid_parameter` with `error.param` for invalid query parameters; 404 `not_found`; 502 `GROUP_CATALOG_UNREADABLE` when an unknown group cannot be checked against the catalog or a historical key cannot be verified; common read errors. Detail for a current valid key remains readable when unrelated catalog collection fails. Individual Core configuration errors can also appear inside their configuration envelopes.
+**Errors:** 400 `SESSION_GROUP_INVALID` or `invalid_parameter` with `error.param` for invalid query parameters; 404 `not_found`; 502 `GROUP_CATALOG_UNREADABLE` when an unknown group cannot be checked against the catalog or a historical key cannot be verified; 503 `unavailable` if required snapshot events cannot be read; common read errors. Detail for a current valid key remains readable when unrelated catalog collection fails. Individual Core configuration errors can also appear inside their configuration envelopes.
 
 Group observation reads (detail, usage, runs, messages, events, backlog and restart status) also accept historical imported group IDs outside the current write grammar, such as `telegram:运维群-测试`, only when a healthy instance C4 catalog contains that exact group with C4 evidence. They reuse the same request snapshot catalog as detail; status-only rows, queue-only rows, usage/event history and filesystem presence do not prove membership. IDs are decoded exactly once and must retain a valid namespace, a nonempty local name of at most 95 characters and total length at most 128. Control characters, DEL, slash, backslash and dot-only traversal names (`.` or `..`) are rejected before catalog lookup. A literal percent in an existing name is allowed after decoding; no second decode occurs. Malformed URL encoding returns 400 `SESSION_GROUP_INVALID`.
 
@@ -455,7 +457,7 @@ Example: `GET /api/groups/telegram%3Aexample`.
 
 Returns the [usage summary](#usage-summary-fields) with `scope:"group"` and `group:string`. Historical records without group attribution count toward `origin`, except Other: samples of runtimes zylos starts itself (no group, no run, marked as a child) count toward no group, including `origin` (see [usage summary](#usage-summary-fields)). An otherwise valid ID with no usage returns zero counts/cost and null cache rate.
 
-**Errors:** 400 `SESSION_GROUP_INVALID`; 502 `GROUP_CATALOG_UNREADABLE` when historical membership cannot be verified; 500 `internal_error` when the usage query fails; common read errors.
+**Errors:** 400 `SESSION_GROUP_INVALID`; 502 `GROUP_CATALOG_UNREADABLE` when historical membership cannot be verified; 503 `unavailable` when the usage query cannot complete; common read errors.
 
 Example: `GET /api/groups/origin/usage`.
 
@@ -630,7 +632,7 @@ A `UsagePeriod` contains `since:string`, `until:string`, `tokens:number`, `input
 
 Returns the [usage summary](#usage-summary-fields) with `scope:"all_groups"`. Window boundaries use the instance time zone. The response may be reused for up to five minutes. The first request after local midnight, a time-zone change, or a detected clock rollback recomputes it.
 
-**Errors:** common read errors, including 500 `internal_error` for unavailable queries.
+**Errors:** common read errors, including 503 `unavailable` when the usage query cannot complete.
 
 Example: `GET /api/usage/summary`.
 
@@ -654,7 +656,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 
 Hourly buckets are fixed epoch hours; daily buckets follow local calendar boundaries, including DST. Cache data is included here and requires no separate metric API request. Runtime events are retained for seven rolling days; wider ranges return null for rotations/tools instead of implying zero.
 
-**Errors:** 400 `invalid_range`; 500 `internal_error` when the usage query fails; common read errors.
+**Errors:** 400 `invalid_range`; 503 `unavailable` when the usage query cannot complete; common read errors.
 
 Example: `GET /api/usage/series?range=30d`.
 
@@ -664,7 +666,7 @@ Example: `GET /api/usage/series?range=30d`.
 
 Returns range/boundary/time-zone fields as above, `models:Array<{runtime:string,model:string|null,cost:number}>` for stored priced costs, and `unmatched:Array<{runtime:string,model:string|null,tokens:number}>` for usage without matching cost evidence. Legacy token rows with a corresponding legacy cost row are not listed as unmatched.
 
-**Errors:** common read errors, including 500 `internal_error`.
+**Errors:** common read errors, including 503 `unavailable` when the pricing query cannot complete.
 
 Example: `GET /api/usage/pricing`.
 
@@ -710,9 +712,9 @@ The list's 24-hour preview (`kpi.next24h`, `kpi.partialPreview`, and `timelineTa
 
 | Method/path | Parameters and result | Errors / example |
 |---|---|---|
-| `GET /api/schedules` | Collection under the [list API standard](list-api-standard.md). Filters: `status=all|enabled|paused|failed|completed` (default all; `enabled` is pending or running) and `target=<session-group ID>|origin`; `q` matches the task name only (trimmed, at most 64 characters, case-insensitive substring); `limit=1..100` (default 50), `cursor`, `include=total`. Filters and `q` are bound to the cursor. **Order:** by section — enabled, failed, paused, completed — then enabled tasks by `next_run_at` ascending and the other sections by `updated_at` descending, then task ID ascending; the cursor holds (section, that key, ID). **Target:** a task's delivery target is resolved as at dispatch: its `session_component` (or `reply_channel` when that is empty) is mapped to the namespace of the first session group of that component in the group snapshot, plus `session_group_name` when set; a task with neither column is `origin`. `target` selects tasks whose target is that group ID, in SQL before paging. Returns `{items,nextCursor,total?}` plus page fields `available,readAt,tz,kpi,daily7d,timelineTasks,counts`: `kpi`, `daily7d` and `counts` cover all tasks whatever the filters; `timelineTasks` lists every enabled task with a run in the next 24 hours as `{id,name,priority,nextRuns:{in24h}}`. Rows contain `id,name,promptSummary,promptTruncated,commandSummary,commandTruncated,timeoutSeconds,type,status,cron,intervalSeconds,nextRunAt,lastRunAt,updatedAt,priority,requireIdle,missThreshold,recent,nextRuns,target,reply,reenable`. `commandSummary` holds the first 200 Unicode code points of the script command or `null` for a prompt task. `commandTruncated` is true when the script command exceeds that limit. `timeoutSeconds` is the stored timeout in seconds or `null`, which means the 600-second default for a script and no script timeout for a prompt task. `recent` (last 12 results) is read only for the rows of the page. Without a scheduler database: `{available:false,items:[],nextCursor:null}`. | 400 `invalid_parameter` (with `error.param`), `invalid_cursor`; 503 `unavailable` (scheduler database, or the group snapshot for a group `target`). Example: `GET /api/schedules?status=completed&q=report&limit=50`. |
+| `GET /api/schedules` | Collection under the [list API standard](list-api-standard.md). Filters: `status=all|enabled|paused|failed|completed` (default all; `enabled` is pending or running) and `target=<session-group ID>|origin`; `q` matches the task name only (trimmed, at most 64 characters, case-insensitive substring); `limit=1..100` (default 50), `cursor`, `include=total`. Filters and `q` are bound to the cursor. **Order:** by section — enabled, failed, paused, completed — then enabled tasks by `next_run_at` ascending and the other sections by `updated_at` descending, then task ID ascending; the cursor holds (section, that key, ID). **Target:** a task's delivery target is resolved as at dispatch: its `session_component` (or `reply_channel` when that is empty) is mapped to the namespace of the first session group of that component in the group snapshot, plus `session_group_name` when set; a task with neither column is `origin`. `target` selects tasks whose target is that group ID, in SQL before paging. Returns `{items,nextCursor,total?}` plus page fields `available,readAt,tz,kpi,daily7d,timelineTasks,counts`: `kpi`, `daily7d` and `counts` cover all tasks whatever the filters; `timelineTasks` lists every enabled task with a run in the next 24 hours as `{id,name,priority,nextRuns:{in24h}}`. Rows contain `id,name,promptSummary,promptTruncated,commandSummary,commandTruncated,timeoutSeconds,type,status,cron,intervalSeconds,nextRunAt,lastRunAt,updatedAt,priority,requireIdle,missThreshold,recent,nextRuns,target,reply,reenable`. `commandSummary` holds the first 200 Unicode code points of the script command or `null` for a prompt task. `commandTruncated` is true when the script command exceeds that limit. `timeoutSeconds` is the stored timeout in seconds or `null`, which means the 600-second default for a script and no script timeout for a prompt task. `recent` (last 12 results) is read only for the rows of the page. Without a scheduler database: `{available:false,items:[],nextCursor:null}`. | 400 `invalid_parameter` (with `error.param`), `invalid_cursor`; 503 `unavailable` (scheduler database, schedule previews, or the group snapshot for a group `target`). Example: `GET /api/schedules?status=completed&q=report&limit=50`. |
 | `GET /api/schedules/preview` | `kind=cron|every|at`, `value`; optional `reenable=1`, `locale=en|zh`. Returns `{valid,runs?,text?,iso?,error?}`; invalid input is an HTTP error. | 400 `invalid_preview`, `invalid_cron`, `invalid_duration`, `invalid_time`, `reschedule_not_future`; 503 preview/timezone unavailable. Example: `GET /api/schedules/preview?kind=every&value=1h`. |
-| `GET /api/schedules/:id` | Full task including `prompt`, full `command` (string for scripts and `null` for prompt tasks), `timeoutSeconds` (number or `null`, as in the list), recent executions and resolved delivery target; returns `{task}`. A script can have an empty `prompt`. A nonempty prompt gives the Agent instructions if the script fails. | 400 `invalid_task`; 404 `task_not_found`. Example: `GET /api/schedules/daily-report`. |
+| `GET /api/schedules/:id` | Full task including `prompt`, full `command` (string for scripts and `null` for prompt tasks), `timeoutSeconds` (number or `null`, as in the list), recent executions and resolved delivery target; returns `{task}`. A script can have an empty `prompt`. A nonempty prompt gives the Agent instructions if the script fails. | 400 `invalid_task`; 404 `task_not_found`; 503 `scheduler_unreadable` for the scheduler database or `unavailable` for the run preview. Example: `GET /api/schedules/daily-report`. |
 | `GET /api/schedules/:id/history` | Collection under the [list API standard](list-api-standard.md): `limit=1..100` (default 50), `cursor`. **Order:** `executed_at` descending, then execution ID descending; a cursor is valid only for the same task. Returns `{items,nextCursor}`; rows contain `id,status,executedAt,completedAt,duration,error`. | 400 `invalid_task` for malformed URL encoding, `invalid_parameter` (with `error.param`), `invalid_cursor`; 404 `not_found` (no such task or no scheduler database); 503 `unavailable`. Example: `GET /api/schedules/daily-report/history?limit=20`. |
 | `POST /api/schedules` | JSON `{name?,prompt,schedule:{kind:"cron"|"every"|"at",value},priority?,requireIdle?,missThreshold?}`. Routing/delivery fields are not accepted by this form. | 400 invalid form/schedule; CLI validation errors. Example body: `{"name":"Report","prompt":"Summarize progress","schedule":{"kind":"every","value":"1h"}}`. |
 | `PUT /api/schedules/:id` | Same editable fields, all optional. A supplied schedule replaces the schedule. | 404 missing task, 409 conflicting task state. Example body: `{"name":"Weekly report"}`. |
@@ -880,7 +882,7 @@ Missing/disabled observer history returns 404. Rejected `/observer/stream` upgra
 
 | Method/path | Contract and minimal example |
 |---|---|
-| `GET /api/fleet` | Read. Returns `{items,nextCursor,total?,summary,updated_at}` with self and remote status records. Ordered with this machine first, then the remote machines in registry order (see Machine order). Accepts `q` for name search and `name` for an exact match (zero or one row). For example, `GET /api/fleet?limit=8`. |
+| `GET /api/fleet` | Read. Returns `{items,nextCursor,total?,summary,updated_at}` with self and remote status records. Ordered with this machine first, then the remote machines in registry order (see Machine order). Accepts `q` for name search and `name` for an exact match (zero or one row). A failed local snapshot or cost read returns 503 `unavailable`. For example, `GET /api/fleet?limit=8`. |
 | `GET /api/fleet/agents` | Local admin. Returns `{items,nextCursor,total?,self:{name}}` in registry order (see Machine order). `q` searches names. A row contains `{name,base_url,key_masked,access,connection,latency}`. `access` is `"admin"` with a cached admin session, otherwise `"read"`. `connection.kind` is `unknown`, `pending`, `auth`, `version`, `down` (with `reason`), or `ok` (with `latency` in milliseconds or null). `latency.samples` contains `{at,ms}` probe samples. For example, `GET /api/fleet/agents?limit=8&include=total`. |
 | `POST /api/fleet/agents` | JSON `{name,base_url,read_api_key}` → `{ok:true,agent:{name,base_url,key_masked,access}}` (200). Input is validated, then the destination is probed before saving; a failed probe does not reject the addition. `access` is `"admin"` or `"read"` when the probe established that API-session scope, or `"unknown"` when the probe failed (including invalid credentials or an unreachable destination). Validation returns 400 `invalid_name`, `reserved_name`, `duplicate_name`, `invalid_url` or `missing_read_api_key`; save failure returns 500 `failed_to_save_config`. Example body: `{"name":"worker","base_url":"https://worker.example/dashboard","read_api_key":"<key>"}`. |
 | `PUT /api/fleet/agents` | Local admin. JSON `{order:[name,...]}` → `{ok:true,order}` (200). `order` must list every registered remote machine name exactly once (this machine is not registered and is not listed). The registry is saved in that order and both lists follow it. Any other `order` (a missing, unknown or repeated name, or not an array of strings) returns 409 `order_mismatch` and changes nothing; the client reloads the list and retries. Bad JSON returns 400 `invalid_json` and an oversized body 413 `payload_too_large`, as for `POST`; save failure returns 500 `failed_to_save_config`. Example body: `{"order":["worker-b","worker-a"]}`. |
@@ -922,7 +924,7 @@ Opening the stream samples current session state immediately. While at least one
 |---|---|---|
 | `instance` | Same object as `GET /api/instance` | Instance overview changed; also sent when the ordinary stream opens |
 | `groups` | Same object as `GET /api/groups/counts` | Counts or running-list observations changed; fetch lists if needed |
-| `fleet` | `{summary,updated_at}` as in `GET /api/fleet` | Remote or local Fleet changed. Fetch the current page if it is open. |
+| `fleet` | `{summary,updated_at}` as in `GET /api/fleet` | Remote or local Fleet changed. Fleet may be sent separately after instance and groups while its cost read completes. Fetch the current page if it is open. |
 | `history_changed` | Existing history invalidation payload | Imported events changed |
 | `metric_update` | Existing metric-update payload | A collector published a metric sample |
 | `chat_*` | Existing chat subscription event payloads | Conversation data/activity invalidation |
@@ -942,7 +944,7 @@ The Dashboard reconnects an established conversation stream directly with its ex
 
 A `chat_ready` catchup hint remains pending when a metadata read is superseded by reselecting the same conversation. The existing polling scheduler immediately retries that hint for the still-selected subscription; a changed conversation or instance does not inherit it.
 
-**Errors:** 400 `invalid_chat_subscription`, `invalid_chat_tab` or `invalid_chat_conversation`; 403 chat-access refusal; 429 `chat_connection_limit`; common read errors. After headers are sent, authentication failure is delivered through stream lifecycle/events rather than a new JSON response.
+**Errors:** 503 `unavailable` if the initial snapshot event read fails for an ordinary stream; 400 `invalid_chat_subscription`, `invalid_chat_tab` or `invalid_chat_conversation`; 403 chat-access refusal; 429 `chat_connection_limit`; common read errors. After headers are sent, authentication failure is delivered through stream lifecycle/events rather than a new JSON response.
 
 Example: `GET /api/stream` with `Accept: text/event-stream`.
 

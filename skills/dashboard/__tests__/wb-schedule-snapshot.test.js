@@ -104,4 +104,13 @@ test('the list preview expires and refreshes with the enabled schedules or time 
   tz = 'America/New_York';
   await read();
   assert.equal(cron.reads, 5);
+
+  db.prepare(`INSERT INTO tasks
+    (id, name, prompt, type, status, interval_seconds, next_run_at, created_at, updated_at)
+    VALUES ('interval', 'Interval', 'Prompt', 'interval', 'pending', ?, ?, ?, ?)`)
+    .run(6 * 3600, NOW + 3600, NOW, NOW);
+  const withInterval = await read();
+  assert.equal(withInterval.kpi.next24h, 5);
+  assert.deepEqual(withInterval.timelineTasks.find(task => task.id === 'interval')?.nextRuns.in24h,
+    [1, 7, 13, 19].map(hours => NOW + hours * 3600));
 });

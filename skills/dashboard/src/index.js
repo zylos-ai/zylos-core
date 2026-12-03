@@ -88,10 +88,10 @@ import { createGroupActions } from './lib/workbench/group-actions.js';
 import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
-import { usageSummary, usagePricing, createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
+import { createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
 import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
-import { usageSeries } from './lib/workbench/usage-series.js';
+import { createWorkbenchReadWorkers } from './lib/workbench/read-workers.js';
 import { hostSeries } from './lib/workbench/host-series.js';
 import { createNamingRequest } from './lib/workbench/naming-request.js';
 import { createOriginControl } from './lib/workbench/origin-control.js';
@@ -151,6 +151,8 @@ try {
   console.error(`[dashboard] Failed to open database: ${err.message}`);
   process.exit(1);
 }
+
+const workbenchReads = createWorkbenchReadWorkers(dbPath);
 
 let publishCoreStateChange = () => {};
 const sessionObservations = createSessionObservations({ zylosDir: config.zylosDir });
@@ -268,7 +270,7 @@ async function broadcastFleetState() {
     if (instanceChanged) { sse.broadcast('instance', instance); lastInstancePublication = instanceKey; }
     if (groupsChanged) { sse.broadcast('groups', counts); lastGroupsPublication = groupsKey; }
     if ((instanceChanged || groupsChanged) && fleetPollerReady) {
-      broadcastFleet(fleetPoller.getFleet(), () => selfFleetState(instance, counts, snapshot, running));
+      void broadcastFleet();
     }
   } catch (err) {
     process.stderr.write(`[fleet] instance/groups SSE broadcast skipped: ${err.message}\n`);
@@ -361,6 +363,7 @@ for (const { instance } of eventDrivenCollectors) {
 // 9b. C4 reader (read-only access to comm-bridge DB)
 const displayNames = createDisplayNames({ store, zylosDir: config.zylosDir, sanitizer });
 const workbench = createGroupSnapshot({ zylosDir: config.zylosDir, store, c4Reader, sanitizer, displayNames, sessionObservations,
+  readEvents: workbenchReads.readEvents,
   readConfigRuntime: () => loadZylosConfig(config.zylosDir).runtime ?? null,
   readPm2: () => pm2Collector.getLatestPM2Data(), readSystem: () => systemCollector.getLatestSystemData() });
 const instanceTimezone = createInstanceTimezone({ zylosDir: config.zylosDir,
@@ -410,7 +413,8 @@ function groupRuntimeInfo(row) {
 }
 const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,
-  getSnapshot: () => workbench.getSnapshot() });
+  getSnapshot: () => workbench.getSnapshot(),
+  readPreviews: options => workbenchReads.report('schedulePreviews', options) });
 const scheduleWriter = createScheduleWrite({ zylosDir: config.zylosDir, scheduleTz });
 
 // A default runtime switch and a runtime CLI upgrade both act on the runtimes, so this
@@ -459,43 +463,44 @@ async function refreshDashboardState({ fresh = false } = {}) {
   return workbench.getSnapshot(undefined, { cachedObservations: true });
 }
 
-const readFleetCost = createUsageCostReader(store);
-const readUsageSummary = createUsageSummaryReader(store);
+const readFleetCost = createUsageCostReader(options => workbenchReads.report('usageCost', options));
+const readUsageSummary = createUsageSummaryReader(options => workbenchReads.report('usageSummary', options));
 
-function selfFleetState(instance, counts, snapshot, running = groupListRows(snapshot, 'running')) {
-  return fleetStateFromObjects(instance, counts, readFleetCost({ tz: instanceTz() }), {
-    rows: running,
+function buildSelfFleetRecord(cost, chat = null) {
+  const snapshot = workbench.getCachedSnapshot() ?? { rows: [], readAt: Date.now(), listKnown: false };
+  const instance = buildInstancePayload();
+  const counts = groupCounts(snapshot, { allowUnreadable: true });
+  const state = fleetStateFromObjects(instance, counts, cost, {
+    rows: groupListRows(snapshot, 'running'),
     failedRows: groupListRows(snapshot, 'offline', 'startFailed'),
   });
-}
-
-function cachedSelfFleetState() {
-  const snapshot = workbench.getCachedSnapshot() ?? { rows: [], readAt: Date.now(), listKnown: false };
-  return selfFleetState(buildInstancePayload(), groupCounts(snapshot, { allowUnreadable: true }), snapshot);
-}
-
-function buildSelfFleetRecord(buildState = cachedSelfFleetState, chat = null) {
   return stateToFleetRecord({
     name: config.agent?.name,
     color: agentColor(config.agent?.name)
-  }, { ...buildState(), chat }, {
+  }, { ...state, chat }, {
     self: true,
     base_url: null
   });
 }
 
-function buildFullFleetPayload(chat) {
+async function buildFullFleetPayload(chat) {
+  const cost = await readFleetCost({ tz: instanceTz() });
   return buildSafeFleetPayload({
     remoteFleet: fleetPoller.getFleet(),
-    selfRecord: buildSelfFleetRecord(undefined, chat),
+    selfRecord: buildSelfFleetRecord(cost, chat),
     nowIso: new Date().toISOString()
   });
 }
 
-function broadcastFleet(remoteFleet, buildState) {
+async function broadcastFleet() {
   if (sse.clients.size === 0) return;
   try {
-    const agents = [{ ...buildSelfFleetRecord(buildState), self: true }, ...remoteFleet.agents];
+    const tz = instanceTz();
+    const cost = await readFleetCost({ tz });
+    if (tz !== instanceTz() || sse.clients.size === 0) return;
+    // Compose at publication time so a slow cost lookup cannot publish old status.
+    const remoteFleet = fleetPoller.getFleet();
+    const agents = [{ ...buildSelfFleetRecord(cost), self: true }, ...remoteFleet.agents];
     sse.broadcast('fleet', { summary: fleetSummary(agents), updated_at: remoteFleet.updated_at });
   } catch (err) {
     process.stderr.write(`[fleet] SSE broadcast skipped: ${err.message}\n`);
@@ -827,7 +832,7 @@ async function handleAgentRename(req, res) {
       agent.name = name;
     });
     scheduleFleetStateBroadcast();
-    broadcastFleet(fleetPoller.getFleet());
+    broadcastFleet();
     sendJson(res, 200, { ok: true, self: { name } });
   } catch (err) {
     process.stderr.write(`[fleet-config] Failed to rename local agent: ${err.message}\n`);
@@ -918,8 +923,8 @@ async function handleApi(req, res, pathname, url, history) {
     try {
       const tz = (await scheduleTz()).tz;
       const summary = usageRoute
-        ? usageSummary(store, { tz, group: await groupsApi.readKey(workbenchGroupDetailKey(usageRoute[1])) })
-        : readUsageSummary({ tz });
+        ? await workbenchReads.report('usageSummary', { tz, now: new Date(), group: await groupsApi.readKey(workbenchGroupDetailKey(usageRoute[1])) })
+        : await readUsageSummary({ tz });
       sendJson(res, 200, summary);
     } catch (error) { workbenchFailure(res, error); }
     return true;
@@ -954,7 +959,7 @@ async function handleApi(req, res, pathname, url, history) {
         try { chat = history.mineSummary(req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh'); }
         catch { /* A history failure does not make fleet state unavailable. */ }
       }
-      sendJson(res, 200, fleetPage(buildFullFleetPayload(chat).payload, query, { showChat }));
+      sendJson(res, 200, fleetPage((await buildFullFleetPayload(chat)).payload, query, { showChat }));
     } catch (error) { fleetListFailure(res, error); }
     return true;
   }
@@ -985,12 +990,17 @@ async function handleApi(req, res, pathname, url, history) {
   if (pathname === '/api/usage/series' || pathname === '/api/instance/resources') {
     try {
       const range = url.searchParams.get('range') || undefined;
-      const tz = pathname === '/api/usage/series' ? (await scheduleTz()).tz : null;
-      const data = pathname === '/api/usage/series'
-        ? usageSeries(store, c4Reader, { range, tz,
-            since: url.searchParams.get('since'), until: url.searchParams.get('until') })
-        : hostSeries(store, { range, pm2Data: pm2Collector.getLatestPM2Data() });
-      sendJson(res, 200, data);
+      if (pathname === '/api/instance/resources') {
+        sendJson(res, 200, hostSeries(store, { range, pm2Data: pm2Collector.getLatestPM2Data() }));
+      } else {
+        const tz = (await scheduleTz()).tz;
+        const { series, intervals } = await workbenchReads.report('usageSeries', {
+          range, tz, now: new Date(), since: url.searchParams.get('since'), until: url.searchParams.get('until'),
+        });
+        const messages = c4Reader.getMessageSeries({ since: series.since, until: series.until, intervals });
+        sendJson(res, 200, { ...series, messages: messages.points, messagesReason: messages.reason ?? null,
+          messagesSampledAt: messages.sampledAt ?? null, totals: { ...series.totals, messages: messages.total } });
+      }
     } catch (error) { workbenchFailure(res, error); }
     return true;
   }
@@ -1002,7 +1012,7 @@ async function handleApi(req, res, pathname, url, history) {
   }
 
   if (pathname === '/api/usage/pricing') {
-    try { sendJson(res, 200, usagePricing(store, { tz: (await scheduleTz()).tz })); }
+    try { sendJson(res, 200, await workbenchReads.report('usagePricing', { tz: (await scheduleTz()).tz, now: new Date() })); }
     catch (error) { workbenchFailure(res, error); }
     return true;
   }
@@ -1555,7 +1565,7 @@ export function createServer() {
             agent.avatar = filename;
           });
           scheduleFleetStateBroadcast();
-          broadcastFleet(fleetPoller.getFleet());
+          broadcastFleet();
         }
       });
       return;
@@ -1615,10 +1625,10 @@ export function createServer() {
   const watchFleetChat = () => chatObserver.subscribe({ tab: 'mine' }, {
     validate: () => true,
     send: event => {
-      if (event === 'chat_ready' || event === 'chat_messages_changed') broadcastFleet(fleetPoller.getFleet());
+      if (event === 'chat_ready' || event === 'chat_messages_changed') broadcastFleet();
     },
     onStop: reason => {
-      if (reason === 'chat_unavailable') broadcastFleet(fleetPoller.getFleet());
+      if (reason === 'chat_unavailable') broadcastFleet();
       // Network subscribers reconnect on a database replacement. The local
       // fleet subscriber has no connection lifecycle to resubscribe for it.
       if (reason === 'chat_database_changed') queueMicrotask(watchFleetChat);
@@ -1674,6 +1684,7 @@ if (isMain && process.argv.includes('--smoke')) {
     db: dbPath,
     state: coreState.getState().state
   }, null, 2));
+  workbenchReads.close();
   store.close();
 } else if (isMain) {
   await observerService.startup();
@@ -1754,6 +1765,7 @@ if (isMain && process.argv.includes('--smoke')) {
       await retentionRun;
       fleetPoller.stop();
       sse.closeAll();
+      workbenchReads.close();
       let exitCode = 0;
       const shutdown = await shutdownDashboardTransports({
         server, observerService, observerControl,

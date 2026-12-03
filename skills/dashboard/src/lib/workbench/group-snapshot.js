@@ -10,7 +10,8 @@ import { waitingReason } from './waiting-reason.js';
 import { classify, durationOf, sortRows, countRows } from './group-state.js';
 import { createChannelRestartCounter, installedChannels } from './attention.js';
 import { activityBuckets } from './activity-buckets.js';
-import { workingHistory, END_TYPES, TOOL_TYPES, CHILD_TYPES, MAIN_ACTION_TYPES, MAIN_INPUT_TYPES, STOP_HOOK_LAG_MS } from './working.js';
+import { workingHistory, END_TYPES, TOOL_TYPES, CHILD_TYPES } from './working.js';
+import { queryAllEvents, readSnapshotEvents, activityLookbackLimit } from './snapshot-events.js';
 const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js');
 import { readPool, poolPositions } from './pool-capacity.js';
 
@@ -18,13 +19,6 @@ const { runtimesWith } = await defaultLoadCoreModule('runtime/descriptors.js');
 
 const emptyNames = { listAll: () => new Map(), search: () => [] };
 const activationTypes = ['activate_new', 'start_always', 'activate_failed', 'activate_timeout'];
-const activityLookbackLimit = 200;
-// The supervisor's own restarts of a run that stopped responding or whose tool ran too long.
-const AUTO_RESTART_TYPES = ['no_response_restart', 'tool_timeout_restart'];
-// What the supervisor takes as the main agent responding: a tool call or words it wrote.
-const RESPONSE_TYPES = ['pre_tool_use', 'tool_call', 'assistant_message'];
-const AUTO_RESTART_WINDOW_MS = 3600_000;
-
 function singleQueue(groups) {
   const queue = { pending: { count: 0, oldestAt: null, head: null }, running: { count: 0 },
     fence: null };
@@ -41,15 +35,6 @@ function singleQueue(groups) {
 }
 
 
-function queryAllEvents(store, filter) {
-  const events = [];
-  for (let offset = 0; ; offset += 1000) {
-    const page = store.queryEvents({ ...filter, limit: 1000, offset, order: 'asc' });
-    events.push(...page);
-    if (page.length < 1000) return events;
-  }
-}
-
 const finiteOrNull = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 /** The host's latest CPU, memory and disk sample with its collection time; the page judges its age against readAt. */
 export function systemSample(sample) {
@@ -65,7 +50,8 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
   displayNames = emptyNames, readConfigRuntime = () => null, channelRestartCounter = createChannelRestartCounter(),
   readChannels = () => installedChannels(zylosDir, loadCoreModule),
   readPm2 = () => null, readSystem = () => null, readTaskNames = ids => defaultReadTaskNames(zylosDir, ids),
-  sessionObservations = createSessionObservations({ zylosDir, loadCoreModule, now }) } = {}) {
+  sessionObservations = createSessionObservations({ zylosDir, loadCoreModule, now }),
+  readEvents = options => readSnapshotEvents(store, options) } = {}) {
   let cache = null, inflight = null, accountsCache = null;
   const activities = new Map();
   let hotTtlMs = 1800000;
@@ -248,40 +234,25 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     }
     const positions = poolPositions(rows, occupancy);
     const owners = new Set((occupancy ?? []).map(slot => slot.sessionGroup));
+    const requests = [];
     for (const row of rows) {
       row.wait = waitingReason(row, { runtimeHealth, activations, now: at, pool,
         position: positions.get(row.sessionGroup), ownsSlot: owners.has(row.sessionGroup) });
       row.state = classify(row, { statusError, now: at });
-      row.working = null;
-      row.noResponse = null;
-      if (row.presence === 'running' && row.live?.runId && sources.status.ok === true) {
-        const filter = { sessionGroup: row.sessionGroup, includeLegacyOrigin: mode === 'single' && row.sessionGroup === null, runId: row.live.runId,
-          until: new Date(at).toISOString(), sourceTime: true, order: 'desc' };
-        const end = store.queryEvents({ ...filter, types: END_TYPES, agentScope: 'main', limit: 1 });
-        // From shortly before its last stop: a queued message taken as that turn ended can be timed before the stop.
-        const afterStop = end[0] ? { since: new Date(Date.parse(end[0].timestamp) - STOP_HOOK_LAG_MS).toISOString() } : {};
-        // The main agent's latest actions after its last stop, enough to tell when its current stretch of work began.
-        const actions = store.queryEvents({ ...filter, ...afterStop, types: MAIN_ACTION_TYPES, agentScope: 'main', limit: activityLookbackLimit });
-        // The input it took since that stop, which keeps it working until its next stop however long ago it began.
-        const input = store.queryEvents({ ...filter, ...afterStop, types: MAIN_INPUT_TYPES, agentScope: 'main', limit: 1 });
-        const children = store.queryEvents({ ...filter, types: CHILD_TYPES, agentScope: 'child', limit: activityLookbackLimit });
-        // Keep each child's own latest tool time, so a noisy sibling cannot hide another child's freshness.
-        const childTools = store.queryEvents({ ...filter, types: TOOL_TYPES, agentScope: 'child', latestPerAgent: true, limit: activityLookbackLimit });
-        const events = [...end, ...actions, ...input, ...children, ...childTools];
-        row.working = workingHistory(events, at, { ttlMs: hotTtlMs, tools: row.tools.length }).working;
-        // No response: the supervisor reminded this run of a delivery it left unanswered, and the main agent has not
-        // responded since. The supervisor records no recovery; it judges one by the main agent's next response, and so
-        // does this. A restart ends the run, so a reminder never carries over to the next run.
-        const nudge = store.queryEvents({ ...filter, types: ['no_response_nudge'], limit: 1 })[0];
-        const nudgedAt = nudge ? Date.parse(nudge.timestamp) : NaN;
-        const since = Number.isFinite(nudgedAt) && !store.queryEvents({ ...filter, since: nudge.timestamp, order: 'asc', limit: 20,
-          types: RESPONSE_TYPES, agentScope: 'main' }).some(event => Date.parse(event.timestamp) > nudgedAt) ? nudgedAt : null;
-        row.noResponse = since === null ? null : { since };
-      }
-      const events = row.state.kind === 'busy' && row.live?.runId ? queryAllEvents(store, {
-        sessionGroup: row.sessionGroup, includeLegacyOrigin: mode === 'single' && row.sessionGroup === null, runId: row.live.runId, types: ['user_prompt_submit', 'stop'], until: new Date(at).toISOString(),
-      }) : [];
-      row.duration = durationOf(row, { now: at, events, includeLegacyOrigin: mode === 'single' && row.sessionGroup === null });
+      const runId = row.live?.runId;
+      const working = row.presence === 'running' && !!runId && sources.status.ok === true;
+      const duration = row.state.kind === 'busy' && !!runId;
+      if (working || duration) requests.push({ sessionGroup: row.sessionGroup, runId, working, duration,
+        includeLegacyOrigin: mode === 'single' && row.sessionGroup === null });
+    }
+    const { groups, restarts } = await readEvents({ at, requests });
+    for (const row of rows) {
+      const evidence = groups.get(row.sessionGroup);
+      row.working = evidence?.workingEvents
+        ? workingHistory(evidence.workingEvents, at, { ttlMs: hotTtlMs, tools: row.tools.length }).working : null;
+      row.noResponse = evidence?.nudgeSince == null ? null : { since: evidence.nudgeSince };
+      row.duration = durationOf(row, { now: at, events: evidence?.durationEvents,
+        includeLegacyOrigin: mode === 'single' && row.sessionGroup === null });
     }
     let pm2Data = null;
     try {
@@ -292,9 +263,6 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       total: pm2Data.processes.length } : null;
     let system = null;
     try { system = systemSample(readSystem()); } catch { /* an unreadable host sample stays unknown */ }
-    // Each restart is one record; the exit it causes is reported as a crash too, which is not counted here.
-    const restarts = store.queryEvents({ types: AUTO_RESTART_TYPES, since: new Date(at - AUTO_RESTART_WINDOW_MS).toISOString(),
-      until: new Date(at).toISOString(), sourceTime: true, limit: 1000 }).length;
     const value = { readAt: at, mode, view: status?.view ?? null, rows, counts: countRows(rows), hasOlder,
       listKnown, baselineRuntime,
       instance: { runtimeHealth: status?.runtimeHealth ?? null, supervisorPaused: status?.supervisorPaused ?? null, accounts: accountsCache.accounts,
