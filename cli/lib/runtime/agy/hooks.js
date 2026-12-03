@@ -10,34 +10,18 @@ import { buildKickPrompt } from '../kick-prompt.js';
 import { selectToolInput } from '../shared/tool-input.js';
 import { sessionSwitch } from './switch.js';
 
-function objectFile(file) {
-  try {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
-    return value;
-  } catch (error) {
-    if (error.code === 'ENOENT') return {};
-    throw Object.assign(new Error(`Cannot merge Antigravity configuration: ${file}`, { cause: error }), { code: 'AGY_CONFIG_UNREADABLE' });
-  }
-}
+import { agyConfigurationPaths, agyEnvironment, providerSettings, readAgyConfig } from './config.js';
+
+export { agyConfigurationPaths } from './config.js';
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 
-export function agyConfigurationPaths(home = os.homedir()) {
-  const gemini = path.join(home, '.gemini');
-  return {
-    settings: path.join(gemini, 'antigravity-cli/settings.json'),
-    hooks: path.join(gemini, 'config/hooks.json'),
-    mcp: path.join(gemini, 'config/mcp_config.json'),
-    onboarding: path.join(gemini, 'antigravity-cli/cache/onboarding.json'),
-  };
-}
-
-export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRun = false } = {}) {
+export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRun = false, env } = {}) {
   const root = path.resolve(zylosDir);
   const files = agyConfigurationPaths(home);
+  const sessionEnv = env ?? agyEnvironment(root);
   // Read every file before writing any, so malformed user configuration is never replaced.
-  const current = Object.fromEntries(Object.entries(files).map(([key, file]) => [key, objectFile(file)]));
+  const current = Object.fromEntries(Object.entries(files).map(([key, file]) => [key, readAgyConfig(file)]));
   if (current.mcp.mcpServers !== undefined && (!current.mcp.mcpServers || typeof current.mcp.mcpServers !== 'object' || Array.isArray(current.mcp.mcpServers))) {
     throw Object.assign(new Error('Cannot merge Antigravity MCP servers'), { code: 'AGY_CONFIG_UNREADABLE' });
   }
@@ -49,8 +33,8 @@ export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRu
   }
   const command = event => `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/agy-hooks.js'))} ${event}`;
   const desired = {
-    settings: { ...current.settings, modelProvider: 'gemini', userDataCollectionForceDisabled: true,
-      statusLine: { ...current.settings.statusLine, type: 'command', command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/context-monitor.js'))}` } },
+    settings: providerSettings({ ...current.settings, userDataCollectionForceDisabled: true,
+      statusLine: { ...current.settings.statusLine, type: 'command', command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/context-monitor.js'))}` } }, sessionEnv),
     // Register only in HOME: agy executes global and workspace hook copies independently.
     hooks: { ...current.hooks, zylos: {
       ...Object.fromEntries(['SessionStart', 'PreInvocation', 'Stop'].map(event => [event, [{ type: 'command', command: command(event), timeout: 60 }]])),
@@ -81,7 +65,7 @@ export function isAgyConfigReady(options) {
 
 /** Existing Zylos hooks identify an opted-in HOME; unrelated agy settings are left alone. */
 export function hasAgyZylosHooks(home = os.homedir()) {
-  try { return Object.hasOwn(objectFile(agyConfigurationPaths(home).hooks), 'zylos'); }
+  try { return Object.hasOwn(readAgyConfig(agyConfigurationPaths(home).hooks), 'zylos'); }
   catch { return false; }
 }
 

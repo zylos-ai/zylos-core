@@ -1,25 +1,10 @@
-import { spawn as spawnChild } from 'node:child_process';
+import { runNativeAuth } from '../lib/runtime/shared/native-auth.js';
 import { findRuntime, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { notifyAuthCompleted } from '../lib/am-sock-client.js';
 
-export function runNativeAuth(command, args) {
-  return new Promise(resolve => {
-    let cancelled = false;
-    const child = spawnChild(command, args, { stdio: ['inherit', 2, 2] });
-    const interrupt = () => { cancelled = true; child.kill('SIGINT'); };
-    process.on('SIGINT', interrupt);
-    const finish = result => {
-      process.removeListener('SIGINT', interrupt);
-      resolve(cancelled ? { signal: 'SIGINT' } : result);
-    };
-    child.once('error', error => finish({ error }));
-    child.once('close', (status, signal) => finish({ status, signal }));
-  });
-}
-
 export async function executeAuth(args, { findRuntime: lookupRuntime = findRuntime, spawn = runNativeAuth,
-  notifyRecovery = notifyAuthCompleted } = {}) {
+  notifyRecovery = notifyAuthCompleted, interactive = process.stdin.isTTY && process.env.CI !== 'true' && process.env.NONINTERACTIVE !== '1' } = {}) {
   const runtime = args[0];
   const deviceCode = args.includes('--device-code');
   const rt = runtime ? await lookupRuntime(runtime) : null;
@@ -32,14 +17,23 @@ export async function executeAuth(args, { findRuntime: lookupRuntime = findRunti
   const command = rt.identity.findExecutable();
   if (command === null) return { ok: false, error: { code: 'RUNTIME_NOT_INSTALLED', message: 'Run zylos init first', persisted: [] } };
   try {
-    const result = login === UNSUPPORTED
-      ? { status: 0 }
-      : await spawn(command, deviceCode ? login.deviceArgs : login.args);
-    if (result.signal || result.status === 130) return { ok: false, error: { code: 'AUTH_CANCELLED', message: 'Authentication cancelled', persisted: null, configChanged: false } };
-    if (result.error || result.status !== 0) throw new Error('Native authentication failed');
+    const authError = (code, message) => ({ ok: false, error: { code, message, persisted: null, configChanged: false } });
     let checked;
-    try { checked = await rt.auth.checkAuth(); }
-    catch { checked = { status: 'uncertain' }; }
+    if (typeof login === 'function') {
+      const result = await login({ command, spawn, interactive: interactive && !args.includes('--json') });
+      if (result.code) return authError(result.code, result.message);
+      checked = result.checked;
+    } else {
+      const result = login === UNSUPPORTED
+        ? { status: 0 }
+        : await spawn(command, deviceCode ? login.deviceArgs : login.args);
+      if (result.signal || result.status === 130) return authError('AUTH_CANCELLED', 'Authentication cancelled');
+      if (result.error || result.status !== 0) throw new Error('Native authentication failed');
+    }
+    if (!checked) {
+      try { checked = await rt.auth.checkAuth(); }
+      catch { checked = { status: 'uncertain' }; }
+    }
     if (checked.status !== 'success') {
       const warnings = rt.auth.overrideWarnings === UNSUPPORTED ? [] : rt.auth.overrideWarnings({ against: 'probe' });
       return { ok: false, error: { code: checked.status === 'failure' ? 'AUTH_FAILED' : 'AUTH_NOT_CONFIRMED',

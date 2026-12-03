@@ -3,8 +3,11 @@ import { writeEnvFile } from '../../env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { env as runtimeEnv } from './launch.js';
-import { launchEnvironment } from '../session-command.js';
+import os from 'node:os';
+import { agyCredentialPaths, agyEnvironment, clearAgyProvider } from './config.js';
+import { syncAgyConfig } from './hooks.js';
+import { prompt, promptChoice, promptSecret } from '../../prompts.js';
+import { runNativeAuth } from '../shared/native-auth.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { credentialEnvValue, upsertEnvValue, warnUnrestrictedCredentialFiles } from '../../runtime-setup.js';
 import { UNSUPPORTED } from '../contract.js';
@@ -31,10 +34,10 @@ export function requestAgyModels({ env, key, execute = execFile }) {
 
 export async function checkAuth(options = {}) {
   let env;
-  try { env = launchEnvironment(options.root || ZYLOS_DIR, options.env || process.env, { runtimeEnv }); }
+  try { env = options.resolvedEnv ?? agyEnvironment(options.root || ZYLOS_DIR, options.env); }
   catch { return { status: 'uncertain', reason: 'environment_unreadable' }; }
   const key = env.GEMINI_API_KEY;
-  if (!key) return { status: 'failure', reason: 'api_key_missing' };
+  if (!key) return checkSubscription(options.command ?? findExecutable(options.env), env, options.execFile ?? execFile);
   try {
     // Keep the credential out of URLs, subprocess argv and returned errors.
     const status = await requestAgyModels({ env, key, execute: options.execFile || execFile });
@@ -46,17 +49,34 @@ export async function checkAuth(options = {}) {
   }
 }
 
+function checkSubscription(command, env, execute) {
+  return new Promise(resolve => {
+    const uncertain = { status: 'uncertain', reason: 'subscription_probe_unconfirmed' };
+    if (command === null) return resolve(uncertain);
+    execute(command, ['models'], {
+      env, cwd: env.HOME, encoding: 'utf8', timeout: 11_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
+    }, (error, stdout, stderr) => {
+      if (!error) return resolve({ status: 'success', reason: 'subscription_probe_ok' });
+      if (Number.isInteger(error.code) && !error.signal && /Please sign in/i.test(stdout + stderr)) {
+        return resolve({ status: 'failure', reason: 'not_logged_in' });
+      }
+      resolve(uncertain);
+    });
+  });
+}
+
 function credentialFiles() {
-  return [path.join(ZYLOS_DIR, '.env')];
+  const envFile = path.join(ZYLOS_DIR, '.env');
+  return agyEnvironment(ZYLOS_DIR).GEMINI_API_KEY ? [envFile] : [envFile, ...agyCredentialPaths(os.homedir())];
 }
 
 function saveCredential(kind, value, warnings) {
   if (kind !== 'apiKey' || !saveAgyApiKey(value)) return false;
-  warnUnrestrictedCredentialFiles(credentialFiles(), warnings);
+  warnUnrestrictedCredentialFiles([path.join(ZYLOS_DIR, '.env')], warnings);
   return true;
 }
 
-/** Save the API-key-only Antigravity credential; keep it out of argv and native login files. */
+/** Save the key in the instance environment without touching native login files. */
 export function saveAgyApiKey(apiKey) {
   const encoded = credentialEnvValue(apiKey);
   if (encoded === null) return false;
@@ -73,37 +93,101 @@ export function saveAgyApiKey(apiKey) {
 
 const { findExecutable } = createIdentity('agy');
 
-async function initAuthenticate(opts, { reportError, deps = {} }) {
-  const { findExecutable: findCli = findExecutable, agyAuth = checkAuth } = deps;
-  let checked;
-  try { checked = await agyAuth(); } catch { checked = { status: 'uncertain' }; }
-  const authenticated = findCli() !== null && checked.status === 'success';
-  if (!authenticated) reportError('Antigravity API key not confirmed. Run zylos runtime agy --save-apikey <key>.');
+const riskPrompt = "Warning: Google's terms for personal plans do not allow using Antigravity through third-party agents such as Zylos, and Google may suspend or terminate the account. Google accounts from mainland China, Hong Kong and Macau cannot use it. A Gemini API key is the supported option. Continue with subscription login? [y/N] ";
+const terminalLogin = 'Run zylos auth agy in an interactive terminal to use Google subscription login.';
+const remedy = 'set a Gemini API key with zylos runtime agy --save-apikey <key> or run zylos auth agy in an interactive terminal';
+
+async function nativeLogin({ command, interactive, spawn = runNativeAuth, confirm = prompt,
+  env = agyEnvironment(ZYLOS_DIR), check = checkAuth, report = console.error }) {
+  if (env.GEMINI_API_KEY) {
+    report('GEMINI_API_KEY takes priority. Remove it from the instance environment to use Google subscription login.');
+    return { checked: await check({ resolvedEnv: env, command }) };
+  }
+  if (!interactive) return { code: 'AUTH_FAILED', message: terminalLogin };
+  if ((await confirm(riskPrompt, process.stderr)).toLowerCase() !== 'y') {
+    return { code: 'AUTH_CANCELLED', message: 'Subscription login cancelled.' };
+  }
+  clearAgyProvider(env.HOME);
+  report('After signing in, type /exit to return to Zylos.');
+  const result = await spawn(command, [], { env, cwd: env.HOME });
+  if (result.error) return { code: 'AUTH_FAILED', message: 'Could not start Antigravity for login.' };
+  // The native process may exit by Ctrl+C even after saving the credentials.
+  const checked = await check({ resolvedEnv: env, command });
+  if (checked.status === 'success') return { checked };
+  if (result.signal || result.status === 130) return { code: 'AUTH_CANCELLED', message: 'Subscription login cancelled.' };
+  return { checked };
+}
+
+async function authenticate({ command, interactive, choose = promptChoice, secret = promptSecret,
+  confirm, check = checkAuth, spawn, report }) {
+  const env = agyEnvironment(ZYLOS_DIR);
+  const checked = await check({ resolvedEnv: env, command });
+  if (checked.status === 'success') return { authenticated: true };
+  if (!interactive) {
+    return {
+      code: checked.status === 'uncertain' ? 'AUTH_NOT_CONFIRMED' : 'AUTH_FAILED',
+      message: env.GEMINI_API_KEY ? `Antigravity API key not confirmed; ${remedy}.` : terminalLogin,
+    };
+  }
+  const choice = await choose('How would you like to authenticate Antigravity?',
+    ['Gemini API key', 'Google subscription login']);
+  if (choice === 2) {
+    const result = await nativeLogin({ command, interactive, spawn, confirm, env, check, report });
+    if (result.code) return result;
+    if (result.checked.status === 'success') return { authenticated: true };
+    return {
+      code: result.checked.status === 'failure' ? 'AUTH_FAILED' : 'AUTH_NOT_CONFIRMED',
+      message: `Antigravity authentication was not confirmed; ${remedy}.`,
+    };
+  }
+
+  const key = await secret('Gemini API key: ');
+  if (!key) return { code: 'AUTH_CANCELLED', message: 'API key authentication cancelled.' };
+  if (credentialEnvValue(key) === null) return { code: 'AUTH_FAILED', message: 'Invalid Gemini API key format.' };
+  const verified = await check({ resolvedEnv: { ...env, GEMINI_API_KEY: key } });
+  if (verified.status === 'success') return { authenticated: true, apiKey: key };
   return {
-    authenticated, exitCode: authenticated ? 0 : 1, apiAttempted: false, pending: {},
-    unauthenticatedBox: [
-      'Antigravity requires a valid GEMINI_API_KEY            ',
-      'zylos runtime agy --save-apikey <key>                  ',
-    ],
+    code: verified.status === 'failure' ? 'AUTH_FAILED' : 'AUTH_NOT_CONFIRMED',
+    message: `Antigravity API key was not confirmed; ${remedy}.`,
   };
+}
+
+async function initAuthenticate(_opts, { skipConfirm, choose, secret, reportError, deps = {} }) {
+  const command = (deps.findExecutable ?? findExecutable)();
+  const result = command === null
+    ? { message: 'Install the Antigravity CLI before authenticating.' }
+    : await authenticate({ command, interactive: !skipConfirm, choose, secret,
+      check: deps.agyAuth, confirm: deps.confirm, spawn: deps.spawn, report: reportError });
+  if (!result.authenticated) {
+    reportError(result.message);
+    return { failed: true, exitCode: 1 };
+  }
+  return { authenticated: true, exitCode: 0, apiAttempted: Boolean(result.apiKey), pending: { apiKey: result.apiKey } };
 }
 
 export const auth = Object.freeze({
   checkAuth,
   cliHelp: Object.freeze([
-    '--save-apikey <key>             GEMINI_API_KEY (no personal subscription login)',
+    '--save-apikey <key>             GEMINI_API_KEY',
+    'zylos auth agy                  Google subscription login (interactive terminal)',
   ]),
   initAuthenticate,
+  initAuthenticateBeforeSetup: true,
+  switchAuthenticate: authenticate,
   initOptionsFromEnv: UNSUPPORTED,
   initApplyBaseUrl: UNSUPPORTED,
-  initPersist: UNSUPPORTED,
-  remedy: 'replace the API key with zylos runtime agy --save-apikey <key>',
+  initPersist: ({ apiKey }) => {
+    if (!saveAgyApiKey(apiKey)) return false;
+    syncAgyConfig();
+    return true;
+  },
+  remedy,
   credentialFiles,
   credentialKinds: Object.freeze({ apiKey: '<key>' }),
   saveCredential,
   saveBaseUrl: UNSUPPORTED,
   baseUrlExample: UNSUPPORTED,
-  nativeLogin: UNSUPPORTED,
+  nativeLogin,
   afterLogin: UNSUPPORTED,
   overrideWarnings: UNSUPPORTED,
 });

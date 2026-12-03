@@ -173,7 +173,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     }
 
     const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env });
-    let args = impl.launch.buildArgs(launchConfig, {root, help});
+    let args = impl.launch.buildArgs(launchConfig, {root, help, env: cleanEnv});
     const upgrade = discoverUpgradeContext(root);
     if (upgrade.blocked || (upgrade.active && !upgrade.controllerAlive && upgrade.prompt)) {
       // End variadic options before appending the positional prompt.

@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { agyConfigurationPaths } from './hooks.js';
+import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './config.js';
+import { copyPrivateFile } from '../../private-file.js';
 import { UNSUPPORTED } from '../contract.js';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -29,7 +31,15 @@ export const dream = Object.freeze({
       fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
     }
     write(path.join(cwd, 'AGENTS.md'), instructions);
-    const settings = { modelProvider: 'gemini', trustedWorkspaces: [cwd] };
+    const settings = providerSettings({ trustedWorkspaces: [cwd] }, env);
+    if (!env.GEMINI_API_KEY) {
+      const source = agyCredentialPaths(env.HOME ?? os.homedir());
+      const target = agyCredentialPaths(home);
+      for (const [index, file] of target.entries()) {
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+        copyPrivateFile(source[index], file);
+      }
+    }
     if (tools) settings.permissions = { allow: ['mcp(dream/*)'] };
     const cliDirectory = path.dirname(config.settings);
     const descriptions = path.join(cliDirectory, 'mcp', 'dream');

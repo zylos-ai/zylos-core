@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getRuntime } from '../index.js';
-import { agyConfigurationPaths } from '../agy/hooks.js';
+import { agyConfigurationPaths, agyCredentialPaths } from '../agy/config.js';
 import { dreamSettings } from '../../dream-settings.js';
 import { DREAM_RESULT_SCHEMAS, parseDreamResult } from '../../../../skills/zylos-memory/scripts/dream-results.js';
 
@@ -38,6 +38,7 @@ test('dream runtime adapters select their default model and medium effort with a
         ]),
       };
     }
+    if (id === 'agy') options.env = { GEMINI_API_KEY: 'fixture-key' };
     const { model: dreamModel, effort } = dreamSettings({}, runtime);
     options.model = dreamModel; options.effort = effort;
     const prepared = runtime.dream.prepare(options);
@@ -100,6 +101,7 @@ test('dream runtime adapters select their default model and medium effort with a
         const settings = call => JSON.parse(call.args[call.args.indexOf('--settings') + 1]);
         assert.deepEqual(settings(prepared).permissions, { allow: ['mcp(dream/*)'] });
         assert.equal(settings(prepared).userDataCollectionForceDisabled, undefined);
+        assert.equal(settings(prepared).modelProvider, 'gemini');
         const extraction = runtime.dream.prepare({ ...options, tools: false });
         assert.equal(settings(extraction).permissions, undefined);
         assert.deepEqual(JSON.parse(fs.readFileSync(config.mcp, 'utf8')), { mcpServers: {} });
@@ -113,6 +115,32 @@ test('dream runtime adapters select their default model and medium effort with a
         break;
       }
     }
+  }
+});
+
+test('Antigravity dreaming isolates both subscription credentials from the live home', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dream-home-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'source');
+  const cwd = path.join(root, 'scratch');
+  fs.mkdirSync(cwd);
+  const source = agyCredentialPaths(home);
+  for (const [index, file] of source.entries()) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `fixture-${index}`);
+  }
+  const { dream } = await getRuntime('agy');
+  const prepared = dream.prepare({ cwd, env: { HOME: home }, model: dream.defaultModel,
+    instructions: 'System prompt', input: 'Dream input' });
+  const settings = JSON.parse(prepared.args[prepared.args.indexOf('--settings') + 1]);
+  assert.equal(Object.hasOwn(settings, 'modelProvider'), false);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(agyConfigurationPaths(prepared.env.HOME).settings, 'utf8')), 'modelProvider'), false);
+  for (const [index, copy] of agyCredentialPaths(prepared.env.HOME).entries()) {
+    assert.notEqual(copy, source[index]);
+    assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(copy, 'utf8'), `fixture-${index}`);
+    fs.writeFileSync(copy, 'refreshed');
+    assert.equal(fs.readFileSync(source[index], 'utf8'), `fixture-${index}`);
   }
 });
 

@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { syncAgyConfig, agyConfigurationPaths, isAgyConfigReady, hasAgyZylosHooks } from '../runtime/agy/hooks.js';
+import { buildArgs } from '../runtime/agy/launch.js';
 import { groupCommand } from '../../commands/group.js';
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-setup-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  return { home, zylosDir: path.join(home, 'zylos') };
+  return { home, zylosDir: path.join(home, 'zylos'), env: { GEMINI_API_KEY: 'fixture-key' } };
 }
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
@@ -47,6 +48,21 @@ test('Antigravity setup merges user settings, hooks, MCP servers and onboarding 
   assert.deepEqual(read(files.onboarding), { enterpriseOnboardingComplete: false, custom: true, consumerOnboardingComplete: true, onboardingComplete: true });
   assert.equal(syncAgyConfig(f).changed, false);
   assert.equal(isAgyConfigReady(f), true);
+});
+
+test('Antigravity switches the provider in launch arguments and home settings while preserving user settings', t => {
+  const options = fixture(t);
+  const { settings } = agyConfigurationPaths(options.home);
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, '{"theme":"dark"}');
+  for (const env of [options.env, {}, options.env]) {
+    const provider = env.GEMINI_API_KEY ? 'gemini' : undefined;
+    syncAgyConfig({ ...options, env });
+    const args = buildArgs(null, { root: options.zylosDir, env });
+    assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).modelProvider, provider);
+    assert.equal(read(settings).modelProvider, provider);
+    assert.equal(read(settings).theme, 'dark');
+  }
 });
 
 test('Antigravity setup refuses malformed user JSON before any writes', t => {

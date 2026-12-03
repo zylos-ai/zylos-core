@@ -21,8 +21,7 @@ This also applies to credential flags used as part of a switch.
   network/proxy connectivity is confirmed healthy but the result remains
   `AUTH_NOT_CONFIRMED`, follow the corresponding runtime's credential steps below.
 
-Credentials are always stored in **two places** so auth persists across
-restarts: the runtime's own credential store and `~/zylos/.env`.
+Credential storage depends on the runtime and the selected login method.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -65,11 +64,29 @@ Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 
 ## Switching to Antigravity (`agy`)
 
-For `AUTH_FAILED`, replace the rejected or missing Gemini API key with a new
-key using `zylos runtime agy --save-apikey <key> --yes`. Subscription login is not
-supported here. For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity and
-that `curl` is available, then retry `zylos runtime agy --yes` before replacing a key.
-See [Antigravity runtime](../../../docs/runtime/antigravity.md) for probe details.
+For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
+`zylos runtime agy --yes`. API-key validation also requires `curl`.
+
+For `AUTH_FAILED`, offer a Gemini API key first. Use
+`zylos runtime agy --save-apikey <key> --yes` with a new key from the user.
+If the user chooses Google subscription login, send this warning before starting it:
+
+> Warning: Google's terms for personal plans do not allow using Antigravity through third-party agents such as Zylos, and Google may suspend or terminate the account. Google accounts from mainland China, Hong Kong and Macau cannot use it. A Gemini API key is the supported option. Continue with subscription login?
+
+For a Chinese conversation, use:
+
+> 注意：Google 个人订阅条款不允许通过 Zylos 这类第三方 agent 使用 Antigravity，账号可能被暂停或封禁；中国大陆、香港、澳门的 Google 账号无法使用。推荐用 Gemini API key。确定要用订阅登录吗？
+
+Wait for explicit consent. Without it, use the API-key option only. If
+`GEMINI_API_KEY` is configured, tell the user it takes precedence and have
+them remove it before continuing. In an interactive shell run
+`zylos auth agy`, answer `y` after the user's consent, and relay the Google login
+link printed by the native CLI in the same conversation. Collect the
+authorization code through a private, one-time form and submit it to the
+running CLI. When private one-time input is unavailable, have the user run
+`zylos auth agy` in their terminal. After sign-in, type `/exit` and wait for
+Zylos to confirm authentication. Then send the transition notice and run
+`zylos runtime agy --yes`.
 
 ## After authentication succeeds
 
