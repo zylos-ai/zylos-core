@@ -290,7 +290,6 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       const current = await read('/api/instance');
       if (destroyed) return;
       instance = { ...instance, versions: current.versions };
-      onInstance({ versions: current.versions });
       recheckResult.textContent = '';
       redrawEngine();
     } catch (error) {
