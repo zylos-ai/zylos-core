@@ -39,6 +39,11 @@ process.stdin.on('end', () => {
   t.after(() => { for (const [name, value] of Object.entries(saved)) value === undefined ? delete process.env[name] : process.env[name] = value; });
   for (const name of Object.keys(saved)) process.env[name] = program;
 
+  // Antigravity without a Gemini API key copies the native subscription credentials into the dream home.
+  for (const file of (await import('../../../../cli/lib/runtime/agy/hooks.js')).agyCredentialPaths()) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}');
+  }
   const runtimes = Object.fromEntries(await Promise.all(['claude', 'codex', 'agy'].map(async id => [id, await getRuntime(id)])));
   async function launchArgs(config, options = {}) {
     fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify(config));
