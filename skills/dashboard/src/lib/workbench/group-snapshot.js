@@ -1,4 +1,5 @@
 import { readThresholdPolicy, sessionThreshold } from '../session-threshold.js';
+import { runningObservationFromTarget } from '../../../../comm-bridge/scripts/c4-runtime-observer.js';
 import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
 import { Sanitizer } from '../sanitizer.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,7 +16,7 @@ import { queryAllEvents, readSnapshotEvents, activityLookbackLimit } from './sna
 const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js');
 import { readPool, poolPositions } from './pool-capacity.js';
 
-const { runtimesWith } = await defaultLoadCoreModule('runtime/descriptors.js');
+const { runtimesWith, SUPPORTED_RUNTIMES } = await defaultLoadCoreModule('runtime/descriptors.js');
 
 const emptyNames = { listAll: () => new Map(), search: () => [] };
 const activationTypes = ['activate_new', 'start_always', 'activate_failed', 'activate_timeout'];
@@ -283,8 +284,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       if (observation?.observationError) throw observation.observationError;
       const target = observation?.target;
       if (target?.present) {
-        return { hasProcess: true, runId: target.runId, ready: target.ready, launchConfig: target.launchConfig,
-          identityVerified: target.rawF2?.ZYLOS_SESSION_GROUP === sessionGroup && target.runtime === target.launchConfig?.runtime };
+        return runningObservationFromTarget(target, { sessionGroup, sessionMode }, SUPPORTED_RUNTIMES);
       }
       if (observation?.identity?.present === false || (!observation && listKnown && sessionGroup !== 'origin')) {
         return { hasProcess: false };

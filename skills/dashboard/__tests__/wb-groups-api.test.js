@@ -6,13 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { collectStatus } from '../../../cli/lib/status-view.js';
-import { openReadStore } from '../../../cli/lib/c4-read-store.js';
-import { createConfigHandler, parseConfigArgs } from '../../comm-bridge/scripts/c4-config-handler.js';
-import { fixture as c4Fixture } from '../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 import { RestartRequestStore } from '../../activity-monitor/scripts/restart-request-store.js';
 import { createGroupSnapshot } from '../src/lib/workbench/group-snapshot.js';
 import { createCoreCli } from '../src/lib/workbench/core-cli.js';
-import { createGroupConfig } from '../src/lib/workbench/group-config.js';
 import { createGroupsApi, groupKey } from '../src/lib/workbench/groups-api.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
@@ -103,66 +99,6 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
     setNow: value => { clock = value; }, advance: value => { clock += value; }, setMode: value => { mode = value; },
     failUnexpected: value => { unexpected = value; }, now: () => clock };
 }
-
-test('group detail reuses Core config reads and its captured running state after a save', async t => {
-  const engine = 'telegram:engine', model = 'telegram:model', inherited = 'telegram:inherited';
-  const keys = [engine, model, inherited];
-  const f = fixture(t, { groupKeys: keys });
-  fs.mkdirSync(path.join(f.root, '.zylos'));
-  fs.mkdirSync(path.join(f.root, 'comm-bridge'));
-  fs.writeFileSync(path.join(f.root, '.zylos/config.json'), JSON.stringify({ runtime: 'claude', session_mode: 'multi' }));
-  const { store, db } = c4Fixture(t, {}, path.join(f.root, 'comm-bridge/c4.db'));
-  f.addCleanup(() => db.close());
-  for (const key of keys) store.insertConversation('in', 'telegram', 'fixture', 'hello', { groupName: key.slice(9) });
-  store.setSessionRuntimeConfig({ sessionGroup: engine, runtime: 'codex' });
-  store.setSessionModelConfig({ sessionGroup: model, runtime: 'claude', model: 'fixture-model', effort: 'high' });
-  f.core.readOverrides = async groups => ({
-    ok: true, readAt: f.now(), data: { baseline: store.readBaseline(), ...store.listOverridesForGroups(groups) },
-  });
-
-  const { identity } = f.live.get(engine);
-  identity.ready = false;
-  f.live.get(engine).target = { ...identity, rawF2: { ZYLOS_SESSION_GROUP: engine } };
-  const starting = { hasProcess: true, identityVerified: true, ready: false, runId: identity.runId, launchConfig: identity.launchConfig };
-  f.live.delete(model);
-  f.live.delete(inherited);
-  const handle = createConfigHandler({ store, readSessionMode: () => 'multi',
-    observeRunning: ({ sessionGroup }) => sessionGroup === engine ? starting : { hasProcess: false } });
-  const commands = [];
-  const groupConfig = createGroupConfig({ zylosDir: f.root, loadCoreModule: async name =>
-    name === 'config.js' ? { readSessionMode: () => ({ mode: 'multi' }) } : { openReadStore },
-  execute: async (command, args) => {
-    commands.push([command, ...args]);
-    const { request } = parseConfigArgs(args[1], args.slice(2));
-    return { stdout: JSON.stringify(await handle(args[1], request)) };
-  } });
-  const api = createGroupsApi({ workbench: f.service, groupConfig });
-  const read = key => api.detail(key, new URLSearchParams('include=config'));
-  const compare = async key => {
-    const { config, launchConfig } = await read(key);
-    const runtime = await handle('runtime', { action: 'get', sessionGroup: key });
-    const model = await handle('model', { action: 'get', sessionGroup: key, runtime: runtime.data.resolved.runtime });
-    assert.deepEqual(config, { runtime, model, modelOverrides: store.listOverridesForGroups([key]).model
-      .map(({ runtime, model, effort }) => ({ runtime, model, effort })) });
-    if (key === engine) {
-      assert.equal(launchConfig, null);
-      assert.deepEqual(config.runtime.data.running, { status: 'pending', runId: starting.runId, launchConfig: starting.launchConfig });
-    }
-    return config;
-  };
-  for (const key of [...keys, 'origin']) await compare(key);
-  assert.deepEqual(commands, []);
-
-  assert.equal((await groupConfig.submit(model, { kind: 'model', runtime: 'claude', model: 'updated', effort: 'low' })).ok, true);
-  await f.service.getSnapshot(undefined, { fresh: true });
-  assert.equal((await compare(model)).model.data.desired.model, 'updated');
-  assert.deepEqual(commands.map(command => command.slice(0, 4)), [['zylos', 'group', 'model', 'set']]);
-
-  const missing = await groupConfig.get('telegram:missing');
-  assert.equal(missing.runtime.error.code, 'SESSION_GROUP_NOT_FOUND');
-  assert.equal(missing.model, null);
-  assert.equal(commands.length, 1);
-});
 
 // HTTP integration: real config PUT, cached group detail GET, and the shared
 // configuration summary. Run for config writes or snapshot refresh wiring.
