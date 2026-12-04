@@ -34,5 +34,5 @@ test('Codex recognizes rate errors from the latest turn before the composer', as
     assert.equal(detect(`› earlier request\n\n■ ${error}\n\n› latest request\n\n• Done.\n\n${composer}`), false, error);
   }
   assert.equal(detect(`› latest request\n\n• Done.\n\n› Draft\n  ${errors[2]}`), false);
-  assert.equal(detect(`■ ${errors[2]}\n\n${composer}`), false);
+  assert.equal(detect(`■ ${errors[2]}\n\n${composer}`), true);
 });

@@ -80,7 +80,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     const group = record.session_group || 'origin';
     if (group !== scene.sessionGroup && configuration?.mode !== 'single') return;
     const pending = sendStatusNotice({ ...record, session_group: group },
-      { ...change, runtime: scene.runtime, context: 'screen', noticeKind: 'screen-rate-limit' });
+      { ...change, runtime: scene.runtime, context: 'failure', noticeKind: 'screen-rate-limit' });
     pendingNotices.add(pending);
     pending.finally(() => pendingNotices.delete(pending)).catch(log);
   };

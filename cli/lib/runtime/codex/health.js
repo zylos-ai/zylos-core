@@ -19,8 +19,8 @@ function latestTurn(pane) {
   const composer = pane.lastIndexOf('\n› ');
   if (composer <= 0) return '';
   const userMessage = pane.lastIndexOf('\n› ', composer - 1);
-  if (userMessage < 0) return '';
-  return pane.slice(pane.indexOf('\n', userMessage + 1), composer);
+  const start = userMessage < 0 ? 0 : pane.indexOf('\n', userMessage + 1);
+  return pane.slice(start, composer);
 }
 
 /** Pure screen facts; recovery priority and cooldown belong to the supervisor. */
