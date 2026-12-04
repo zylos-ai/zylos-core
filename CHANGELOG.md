@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-05
+
+A patch release. System health alerts move from a daily agent check to Dashboard, and Dashboard reads
+group configuration and live Codex usage with less work.
+
+### Upgrade notes
+- `zylos upgrade --self`, on Docker from inside the container. No database schema or configuration
+  migration. The Docker image is unchanged and is not republished.
+- The retired `health-check` skill is moved to a timestamped folder under `~/zylos/.backup/` during
+  upgrade finalization; the upgrade output names the folder once. A failed move only warns.
+
+### Changed
+- **System health alerts in Dashboard** (#1787). Dashboard's collectors replace Activity Monitor's daily
+  health-check prompt and alert Origin for sustained memory pressure, disk usage above 90% and a PM2
+  service entering `errored`. Each issue is reported once until 30 minutes of normal samples. The host
+  panel shows swap usage. `zylos config set health_check_enabled false` still turns alerting off.
+  Dashboard must be running to send these alerts.
+- **Dashboard Schedule** (#1784) marks each task as a script or prompt task with an icon and shows
+  command previews in the monospace font.
+
+### Fixed
+- **Dashboard group configuration** (#1782) is read in process through Core's config handler and a
+  read-only store instead of starting `zylos group` CLI processes for each read.
+- **Live Codex usage** (#1783) is read backwards from the end of the session log in 64 KiB blocks
+  instead of reading the whole file.
+
 ## [1.0.2] - 2026-12-04
 
 A patch release. Fixes nightly memory dreaming failures, adds Google subscription login for
