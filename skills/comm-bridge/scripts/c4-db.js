@@ -15,7 +15,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { DATA_DIR, DB_PATH, CONTROL_MAX_RETRIES } from './c4-config.js';
-import { buildReplyViaSuffix, hasLegacyReplyViaSuffix, truncateForDelivery } from './c4-utils.js';
+import { buildReplyViaSuffix, hasMatchingReplyViaSuffix, truncateForDelivery } from './c4-utils.js';
 import { projectC4Content } from './c4-content-projection.js';
 import { dashboardSource, readOwnerName, resolveDashboardQuote } from './dashboard-source.js';
 
@@ -405,11 +405,12 @@ export function formatConversationsForAgent(conversations, { spill = true, owner
     const projected = projectC4Content(conv.content || '', { c4Id: conv.id });
     const content = conv.channel === 'dashboard' && conv.direction === 'in'
       ? dashboardSource(projected, ownerName(), { row: conv, lookupQuote }) : projected;
+    const routeEndpoint = replyEndpoint(conv);
     const replyViaSuffix = (
       conv.direction === 'in' &&
       conv.endpoint_id &&
-      (conv.channel === 'dashboard' || !hasLegacyReplyViaSuffix(content))
-    ) ? buildReplyViaSuffix(conv.channel, replyEndpoint(conv)) : '';
+      (conv.channel === 'dashboard' || !hasMatchingReplyViaSuffix(content, conv.channel, routeEndpoint))
+    ) ? buildReplyViaSuffix(conv.channel, routeEndpoint) : '';
     lines.push(`[${conv.timestamp}] ${dir} (${conv.channel}${endpoint}):`);
     lines.push(spill
       ? truncateForDelivery(content, replyViaSuffix, conv.id)
