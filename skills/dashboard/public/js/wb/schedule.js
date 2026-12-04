@@ -928,13 +928,14 @@ export function mountSchedule({ document = globalThis.document, window = globalT
     const row = element(document, 'div', undefined, 'wb-sched-row' + (task.id === selected ? ' active' : ''));
     const open = button(document, undefined, () => select(task.id), 'wb-sched-select');
     const name = element(document, 'span', undefined, 'wb-sched-name');
+    const script = task.commandSummary != null;
     // The name sits in its own span: an ellipsis needs a block box, and the bold line is a flex row.
     const title = element(document, 'b');
     title.append(element(document, 'span', task.name, 'wb-sched-title'));
     if (level() === 'technical') title.append(element(document, 'span', 'P' + task.priority, 'wb-tag wb-sched-prio'));
-    const script = task.commandSummary != null;
     const subtitle = script ? task.commandSummary.split(/\r?\n/, 1)[0] : firstSentence(task.promptSummary ?? task.prompt);
-    name.append(title, element(document, 'small', subtitle));
+    name.append(icon(document, script ? 'term' : 'msg'), title,
+      element(document, 'small', subtitle, script ? 'wb-mono' : undefined));
     const rule = element(document, 'span', scheduleText(task, { t, locale: locale() }), 'wb-sched-rule');
     if (level() === 'technical' && task.cron) rule.append(element(document, 'small', task.cron, 'wb-mono'));
     if (script) {
