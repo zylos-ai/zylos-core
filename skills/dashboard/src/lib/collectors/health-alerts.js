@@ -7,6 +7,7 @@ const RECOVERY_MS = 30 * 60_000;
 const SYSTEM_MAX_GAP_MS = 45_000;
 const PM2_MAX_GAP_MS = 90_000;
 const PM2_PREFIX = 'pm2:';
+const PM2_DIAGNOSTICS = 'Use pm2 list to inspect status and pm2 logs <name> --lines 100 --nostream to read recent logs. Never run pm2 jlist, pm2 prettylist, pm2 describe, or pm2 env because they can expose process environment variables.';
 const describe = value => Number.isFinite(value) ? String(value) : 'unavailable';
 
 export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = () => performance.now(),
@@ -54,7 +55,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
       return;
     }
     if (!hit || pending.has(key)) return;
-    const content = `Dashboard system health alert. ${details} Investigate the cause and fix it if you can. If you cannot resolve it, notify the owner. For PM2, use \`zylos session-mode status\` for sanitized status and keep raw PM2 environment output out of the transcript.`;
+    const content = `Dashboard system health alert. ${details} Investigate the cause and fix it if you can. If you cannot resolve it, notify the owner.`;
     const attempt = Promise.resolve().then(() => sendToOrigin(content, {
       rejected: 'Could not queue the system health alert.',
       logLabel: 'system health alert',
@@ -117,7 +118,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
       const hit = enabled && status === 'errored' ? true : enabled && ['online', 'stopped'].includes(status) ? false : null;
       const label = key.slice(PM2_PREFIX.length).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?').slice(0, 100);
       const name = JSON.stringify(label);
-      updateRule(key, hit, `PM2 service ${name} is errored (restart count: ${describe(service?.restart_time)}).`, at, continuous);
+      updateRule(key, hit, `PM2 service ${name} is errored (restart count: ${describe(service?.restart_time)}). ${PM2_DIAGNOSTICS}`, at, continuous);
     }
     save();
     return Promise.all(pending.values());

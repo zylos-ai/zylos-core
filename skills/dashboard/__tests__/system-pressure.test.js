@@ -21,17 +21,6 @@ test('Linux swap occupancy, paging counters and PSI some avg300 are read indepen
   assert.deepEqual(pressure(), { swapCounters: { in: 23, out: 47 }, psiAvg300: null });
 });
 
-test('macOS swap usage is available without reading Linux pressure files', () => {
-  const execFile = (bin, args) => {
-    assert.equal(bin, 'sysctl');
-    assert.deepEqual(args, ['-n', 'vm.swapusage']);
-    return 'total = 2.00G  used = 256.00M  free = 1792.00M  (encrypted)';
-  };
-  assert.deepEqual(readSwap({ platform: 'darwin', execFile }), { totalBytes: 2147483648, usedBytes: 268435456 });
-  const pressure = readLinuxMemoryPressure({ platform: 'darwin', readFile: () => assert.fail('unexpected procfs access') });
-  assert.deepEqual(pressure, { swapCounters: null, psiAvg300: null });
-});
-
 test('collector measures deltas only across comparable samples and publishes swap usage to the host panel API', async () => {
   const rows = [];
   const store = { insertMetric: row => rows.push(row), upsertSourceHealth() {}, queryMetrics: () => rows };

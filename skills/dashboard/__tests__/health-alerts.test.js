@@ -60,6 +60,7 @@ test('PSI at 10% triggers independently of available memory and paging', async t
   await f.system(30_000, { memory_psi_avg300: 10 });
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0], /PSI some avg300 10%/);
+  assert.doesNotMatch(f.messages[0], /pm2/i);
 });
 
 test('full swap with available memory and no paging never alerts', async t => {
@@ -78,6 +79,7 @@ test('disk alerts only above 90%', async t => {
   await f.system(30_000, diskPressure);
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0], /Disk usage: 91%/);
+  assert.doesNotMatch(f.messages[0], /pm2/i);
 });
 
 test('PM2 reports errored services independently', async t => {
@@ -88,6 +90,8 @@ test('PM2 reports errored services independently', async t => {
   assert.equal(f.messages.length, 2);
   assert.match(f.messages[0], /PM2 service "worker" is errored \(restart count: 10\)/);
   assert.match(f.messages[1], /PM2 service "scheduler" is errored/);
+  assert.match(f.messages[0], /Use pm2 list to inspect status and pm2 logs <name> --lines 100 --nostream/);
+  assert.match(f.messages[0], /Never run pm2 jlist, pm2 prettylist, pm2 describe, or pm2 env/);
 });
 
 test('PM2 stopped does not alert', async t => {
