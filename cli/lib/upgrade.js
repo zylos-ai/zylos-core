@@ -437,7 +437,7 @@ function step1_stopService(ctx) {
 
 const DATA_PREFIX = 'data://';
 const DATA_BACKUP_DIR = '_datadir';
-const SQLITE_SIDECARS = ['-wal', '-shm'];
+const SQLITE_SIDECARS = ['-wal', '-shm', '-journal'];
 
 function dataEntryStat(filename) {
   try {
@@ -820,7 +820,16 @@ export function rollback(ctx, deps = {}) {
   if (ctx.dataBackup && ctx.serviceRestartAttempt) {
     try {
       const execFile = deps.execFileSync ?? execFileSync;
-      execFile('pm2', ['stop', ctx.serviceRestartAttempt], { stdio: 'pipe' });
+      const serviceName = ctx.serviceRestartAttempt;
+      try {
+        execFile('pm2', ['stop', serviceName], { stdio: 'pipe' });
+      } catch (stopError) {
+        // The failed restart may have already deleted the PM2 entry.
+        const services = JSON.parse(execFile('pm2', ['jlist'], { encoding: 'utf8' }));
+        if (services.some(service => service.name === serviceName && service.pm2_env?.status === 'online')) {
+          throw stopError;
+        }
+      }
       results.push({ action: 'stop_service', success: true });
     } catch (err) {
       results.push({ action: 'stop_service', success: false, error: err.message });
