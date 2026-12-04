@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Component upgrade restarts an errored service**: `zylos upgrade <component>` now treats a service
+  that PM2 had marked errored before the upgrade as running, so it is restarted after the upgrade and
+  on rollback. A service the user stopped stays stopped.
+
 ## [1.0.2] - 2026-12-04
 
 A patch release. Fixes nightly memory dreaming failures, adds Google subscription login for

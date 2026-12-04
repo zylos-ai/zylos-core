@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it, test } from 'node:test';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 
-const { rollback, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
+const { rollback, step1_stopService, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
 const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
 
 function makeSkillDir(frontmatter) {
@@ -72,6 +72,73 @@ test('core restart starts ecosystem and saved custom services before strict veri
 });
 
 describe('step8_startService', () => {
+
+  it('restarts a component service that was errored before the upgrade', () => {
+    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  service:\n    name: zylos-demo\n');
+    const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
+    const ctx = { component: 'demo', skillDir };
+    const commands = [];
+    const restarts = [];
+
+    try {
+      const stopped = step1_stopService(ctx, {
+        execSync: (command) => {
+          commands.push(command);
+          return command.startsWith('pm2 jlist')
+            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored' } }])
+            : '';
+        },
+      });
+      const started = step8_startService(ctx, {
+        restartManagedProcess: (name, opts) => restarts.push({ name, opts }),
+        restartFromEcosystem: () => {
+          throw new Error('should not reach ecosystem fallback');
+        },
+      });
+
+      assert.equal(stopped.status, 'done');
+      assert.equal(ctx.serviceWasRunning, true);
+      assert.ok(commands.some(command => command.startsWith('pm2 stop zylos-demo')));
+      assert.equal(started.status, 'done');
+      assert.deepStrictEqual(restarts, [{ name: 'zylos-demo', opts: { ecosystemPath, stdio: 'pipe', save: true } }]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a component service the user stopped before the upgrade stopped', () => {
+    const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  service:\n    name: zylos-demo\n');
+    const ctx = { component: 'demo', skillDir };
+    const commands = [];
+    const restarts = [];
+    const restartManagedProcess = (name, opts) => restarts.push({ name, opts });
+
+    try {
+      const stopped = step1_stopService(ctx, {
+        execSync: (command) => {
+          commands.push(command);
+          return command.startsWith('pm2 jlist')
+            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'stopped' } }])
+            : '';
+        },
+      });
+      const started = step8_startService(ctx, {
+        restartManagedProcess,
+        restartFromEcosystem: () => {
+          throw new Error('should not restart from ecosystem');
+        },
+      });
+      const rolledBack = rollback(ctx, { restartManagedProcess });
+
+      assert.equal(stopped.status, 'skipped');
+      assert.equal(commands.some(command => command.startsWith('pm2 stop')), false);
+      assert.equal(started.status, 'skipped');
+      assert.equal(rolledBack.some(item => item.action === 'restart_service'), false);
+      assert.deepStrictEqual(restarts, []);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
   it('persists the PM2 dump (save: true) on a normal upgrade restart (#1696)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-step8-save-'));
