@@ -22,6 +22,7 @@ import { findMatchingToolRule } from './tool-rules.js';
 import { PoolCapacity } from './pool-capacity.js';
 import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templates.js';
+import { createStatusNoticeSender } from '../../comm-bridge/scripts/c4-status-notice.js';
 import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
 import { PRE_RECLAIM_CHECK_PROMPT, ROTATION_PROMPT, UPGRADE_RESTART_CHECK_PROMPT } from './reclaim-prompts.js';
 const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config.js');
@@ -70,6 +71,19 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       .finally(()=>capacityWork.delete(work));
   };
   const pendingAlerts=new Set(),pendingNotices=new Set();
+  const sendStatusNotice = createStatusNoticeSender({ db, now: () => Math.floor(clock() / 1000), log });
+  const notifyRateLimited = (scene, conversationId, change) => {
+    const [record] = db.getConversationsByRange(conversationId, conversationId);
+    if (record?.direction !== 'in' || !record.endpoint_id ||
+        !['running', 'delivered'].includes(record.status) ||
+        ['void', 'system', 'internal', 'control', 'scheduler'].includes(record.channel)) return;
+    const group = record.session_group || 'origin';
+    if (group !== scene.sessionGroup && configuration?.mode !== 'single') return;
+    const pending = sendStatusNotice({ ...record, session_group: group },
+      { ...change, runtime: scene.runtime, context: 'screen', noticeKind: 'screen-rate-limit' });
+    pendingNotices.add(pending);
+    pending.finally(() => pendingNotices.delete(pending)).catch(log);
+  };
   const sendAlert=overrides.sendAlert ?? ((target,message)=>new Promise((resolve,reject)=>{
     const child=execFile(process.execPath,[fileURLToPath(new URL('../../comm-bridge/scripts/c4-send.js',import.meta.url)),target.channel,target.endpoint],
       {env:systemSendEnvironment(env,{notice:true}),timeout:30000,maxBuffer:1024*1024},error=>error?reject(error):resolve(true));
@@ -226,7 +240,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(scene.runtime,fn),database:db.getDb(),zylosDir:root});
       pendingNotices.add(pending);pending.finally(()=>pendingNotices.delete(pending)).catch(log);
       return awaitingAuth;
-    },alert,log,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
+    },alert,log,notifyRateLimited,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
   });
   legacy=overrides.legacyStatus ?? new SupervisorLegacyStatus({env,connectionOptions:baseScenes.connectionOptions ?? {},readHealth:runtime=>supervisor.health.store(runtime).read(),log});
   machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveTargetRuntime,readHealth:runtime=>supervisor.health.store(runtime).read(),log});

@@ -181,7 +181,8 @@ export class RuntimeHealthCoordinator {
       if (state.source === 'hook' && state.session_id === identity?.session_id && state.hook_pid === identity?.claude_pid && !state.hook_ok) return false;
       const now=Math.floor(this.now()/1000);
       if (matches.rateLimit?.detected) {
-        if(state.health !== 'rate_limited') state.scheduling.restartFailureCount=0;
+        if (state.health !== 'ok') return false;
+        state.scheduling.restartFailureCount=0;
         state.health='rate_limited';state.reason=safeHealthReason('rate_limited',matches.rateLimit.reason);state.rateLimitActive=true;
         state.scheduling.cooldownUntil=matches.rateLimit.cooldownUntil || now+3600;
         state.scheduling.rateLimitResetTime=matches.rateLimit.resetTime || '';
@@ -190,7 +191,7 @@ export class RuntimeHealthCoordinator {
       } else return false;
       state.source='screen';state.revision++;store.write(state);this.associations.delete(runtime);
       if(state.health==='auth_failed')this.authRecoveries.delete(runtime);
-      return true;
+      return { health: state.health, reason: state.reason };
     });
   }
   markProbeQueued(runtime) {

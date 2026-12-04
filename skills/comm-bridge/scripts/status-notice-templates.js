@@ -138,8 +138,9 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
     const safeOverride = validText(override,2000) &&
       (!override.includes('{resetAt}') || (code === 'quota_exhausted_reset' && resetText));
     const suffix = SUFFIXES[mode]?.[locale];
-    if (!safeOverride && (!description || (mode !== 'capacity' && !suffix))) return undefined;
-    const body = safeOverride ? override.trim() : mode === 'capacity' ? description
+    const descriptionOnly = mode === 'capacity' || context === 'screen';
+    if (!safeOverride && (!description || (!descriptionOnly && !suffix))) return undefined;
+    const body = safeOverride ? override.trim() : descriptionOnly ? description
       : `${description}${locale === 'zh' ? '' : ' '}${suffix}`;
     const rendered = code === 'quota_exhausted_reset' ? body.replaceAll('{resetAt}',resetText) : body;
     return `[${brand}] ${rendered}`;

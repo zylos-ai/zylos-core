@@ -16,3 +16,23 @@ for (const id of ['claude', 'codex']) {
     });
   });
 }
+
+test('Codex recognizes rate errors from the latest turn before the composer', async () => {
+  const { health } = await getRuntime('codex');
+  const detect = pane => health.screen.match(pane).rateLimit.detected;
+  const composer = '› Ask Codex to do anything\n\n  ? for shortcuts';
+  const errors = [
+    'You’ve hit your usage limit. Upgrade to Plus to continue.',
+    'You’ve hit your usage limit. Visit settings to purchase more credits.',
+    "You've hit your usage limit. Try again at 3:42 PM.",
+    "You've hit your usage limit. Send a request to your admin.",
+    'exceeded retry limit, last status: 429 Too Many\n  Requests',
+    'Quota exceeded. Check your plan and billing details.',
+  ];
+  for (const error of errors) {
+    assert.equal(detect(`› latest request\n\n■ ${error}\n\n${composer}`), true, error);
+    assert.equal(detect(`› earlier request\n\n■ ${error}\n\n› latest request\n\n• Done.\n\n${composer}`), false, error);
+  }
+  assert.equal(detect(`› latest request\n\n• Done.\n\n› Draft\n  ${errors[2]}`), false);
+  assert.equal(detect(`■ ${errors[2]}\n\n${composer}`), false);
+});
