@@ -161,6 +161,10 @@ export function listOverrides({ store, groups, match, after }) {
   return { runtimeTotal: page.total, runtime: page.rows, nextAfter: page.nextAfter };
 }
 
+export function configFailure(error, message = error.message) {
+  return { ok: false, error: { code: error.code ?? 'INTERNAL_ERROR', message, persisted: own(error, 'persisted') ? error.persisted : null } };
+}
+
 export async function runConfigCli(kind, argv, io = process) {
   const json = argv.includes('--json');
   try {
@@ -190,7 +194,7 @@ export async function runConfigCli(kind, argv, io = process) {
     const command = confirmation ? [...argv.filter(arg => arg !== '--json'), '--yes'].map(arg =>
       /^[\w:.-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`).join(' ') : null;
     const message = confirmation ? `${error.message} To confirm, run: zylos group ${kind} ${command}` : error.message;
-    const result = { ok: false, error: { code: error.code ?? 'INTERNAL_ERROR', message, persisted: own(error, 'persisted') ? error.persisted : null } };
+    const result = configFailure(error, message);
     (json ? io.stdout : io.stderr).write(json ? `${JSON.stringify(result)}\n` : `Error [${result.error.code}]: ${message}\n`);
     return 1;
   }

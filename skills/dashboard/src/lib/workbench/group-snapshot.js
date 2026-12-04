@@ -83,7 +83,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
   }
   async function buildGroupSnapshot(at, { fresh = false, cachedObservations = false, batch: capturedBatch = null } = {}) {
     const captured = new Map(), sources = {}, rawGroups = new Map();
-    let mode = 'unreadable', status = null, statusError = null, reader;
+    let mode = 'unreadable', status = null, statusError = null, reader, configObservationError;
     try { mode = (await loadCoreModule('config.js')).readSessionMode().mode ?? 'single'; }
     catch { mode = 'unreadable'; }
     try {
@@ -107,7 +107,8 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
           return observation;
         } });
       sources.status = { ok: true, readAt: now() };
-    } catch {
+    } catch (error) {
+      configObservationError = error;
       statusError = 'status_unreadable';
       sources.status = { ok: false, reason: statusError, readAt: now() };
     }
@@ -272,7 +273,25 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     // public copy of the event catalog or slot owners.
     // Exact names establish membership even when single-mode lists show only Origin.
     const catalog = new Set((c4.ok ? c4.data.groups : []).map(item => item.sessionGroup));
-    Object.defineProperty(value, 'groupEvidence', { value: { activations, positions, owners, rawGroups, catalog, messageTimes, messageOrderKnown, runtimeOverrides, modelsByGroup } });
+    // The public starting row omits launchConfig. The captured target can
+    // already have it, and can distinguish an unready run from a lost identity.
+    function observeConfig({ sessionGroup, sessionMode }) {
+      if (configObservationError) throw configObservationError;
+      if (sessionMode !== status?.sessionMode) return undefined;
+      const key = sessionMode === 'single' ? null : sessionGroup;
+      const observation = captured.get(key);
+      if (observation?.observationError) throw observation.observationError;
+      const target = observation?.target;
+      if (target?.present) {
+        return { hasProcess: true, runId: target.runId, ready: target.ready, launchConfig: target.launchConfig,
+          identityVerified: target.rawF2?.ZYLOS_SESSION_GROUP === sessionGroup && target.runtime === target.launchConfig?.runtime };
+      }
+      if (observation?.identity?.present === false || (!observation && listKnown && sessionGroup !== 'origin')) {
+        return { hasProcess: false };
+      }
+      return undefined;
+    }
+    Object.defineProperty(value, 'groupEvidence', { value: { activations, positions, owners, rawGroups, catalog, messageTimes, messageOrderKnown, runtimeOverrides, modelsByGroup, observeConfig } });
     if (services) {
       let channels = [];
       try { channels = await readChannels(); } catch { /* skill discovery unavailable */ }
