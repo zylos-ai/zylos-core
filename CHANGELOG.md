@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Component upgrade restarts an errored service**: `zylos upgrade <component>` now treats a service
+  that PM2 had marked errored before the upgrade as running, so it is restarted after the upgrade and
+  on rollback. A service the user stopped stays stopped.
+
 ## [1.0.3] - 2026-12-05
 
 A patch release. System health alerts move from a daily agent check to Dashboard, and Dashboard reads
