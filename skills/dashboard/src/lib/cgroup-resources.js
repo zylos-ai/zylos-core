@@ -52,7 +52,7 @@ function round2(n) {
  *   sample() — take one cumulative CPU-usage sample (call once per tick).
  *   read()   — normalized gauges for reporting:
  *     { cpu_pct, cpu_usage_cores, cpu_limit_cores,
- *       mem_pct, mem_total_bytes, mem_used_bytes,
+ *       mem_pct, mem_total_bytes, mem_used_bytes, swapCounters, psiAvg300,
  *       cgroup_version, errors }
  *   Fields are null when unreadable/unlimited; never throws.
  */
@@ -171,8 +171,7 @@ export function createCgroupCollector({
   }
 
   // inactive_file (v2 memory.stat) / total_inactive_file (v1) for working set.
-  function readInactiveFileBytes() {
-    let raw = readRaw('memory.stat');
+  function readInactiveFileBytes(raw) {
     let key = 'inactive_file';
     if (raw === null) {
       raw = readRaw('memory', 'memory.stat');
@@ -239,10 +238,12 @@ export function createCgroupCollector({
     const { limitBytes, found: memLimFound } = readMemLimitBytes();
     if (!memLimFound) errors.push('memory_limit_unreadable');
     const memTotal = limitBytes ?? null;
+    const scopedV2Memory = version === 'v2' && (memTotal !== null || !memLimFound);
     const cur = readMemCurrentBytes();
+    const memoryStat = cur.ok || scopedV2Memory ? readRaw('memory.stat') : null;
     if (cur.ok) {
       let workingSet = cur.bytes;
-      const inactive = readInactiveFileBytes();
+      const inactive = readInactiveFileBytes(memoryStat);
       if (inactive.ok && inactive.bytes <= cur.bytes) {
         workingSet = cur.bytes - inactive.bytes;
       }
@@ -256,6 +257,16 @@ export function createCgroupCollector({
       errors.push('memory_usage_unreadable');
     }
 
+    let swapCounters = null;
+    let psiAvg300 = null;
+    if (scopedV2Memory) {
+      const swapIn = memoryStat?.match(/^pswpin\s+(\d+)$/m);
+      const swapOut = memoryStat?.match(/^pswpout\s+(\d+)$/m);
+      if (swapIn && swapOut) swapCounters = { in: Number(swapIn[1]), out: Number(swapOut[1]) };
+      const pressure = readRaw('memory.pressure')?.match(/^some\s+.*\bavg300=(\d+(?:\.\d+)?)(?=\s|$)/m);
+      if (pressure) psiAvg300 = Number(pressure[1]);
+    }
+
     return {
       cpu_pct: round2(cpuPct),
       cpu_usage_cores: round2(cores),
@@ -263,6 +274,8 @@ export function createCgroupCollector({
       mem_pct: round2(memPct),
       mem_total_bytes: memTotal,
       mem_used_bytes: memUsed,
+      swapCounters,
+      psiAvg300,
       cgroup_version: version,
       errors,
     };

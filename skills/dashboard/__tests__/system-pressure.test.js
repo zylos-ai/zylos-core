@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { readMemorySample, readSwap, SystemCollector } from '../src/lib/collectors/system-collector.js';
+import { createCgroupCollector } from '../src/lib/cgroup-resources.js';
 import { createHealthAlerts } from '../src/lib/collectors/health-alerts.js';
 import { hostSeries } from '../src/lib/workbench/host-series.js';
 
@@ -104,4 +105,49 @@ test('macOS vm_stat paging deltas feed the low-memory alert', async t => {
   await observe(600_000, [2, 4]);
   assert.equal(messages.length, 1);
   assert.match(messages[0], /out 4 pages.*macOS memory pressure level 1/);
+});
+
+
+test('container memory alerts use only cgroup pressure and paging', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'container-pressure-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let at = 0;
+  const messages = [];
+  const cgroupRoot = path.join(dataDir, 'cgroup');
+  const cgroupFiles = {
+    'cpu.max': 'max 100000',
+    'cpu.stat': 'usage_usec 100',
+    'memory.max': '1000000',
+    'memory.current': '950000',
+    'memory.stat': 'inactive_file 0\npswpin 70\npswpout 80',
+    'memory.pressure': 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0',
+  };
+  const cgroupCollector = createCgroupCollector({ cgroupRoot, now: () => at, readFile: file => {
+    assert.equal(path.dirname(file), cgroupRoot);
+    const value = cgroupFiles[path.basename(file)];
+    if (value === undefined) throw new Error('fixture file not found');
+    return value;
+  } });
+  const collector = new SystemCollector({ insertMetric() {}, upsertSourceHealth() {} }, { zylosDir: dataDir }, {
+    cgroupCollector, readSwap: () => null,
+    readMemorySample: () => ({
+      memory: { totalBytes: 10_000_000, availableBytes: 6_000_000 },
+      swapCounters: { in: 100 + at, out: 200 + at }, psiAvg300: 20, pressureLevel: null,
+    }),
+  });
+  const alerting = createHealthAlerts({
+    dataDir, now: () => at, readEnabled: () => true,
+    sendToOrigin: async content => { messages.push(content); return { ok: true }; },
+  });
+  for (at = 0; at <= 330_000; at += 30_000) {
+    await collector.collect();
+    const sample = collector.getLatestSystemData();
+    assert.equal(sample.mem_source, 'container');
+    assert.equal(sample.mem_used_bytes / sample.mem_total_bytes, 0.95);
+    assert.equal(sample.memory_psi_avg300, 0);
+    assert.equal(sample.swap_in_pages, at === 0 ? null : 0);
+    assert.equal(sample.swap_out_pages, at === 0 ? null : 0);
+    await alerting.observeSystem({ ...sample, disk_used_pct: 30 });
+    assert.equal(messages.length, 0);
+  }
 });

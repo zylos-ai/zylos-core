@@ -129,7 +129,8 @@ export class SystemCollector {
       process.stderr.write(`[system-collector] CPU error: ${err.message}\n`);
     }
 
-    const { memory, swapCounters, psiAvg300, pressureLevel } = this._readMemory();
+    const hostMemory = this._readMemory();
+    const { memory } = hostMemory;
     if (memory) {
       data.mem_total_bytes = memory.totalBytes;
       data.mem_used_bytes = memory.totalBytes - memory.availableBytes;
@@ -138,14 +139,6 @@ export class SystemCollector {
     const swap = this._readSwap();
     data.swap_total_bytes = swap?.totalBytes ?? null;
     data.swap_used_bytes = swap?.usedBytes ?? null;
-    const previous = this._prevSwapCounters;
-    this._prevSwapCounters = swapCounters;
-    const comparable = previous && swapCounters && swapCounters.in >= previous.in && swapCounters.out >= previous.out;
-    data.swap_in_pages = comparable ? swapCounters.in - previous.in : null;
-    data.swap_out_pages = comparable ? swapCounters.out - previous.out : null;
-    data.memory_psi_avg300 = psiAvg300;
-    data.memory_pressure_level = pressureLevel;
-
     // Each controller chooses its own source. An unreadable limit is unknown,
     // never evidence that a container controller is unlimited.
     this._cgroup.sample();
@@ -169,6 +162,17 @@ export class SystemCollector {
     } else {
       data.mem_pct = data.mem_total_bytes > 0 ? +((data.mem_used_bytes / data.mem_total_bytes) * 100).toFixed(2) : null;
     }
+
+    const { swapCounters = null, psiAvg300 = null } = memHost ? hostMemory : cgroup;
+    const pagingSource = memHost ? 'host' : cgroup.cgroup_version;
+    const previous = this._prevSwapCounters;
+    this._prevSwapCounters = swapCounters && { ...swapCounters, source: pagingSource };
+    const comparable = previous?.source === pagingSource && swapCounters &&
+      swapCounters.in >= previous.in && swapCounters.out >= previous.out;
+    data.swap_in_pages = comparable ? swapCounters.in - previous.in : null;
+    data.swap_out_pages = comparable ? swapCounters.out - previous.out : null;
+    data.memory_psi_avg300 = psiAvg300;
+    data.memory_pressure_level = memHost ? hostMemory.pressureLevel : null;
 
     try {
       const stats = fs.statfsSync(this.config.zylosDir);
