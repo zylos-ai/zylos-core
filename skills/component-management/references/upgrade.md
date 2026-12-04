@@ -82,7 +82,7 @@ The JSON output includes:
 
 ### Step 4: Verify Hooks and Service
 
-The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online) automatically. Check their step results in the JSON output:
+The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online or errored before the upgrade; a stopped service stays stopped) automatically. Check their step results in the JSON output:
 
 1. **Post-upgrade hook**: read the `post_upgrade_hook` step in the `steps` array. If it reports failure, investigate — the upgrade itself succeeded but the hook's config migration may need manual attention.
 2. **Service restart**: read the `start_service` step. If it failed, manually restart with `pm2 restart <service-name>` and verify health.
