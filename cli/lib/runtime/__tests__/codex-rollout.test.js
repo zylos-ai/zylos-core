@@ -25,6 +25,76 @@ test('Codex uses exact F6 scope/run/session and last complete token_count with i
  }finally{f.clean();}
 });
 
+test('live samples bound tail reads and bind each token to its preceding model', t => {
+  const f = fixture();
+  t.after(f.clean);
+  const padding = line({ type: 'other', text: 'x'.repeat(1024) }).repeat(1024);
+  const quota = row('2026-10-22T01:02:03.456Z', 20);
+  const context = row('2026-10-22T01:02:04.789Z', 30);
+  delete context.payload.rate_limits;
+  const turn = model => line({ type: 'turn_context', payload: { model } });
+  fs.writeFileSync(f.events, padding + line(f.event));
+  fs.writeFileSync(f.rollout, padding + turn('quota-model') + line(quota) +
+    turn('context-model') + line(context) + turn('later-model') + 'bad json\n' + JSON.stringify(row()));
+  const mtime = fs.statSync(f.rollout).mtimeMs;
+  let bytes = 0;
+  const readSync = fs.readSync;
+  t.mock.method(fs, 'readSync', (...args) => {
+    const read = readSync(...args);
+    bytes += read;
+    return read;
+  });
+  for (const [account, token, model, rateLimits] of [
+    [false, context, 'context-model', null],
+    [true, quota, 'quota-model', { sevenDay: { usedPercentage: 71, resetsAt: 42 }, fiveHour: { usedPercentage: 23, resetsAt: 43 } }],
+  ]) {
+    bytes = 0;
+    assert.deepEqual(readCodexSampleForIdentity({ sessionGroup: 'lark:x', identity, env: f.env, account }), {
+      sample: { identity: { runId: 'run', sessionId: 'session' }, capturedAt: Date.parse(token.timestamp), model,
+        contextUsage: { used: token.payload.info.last_token_usage.input_tokens, ceiling: 100 }, rateLimits }, mtime,
+    });
+    assert.ok(bytes > 0 && bytes <= 128 * 1024, `read ${bytes} bytes`);
+  }
+});
+
+test('live account sampling searches past newer records and joins a model across blocks', t => {
+  const f = fixture();
+  t.after(f.clean);
+  const model = '\u96ea'.repeat(100 * 1024);
+  const padding = line({ type: 'other', text: 'x'.repeat(1024) }).repeat(200);
+  const withoutQuota = row();
+  delete withoutQuota.payload.rate_limits;
+  fs.writeFileSync(f.events, line({ ...f.event, transcript_path: '/not-used' }) + line(f.event) +
+    padding + line({ ...f.event, run_id: 'other', transcript_path: '/not-used' }) +
+    JSON.stringify({ ...f.event, transcript_path: '/not-used' }));
+  fs.writeFileSync(f.rollout, line({ type: 'other' }) + line({ type: 'turn_context', payload: { model } }) + padding +
+    line(row()) + padding + line(withoutQuota).repeat(4));
+  const read = () => readCodexSampleForIdentity({ sessionGroup: 'lark:x', identity, env: f.env, account: true });
+  const result = read();
+  assert.equal(result.sample.model === model, true);
+  assert.equal(result.sample.contextUsage.used, 10);
+  assert.equal(result.mtime, fs.statSync(f.rollout).mtimeMs);
+  fs.writeFileSync(f.rollout, line(withoutQuota));
+  assert.equal(read(), null);
+});
+
+test('a live sample is discarded if its open file changes during the tail read', t => {
+  const f = fixture();
+  t.after(f.clean);
+  const readSync = fs.readSync;
+  let changed = false;
+  t.mock.method(fs, 'readSync', (...args) => {
+    const read = readSync(...args);
+    if (!changed) {
+      fs.appendFileSync(f.events, 'new data\n');
+      changed = true;
+    }
+    return read;
+  });
+  assert.equal(readCodexSampleForIdentity({ sessionGroup: 'lark:x', identity, env: f.env }), null);
+  assert.equal(changed, true);
+});
+
 test('recorded Codex account usage follows changes to a group\'s events log and to its latest rollout', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'recorded-codex-usage-'));
   const env = { ZYLOS_DIR: root }, now = Date.parse('2026-10-22T02:00:00Z');
