@@ -511,7 +511,7 @@ function restoreComponentData(ctx) {
     }
     const destination = path.join(ctx.dataDir, file);
     // Remove the entry itself so copying cannot follow a link created by the upgrade.
-    fs.rmSync(destination, { force: true });
+    if (dataEntryStat(destination)) fs.unlinkSync(destination);
     if (files.has(file)) {
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.copyFileSync(path.join(dataBackupDir, file), destination, fs.constants.COPYFILE_EXCL);
