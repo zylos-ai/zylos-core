@@ -609,39 +609,38 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
 }
 
 /**
- * Step 7: run post-upgrade hook (non-fatal).
+ * Run a lifecycle hook declared in the installed SKILL.md as a node child
+ * process in the skill directory. Shared by the pre-upgrade (step 0) and
+ * post-upgrade (step 7) hooks; each caller decides whether a problem is fatal.
  *
- * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
- * problems are reported as 'skipped' (not 'failed') so they never trigger a
- * rollback of an otherwise-successful upgrade.
+ * Returns null when the hook is not declared. Otherwise returns
+ * { hookRel, ran, error, output }: `error` is null on exit 0; `ran` tells
+ * whether a child process was attempted (path problems are reported before).
  */
-export function step7_runPostUpgradeHook(ctx, deps = {}) {
-  const startTime = Date.now();
+function runLifecycleHook(ctx, hookName, deps = {}) {
   const spawn = deps.spawnSync ?? spawnSync;
   const exists = deps.existsSync ?? fs.existsSync;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
   const parsed = parseSkillMd(ctx.skillDir);
-  const hookRel = parsed?.frontmatter?.lifecycle?.hooks?.['post-upgrade'];
-  if (!hookRel) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
-  }
+  const hookRel = parsed?.frontmatter?.lifecycle?.hooks?.[hookName];
+  if (!hookRel) return null;
 
   const hookPath = path.resolve(ctx.skillDir, hookRel);
   const hookRelativePath = path.relative(ctx.skillDir, hookPath);
   if (hookRelativePath.startsWith('..') || path.isAbsolute(hookRelativePath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook path escapes skill directory: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
   if (!exists(hookPath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook not found: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook not found: ${hookRel}` };
   }
 
   const realSkillDir = fs.realpathSync(ctx.skillDir);
   const realHookPath = fs.realpathSync(hookPath);
   const realHookRelativePath = path.relative(realSkillDir, realHookPath);
   if (realHookRelativePath.startsWith('..') || path.isAbsolute(realHookRelativePath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook path escapes skill directory: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
 
   const child = spawn(process.execPath, [hookPath], {
@@ -663,13 +662,52 @@ export function step7_runPostUpgradeHook(ctx, deps = {}) {
   };
 
   if (child.error) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${child.error.message}`, output, duration: Date.now() - startTime };
+    return { hookRel, ran: true, error: child.error.message, output };
   }
   if (child.status !== 0) {
     const detail = hookStderr.trim() || hookStdout.trim() || `exit code ${child.status}`;
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${truncateHookOutput(detail)}`, output, duration: Date.now() - startTime };
+    return { hookRel, ran: true, error: truncateHookOutput(detail), output };
   }
-  return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hookRel, output, duration: Date.now() - startTime };
+  return { hookRel, ran: true, error: null, output };
+}
+
+/**
+ * Step 0: run the installed version's pre-upgrade hook (fatal).
+ *
+ * Runs before step 1 stops the service or any file changes. Returns null when
+ * no hook is declared, so the upgrade behaves exactly as without step 0. Any
+ * other outcome than exit 0 fails the step and aborts the upgrade untouched.
+ */
+function step0_runPreUpgradeHook(ctx, deps = {}) {
+  const startTime = Date.now();
+  const hook = runLifecycleHook(ctx, 'pre-upgrade', deps);
+  if (!hook) return null;
+  if (hook.error) {
+    return { step: 0, name: 'pre_upgrade_hook', status: 'failed', message: hook.hookRel, error: `pre-upgrade hook failed: ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  }
+  return { step: 0, name: 'pre_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
+}
+
+/**
+ * Step 7: run post-upgrade hook (non-fatal).
+ *
+ * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
+ * problems are reported as 'skipped' (not 'failed') so they never trigger a
+ * rollback of an otherwise-successful upgrade.
+ */
+export function step7_runPostUpgradeHook(ctx, deps = {}) {
+  const startTime = Date.now();
+  const hook = runLifecycleHook(ctx, 'post-upgrade', deps);
+  if (!hook) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
+  }
+  if (!hook.ran) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: hook.error, duration: Date.now() - startTime };
+  }
+  if (hook.error) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  }
+  return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
 }
 
 function truncateHookOutput(value, maxLength = 1000) {
@@ -824,6 +862,22 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   ];
 
   const total = steps.length;
+
+  // Pre-upgrade hook of the installed version: still before step 1 stops the
+  // service or any installed file is changed. Undeclared means no step 0.
+  const preHook = step0_runPreUpgradeHook(ctx);
+  if (preHook) {
+    preHook.total = total;
+    ctx.steps.push(preHook);
+    if (onStep) onStep(preHook);
+    if (preHook.status === 'failed') {
+      return {
+        action: 'upgrade', component, success: false, failedStep: 0,
+        error: preHook.error, steps: ctx.steps, rollback: { performed: false, steps: [] },
+      };
+    }
+  }
+
   let failedStep = null;
 
   for (const stepFn of steps) {
