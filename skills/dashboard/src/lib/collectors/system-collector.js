@@ -45,16 +45,58 @@ export function readMemory({ platform = process.platform, readFile = fs.readFile
   return { totalBytes: os.totalmem(), availableBytes: platform === 'darwin' ? macosFreeMem(execFile) : os.freemem() };
 }
 
+export function readSwap({ platform = process.platform, readFile = fs.readFileSync, execFile = execFileSync } = {}) {
+  try {
+    if (platform === 'linux') {
+      const text = readFile('/proc/meminfo', 'utf8');
+      const total = text.match(/^SwapTotal:\s+(\d+)\s+kB/m);
+      const free = text.match(/^SwapFree:\s+(\d+)\s+kB/m);
+      if (total && free) return { totalBytes: Number(total[1]) * 1024, usedBytes: Math.max(0, total[1] - free[1]) * 1024 };
+    }
+    if (platform === 'darwin') {
+      const text = execFile('sysctl', ['-n', 'vm.swapusage'], { encoding: 'utf8', timeout: 3000 });
+      const bytes = label => {
+        const match = text.match(new RegExp(`\\b${label}\\s*=\\s*(\\d+(?:\\.\\d+)?)([KMGT])`));
+        return match ? Number(match[1]) * 1024 ** ('KMGT'.indexOf(match[2]) + 1) : null;
+      };
+      const totalBytes = bytes('total'), usedBytes = bytes('used');
+      if (totalBytes !== null && usedBytes !== null) return { totalBytes, usedBytes };
+    }
+  } catch { /* The current sample is unavailable. */ }
+  return null;
+}
+
+export function readLinuxMemoryPressure({ platform = process.platform, readFile = fs.readFileSync } = {}) {
+  const reading = { swapCounters: null, psiAvg300: null };
+  if (platform !== 'linux') return reading;
+  try {
+    const text = readFile('/proc/vmstat', 'utf8');
+    const swapIn = text.match(/^pswpin\s+(\d+)$/m);
+    const swapOut = text.match(/^pswpout\s+(\d+)$/m);
+    if (swapIn && swapOut) reading.swapCounters = { in: Number(swapIn[1]), out: Number(swapOut[1]) };
+  } catch { /* The current sample is unavailable. */ }
+  try {
+    const text = readFile('/proc/pressure/memory', 'utf8');
+    const match = text.match(/^some\s+.*\bavg300=(\d+(?:\.\d+)?)(?=\s|$)/m);
+    if (match) reading.psiAvg300 = Number(match[1]);
+  } catch { /* PSI is optional. */ }
+  return reading;
+}
+
 export class SystemCollector {
-  constructor(store, config, { readMemory: readMemoryNow = readMemory, cgroupCollector = createCgroupCollector() } = {}) {
+  constructor(store, config, { readMemory: readMemoryNow = readMemory, readSwap: readSwapNow = readSwap,
+    readLinuxMemoryPressure: readPressure = readLinuxMemoryPressure, cgroupCollector = createCgroupCollector() } = {}) {
     this.store = store;
     this.config = config;
     this._readMemory = readMemoryNow;
+    this._readSwap = readSwapNow;
+    this._readPressure = readPressure;
     this._cgroup = cgroupCollector;
     this._cache = null;
     this._timer = null;
     this._onUpdate = null;
     this._prevCpuTimes = null;
+    this._prevSwapCounters = null;
   }
 
   async collect() {
@@ -95,6 +137,17 @@ export class SystemCollector {
     } catch (err) {
       process.stderr.write(`[system-collector] Memory error: ${err.message}\n`);
     }
+
+    const swap = this._readSwap();
+    data.swap_total_bytes = swap?.totalBytes ?? null;
+    data.swap_used_bytes = swap?.usedBytes ?? null;
+    const { swapCounters, psiAvg300 } = this._readPressure();
+    const previous = this._prevSwapCounters;
+    this._prevSwapCounters = swapCounters;
+    const comparable = previous && swapCounters && swapCounters.in >= previous.in && swapCounters.out >= previous.out;
+    data.swap_in_pages = comparable ? swapCounters.in - previous.in : null;
+    data.swap_out_pages = comparable ? swapCounters.out - previous.out : null;
+    data.memory_psi_avg300 = psiAvg300;
 
     // Each controller chooses its own source. An unreadable limit is unknown,
     // never evidence that a container controller is unlimited.
@@ -144,6 +197,8 @@ export class SystemCollector {
       mem_used_mb: data.mem_used_bytes != null ? +(data.mem_used_bytes / 1024 / 1024).toFixed(2) : null,
       mem_total_mb: data.mem_total_bytes != null ? +(data.mem_total_bytes / 1024 / 1024).toFixed(2) : null,
       mem_used_pct: data.mem_pct,
+      swap_used_bytes: data.swap_used_bytes,
+      swap_total_bytes: data.swap_total_bytes,
       disk_used_pct: data.disk_used_pct ?? null,
       disk_free_bytes: data.disk_free_bytes ?? null,
       disk_free_gb: data.disk_free_bytes != null ? +(data.disk_free_bytes / 1024 / 1024 / 1024).toFixed(2) : null,

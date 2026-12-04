@@ -417,3 +417,9 @@ unset language shows the original-wording hint inside the closed select, and
 the hint wraps if needed. The open list contains only supported languages in
 their native names. The card explains its scope and shows read-only, save, and
 error feedback beside the controls.
+
+### Host resources
+
+The machine card shows current swap usage as used and total GiB in both detail
+levels. Use the same key-value styling as the other machine readings. An
+unavailable sample appears as an em dash.

@@ -26,7 +26,7 @@ function rows(now) {
   return [
     { sessionGroup: 'origin', origin: true, presence: 'running', name: null, state: { kind: 'idle' }, duration: 380, tools: [], queue: queue(), contextPct: 23,
       launchConfig: { runtime: 'claude', mode: 'default' }, target: { runtime: 'claude', model: 'default' }, desired: { runtime: 'claude', mode: 'default' },
-      createdAt: sec(now - 3600e3), live: { runId: 'run-origin', sessionId: 's0' }, preview: { text: 'Daily health check done' }, c4: null },
+      createdAt: sec(now - 3600e3), live: { runId: 'run-origin', sessionId: 's0' }, preview: { text: 'Daily report sent' }, c4: null },
     { sessionGroup: GROUP, presence: 'running', name: { displayName: 'Telegram direct chat with a long display name' }, state: { kind: 'working' }, flags: { queued: { count: 1 }, blocked: { reason: 'rate_limited' } }, duration: 252,
       tools: [{ name: 'Bash', detail: 'npm test', startedAt: now - 64e3 }], queue: queue(1, 1), contextPct: 64,
       launchConfig: { runtime: 'claude', mode: 'default' }, target: { runtime: 'claude', model: 'default' }, desired: { runtime: 'claude', mode: 'default' },
@@ -104,7 +104,7 @@ function schedule(now) {
   // right edge of the phone timeline, where it would widen the page if the timeline did not clip it.
   const every = (start, step, count) => Array.from({ length: count }, (_, i) => s + start + i * step);
   const tasks = [
-    task('t-hourly', 'health-check', { type: 'interval', cron: null, intervalSeconds: 3600, nextRuns: { runs: every(1500, 3600, 3), in24h: every(1500, 3600, 24) } }),
+    task('t-hourly', 'hourly-report', { type: 'interval', cron: null, intervalSeconds: 3600, nextRuns: { runs: every(1500, 3600, 3), in24h: every(1500, 3600, 24) } }),
     task('t-morning', 'morning-briefing', { nextRuns: { runs: every(9000, 86400, 3), in24h: [s + 9000] },
       target: { kind: 'group', sessionGroup: GROUP, componentName: 'telegram', displayName: 'Telegram direct chat' } }),
     task('t-night', 'evening-reflection', { cron: '45 23 * * *', nextRuns: { runs: every(80000, 86400, 2), in24h: [s + 80000, s + 80300, s + 86340] } }),

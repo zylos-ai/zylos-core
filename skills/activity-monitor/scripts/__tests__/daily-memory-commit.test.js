@@ -71,7 +71,7 @@ function machine(t, day) {
   const tasks = new SupervisorMachineTasks({
     zylosDir,
     readMode: () => ({ mode: 'single' }),
-    readConfig: () => ({ upgrade_check_enabled: false, daily_upgrade_enabled: false, health_check_enabled: false,
+    readConfig: () => ({ upgrade_check_enabled: false, daily_upgrade_enabled: false,
       usage_monitor_enabled: false, usage_alert_enabled: false, memory_dream_hour: 23 }),
     resolveTargetRuntime: () => { throw new Error('nothing else is due'); },
     readHealth: () => { throw new Error('nothing else is due'); },

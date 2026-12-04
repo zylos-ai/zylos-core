@@ -22,7 +22,7 @@ export async function createGroupDeletionFixture(t, { group = 'telegram:room', t
   fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
   fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify({ session_mode: 'multi', runtime: 'claude',
     session_pool_size: 4, session_hot_ttl: 3600, upgrade_check_enabled: false, daily_upgrade_enabled: false,
-    usage_monitor_enabled: false, health_check_enabled: false, usage_alert_enabled: false }));
+    usage_monitor_enabled: false, usage_alert_enabled: false }));
   fs.writeFileSync(path.join(root, '.env'), `TZ=${timezone}\n`);
   // This executable is a terminal fixture, never a model client. Its comm name
   // enables the real process observer, and its stdin receipt proves actual I/O.

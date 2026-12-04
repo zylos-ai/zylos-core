@@ -50,6 +50,7 @@ import { Store } from './lib/store.js';
 import { Sanitizer } from './lib/sanitizer.js';
 import { CoreLogImporter } from './lib/core-log-importer.js';
 import { PM2Collector } from './lib/collectors/pm2-collector.js';
+import { createHealthAlerts } from './lib/collectors/health-alerts.js';
 import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
@@ -220,6 +221,18 @@ const eventLoopMonitor = new EventLoopMonitor({
 // 5-6. Collectors
 const pm2Collector = new PM2Collector(store, config);
 const systemCollector = new SystemCollector(store, config);
+const sendToOrigin = createOriginControl({
+  zylosDir: config.zylosDir,
+  readMode: () => loadZylosConfig(config.zylosDir).session_mode,
+});
+const healthAlerts = createHealthAlerts({
+  dataDir: config.dataDir,
+  readEnabled: () => {
+    const value = loadZylosConfig(config.zylosDir).health_check_enabled;
+    return value === undefined || value === true || value === 'true';
+  },
+  sendToOrigin,
+});
 const usageTranscripts = new UsageTranscripts(store, config, {
   collectors: Object.fromEntries(usageRuntimes.map(runtime => [runtime.id, runtime.collector])),
   getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir }),
@@ -339,9 +352,11 @@ observerService.historyService = new HistoryService({ config, store, stateEngine
 pm2Collector._onUpdate = (data) => {
   stateEngine.onPM2Update(data);
   workbench.channelRestartCounter.update(data);
+  void healthAlerts.observePm2(data);
 };
 systemCollector._onUpdate = (data) => {
   stateEngine.onSystemUpdate(data);
+  void healthAlerts.observeSystem(data);
   scheduleFleetStateBroadcast();
 };
 // Periodic collectors stay off the synchronous UI/state broadcast path.
@@ -388,7 +403,7 @@ const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
     return { packageRoot: path.resolve(resolveCoreDirectory(), '..', '..'), parseSkillMd };
   },
   readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
-  sendToOrigin: createOriginControl({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode }) });
+  sendToOrigin });
 
 function installedVersions() {
   return { ...installed };

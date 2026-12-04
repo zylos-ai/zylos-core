@@ -20,7 +20,7 @@ test('dream uses the configured local calendar, catches up once, and waits throu
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-schedule-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, '.env'), 'TZ=Asia/Tokyo\n');
-  const config = { upgrade_check_enabled: false, daily_upgrade_enabled: false, health_check_enabled: false,
+  const config = { upgrade_check_enabled: false, daily_upgrade_enabled: false,
     usage_monitor_enabled: false, usage_alert_enabled: false };
   let now;
   const calls = [];
