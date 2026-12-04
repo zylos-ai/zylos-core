@@ -194,8 +194,7 @@ export function renderHost(root, value, { document = root.ownerDocument, t = key
   const lang = document.documentElement?.lang || undefined;
   const short = range === '7d' ? { month: 'numeric', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' };
   const service = element(document, level === 'technical' ? 'p' : 'b', undefined, level === 'technical' ? 'wb-host-svc' : undefined);
-  const swap = element(document, 'b');
-  const swapLabel = element(document, 'span', t('wb.host.swap'));
+  const swap = element(document, level === 'technical' ? 'p' : 'b', undefined, level === 'technical' ? 'wb-host-svc' : undefined);
   const values = new Map(); let tbody = null, rows = new Map();
   if (level !== 'technical') {
     const grid = element(document, 'div', undefined, 'wb-kvs');
@@ -204,15 +203,13 @@ export function renderHost(root, value, { document = root.ownerDocument, t = key
       const node = element(document, 'b'); values.set(field, node);
       grid.append(element(document, 'span', t('wb.host.' + name)), node);
     }
-    grid.append(swapLabel, swap);
+    grid.append(element(document, 'span', t('wb.host.swap')), swap);
     const note = element(document, 'p', t('wb.host.usageNote'), 'wb-note');
     const go = element(document, 'button', t('wb.host.usageLink'), 'wb-link-btn wb-chev'); go.type = 'button'; go.addEventListener('click', onUsage);
     note.append(go); card.append(grid, note);
   } else {
     title.append(rangeControl(document, range, onRange, t));
-    const grid = element(document, 'div', undefined, 'wb-kvs');
-    grid.append(swapLabel, swap);
-    card.append(service, grid, hostLegend(document, t));
+    card.append(service, swap, hostLegend(document, t));
     for (const [index, [, label]] of fields.entries()) {
       charts.push(hostChart(card, { title: t('wb.host.' + label), current: null, peak: null, peakTitle: '',
         labels: [], avg: [], max: [], axis: index === fields.length - 1, document, t, chartFactory }));
@@ -236,9 +233,10 @@ export function renderHost(root, value, { document = root.ownerDocument, t = key
     poolView.update(nextPool);
     accountsView.update(nextAccounts, nextNow, nextAccountOrder);
     const swapUsed = next?.current?.swap_used_bytes, swapTotal = next?.current?.swap_total_bytes;
-    setText(swap, Number.isFinite(swapUsed) && Number.isFinite(swapTotal) ? t('wb.host.swapUsed', {
+    const swapAmount = Number.isFinite(swapUsed) && Number.isFinite(swapTotal) ? t('wb.host.swapUsed', {
       used: (swapUsed / 1073741824).toFixed(2), total: (swapTotal / 1073741824).toFixed(2),
-    }) : '—');
+    }) : '—';
+    setText(swap, level === 'technical' ? `${t('wb.host.swap')} ${swapAmount}` : swapAmount);
     const pm2 = next?.pm2, down = pm2 == null ? null : pm2.total - pm2.online;
     setText(service, level === 'technical'
       ? `${t('wb.host.pm2')} ${pm2 == null ? t('wb.unknown') : pm2.online + ' / ' + pm2.total} ${t('wb.host.online')}`

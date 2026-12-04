@@ -421,5 +421,6 @@ error feedback beside the controls.
 ### Host resources
 
 The machine card shows current swap usage as used and total GiB in both detail
-levels. Use the same key-value styling as the other machine readings. An
-unavailable sample appears as an em dash.
+levels. The plain view uses a key-value row. The technical view uses the
+same paragraph styling and spacing as the PM2 summary above the chart legend.
+An unavailable sample appears as an em dash.
