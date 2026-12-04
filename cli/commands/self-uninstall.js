@@ -5,8 +5,9 @@
  *
  * Phase 1: Stop services (tmux sessions + PM2 zylos services)
  * Phase 2: Uninstall the zylos npm package
- * Phase 3: Remove ~/zylos/ directory and clean shell profile PATH entries
- * Phase 4: Optional cleanup (PM2, Claude CLI) — interactive, skipped with --force
+ * Phase 3: Clean shell profile PATH entries
+ * Phase 4: Optional cleanup (PM2 and runtime CLIs), skipped with --force
+ * Phase 5: Remove the data directory only with --purge, confirmed unless forced
  */
 
 import { savePm2ProcessList } from '../lib/pm2-save.js';
@@ -29,6 +30,7 @@ const TMUX_SESSIONS = ['claude-main', 'codex-main'];
 
 export async function selfUninstall(args) {
   const force = args.includes('--force') || args.includes('-f');
+  const purge = args.includes('--purge');
 
   console.log();
   console.log(heading('Zylos Uninstall'));
@@ -39,9 +41,14 @@ export async function selfUninstall(args) {
   console.log(`  1. Stop all zylos services (tmux + PM2)`);
   console.log(`  2. Uninstall the ${cyan('zylos')} npm package`);
   console.log(`  3. Clean shell PATH entries`);
+  const dataDir = cyan(ZYLOS_DIR);
+  if (purge) {
+    console.log(`  4. Remove ${dataDir} data directory${force ? '' : ' if confirmed'}`);
+  } else {
+    console.log(`  4. Preserve ${dataDir} data directory`);
+  }
   if (!force) {
-    console.log(`  4. Optionally remove PM2, Claude CLI, and/or Codex CLI`);
-    console.log(`  5. Optionally remove ${cyan('~/zylos/')} data directory`);
+    console.log(`  5. Optionally remove PM2, Claude CLI, and/or Codex CLI`);
   }
   console.log();
   console.log(dim('This will NOT remove Node.js or nvm.'));
@@ -131,19 +138,7 @@ export async function selfUninstall(args) {
   }
 
   // ── Phase 5: Data directory removal (explicit opt-in) ──
-  let removeData = force;
-  if (!force) {
-    console.log();
-    console.log(heading('Data directory'));
-    console.log(red(bold('  ⚠  WARNING: ~/zylos/ contains your memory, skills, and configuration.')));
-    console.log(red(bold('     This data cannot be recovered once deleted.')));
-    console.log();
-    removeData = await promptYesNo(
-      red(bold('  Delete ~/zylos/ permanently? [y/N] '))
-    );
-  }
-
-  if (removeData) {
+  if (await confirmDataRemoval({ force, purge })) {
     if (removeDirectory(ZYLOS_DIR)) console.log(success('zylos data directory removed'));
     else console.log(warn(`Data directory retained at ${ZYLOS_DIR}`));
   } else {
@@ -160,6 +155,18 @@ export async function selfUninstall(args) {
   if (profilesCleaned.length > 0) {
     console.log(dim(`Restart your shell or run: source ${rcFile}`));
   }
+}
+
+export async function confirmDataRemoval({ force, purge }) {
+  if (!purge) return false;
+  if (force) return true;
+
+  console.log();
+  console.log(heading('Data directory'));
+  console.log(red(bold(`  ⚠  WARNING: ${ZYLOS_DIR} contains your memory, skills, and configuration.`)));
+  console.log(red(bold('     This data cannot be recovered once deleted.')));
+  console.log();
+  return promptYesNo(red(bold(`  Delete ${ZYLOS_DIR} permanently? [y/N] `)));
 }
 
 // ── Phase 1 helpers ──────────────────────────────────────

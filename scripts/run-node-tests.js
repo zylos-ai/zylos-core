@@ -10,6 +10,7 @@ const TEST_ROOTS = [
   path.join(ROOT, 'test'),
   path.join(ROOT, 'skills', 'dashboard', '__tests__'),
   path.join(ROOT, 'skills', 'dashboard', 'src', 'lib'),
+  path.join(ROOT, 'cli', 'commands', '__tests__'),
   path.join(ROOT, 'cli', 'lib', '__tests__'),
   path.join(ROOT, 'cli', 'lib', 'runtime', '__tests__'),
   path.join(ROOT, 'skills', 'activity-monitor', 'scripts', '__tests__'),
@@ -37,6 +38,7 @@ function isNodeTest(file) {
   if (rel.startsWith('test/')) return true;
   if (rel.startsWith('skills/dashboard/__tests__/')) return true;
   if (rel.startsWith('skills/dashboard/src/lib/') && rel.includes('/__tests__/')) return true;
+  if (rel.startsWith('cli/commands/__tests__/')) return true;
   if (rel.startsWith('cli/lib/__tests__/')) return true;
   if (rel.startsWith('cli/lib/runtime/__tests__/')) return true;
   if (rel.startsWith('skills/activity-monitor/scripts/__tests__/')) return true;
