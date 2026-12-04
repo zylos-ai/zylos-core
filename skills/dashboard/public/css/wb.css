@@ -806,12 +806,15 @@ main:has(> #tab-schedule.active) { padding: 0 0 var(--space-xl); }
 .wb-sched-row.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
 .wb-sched-select { grid-column: 1 / 5; grid-template-columns: subgrid; min-width: 0; padding: 10px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
 .wb-sched-select:focus-visible { outline: 2px solid var(--wb-accent-line); outline-offset: -2px; }
-.wb-sched-name, .wb-sched-rule, .wb-sched-next, .wb-sched-recent { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wb-sched-rule, .wb-sched-next, .wb-sched-recent { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wb-sched-name { display: grid; grid-template-columns: 1em minmax(0, 1fr); align-items: center; gap: 2px 6px; min-width: 0; }
+.wb-sched-name > .wb-ico { width: 1em; height: 1em; color: var(--text-dim); }
 .wb-sched-name b { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: var(--fw-strong); white-space: nowrap; }
 .wb-sched-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wb-sched-name small, .wb-sched-rule small, .wb-sched-next small, .wb-sched-recent small { color: var(--text-muted); font-size: var(--fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The task's own description reads as body description (decision 17); the other cells keep the caption gray. */
-.wb-sched-name small { color: var(--c-ink-meta); }
+.wb-sched-name small { grid-column: 2; color: var(--c-ink-meta); }
+.wb-sched-name small.wb-mono { font-size: 10.5px; }
 .wb-sched-rule small { font-size: var(--fs-caption); }
 .wb-sched-next { font-variant-numeric: tabular-nums; }
 .wb-sched-cells { display: flex; gap: 2px; }
