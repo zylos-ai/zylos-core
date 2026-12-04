@@ -12,6 +12,10 @@ const RATE_LIMIT_PATTERNS = [
   /^■ You['’]ve\s+hit\s+your\s+usage\s+limit\b/im,
   /^■ exceeded\s+retry\s+limit,\s+last\s+status:\s+429\s+Too\s+Many\s+Requests\b/im,
   /^■ Quota\s+exceeded\.\s+Check\s+your\s+plan\s+and\s+billing\s+details\./im,
+  /^■ (?:Your\s+workspace\s+is|You['’]re)\s+out\s+of\s+credits\./im,
+  /^■ You\s+hit\s+your\s+spend\s+cap\s+set\b/im,
+  /^■ Usage\s+limit\s+reached\.\s+You['’]ve\s+reached\s+your\s+usage\s+limit\./im,
+  /^■ Your\s+API\s+(?:key|project|organization)\s+has\s+reached\s+its\s+spend\s+limit\./im,
 ];
 
 function latestTurn(pane) {
