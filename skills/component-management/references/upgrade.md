@@ -82,7 +82,7 @@ The JSON output includes:
 
 ### Step 4: Verify Hooks and Service
 
-Before changing anything, the CLI runs the installed version's pre-upgrade hook (if declared) and reports it as step 0 (`pre_upgrade_hook`). If the hook is missing, escapes the skill directory, cannot start or exits non-zero, the upgrade stops as a preflight failure (`failedStep: 0`): the service keeps running and no file is changed. Known limit: a broken installed pre-upgrade hook blocks every upgrade of that component until the hook file is fixed or removed by hand.
+Before changing anything, the CLI runs the installed version's pre-upgrade hook (if declared) and reports it as step 0 (`pre_upgrade_hook`). If the hook is missing, escapes the skill directory, cannot start or exits non-zero, the upgrade stops as a preflight failure (`failedStep: 0`): the service keeps running and no file is changed. Known limit: a broken installed pre-upgrade hook blocks every upgrade of that component until the hook script is fixed, or the `lifecycle.hooks.pre-upgrade` entry is removed from the installed component's SKILL.md. Removing only the hook file while the entry stays still fails the upgrade with `hook not found`.
 
 The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online) automatically. Check their step results in the JSON output:
 
