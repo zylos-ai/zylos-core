@@ -8,7 +8,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
 import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
@@ -371,7 +371,7 @@ export function cleanupTemp(tempDir) {
 
 function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}) {
   const skillDir = path.join(SKILLS_DIR, component);
-  const dataDir = path.join(COMPONENTS_DIR, component);
+  const dataDir = path.resolve(COMPONENTS_DIR, component);
 
   return {
     component,
@@ -426,12 +426,108 @@ function step1_stopService(ctx) {
       return { step: 1, name: 'stop_service', status: 'skipped', message: 'not running', duration: Date.now() - startTime };
     }
 
-    execSync(`pm2 stop ${serviceName} 2>/dev/null`, { stdio: 'pipe' });
+    execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' });
     ctx.serviceStopped = true;
 
     return { step: 1, name: 'stop_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
   } catch {
     return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
+  }
+}
+
+const DATA_PREFIX = 'data://';
+const SQLITE_SIDECARS = ['-wal', '-shm'];
+
+function dataEntryStat(filename) {
+  try {
+    return fs.lstatSync(filename, { throwIfNoEntry: false });
+  } catch (err) {
+    if (err.code === 'ENOTDIR' || err.code === 'ENAMETOOLONG') return undefined;
+    throw err;
+  }
+}
+
+// Check every parent without following links, including dangling links.
+function hasSafeDataParents(dataDir, relative) {
+  let parent = dataDir;
+  const segments = relative.split(path.sep);
+  for (const segment of segments) {
+    const stat = dataEntryStat(parent);
+    if (stat && !stat.isDirectory()) return false;
+    parent = path.join(parent, segment);
+  }
+  return true;
+}
+
+function backupComponentData(ctx, backupDir) {
+  const files = new Set();
+  const absentSidecars = new Set();
+  for (const dir of [ctx.skillDir, ctx.tempDir]) {
+    if (!dir) continue;
+    const preserve = parseSkillMd(dir)?.frontmatter?.lifecycle?.preserve;
+    if (!Array.isArray(preserve)) continue;
+    for (const entry of preserve) {
+      if (typeof entry !== 'string' || !entry.startsWith(DATA_PREFIX)) continue;
+      const declared = entry.slice(DATA_PREFIX.length);
+      if (!declared || declared.includes('\0') || path.isAbsolute(declared)) continue;
+      const relative = path.relative(ctx.dataDir, path.resolve(ctx.dataDir, declared));
+      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+      if (!hasSafeDataParents(ctx.dataDir, relative) ||
+          !dataEntryStat(path.join(ctx.dataDir, relative))?.isFile()) continue;
+
+      files.add(relative);
+      for (const suffix of SQLITE_SIDECARS) {
+        const sidecar = relative + suffix;
+        const stat = dataEntryStat(path.join(ctx.dataDir, sidecar));
+        if (stat?.isFile()) files.add(sidecar);
+        if (!stat) absentSidecars.add(sidecar);
+      }
+    }
+  }
+
+  if (!files.size) return null;
+  if (ctx.serviceWasRunning && !ctx.serviceStopped) {
+    throw new Error('Could not stop the component service for data backup');
+  }
+
+  // Keep any component-owned entry with the same name in the code backup.
+  let directory = '_datadir';
+  while (dataEntryStat(path.join(backupDir, directory))) directory += '_';
+  const dataBackupDir = path.join(backupDir, directory);
+  fs.mkdirSync(dataBackupDir, { mode: 0o700 });
+  for (const file of files) {
+    const destination = path.join(dataBackupDir, file);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(path.join(ctx.dataDir, file), destination, fs.constants.COPYFILE_EXCL);
+  }
+  return { directory, files, absentSidecars };
+}
+
+function restoreComponentData(ctx) {
+  const { directory, files, absentSidecars } = ctx.dataBackup;
+  const dataBackupDir = path.join(ctx.backupDir, directory);
+  const restorePaths = new Set([...files, ...absentSidecars]);
+  for (const file of restorePaths) {
+    if (!hasSafeDataParents(ctx.dataDir, file)) {
+      throw new Error(`Unsafe component data path during rollback: ${file}`);
+    }
+    const destination = path.join(ctx.dataDir, file);
+    if (files.has(file)) {
+      const parent = path.dirname(destination);
+      fs.mkdirSync(parent, { recursive: true });
+      const realParent = fs.realpathSync(parent);
+      const staging = fs.mkdtempSync(path.join(realParent, '.restore-'));
+      try {
+        const stagedFile = path.join(staging, 'file');
+        fs.copyFileSync(path.join(dataBackupDir, file), stagedFile);
+        // Replace the entry itself, including any link created by the upgrade.
+        fs.renameSync(stagedFile, destination);
+      } finally {
+        removeOwnedTree(realParent, staging);
+      }
+    } else if (dataEntryStat(destination)) {
+      fs.unlinkSync(destination);
+    }
   }
 }
 
@@ -445,9 +541,13 @@ function step2_backup(ctx) {
 
   try {
     copyTree(ctx.skillDir, backupDir, { excludes: ['node_modules', '.backup', '.zylos'] });
+    ctx.dataBackup = backupComponentData(ctx, backupDir);
 
     ctx.backupDir = backupDir;
-    return { step: 2, name: 'backup', status: 'done', message: path.basename(backupDir), duration: Date.now() - startTime };
+    const message = ctx.dataBackup
+      ? `${timestamp} (${ctx.dataBackup.files.size} data files)`
+      : timestamp;
+    return { step: 2, name: 'backup', status: 'done', message, duration: Date.now() - startTime };
   } catch (err) {
     return { step: 2, name: 'backup', status: 'failed', error: `Backup failed: ${err.message}`, duration: Date.now() - startTime };
   }
@@ -694,6 +794,8 @@ export function step8_startService(ctx, deps = {}) {
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
   const ecosystemPath = path.join(ctx.skillDir, 'ecosystem.config.cjs');
+  // A restart may start the service and then fail while saving the PM2 list.
+  ctx.serviceRestartAttempt = serviceName;
 
   try {
     restartManaged(serviceName, { ecosystemPath, stdio: 'pipe', save: true });
@@ -727,14 +829,38 @@ export function step8_startService(ctx, deps = {}) {
  */
 export function rollback(ctx, deps = {}) {
   const results = [];
+  if (ctx.dataBackup && ctx.serviceRestartAttempt) {
+    try {
+      const execFile = deps.execFileSync ?? execFileSync;
+      execFile('pm2', ['stop', ctx.serviceRestartAttempt], { stdio: 'pipe' });
+      results.push({ action: 'stop_service', success: true });
+    } catch (err) {
+      results.push({ action: 'stop_service', success: false, error: err.message });
+      return results;
+    }
+  }
+  let dataRestored = !ctx.dataBackup;
 
   // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
     try {
-      syncTree(ctx.backupDir, ctx.skillDir, { excludes: ['node_modules', '.backup', '.zylos'] });
+      syncTree(ctx.backupDir, ctx.skillDir, {
+        excludes: ['node_modules', '.backup', '.zylos'],
+        sourceExcludes: ctx.dataBackup ? [ctx.dataBackup.directory] : [],
+      });
       results.push({ action: 'restore_files', success: true });
     } catch (err) {
       results.push({ action: 'restore_files', success: false, error: err.message });
+    }
+
+    if (ctx.dataBackup) {
+      try {
+        restoreComponentData(ctx);
+        dataRestored = true;
+        results.push({ action: 'restore_data', success: true });
+      } catch (err) {
+        results.push({ action: 'restore_data', success: false, error: err.message });
+      }
     }
 
     // Restore dependencies
@@ -753,7 +879,7 @@ export function rollback(ctx, deps = {}) {
   }
 
   // Restart service if it was running
-  if (ctx.serviceWasRunning) {
+  if (ctx.serviceWasRunning && dataRestored) {
     const restartManaged = deps.restartManagedProcess ?? restartManagedProcess;
     const parsed = parseSkillMd(ctx.skillDir);
     const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
