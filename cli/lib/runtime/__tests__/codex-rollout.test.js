@@ -67,7 +67,7 @@ test('live account sampling searches past newer records and joins a model across
   fs.writeFileSync(f.events, line({ ...f.event, transcript_path: '/not-used' }) + line(f.event) +
     padding + line({ ...f.event, run_id: 'other', transcript_path: '/not-used' }) +
     JSON.stringify({ ...f.event, transcript_path: '/not-used' }));
-  fs.writeFileSync(f.rollout, line({ type: 'turn_context', payload: { model } }) + padding +
+  fs.writeFileSync(f.rollout, line({ type: 'other' }) + line({ type: 'turn_context', payload: { model } }) + padding +
     line(row()) + padding + line(withoutQuota).repeat(4));
   const read = () => readCodexSampleForIdentity({ sessionGroup: 'lark:x', identity, env: f.env, account: true });
   const result = read();
