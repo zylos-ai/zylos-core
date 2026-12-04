@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { completeUpgradeFinalization } from '../self-upgrade.js';
+import { outputUpgradeResult } from '../upgrade-entry.js';
 
 
 function fixture(t) {
@@ -99,6 +100,37 @@ test('tail archives both inbox layouts before starting services',async t=>{
   assert.equal(resumed.success,true);
   assert.equal(resumed.steps.find(step=>step.name==='archive_legacy_inbox')?.status,'skipped');
   assert.equal(resumed.steps.find(step=>step.name==='archive_retired_runtime_files')?.status,'skipped');
+});
+
+test('upgrade archives the retired health-check skill and reports the move only when present', async t => {
+  const ctx = fixture(t);
+  const source = path.join(ctx.zylosDir, '.claude/skills/health-check');
+  const parent = path.join(ctx.zylosDir, '.backup');
+  fs.mkdirSync(path.join(source, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'SKILL.md'), 'old instructions');
+  fs.writeFileSync(path.join(source, 'scripts/pm2-snapshot.js'), 'old helper');
+  const rendered = result => {
+    let text = '';
+    const stream = { write: value => { text += value; } };
+    outputUpgradeResult(result, { jsonOutput: false }, { stdout: stream, stderr: stream });
+    return text;
+  };
+  const result = await completeUpgradeFinalization(ctx, deps([]));
+  assert.equal(result.success, true);
+  assert.equal(fs.existsSync(source), false);
+  const entries = fs.readdirSync(parent);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0], /^health-check-skill-/);
+  const target = path.join(parent, entries[0]);
+  assert.equal(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8'), 'old instructions');
+  assert.equal(fs.readFileSync(path.join(target, 'scripts/pm2-snapshot.js'), 'utf8'), 'old helper');
+  assert.deepEqual(rendered(result).split('\n').filter(line => line.includes('health-check')),
+    [`Upgrade warning: Moved the retired health-check skill to ${target}.`]);
+
+  const next = await completeUpgradeFinalization({ ...ctx, steps: [], runtimeWarnings: [] }, deps([]));
+  assert.equal(next.success, true);
+  assert.deepEqual(fs.readdirSync(parent), entries);
+  assert.doesNotMatch(rendered(next), /health-check/);
 });
 
 test('archive failures leave files for the next upgrade while other files and services continue',async t=>{

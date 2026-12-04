@@ -993,6 +993,23 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     await run(4,'session_threshold_defaults',()=> migrateModelThresholds({
       zylosDir:root,updateConfig:deps.updateConfig || updateZylosConfigLocked}));
     await run(5,'memory_migration_ensure',()=> (deps.ensureMemoryMigration || (()=>createMigration({env:{...process.env,ZYLOS_DIR:root}}).ensure({createdBy:'upgrade'})))());
+    await run(5, 'archive_health_check_skill', () => {
+      const source = path.join(root, '.claude', 'skills', 'health-check');
+      try {
+        try { fs.lstatSync(source); } catch (error) {
+          if (error.code === 'ENOENT') return { status: 'skipped' };
+          throw error;
+        }
+        const parent = path.join(root, '.backup');
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const target = path.join(parent, `health-check-skill-${timestamp}`);
+        fs.mkdirSync(parent, { recursive: true });
+        fs.renameSync(source, target);
+        (ctx.runtimeWarnings ||= []).push(`Moved the retired health-check skill to ${target}.`);
+      } catch (error) {
+        (ctx.runtimeWarnings ||= []).push(`Could not back up the retired health-check skill: ${error.message}`);
+      }
+    });
     const inboxArchive=await run(5,'archive_legacy_inbox',()=>archiveLegacyInbox(root));
     const stateArchive=await run(5,'archive_legacy_state',()=>archiveLegacyState(root));
     const runtimeArchive=await run(5,'archive_retired_runtime_files',()=>archiveRetiredRuntimeFiles(root));

@@ -38,7 +38,9 @@ export function hostSeries(store, { range = '6h', now = new Date(), pm2Data = nu
   const processes = pm2Data?.processes;
   return { range, since, until, bucketSeconds,
     current: { cpu_pct: finite(latest?.dimensions?.cpu_pct), mem_used_pct: finite(latest?.dimensions?.mem_used_pct),
-      disk_used_pct: finite(latest?.dimensions?.disk_used_pct), at: latest?.timestamp ?? null },
+      disk_used_pct: finite(latest?.dimensions?.disk_used_pct),
+      swap_used_bytes: finite(latest?.dimensions?.swap_used_bytes), swap_total_bytes: finite(latest?.dimensions?.swap_total_bytes),
+      at: latest?.timestamp ?? null },
     pm2: Array.isArray(processes) ? { online: processes.filter(item => item.pm2_env?.status === 'online').length,
       total: processes.length, at: Number.isFinite(pm2Data.collectedAt) ? new Date(pm2Data.collectedAt).toISOString() : null } : null,
     series, cpuPeak };

@@ -18,9 +18,8 @@ This is a **PM2 service** (not directly invoked by Claude). It runs continuously
 2. **Status File**: Writes `~/zylos/activity-monitor/agent-status.json` with current state (busy/idle, idle_seconds, health)
 3. **Guardian Mode**: Automatically restarts the agent if it stops or crashes
 4. **Recovery Liveness Detection**: Sends C4 heartbeat probes during recovery and after restarts; healthy sessions have no periodic primary heartbeat
-5. **Health Check**: Periodically enqueues system health checks (PM2, disk, memory) via the C4 control queue
-6. **Daily Upgrade**: Enqueues a Claude Code upgrade via the C4 control queue at 5:00 AM local time daily (disabled by default; enable with `zylos config set daily_upgrade_enabled true`)
-7. **Context Monitoring**: Receives context usage data after every turn; triggers the new-session handoff at thresholds read from `config.json` (`model_rotation_thresholds[engine][model]`) for the actual running model; defaults are 75% below 1M and 20% for 1M
+5. **Daily Upgrade**: Enqueues a Claude Code upgrade via the C4 control queue at 5:00 AM local time daily (disabled by default; enable with `zylos config set daily_upgrade_enabled true`)
+6. **Context Monitoring**: Receives context usage data after every turn; triggers the new-session handoff at thresholds read from `config.json` (`model_rotation_thresholds[engine][model]`) for the actual running model; defaults are 75% below 1M and 20% for 1M
 
 ## Reference Index
 
@@ -81,18 +80,6 @@ pm2 list
 - **Detection**: Checks if the agent is running every second
 - **Restart Delay**: Waits 5 seconds of continuous "not running" before restarting
 - **Recovery Prompt**: Sends catch-up message via C4 after restart
-
-## Health Check
-
-The activity monitor periodically enqueues system health checks via the C4 control queue.
-
-- **Enabled**: On by default. Disable with `zylos config set health_check_enabled false`
-- **Persisted state**: `~/zylos/activity-monitor/health-check-state.json` (survives restarts)
-
-Raw `pm2 jlist` output must never enter an agent/tool transcript because it
-contains each process's inherited environment.
-
-Interval, priority, gates and the control message: see [guardian-internals](references/guardian-internals.md#health-check).
 
 ## Upgrade Check
 

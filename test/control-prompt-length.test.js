@@ -6,7 +6,6 @@ import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-help
 import * as syncPrompts from '../skills/zylos-memory/scripts/sync-prompts.js';
 import * as reclaimPrompts from '../skills/activity-monitor/scripts/reclaim-prompts.js';
 import * as originPrompts from '../skills/activity-monitor/scripts/origin-prompts.js';
-import { HEALTH_CHECK_PROMPT } from '../skills/activity-monitor/scripts/supervisor-machine-tasks.js';
 import { migrationPrompt, startupPrompt } from '../skills/activity-monitor/scripts/session-start-prompt.js';
 import { namingInstruction } from '../skills/dashboard/src/lib/chat/auto-name.js';
 
@@ -40,7 +39,6 @@ async function controls() {
   return [
     ...fixed,
     ['DAILY_UPGRADE_PROMPT', dailyUpgradePrompt],
-    ['HEALTH_CHECK_PROMPT', HEALTH_CHECK_PROMPT],
     ['startup prompt with handoff', startupPrompt(true)],
     ['startup prompt without handoff', startupPrompt(false)],
     ['migration prompt', migrationPrompt],

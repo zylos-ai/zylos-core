@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -11,7 +10,7 @@ import {
 } from '../pm2-snapshot.js';
 
 const SCRIPT_PATH = fileURLToPath(new URL('../pm2-snapshot.js', import.meta.url));
-const FIXTURE_BIN = fileURLToPath(new URL('./fixtures', import.meta.url));
+const FIXTURE_BIN = fileURLToPath(new URL('./fixtures/pm2-snapshot', import.meta.url));
 
 test('sanitizePm2Processes returns only health fields', () => {
   const sentinel = 'SENTINEL_SECRET_SHOULD_NOT_ESCAPE';
@@ -108,17 +107,4 @@ test('CLI success emits sanitized JSON without inherited environment values', ()
   });
   assert.equal(result.stdout.includes(sentinel), false);
   assert.equal(result.stdout.includes('pm2_env'), false);
-});
-
-test('health-check instructions route PM2 inspection through the sanitizer', () => {
-  const healthSkill = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
-  const machineTasks = readFileSync(
-    new URL('../../../activity-monitor/scripts/supervisor-machine-tasks.js', import.meta.url),
-    'utf8',
-  );
-
-  assert.match(healthSkill, /health-check\/scripts\/pm2-snapshot\.js/);
-  assert.doesNotMatch(healthSkill, /```bash\s+pm2 jlist\s+```/);
-  assert.match(machineTasks, /Use the health-check skill sanitized helper/);
-  assert.doesNotMatch(machineTasks, /Check PM2 services \(pm2 jlist\)/);
 });

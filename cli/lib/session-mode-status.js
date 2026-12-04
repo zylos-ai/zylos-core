@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { collectPm2Snapshot } from '../../skills/health-check/scripts/pm2-snapshot.js';
+import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ZYLOS_DIR, readSessionMode } from './config.js';
 import { supervisorDiagnosticPath } from './session-group-paths.js';
 import { EventLogReader } from './event-log.js';

@@ -97,7 +97,7 @@ Control queue priorities mirror the conversation queue, with an additional level
 | 0 | Critical | Liveness probes that must run before anything else | Heartbeat |
 | 1 | Urgent | Time-sensitive system operations | — |
 | 2 | High | Important but not time-critical | — |
-| 3 | Normal | Routine periodic checks (default for most control messages) | Health check |
+| 3 | Normal | Routine periodic checks (default for most control messages) | System health alert |
 
 Lower number = higher priority. The dispatcher consumes control messages in `ORDER BY priority ASC, created_at ASC`.
 

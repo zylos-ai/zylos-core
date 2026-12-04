@@ -419,3 +419,10 @@ unset language shows the original-wording hint inside the closed select, and
 the hint wraps if needed. The open list contains only supported languages in
 their native names. The card explains its scope and shows read-only, save, and
 error feedback beside the controls.
+
+### Host resources
+
+The machine card shows current swap usage as used and total GiB in both detail
+levels. The plain view uses a key-value row. The technical view uses the
+same paragraph styling and spacing as the PM2 summary above the chart legend.
+An unavailable sample appears as an em dash.

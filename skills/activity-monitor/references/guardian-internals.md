@@ -96,22 +96,6 @@ Recovery and post-restart probes require end-to-end acknowledgement. The dispatc
 
 When health is not `ok`, C4 intake still records incoming messages as delivered. The MessageRouter returns an immediate status response for the current message when replies are enabled; `--no-reply` messages are accepted silently. If the router IPC is unavailable, `c4-receive.js` falls back to the status file and follows the same delivered/current-message behavior.
 
-## Health Check
-
-- **Interval**: Every 24 hours (86400 seconds)
-- **Priority**: 3 (normal)
-- **Gated by target runtime health**: Allowed when the resolved Origin target runtime's health is missing or `ok`; unreadable or unhealthy state defers the check
-- **Origin presence**: No running Origin session is required
-- **Mode transition**: Deferred while a mode switch is in progress
-
-The health check control message instructs Claude to:
-1. Check PM2 services via the health-check skill's sanitized PM2 snapshot helper
-2. Check disk space via `df -h`
-3. Check memory via `free -m`
-4. If issues are found, choose the designated owner or ops contact from memory, otherwise the usual collaborator
-5. Log results to `~/zylos/logs/health.log`
-6. Acknowledge the control message
-
 ## Daily Upgrade
 
 - **Timezone**: Loaded from `~/zylos/.env` `TZ` field, falls back to `process.env.TZ`, then `UTC`

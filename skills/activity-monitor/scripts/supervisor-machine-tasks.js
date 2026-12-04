@@ -27,7 +27,6 @@ function runScript(script, timeoutMs, { args = [], signal, env } = {}) {
     reject(detail?new Error(`${error.killed?'timed out: ':''}${detail}`):error);
   }));
 }
-export const HEALTH_CHECK_PROMPT = 'System health check. Use the health-check skill sanitized helper for PM2 services; never run or print raw pm2 jlist output. Check disk space (df -h) and memory (free -m). If any issues found, use your judgment to notify whoever is most likely to help — check your memory for a designated owner or ops person, otherwise pick the person you normally work with. Log results to ~/zylos/logs/health.log.';
 
 /** Machine maintenance never owns lifecycle state and never blocks the loop on a child. */
 export class SupervisorMachineTasks {
@@ -105,7 +104,6 @@ export class SupervisorMachineTasks {
     const dailyDue=(id,hour)=>parts.hour>=hour && this.state(id)?.last_date!==parts.date && !this.pending.has(id);
     const upgradeDue=enabled(config.upgrade_check_enabled,true) && dailyDue('upgrade-check-state',6);
     const dailyUpgradeDue=enabled(config.daily_upgrade_enabled,false) && dailyDue('daily-upgrade-state',5);
-    const healthDue=enabled(config.health_check_enabled,true) && !this.pending.has('health-check') && seconds-(this.state('health-check-state')?.last_check_at??0)>=86400;
     const quotas=await this.#accountQuotas();
     const usageDue=runtimesWith('accountQuota').flatMap(runtime=>{
       const monitor=this.monitor(runtime,config,parts.hour,quotas.get(runtime));
@@ -114,7 +112,7 @@ export class SupervisorMachineTasks {
       const alert=monitor.isAlertEnabled() && seconds-monitor.getLastAlertRunAt()>=number(config.usage_alert_interval,3600);
       return sample||alert?[{runtime,monitor,sample,alert}]:[];
     });
-    if(!upgradeDue && !dailyUpgradeDue && !healthDue && !usageDue.length)return;
+    if(!upgradeDue && !dailyUpgradeDue && !usageDue.length)return;
     const targetRuntime=await this.resolveTargetRuntime('origin');
     const health=await this.readHealth(targetRuntime);
     const healthy=health && !health.unreadable && (health.missing||health.health==='ok');
@@ -126,9 +124,6 @@ export class SupervisorMachineTasks {
         if (prompt && prompt !== UNSUPPORTED) {
           this.daily('daily-upgrade-state', 5, parts, () => this.control(prompt), { catchUp: true });
         }
-      }
-      if(healthDue) {
-        this.schedule('health-check',async()=>{await this.control(HEALTH_CHECK_PROMPT);this.write('health-check-state',{last_check_at:seconds,last_check_human:date.toISOString().replace('T',' ').slice(0,19)});});
       }
     }
     for(const {runtime,monitor,sample,alert} of usageDue) {
