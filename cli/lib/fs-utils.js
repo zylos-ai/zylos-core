@@ -111,9 +111,8 @@ export function copyTree(src, dest, { excludes = [] } = {}) {
  * @param {string} dest - Destination directory
  * @param {object} [opts]
  * @param {string[]} [opts.excludes=[]] - Top-level names to preserve in dest and skip from src
- * @param {string[]} [opts.sourceExcludes=[]] - Additional top-level names to skip only from src
  */
-export function syncTree(src, dest, { excludes = [], sourceExcludes = [] } = {}) {
+export function syncTree(src, dest, { excludes = [] } = {}) {
   fs.mkdirSync(dest, { recursive: true });
   const resolvedSrc = fs.realpathSync(src);
   const resolvedDest = fs.realpathSync(dest);
@@ -129,14 +128,13 @@ export function syncTree(src, dest, { excludes = [], sourceExcludes = [] } = {})
   }
 
   // Copy from src, skipping excluded entries
-  const copyExcludes = [...excludes, ...sourceExcludes];
   fs.cpSync(resolvedSrc, resolvedDest, {
     recursive: true,
     force: true,
     filter: (source) => {
       const rel = path.relative(resolvedSrc, source);
       if (!rel) return true;
-      return !isExcluded(rel, copyExcludes);
+      return !isExcluded(rel, excludes);
     },
   });
 }

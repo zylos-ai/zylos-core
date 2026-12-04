@@ -371,7 +371,7 @@ export function cleanupTemp(tempDir) {
 
 function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}) {
   const skillDir = path.join(SKILLS_DIR, component);
-  const dataDir = path.resolve(COMPONENTS_DIR, component);
+  const dataDir = path.join(COMPONENTS_DIR, component);
 
   return {
     component,
@@ -426,7 +426,7 @@ function step1_stopService(ctx) {
       return { step: 1, name: 'stop_service', status: 'skipped', message: 'not running', duration: Date.now() - startTime };
     }
 
-    execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' });
+    execSync(`pm2 stop ${serviceName} 2>/dev/null`, { stdio: 'pipe' });
     ctx.serviceStopped = true;
 
     return { step: 1, name: 'stop_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
@@ -436,6 +436,7 @@ function step1_stopService(ctx) {
 }
 
 const DATA_PREFIX = 'data://';
+const DATA_BACKUP_DIR = '_datadir';
 const SQLITE_SIDECARS = ['-wal', '-shm'];
 
 function dataEntryStat(filename) {
@@ -490,43 +491,30 @@ function backupComponentData(ctx, backupDir) {
     throw new Error('Could not stop the component service for data backup');
   }
 
-  // Keep any component-owned entry with the same name in the code backup.
-  let directory = '_datadir';
-  while (dataEntryStat(path.join(backupDir, directory))) directory += '_';
-  const dataBackupDir = path.join(backupDir, directory);
+  const dataBackupDir = path.join(backupDir, DATA_BACKUP_DIR);
   fs.mkdirSync(dataBackupDir, { mode: 0o700 });
   for (const file of files) {
     const destination = path.join(dataBackupDir, file);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(path.join(ctx.dataDir, file), destination, fs.constants.COPYFILE_EXCL);
   }
-  return { directory, files, absentSidecars };
+  return { files, absentSidecars };
 }
 
 function restoreComponentData(ctx) {
-  const { directory, files, absentSidecars } = ctx.dataBackup;
-  const dataBackupDir = path.join(ctx.backupDir, directory);
+  const { files, absentSidecars } = ctx.dataBackup;
+  const dataBackupDir = path.join(ctx.backupDir, DATA_BACKUP_DIR);
   const restorePaths = new Set([...files, ...absentSidecars]);
   for (const file of restorePaths) {
     if (!hasSafeDataParents(ctx.dataDir, file)) {
       throw new Error(`Unsafe component data path during rollback: ${file}`);
     }
     const destination = path.join(ctx.dataDir, file);
+    // Remove the entry itself so copying cannot follow a link created by the upgrade.
+    fs.rmSync(destination, { force: true });
     if (files.has(file)) {
-      const parent = path.dirname(destination);
-      fs.mkdirSync(parent, { recursive: true });
-      const realParent = fs.realpathSync(parent);
-      const staging = fs.mkdtempSync(path.join(realParent, '.restore-'));
-      try {
-        const stagedFile = path.join(staging, 'file');
-        fs.copyFileSync(path.join(dataBackupDir, file), stagedFile);
-        // Replace the entry itself, including any link created by the upgrade.
-        fs.renameSync(stagedFile, destination);
-      } finally {
-        removeOwnedTree(realParent, staging);
-      }
-    } else if (dataEntryStat(destination)) {
-      fs.unlinkSync(destination);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.copyFileSync(path.join(dataBackupDir, file), destination, fs.constants.COPYFILE_EXCL);
     }
   }
 }
@@ -844,10 +832,9 @@ export function rollback(ctx, deps = {}) {
   // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
     try {
-      syncTree(ctx.backupDir, ctx.skillDir, {
-        excludes: ['node_modules', '.backup', '.zylos'],
-        sourceExcludes: ctx.dataBackup ? [ctx.dataBackup.directory] : [],
-      });
+      const excludes = ['node_modules', '.backup', '.zylos'];
+      if (ctx.dataBackup) excludes.push(DATA_BACKUP_DIR);
+      syncTree(ctx.backupDir, ctx.skillDir, { excludes });
       results.push({ action: 'restore_files', success: true });
     } catch (err) {
       results.push({ action: 'restore_files', success: false, error: err.message });
