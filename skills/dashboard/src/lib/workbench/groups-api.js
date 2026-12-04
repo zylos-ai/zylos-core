@@ -262,7 +262,7 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       const [raw, config] = await Promise.all([
         readExtra('raw', async () => (await workbench.raw(id, snapshot)).raw),
         readExtra('config', async () => {
-          const config = await groupConfig?.get(id);
+          const config = await groupConfig?.get(id, snapshot.groupEvidence?.observeConfig);
           if (!config) return null;
           const models = snapshot.groupEvidence?.modelsByGroup;
           const saved = models ? [...(models.get(id)?.values() ?? [])] : snapshot.overrides?.model.filter(item => item.sessionGroup === id);

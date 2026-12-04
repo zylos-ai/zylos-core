@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { configFailure, createConfigHandler } from '../../../../comm-bridge/scripts/c4-config-handler.js';
+import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
 
 const unknown = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });
 function parse(stdout) {
@@ -10,7 +12,8 @@ function parse(stdout) {
 }
 
 /** Configuration writes are submitted once; the caller owns the one readback. */
-export function createGroupConfig({ zylosDir, execute = promisify(execFile), env = process.env } = {}) {
+export function createGroupConfig({ zylosDir, execute = promisify(execFile), env = process.env,
+  loadCoreModule = defaultLoadCoreModule } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
   async function command(args) {
@@ -21,15 +24,28 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       return parse(error.stdout) ?? unknown(error.message ?? 'Core command failed');
     }
   }
-  async function get(key) {
-    const runtime = await command(['group', 'runtime', 'get', '--group', key, '--json']);
-    if (!runtime.ok) return { runtime, model: null };
-    if (typeof runtime.data?.resolved?.runtime !== 'string') {
-      return { runtime: unknown('Core returned no resolved runtime'), model: null };
+  async function get(key, observeRunning = () => undefined) {
+    try {
+      const [{ openReadStore }, { readSessionMode }] = await Promise.all([
+        loadCoreModule('c4-read-store.js'), loadCoreModule('config.js'),
+      ]);
+      const { store, close } = await openReadStore(zylosDir);
+      try {
+        const handle = createConfigHandler({ store, readSessionMode: () => readSessionMode().mode, observeRunning });
+        const runtime = await handle('runtime', { action: 'get', sessionGroup: key });
+        const resolvedRuntime = runtime.data.resolved?.runtime;
+        if (typeof resolvedRuntime !== 'string') {
+          return { runtime: unknown('Core returned no resolved runtime'), model: null };
+        }
+        const model = await handle('model', { action: 'get', sessionGroup: key, runtime: resolvedRuntime })
+          .catch(error => configFailure(error));
+        return { runtime, model };
+      } finally {
+        close();
+      }
+    } catch (error) {
+      return { runtime: configFailure(error), model: null };
     }
-    const model = await command(['group', 'model', 'get', '--group', key,
-      '--runtime', runtime.data.resolved.runtime, '--json']);
-    return { runtime, model };
   }
   async function submit(key, change) {
     if (change?.kind === 'runtime') {

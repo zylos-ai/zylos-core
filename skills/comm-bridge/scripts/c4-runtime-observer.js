@@ -18,6 +18,20 @@ function loadCoreRuntime() {
   });
 }
 
+/** Project a present target whose observation has already been revalidated. */
+export function runningObservationFromTarget(target, { sessionGroup, sessionMode }, supportedRuntimes) {
+  // Native groups, including Origin, carry their group. Only legacy single is ungrouped.
+  const scopeMatches = sessionGroup === null
+    ? sessionMode === 'single' && !Object.hasOwn(target.rawF2, 'ZYLOS_SESSION_GROUP')
+    : target.rawF2?.ZYLOS_SESSION_GROUP === sessionGroup;
+  return {
+    hasProcess: true,
+    identityVerified: Boolean(scopeMatches && target.runId &&
+      supportedRuntimes.includes(target.runtime) && target.runtime === target.launchConfig?.runtime),
+    ready: target.ready, launchConfig: target.launchConfig, runId: target.runId,
+  };
+}
+
 // Private construction seam for isolated transports. Each observation owns one
 // executor, pins one target, and uses guarded asynchronous command timeouts.
 export function createCoreObserver({ tmux = {} } = {}) {
@@ -32,17 +46,7 @@ export function createCoreObserver({ tmux = {} } = {}) {
       if (!target.present) return method === 'running' ? { hasProcess: false } : null;
       await revalidateSessionTarget({ connection, target });
       if (method === 'running') {
-        // A group target (multi, or Origin in native single) must carry that group;
-        // only the ungrouped single target is the legacy session without one.
-        const scopeMatches = sessionGroup === null
-          ? sessionMode === 'single' && !Object.hasOwn(target.rawF2, 'ZYLOS_SESSION_GROUP')
-          : target.rawF2.ZYLOS_SESSION_GROUP === sessionGroup;
-        return {
-          hasProcess: true,
-          identityVerified: Boolean(scopeMatches && target.runId &&
-            SUPPORTED_RUNTIMES.includes(target.runtime) && target.runtime === target.launchConfig?.runtime),
-          ready: target.ready, launchConfig: target.launchConfig, runId: target.runId,
-        };
+        return runningObservationFromTarget(target, { sessionGroup, sessionMode }, SUPPORTED_RUNTIMES);
       }
       return { runId: target.runId, runtime: target.runtime,
         sessionGroup: target.rawF2.ZYLOS_SESSION_GROUP,
