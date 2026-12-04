@@ -63,6 +63,20 @@ test('PSI at 10% triggers independently of available memory and paging', async t
   assert.doesNotMatch(f.messages[0], /pm2/i);
 });
 
+test('macOS pressure must stay at warning or above for five sampled minutes', async t => {
+  const f = fixture(t);
+  const level = (time, value) => f.system(time, { memory_psi_avg300: null, memory_pressure_level: value });
+  for (let time = 0; time < 240_000; time += 30_000) await level(time, 2);
+  await level(240_000, 1);
+  assert.deepEqual(f.messages, []);
+  for (let time = 270_000; time < 570_000; time += 30_000) await level(time, 2);
+  assert.deepEqual(f.messages, []);
+  await level(570_000, 2);
+  await level(600_000, 4);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0], /macOS memory pressure level 2/);
+});
+
 test('full swap with available memory and no paging never alerts', async t => {
   const f = fixture(t);
   for (let time = 0; time <= 600_000; time += 30_000) {

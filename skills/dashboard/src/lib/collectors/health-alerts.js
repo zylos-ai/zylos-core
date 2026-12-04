@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const SWAP_WINDOW_MS = 5 * 60_000;
+const MEMORY_WINDOW_MS = 5 * 60_000;
 const RECOVERY_MS = 30 * 60_000;
 // Allow timer drift and PM2 command latency, while breaking a window on a missed sample.
 const SYSTEM_MAX_GAP_MS = 45_000;
@@ -16,7 +16,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
   const reported = new Map();
   const pending = new Map();
   let dirty = false;
-  let lastSystem = null, lastPm2 = null, swapSince = null;
+  let lastSystem = null, lastPm2 = null, swapSince = null, pressureSince = null;
   try {
     const keys = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!Array.isArray(keys)) throw new Error('expected a list of rule keys');
@@ -77,19 +77,24 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
     const at = now();
     const enabled = readEnabled();
     const continuous = lastSystem !== null && at - lastSystem <= SYSTEM_MAX_GAP_MS;
+    const windowStart = (since, hit, startedAt) => enabled && hit ? (continuous ? since ?? startedAt : startedAt) : null;
+    const sustained = since => since !== null && at - since >= MEMORY_WINDOW_MS;
     const pagingKnown = Number.isFinite(sample.swap_in_pages) && Number.isFinite(sample.swap_out_pages);
     const swapping = pagingKnown && (sample.swap_in_pages > 0 || sample.swap_out_pages > 0);
     // Each positive delta describes the interval since the preceding sample.
-    swapSince = enabled && continuous && swapping ? swapSince ?? lastSystem : null;
+    swapSince = windowStart(swapSince, continuous && swapping, lastSystem);
+    const level = sample.memory_pressure_level;
+    // The macOS pressure level is instantaneous, so its window starts at the first high sample.
+    pressureSince = windowStart(pressureSince, level >= 2, at);
     lastSystem = enabled ? at : null;
     const available = sample.mem_total_bytes > 0 && Number.isFinite(sample.mem_used_bytes)
       ? (sample.mem_total_bytes - sample.mem_used_bytes) / sample.mem_total_bytes * 100 : null;
     const pressure = sample.memory_psi_avg300;
     const lowMemory = available !== null && available < 10;
-    const sustainedPaging = swapSince !== null && at - swapSince >= SWAP_WINDOW_MS;
-    const memoryHit = pressure >= 10 || lowMemory && sustainedPaging;
+    const memoryHit = pressure >= 10 || lowMemory && sustained(swapSince) || sustained(pressureSince);
     const memoryKnown = memoryHit || available !== null && (!lowMemory || pagingKnown);
-    const memoryDetails = `Memory pressure: available memory ${describe(available)}%, swap in ${describe(sample.swap_in_pages)} and out ${describe(sample.swap_out_pages)} pages in the last sample interval, PSI some avg300 ${describe(pressure)}%.`;
+    const memoryDetails = `Memory pressure: available memory ${describe(available)}%, swap in ${describe(sample.swap_in_pages)} and out ${describe(sample.swap_out_pages)} pages in the last sample interval, PSI some avg300 ${describe(pressure)}%.`
+      + (Number.isFinite(level) ? ` macOS memory pressure level ${level}.` : '');
     const disk = sample.disk_used_pct;
     updateRule('memory', enabled && memoryKnown ? memoryHit : null, memoryDetails, at, continuous);
     updateRule('disk', enabled && Number.isFinite(disk) ? disk > 90 : null, `Disk usage: ${describe(disk)}% on the filesystem containing the Zylos directory.`, at, continuous);

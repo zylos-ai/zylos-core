@@ -487,8 +487,10 @@ are in [docs/conversation-channel.md](docs/conversation-channel.md).
 
 Dashboard alerts Origin when it samples memory pressure, disk usage above 90%,
 or a PM2 service entering `errored`. Low available memory below 10% requires
-five minutes of continuous paging, and Linux PSI `some avg300` at or above 10%
-can trigger independently. Swap usage is shown in the host panel.
+five minutes of continuous paging on Linux or macOS. Linux PSI `some avg300`
+at or above 10% and a macOS memory pressure level at or above 2 for five
+continuous minutes can each trigger independently. Swap usage is shown in the
+host panel.
 
 Each issue is reported once until 30 minutes of continuous normal samples.
 Dashboard stores the active alert keys in its data directory across restarts.

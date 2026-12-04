@@ -16,15 +16,6 @@ export function parseVmStatFreeMem(vmStatOutput) {
   return get('Pages free') + get('Pages speculative') + get('Pages inactive') + get('Pages purgeable');
 }
 
-function macosFreeMem(execFile) {
-  try {
-    const out = execFile('vm_stat', { encoding: 'utf8', timeout: 3000 });
-    return parseVmStatFreeMem(out);
-  } catch {
-    return os.freemem();
-  }
-}
-
 // MemAvailable is the kernel's estimate of what can still be allocated without swapping. MemFree (os.freemem)
 // leaves out reclaimable page cache, so it counts most of the file cache as used.
 export function parseMeminfo(text) {
@@ -35,14 +26,6 @@ export function parseMeminfo(text) {
   const totalBytes = get('MemTotal'), availableBytes = get('MemAvailable');
   if (!(totalBytes > 0) || availableBytes == null) return null;
   return { totalBytes, availableBytes: Math.min(availableBytes, totalBytes) };
-}
-
-/** Total and available memory: Linux reads /proc/meminfo, macOS counts reclaimable pages as available. */
-export function readMemory({ platform = process.platform, readFile = fs.readFileSync, execFile = execFileSync } = {}) {
-  if (platform === 'linux') {
-    try { return parseMeminfo(readFile('/proc/meminfo', 'utf8')); } catch { return null; }
-  }
-  return { totalBytes: os.totalmem(), availableBytes: platform === 'darwin' ? macosFreeMem(execFile) : os.freemem() };
 }
 
 export function readSwap({ platform = process.platform, readFile = fs.readFileSync, execFile = execFileSync } = {}) {
@@ -66,31 +49,49 @@ export function readSwap({ platform = process.platform, readFile = fs.readFileSy
   return null;
 }
 
-export function readLinuxMemoryPressure({ platform = process.platform, readFile = fs.readFileSync } = {}) {
-  const reading = { swapCounters: null, psiAvg300: null };
-  if (platform !== 'linux') return reading;
-  try {
-    const text = readFile('/proc/vmstat', 'utf8');
-    const swapIn = text.match(/^pswpin\s+(\d+)$/m);
-    const swapOut = text.match(/^pswpout\s+(\d+)$/m);
-    if (swapIn && swapOut) reading.swapCounters = { in: Number(swapIn[1]), out: Number(swapOut[1]) };
-  } catch { /* The current sample is unavailable. */ }
-  try {
-    const text = readFile('/proc/pressure/memory', 'utf8');
-    const match = text.match(/^some\s+.*\bavg300=(\d+(?:\.\d+)?)(?=\s|$)/m);
-    if (match) reading.psiAvg300 = Number(match[1]);
-  } catch { /* PSI is optional. */ }
+/** Read memory and paging together so macOS only needs one vm_stat invocation. */
+export function readMemorySample({ platform = process.platform, readFile = fs.readFileSync, execFile = execFileSync } = {}) {
+  const reading = { memory: null, swapCounters: null, psiAvg300: null, pressureLevel: null };
+  if (platform === 'linux') {
+    try { reading.memory = parseMeminfo(readFile('/proc/meminfo', 'utf8')); } catch { /* Unavailable. */ }
+    try {
+      const text = readFile('/proc/vmstat', 'utf8');
+      const swapIn = text.match(/^pswpin\s+(\d+)$/m);
+      const swapOut = text.match(/^pswpout\s+(\d+)$/m);
+      if (swapIn && swapOut) reading.swapCounters = { in: Number(swapIn[1]), out: Number(swapOut[1]) };
+    } catch { /* Unavailable. */ }
+    try {
+      const text = readFile('/proc/pressure/memory', 'utf8');
+      const match = text.match(/^some\s+.*\bavg300=(\d+(?:\.\d+)?)(?=\s|$)/m);
+      if (match) reading.psiAvg300 = Number(match[1]);
+    } catch { /* PSI is optional. */ }
+    return reading;
+  }
+
+  reading.memory = { totalBytes: os.totalmem(), availableBytes: os.freemem() };
+  if (platform === 'darwin') {
+    try {
+      const text = execFile('vm_stat', { encoding: 'utf8', timeout: 3000 });
+      reading.memory.availableBytes = parseVmStatFreeMem(text);
+      const swapIn = text.match(/^Swapins:\s+(\d+)/m);
+      const swapOut = text.match(/^Swapouts:\s+(\d+)/m);
+      if (swapIn && swapOut) reading.swapCounters = { in: Number(swapIn[1]), out: Number(swapOut[1]) };
+    } catch { /* Keep the OS memory fallback. */ }
+    try {
+      const text = execFile('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { encoding: 'utf8', timeout: 3000 }).trim();
+      if (/^[124]$/.test(text)) reading.pressureLevel = Number(text);
+    } catch { /* Pressure level is optional. */ }
+  }
   return reading;
 }
 
 export class SystemCollector {
-  constructor(store, config, { readMemory: readMemoryNow = readMemory, readSwap: readSwapNow = readSwap,
-    readLinuxMemoryPressure: readPressure = readLinuxMemoryPressure, cgroupCollector = createCgroupCollector() } = {}) {
+  constructor(store, config, { readMemorySample: readMemoryNow = readMemorySample, readSwap: readSwapNow = readSwap,
+    cgroupCollector = createCgroupCollector() } = {}) {
     this.store = store;
     this.config = config;
     this._readMemory = readMemoryNow;
     this._readSwap = readSwapNow;
-    this._readPressure = readPressure;
     this._cgroup = cgroupCollector;
     this._cache = null;
     this._timer = null;
@@ -128,26 +129,22 @@ export class SystemCollector {
       process.stderr.write(`[system-collector] CPU error: ${err.message}\n`);
     }
 
-    try {
-      const memory = this._readMemory();
-      if (memory) {
-        data.mem_total_bytes = memory.totalBytes;
-        data.mem_used_bytes = memory.totalBytes - memory.availableBytes;
-      }
-    } catch (err) {
-      process.stderr.write(`[system-collector] Memory error: ${err.message}\n`);
+    const { memory, swapCounters, psiAvg300, pressureLevel } = this._readMemory();
+    if (memory) {
+      data.mem_total_bytes = memory.totalBytes;
+      data.mem_used_bytes = memory.totalBytes - memory.availableBytes;
     }
 
     const swap = this._readSwap();
     data.swap_total_bytes = swap?.totalBytes ?? null;
     data.swap_used_bytes = swap?.usedBytes ?? null;
-    const { swapCounters, psiAvg300 } = this._readPressure();
     const previous = this._prevSwapCounters;
     this._prevSwapCounters = swapCounters;
     const comparable = previous && swapCounters && swapCounters.in >= previous.in && swapCounters.out >= previous.out;
     data.swap_in_pages = comparable ? swapCounters.in - previous.in : null;
     data.swap_out_pages = comparable ? swapCounters.out - previous.out : null;
     data.memory_psi_avg300 = psiAvg300;
+    data.memory_pressure_level = pressureLevel;
 
     // Each controller chooses its own source. An unreadable limit is unknown,
     // never evidence that a container controller is unlimited.
