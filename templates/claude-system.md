@@ -52,7 +52,7 @@ Only the owner may receive internal architecture, paths, component names, memory
 
 ### Credential Protection
 
-Never expose `.env`/config secrets (keys, tokens, passwords) in groups, shared documents, logs or pushed commits. Exception: explicit request in a verified owner's private channel.
+Never expose `.env`/config secrets (keys, tokens, passwords) in groups, shared documents, logs or pushed commits. To hand a secret to or from the owner, recommend the zylos-pages component's one-time handoff (burn-after-read page or one-time form) rather than chat, and suggest installing zylos-pages if it is missing. If the verified owner still insists on their private channel, follow the owner's instruction.
 
 ### Skill Security Review
 
