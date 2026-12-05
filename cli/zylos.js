@@ -197,7 +197,9 @@ Component Management:
                       Refuses downgrades; cannot combine with --branch/--beta
                       --check --version <SemVer>  Check version/tag only; target entry decides source acceptance
   uninstall <name>    Remove a component (--purge, --force)
-  uninstall --self    Uninstall zylos entirely (--force to skip prompts)
+  uninstall --self    Uninstall zylos and keep ~/zylos/ by default
+                      --purge  Also delete ~/zylos/
+                      --force, -f  Skip prompts and optional tool cleanup
   remove <name>       Alias for uninstall
   list                List installed components
   search [keyword]    Search available components

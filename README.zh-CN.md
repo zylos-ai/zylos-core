@@ -269,7 +269,7 @@ zylos upgrade --all --yes     # 升级全部组件（加 --json 输出一份结�
 zylos upgrade --self          # 升级 zylos-core 本体
 zylos recovery status         # 查看自升级恢复状态（只读文件）
 zylos upgrade --self --beta   # 检查 beta/预发布版本
-zylos uninstall --self        # 完全卸载 zylos
+zylos uninstall --self        # 卸载 zylos 并保留数据
 zylos list                    # 列出已安装组件
 zylos search [keyword]        # 搜索组件注册表
 zylos upstream status --resolved # 查看上游配置（不联网）
@@ -295,7 +295,7 @@ zylos upstream refresh       # 立即刷新所选的远程配置
 zylos uninstall --self
 ```
 
-停止所有服务、卸载 `zylos` npm 包、删除 `~/zylos/`、清理 shell PATH 配置，并询问是否同时卸载 PM2 和 Claude CLI（`--force` 跳过提示和这些可选步骤）。不会影响 Node.js 和 nvm。
+该命令会停止 Zylos 服务、卸载 `zylos` npm 包、清理 shell PATH 配置，并询问是否同时卸载 PM2 和运行时 CLI。默认保留 `~/zylos/`。加 `--purge` 后，单独确认才会删除该目录。`--force` 跳过提示和可选的工具清理。两个选项一起使用时会直接删除数据目录。
 
 ---
 
