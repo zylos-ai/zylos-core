@@ -35,9 +35,8 @@ test('Claude publishes native statusLine fields and reads its context sample', a
   const facts = context.usageFacts(sample.value);
   assert.equal(facts.model, 'claude-sonnet-4-6');
   assert.equal(facts.contextWindow, 200_000);
-  assert.ok(Number.isFinite(facts.usedPercent) && facts.usedPercent >= 0 && facts.usedPercent <= 100);
-  assert.equal(facts.usedPercent, native.context_window.used_percentage);
-  assert.equal(facts.usedTokens, null);
+  assert.equal(facts.usedPercent, null);
+  assert.equal(facts.usedTokens, native.context_window.total_input_tokens);
   assert.equal(facts.version, '2.1.179');
 });
 

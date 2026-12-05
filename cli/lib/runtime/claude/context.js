@@ -11,14 +11,17 @@ const ONE_MILLION_MODELS = new Set(['fable', 'opus', 'sonnet', 'haiku',
 export const context = Object.freeze({
   readUsageSample: ({ dir }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage'),
   usageSampleExpires: true,
-  usageFacts: value => ({
-    model: value?.model?.id,
-    contextWindow: value?.context_window?.context_window_size,
-    usedPercent: value?.context_window?.used_percentage,
-    usedTokens: null,
-    effort: value?.effort?.level ?? value?.reasoningEffort ?? value?.reasoning_effort,
-    version: value?.version ?? value?.cliVersion,
-  }),
+  usageFacts(value) {
+    const { context_window_size: contextWindow, total_input_tokens: usedTokens, used_percentage } = value?.context_window ?? {};
+    return {
+      model: value?.model?.id,
+      contextWindow,
+      usedPercent: Number.isFinite(usedTokens) && contextWindow > 0 ? null : used_percentage,
+      usedTokens,
+      effort: value?.effort?.level ?? value?.reasoningEffort ?? value?.reasoning_effort,
+      version: value?.version ?? value?.cliVersion,
+    };
+  },
   contextWindowFor: model => ONE_MILLION_MODELS.has(String(model ?? '').trim().toLowerCase()) ? 1_000_000 : null,
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({
