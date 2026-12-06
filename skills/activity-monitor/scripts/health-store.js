@@ -16,7 +16,7 @@ export const ENGINE_DEFAULTS = Object.freeze({ cooldownUntil:0, rateLimitResetTi
 const STATES = new Set(['ok','rate_limited','auth_failed','unavailable','recovering','down']);
 const camel = key => key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
 const snakeKeys = ['schema_version','session_id','prompt_id','received_at','claude_pid','process_start','observed_at',
-  'rate_limits','five_hour','seven_day','used_percentage','resets_at','evidence_id','screen_fingerprint',
+  'rate_limits','five_hour','seven_day','used_percentage','resets_at','evidence_id','screen_fingerprint','quota_pool',
   'last_hook','hook_ok','outage_quota','last_notice_outcome','event_id','updated_at'];
 const snake = Object.fromEntries(snakeKeys.map(key => [camel(key),key]));
 function mapKeys(value, keyMap) {

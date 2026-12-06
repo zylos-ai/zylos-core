@@ -32,6 +32,8 @@ export async function collectHealthHook(payload, { zylosDir = runtimeRoot(), now
     event: EVENTS[payload.hook_event_name], error: payload.hook_event_name === 'StopFailure' ? (ERRORS.has(payload.error) ? payload.error : 'unknown') : null,
     received_at: nowMs, ts: nowMs, claude_pid: pid };
   if (event.event === 'stop_failure') {
+    const pool = event.error === 'rate_limit' && identifier(payload.quota_pool);
+    if (pool) event.quota_pool = pool;
     const match = matchHealthNoticeText(payload, health.noticeRules);
     if (match) event.notice_match = match;
   }

@@ -77,7 +77,8 @@ export async function fallbackFileRoute(request, dependencies = {}) {
   if (health === 'auth_failed') Object.assign(route, { decision: 'auth_rejected', reason: 'router_unavailable',
     auth: { result: 'unconfirmed', detail: 'router_unavailable: health record auth_failed' } });
   route.userMessage = messageForStatus({ health: route.health, reason: route.reason,
-    noticeCode: status.health_notice?.noticeCode, resetAt: status.health_notice?.resetAt });
+    noticeCode: status.health_notice?.noticeCode, resetAt: status.health_notice?.resetAt,
+    quotaPools: status.health_notice?.quotaPools });
   return route;
 }
 
