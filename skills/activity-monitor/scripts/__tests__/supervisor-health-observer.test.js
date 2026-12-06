@@ -44,6 +44,31 @@ test('pane rate needs two delivered hits and auth requires failed checkAuth',asy
   f.setAuth({status:'failure'});f.advance(1);f.delivered();f.advance(5000);await f.observer.tick();assert.equal(f.health().health,'auth_failed');
 });
 
+test('screen evidence notifies only the delivery that moves health into rate limit', async t => {
+  const f = fixture(t);
+  const notices = [];
+  f.observer.notifyRateLimited = (scene, id, change) => notices.push([scene.sessionGroup, id, change.health]);
+  f.setMatches({rateLimit:{detected:true}});
+  f.delivered({conversationId:41});
+  f.advance(5000); await f.observer.tick();
+  assert.equal(f.health().health, 'ok');
+  assert.deepEqual(notices, []);
+
+  f.delivered({conversationId:42});
+  f.advance(5000); await f.observer.tick();
+  assert.equal(f.health().health, 'rate_limited');
+  assert.deepEqual(notices, [[f.scene().sessionGroup, 42, 'rate_limited']]);
+
+  f.delivered({conversationId:43});
+  for (let i = 0; i < 240; i++) {
+    f.advance(30000);
+    await f.observer.tick();
+  }
+  assert.equal(f.health().health, 'rate_limited');
+  assert.deepEqual(notices, [[f.scene().sessionGroup, 42, 'rate_limited']]);
+  assert.deepEqual(f.errors, []);
+});
+
 test('committed control remains single-flight when subsequent health budget write fails',async t=>{
   const f=fixture(t);f.setHealth('unavailable');f.coordinator.markProbeQueued=()=>{throw new Error('disk failure');};
   const p=f.observer.requestProbe('claude');await f.prepared();assert.equal(f.observer.requestProbe('claude'),p);assert.equal(f.controls.length,1);

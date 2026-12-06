@@ -211,7 +211,7 @@ export function createSupervisor(deps) {
         result={ok:Number.isSafeInteger(control?.id) && control.id>0,controlId:control?.id ?? null,enqueuedAt};
       },{requireOpen:true,validate:check});
       return result;
-    }}),checkAuth,diagnostic,now,log});
+    }}),checkAuth,notifyRateLimited:deps.notifyRateLimited,diagnostic,now,log});
   router=new MessageRouter({healthCoordinator:health,resolveTargetRuntime:deps.resolveTargetRuntime,getModeTransition:db.getModeTransition,
     cacheDirectory:path.join(deps.zylosDir,'activity-monitor','message-router-probe-cache'),
     checkAuth,requestProbe:runtime=>observer.requestProbe(runtime),log,now});
