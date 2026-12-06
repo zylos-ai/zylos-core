@@ -1127,7 +1127,7 @@
   "wb.settings.lead.account": "谁能进这台机器：你的登录、给其他机器和脚本的密钥、远端能不能看对话。",
   "wb.settings.lead.general": "仅对当前浏览器生效。",
   "wb.settings.lead.machine": "对整台机器上的所有组生效。",
-  "wb.settings.lead.pricing": "单位：美元 / 每百万 token。两套价格表都会用到：不同组可以用不同的 AI 引擎。",
+  "wb.settings.lead.pricing": "单位为美元 / 每百万 token。各组按所用引擎的价格计费。",
   "wb.settings.lead.fleet": "添加其他机器后，就能在「Agent 舰队」页一起查看。",
   "wb.settings.listSep": "、",
   "wb.settings.logout": "退出登录",
