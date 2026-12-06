@@ -5,6 +5,7 @@ import { chatKind, element, fallbackName, icon, lastReceived, platformOf, runtim
 import { toolLabel } from './view-mode.js';
 import { activityStrip } from './activity-strip.js';
 import { createFetchGuard } from './fetch-guard.js';
+import { visibleEffort } from '../runtime-ui.js';
 const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
   (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
 export function modelCell(row, t = key => key) {
@@ -14,7 +15,7 @@ export function modelCell(row, t = key => key) {
   }
   const value = ['running', 'starting'].includes(row.presence) && row.launchConfig ? row.launchConfig : row.target?.runtime ? row.target : null;
   return value ? [runtimeName(value.runtime), row.model ?? (typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode),
-    value.effort ?? value.model?.effort].filter(Boolean).join(' · ') : '—';
+    visibleEffort(value.effort ?? value.model?.effort)].filter(Boolean).join(' · ') : '—';
 }
 export function pendingModel(row) {
   return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
@@ -148,7 +149,7 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     const model = element(document, 'span', modelCell(row, t), 'wb-model');
     if (!single && pendingModel(row)) {
       const desired = row.desired;
-      const value = desired?.mode === 'override' ? [desired.model, desired.effort].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
+      const value = desired?.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
       model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
     }
     root.append(queue, contextRing(document, row.contextPct, row.contextReason ?? ''), model);

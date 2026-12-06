@@ -507,6 +507,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-cfg-label { color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); }
 .wb-cfg-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .wb-cfg-field { display: grid; gap: 4px; min-width: 0; }
+.wb-cfg-field[hidden] { display: none; }
 .wb-cfg-field .wb-select-wrap { width: 100%; }
 .wb-cfg-engine { display: grid; grid-template-columns: minmax(0, 1fr); }
 .wb-cfg-model { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

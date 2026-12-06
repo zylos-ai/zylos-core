@@ -1,7 +1,7 @@
 import { SUPPORTED_RUNTIMES, runtimeInstallPolicy, runtimesWith } from '../../runtime-descriptors.js';
 import { createActionFeedback } from '../action-result.js';
 import { countLabel } from '../count-label.js';
-import { effortOptionState, modelOptionState } from '../runtime-ui.js';
+import { catalogMessage, effortOptionState, modelEfforts, modelOptionState } from '../runtime-ui.js';
 import { element, fallbackName, icon, runtimeName } from './plain-text.js';
 import { annotateStatus } from './board.js';
 import { knownGroupTotal, modelFollowerFilter, readSettingsGroups, runtimeFollowerFilter, runtimeOverrideFilter, settingsCard } from './settings.js';
@@ -33,8 +33,12 @@ export function modelDraftChanges(metadata = {}, drafts = {}) {
   for (const runtime of runtimesWith('modelOverride')) {
     const meta = metadata[runtime], draft = drafts[runtime];
     if (!meta || !draft) continue;
-    if (draft.model && draft.model !== (meta.current_model ?? '')) changes.push({ runtime, action: 'switch-model', key: 'model', value: draft.model });
-    if (draft.effort && draft.effort !== (meta.current_effort ?? '')) changes.push({ runtime, action: 'switch-effort', key: 'effort', value: draft.effort });
+    const modelChanged = draft.model && draft.model !== (meta.current_model ?? '');
+    if (modelChanged) changes.push({ runtime, action: 'switch-model', key: 'model', value: draft.model,
+      ...(meta.combined_model_effort && { effort: draft.effort || null }) });
+    if (!(modelChanged && meta.combined_model_effort) && draft.effort && draft.effort !== (meta.current_effort ?? '')) {
+      changes.push({ runtime, action: 'switch-effort', key: 'effort', value: draft.effort });
+    }
     const baseline = modelThresholdValue(meta, draft.model);
     if (draft.model && Number.isInteger(draft.threshold) && baseline != null && draft.threshold !== baseline) {
       changes.push({ runtime, action: 'set-threshold', key: 'value', value: draft.threshold, model: draft.model });
@@ -381,12 +385,21 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const thresholdEdits = new Map();
     let thresholdSequence = 0;
     const dirty = element(document, 'span', t('wb.settings.unsavedOne'), 'wb-dirty');
-    const options = modelOptionState(meta);
-    for (const item of options.options) { const option = element(document, 'option', item.labelKey ? t(item.labelKey) : item.label); option.value = item.value; option.disabled = Boolean(item.disabled); model.append(option); }
-    model.value = options.custom ? '__custom__' : meta.current_model ?? ''; custom.value = options.customValue; custom.hidden = !options.custom;
+    const renderModel = () => {
+      const options = modelOptionState(meta);
+      model.replaceChildren();
+      for (const item of options.options) {
+        const option = element(document, 'option', item.labelKey ? t(item.labelKey) : item.label);
+        option.value = item.value; option.disabled = Boolean(item.disabled); model.append(option);
+      }
+      model.value = options.custom ? '__custom__' : meta.current_model ?? '';
+      custom.value = options.customValue; custom.hidden = !options.custom;
+    };
+    renderModel();
     const modelValue = () => model.value === '__custom__' ? custom.value.trim() : model.value;
     const renderEffort = () => {
-      const state = effortOptionState(meta, modelValue(), drafts[runtime].effort || meta.current_effort, value => effortText(value, t));
+      const selectedEffort = meta.combined_model_effort ? drafts[runtime].effort : drafts[runtime].effort || meta.current_effort;
+      const state = effortOptionState(meta, modelValue(), selectedEffort, value => effortText(value, t));
       effort.replaceChildren();
       for (const item of state.options) { const option = element(document, 'option', item.labelKey ? t(item.labelKey, item.labelParams) : effortText(item.value, t)); option.value = item.value; option.disabled = item.disabled; option.selected = item.selected; effort.append(option); }
       effortField.hidden = state.hidden;
@@ -405,7 +418,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const loadThreshold = async () => {
       const selected = modelValue(), sequence = ++thresholdSequence;
       renderThreshold();
-      if (!selected || modelThresholdValue(rows[runtime]?.meta ?? meta, selected) != null || !read) return;
+      if (!selected || meta.combined_model_effort || modelThresholdValue(rows[runtime]?.meta ?? meta, selected) != null || !read) return;
       try {
         const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime, model: selected }));
         if (destroyed || sequence !== thresholdSequence || selected !== modelValue()) return;
@@ -417,7 +430,11 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         }
       } catch { /* The empty disabled threshold remains explicitly unknown. */ }
     };
-    const changed = () => { drafts[runtime].model = modelValue(); renderEffort(); void loadThreshold(); redrawModels(); };
+    const changed = () => {
+      drafts[runtime].model = modelValue();
+      if (meta.combined_model_effort && !modelEfforts(meta, modelValue())?.includes(drafts[runtime].effort)) drafts[runtime].effort = '';
+      renderEffort(); void loadThreshold(); redrawModels();
+    };
     model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); changed(); });
     custom.addEventListener('input', changed);
     effort.addEventListener('change', () => { drafts[runtime].effort = effort.value; redrawModels(); });
@@ -432,13 +449,50 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, field(t('actions.threshold'), thresholdBox), dirty);
     box.append(fields);
     appendModelFollowers(box, runtime);
-    rows[runtime] = { model, custom, effort, threshold, thresholdEdits, dirty, meta, renderEffort, renderThreshold,
+    const catalogStatus = element(document, 'span', '', 'wb-note');
+    catalogStatus.setAttribute('role', 'status');
+    const retryCatalog = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+    retryCatalog.type = 'button';
+    const catalogRow = element(document, 'div', undefined, 'wb-action-row');
+    catalogRow.append(catalogStatus, retryCatalog);
+    let loadingCatalog = false;
+    const renderCatalogStatus = () => {
+      catalogRow.hidden = !loadingCatalog && !meta.catalog_error;
+      catalogStatus.textContent = loadingCatalog ? t('wb.catalog.loading') : catalogMessage(meta.catalog_error, t);
+      retryCatalog.hidden = loadingCatalog;
+    };
+    const loadCatalog = async () => {
+      if (!read || loadingCatalog) return;
+      loadingCatalog = true;
+      renderCatalogStatus(); refreshLocks();
+      try {
+        const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime }));
+        if (destroyed) return;
+        if (next?.runtime !== runtime || !next.combined_model_effort) throw new Error('Unexpected runtime options');
+        meta = next;
+      } catch {
+        if (destroyed) return;
+        meta = { ...meta, catalogPending: false, catalog_error: { code: 'command_failed' } };
+      } finally { loadingCatalog = false; }
+      metadata[runtime] = rows[runtime].meta = meta;
+      drafts[runtime] = { model: meta.current_model ?? '', effort: meta.current_effort ?? '' };
+      renderModel(); renderEffort(); drafts[runtime].effort = meta.current_effort ?? '';
+      renderThreshold(); renderCatalogStatus(); redrawModels();
+    };
+    retryCatalog.addEventListener('click', loadCatalog);
+    renderCatalogStatus();
+    if (meta.combined_model_effort) box.append(catalogRow);
+    rows[runtime] = { model, custom, effort, threshold, thresholdEdits, dirty, meta, renderEffort, renderThreshold, loadCatalog,
+      pairInvalid: () => meta.combined_model_effort && (loadingCatalog || meta.catalogPending || meta.catalog_error ||
+        (modelValue() !== meta.current_model && !modelEfforts(meta, modelValue())) ||
+        (modelEfforts(meta, modelValue())?.length > 0 && !drafts[runtime].effort)),
       thresholdInvalid: () => modelValue() && (modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null
         ? Boolean((rows[runtime]?.meta ?? meta).model_thresholds)
         : drafts[runtime].threshold !== modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) &&
           (!Number.isInteger(drafts[runtime].threshold) || drafts[runtime].threshold < 10 || drafts[runtime].threshold > Number(threshold.max))) };
-    lock(model, () => savingModels || !writable()); lock(custom, () => savingModels || !writable());
-    lock(effort, () => savingModels || !writable() || effortOptionState(meta, modelValue(), drafts[runtime].effort || meta.current_effort).disabled);
+    const catalogUnavailable = () => loadingCatalog || meta.catalogPending || Boolean(meta.catalog_error);
+    lock(model, () => savingModels || !writable() || catalogUnavailable()); lock(custom, () => savingModels || !writable());
+    lock(effort, () => savingModels || !writable() || catalogUnavailable() || effortOptionState(meta, modelValue(), drafts[runtime].effort || meta.current_effort).disabled);
     lock(threshold, () => savingModels || !writable() || !modelValue() || modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null);
     void loadThreshold();
   }
@@ -459,6 +513,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     redrawModels();
   });
   function redrawModels() {
+    if (rows[view]?.meta.catalogPending) void rows[view].loadCatalog();
     const pending = modelDraftChanges(metadata, drafts);
     const editing = editableRuntimes.includes(view);
     for (const [runtime, box] of Object.entries(boxes)) box.hidden = runtime !== view;
@@ -471,7 +526,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     refreshLocks();
   }
   lock(undo, () => savingModels || !writable());
-  lock(save, () => savingModels || savingRuntime || !writable() || !changes().length || Boolean(rows[view]?.thresholdInvalid()));
+  lock(save, () => savingModels || savingRuntime || !writable() || !changes().length ||
+    Boolean(rows[view]?.thresholdInvalid() || rows[view]?.pairInvalid()));
   undo.addEventListener('click', () => {
     const runtime = view, row = rows[runtime];
     if (undo.disabled || !row) return;
@@ -513,6 +569,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       feedback = modelFeedback.start(save);
       for (const change of pending) {
         const body = { runtime: change.runtime, [change.key]: change.value,
+          ...(Object.hasOwn(change, 'effort') && { effort: change.effort }),
           ...(affected.includes(change) && { confirmed: true }),
           ...(change.action === 'set-threshold' && { model: change.model }) };
         if (destroyed) break;
@@ -522,9 +579,10 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         if (change.action === 'switch-model') failures.push(...await restartFailures(accepted?.data, resultName, t));
         if (rows[change.runtime]) {
           const row = rows[change.runtime];
-          row.meta = change.action === 'set-threshold'
-            ? { ...row.meta, model_thresholds: { ...row.meta.model_thresholds, [change.model]: change.value } }
-            : { ...row.meta, ['current_' + change.key]: change.value };
+          Object.assign(row.meta, change.action === 'set-threshold'
+            ? { model_thresholds: { ...row.meta.model_thresholds, [change.model]: change.value } }
+            : { ['current_' + change.key]: change.value,
+              ...(Object.hasOwn(change, 'effort') && { current_effort: change.effort }) });
         }
       }
       feedback.show([report(), ...failures].join('\n'), applied.length === pending.length && failures.length === 0);

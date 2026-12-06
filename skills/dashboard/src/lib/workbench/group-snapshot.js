@@ -226,6 +226,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       row.model = facts ? (typeof facts.model === 'string' ? facts.model : null)
         : row.launchConfig?.mode === 'override' ? row.launchConfig.model ?? null : null;
       row.effort = facts ? facts.effort ?? null : row.launchConfig?.effort ?? null;
+      row.modelObserved = Boolean(typeof facts?.model === 'string' && facts.model.trim());
       row.desired = status?.view === 'single' || !ov.ok ? null : selectedModel
         ? { runtime: selectedRuntime, mode: 'override', model: selectedModel.model, effort: selectedModel.effort }
         : { runtime: selectedRuntime, mode: 'default' };

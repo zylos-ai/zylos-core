@@ -26,6 +26,9 @@ export function codexEffortsForModel(id) {
 }
 
 export default Object.freeze({
+  load: UNSUPPORTED,
+  combinedModelEffort: UNSUPPORTED,
+  matchesObservation: UNSUPPORTED,
   models() {
     return getCodexModels().map(({ id, display_name }) => ({ id, display_name }));
   },

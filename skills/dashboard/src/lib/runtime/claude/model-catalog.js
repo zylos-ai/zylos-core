@@ -1,3 +1,5 @@
+import { UNSUPPORTED } from '../contract.js';
+
 function models() {
   return [
     { id: 'fable', display_name: 'Fable (latest)' },
@@ -34,6 +36,9 @@ function effortsFor(model) {
 }
 
 export default Object.freeze({
+  load: UNSUPPORTED,
+  combinedModelEffort: UNSUPPORTED,
+  matchesObservation: UNSUPPORTED,
   models,
   effortsFor,
   defaultEfforts: Object.freeze(['low', 'medium', 'high']),
