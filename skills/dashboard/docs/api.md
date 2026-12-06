@@ -299,15 +299,15 @@ Example: `GET /api/instance/core-update` → `{"current":"1.4.0","latest":"1.5.2
 
 ### POST /api/instance/actions/upgrade-runtime
 
-**Access:** Admin. **Parameters:** JSON `{runtime:"claude"|"codex"|"agy"}` (required); the named runtime's CLI is upgraded, regardless of the instance default runtime.
+**Access:** Admin. **Parameters:** JSON `{runtime:"claude"|"codex"|"agy", confirmed?:boolean}`. The selected runtime can differ from the instance default. Pass `confirmed:true` after the user accepts interruption. Core checks running sessions first. Without confirmation, it returns HTTP 409 `CONFIRMATION_REQUIRED` with `error.groups` (an array of session group IDs) if it finds affected sessions or cannot verify that the list is empty. The upgrade does not run in that case.
 
-Returns `ok:boolean`, optional `message:string`, `output:string`, `requires_restart:boolean` and localization fields. Restart applies the installed CLI to a session.
+Dashboard runs `zylos runtime upgrade <runtime> --json` with a 365-second subprocess deadline, adding `--yes` only for `confirmed:true`. A confirmed upgrade rechecks sessions after the adapter finishes and requests restarts for runs then using the upgraded runtime. A session that starts after the confirmation was displayed can be included. A failed or timed-out upgrade submits no restarts.
 
-**Runtime behavior:** Claude runs `claude update` and Codex runs `codex update`, each with a one-minute timeout. Antigravity runs `agy update` with a five-minute timeout and background auto-update disabled. Executable lookup honors the runtime's `<ID>_BIN` override, then uses PATH. For Antigravity, an `HTTPS_PROXY` entry in the instance `.env` wins over the process value. An empty entry removes the inherited value. Success includes `messageKey:"result.runtime_updated"` and `messageParams:{runtime:string}` with the display name. The Antigravity deadline response includes `messageKey:"result.runtime_upgrade_incomplete"` and `messageParams:{runtime:string,minutes:number}`. When the result is unknown (no reply arrives, the reply carries `unknown:true`, or it is a 5xx other than `upgrade_failed` and `deadline_exceeded`), the browser says the result is being checked, calls `recheck-runtime-cli` and rereads `GET /api/instance` to show the installed version. `upgrade_failed` and `deadline_exceeded` are shown as failures. A missing or unknown `runtime` returns 400 `runtime_unsupported` without executing a command.
+On success, `data.result` is `updated`. `data.groups` carries the observed groups and per-run restart results in the same form as [switch-runtime](#post-apiinstanceactionsswitch-runtime). `data.groupsComplete` indicates whether observation was complete, and `data.observationErrors` contains observation diagnostics. Success includes `messageKey:"result.runtime_updated"` and `messageParams:{runtime:string}` with the display name. If the reply is lost or the result is unknown, the browser calls `recheck-runtime-cli` and reads `GET /api/instance` for the installed version.
 
-**Errors:** 400 `runtime_unsupported`; 504 `deadline_exceeded` (Antigravity did not complete; verify the installed version before retrying); 502 `upgrade_failed`; 409 `duplicate_request`; 409 `operation_in_progress` (another switch or CLI upgrade is running; see [one runtime operation at a time](#one-runtime-operation-at-a-time)); common write errors.
+**Errors:** 400 `RUNTIME_UNSUPPORTED` or `INVALID_ARGUMENT`; 409 `CONFIRMATION_REQUIRED`, `operation_in_progress` (another runtime operation is running), or `duplicate_request`; 502 `RUNTIME_UPGRADE_FAILED`; 504 `RUNTIME_UPGRADE_TIMEOUT` (verify the installed version before retrying); common write errors.
 
-Example: `POST /api/instance/actions/upgrade-runtime` with `{"runtime":"codex"}`.
+Example: `POST /api/instance/actions/upgrade-runtime` with `{"runtime":"codex","confirmed":true}`.
 
 ### POST /api/instance/actions/recheck-runtime-cli
 

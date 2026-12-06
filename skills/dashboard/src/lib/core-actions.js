@@ -4,10 +4,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 
-const { SUPPORTED_RUNTIMES, runtimeInstallPolicy } = await loadCoreModule('runtime/descriptors.js');
+const { SUPPORTED_RUNTIMES, runtimeDisplayName, runtimeInstallPolicy } = await loadCoreModule('runtime/descriptors.js');
 const SWITCH_TIMEOUT_MS = 65_000;
 // Leave the normal switch budget available after installation and version verification.
 const INSTALL_TIMEOUT_MS = 610_000;
+// Allow five minutes for the longest adapter, plus time for observation and restart admission.
+const UPGRADE_TIMEOUT_MS = 365_000;
 
 const execute = promisify(execFile);
 const isTargetError = code => code === 'STALE_TARGET' || String(code || '').startsWith('TARGET_');
@@ -35,6 +37,19 @@ async function control(content, target, zylosDir) {
 }
 
 export async function handleCoreAction(action, body, config, { run = command, runtimeFor } = {}) {
+  if (action === 'upgrade-cc') {
+    if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) {
+      return { ok: false, error: { code: 'RUNTIME_UNSUPPORTED', message: 'Choose a supported runtime for the CLI upgrade.' },
+        messageKey: 'result.runtime_upgrade_unsupported' };
+    }
+    const args = ['runtime', 'upgrade', body.runtime, '--json'];
+    if (body.confirmed === true) args.push('--yes');
+    const result = await run('zylos', args, { timeout: UPGRADE_TIMEOUT_MS });
+    if (result.ok && result.data?.result === 'updated') {
+      return { ...result, messageKey: 'result.runtime_updated', messageParams: { runtime: runtimeDisplayName(body.runtime) } };
+    }
+    return result;
+  }
   const { readSessionMode } = await loadCoreModule('config.js');
   const { mode, keyPresent } = readSessionMode();
   const sessionGroup = keyPresent ? 'origin' : null;

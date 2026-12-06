@@ -406,7 +406,7 @@
   "observer.history.redactedOne": "{count} redaction",
   "actions.upgrade_runtime": "Upgrade {runtime}",
   "confirm.upgrade_runtime": "Upgrade {runtime}?",
-  "result.runtime_updated": "{runtime} updated. Restart session to apply.",
+  "result.runtime_updated": "{runtime} updated.",
   "result.runtime_upgrade_unsupported": "Choose Claude, Codex or Antigravity for the CLI upgrade.",
   "result.runtime_upgrade_incomplete": "{runtime} upgrade did not complete within {minutes} minutes. Check the installed version before retrying.",
   "result.runtime_upgrade_unknown": "{runtime} upgrade result is unknown. Check the installed version before retrying; the update may still be running."

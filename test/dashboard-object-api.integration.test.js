@@ -115,10 +115,6 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
         : callback(new Error('fixture tags unavailable'), '', ''));
       return { stdin: Object.assign(new EventEmitter(), { end() {} }) };
     }
-    if (file === codexBin && args[0] === 'update') {
-      callback(null, 'fixture CLI updated', '');
-      return new EventEmitter();
-    }
     if (file === 'zylos' && args[0] === 'group' && args[1] === 'overrides') data = { baseline: { runtime: 'claude' }, runtime: [], model: [], runtimeTotal: 0, nextAfter: null };
     else if (file === 'zylos' && args[0] === 'group') data = { resolved: args[1] === 'runtime' ? { runtime: 'claude' } : { runtime: 'claude', mode: 'default' } };
     else if (file === 'zylos' && args[0] === 'runtime' && runtimeHold) {
@@ -126,6 +122,22 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       runtimeHold = null;
       hold.then(() => fakeExecute(file, args, options, callback));
       return new EventEmitter();
+    }
+    else if (file === 'zylos' && args[0] === 'runtime' && args[1] === 'upgrade') {
+      assert.equal(options.timeout, 365_000);
+      const runtime = args[2];
+      const code = !args.includes('--yes') ? 'CONFIRMATION_REQUIRED'
+        : { claude: 'RUNTIME_UPGRADE_FAILED', agy: 'RUNTIME_UPGRADE_TIMEOUT' }[runtime];
+      if (code) {
+        const error = new Error(code);
+        error.stdout = JSON.stringify({ ok: false, error: { code, message: 'Fixture upgrade response',
+          ...(code === 'CONFIRMATION_REQUIRED' && { groups: ['telegram:working'] }) } });
+        callback(error);
+        return new EventEmitter();
+      }
+      data = { result: 'updated', groups: [{ sessionGroup: 'telegram:working', runId: 'working-run',
+        restart: { status: 'not_restarted', reason: 'stale_target' } }], groupsComplete: false,
+        observationErrors: [{ source: 'session', sessionGroup: 'origin', code: 'READ_FAILED', message: 'Fixture read failed' }] };
     }
     else if (file === 'zylos' && args[0] === 'runtime') {
       runtimeCalls.push(args);
@@ -315,7 +327,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     await request('/api/instance/actions/upgrade', { method: 'POST', identity: 'cookie', expected: 404 });
     for (const body of [undefined, { runtime: 'foo' }, undefined]) {
       const invalid = await request(upgrade, { method: 'POST', identity: 'admin', body, expected: 400 });
-      assert.deepEqual(invalid.error, { code: 'runtime_unsupported', message: 'Choose claude, codex or agy for the CLI upgrade.' });
+      assert.equal(invalid.error.code, 'RUNTIME_UNSUPPORTED');
     }
     assert.equal(cliCalls.slice(before).filter(([, arg]) => arg === 'update' || arg === 'upgrade').length, 0);
 
@@ -330,12 +342,30 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     assert.deepEqual(await request(coreUpdate), updated);
     assert.equal(cliCalls.length, callsAfterCheck, 'reads do not query GitHub');
 
+    const requestUpgrade = (body, expected) => request(upgrade, { method: 'POST', identity: 'admin', body, expected });
+    for (const confirmation of [{}, { confirmed: 'true' }]) {
+      const rejected = await requestUpgrade({ runtime: 'codex', ...confirmation }, 409);
+      assert.deepEqual(rejected.error, { code: 'CONFIRMATION_REQUIRED', message: 'Fixture upgrade response', groups: ['telegram:working'] });
+    }
+
     installedCore = '1.5.2';
-    const result = await request(upgrade, { method: 'POST', identity: 'admin', body: { runtime: 'codex' } });
+    const result = await requestUpgrade({ runtime: 'codex', confirmed: true }, 200);
     assert.equal(result.messageKey, 'result.runtime_updated');
     assert.deepEqual(result.messageParams, { runtime: 'Codex' });
-    assert.equal(result.requires_restart, true);
-    assert.deepEqual(cliCalls.slice(before).filter(([, arg]) => arg === 'update'), [[codexBin, 'update']]);
+    assert.deepEqual(result.data, { result: 'updated', groups: [{ sessionGroup: 'telegram:working', runId: 'working-run',
+      restart: { status: 'not_restarted', reason: 'stale_target' } }], groupsComplete: false,
+      observationErrors: [{ source: 'session', sessionGroup: 'origin', code: 'READ_FAILED', message: 'Fixture read failed' }] });
+    for (const [runtime, status, code] of [['claude', 502, 'RUNTIME_UPGRADE_FAILED'], ['agy', 504, 'RUNTIME_UPGRADE_TIMEOUT']]) {
+      const rejected = await requestUpgrade({ runtime, confirmed: true }, status);
+      assert.deepEqual(rejected.error, { code, message: 'Fixture upgrade response' });
+    }
+    assert.deepEqual(cliCalls.slice(before).filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade'), [
+      ['zylos', 'runtime', 'upgrade', 'codex', '--json'],
+      ['zylos', 'runtime', 'upgrade', 'codex', '--json'],
+      ['zylos', 'runtime', 'upgrade', 'codex', '--json', '--yes'],
+      ['zylos', 'runtime', 'upgrade', 'claude', '--json', '--yes'],
+      ['zylos', 'runtime', 'upgrade', 'agy', '--json', '--yes'],
+    ]);
     tags = ['v2.0.0', 'v1.5.2'];
     await checker.check();
     const equal = await request(coreUpdate);
@@ -794,7 +824,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     runtimeHold = new Promise(resolve => { release = resolve; });
     try {
       assert.equal((await request('/api/instance')).operation_in_progress, null);
-      const calls = runtimeCalls.length, updates = cliCalls.filter(([file, arg]) => file === codexBin && arg === 'update').length;
+      const calls = runtimeCalls.length, updates = cliCalls.filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade').length;
       const first = request(switchRoute, { method: 'POST', body: { runtime: 'codex' }, identity: 'admin' });
       const pushed = await nextOperation(operation => operation !== null);
       const running = (await request('/api/instance')).operation_in_progress;
@@ -814,7 +844,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       assert.equal(await nextOperation(operation => operation === null), null);
       assert.equal((await request('/api/instance')).operation_in_progress, null);
       assert.equal(runtimeCalls.length, calls + 1, 'refused requests run no command');
-      assert.equal(cliCalls.filter(([file, arg]) => file === codexBin && arg === 'update').length, updates);
+      assert.equal(cliCalls.filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade').length, updates);
       assert.equal((await request(switchRoute, { method: 'POST', body: { runtime: 'claude', confirmed: true }, identity: 'admin' })).data.result, 'saved');
     } finally {
       release();

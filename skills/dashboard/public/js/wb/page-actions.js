@@ -60,7 +60,7 @@ export function createPageActions({ t, send, confirm, readOnly, remoteTarget, sh
 
 /**
  * Connects the session controls (mode and CLI upgrade) to the page actions. Every change goes
- * through `actions.exec`, so the ones that change the running agent are asked first.
+ * through `actions.exec`. The upgrade sender builds its confirmation from the affected sessions.
  * - `onModeSettled()` runs after a mode change finished or was cancelled (a cancelled change restores the mode).
  */
 export function bindActionControls(root, actions, { runtime = () => null, onModeSettled = () => {} } = {}) {

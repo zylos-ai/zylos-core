@@ -71,7 +71,7 @@ export function modelSaveConfirmation(changes, t = key => key, metadata = {}, pa
     return knownGroupTotal(page) === 0 ? [label] : [label, interruptFollowers(page, t, 'wb.settings.restartModelFollowers')];
   })].join('\n');
 }
-async function restartFailures(data, getName, t) {
+export async function restartFailures(data, getName, t) {
   const failed = (data?.groups ?? []).filter(group => group.restart && group.restart.status !== 'accepted');
   const messages = await Promise.all(failed.map(async group =>
     t(group.restart.status === 'unknown' ? 'wb.settings.savedRestartUnknown' : 'wb.settings.savedRestartFailed',
