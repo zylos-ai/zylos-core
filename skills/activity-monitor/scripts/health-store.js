@@ -176,7 +176,7 @@ export class HealthStore {
     for (const [group, evidence] of Object.entries(state.groups)) {
       // Keep the replay marker until all notifications finish. Active and queued
       // groups are protected even if they have emitted no recent terminal hook.
-      if (group === 'origin' || activeGroups.has(group) || evidence.pending_notice || evidence.failure_retry || evidence.service_error) continue;
+      if (group === 'origin' || activeGroups.has(group) || evidence.pending_notice || evidence.failure_retry) continue;
       const last=Math.max(evidence.last_processed?.received_at ?? 0,evidence.last_notice_outcome?.observed_at ?? 0);
       const expired=last > 0 && this.now()-last >= HEALTH_GROUP_IDLE_MS;
       if (!expired && !await isDeleted(group)) continue;

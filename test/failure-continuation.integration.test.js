@@ -109,6 +109,7 @@ test('three failed continuations preserve delays and send one existing error not
 
 // Boundary: terminal hooks, real delivery handler, persisted group health and notice worker.
 // Run for service outage timing/dedup, delivery reset or health persistence changes. Skip otherwise.
+// Dedicated test user, TZ=Asia/Singapore, temporary ZYLOS_DIR and C4 database, zero runtime or tmux processes and isolated from live resources.
 test('service outage reminders survive ordinary delivery and run replacement, then reset on a normal stop',async t=>{
  const f=setup(t);
  const supervisor=createSupervisor({
