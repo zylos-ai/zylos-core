@@ -279,7 +279,7 @@ zylos upgrade --all --yes     # Upgrade every component (--json for one result)
 zylos upgrade --self          # Upgrade zylos-core itself
 zylos recovery status         # Inspect file-only self-upgrade recovery
 zylos upgrade --self --beta   # Check for beta/prerelease versions
-zylos uninstall --self        # Uninstall zylos entirely
+zylos uninstall --self        # Uninstall zylos and keep its data
 zylos list                    # List installed components
 zylos search [keyword]        # Search component registry
 zylos upstream status --resolved # Inspect upstream configuration without networking
@@ -305,7 +305,7 @@ A platform without an official component can connect through the C4 protocol, a 
 zylos uninstall --self
 ```
 
-This stops all services, removes the `zylos` npm package, deletes `~/zylos/` and cleans shell PATH entries, then offers to remove PM2 and the Claude CLI (`--force` skips the prompts and these optional steps). Node.js and nvm are not touched.
+This stops Zylos services, removes the `zylos` npm package, cleans shell PATH entries, and offers to remove PM2 and runtime CLIs. It preserves `~/zylos/` by default. Add `--purge` to delete that directory after a separate confirmation. `--force` skips prompts and optional tool cleanup. With both flags, the data directory is deleted without prompting.
 
 ---
 
