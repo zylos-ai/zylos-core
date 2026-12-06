@@ -48,7 +48,7 @@ function fromFile(t, environment = {}) {
 test('entry honors the 1M Claude 30% threshold and configured 60s TTL from config.json', t => {
   const result = fromFile(t), resolved = result.configuration;
   assert.equal(resolved.rotationPolicy.new_session_threshold, 30);
-  assert.deepEqual(resolved.defaultModels, {claude:'opus[1m]',codex:'codex-model'});
+  assert.deepEqual(resolved.defaultModels, { claude: 'opus[1m]', codex: 'codex-model', agy: null });
   assert.equal(resolved.hotTtlSeconds, 60);
   assert.equal(resolved.reclaimDeferAlertCount, 3);
   assert.equal(resolved.evictMinIdleSeconds, 90);
