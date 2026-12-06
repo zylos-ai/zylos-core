@@ -208,7 +208,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   operationNote.id = 'settings-runtime-operation';
   operationNote.setAttribute('role', 'status');
   let checked = new Map();
-  const health = runtime => checked.get(runtime) ?? runtimeHealth(instance, runtime);
+  const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
   const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
   const unavailable = () => health(view) === 'unavailable';
   const notFound = () => runtimeNotFound({ instance }, view);
@@ -246,8 +246,10 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       if (error.code === 'operation_in_progress') feedback?.show(error.message, null);
       else if (error.code === 'result_unknown' && feedback) await checkSwitch(runtime, feedback);
       else {
-        if (install && error.code === 'AUTH_FAILED') checked.set(runtime, 'unavailable');
-        if (install && error.code === 'AUTH_NOT_CONFIRMED') checked.set(runtime, 'unknown');
+        if (install && unrecorded(runtime)) {
+          if (error.code === 'AUTH_FAILED') checked.set(runtime, 'unavailable');
+          if (error.code === 'AUTH_NOT_CONFIRMED') checked.set(runtime, 'unknown');
+        }
         feedback?.show(error.message, false);
       }
     } finally { savingRuntime = false; refreshLocks(); }
@@ -332,13 +334,13 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   root.append(engine.card);
   async function checkUnrecordedRuntimes() {
     if (!checkRuntimeAuth || !writable()) return;
-    const runtimes = SUPPORTED_RUNTIMES.filter(runtime => unrecorded(runtime) || checked.has(runtime));
+    const runtimes = SUPPORTED_RUNTIMES.filter(unrecorded);
     checked = new Map(runtimes.map(runtime => [runtime, 'checking']));
     redrawEngine();
     await Promise.all(runtimes.map(async runtime => {
       let status;
       try { ({ status } = await checkRuntimeAuth(runtime)); } catch { /* Unknown. */ }
-      if (destroyed) return;
+      if (destroyed || checked.get(runtime) !== 'checking') return;
       checked.set(runtime, status === 'success' ? 'available' : status === 'failure' ? 'unavailable' : 'unknown');
       redrawEngine();
     }));
@@ -361,7 +363,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     setDefaultLabel.textContent = t(missing ? 'wb.settings.installDefault' : 'wb.settings.setDefault');
     loginNote.hidden = isDefault || !signedOut || missing;
     installText.hidden = isDefault || !missing;
-    installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(runtime => unrecorded(runtime) || checked.has(runtime));
+    installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(unrecorded);
     if (!installText.hidden) {
       installText.textContent = t('wb.settings.installDefaultNote', { runtime: runtimeName(view) });
     }
@@ -578,6 +580,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function applyInstance(next) {
     if (!next || destroyed) return;
     instance = next;
+    for (const runtime of checked.keys()) {
+      if (!unrecorded(runtime)) checked.delete(runtime);
+    }
     if (!operation() && typeof next.default_runtime === 'string') baselineRuntime = next.default_runtime;
     dream?.apply(next, baselineRuntime);
     redrawEngine();

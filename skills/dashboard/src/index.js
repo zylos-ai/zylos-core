@@ -109,7 +109,7 @@ import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
-const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
+const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
 const startedAt = new Date();
@@ -437,11 +437,14 @@ const scheduleWriter = createScheduleWrite({ zylosDir: config.zylosDir, schedule
 // Commands started outside Dashboard are not seen. The record is lost when Dashboard restarts.
 let runtimeOperation = null;
 async function runRuntimeOperation(record, task) {
+  // Use the same installed-version snapshot that offered installation in Settings.
+  const firstInstall = record.action === 'switch-runtime' && runtimeInstallPolicy(record.runtime) === 'whenUsed'
+    && installed[record.runtime] == null;
   runtimeOperation = record;
   scheduleFleetStateBroadcast();
   try {
     const result = await task();
-    if (record.action === 'switch-runtime') {
+    if (firstInstall) {
       await eventLoopMonitor.runTask('installed-versions.refresh', () => readInstalledVersions({ fresh: true }));
     }
     return result;
