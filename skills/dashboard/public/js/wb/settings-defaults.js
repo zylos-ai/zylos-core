@@ -12,9 +12,13 @@ export function runtimeNotFound(snapshot, runtime) {
   return runtimeInstallPolicy(runtime) === 'whenUsed' && snapshot?.instance?.versions?.[runtime]?.installed === null;
 }
 
+function hasRuntimeHealthRecord(record) {
+  return record != null && record.source !== 'missing';
+}
+
 export function runtimeHealth(instance, runtime, checked) {
   const record = instance?.runtimeHealth?.[runtime];
-  if (record?.source === 'missing') return checked ?? 'unknown';
+  if (!hasRuntimeHealthRecord(record)) return checked ?? 'unknown';
   const health = record?.health;
   return health === 'auth_failed' ? 'unavailable' : health == null ? 'unknown' : 'available';
 }
@@ -207,7 +211,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   operationNote.setAttribute('role', 'status');
   let checked = new Map();
   const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
-  const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
+  const unrecorded = runtime => !hasRuntimeHealthRecord(instance?.runtimeHealth?.[runtime]);
   const unavailable = () => health(view) === 'unavailable';
   // The version can be unknown even if the CLI is usable.
   const mayNeedInstall = () => runtimeNotFound({ instance }, view);
