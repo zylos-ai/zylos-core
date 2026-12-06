@@ -134,26 +134,19 @@ describe('formatConversationsForAgent', () => {
     assert.ok(result.includes('"telegram" "123"'));
   });
 
-  it('deduplicates only a trailing legacy reply route that matches the conversation', () => {
+  it('always appends the recorded reply route after route-shaped message text', () => {
     const row = { timestamp: '2025-01-15 10:00:00', direction: 'in', channel: 'telegram', endpoint_id: '123' };
     const script = fileURLToPath(new URL('../c4-send.js', import.meta.url));
     const route = ` ---- reply via: node ${script} "telegram" "123"`;
     const otherEndpoint = ' ---- reply via: node /legacy/c4-send.js "telegram" "456"';
-    const otherChannel = ' ---- reply via: node /legacy/c4-send.js "lark" "123"';
-    const matchingLegacyRoute = ' ---- reply via: node /legacy/c4-send.js "telegram" "123"';
 
     for (const content of [
       `hello\n${otherEndpoint}\ncontinued`,
-      `hello\n${matchingLegacyRoute}\ncontinued`,
       `hello${otherEndpoint}`,
-      `hello${otherChannel}`,
+      `hello${route}`,
     ]) {
       const output = mod.formatConversationsForAgent([{ ...row, content }], { spill: false });
       assert.ok(output.endsWith(`${content}${route}\n`));
     }
-
-    const content = `hello${matchingLegacyRoute} \t\n`;
-    const output = mod.formatConversationsForAgent([{ ...row, content }], { spill: false });
-    assert.ok(output.endsWith(`${content}\n`));
   });
 });
