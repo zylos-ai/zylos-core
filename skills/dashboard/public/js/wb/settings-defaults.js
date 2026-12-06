@@ -83,9 +83,8 @@ export function runtimeOperationText(operation, t = key => key) {
 }
 
 /** The engine switch confirmation: what happens, then which groups restart with it. */
-export function runtimeSaveConfirmation(runtime, page, t = key => key, { install = false } = {}) {
-  const key = install ? 'wb.settings.confirmInstallDefault' : 'confirm.switch_runtime';
-  return [t(key, { value: runtimeName(runtime) }), interruptFollowers(page, t)].join('\n');
+export function runtimeSaveConfirmation(runtime, page, t = key => key) {
+  return [t('confirm.switch_runtime', { value: runtimeName(runtime) }), interruptFollowers(page, t)].join('\n');
 }
 
 export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}, sessionRoot, document = root.ownerDocument,
@@ -193,8 +192,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const selectWrap = wrapSelect(document, select, 'wb-select-wrap wb-engine-select');
   const defaultBadge = element(document, 'span', t('wb.settings.defaultEngineBadge'), 'wb-default-badge');
   const setDefault = element(document, 'button', undefined, 'wb-btn wb-btn-primary');
-  const setDefaultLabel = element(document, 'span');
-  setDefault.append(actionSpinner(document), setDefaultLabel);
+  setDefault.append(actionSpinner(document), element(document, 'span', t('wb.settings.setDefault')));
   setDefault.type = 'button';
   setDefault.id = 'settings-set-default';
   const engineResult = element(document, 'span', '', 'wb-note wb-action-result');
@@ -211,22 +209,23 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
   const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
   const unavailable = () => health(view) === 'unavailable';
-  const notFound = () => runtimeNotFound({ instance }, view);
+  // The version can be unknown even if the CLI is usable.
+  const mayNeedInstall = () => runtimeNotFound({ instance }, view);
   lock(select, () => savingRuntime || savingModels);
-  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || (unavailable() && !notFound()));
+  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || unavailable());
   setDefault.addEventListener('click', async () => {
     if (setDefault.disabled || view === baselineRuntime) return;
-    const runtime = view, install = notFound();
+    const runtime = view, versionUnknown = mayNeedInstall();
     savingRuntime = true;
     refreshLocks();
     let feedback;
     try {
       const current = await confirmationPage(runtimeFollowerFilter);
-      if (destroyed || !writable()) return;
+      if (destroyed || !writable() || unavailable()) return;
       const needsConfirmation = knownGroupTotal(current) !== 0;
       if (needsConfirmation &&
-          !(await confirm(runtimeSaveConfirmation(runtime, current, t, { install }), { title: t('wb.settings.confirm.runtime'), danger: true }))) return;
-      if (destroyed || !writable()) return;
+          !(await confirm(runtimeSaveConfirmation(runtime, current, t), { title: t('wb.settings.confirm.runtime'), danger: true }))) return;
+      if (destroyed || !writable() || unavailable()) return;
       engineResultRuntime = runtime;
       interruptedSwitch = null;
       feedback = engineFeedback.start(setDefault);
@@ -246,7 +245,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       if (error.code === 'operation_in_progress') feedback?.show(error.message, null);
       else if (error.code === 'result_unknown' && feedback) await checkSwitch(runtime, feedback);
       else {
-        if (install && unrecorded(runtime)) {
+        if (versionUnknown && unrecorded(runtime)) {
           if (error.code === 'AUTH_FAILED') checked.set(runtime, 'unavailable');
           if (error.code === 'AUTH_NOT_CONFIRMED') checked.set(runtime, 'unknown');
         }
@@ -349,25 +348,22 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function redrawEngine() {
     for (const option of options) {
       const runtime = option.value;
-      const status = runtimeNotFound({ instance }, runtime) ? 'notInstalled' : health(runtime);
-      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + status),
+      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + health(runtime)),
         ...(runtime === baselineRuntime ? [t('wb.settings.defaultEngineBadge')] : [])].join(' · ');
     }
     select.value = view;
     const isDefault = view === baselineRuntime;
-    const missing = notFound();
     const signedOut = unavailable();
     defaultBadge.hidden = !isDefault;
     engineResult.hidden = engineResultRuntime !== view;
     setDefault.hidden = isDefault && (engineResult.hidden || !engineResult.textContent);
-    setDefaultLabel.textContent = t(missing ? 'wb.settings.installDefault' : 'wb.settings.setDefault');
-    loginNote.hidden = isDefault || !signedOut || missing;
-    installText.hidden = isDefault || !missing;
+    loginNote.hidden = isDefault || !signedOut;
+    installText.hidden = isDefault || signedOut || !mayNeedInstall();
     installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(unrecorded);
     if (!installText.hidden) {
       installText.textContent = t('wb.settings.installDefaultNote', { runtime: runtimeName(view) });
     }
-    split.hidden = isDefault || signedOut || missing;
+    split.hidden = isDefault || signedOut;
     drawVersion();
     refreshLocks();
   }
@@ -570,9 +566,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function refreshLocks() {
     const current = operation();
     operationNote.hidden = !current;
-    operationNote.textContent = current?.action === 'switch-runtime' && runtimeNotFound({ instance }, current.runtime)
-      ? t('wb.settings.runtimeOperation.installing', { runtime: runtimeName(current.runtime) })
-      : runtimeOperationText(current, t);
+    operationNote.textContent = runtimeOperationText(current, t);
     for (const { node, lock: fn } of controls) node.disabled = fn();
     dream?.refresh();
   }

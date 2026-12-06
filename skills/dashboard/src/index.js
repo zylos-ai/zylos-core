@@ -437,14 +437,14 @@ const scheduleWriter = createScheduleWrite({ zylosDir: config.zylosDir, schedule
 // Commands started outside Dashboard are not seen. The record is lost when Dashboard restarts.
 let runtimeOperation = null;
 async function runRuntimeOperation(record, task) {
-  // Use the same installed-version snapshot that offered installation in Settings.
-  const firstInstall = record.action === 'switch-runtime' && runtimeInstallPolicy(record.runtime) === 'whenUsed'
+  // An unknown version can mean installation is needed. Core checks the executable.
+  const installationPossible = record.action === 'switch-runtime' && runtimeInstallPolicy(record.runtime) === 'whenUsed'
     && installed[record.runtime] == null;
   runtimeOperation = record;
   scheduleFleetStateBroadcast();
   try {
     const result = await task();
-    if (firstInstall) {
+    if (installationPossible) {
       await eventLoopMonitor.runTask('installed-versions.refresh', () => readInstalledVersions({ fresh: true }));
     }
     return result;
