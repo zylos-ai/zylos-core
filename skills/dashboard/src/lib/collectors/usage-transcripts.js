@@ -58,12 +58,24 @@ export class UsageTranscripts {
     const insert = row => this.store.insertUsageTranscript({ ...row,
       byte_offset: Number.isSafeInteger(offsets[row.transcript_path]) && offsets[row.transcript_path] >= 0
         ? offsets[row.transcript_path] : 0 }, stamp);
-    for (const row of this.store.transcriptStartsSince(cutoff)) {
-      if (!runtimesWith('usage').includes(row.runtime) || !row.session_id ||
-          typeof row.transcript_path !== 'string' || !path.isAbsolute(row.transcript_path) ||
-          !row.transcript_path.endsWith('.jsonl')) continue;
+    for (const start of this.store.transcriptStartsSince(cutoff)) {
+      if (!runtimesWith('usage').includes(start.runtime) || !start.session_id) continue;
+      const collector = this.collectors[start.runtime];
+      const hasResolver = typeof collector?.resolveTranscript === 'function';
+      const file = hasResolver ? collector.resolveTranscript(start, this.config) : start.transcript_path;
+      if (typeof file !== 'string' || !path.isAbsolute(file) || !file.endsWith('.jsonl')) continue;
+      const row = { ...start, transcript_path: file };
       const inserted = insert(row);
-      const collector = this.collectors[row.runtime];
+      if (hasResolver && !inserted.changes) {
+        // A resumed conversation may append to the same native path after the
+        // previous run reached EOF. Retain its owner and resume at that cursor.
+        const saved = this.store.getUsageTranscript(file);
+        const size = fs.statSync(file, { throwIfNoEntry: false })?.size;
+        if (saved?.status === 'finished' && saved.runtime === row.runtime && saved.session_id === row.session_id &&
+            saved.session_group === row.session_group && size !== undefined && size !== saved.byte_offset) {
+          this.store.updateUsageTranscript(file, { status: 'active', now: stamp });
+        }
+      }
       if (collector && collector.onRegistered !== UNSUPPORTED &&
           inserted.changes === 1 && ['origin', null].includes(row.session_group)) {
         collector.onRegistered(this.store, row, inserted, this.store.getUsageTranscript(row.transcript_path));
@@ -173,7 +185,7 @@ export class UsageTranscripts {
   }
 
   async _collect(runtime, callback, at) {
-    // Both runtime pollers consume one shared oldest-file selection.
+    // Runtime pollers consume one shared oldest-file selection.
     if (!this._round || this._round.runtimes.has(runtime) || at < this._round.at) {
       // A stopped runtime poller must not hold completed progress indefinitely.
       this._flushRound(this._round);

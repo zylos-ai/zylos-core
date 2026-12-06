@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { execSync, execFileSync } from 'node:child_process';
 import { ZYLOS_DIR } from '../../config.js';
 import { readLaunchDotenv } from '../session-command.js';
@@ -9,6 +10,18 @@ const profiles = {
   doctor: { timeout: 10000, parse: stdout => stdout.trim().split('\n')[0], prepareEnv: disableAutoUpdate },
   dashboard: { timeout: 5000, parse: stdout => stdout.trim().match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/)?.[0] ?? null },
 };
+
+export function versionSource({ platform = process.platform, arch = process.arch,
+  glibc = platform === 'linux' ? process.report.getReport().header.glibcVersionRuntime : undefined,
+  hasFile = existsSync } = {}) {
+  const os = { darwin: 'darwin', linux: 'linux', android: 'android', win32: 'windows' }[platform];
+  const cpu = { x64: 'amd64', arm64: 'arm64' }[arch];
+  if (!os || !cpu) return null;
+  const muslArch = arch === 'x64' ? 'x86_64' : 'aarch64';
+  const musl = os === 'linux' && !glibc && ['/lib/libc.musl-', '/lib/ld-musl-']
+    .some(prefix => hasFile(`${prefix}${muslArch}.so.1`));
+  return { source: 'manifest', url: `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${os}_${cpu}${musl ? '_musl' : ''}.json` };
+}
 
 export const installNotice = 'The Antigravity installer added ~/.local/bin to PATH in your existing shell startup files (such as ~/.bashrc and ~/.profile) and removed any "alias agy=" or "alias antigravity=" lines from them.';
 

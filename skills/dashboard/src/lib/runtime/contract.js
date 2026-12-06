@@ -10,6 +10,7 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     eventDriven: 'required',
     sourceHealth: 'required',
     discover: 'optional',
+    resolveTranscript: 'optional',
     onRegistered: 'optional',
     currentTranscript: 'optional',
     ownedFiles: 'required',
@@ -17,6 +18,8 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     flush: 'required',
     projectWeights: 'optional',
   }) }),
+  // A HistoryParser class. Override sanitizeRecord for native fields that
+  // must be excluded from both ordinary records and deferred detail views.
   history: Object.freeze({ required: false }),
   pricing: Object.freeze({ required: false, members: Object.freeze({
     id: 'required',

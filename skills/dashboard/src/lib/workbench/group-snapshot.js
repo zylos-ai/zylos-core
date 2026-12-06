@@ -174,7 +174,9 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         try {
           const sample = await reader.readAccountUsage(runtime, { allowRecorded: true });
           const weekly = sample?.value?.seven_day ?? sample?.value?.sevenDay;
-          accounts[runtime] = weekly ? { ...weekly, recordedAt: sample.recordedAt, live: sample.live } : null;
+          const pools = sample?.value?.pools;
+          accounts[runtime] = weekly || pools ? { ...weekly, ...(pools ? { pools } : {}),
+            recordedAt: sample.recordedAt, live: sample.live } : null;
           accountSources[runtime] = { ok: true, readAt: now() };
         } catch {
           accounts[runtime] = null;

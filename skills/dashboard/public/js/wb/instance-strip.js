@@ -17,7 +17,10 @@ export const quotaFillColor = remaining => `hsl(${quotaHue(remaining)} var(--wb-
 export function accountRuntimes(snapshot) {
   return [...new Set([snapshot.baselineRuntime,
     ...(snapshot.rows ?? []).map(row => row.launchConfig?.runtime ?? row.target?.runtime),
-    ...runtimesWith('accountQuota').filter(runtime => accountUsedPercent(snapshot.instance?.accounts?.[runtime]) != null)
+    ...runtimesWith('accountQuota').filter(runtime => {
+      const account = snapshot.instance?.accounts?.[runtime];
+      return accountUsedPercent(account) != null || account?.pools?.length;
+    })
   ].filter(Boolean))];
 }
 const clock = at => formatZoned(at, undefined, { hour: '2-digit', minute: '2-digit' });
@@ -94,6 +97,7 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
     const box = item(document, element(document, 'i', undefined, `wb-health wb-health-${health?.health ?? 'unknown'}`), element(document, 'b', name));
     box.classList.add('wb-account');
     // A sign-in failure or a rate limit stays on screen as words: it is a problem, not a reading.
+    const reset = quotaReset(usage, t, now);
     let problem = null;
     if (health?.health === 'auth_failed') problem = element(document, 'span', t(technical ? 'wb.inst.authFailedTech' : 'wb.authFailed'), 'wb-txt-err');
     else if (['rate_limited', 'recovering'].includes(health?.health)) {
@@ -106,7 +110,7 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
       box.append(problem);
       box.title = name + ' · ' + problem.textContent;
     } else {
-      const pct = remainingQuotaPercent(accountUsedPercent(usage));
+      const pct = usage?.pools && !reset ? null : remainingQuotaPercent(accountUsedPercent(usage));
       if (pct != null) box.append(meter(document, pct));
       const amount = element(document, 'span', pct == null ? '—' : Math.round(pct) + '%');
       if (pct != null) amount.style.color = quotaColor(pct);
@@ -119,7 +123,6 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
         box.title += ' · ' + t('wb.quotaRecordedHint');
       }
     }
-    const reset = quotaReset(usage, t, now);
     if (reset) box.title += ' · ' + reset.text;
     root.append(box);
   }

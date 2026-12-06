@@ -646,6 +646,7 @@ const collector = Object.freeze({
     options: Object.freeze({ signalType: 'collector_liveness', maxAgeS: 60 }),
   }),
   discover,
+  resolveTranscript: UNSUPPORTED,
   onRegistered: UNSUPPORTED,
   currentTranscript: UNSUPPORTED,
   ownedFiles,

@@ -1,0 +1,1 @@
+{"step_index":10,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-06T15:33:29Z","model":"gemini-4-neon-high","input_tokens":7934,"cache_read_tokens":44708,"output_tokens":311,"thinking":"[REDACTED]","tool_calls":[{"name":"run_command","args":{"CommandLine":"[REDACTED]","WaitMsBeforeAsync":"5000","toolSummary":"[REDACTED]"}}]}

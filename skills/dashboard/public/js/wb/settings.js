@@ -224,10 +224,14 @@ export function createSettingsLoader({ read, onLoad }) {
     async open() {
       const current = ++generation;
       const count = filter => readSettingsGroups(read, filter, { limit: 1 }).then(knownGroupTotal);
-      const modelIds = runtimesWith('modelOverride'), priceIds = runtimesWith('usage');
+      const modelIds = runtimesWith('modelOverride');
       const instance = read('/api/instance');
+      const prices = read('/api/settings/pricing');
+      const pricingCounts = prices.then(async data => Object.fromEntries(await Promise.all(
+        Object.keys(data?.runtimes ?? {}).map(async id =>
+          [id, await count(runningRuntimeFilter(id)).catch(() => null)]))));
       const values = await Promise.allSettled([
-        instance, read('/api/settings/pricing'), read('/api/usage/pricing'),
+        instance, prices, read('/api/usage/pricing'),
         ...modelIds.map(async id => {
           const current = (await instance.catch(() => null))?.defaults?.[id];
           if (current?.combined_model_effort) return { runtime: id, current_model: current.model,
@@ -237,7 +241,7 @@ export function createSettingsLoader({ read, onLoad }) {
         }),
         count(runtimeFollowerFilter), count(runtimeOverrideFilter),
         ...SUPPORTED_RUNTIMES.map(id => count(modelFollowerFilter(id))),
-        ...priceIds.map(id => count(runningRuntimeFilter(id))),
+        pricingCounts,
       ]);
       if (current !== generation) return;
       const value = index => values[index].status === 'fulfilled' ? values[index].value : null;
@@ -247,7 +251,7 @@ export function createSettingsLoader({ read, onLoad }) {
         instance: value(0), prices: value(1), usage: value(2), metadata: byRuntime(modelIds, 3),
         groupCounts: {
           followers: value(counts), overrides: value(counts + 1),
-          models: byRuntime(SUPPORTED_RUNTIMES, counts + 2), pricing: byRuntime(priceIds, counts + 2 + SUPPORTED_RUNTIMES.length),
+          models: byRuntime(SUPPORTED_RUNTIMES, counts + 2), pricing: value(counts + 2 + SUPPORTED_RUNTIMES.length) ?? {},
         },
       });
     },

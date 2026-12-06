@@ -1,5 +1,12 @@
 // Stable Core IDs. The source review's #1-33 are diagnostic rule IDs, not
 // template IDs; historical Owner-specific K templates are intentionally absent.
+export function quotaNoticeAt(notice, now) {
+  if (!Array.isArray(notice?.quotaPools) || !notice.quotaPools.length ||
+      !Number.isSafeInteger(notice.resetAt) || notice.resetAt > now) return notice;
+  return { ...notice, noticeCode: 'rate_limited', reason: 'rate_limit_unclassified',
+    resetAt: null, quotaPools: undefined };
+}
+
 export const NOTICE_TEMPLATES = Object.freeze({
   model_unavailable: Object.freeze({
     zh: '当前模型不可用，请检查模型配置或切换模型后重试。',

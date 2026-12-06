@@ -9,6 +9,7 @@ import { UNSUPPORTED } from '../contract.js';
 import { readLaunchDotenv } from '../session-command.js';
 import { buildKickPrompt } from '../kick-prompt.js';
 import { sessionSwitch } from './switch.js';
+import { quotaPoolForModel } from './usage.js';
 
 function objectFile(file) {
   try {
@@ -140,6 +141,8 @@ function agyStopError(error) {
   const rejectedKey = /\bAPI_KEY_INVALID\b|\b(?:invalid|rejected)\s+API[ _-]?key\b|\bAPI[ _-]?key\s+(?:(?:is|was)\s+)?(?:not valid|invalid|rejected)\b/i;
   const unauthenticatedResponse = /\bError 401, Message:[^\r\n]*?, Status: UNAUTHENTICATED(?=,|$)/;
   if (rejectedStatus.test(error) || rejectedKey.test(error) || unauthenticatedResponse.test(error)) return 'authentication_failed';
+  const limitedStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+429\b|Error 429, Message:[^\r\n]*?, Status: RESOURCE_EXHAUSTED(?=,|$)|rpc error: code = ResourceExhausted\b)/i;
+  if (limitedStatus.test(error)) return 'rate_limit';
   return /proxyconnect|connection\s+refused|\b(?:ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)\b/i.test(error) ? 'network_error' : 'server_error';
 }
 
@@ -158,11 +161,15 @@ function normalizeAgyHook(payload, eventName) {
       ...(event === 'PostToolUse' && payload.error ? { error: 'tool_error' } : {}) };
   }
   if (event === 'PreInvocation' && payload.invocationNum !== 0) return null;
-  if (event === 'Stop' && payload.fullyIdle !== true && String(payload.terminationReason).toUpperCase() !== 'ERROR') return null;
+  const failed = event === 'Stop' && String(payload.terminationReason).toUpperCase() === 'ERROR';
+  if (event === 'Stop' && payload.fullyIdle !== true && !failed) return null;
+  const error = failed ? agyStopError(payload.error) : null;
+  const quotaPool = error === 'rate_limit' ? quotaPoolForModel(payload.modelName) : null;
   return { ...payload, session_id: session, transcript_path: payload.transcriptPath,
     hook_event_name: event === 'PreInvocation' ? 'UserPromptSubmit' :
-      event === 'Stop' && String(payload.terminationReason).toUpperCase() === 'ERROR' ? 'StopFailure' : event,
-    ...(event === 'Stop' && String(payload.terminationReason).toUpperCase() === 'ERROR' ? { error: agyStopError(payload.error) } : {}) };
+      failed ? 'StopFailure' : event,
+    ...(failed ? { error } : {}),
+    ...(error === 'rate_limit' ? { quota_pool: quotaPool } : {}) };
 }
 
 function readAgySessionSource(env = process.env) {

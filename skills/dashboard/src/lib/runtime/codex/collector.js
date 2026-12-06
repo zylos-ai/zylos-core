@@ -1496,6 +1496,7 @@ const collector = Object.freeze({
     options: Object.freeze({ signalType: 'collector_liveness', checkedWhenIdle: true }),
   }),
   discover: UNSUPPORTED,
+  resolveTranscript: UNSUPPORTED,
   onRegistered(store, row, _inserted, first) {
     store.upsertCodexRolloutPath({ runtime: row.runtime, sessionId: first.session_id,
       transcriptPath: first.transcript_path, lastEventAt: row.timestamp });

@@ -30,7 +30,14 @@ function windows(raw, nowMs) {
 export function sanitizeHealthQuota(snapshot,{identity,nowMs=Date.now(),maxAgeMs=HEALTH_QUOTA_MAX_AGE_MS}={}) {
   if(!validIdentity(identity)||snapshot?.schema_version!==1||snapshot.source!=='statusline'||!scopeKeys.every(key=>snapshot[key]===identity[key])||!Number.isSafeInteger(snapshot.observed_at)||snapshot.observed_at>nowMs||nowMs-snapshot.observed_at>maxAgeMs)return null;
   const rate_limits=windows(snapshot.rate_limits,nowMs);
-  if(!Object.keys(rate_limits).length)return null;
+  if (Array.isArray(snapshot.rate_limits?.pools)) {
+    rate_limits.pools = snapshot.rate_limits.pools.slice(0, 8).flatMap(pool => {
+      if (!id(pool?.id) || typeof pool?.label !== 'string' || !/^[A-Za-z0-9 /-]{1,60}$/.test(pool.label)) return [];
+      const limits = windows(pool, nowMs);
+      return Object.keys(limits).length ? [{ id: pool.id, label: pool.label, ...limits }] : [];
+    });
+    if (!rate_limits.pools.length) return null;
+  } else if (!Object.keys(rate_limits).length) return null;
   return {schema_version:1,source:'statusline',...Object.fromEntries(scopeKeys.map(key=>[key,identity[key]])),observed_at:snapshot.observed_at,rate_limits};
 }
 
