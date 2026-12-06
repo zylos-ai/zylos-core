@@ -225,9 +225,16 @@ export function createSettingsLoader({ read, onLoad }) {
       const current = ++generation;
       const count = filter => readSettingsGroups(read, filter, { limit: 1 }).then(knownGroupTotal);
       const modelIds = runtimesWith('modelOverride'), priceIds = runtimesWith('usage');
+      const instance = read('/api/instance');
       const values = await Promise.allSettled([
-        read('/api/instance'), read('/api/settings/pricing'), read('/api/usage/pricing'),
-        ...modelIds.map(id => read('/api/instance/runtime-options?' + new URLSearchParams({ runtime: id }))),
+        instance, read('/api/settings/pricing'), read('/api/usage/pricing'),
+        ...modelIds.map(async id => {
+          const current = (await instance.catch(() => null))?.defaults?.[id];
+          if (current?.combined_model_effort) return { runtime: id, current_model: current.model,
+            current_effort: current.effort, combined_model_effort: true, catalog_strict: true, models: [], catalogPending: true,
+            model_thresholds: current.model_thresholds };
+          return read('/api/instance/runtime-options?' + new URLSearchParams({ runtime: id }));
+        }),
         count(runtimeFollowerFilter), count(runtimeOverrideFilter),
         ...SUPPORTED_RUNTIMES.map(id => count(modelFollowerFilter(id))),
         ...priceIds.map(id => count(runningRuntimeFilter(id))),

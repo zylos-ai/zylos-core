@@ -30,6 +30,9 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     effortsFor: 'required',
     defaultEfforts: 'optional',
     strict: 'required',
+    load: 'optional',
+    combinedModelEffort: 'optional',
+    matchesObservation: 'optional',
   }) }),
   activityVocabulary: Object.freeze({ required: false, members: Object.freeze({
     toolEvents: 'required',

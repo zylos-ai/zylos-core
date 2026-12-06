@@ -104,7 +104,7 @@ import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scop
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
-import { handleAction, instanceDefaults } from './lib/actions.js';
+import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
@@ -422,9 +422,15 @@ function groupRuntimeInfo(row) {
   const model = row.model ?? null, effort = row.effort ?? null;
   const desiredModel = typeof desired === 'object' && desired ? desired.model : defaultModel;
   const desiredEffort = typeof desired === 'object' && desired ? desired.effort : defaultEffort;
+  const modelMatches = modelObservationMatch(runtime, row.modelObserved ? { model, effort } : null,
+    { model: desiredModel, effort: desiredEffort });
+  const modelChanged = modelMatches === undefined
+    ? (model && desiredModel && model !== desiredModel) || (effort && desiredEffort && effort !== desiredEffort)
+    : modelMatches === false;
   return { runtime, model, effort, runningVersion, installedVersion: versions.installed, update: versions.update,
+    ...(modelMatches !== undefined && { modelMatches }),
     pendingRestart: row.side === 'running' && !!((runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime) || (model && desiredModel && model !== desiredModel) || (effort && desiredEffort && effort !== desiredEffort)) };
+      (row.desired?.runtime && runtime !== row.desired.runtime) || modelChanged) };
 }
 const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,
@@ -1084,7 +1090,7 @@ async function handleApi(req, res, pathname, url, history) {
 
   if (pathname === '/api/instance/runtime-options') {
     const zylosConfig = { ...loadZylosConfig(config.zylosDir), zylosDir: config.zylosDir };
-    handleRuntimeOptions(url, res, { activeRuntime: defaultRuntime(zylosConfig), zylosConfig,
+    await handleRuntimeOptions(url, res, { activeRuntime: defaultRuntime(zylosConfig), zylosConfig,
       zylosVersion: installed.zylos, installedVersions: installedVersions() });
     return true;
   }

@@ -1,4 +1,5 @@
 import { instantSeconds } from './api-time.js';
+import { visibleEffort } from '../runtime-ui.js';
 import { countLabel } from '../count-label.js';
 import { listen } from './detail-update.js';
 import { element, icon, lastReceived, runtimeName } from './plain-text.js';
@@ -178,6 +179,9 @@ export const groupEventCount = data => (data.totalEvents ?? 0) + (data.unattribu
 /** Whether the saved configuration is what runs: applied, pending (next safe point), not_running or unknown. */
 export function configStatus(row) {
   if (pendingModel(row)) return 'pending';
+  if (row.presence === 'running' && Object.hasOwn(row.runtimeInfo ?? {}, 'modelMatches')) {
+    return ({ true: 'applied', false: 'pending', null: 'unknown' })[String(row.runtimeInfo.modelMatches)] ?? 'unknown';
+  }
   if (['running', 'starting'].includes(row.presence)) return row.launchConfig ? 'applied' : 'unknown';
   return 'not_running';
 }
@@ -187,7 +191,7 @@ export function configText(row, level = 'plain', t = key => key) {
   const value = running ? row.launchConfig : row.target?.runtime ? row.target : null;
   if (level === 'technical' || !value) return modelCell(row, t);
   const model = typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode;
-  const effort = value.effort ?? value.model?.effort;
+  const effort = visibleEffort(value.effort ?? value.model?.effort);
   return [runtimeName(value.runtime), model, effort ? t('wb.term.effort') + ' ' + effort : null].filter(Boolean).join(' · ');
 }
 
@@ -362,7 +366,7 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
   cfg.append(element(document, 'b', configText(row, level, t)));
   if (status === 'pending') {
     const desired = row.desired;
-    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, desired?.effort].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
+    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort)].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
       element(document, 'span', t('wb.config.running') + ' · ' + modelCell(row, t), 'wb-sub'));
   } else cfg.append(element(document, 'span', t('wb.config.state.' + status), status === 'unknown' ? 'wb-txt-warn' : 'wb-cfg-state'));
   if (level !== 'technical' && row.desired?.mode) cfg.append(element(document, 'span', '· ' + t(row.desired.mode === 'override' ? 'wb.config.source.override' : 'wb.config.source.default'), 'wb-sub'));

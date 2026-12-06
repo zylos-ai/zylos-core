@@ -47,11 +47,15 @@ const store = createStore(getDb, {
     try {
       const implementation = RUNTIMES.get(runtime);
       if (!implementation) throw runtimeCommand.adapterError('RUNTIME_UNSUPPORTED');
+      if (typeof implementation.launch.validateOverride === 'function') {
+        return implementation.launch.validateOverride(pair);
+      }
       const command = runtimeCommand.runtimeExecutable(runtime);
       const help = runtimeCommand.runtimeHelp(command);
       return runtimeCommand.validateLaunchConfig(implementation, { runtime, mode: 'override', ...pair }, help);
     } catch (cause) {
-      const error = new Error('Runtime rejected model/effort configuration');
+      const error = new Error(typeof RUNTIMES.get(runtime)?.launch.validateOverride === 'function'
+        ? cause.message : 'Runtime rejected model/effort configuration');
       error.code = 'MODEL_CONFIG_INVALID'; error.cause = cause;
       throw error;
     }

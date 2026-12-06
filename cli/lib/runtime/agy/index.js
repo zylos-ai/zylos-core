@@ -12,6 +12,7 @@ import { install, probeVersion, installNotice, agyCliEnv } from './install.js';
 import { UNSUPPORTED } from '../contract.js';
 import { createIdentity } from '../shared/identity.js';
 import { createUpgradeCli } from '../shared/upgrade-cli.js';
+import { modelConfig, validateOverride } from './models.js';
 
 const id = 'agy';
 const identity = Object.freeze({
@@ -37,7 +38,7 @@ export default Object.freeze({
   auth,
   dream,
   health,
-  launch: Object.freeze({ modelConfig: UNSUPPORTED, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
+  launch: Object.freeze({ modelConfig, validateOverride, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
   instructions,
   input,
   busy,

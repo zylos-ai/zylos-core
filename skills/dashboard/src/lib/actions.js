@@ -114,6 +114,16 @@ function resolveModelRuntime(body, config) {
   return implementation ? { runtime, ...implementation } : null;
 }
 
+async function readCatalog(catalog, zylosDir) {
+  if (typeof catalog?.load !== 'function') return {};
+  try { return { catalogData: await catalog.load(zylosDir) }; }
+  catch ({ code, message }) { return { catalogError: { code, message } }; }
+}
+
+function catalogEfforts(data, model) {
+  return Object.hasOwn(data.effortsByModel, model) ? data.effortsByModel[model] : null;
+}
+
 async function switchModel(reqId, body, config, zylosDir) {
   if (body?.runtime !== undefined && !MODEL_RUNTIMES.has(body.runtime)) {
     return { ok: false, error: 'INVALID_RUNTIME' };
@@ -125,12 +135,24 @@ async function switchModel(reqId, body, config, zylosDir) {
 
   const resolved = resolveModelRuntime(body, config);
   if (!resolved) return { ok: false, error: 'INVALID_RUNTIME' };
-  const { runtime, config: modelConfig } = resolved;
+  const { runtime, config: modelConfig, catalog } = resolved;
+  const combined = catalog.combinedModelEffort === true;
+  const effort = body.effort ?? null;
+  if (combined) {
+    const { catalogData, catalogError } = await readCatalog(catalog, zylosDir);
+    if (catalogError) return { ok: false, status: 503, error: catalogError };
+    const allowed = catalogEfforts(catalogData, model);
+    if (!allowed) return { ok: false, status: 400, error: 'invalid_model', messageKey: 'result.invalid_model' };
+    if (allowed.length ? !allowed.includes(effort) : effort !== null) {
+      return { ok: false, status: 400, error: 'invalid_effort', messageKey: 'result.invalid_effort', messageParams: { values: allowed.join(', ') } };
+    }
+  }
   const alreadySet = () => ({
     ok: false, error: 'already_set', message: `Model already set to ${model}`,
     messageKey: 'result.already_set_model', messageParams: { value: model },
   });
-  if (modelConfig.read(zylosDir).model === model) {
+  const current = modelConfig.read(zylosDir);
+  if (current.model === model && (!combined || current.effort === effort)) {
     log(reqId, `no-op: ${runtime} model already "${model}"`);
     return alreadySet();
   }
@@ -152,7 +174,7 @@ async function switchModel(reqId, body, config, zylosDir) {
   }
   await migrateModelThresholds({ zylosDir });
   // Discovery yields to other writes. Core reads the current file at save time.
-  const { changed, previous, file, key } = await modelConfig.write(zylosDir, 'model', model);
+  const { changed, previous, file, key } = await modelConfig.write(zylosDir, 'model', model, { effort });
   if (!changed) {
     log(reqId, `no-op: ${file}: ${key} already "${model}"`);
     return alreadySet();
@@ -172,7 +194,10 @@ async function switchEffort(reqId, body, config, zylosDir) {
   if (!resolved) return { ok: false, error: 'INVALID_RUNTIME' };
   const { runtime, config: modelConfig, catalog } = resolved;
   const effort = body?.effort;
-  const valid = catalog.effortsFor(modelConfig.read(zylosDir).model ?? '');
+  const { catalogData, catalogError } = await readCatalog(catalog, zylosDir);
+  if (catalogError) return { ok: false, status: 503, error: catalogError };
+  const model = modelConfig.read(zylosDir).model ?? '';
+  const valid = catalogData ? catalogEfforts(catalogData, model) : catalog.effortsFor(model);
 
   if (valid === null) {
     return { ok: false, error: 'unknown_model_capabilities', message: 'Effort capabilities are unknown for the configured model.', messageKey: 'result.unknown_model_capabilities' };
@@ -275,27 +300,35 @@ function dreamApiSettings(config, runtime) {
     default_model: settings.defaults.model, default_effort: settings.defaults.effort, efforts: settings.efforts };
 }
 
-export function getActionsMeta(config) {
+export async function getRuntimeOptions(config) {
+  const catalog = MODEL_RUNTIMES.get(config.runtime)?.catalog;
+  return getActionsMeta(config, await readCatalog(catalog, config.zylosDir));
+}
+
+export function getActionsMeta(config, options = {}) {
+  const { catalogData, catalogError = null } = options ?? {};
   const runtime = config.runtime || process.env.ZYLOS_RUNTIME || DEFAULT_RUNTIME;
   const zylosDir = config.zylosDir || path.join(os.homedir(), 'zylos');
   const catalog = MODEL_RUNTIMES.get(runtime)?.catalog;
   const { model, effort: currentEffort } = instanceDefaults(runtime, zylosDir);
   const currentModel = model || null;
-  const models = catalog?.models() ?? [];
+  const models = [...(catalogData?.models ?? catalog?.models() ?? [])];
   if (catalog?.strict && currentModel && !models.some(model => model.id === currentModel)) {
     models.push({ id: currentModel, display_name: currentModel });
   }
-  const efforts_by_model = Object.fromEntries(models.map(({ id }) => [id, catalog.effortsFor(id) ?? []]));
+  const efforts_by_model = catalogData?.effortsByModel ??
+    Object.fromEntries(models.filter(() => catalog.combinedModelEffort !== true)
+      .map(({ id }) => [id, catalog.effortsFor(id) ?? []]));
   if (catalog && catalog.defaultEfforts !== UNSUPPORTED) {
     efforts_by_model['*'] = [...catalog.defaultEfforts];
   }
 
   const windows = readModelWindows({ contexts: thresholdContexts });
   const thresholdModels = [...new Set([...models.map(item => item.id), currentModel, config.thresholdModel].filter(Boolean))];
-  const options = model => ({ runtime, context: thresholdContexts[runtime], model, defaultModel: currentModel, modelWindows: windows });
-  const model_thresholds = Object.fromEntries(thresholdModels.map(model => [model, modelThreshold(config, options(model))]));
-  const model_threshold_max = Object.fromEntries(thresholdModels.map(model => [model, thresholdLimit(options(model))]));
-  const newSessionThreshold = modelThreshold(config, options(currentModel));
+  const thresholdOptions = model => ({ runtime, context: thresholdContexts[runtime], model, defaultModel: currentModel, modelWindows: windows });
+  const model_thresholds = Object.fromEntries(thresholdModels.map(model => [model, modelThreshold(config, thresholdOptions(model))]));
+  const model_threshold_max = Object.fromEntries(thresholdModels.map(model => [model, thresholdLimit(thresholdOptions(model))]));
+  const newSessionThreshold = modelThreshold(config, thresholdOptions(currentModel));
 
   return {
     runtime,
@@ -310,10 +343,17 @@ export function getActionsMeta(config) {
     notice_language: { language: resolveNoticeLanguage(config.language),
       options: Object.entries(NOTICE_LANGUAGES).map(([code, label]) => ({ code, label })) },
     catalog_strict: catalog?.strict ?? null,
+    catalog_error: catalogError,
+    combined_model_effort: catalog?.combinedModelEffort === true,
     dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
   };
 }
 
 export function instanceDefaults(runtime, zylosDir) {
   return MODEL_RUNTIMES.get(runtime)?.config.read(zylosDir) ?? { model: null, effort: null };
+}
+
+export function modelObservationMatch(runtime, observed, configured) {
+  const compare = MODEL_RUNTIMES.get(runtime)?.catalog.matchesObservation;
+  return typeof compare === 'function' ? compare(observed, configured) : undefined;
 }

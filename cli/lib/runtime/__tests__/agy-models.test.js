@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { buildArgs } from '../agy/launch.js';
+import { loadModelCatalog, modelConfig, parseModels, validateOverride } from '../agy/models.js';
+
+const groups = [
+  ['gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high', 'xhigh']],
+  ['gemini-4-carbon', 'Gemini 4 Carbon', ['low', 'medium', 'high']],
+  ['claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high']],
+  ...['neon', 'argon', ''].map(id => [`gemini-pro-orchestrator${id ? '-' + id : ''}`, 'Gemini Pro Orchestrator', []]),
+];
+const common = groups.flatMap(([id, label, efforts]) =>
+  efforts.length ? efforts.map(effort => `${id}-${effort}\t${label} (${effort})`) : [`${id}\t${label}`]);
+const catalog = size => [...common, ...Array.from({ length: size - common.length }, (_, i) =>
+  `fixture-${i}\tFixture ${i}`)].join('\n');
+
+test('catalog preserves base labels, available variants and models without independent effort across auth modes', () => {
+  for (const size of [19, 25]) {
+    const { models, effortsByModel } = parseModels(catalog(size));
+    assert.equal(models[0].display_name, 'Gemini 4 Neon');
+    for (const [id, , efforts] of groups) assert.deepEqual(effortsByModel[id], efforts);
+  }
+});
+
+test('override validation admits only a catalog pair and uses the instance auth mode', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-model-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, AGY_BIN: process.execPath, GEMINI_API_KEY: 'fixture' };
+  const validate = (model, effort) => validateOverride({ model, effort }, { root, env, execute: (_command, args, options) => {
+    assert.equal(args.at(-1), 'models');
+    assert.equal(JSON.parse(args[1]).modelProvider, 'gemini');
+    assert.equal(options.env.GEMINI_API_KEY, 'fixture');
+    return catalog(25);
+  } });
+  assert.equal(validate('gemini-4-neon', 'high'), true);
+  assert.equal(validate('gemini-pro-orchestrator', 'not_applicable'), true);
+  assert.equal(validate('gemini-4-carbon', 'xhigh').valid, false);
+  assert.equal(validate('gemini-pro-orchestrator', 'low').valid, false);
+  assert.equal(validate('gemini-4-neon', 'not_applicable').valid, false);
+});
+
+test('catalog failures return stable codes and a later read can recover', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-model-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, AGY_BIN: process.execPath };
+  for (const [failure, code] of [
+    [{ code: 'ENOENT' }, 'not_installed'],
+    [{ code: 1, stderr: 'Please sign in' }, 'not_logged_in'],
+    [{ signal: 'SIGKILL', killed: true }, 'timeout'],
+    [{ code: 1, stderr: 'internal error' }, 'command_failed'],
+  ]) {
+    await assert.rejects(loadModelCatalog(root, { env, execute: async () => { throw failure; } }), { code });
+  }
+  await assert.rejects(loadModelCatalog(root, { env, execute: async () => ({ stdout: '' }) }), { code: 'empty_catalog' });
+  const loaded = await loadModelCatalog(root, { env, execute: async () => ({ stdout: catalog(19) }) });
+  assert.ok(loaded.models.length);
+});
+
+test('stored defaults and overrides launch with a single complete model ID', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-model-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const launch = (config, id) => {
+    const args = buildArgs(config, { root, env: {} });
+    assert.equal(args[args.indexOf('--model') + 1], id);
+    assert.ok(!args.includes('--effort'));
+  };
+  modelConfig.write(root, 'model', 'gemini-4-neon', { effort: 'high' });
+  assert.deepEqual(modelConfig.read(root), { model: 'gemini-4-neon', effort: 'high' });
+  modelConfig.write(root, 'effort', 'low');
+  launch({ mode: 'default' }, 'gemini-4-neon-low');
+  launch({ mode: 'override', model: 'gemini-4-neon', effort: 'high' }, 'gemini-4-neon-high');
+  launch({ mode: 'override', model: 'gemini-pro-orchestrator', effort: 'not_applicable' }, 'gemini-pro-orchestrator');
+  modelConfig.write(root, 'model', 'gemini-pro-orchestrator', { effort: null });
+  assert.deepEqual(modelConfig.read(root), { model: 'gemini-pro-orchestrator', effort: null });
+  launch({ mode: 'default' }, 'gemini-pro-orchestrator');
+});

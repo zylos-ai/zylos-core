@@ -2,6 +2,8 @@
 
 Scope: Dashboard pages, detail drawers, rich conversation content, light and dark themes, and desktop and mobile interfaces.
 
+Runtime model selectors use the existing labeled controls and action row. For a model with no independent effort, omit the effort control. A catalog loading or failure state preserves the saved selection and uses an inline status with a localized Retry button on failure.
+
 [Approved] Howard has approved the following 22 design decisions as the basis for subsequent implementation and review. This revision updates the specification only; it does not mean the product migration is complete. Subsequent height changes adjust only height and alignment, preserving the approved segmented-control colors and existing interactions.
 
 [Current] Styles are based on `8c08d822`. The sections below record maintainable tokens and control families. The complete value snapshot in the PR #1254 description is baseline evidence and is not copied into this specification for every visual change.

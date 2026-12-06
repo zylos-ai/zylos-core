@@ -42,6 +42,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     checkAutonomous: 'optional',
     preAccept: 'optional',
     modelConfig: 'optional',
+    validateOverride: 'optional',
   }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({
     prepare: 'required',

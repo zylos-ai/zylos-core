@@ -103,10 +103,5 @@
     "file": "skills/dashboard/public/js/agent-fleet.js",
     "text": "const runtimes = tile.self.runtimes ?? ['claude', 'codex'].filter(runtime => accounts[runtime] != null);",
     "reason": "legacy: Reconstructs quota runtimes for older peers that do not report the runtimes field."
-  },
-  {
-    "file": "skills/dashboard/public/js/runtime-ui.js",
-    "text": "return meta.catalog_strict ?? (meta.runtime === 'codex');",
-    "reason": "legacy: Preserves strict catalog behavior for older fleet peers that do not return catalog_strict."
   }
 ]

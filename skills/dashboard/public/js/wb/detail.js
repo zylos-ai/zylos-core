@@ -1,5 +1,6 @@
 import { SUPPORTED_RUNTIMES } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
+import { visibleEffort } from '../runtime-ui.js';
 import { instantSeconds } from './api-time.js';
 import { listen, reconcileChildren } from './detail-update.js';
 import { element, fallbackName, icon, runtimeName } from './plain-text.js';
@@ -101,7 +102,7 @@ export function plainMeta(row, t = key => key, { now = Date.now(), locale } = {}
 /** Canonical detail metadata; CLI evidence never comes from overview list rows. */
 export function runtimeInfoText(info, t = key => key, { technical = false } = {}) {
   if (!info) return '';
-  const parts = [info.model, info.effort];
+  const parts = [info.model, visibleEffort(info.effort)];
   if (info.runningVersion) parts.push(t('wb.detail.runningCli', { version: info.runningVersion }));
   if (technical && info.installedVersion) parts.push(t('wb.detail.installedCli', { version: info.installedVersion }));
   if (technical && info.update) parts.push(t('wb.detail.cliUpdate', { version: info.update }));
@@ -220,7 +221,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     const meta = element(document, 'p', undefined, 'wb-detail-meta');
     if (getLevel() === 'technical') {
       meta.append(element(document, 'span', row.sessionGroup ?? 'origin', 'wb-mono'));
-      const rest = [row.live?.runId, formatStartedAt(row.createdAt, document.documentElement?.lang), ...(row.runtimeInfo ? [runtimeName(row.runtimeInfo.runtime)] : row.launchConfig ? [runtimeName(row.launchConfig.runtime), row.launchConfig.model, row.launchConfig.effort]
+      const rest = [row.live?.runId, formatStartedAt(row.createdAt, document.documentElement?.lang), ...(row.runtimeInfo ? [runtimeName(row.runtimeInfo.runtime)] : row.launchConfig ? [runtimeName(row.launchConfig.runtime), row.launchConfig.model, visibleEffort(row.launchConfig.effort)]
         : row.target?.reason === 'launch_config_unreadable' ? [runtimeName(row.target.runtime), t('wb.detail.launchConfigUnreadable')] : [])].filter(value => value != null);
       if (rest.length) meta.append(element(document, 'span', ' · ' + rest.join(' · ')));
     } else meta.textContent = plainMeta(row, t, { now: now(), locale: document.documentElement?.lang }) || platform;

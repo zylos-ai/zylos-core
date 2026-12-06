@@ -1,6 +1,7 @@
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
 import { element, icon, runtimeName } from './plain-text.js';
+import { catalogMessage, effortAfterModelChange, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
 
 export function responseError(value, fallback = 'request_failed') {
   const error = value?.error;
@@ -24,7 +25,7 @@ export function runningText(data, kind, t = key => key) {
   if (data?.running == null && kind === 'model' && data?.runtime !== data?.resolved?.runtime) return t('wb.config.otherRuntime');
   if (data?.running == null && data?.sessionMode === 'single' && data?.sessionGroup !== 'origin') {
     const resolved = data?.resolved;
-    const config = [runtimeName(resolved?.runtime), resolved?.model, resolved?.effort].filter(Boolean).join(' · ');
+    const config = [runtimeName(resolved?.runtime), resolved?.model, visibleEffort(resolved?.effort)].filter(Boolean).join(' · ');
     return t('wb.config.afterMulti', { config });
   }
   const running = data?.running;
@@ -51,7 +52,8 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
   const thresholdRequests = new Set();
   let confirming = false;
   async function loadThreshold(runtime, model) {
-    if (!model || !SUPPORTED_RUNTIMES.includes(runtime) || Number.isFinite(state.meta[runtime]?.model_thresholds?.[model])) return;
+    if (!model || !SUPPORTED_RUNTIMES.includes(runtime) || state.meta[runtime]?.combined_model_effort ||
+        Number.isFinite(state.meta[runtime]?.model_thresholds?.[model])) return;
     const id = runtime + ':' + model;
     if (thresholdRequests.has(id)) return;
     thresholdRequests.add(id);
@@ -63,11 +65,12 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     } catch { /* Keep the threshold explicitly unknown until the editor is opened again. */ }
   }
   // The editor accepts a typed model when the catalog is unavailable.
-  async function loadMeta(runtime) {
-    if (!SUPPORTED_RUNTIMES.includes(runtime) || runtime in state.meta) return state.meta[runtime];
+  async function loadMeta(runtime, { retry = false } = {}) {
+    if (!SUPPORTED_RUNTIMES.includes(runtime) || (runtime in state.meta && !retry)) return state.meta[runtime];
     state.meta[runtime] = undefined;
     let value = null;
-    try { value = await request('/api/instance/runtime-options?runtime=' + runtime); } catch {}
+    try { value = await request('/api/instance/runtime-options?runtime=' + runtime); }
+    catch { value = { models: [], catalog_error: { code: 'command_failed' } }; }
     if (!active()) return null;
     state.meta[runtime] = Array.isArray(value?.models) ? value : null;
     publish();
@@ -170,7 +173,7 @@ function rememberWrite(state, change, result) {
 export function configSummary(value) {
   const runtime = value?.runtime?.data?.resolved;
   if (!runtime) return '';
-  return [runtime.runtime, runtime.model, runtime.effort].filter(Boolean).join(' · ');
+  return [runtime.runtime, runtime.model, visibleEffort(runtime.effort)].filter(Boolean).join(' · ');
 }
 
 function modelChoices(meta, current) {
@@ -179,7 +182,8 @@ function modelChoices(meta, current) {
   return list;
 }
 export function effortChoices(meta, model, current) {
-  const listed = meta?.efforts_by_model?.[model] ?? meta?.efforts_by_model?.['*'];
+  const listed = modelEfforts(meta, model);
+  if (meta?.combined_model_effort) return listed ?? (visibleEffort(current) ? [current] : []);
   const list = listed?.length ? [...listed] : ['low', 'medium', 'high'];
   if (current && !list.includes(current)) list.push(current);
   return list;
@@ -240,7 +244,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const effortLabel = t('wb.term.effort');
   const pairLocked = locked || !supportsModelOverride || start == null;
   const draft = state.draft.modelRuntime === target ? state.draft : {};
-  const manualModel = start != null && supportsModelOverride && !meta?.models?.length;
+  const manualModel = start != null && supportsModelOverride && meta != null &&
+    !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
   const modelValue = draft.model ?? start?.model ?? '';
   const model = manualModel ? element(document, 'input') : select(modelLabel, [
     { value: '', label: t(start == null ? 'wb.unknown' : 'wb.config.followGlobal') },
@@ -252,17 +257,22 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     model.placeholder = t('wb.config.followGlobal');
     model.setAttribute('aria-label', modelLabel);
   }
-  model.disabled = pairLocked;
+  model.disabled = pairLocked || meta === undefined || Boolean(meta?.catalog_error);
   const modelId = () => model.value.trim() ? model.value : '';
   const effortOptions = (modelId, current) => [
     option('', t('wb.config.pickEffort')),
     ...(modelId ? effortChoices(meta, modelId, current).map(value => option(value)) : []),
   ];
   const effort = select(effortLabel, [], '');
+  const effortField = field(effortLabel, effort);
+  const noEffort = () => meta?.combined_model_effort && modelEfforts(meta, modelId())?.length === 0;
+  const effortValue = () => modelId() && noEffort() ? NO_MODEL_EFFORT : effort.value;
   const setEffort = value => {
-    effort.replaceChildren(...effortOptions(modelId(), value));
-    effort.value = value;
-    effort.disabled = pairLocked || !modelId();
+    const displayValue = visibleEffort(value) ?? '';
+    effort.replaceChildren(...effortOptions(modelId(), displayValue));
+    effort.value = displayValue;
+    effortField.hidden = Boolean(noEffort() || value === NO_MODEL_EFFORT);
+    effort.disabled = model.disabled || !modelId();
   };
   setEffort(draft.effort ?? start?.effort ?? '');
   if (ready && supportsModelOverride) void controller.loadMeta(target);
@@ -281,8 +291,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const edits = [];
     const selected = modelId();
     if (runtime.value !== savedRuntime) edits.push({ kind: 'runtime', value: runtime.value });
-    if (!pairLocked && (selected !== start.model || (selected && effort.value !== start.effort))) {
-      edits.push(selected ? { kind: 'model', runtime: target, model: selected, effort: effort.value }
+    if (!model.disabled && (selected !== start.model || (selected && effortValue() !== start.effort))) {
+      edits.push(selected ? { kind: 'model', runtime: target, model: selected, effort: effortValue() }
         : { kind: 'model', runtime: target, reset: true });
     }
     // Save the setting that can restart the group last. A model for an inactive
@@ -296,15 +306,15 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const edits = changes();
     save.disabled = locked || blocked || edits.length === 0 || !edits.every(validConfigChange);
   };
-  const rememberPair = () => { Object.assign(state.draft, { modelRuntime: target, model: modelId(), effort: effort.value }); };
+  const rememberPair = () => { Object.assign(state.draft, { modelRuntime: target, model: modelId(), effort: effortValue() }); };
   runtime.addEventListener('change', () => {
     state.draft = { runtime: runtime.value };
     controller.redraw();
   });
   model.addEventListener(manualModel ? 'input' : 'change', () => {
     const selected = modelId();
-    const kept = selected && effortChoices(meta, selected).includes(effort.value) ? effort.value : '';
-    setEffort(kept);
+    const saved = selected === start?.model ? visibleEffort(start.effort) ?? '' : '';
+    setEffort(effortAfterModelChange(selected ? effortChoices(meta, selected) : [], effort.value, saved));
     rememberPair(); showThreshold(); syncSave();
   });
   effort.addEventListener('change', () => { rememberPair(); syncSave(); });
@@ -319,7 +329,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const engineRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-engine');
   engineRow.append(field(runtimeLabel, runtime));
   const modelRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-model');
-  modelRow.append(field(modelLabel, model), field(effortLabel, effort));
+  modelRow.append(field(modelLabel, model), effortField);
   const actions = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-actions');
   actions.append(save, cancel);
   form.append(engineRow);
@@ -350,6 +360,17 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       await onRecheck();
     });
     note.append(hint, recheck);
+    form.append(note);
+  }
+  if (supportsModelOverride && meta?.catalog_error) {
+    const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      retry.disabled = true;
+      void controller.loadMeta(target, { retry: true });
+    });
+    const note = element(document, 'div', undefined, 'wb-action-row');
+    note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
     form.append(note);
   }
   form.append(modelRow, !supportsModelOverride

@@ -48,9 +48,14 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   let runtimeHold = null; // while set, the next `zylos runtime` answers only when this promise settles
   const savedRoot = process.env.ZYLOS_DIR;
   const savedCodexBin = process.env.CODEX_BIN;
+  const savedAgyBin = process.env.AGY_BIN;
   const codexBin = path.join(root, 'codex-fixture');
+  const agyBin = path.join(root, 'agy-fixture');
   fs.writeFileSync(codexBin, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  fs.writeFileSync(agyBin, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   process.env.CODEX_BIN = codexBin;
+  process.env.AGY_BIN = agyBin;
+  let agyCatalogReady = false;
   process.env.ZYLOS_DIR = root;
   const writeMode = next => { mode = next; clock += 3000; fs.writeFileSync(configFile, JSON.stringify({ session_mode: mode, runtime: 'claude' })); };
   writeMode('single');
@@ -81,6 +86,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     seedStore?.close();
     if (savedRoot === undefined) delete process.env.ZYLOS_DIR; else process.env.ZYLOS_DIR = savedRoot;
     if (savedCodexBin === undefined) delete process.env.CODEX_BIN; else process.env.CODEX_BIN = savedCodexBin;
+    if (savedAgyBin === undefined) delete process.env.AGY_BIN; else process.env.AGY_BIN = savedAgyBin;
     fs.rmSync(root, { recursive: true, force: true });
   });
   assert.ok(root.startsWith(process.env.TMPDIR + path.sep));
@@ -118,6 +124,12 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       queueMicrotask(() => tags ? callback(null, JSON.stringify(tags.map(name => ({ name }))), '')
         : callback(new Error('fixture tags unavailable'), '', ''));
       return { stdin: Object.assign(new EventEmitter(), { end() {} }) };
+    }
+    if (file === agyBin && args.at(-1) === 'models') {
+      if (agyCatalogReady) callback(null, 'gemini-4-neon-high\tGemini 4 Neon (High)\n', '');
+      else callback(Object.assign(new Error('fixture login required'), { code: 1,
+        stdout: '', stderr: 'Please sign in' }), '', 'Please sign in');
+      return new EventEmitter();
     }
     if (file === 'zylos' && args[0] === 'group' && args[1] === 'overrides') data = { baseline: { runtime: 'claude' }, runtime: [], model: [], runtimeTotal: 0, nextAfter: null };
     else if (file === 'zylos' && args[0] === 'group') data = { resolved: args[1] === 'runtime' ? { runtime: 'claude' } : { runtime: 'claude', mode: 'default' } };
@@ -534,6 +546,30 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     await request('/api/instance/resources?range=6h');
     const options = await request('/api/instance/runtime-options?runtime=claude');
     for (const field of ['running_model', 'running_effort']) assert.equal(Object.hasOwn(options, field), false);
+    if (next === 'single') {
+      // Runtime options and instance projection. Run for runtime-catalog or
+      // instance payload changes; skip for unrelated UI-only changes.
+      const saved = fs.readFileSync(configFile, 'utf8');
+      fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(saved), agy_session_model: 'gemini-4-neon-high' }));
+      try {
+        const catalogCalls = () => cliCalls.filter(([file, ...args]) => file === agyBin && args.at(-1) === 'models').length;
+        const before = catalogCalls();
+        assert.equal((await request('/api/instance')).defaults.agy.model, 'gemini-4-neon');
+        assert.equal(catalogCalls(), before);
+        const failed = await request('/api/instance/runtime-options?runtime=agy');
+        assert.equal(failed.catalog_error.code, 'not_logged_in');
+        assert.equal(failed.combined_model_effort, true);
+        assert.equal(failed.current_model, 'gemini-4-neon');
+        assert.equal(failed.current_effort, 'high');
+        agyCatalogReady = true;
+        const retried = await request('/api/instance/runtime-options?runtime=agy');
+        assert.equal(retried.catalog_error, null);
+        assert.deepEqual(retried.efforts_by_model['gemini-4-neon'], ['high']);
+        assert.equal(catalogCalls(), before + 2);
+      } finally {
+        fs.writeFileSync(configFile, saved);
+      }
+    }
     const counts = await request('/api/groups/counts'), running = await request('/api/groups?side=running');
     assert.equal(running.items.some(row => row.state.kind === 'offline'), false);
     assert.equal(JSON.stringify(counts).includes('offline-'), false);
