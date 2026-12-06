@@ -134,8 +134,20 @@ export function renderHostAccounts(section, accounts, { document = section.owner
   // Each keyed entry is a display:contents row, preserving the existing two-column grid.
   const refresh = (value, at = Date.now(), order = accountOrder) => {
     const runtimes = order ?? accountRuntimes({ instance: { accounts: value } });
-    const entries = runtimes.map(runtime => [runtime, { runtime, usage: value?.[runtime], reset: quotaReset(value?.[runtime], t, at) }])
-      .filter(([, item]) => item.reset);
+    const entries = runtimes.flatMap(runtime => {
+      const account = value?.[runtime];
+      if (account?.pools) return account.pools.flatMap(pool => ['five_hour', 'seven_day'].map(window => [
+        `${runtime}/${pool.id}/${window}`, {
+          label: `${runtimeName(runtime)} · ${pool.label}`,
+          usage: { ...pool[window], live: account.live, recordedAt: account.recordedAt },
+          reset: quotaReset(pool[window], t, at),
+          fiveHour: window === 'five_hour',
+          pooled: true,
+        },
+      ]));
+      const reset = quotaReset(account, t, at);
+      return reset ? [[runtime, { label: runtimeName(runtime), usage: account, reset }]] : [];
+    });
     section.hidden = entries.length === 0;
     rows = keyedRows(grid, entries, rows, () => {
       const node = element(document, 'div'); node.style.display = 'contents';
@@ -145,18 +157,22 @@ export function renderHostAccounts(section, accounts, { document = section.owner
       const gap = document.createTextNode('');
       resetLine.append(duration, gap, time);
       detail.append(remaining, resetLine, recorded); node.append(label, detail);
-      return { node, label, remaining, duration, gap, time, recorded };
-    }, (item, { runtime, usage, reset }) => {
-      setText(item.label, runtimeName(runtime));
-      const pct = remainingQuotaPercent(accountUsedPercent(usage));
-      setText(item.remaining, pct == null ? t('wb.quotaUnknown') : t('wb.quotaRemaining', { pct: Math.round(pct) }));
+      return { node, label, remaining, resetLine, duration, gap, time, recorded };
+    }, (item, { label, usage, reset, fiveHour, pooled }) => {
+      setText(item.label, label);
+      const pct = pooled && !reset ? null : remainingQuotaPercent(accountUsedPercent(usage));
+      const remainingKey = fiveHour ? 'wb.quotaFiveHourRemaining' : 'wb.quotaRemaining';
+      const unknownKey = fiveHour ? 'wb.quotaFiveHourUnknown' : 'wb.quotaWeeklyUnknown';
+      setText(item.remaining, pct == null ? t(pooled ? unknownKey : 'wb.quotaUnknown') : t(remainingKey, { pct: Math.round(pct) }));
+      item.resetLine.hidden = !reset;
+      item.recorded.hidden = !reset || usage.live !== false;
+      if (!reset) return;
       // Keep the localized opening/closing parentheses with the formatted time.
       const timeStart = reset.text.indexOf(reset.time) - 1;
       const prefix = reset.text.slice(0, timeStart);
       setText(item.duration, prefix.trimEnd());
       setText(item.gap, prefix.slice(prefix.trimEnd().length));
       setText(item.time, reset.text.slice(timeStart));
-      item.recorded.hidden = usage.live !== false;
       if (usage.live === false) {
         const time = quotaRecordedTime(usage, at);
         setText(item.recorded, t(time ? 'wb.quotaResetRecorded' : 'wb.quotaResetRecordedUnknown', { time }));

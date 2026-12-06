@@ -18,6 +18,18 @@ const suffix = new RegExp(`^(.+)-(${efforts.join('|')})$`);
 const key = 'agy_session_model';
 const configFile = root => path.join(root, '.zylos/config.json');
 
+const orchestratorIds = new Map([
+  ['orchestrator-neon', 'gemini-pro-orchestrator-neon'],
+  ['orchestrator-carbon', 'gemini-pro-orchestrator'],
+  ['orchestrator-argon', 'gemini-pro-orchestrator-argon'],
+]);
+
+export function observedModelId(label) {
+  if (typeof label !== 'string') return null;
+  const normalized = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
+  return orchestratorIds.get(normalized) ?? normalized;
+}
+
 export function splitModel(id) {
   if (typeof id !== 'string' || !id) return { model: null, effort: null };
   const match = suffix.exec(id);

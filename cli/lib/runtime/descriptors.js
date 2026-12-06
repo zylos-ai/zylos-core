@@ -24,7 +24,7 @@ export const RUNTIME_DESCRIPTORS = Object.freeze([
     installPolicy: 'whenUsed',
     capabilities: {
       modelOverride: 'supported',
-      accountQuota: 'unsupported',
+      accountQuota: 'supported',
       usage: 'supported',
       hookHealth: 'supported',
     },

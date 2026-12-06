@@ -1,15 +1,15 @@
-import { usage } from './usage.js';
 import { dream } from './dream.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
 import { context } from './context.js';
+import { usage } from './usage.js';
 import { busy } from './busy.js';
 import { hooks } from './hooks.js';
 import { instructions } from './instructions.js';
 import { input } from './input.js';
 import { sessionSwitch } from './switch.js';
 import { prepare, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags } from './launch.js';
-import { install, probeVersion, installNotice, agyCliEnv } from './install.js';
+import { install, probeVersion, installNotice, agyCliEnv, versionSource } from './install.js';
 import { UNSUPPORTED } from '../contract.js';
 import { createIdentity } from '../shared/identity.js';
 import { createUpgradeCli } from '../shared/upgrade-cli.js';
@@ -29,7 +29,7 @@ export default Object.freeze({
     install: options => install(identity, options),
     installNotice,
     upgradeCli: createUpgradeCli({ id, identity, timeoutMs: 300000, killSignal: 'SIGKILL', prepareEnv: agyCliEnv, timeoutIsOutcome: true }),
-    latestVersion: UNSUPPORTED,
+    latestVersion: versionSource() ?? UNSUPPORTED,
     installsToLocalBin: true,
     dailyUpgradePrompt: UNSUPPORTED,
     uninstall: UNSUPPORTED,

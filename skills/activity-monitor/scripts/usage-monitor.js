@@ -51,25 +51,26 @@ export class UsageMonitor {
 
   async runMonitor({ currentTime }) {
     const limits = await (this.options.readAccountUsage ?? readAccountUsage)(this.runtimeId);
+    const pools = limits?.pools?.map(pool => ({ id: pool.id, label: pool.label, usage: normalizeAccountUsage(pool) }));
     const snapshot = normalizeAccountUsage(limits);
     this.latestSample = snapshot;
     this.latestUsageState = null;
     const source = 'account_sampler';
-    if (!snapshot) {
+    if (!snapshot && !pools?.some(pool => pool.usage)) {
       this.options.log(`Usage monitor (${this.runtimeId}): no eligible account sample`);
       this.lastUsageCheckAt = currentTime;
       return true;
     }
 
     const usage = {
-      session: snapshot.sessionPercent,
-      sessionResets: snapshot.sessionResets,
-      weeklyAll: snapshot.weeklyAllPercent,
-      weeklyAllResets: snapshot.weeklyAllResets,
-      weeklySonnet: snapshot.weeklySonnetPercent,
-      weeklySonnetResets: snapshot.weeklySonnetResets,
-      fiveHour: snapshot.fiveHourPercent,
-      fiveHourResets: snapshot.fiveHourResets
+      session: snapshot?.sessionPercent,
+      sessionResets: snapshot?.sessionResets,
+      weeklyAll: snapshot?.weeklyAllPercent,
+      weeklyAllResets: snapshot?.weeklyAllResets,
+      weeklySonnet: snapshot?.weeklySonnetPercent,
+      weeklySonnetResets: snapshot?.weeklySonnetResets,
+      fiveHour: snapshot?.fiveHourPercent,
+      fiveHourResets: snapshot?.fiveHourResets
     };
     const now = new Date().toISOString();
     const tierMetric = usage.weeklyAll ?? usage.fiveHour;
@@ -83,7 +84,8 @@ export class UsageMonitor {
       weeklySonnet: { percent: usage.weeklySonnet, resets: usage.weeklySonnetResets },
       fiveHour: { percent: usage.fiveHour, resets: usage.fiveHourResets },
       tier,
-      statusShape: source
+      statusShape: source,
+      ...(pools ? { pools } : {}),
     };
 
     this.options.log(
@@ -116,6 +118,35 @@ export class UsageMonitor {
       this.options.log(`Usage alert (${this.runtimeId}): no usage state available`);
       writeCheckedState();
       return true;
+    }
+
+    if (state.pools) {
+      const poolStates = { ...alertState?.pools };
+      let allSent = true;
+      for (const { id, label, usage } of state.pools) {
+        if (!usage) continue;
+        const tier = this.getUsageTier(Math.max(usage.weeklyAllPercent ?? 0, usage.fiveHourPercent ?? 0));
+        const previous = poolStates[id] ?? {};
+        const prevTime = Date.parse(previous.lastNotifiedAt) / 1000 || 0;
+        if (tier !== 'ok' && (tierRank(tier) > tierRank(previous.lastNotifiedTier) ||
+            currentTime - prevTime >= this.options.notifyCooldownSec)) {
+          const windows = [
+            ['5-hour', usage.fiveHourPercent, usage.fiveHourResets],
+            ['Weekly', usage.weeklyAllPercent, usage.weeklyAllResets],
+          ].filter(([, percent]) => percent != null);
+          const message = [`Usage ${tier} (${label})`, ...windows.map(([name, percent, reset]) =>
+            `${name}: ${Math.round(percent)}% used${reset ? ` (resets ${new Date(reset * 1000).toISOString()})` : ''}`)].join('\n');
+          if (await this.sendNotification(message)) {
+            poolStates[id] = { ...previous, lastNotifiedTier: tier, lastNotifiedAt: checkedAt, lastObservedTier: tier };
+          } else {
+            allSent = false;
+          }
+        } else {
+          poolStates[id] = { ...previous, lastObservedTier: tier };
+        }
+      }
+      writeCheckedState({ pools: poolStates, ...(!allSent ? { lastCheckedAt: alertState?.lastCheckedAt ?? null } : {}) });
+      return allSent;
     }
 
     const weekly = state.weeklyAll?.percent;
