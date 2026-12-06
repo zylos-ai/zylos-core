@@ -29,10 +29,10 @@ const FAILURE_STATUSES = new Map([
     'deletion_in_progress', 'request_conflict', 'not_multi', 'fence_conflict', 'restart_all_pending',
     'run_changed', 'other_fence', 'deletion_preview_stale', 'deletion_ownership_mismatch', 'draft_became_active']],
   [500, ['internal_error', 'db_write_failed', 'config_store_failed', 'credential_save_failed', 'set_failed']],
-  [502, ['result_unknown', 'no_reply', 'scheduler_cli_failed', 'group_delete_result_unknown', 'instance_root_mismatch', 'upgrade_failed', 'wake_failed', 'restart_failed']],
+  [502, ['result_unknown', 'no_reply', 'scheduler_cli_failed', 'group_delete_result_unknown', 'instance_root_mismatch', 'upgrade_failed', 'runtime_upgrade_failed', 'wake_failed', 'restart_failed']],
   [503, ['instructions_unavailable', 'runtime_setup_incomplete', 'connect_failed', 'service_discovery_unavailable', 'group_delete_supervisor_unavailable', 'unknown_model_capabilities', 'config_unreadable', 'requests_unreadable',
     'identity_unavailable', 'dependency_unavailable', 'entry_not_open', 'not_ready', 'snapshot_unavailable', 'start_admission_closed', 'control_target_required']],
-  [504, ['deadline_exceeded', 'timeout']],
+  [504, ['deadline_exceeded', 'timeout', 'runtime_upgrade_timeout']],
 ].flatMap(([status, codes]) => codes.map(code => [code, status])));
 
 function failureStatus(code) {
