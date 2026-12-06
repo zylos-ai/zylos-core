@@ -1,7 +1,7 @@
 {
   "actions.next_start": "已保存，下次会话启动时生效。",
-  "actions.upgrade_restart_detail_failed": "无法读取会话详情（{reason}）。",
-  "actions.upgrade_restart_runtime_changed": "此会话已在使用其他引擎。",
+  "actions.upgrade_restart_detail_failed": "无法读取会话详情：{reason}",
+  "actions.upgrade_restart_runtime_changed": "此会话已改用其他引擎",
   "app.title": "Zylos Dashboard",
   "tab.overview": "总览",
   "tab.memory": "记忆",

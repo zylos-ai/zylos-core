@@ -1,7 +1,7 @@
 {
   "actions.next_start": "Saved. Takes effect the next time the session starts.",
-  "actions.upgrade_restart_detail_failed": "Could not read the session details ({reason}).",
-  "actions.upgrade_restart_runtime_changed": "The session is running a different engine.",
+  "actions.upgrade_restart_detail_failed": "could not read the session details: {reason}",
+  "actions.upgrade_restart_runtime_changed": "the session now uses a different engine",
   "app.title": "Zylos Dashboard",
   "tab.overview": "Overview",
   "tab.memory": "Memory",
