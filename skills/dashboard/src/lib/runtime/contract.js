@@ -10,6 +10,7 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     eventDriven: 'required',
     sourceHealth: 'required',
     discover: 'optional',
+    resolveTranscript: 'optional',
     onRegistered: 'optional',
     currentTranscript: 'optional',
     ownedFiles: 'required',

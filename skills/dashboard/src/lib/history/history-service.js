@@ -117,7 +117,7 @@ export class HistoryService {
     this.scopedParsers = new Map();
     this.runtime = config.runtime || DEFAULT_RUNTIME;
     const Parser = parserForRuntime(this.runtime);
-    this.parser = parser || new Parser({ zylosDir: config.zylosDir, store, stateEngine });
+    this.parser = parser || new Parser({ zylosDir: config.zylosDir, homeDir: config.homeDir, store, stateEngine });
     this.redactor = redactor || createRedactor({ zylosDir: config.zylosDir, allowlist: config.history?.redactionAllowlist || [] });
   }
 
@@ -304,7 +304,7 @@ export class HistoryService {
     } else if (!cached || cached.revision !== scope.revision || cached.currentSessionId !== scope.currentSessionId || cached.discovery !== discovery
         || (route === 'sessions' && !pending)) {
       const Parser = parserForRuntime(scope.runtime);
-      const parser = new Parser({ ...scope, zylosDir: this.config.zylosDir, store: this.store, indexCache: this.parser.indexCache });
+      const parser = new Parser({ ...scope, zylosDir: this.config.zylosDir, homeDir: this.config.homeDir, store: this.store, indexCache: this.parser.indexCache });
       if (cached?.parser) {
         parser.metadataCache = cached.parser.metadataCache;
         if (parser.metadataLoads) parser.metadataLoads = cached.parser.metadataLoads;

@@ -1,3 +1,4 @@
+import { usage } from './usage.js';
 import { dream } from './dream.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
@@ -43,7 +44,7 @@ export default Object.freeze({
   input,
   busy,
   context,
-  usage: UNSUPPORTED,
+  usage,
   switch: sessionSwitch,
   hooks,
 });

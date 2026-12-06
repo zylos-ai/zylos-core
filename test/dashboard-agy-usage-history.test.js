@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { getDashboardRuntime } from '../skills/dashboard/src/lib/runtime/index.js';
+import { Store } from '../skills/dashboard/src/lib/store.js';
+import { HistoryService } from '../skills/dashboard/src/lib/history/history-service.js';
+import { UsageTranscripts } from '../skills/dashboard/src/lib/collectors/usage-transcripts.js';
+import { usagePricing, usageSummary } from '../skills/dashboard/src/lib/workbench/usage-api.js';
+import { transcript } from '../cli/lib/runtime/agy/usage.js';
+
+const runtime = 'agy';
+const sessionId = 'native-session';
+const sessionGroup = 'dashboard:private';
+const model = 'gemini-4-neon-high';
+const now = new Date('2026-12-07T00:00:00Z');
+const sample = new URL('./fixtures/agy/transcript.jsonl', import.meta.url);
+
+function setup(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-dashboard-')));
+  const homeDir = path.join(root, 'home');
+  const file = transcript.pathForSession({ home: homeDir }, sessionId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.copyFileSync(sample, file);
+  const full = path.join(path.dirname(file), 'transcript_full.jsonl');
+  fs.copyFileSync(sample, full);
+  const store = new Store(path.join(root, 'dashboard.db'));
+  t.after(() => {
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const stamp = '2026-12-06T15:33:00.000Z';
+  store.insertEvent({
+    id: 'start', ingest_id: 'start', timestamp: stamp, source: 'core-log',
+    runtime, session_id: sessionId, session_group: sessionGroup, run_id: 'run',
+    event_type: 'session_start', category: 'session', metadata: { transcript_path: full },
+  });
+  return { file, full, store, homeDir, zylosDir: root };
+}
+
+// Private fixture files and SQLite only. Run when discovery, usage metrics or
+// pricing change. Skip for UI-only changes. No child processes or network.
+test('native planner steps keep split token counts and do not charge twice on replay', async t => {
+  const { collector } = await getDashboardRuntime(runtime);
+  for (const configured of [false, true]) {
+    const { file, full, store, ...dirs } = setup(t);
+    const config = { ...dirs, runtimeModelPrices: { [runtime]: configured ? {
+      [model]: { input: 2, output: 8, cacheRead: 0.5, cacheCreation: 0 },
+    } : {} } };
+    const transcripts = new UsageTranscripts(store, config, { collectors: { [runtime]: collector }, now: () => +now });
+    const instance = collector.create(store, config, { transcripts });
+    assert.equal(await instance.collect(), 2);
+    assert.equal(store.getUsageTranscript(full), null);
+    assert.equal(store.getUsageTranscript(file).byte_offset, fs.statSync(file).size);
+    store.updateUsageTranscript(file, { byte_offset: 0, now: now.toISOString() });
+    assert.equal(await instance.collect(), 0);
+
+    const { sevenDay: { byRuntime } } = usageSummary(store, { now, tz: 'Asia/Singapore', group: sessionGroup });
+    const counts = byRuntime[runtime];
+    assert.equal(counts.inputTokens, 111659);
+    assert.equal(counts.cacheReadTokens, 106160);
+    assert.equal(counts.outputTokens, 902);
+    const pricing = usagePricing(store, { now, tz: 'Asia/Singapore' });
+    if (configured) {
+      assert.equal(pricing.unmatched.length, 0);
+      assert.equal(pricing.models.length, 1);
+      assert.equal(pricing.models[0].model, model);
+      assert.ok(Math.abs(pricing.models[0].cost - 0.071294) < 1e-12);
+    } else {
+      assert.equal(pricing.models.length, 0);
+      assert.deepEqual(pricing.unmatched, [{ runtime, model, tokens: 112561 }]);
+    }
+  }
+});
+
+// History HTTP handler with in-process response and private SQLite. Run when
+// history routing, scope or transcript projection changes. Skip pricing-only
+// edits. No listening sockets, service processes or live instance directories.
+test('native history projects conversation text within its group and excludes thinking', async t => {
+  const { file, store, homeDir, zylosDir } = setup(t);
+  const records = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  records[0].thinking = 'private_thinking_fixture';
+  records[0].content = 'answer zylos_st_synthetic_sensitive_fixture_abcdefghijk';
+  const toolStep = fs.readFileSync(new URL('./fixtures/agy/tool-step.jsonl', import.meta.url), 'utf8');
+  fs.writeFileSync(file, toolStep + records.map(record => JSON.stringify(record)).join('\n') + '\n');
+  const service = new HistoryService({
+    config: { runtime, homeDir, zylosDir }, store, readGroupKey: async () => {},
+  });
+  t.after(() => service.close());
+
+  async function request(route, query) {
+    const url = new URL(`http://localhost/api/observer/history/${route}?${new URLSearchParams(query)}`);
+    let status;
+    let body;
+    await service.handle({ method: 'GET' }, {
+      apiPath: url.pathname, writeHead(code) { status = code; }, end(text) { body = text; },
+    }, url);
+    return { status, body: JSON.parse(body) };
+  }
+  const scope = { session_group: sessionGroup, session: sessionId };
+  const listing = await request('sessions', { session_group: sessionGroup });
+  assert.equal(listing.status, 200);
+  assert.deepEqual(listing.body.items.map(item => item.id), [sessionId]);
+  const entries = await request('entries', { ...scope, internal: 'true' });
+  assert.equal(entries.status, 200);
+  assert.deepEqual(entries.body.items.map(item => item.kind), ['tool', 'text', 'inbound', 'text']);
+  const [tool, first] = entries.body.items;
+  assert.equal(tool.name, 'run_command');
+  assert.equal(JSON.parse(tool.fields.input.preview).WaitMsBeforeAsync, '5000');
+  const content = await request('content', { ...scope, entry: first.id, field: 'body' });
+  assert.equal(content.status, 200);
+  assert.match(content.body.text, /answer/);
+  assert.doesNotMatch(content.body.text, /synthetic_sensitive_fixture|private_thinking_fixture/);
+  assert.doesNotMatch(JSON.stringify(entries.body), /synthetic_sensitive_fixture|private_thinking_fixture/);
+  assert.equal((await request('entries', { ...scope, session_group: 'origin' })).status, 404);
+});
+
+// Private fixture files and SQLite only. Run when transcript cursor lifecycle
+// changes. Skip history, pricing and UI-only changes. No processes or network.
+test('a finished native transcript resumes collection when its conversation appends', async t => {
+  const { file, store, ...config } = setup(t);
+  const { collector } = await getDashboardRuntime(runtime);
+  let time = +now;
+  const transcripts = new UsageTranscripts(store, config, { collectors: { [runtime]: collector }, now: () => time });
+  const instance = collector.create(store, config, { transcripts });
+  assert.equal(await instance.collect(), 2);
+  store.updateUsageTranscript(file, { status: 'finished', now: now.toISOString() });
+  fs.appendFileSync(file, fs.readFileSync(new URL('./fixtures/agy/tool-step.jsonl', import.meta.url)));
+  time += 60_000;
+  assert.equal(await instance.collect(), 1);
+  assert.equal(store.getUsageTranscript(file).byte_offset, fs.statSync(file).size);
+});
