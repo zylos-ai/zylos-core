@@ -7,10 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-07
+
+Dashboard can install and configure Antigravity, show its usage and conversation history, and
+display readable activity as it works. Runtime and component upgrades handle service restarts
+and failures more consistently.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container. The runtime image is unchanged.
+- Dashboard migrates its database from schema 31 to 32 to store Antigravity usage (#1809).
+  To return to 1.0.3 after migration, restore the pre-upgrade Dashboard database together with
+  the 1.0.3 installation.
+
+### Added
+- **Antigravity in Dashboard.** Install the CLI from Settings (#1805), choose a model and effort
+  (#1806), and see subscription quota pools, the CLI version and context usage (#1807).
+  Dashboard also shows transcript usage, billing and conversation history (#1809), and names
+  file, search and command operations in live activity (#1808).
+- **Runtime upgrades.** The CLI restarts sessions using the runtime being upgraded (#1801).
+  Dashboard uses the same Core upgrade path (#1800).
+- **Component lifecycle hooks.** Upgrades run the installed component's pre-upgrade hook (#1788).
+  Upgrade and rollback hooks run after the relevant service has stopped (#1803).
+- **Component installation.** The CLI can display a component's next steps after installation (#1200).
+- **Hosted channel history.** The hosting Dashboard conversation displays hosted channel
+  messages as read-only history (#1795, #1798).
+- **Credential handoff guidance.** Agent instructions direct credential exchange through
+  a one-time handoff (#1793).
+
+### Changed
+- **Uninstall retains data by default.** Only `--purge` requests data removal (#1785).
+
 ### Fixed
-- **Component upgrade restarts an errored service**: `zylos upgrade <component>` now treats a service
-  that PM2 had marked errored before the upgrade as running, so it is restarted after the upgrade and
-  on rollback. A service the user stopped stays stopped.
+- **Component upgrades restart an errored service.** A service PM2 had marked errored before
+  upgrade is restarted after upgrade and on rollback. A service the user stopped stays stopped (#1790).
+- **Claude context percentage** uses the reported context token counts (#1794).
+- **Conversation history** checks that a trailing reply route matches the record's trusted route
+  before reusing it (#1786).
+- **Codex rate limits** are detected from the latest turn on screen (#1791).
+- **Model service errors** are distinguished from an agent that has stopped responding (#1802).
 
 ## [1.0.3] - 2026-12-05
 
