@@ -19,7 +19,7 @@ export function currentOutageNotice(state, identity, quota, now = Date.now()) {
   const snapshot = sanitizeHealthQuota(annotation.snapshot, { identity, nowMs: annotation.snapshot.observed_at });
   if (!snapshot || snapshot.observed_at < observed || snapshot.observed_at > now) return fallback;
   const notice = classifyHealthNotice({ ...identity, received_at: snapshot.observed_at,
-    error: 'rate_limit', quota: snapshot }, now);
+    error: 'rate_limit', quota_pool: state.hook_failure.quota_pool, quota: snapshot }, now);
   // A non-full or expired snapshot cannot supply a reset. Preserve the original
   // text classification instead of inferring recovery or a different failure.
   return { annotation, notice: notice.reason === 'rate_limit_unclassified' ? state.notice : notice };

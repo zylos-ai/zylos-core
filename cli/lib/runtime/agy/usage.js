@@ -9,6 +9,14 @@ const pools = [
 ];
 const windows = ['five_hour', 'seven_day'];
 
+export function quotaPoolForModel(model) {
+  if (typeof model !== 'string') return null;
+  const id = model.toLowerCase();
+  if (/^gemini-\d[\w.-]*$/.test(id) && !id.includes('orchestrator')) return pools[0].id;
+  if (/^(?:claude-(?:opus|sonnet|haiku)-\d|gpt-\d)[\w.-]*$/.test(id)) return pools[1].id;
+  return null;
+}
+
 export function normalizeQuotaBuckets(quota) {
   const buckets = {};
   for (const pool of pools) {

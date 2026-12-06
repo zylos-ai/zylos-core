@@ -17,6 +17,7 @@ export function sanitizeHealthEvent(raw, fallbackId) {
   const event = Object.fromEntries(['schema_version','event_id','source','runtime','session_id','prompt_id','event','received_at','claude_pid'].map(key => [key,raw[key]]));
   event.error = raw.event === 'stop_failure' ? (HOOK_ERRORS.has(raw.error) ? raw.error : 'unknown') : null;
   if (event.event === 'stop_failure') {
+    if (event.error === 'rate_limit' && id(raw.quota_pool)) event.quota_pool = raw.quota_pool;
     const match = sanitizeNoticeMatch(raw.notice_match);
     if (match) event.notice_match = match;
   }
@@ -74,11 +75,12 @@ export function reduceHealthEvidence(state, event, { identity, now, quota = null
   const authFailure = event.error === 'authentication_failed' && authConfirmed && !modelAccessFailure;
   const error = event.error === 'authentication_failed' && !authFailure
     ? (modelAccessFailure ? 'model_not_found' : 'unknown') : event.error;
-  const notice = classifyHealthNotice({ ...event, error }, now);
+  const notice = classifyHealthNotice({ ...event, error, ...(event.quota_pool ? { quota } : {}) }, now);
   const classification = notice.eligible ? notice.reason : error;
   const health = error === 'rate_limit' ? 'rate_limited' : authFailure ? 'auth_failed' : null;
   if (!health) return { state: next, status: 'processed', notice, reason: classification === 'unknown' ? 'unmapped_error' : classification };
   return { state: { ...next, health, reason: classification, notice, source: 'hook', hook_ok:false, hook_pid:event.claude_pid, hook_prompt: event.prompt_id, evidence_id: event.event_id,
-    hook_failure:{event_id:event.event_id,error:event.error,observed_at:event.received_at},
+    hook_failure:{event_id:event.event_id,error:event.error,observed_at:event.received_at,
+      ...(event.quota_pool ? { quota_pool: event.quota_pool } : {})},
     episode: next.health === 'ok' ? next.episode+1 : next.episode }, status: 'processed', notice, reason: 'hook_failure' };
 }

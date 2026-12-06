@@ -17,7 +17,8 @@ export function classifyHealthNotice(event, now = Date.now()) {
   // meaning of an older failure; resets must still be future at consumption.
   const snapshot = sanitizeHealthQuota(event.quota, { identity: event, nowMs: event.received_at });
   const limits = snapshot?.rate_limits;
-  const full = (limits?.pools ?? [limits]).flatMap(pool => ['five_hour', 'seven_day'].flatMap(name => {
+  const pools = limits?.pools ? limits.pools.filter(pool => pool.id === event.quota_pool) : [limits];
+  const full = pools.flatMap(pool => ['five_hour', 'seven_day'].flatMap(name => {
     const window = pool?.[name];
     return window?.used_percentage === 100 && (window.resets_at === undefined || window.resets_at * 1000 > now)
       ? [{ name, reset: window.resets_at, pool: pool.label }] : [];
