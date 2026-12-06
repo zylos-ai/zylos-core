@@ -1,6 +1,7 @@
 import { loadCoreModule } from '../../core-modules.js';
 import { UNSUPPORTED } from '../contract.js';
 import { matchesObservation } from './observation.js';
+import activityVocabulary from './activity-vocabulary.js';
 
 const { loadModelCatalog } = await loadCoreModule('runtime/agy/models.js');
 
@@ -9,7 +10,7 @@ export default Object.freeze({
   collector: UNSUPPORTED,
   history: UNSUPPORTED,
   pricing: UNSUPPORTED,
-  activityVocabulary: UNSUPPORTED,
+  activityVocabulary,
   modelCatalog: Object.freeze({
     models: () => [],
     effortsFor: () => null,

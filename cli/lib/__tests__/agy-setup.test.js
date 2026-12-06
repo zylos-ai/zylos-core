@@ -37,7 +37,7 @@ test('Antigravity setup merges user settings, hooks, MCP servers and onboarding 
   assert.equal(hooks.zylos.PreToolUse[0].hooks[0].timeout, 5);
   assert.match(hooks.zylos.PreToolUse[0].hooks[0].command, /agy-tool-guard\.js'$/);
   for (const event of ['PreToolUse', 'PostToolUse']) {
-    const tool = hooks.zylos[event].find(group => group.matcher === '^run_command$');
+    const tool = hooks.zylos[event].find(group => new RegExp(group.matcher).test('run_command'));
     assert.equal(tool.hooks.length, 1);
     assert.equal(tool.hooks[0].timeout, 10);
     assert.ok(tool.hooks[0].command.endsWith(`agy-hooks.js' ${event}`));

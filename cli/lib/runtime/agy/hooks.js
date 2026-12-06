@@ -8,7 +8,6 @@ import { runDirFromEnv } from '../../session-group-paths.js';
 import { UNSUPPORTED } from '../contract.js';
 import { readLaunchDotenv } from '../session-command.js';
 import { buildKickPrompt } from '../kick-prompt.js';
-import { selectToolInput } from '../shared/tool-input.js';
 import { sessionSwitch } from './switch.js';
 
 function objectFile(file) {
@@ -26,6 +25,30 @@ function objectFile(file) {
 }
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Native tools whose start and end become activity steps, each with the arguments kept from its call. Names and
+ * argument keys are those of the native CLI (1.5.25): its built-in tool set and argument schemas, and its own
+ * transcript labels, which name a file tool's target from Path, AbsolutePath or TargetFile. Only what a step shows
+ * is kept: the command, the file a tool acts on, or the search text.
+ */
+const fileTarget = args => {
+  const file = [args.Path, args.AbsolutePath, args.TargetFile].find(value => typeof value === 'string' && value);
+  return file ? { file_path: file } : {};
+};
+const ACTIVITY_TOOLS = Object.freeze({
+  run_command: args => Object.fromEntries(['CommandLine', 'Cwd'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]])),
+  read_file: fileTarget,
+  edit_file: fileTarget,
+  write_file: fileTarget,
+  search_web: args => typeof args.query === 'string' && args.query ? { query: args.query } : {},
+});
+const ACTIVITY_MATCHER = `^(?:${Object.keys(ACTIVITY_TOOLS).join('|')})$`;
+
+function agyToolInput(tool, args) {
+  if (!Object.hasOwn(ACTIVITY_TOOLS, tool) || !args || typeof args !== 'object' || Array.isArray(args)) return undefined;
+  return ACTIVITY_TOOLS[tool](args);
+}
 
 export function agyConfigurationPaths(home = os.homedir()) {
   const gemini = path.join(home, '.gemini');
@@ -79,9 +102,9 @@ export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRu
       PreToolUse: [
         { matcher: '^ask_question$', hooks: [{ type: 'command',
           command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/agy-tool-guard.js'))}`, timeout: 5 }] },
-        { matcher: '^run_command$', hooks: [{ type: 'command', command: command('PreToolUse'), timeout: 10 }] },
+        { matcher: ACTIVITY_MATCHER, hooks: [{ type: 'command', command: command('PreToolUse'), timeout: 10 }] },
       ],
-      PostToolUse: [{ matcher: '^run_command$', hooks: [{ type: 'command', command: command('PostToolUse'), timeout: 10 }] }],
+      PostToolUse: [{ matcher: ACTIVITY_MATCHER, hooks: [{ type: 'command', command: command('PostToolUse'), timeout: 10 }] }],
     } },
     mcp,
     onboarding: { ...current.onboarding, consumerOnboardingComplete: true, onboardingComplete: true },
@@ -126,10 +149,12 @@ function normalizeAgyHook(payload, eventName) {
   const session = payload.conversationId;
   if (!nativeEvents.has(event) || typeof session !== 'string' || !session) return null;
   if (event === 'PreToolUse' || event === 'PostToolUse') {
-    if (payload.toolCall?.name !== 'run_command' || typeof payload.toolCall.id !== 'string' || !payload.toolCall.id) return null;
+    const tool = payload.toolCall?.name;
+    if (typeof tool !== 'string' || !Object.hasOwn(ACTIVITY_TOOLS, tool)
+      || typeof payload.toolCall.id !== 'string' || !payload.toolCall.id) return null;
     return { session_id: session, transcript_path: payload.transcriptPath,
       hook_event_name: event === 'PostToolUse' && payload.error ? 'PostToolUseFailure' : event,
-      tool_name: 'run_command', tool_use_id: payload.toolCall.id, tool_input: payload.toolCall.args,
+      tool_name: tool, tool_use_id: payload.toolCall.id, tool_input: payload.toolCall.args,
       ...(event === 'PostToolUse' && payload.error ? { error: 'tool_error' } : {}) };
   }
   if (event === 'PreInvocation' && payload.invocationNum !== 0) return null;
@@ -238,7 +263,7 @@ export const hooks = Object.freeze({
   installHooks: UNSUPPORTED,
   normalize: normalizeAgyHook,
   output,
-  toolInput: selectToolInput,
+  toolInput: agyToolInput,
   mainSession,
   readSessionSource: readAgySessionSource,
   toolGuard: guardAgyTool,
