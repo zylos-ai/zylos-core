@@ -231,7 +231,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
     // Both prompts use the registered labels and existing button styles.
     const english = language === 'en';
     const upgradeAsked = await confirmFlow(page, upgrade, 'upgrade-cc', { runtime: 'claude', confirmed: true });
-    assert.deepEqual([upgradeAsked.title, upgradeAsked.danger], [english ? 'Upgrade Claude' : '升级 Claude', false]);
+    assert.deepEqual([upgradeAsked.title, upgradeAsked.danger], [english ? 'Upgrade Claude' : '升级 Claude', true]);
     assert.match(upgradeAsked.text, /Telegram direct chat with a long display name/);
     assert.doesNotMatch(upgradeAsked.text, /Product weekly/);
     await pick('machine');

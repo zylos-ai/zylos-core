@@ -15,8 +15,7 @@ export function actionConfirmText(action, body, { t, runtime = null, effortLabel
 }
 
 /**
- * The question's title names the action. Only actions that interrupt running work (switching the session mode or
- * the engine, restarting a session) get the destructive confirm button; saving a model or upgrading does not.
+ * The question's title names the action. Upgrade confirmation sets its button style from the observed sessions.
  */
 export function actionConfirmOptions(action, { t, runtime = null, body = null }) {
   const titles = {

@@ -5,7 +5,7 @@ import { createConversationPush } from './wb/conversation-push.js';
 import { consumeDraftReset, createDraftRestoreStore, createComposeRestoreStore, createDraftAuth, draftAuthRoot, draftInstance } from './wb/chat-drafts.js';
 import { createMarkdownRenderer, installCodeCopy, markdownHtml } from './markdown-config.js';
 import { mountSessionHostSettings } from './wb/session-host-settings.js';
-import { composeSettings, createSettingsLoader, resetSettingsDrafts } from './wb/settings.js';
+import { composeSettings, createSettingsLoader, knownGroupTotal, resetSettingsDrafts, runningRuntimeFilter } from './wb/settings.js';
 import { createPricingPanel } from './wb/settings-pricing.js';
 import { mountLanguageControl, mountThemeControl, renderLatency } from './wb/settings-ui.js';
 import { renderCreatedKey, renderRemoteAgents } from './wb/settings-access.js';
@@ -3355,16 +3355,19 @@ async function confirmRuntimeUpgrade(body, current) {
   const page = await readGroupPages(path => {
     if (!current()) throw new Error('view_changed');
     return requestAgentJson(path);
-  }, { side: 'running', runtime: body.runtime, pages: Infinity }).catch(() => null);
-  if (!current()) return false;
+  }, { ...runningRuntimeFilter(body.runtime), pages: Infinity }).catch(() => null);
+  if (!current()) return null;
   const rows = page?.rows ?? [];
   const detail = rows.length
     ? [countLabel(t, 'wb.settings.upgradeRuntimeUsers', rows.length), ...rows.map(row => row.displayName ?? fallbackName(row, t))]
     : [];
-  if (!page || page.listKnown === false) detail.push(t('wb.settings.cannotList'));
-  detail.push(t('wb.settings.upgradeRuntimeRecheck'));
-  return settingsWiring().confirmChange([actionConfirmText('upgrade-cc', body, { t }), ...detail].join('\n'),
-    actionConfirmOptions('upgrade-cc', { t, body }));
+  const total = knownGroupTotal({ listKnown: page?.listKnown, total: rows.length });
+  const danger = total !== 0;
+  if (total === null) detail.push(t('wb.settings.cannotList'));
+  if (danger) detail.push(t('wb.settings.upgradeRuntimeRecheck'));
+  const accepted = await settingsWiring().confirmChange([actionConfirmText('upgrade-cc', body, { t }), ...detail].join('\n'),
+    { ...actionConfirmOptions('upgrade-cc', { t, body }), danger });
+  return accepted ? { runtime: body.runtime, ...(danger && { confirmed: true }) } : null;
 }
 
 // Sends a dashboard action after the page has checked access and asked when needed.
@@ -3388,14 +3391,14 @@ async function sendAction(action, body) {
   try {
     if (upgrading) {
       feedback.show('', null, { awaitingConfirmation: true });
-      const confirmed = await confirmRuntimeUpgrade(body, current);
+      const confirmedBody = await confirmRuntimeUpgrade(body, current);
       if (!current()) return false;
-      if (!confirmed || remoteIsReadOnly()) {
+      if (!confirmedBody || remoteIsReadOnly()) {
         showResult('', null);
         return false;
       }
       feedback.resume();
-      body = { ...body, confirmed: true };
+      body = confirmedBody;
     }
     if (action === 'restart-session' && !body?.runId) {
       const origin = await fetchJson('/api/groups/origin?include=');
@@ -3437,7 +3440,7 @@ async function sendAction(action, body) {
     const switchReplyLost = action === 'switch-runtime' &&
       (relayReplyLost || r?.status === 504 || typeof result?.ok !== 'boolean');
     const upgradeReplyLost = upgrading && (typeof result?.ok !== 'boolean' || (r?.status >= 500
-      && !['RUNTIME_UPGRADE_FAILED', 'RUNTIME_UPGRADE_TIMEOUT'].includes(errorCode)));
+      && !['RUNTIME_UPGRADE_FAILED', 'RUNTIME_UPGRADE_TIMEOUT', 'upgrade_failed', 'deadline_exceeded'].includes(errorCode)));
     const unclear = !answered || switchReplyLost || upgradeReplyLost || (operation && result?.unknown === true);
     if (unclear) {
       if (!feedback) throw Object.assign(new Error(t('wb.settings.runtimeOperation.checking')), { code: 'result_unknown' });
