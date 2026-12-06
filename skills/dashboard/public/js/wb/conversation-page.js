@@ -224,13 +224,21 @@ export function mountConversationPage({
     };
     return known[channel] ?? channel;
   };
-  // The Origin conversation shows every row recorded under Origin, in single mode also other conversations' and
-  // external chats' rows, so each of its rows names its own channel: an external chat's row as the external page
-  // labels it, a Dashboard row with its conversation's name.
+  // A conversation of the owner's shows every row recorded under its group: Origin in single mode also other
+  // conversations' and external chats' rows, and any conversation the rows of groups it hosts (Howard, 2026-12-05).
+  // Each such row names its own channel: an external chat's row as the external page labels it, a Dashboard row with
+  // its conversation's name. Relays stay as they were outside Origin.
   const originPage = s => s.tab === 'mine' && isOriginConversation(s.selectedId);
-  const externalRow = (row, s) => s.tab === 'external' || (originPage(s) && row.channel !== 'dashboard');
-  // Only the Origin conversation's own rows can be quoted or answered on its page.
-  const foreignRow = (row, s) => originPage(s) && !(row.channel === 'dashboard' && row.endpoint_id === 'origin');
+  const externalRow = (row, s) => s.tab === 'external'
+    || (s.tab === 'mine' && row.channel !== 'dashboard' && (originPage(s) || row.channel !== 'internal'));
+  // Only the conversation's own rows can be quoted or answered on its page.
+  const foreignRow = (row, s) => {
+    if (s.tab !== 'mine') return false;
+    const origin = originPage(s);
+    const own = origin ? 'origin' : s.conversation?.localId ?? s.conversation?.endpoint_id;
+    return !!own && (origin || row.channel !== 'internal')
+      && !(row.channel === 'dashboard' && row.endpoint_id?.split('|', 1)[0] === own);
+  };
   // Beside the owner's own exchange: relays, scheduled-task runs, and messages to or from another channel (every row
   // of a hosted conversation). They fold to two lines and, in the owner's conversations, fold together in runs.
   const sideRow = (row, s) => row.channel === 'internal' || scheduledTaskText(row) !== null || externalRow(row, s);
@@ -249,7 +257,7 @@ export function mountConversationPage({
   const shownNode = id => foldedInRun.get(String(id)) ?? messages.get(String(id))?.node;
   const messageAuthor = (row, s) => externalRow(row, s)
     ? t(row.direction === 'in' ? 'chat.external.received' : 'chat.external.sent', { channel: channelLabel(row.channel ?? '') })
-    : originPage(s) ? t('chat.page.dashboardRow', { channel: channelLabel('dashboard'), name: row.conversationName ?? t('chat.unnamed') })
+    : originPage(s) || foreignRow(row, s) ? t('chat.page.dashboardRow', { channel: channelLabel('dashboard'), name: row.conversationName ?? t('chat.unnamed') })
       : t(row.direction === 'in' ? 'chat.page.you' : 'chat.page.ai');
   const relativeTime = date => {
     const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
@@ -1580,7 +1588,9 @@ export function mountConversationPage({
       canWrite: s.canWrite && s.questionsReady,
       stateAvailable: s.questionsReady && !s.questionError,
       readOnlyExternal: s.tab === 'external',
-      readOnlyOther: foreignRow(record.row, s),
+      readOnlyOther: foreignRow(record.row, s)
+        ? t(originPage(s) ? 'chat.question.otherConversationReadOnly' : 'chat.question.readOnly')
+        : null,
       statePendingPage: !!s.questionCursor,
       otherAnswerDisclosure: true,
       formState: form,
@@ -1632,7 +1642,7 @@ export function mountConversationPage({
       record.statusIcon.replaceChildren(icon(document, statusSymbol));
       record.statusIcon.dataset.icon = statusSymbol;
     }
-    record.statusButton.hidden = delivery !== 'pending_reconciliation';
+    record.statusButton.hidden = delivery !== 'pending_reconciliation' || foreignRow(row, s);
     text(record.statusButtonLabel, t('chat.refreshStatus'));
     record.statusButton.setAttribute('aria-label', t('chat.refreshStatus'));
     for (const q of record.questions) {
