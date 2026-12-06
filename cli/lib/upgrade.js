@@ -8,7 +8,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
 import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
@@ -401,6 +401,22 @@ function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}
 // 7-step upgrade pipeline
 // ---------------------------------------------------------------------------
 
+function onlinePm2Service(serviceName) {
+  const output = execFileSync('pm2', ['jlist'], { encoding: 'utf8' });
+  return JSON.parse(output).some(service =>
+    service.name === serviceName && service.pm2_env?.status === 'online');
+}
+
+function stopPm2Service(serviceName) {
+  try {
+    execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' });
+  } catch {
+    if (onlinePm2Service(serviceName)) {
+      throw new Error(`PM2 service is still online: ${serviceName}`);
+    }
+  }
+}
+
 /**
  * Step 1: stop PM2 service
  */
@@ -426,12 +442,21 @@ function step1_stopService(ctx) {
       return { step: 1, name: 'stop_service', status: 'skipped', message: 'not running', duration: Date.now() - startTime };
     }
 
-    execSync(`pm2 stop ${serviceName} 2>/dev/null`, { stdio: 'pipe' });
+  } catch (err) {
+    const hooks = parsed?.frontmatter?.lifecycle?.hooks;
+    if (hooks?.['pre-upgrade'] || hooks?.rollback) {
+      return { step: 1, name: 'stop_service', status: 'failed', error: `Could not check PM2 service status: ${err.message}`, duration: Date.now() - startTime };
+    }
+    return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
+  }
+
+  try {
+    stopPm2Service(serviceName);
     ctx.serviceStopped = true;
 
     return { step: 1, name: 'stop_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
-  } catch {
-    return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
+  } catch (err) {
+    return { step: 1, name: 'stop_service', status: 'failed', error: `Could not stop ${serviceName}: ${err.message}`, duration: Date.now() - startTime };
   }
 }
 
@@ -610,8 +635,7 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
 
 /**
  * Run a lifecycle hook declared in the installed SKILL.md as a node child
- * process in the skill directory. Shared by the pre-upgrade (step 0) and
- * post-upgrade (step 7) hooks; each caller decides whether a problem is fatal.
+ * process in the skill directory. Each caller decides whether a problem is fatal.
  *
  * Returns null when the hook is not declared. Otherwise returns
  * { hookRel, ran, error, output }: `error` is null on exit 0; `ran` tells
@@ -674,9 +698,8 @@ function runLifecycleHook(ctx, hookName, deps = {}) {
 /**
  * Step 0: run the installed version's pre-upgrade hook (fatal).
  *
- * Runs before step 1 stops the service or any file changes. Returns null when
- * no hook is declared, so the upgrade behaves exactly as without step 0. Any
- * other outcome than exit 0 fails the step and aborts the upgrade untouched.
+ * Runs after step 1 stops the service and before the filesystem backup.
+ * Returns null when no hook is declared.
  */
 function step0_runPreUpgradeHook(ctx, deps = {}) {
   const startTime = Date.now();
@@ -732,6 +755,7 @@ export function step8_startService(ctx, deps = {}) {
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
   const ecosystemPath = path.join(ctx.skillDir, 'ecosystem.config.cjs');
+  ctx.serviceRestartAttempt = serviceName;
 
   try {
     restartManaged(serviceName, { ecosystemPath, stdio: 'pipe', save: true });
@@ -768,6 +792,18 @@ export function rollback(ctx, deps = {}) {
 
   // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
+    const hasRollbackHook = parseSkillMd(ctx.backupDir)?.frontmatter?.lifecycle?.hooks?.rollback;
+    let hookError;
+    if (hasRollbackHook) {
+      try {
+        if (ctx.serviceRestartAttempt) {
+          stopPm2Service(ctx.serviceRestartAttempt);
+        }
+      } catch (err) {
+        hookError = `Could not stop the upgraded service: ${err.message}`;
+      }
+    }
+
     try {
       syncTree(ctx.backupDir, ctx.skillDir, { excludes: ['node_modules', '.backup', '.zylos'] });
       results.push({ action: 'restore_files', success: true });
@@ -786,6 +822,21 @@ export function rollback(ctx, deps = {}) {
         results.push({ action: 'restore_dependencies', success: true });
       } catch (err) {
         results.push({ action: 'restore_dependencies', success: false, error: err.message });
+      }
+    }
+
+    if (hasRollbackHook) {
+      try {
+        const failedRestore = results.find(result => !result.success);
+        if (hookError) throw new Error(hookError);
+        if (failedRestore) throw new Error(`Could not run rollback hook after ${failedRestore.action} failed`);
+        const hook = runLifecycleHook(ctx, 'rollback', deps);
+        if (!hook) throw new Error('Rollback hook declaration missing after file restoration');
+        if (hook.error) throw new Error(hook.error);
+        results.push({ action: 'rollback_hook', success: true });
+      } catch (err) {
+        results.push({ action: 'rollback_hook', success: false, error: err.message });
+        return results;
       }
     }
   }
@@ -851,6 +902,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
 
   const steps = [
     step1_stopService,
+    step0_runPreUpgradeHook,
     step2_backup,
     step3_smartMerge,
     step4_npmInstall,
@@ -861,27 +913,13 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     step9_commitBaseline,
   ];
 
-  const total = steps.length;
-
-  // Pre-upgrade hook of the installed version: still before step 1 stops the
-  // service or any installed file is changed. Undeclared means no step 0.
-  const preHook = step0_runPreUpgradeHook(ctx);
-  if (preHook) {
-    preHook.total = total;
-    ctx.steps.push(preHook);
-    if (onStep) onStep(preHook);
-    if (preHook.status === 'failed') {
-      return {
-        action: 'upgrade', component, success: false, failedStep: 0,
-        error: preHook.error, steps: ctx.steps, rollback: { performed: false, steps: [] },
-      };
-    }
-  }
+  const total = steps.length - 1; // The optional pre-upgrade hook is step 0.
 
   let failedStep = null;
 
   for (const stepFn of steps) {
     const result = stepFn(ctx);
+    if (!result) continue;
     result.total = total;
     ctx.steps.push(result);
     if (onStep) onStep(result);
@@ -895,7 +933,8 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
 
   // If failed, rollback
   if (failedStep) {
-    const rollbackResults = rollback(ctx);
+    const performed = failedStep.step > 1 || ctx.serviceStopped;
+    const rollbackResults = performed ? rollback(ctx) : [];
     return {
       action: 'upgrade',
       component,
@@ -905,7 +944,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
       failedStep: failedStep.step,
       error: failedStep.error,
       steps: ctx.steps,
-      rollback: { performed: true, steps: rollbackResults },
+      rollback: { performed, steps: rollbackResults },
     };
   }
 

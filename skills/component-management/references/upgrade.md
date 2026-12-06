@@ -82,7 +82,11 @@ The JSON output includes:
 
 ### Step 4: Verify Hooks and Service
 
-Before changing anything, the CLI runs the installed version's pre-upgrade hook (if declared) and reports it as step 0 (`pre_upgrade_hook`). If the hook is missing, escapes the skill directory, cannot start or exits non-zero, the upgrade stops as a preflight failure (`failedStep: 0`): the service keeps running and no file is changed. Known limit: a broken installed pre-upgrade hook blocks every upgrade of that component until the hook script is fixed, or the `lifecycle.hooks.pre-upgrade` entry is removed from the installed component's SKILL.md. Removing only the hook file while the entry stays still fails the upgrade with `hook not found`.
+After stopping the service in step 1 and before taking the code snapshot in step 2, the CLI runs the installed version's `lifecycle.hooks.pre-upgrade` script, if declared. It is still reported as step 0 (`pre_upgrade_hook`). If PM2 reports the service is still online after a failed stop, step 1 fails and the hook does not run. If the script is missing, escapes the skill directory, cannot start, or exits non-zero, the upgrade aborts with `failedStep: 0`. The CLI attempts to restart any service it stopped and has not begun backing up or replacing the installed files. A broken declaration blocks future upgrades until the script or declaration in the installed SKILL.md is fixed.
+
+When an upgrade fails after the code snapshot has been created, the CLI restores the old files and dependencies before running the old version's `lifecycle.hooks.rollback` script, if declared. The service stays stopped during the hook. If the upgrade attempted to start the new service, the CLI stops it first. If that stop fails, the CLI checks PM2 and proceeds with the hook only if the service is absent or no longer online. A failed restore, an unconfirmed stop, or a missing, invalid, or failing hook is recorded as a failed `rollback_hook` result, and the CLI leaves service restart to the operator. After a successful hook, the CLI restarts a service that was running before the upgrade.
+
+The hooks receive no additional arguments or environment variables. Components decide which data to back up, how to back it up, and how to restore it. The rollback hook first takes effect when upgrading **from** a version that declares it.
 
 The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online) automatically. Check their step results in the JSON output:
 
