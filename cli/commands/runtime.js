@@ -410,8 +410,6 @@ ${authenticationOptions.join('\n')}
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,
   mocked, or gateway contexts where the target runtime cannot be probed yet.
-  Runtime CLI upgrades require --yes when sessions use that runtime or when
-  the running session list cannot be verified.
 
 Exit codes:
   0  Success

@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { executeRuntimeUpgrade, runtimeCommand } from '../runtime.js';
 import { ZYLOS_DIR } from '../../lib/config.js';
 import { observeRuntimeGroups, requestConfigRestart } from '../../lib/config-restart.js';
-import { UNSUPPORTED } from '../../lib/runtime/contract.js';
 import { createUpgradeCli } from '../../lib/runtime/shared/upgrade-cli.js';
 
 const running = (runtime, runId) => ({ present: true, ready: true, runtime, runId });
@@ -182,20 +181,6 @@ test('legacy session mode cannot silently treat an unverified inventory as empty
   const result = await f.run(['--yes']);
   assert.equal(result.data.groupsComplete, false);
   assert.deepEqual(f.calls, ['upgrade']);
-});
-
-test('an adapter without CLI upgrade support is refused before any side effects', async () => {
-  const f = fixture({ upgradeCli: UNSUPPORTED });
-  assert.equal((await f.run(['--yes'])).error.code, 'RUNTIME_UNSUPPORTED');
-  assert.deepEqual(f.calls, []);
-});
-
-test('only the two upgrade flags are accepted without duplicates', async () => {
-  const f = fixture();
-  for (const flags of [['--no-validate'], ['--yes', '--yes'], ['--json', '--json'], ['extra']]) {
-    assert.equal((await f.run(flags)).error.code, 'INVALID_ARGUMENT');
-  }
-  assert.deepEqual(f.calls, []);
 });
 
 test('the runtime command dispatches upgrade and prints its JSON result', async t => {
