@@ -35,10 +35,16 @@ test('Claude publishes native statusLine fields and reads its context sample', a
   const facts = context.usageFacts(sample.value);
   assert.equal(facts.model, 'claude-sonnet-4-6');
   assert.equal(facts.contextWindow, 200_000);
-  assert.ok(Number.isFinite(facts.usedPercent) && facts.usedPercent >= 0 && facts.usedPercent <= 100);
-  assert.equal(facts.usedPercent, native.context_window.used_percentage);
-  assert.equal(facts.usedTokens, null);
+  assert.equal(facts.usedPercent, null);
+  assert.equal(facts.usedTokens, native.context_window.total_input_tokens);
   assert.equal(facts.version, '2.1.179');
+
+  const missingTokens = { ...sample.value.context_window };
+  delete missingTokens.total_input_tokens;
+  assert.equal(context.usageFacts({ ...sample.value, context_window: missingTokens }).usedPercent, native.context_window.used_percentage);
+
+  const zeroWindow = { ...sample.value.context_window, context_window_size: 0 };
+  assert.equal(context.usageFacts({ ...sample.value, context_window: zeroWindow }).usedPercent, native.context_window.used_percentage);
 });
 
 test('Antigravity publishes the native conversation identity and reads its context sample', async t => {
