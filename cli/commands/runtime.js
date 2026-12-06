@@ -4,6 +4,7 @@
  * Usage:
  *   zylos runtime <name>                        Switch to the specified runtime
  *   zylos runtime <name> --yes                  Confirm an immediate restart of affected sessions
+ *   zylos runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
  *   zylos runtime status                        Show the currently configured runtime
  *   zylos runtime <name> --save-apikey <key>    Save API key and switch (all runtimes)
  *   zylos runtime <name> --save-base-url <url>  Save base URL and switch
@@ -12,8 +13,10 @@
  */
 
 import { DEFAULT_RUNTIME } from '../lib/runtime/descriptors.js';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { readZylosConfigOrThrow, readZylosConfigStrict, readSessionMode, updateZylosConfigLocked, ZYLOS_DIR } from '../lib/config.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../lib/config-restart.js';
@@ -25,6 +28,7 @@ import { isValidBaseUrl } from '../lib/runtime-setup.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
+const exec = promisify(execFile);
 const bold   = (s) => `\x1b[1m${s}\x1b[0m`;
 
 // ── Public API ────────────────────────────────────────────────────────────
@@ -34,7 +38,7 @@ const bold   = (s) => `\x1b[1m${s}\x1b[0m`;
  *
  * @param {string[]} args - CLI args after "runtime"
  */
-export async function runtimeCommand(args, { execute = executeRuntimeSwitch } = {}) {
+export async function runtimeCommand(args, { execute = executeRuntimeSwitch, upgrade = executeRuntimeUpgrade } = {}) {
   const sub = args[0];
 
   if (!sub || sub === 'status') {
@@ -45,9 +49,9 @@ export async function runtimeCommand(args, { execute = executeRuntimeSwitch } = 
     return await showHelp();
   }
 
-  // zylos runtime <name> [flags]
-  if (SUPPORTED_RUNTIMES.includes(sub)) {
-    const result = await execute(sub, args.slice(1));
+  const upgrading = sub === 'upgrade';
+  if (upgrading || SUPPORTED_RUNTIMES.includes(sub)) {
+    const result = upgrading ? await upgrade(args[1], args.slice(2)) : await execute(sub, args.slice(1));
     if (args.includes('--json')) console.log(JSON.stringify(result));
     else if (!result.ok) {
       for (const warning of result.error.warnings ?? []) console.error(`Warning [${warning.code}]: ${warning.message}`);
@@ -55,11 +59,14 @@ export async function runtimeCommand(args, { execute = executeRuntimeSwitch } = 
     }
     else {
       const data = result.data;
-      console.log(data.result === 'saved' ? `Baseline saved: ${data.previousBaseline} -> ${data.baseline}` : `Already on ${data.baseline} runtime.`);
-      if (data.sessionMode === null) console.log('Sessions started after the first mode switch will use this baseline.');
+      if (upgrading) console.log(`${runtimeDisplayName(args[1])} updated.`);
+      else {
+        console.log(data.result === 'saved' ? `Baseline saved: ${data.previousBaseline} -> ${data.baseline}` : `Already on ${data.baseline} runtime.`);
+        if (data.sessionMode === null) console.log('Sessions started after the first mode switch will use this baseline.');
+      }
       for (const group of data.groups) console.log(`  ${group.sessionGroup}: ${group.restart?.status ?? group.status}${group.restart?.reason ? ` (${group.restart.reason})` : ''}`);
       if (!data.groupsComplete) console.error('Group observation incomplete:', data.observationErrors.map(error => `${error.source}: ${error.message}`).join('; '));
-      for (const warning of data.warnings) console.error(`Warning [${warning.code}]: ${warning.message}`);
+      for (const warning of data.warnings ?? []) console.error(`Warning [${warning.code}]: ${warning.message}`);
     }
     if (!result.ok) process.exitCode = 1;
     return result;
@@ -303,6 +310,64 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     credentialsSaved, sessionMode, ...observed, warnings } };
 }
 
+export async function executeRuntimeUpgrade(target, flags, { runtimeFor = getRuntime, mode = readSessionMode,
+  observe = observeRuntimeGroups, restart = requestConfigRestart, runFile = exec,
+} = {}) {
+  const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, ...extra } });
+  if (!target || target.startsWith('-')) return fail('INVALID_ARGUMENT', 'Usage: zylos runtime upgrade <runtime> [--yes] [--json]');
+  const invalid = flags.find((flag, index) => !['--yes', '--json'].includes(flag) || flags.indexOf(flag) !== index);
+  if (invalid !== undefined) return fail('INVALID_ARGUMENT', `Invalid or duplicate option: ${invalid}`);
+  if (!SUPPORTED_RUNTIMES.includes(target)) return fail('RUNTIME_UNSUPPORTED', `Unsupported runtime: ${target}`);
+  let selected;
+  try { selected = await runtimeFor(target); } catch (error) { return fail('RUNTIME_UNSUPPORTED', error.message); }
+  if (selected.install.upgradeCli === UNSUPPORTED) {
+    return fail('RUNTIME_UNSUPPORTED', `CLI upgrade is not supported for runtime: ${target}`);
+  }
+  const observeGroups = async () => {
+    try {
+      const { mode: sessionMode } = mode();
+      if (!['single', 'multi'].includes(sessionMode)) throw new Error('Cannot verify groups before session mode is configured');
+      return await observe(target, sessionMode, { upgrade: true });
+    } catch (error) {
+      return { groups: [], groupsComplete: false, observationErrors: [
+        { source: 'session', sessionGroup: null, code: 'READ_FAILED', message: error.message },
+      ] };
+    }
+  };
+  const before = await observeGroups();
+  const confirmed = flags.includes('--yes');
+  if (!confirmed && (before.groups.length || !before.groupsComplete)) {
+    const groups = before.groups.map(group => group.sessionGroup);
+    const impact = groups.length ? `This upgrade may interrupt ${groups.join(', ')}.` : 'Could not verify which sessions are running.';
+    return fail('CONFIRMATION_REQUIRED', `${impact} Rerun zylos runtime upgrade ${target} with --yes to confirm.`, { groups });
+  }
+
+  let update, timedOut = false;
+  try {
+    update = await selected.install.upgradeCli({ root: ZYLOS_DIR, execFile: async (...args) => {
+      try { return await runFile(...args); }
+      catch (error) {
+        // Some adapters report a timed-out subprocess as a failed upgrade.
+        timedOut = error.killed === true || error.code === 'ETIMEDOUT';
+        throw error;
+      }
+    } });
+  } catch (error) {
+    update = { outcome: 'failed', error: error.message };
+  }
+  if (update.outcome !== 'updated') {
+    if (timedOut || update.outcome === 'timeout') {
+      return fail('RUNTIME_UPGRADE_TIMEOUT', `${runtimeDisplayName(target)} upgrade timed out. Check the installed version before retrying.`);
+    }
+    return fail('RUNTIME_UPGRADE_FAILED', update.error || `${runtimeDisplayName(target)} upgrade failed.`);
+  }
+
+  // Reobserve after the upgrade and use only these run IDs for a confirmed restart.
+  const observed = confirmed ? await observeGroups() : before;
+  if (confirmed) await restartObservedGroups(observed, { restart });
+  return { ok: true, data: { result: 'updated', ...observed } };
+}
+
 function readRuntimeConfig() {
   return readZylosConfigOrThrow();
 }
@@ -327,6 +392,7 @@ zylos runtime — set the default agent runtime
 Usage:
   zylos runtime <name>                        Switch to the specified runtime
   zylos runtime <name> --yes                  Confirm an immediate restart of affected sessions
+  zylos runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
   zylos runtime status                        Show currently configured runtime
   zylos runtime <name> --save-apikey <key>    Save API key and switch
   zylos runtime <name> --save-base-url <url>  Save base URL and switch
@@ -344,6 +410,8 @@ ${authenticationOptions.join('\n')}
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,
   mocked, or gateway contexts where the target runtime cannot be probed yet.
+  Runtime CLI upgrades require --yes when sessions use that runtime or when
+  the running session list cannot be verified.
 
 Exit codes:
   0  Success
