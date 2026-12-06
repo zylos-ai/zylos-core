@@ -401,17 +401,13 @@ function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}
 // 7-step upgrade pipeline
 // ---------------------------------------------------------------------------
 
-function onlinePm2Service(serviceName) {
-  const output = execFileSync('pm2', ['jlist'], { encoding: 'utf8' });
-  return JSON.parse(output).some(service =>
-    service.name === serviceName && service.pm2_env?.status === 'online');
-}
-
-function stopPm2Service(serviceName) {
+function stopPm2Service(serviceName, execFile = execFileSync) {
   try {
-    execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' });
+    execFile('pm2', ['stop', serviceName], { stdio: 'pipe' });
   } catch {
-    if (onlinePm2Service(serviceName)) {
+    const output = execFile('pm2', ['jlist'], { encoding: 'utf8' });
+    const services = JSON.parse(output);
+    if (services.some(service => service.name === serviceName && service.pm2_env?.status === 'online')) {
       throw new Error(`PM2 service is still online: ${serviceName}`);
     }
   }
@@ -420,13 +416,14 @@ function stopPm2Service(serviceName) {
 /**
  * Step 1: stop PM2 service
  */
-function step1_stopService(ctx) {
+export function step1_stopService(ctx, deps = {}) {
   const startTime = Date.now();
+  const exec = deps.execSync ?? execSync;
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
   try {
-    const output = execSync('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+    const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
     const processes = JSON.parse(output);
     const service = processes.find(p => p.name === serviceName);
 
@@ -436,7 +433,11 @@ function step1_stopService(ctx) {
     }
 
     ctx.serviceExists = true;
-    ctx.serviceWasRunning = service.pm2_env?.status === 'online';
+    // An errored service (PM2 gave up after repeated crashes) counts as running:
+    // the upgrade is often what fixes it, so step 8 and rollback restart it.
+    // A service the user stopped stays stopped.
+    const status = service.pm2_env?.status;
+    ctx.serviceWasRunning = status === 'online' || status === 'errored';
 
     if (!ctx.serviceWasRunning) {
       return { step: 1, name: 'stop_service', status: 'skipped', message: 'not running', duration: Date.now() - startTime };
@@ -451,7 +452,7 @@ function step1_stopService(ctx) {
   }
 
   try {
-    stopPm2Service(serviceName);
+    stopPm2Service(serviceName, deps.execFileSync);
     ctx.serviceStopped = true;
 
     return { step: 1, name: 'stop_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
