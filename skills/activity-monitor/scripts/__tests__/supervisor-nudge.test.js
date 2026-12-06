@@ -126,7 +126,7 @@ test('composed no-response recovery stops the same silent run after nudge grace 
   assert.deepEqual(f.errors, []);
 });
 
-test('a service failure starts a fresh silence interval before nudge and restart', { timeout: 5000 }, async t => {
+test('a service failure satisfies no-response observation for the current delivery', { timeout: 5000 }, async t => {
   const f = fixture(t, { initialElapsed: 0 });
   const failureDelay = 5 * 60 * 1000;
   f.advance(failureDelay);
@@ -148,8 +148,16 @@ test('a service failure starts a fresh silence interval before nudge and restart
 
   f.advance(failureDelay - NO_RESPONSE_GRACE_MS);
   await f.observe();
-  assert.equal(f.controls.length, 2);
+  f.advance(NO_RESPONSE_GRACE_MS);
+  await f.observe();
+  assert.equal(f.controls.length, 0);
   assert.equal(f.stops.length, 0);
+
+  // An older failure cannot satisfy a later delivery.
+  f.delivered();
+  f.advance(NO_RESPONSE_SILENCE_MS);
+  await f.observe();
+  assert.equal(f.controls.length, 2);
   f.advance(NO_RESPONSE_GRACE_MS);
   await f.observe();
   assert.equal(f.stops.length, 1);

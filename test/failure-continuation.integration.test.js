@@ -15,6 +15,7 @@ import { appendEvent } from '../cli/lib/event-log.js';
 import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 import { SessionActivity } from '../skills/activity-monitor/scripts/session-activity.js';
 import { createSupervisor } from '../skills/activity-monitor/scripts/supervisor.js';
+import { RestartRequestStore } from '../skills/activity-monitor/scripts/restart-request-store.js';
 
 const hookHealth = (await getRuntime('claude')).health.hookHealth;
 const agyHookHealth = (await getRuntime('agy')).health.hookHealth;
@@ -110,8 +111,14 @@ test('three failed continuations preserve delays and send one existing error not
 // Run for service outage timing/dedup, delivery reset or health persistence changes. Skip otherwise.
 test('service outage reminders survive ordinary delivery and run replacement, then reset on a normal stop',async t=>{
  const f=setup(t);
- const supervisor=createSupervisor({db:f.c4,scenes:{readRun:async()=>f.scene},zylosDir:f.root,
-   env:{ZYLOS_DIR:f.root},now:f.now,readMode:()=>({mode:'multi'})});
+ const supervisor=createSupervisor({
+   db:f.c4,scenes:{readRun:async()=>f.scene},zylosDir:f.root,env:{ZYLOS_DIR:f.root},now:f.now,
+   requestStore:new RestartRequestStore({file:path.join(f.root,'requests.json')}),
+   readMode:()=>({mode:'multi',keyPresent:true}),
+   readConfiguration:async()=>({mode:'multi',runtime:f.scene.runtime,capacity:3}),
+   resolveTargetRuntime:async()=>f.scene.runtime,
+   checkAuth:async()=>({status:'uncertain'}),matchScreen:async()=>({}),
+ });
  t.after(()=>supervisor.stop());
  supervisor.admission.openEntry();
 
