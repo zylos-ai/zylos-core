@@ -34,6 +34,14 @@ export default class AgyHistory extends HistoryParser {
     return { runtime: 'agy', current: paths.has(this.currentSessionId) ? this.currentSessionId : null, sessions };
   }
 
+  sanitizeRecord(record) {
+    if (record && Object.hasOwn(record, 'thinking')) {
+      const { thinking, ...visible } = record;
+      return super.sanitizeRecord(visible);
+    }
+    return super.sanitizeRecord(record);
+  }
+
   invalidRecord(_text, id) {
     return { id, kind: 'internal', fields: { body: {} } };
   }

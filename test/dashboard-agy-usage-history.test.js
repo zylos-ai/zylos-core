@@ -6,6 +6,7 @@ import test from 'node:test';
 import { getDashboardRuntime } from '../skills/dashboard/src/lib/runtime/index.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
 import { HistoryService } from '../skills/dashboard/src/lib/history/history-service.js';
+import { DEFERRED_LINE_BYTES } from '../skills/dashboard/src/lib/history/session-log-index.js';
 import { UsageTranscripts } from '../skills/dashboard/src/lib/collectors/usage-transcripts.js';
 import { usagePricing, usageSummary } from '../skills/dashboard/src/lib/workbench/usage-api.js';
 import { transcript } from '../cli/lib/runtime/agy/usage.js';
@@ -74,6 +75,16 @@ test('native planner steps keep split token counts and do not charge twice on re
   }
 });
 
+async function requestHistory(service, route, query) {
+  const url = new URL(`http://localhost/api/observer/history/${route}?${new URLSearchParams(query)}`);
+  let status;
+  let body;
+  await service.handle({ method: 'GET' }, {
+    apiPath: url.pathname, writeHead(code) { status = code; }, end(text) { body = text; },
+  }, url);
+  return { status, body: JSON.parse(body) };
+}
+
 // History HTTP handler with in-process response and private SQLite. Run when
 // history routing, scope or transcript projection changes. Skip pricing-only
 // edits. No listening sockets, service processes or live instance directories.
@@ -89,31 +100,63 @@ test('native history projects conversation text within its group and excludes th
   });
   t.after(() => service.close());
 
-  async function request(route, query) {
-    const url = new URL(`http://localhost/api/observer/history/${route}?${new URLSearchParams(query)}`);
-    let status;
-    let body;
-    await service.handle({ method: 'GET' }, {
-      apiPath: url.pathname, writeHead(code) { status = code; }, end(text) { body = text; },
-    }, url);
-    return { status, body: JSON.parse(body) };
-  }
   const scope = { session_group: sessionGroup, session: sessionId };
-  const listing = await request('sessions', { session_group: sessionGroup });
+  const listing = await requestHistory(service, 'sessions', { session_group: sessionGroup });
   assert.equal(listing.status, 200);
   assert.deepEqual(listing.body.items.map(item => item.id), [sessionId]);
-  const entries = await request('entries', { ...scope, internal: 'true' });
+  const entries = await requestHistory(service, 'entries', { ...scope, internal: 'true' });
   assert.equal(entries.status, 200);
   assert.deepEqual(entries.body.items.map(item => item.kind), ['tool', 'text', 'inbound', 'text']);
   const [tool, first] = entries.body.items;
   assert.equal(tool.name, 'run_command');
   assert.equal(JSON.parse(tool.fields.input.preview).WaitMsBeforeAsync, '5000');
-  const content = await request('content', { ...scope, entry: first.id, field: 'body' });
+  const content = await requestHistory(service, 'content', { ...scope, entry: first.id, field: 'body' });
   assert.equal(content.status, 200);
   assert.match(content.body.text, /answer/);
   assert.doesNotMatch(content.body.text, /synthetic_sensitive_fixture|private_thinking_fixture/);
   assert.doesNotMatch(JSON.stringify(entries.body), /synthetic_sensitive_fixture|private_thinking_fixture/);
-  assert.equal((await request('entries', { ...scope, session_group: 'origin' })).status, 404);
+  assert.equal((await requestHistory(service, 'entries', { ...scope, session_group: 'origin' })).status, 404);
+});
+
+// Normal history detail handler with private files and SQLite. Run for native
+// history sanitization or deferred detail changes. Skip pricing and UI edits.
+test('oversized native history details exclude thinking and preserve projected fields', async t => {
+  const { file, store, homeDir, zylosDir } = setup(t);
+  const toolStep = new URL('./fixtures/agy/tool-step.jsonl', import.meta.url);
+  const record = JSON.parse(fs.readFileSync(toolStep, 'utf8'));
+  const privateText = 'private_deferred_thinking_fixture';
+  record.thinking = privateText + 'x'.repeat(DEFERRED_LINE_BYTES);
+  record.content = 'Visible assistant reply';
+  fs.writeFileSync(file, JSON.stringify(record) + '\n');
+
+  const service = new HistoryService({
+    config: { runtime, homeDir, zylosDir }, store, readGroupKey: async () => {},
+  });
+  t.after(() => service.close());
+
+  const scope = { session_group: sessionGroup, session: sessionId };
+  const entries = await requestHistory(service, 'entries', scope);
+  assert.equal(entries.status, 200);
+  assert.equal(entries.body.items.length, 1);
+  const [marker] = entries.body.items;
+  assert.equal(marker.kind, 'marker');
+  assert.equal(marker.fields.body.truncated, true);
+
+  const detail = { ...scope, entry: marker.id };
+  const expanded = await requestHistory(service, 'content', { ...detail, field: 'body' });
+  assert.equal(expanded.status, 200);
+  assert.equal(JSON.stringify(expanded.body).includes(privateText), false);
+  assert.equal(expanded.body.next, null);
+  const visible = JSON.parse(expanded.body.text);
+  assert.equal(Object.hasOwn(visible, 'thinking'), false);
+  assert.equal(visible.content, record.content);
+
+  const reply = await requestHistory(service, 'content', { ...detail, field: 'body_0' });
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.text, record.content);
+  const tool = await requestHistory(service, 'content', { ...detail, field: 'input_1' });
+  assert.equal(tool.status, 200);
+  assert.equal(JSON.parse(tool.body.text).WaitMsBeforeAsync, '5000');
 });
 
 // Private fixture files and SQLite only. Run when transcript cursor lifecycle
