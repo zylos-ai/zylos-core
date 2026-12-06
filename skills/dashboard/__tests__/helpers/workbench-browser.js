@@ -1013,7 +1013,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
   const settled = (page, machinesPage) => page.waitForFunction(machinesPage => document.querySelector('#agent-detail').hidden === machinesPage
     && document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity), machinesPage);
 
-  await step('a CLI upgrade cannot offer restarts after changing machines during the group list read', async () => {
+  await step('an automatic restart cannot cross machines after its Origin read settles', async () => {
     const { page, context } = await open(1280, 800, '/settings');
     await answerFleet(page, { spark: '1.0.0-beta.7' });
     const restartPosts = [];
@@ -1024,11 +1024,10 @@ export async function runWorkbenchBrowser(t, sandbox) {
     const delayed = new Promise(resolve => { release = resolve; });
     let started;
     const waiting = new Promise(resolve => { started = resolve; });
-    await page.route(url => url.pathname === '/api/groups' && url.searchParams.get('runtime') === 'claude'
-      && !url.searchParams.has('include'), async route => {
+    await page.route(url => url.pathname === '/api/groups/origin', async route => {
       if (hold) { started(); await delayed; }
-      await route.fulfill({ json: { items: [{ id: 'origin', displayName: 'Origin', runtime: 'claude' }],
-        listKnown: true, nextCursor: null } });
+      const row = workbenchAnswer(new URL('http://fixture/api/groups/origin'), Date.now());
+      await route.fulfill({ json: { ...row, live: { runId: 'resolved-old-machine-run', sessionId: 'old-session' } } });
     });
     await page.route('**/api/instance/actions/upgrade-runtime', route => route.fulfill({ json: { ok: true, requires_restart: true } }));
     try {
@@ -1042,26 +1041,29 @@ export async function runWorkbenchBrowser(t, sandbox) {
       hold = true;
       await dialog.locator('.wb-modal-acts button').last().click();
       await dialog.waitFor({ state: 'detached' });
-      await Promise.race([waiting, page.waitForTimeout(5000).then(() => { throw new Error('upgrade did not read the affected groups'); })]);
+      await Promise.race([waiting, page.waitForTimeout(5000).then(() => { throw new Error('automatic restart did not read canonical Origin'); })]);
       await page.locator('#fleet-manage-btn').click();
       await page.locator('#agent-fleet-root .agent-open[data-agent="spark"]').click();
       await page.waitForFunction(() => document.querySelector('#tab-bar-agent-name').textContent === 'spark');
       release();
       await page.waitForTimeout(300);
-      assert.equal(await dialog.count(), 0, 'the confirmation belongs to the original machine');
-      assert.deepEqual(restartPosts, []);
+      assert.deepEqual(restartPosts, [], 'a restart is never submitted without a current run on the original machine');
     } finally { release(); await context.close(); }
   });
 
-  await step('a CLI upgrade with no matching running sessions shows the next-start notice', async () => {
+  for (const presence of ['not_running', 'unknown', 'starting', 'running', 'read_failed']) await step(`saving a CLI change with ${presence} Origin and no readable run succeeds without restarting`, async () => {
     const { page, context, errors } = await open(390, 844, '/settings');
-    const restartPosts = [];
+    const reads = [], restartPosts = [];
     page.on('request', request => {
       const url = new URL(request.url());
       if (request.method() === 'POST' && /\/actions\/restart$/.test(url.pathname)) restartPosts.push(url.pathname);
+      if (url.pathname === '/api/groups/origin') reads.push(url.search);
     });
-    await page.route(url => url.pathname === '/api/groups' && url.searchParams.get('runtime') === 'claude'
-      && !url.searchParams.has('include'), route => route.fulfill({ json: { items: [], listKnown: true, nextCursor: null } }));
+    await page.route(url => url.pathname === '/api/groups/origin', route => presence === 'read_failed'
+      ? route.fulfill({ status: 503, json: { error: 'fixture_detail_unavailable' } })
+      : route.fulfill({ json: {
+        ...workbenchAnswer(new URL('http://fixture/api/groups/origin'), Date.now()), presence, live: null,
+      } }));
     await page.route('**/api/instance/actions/upgrade-runtime', route => route.fulfill({ json: { ok: true, requires_restart: true } }));
     try {
       await page.reload();
@@ -1076,8 +1078,10 @@ export async function runWorkbenchBrowser(t, sandbox) {
       const copy = JSON.parse(fs.readFileSync(path.join(publicDir, 'i18n/zh.json'), 'utf8'));
       assert.equal(typeof copy['actions.next_start'], 'string');
       await page.locator('#action-upgrade-result.wb-status-success').filter({ hasText: copy['actions.next_start'] }).waitFor({ state: 'visible' });
-      assert.equal(await dialog.count(), 0, 'an empty group list does not ask for a restart');
+      await page.waitForTimeout(1700);
+      assert.equal(await dialog.count(), 0, 'an absent or uncertain Origin does not ask for a restart');
       assert.deepEqual(restartPosts, []);
+      assert.ok(reads.length > 0 && reads.every(query => query === '?include='), 'state-only Origin reads omit raw/config extras');
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

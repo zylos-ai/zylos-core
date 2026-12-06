@@ -63,7 +63,7 @@ export function confirmDialog(document, { title, body, ok, cancel, danger = true
   if (!document.body) return Promise.resolve(Boolean(globalThis.confirm?.(body)));
   return new Promise(resolve => {
     const backdrop = element(document, 'div', undefined, 'wb-modal-bg');
-    const dialog = element(document, 'div', undefined, 'wb-modal');
+    const dialog = element(document, 'div', undefined, 'wb-modal wb-confirm-dialog');
     dialog.setAttribute('role', 'alertdialog'); dialog.setAttribute('aria-modal', 'true');
     const no = element(document, 'button', cancel, 'wb-btn'), yes = element(document, 'button', ok, danger ? 'wb-btn wb-btn-danger' : 'wb-btn wb-btn-primary');
     no.type = yes.type = 'button';
