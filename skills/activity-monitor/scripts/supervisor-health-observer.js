@@ -345,13 +345,17 @@ export class SupervisorHealthObserver {
     if(delivery.recovery?.pending)return true;
     if(delivery.recovery?.sessionId!==undefined && delivery.recovery.sessionId!==scene.sessionId)delivery.recovery=null;
     let recovery=delivery.recovery;
-    // Any actual AI work after paste disarms this observation, regardless of
-    // which turn produced it. Retain only the independent one-shot screen check.
-    const responseAt=state.sessionId===scene.sessionId ? this.responseAt(state) : 0;
+    const deliveryResponseAt = activity => {
+      const failureAt = this.coordinator.store(scene.runtime).read(scene.sessionGroup ?? 'origin').service_error?.last;
+      const workAt = activity.sessionId === scene.sessionId ? this.responseAt(activity) : 0;
+      return Math.max(workAt, failureAt <= this.now() ? failureAt : 0);
+    };
+    const responseAt = deliveryResponseAt(state);
     if(!state.transcriptPending && recovery && responseAt>recovery.responseAt) {
       delivery.recovery=null;recovery=null;
     }
     if(!recovery && !state.transcriptPending) {
+      // A completed turn after paste satisfies this delivery observation.
       if(responseAt>delivery.pastedAt)delivery.noResponseEligible=false;
       else if(responseAt>delivery.silenceSince)delivery.silenceSince=delivery.pastedAt;
     }
@@ -367,8 +371,7 @@ export class SupervisorHealthObserver {
       if(continuing)return true;
       const fresh=await this.readState(current);
       if(fresh?.sessionId!==current.sessionId || fresh.transcriptPending)return false;
-      if(episode.nudgedAt!==null)return this.responseAt(fresh)<=episode.responseAt;
-      return this.responseAt(fresh)<=episode.activityAt;
+      return deliveryResponseAt(fresh) <= (episode.nudgedAt === null ? episode.activityAt : episode.responseAt);
     };
     if(!recovery) {
       if(!await this.canRecover(scene))return false;

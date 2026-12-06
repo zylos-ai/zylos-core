@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { RestartRequestStore } from '../restart-request-store.js';
 import { NO_RESPONSE_SILENCE_MS, NO_RESPONSE_GRACE_MS } from '../supervisor-health-observer.js';
 
@@ -23,7 +25,7 @@ const deferred = () => {
 
 // Real composition, SessionActivity event reader, HealthStore and request store;
 // only scene operations and the C4 database boundary are in-memory fixtures.
-function fixture(t, { watchdog = false, runtime='claude', mode = 'multi', onControl = control => control } = {}) {
+function fixture(t, { watchdog = false, runtime='claude', mode = 'multi', initialElapsed = NO_RESPONSE_SILENCE_MS, onControl = control => control } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'supervisor-nudge-'));
   const runDir = path.join(root, 'run');
   fs.mkdirSync(runDir);
@@ -72,7 +74,7 @@ function fixture(t, { watchdog = false, runtime='claude', mode = 'multi', onCont
   if (watchdog) appendActivity('pre_tool', { tool: 'WebFetch', tool_use_id: 'web-tool' });
   const delivered = () => supervisor.observer.notifyDelivered({ ...scene, pastedAt: clock });
   if (!watchdog) delivered();
-  clock += NO_RESPONSE_SILENCE_MS;
+  clock += initialElapsed;
   // Release fixture barriers before awaiting shutdown, including timeout teardown.
   t.after(async () => {
     for (const release of cleanup) release();
@@ -124,3 +126,41 @@ test('composed no-response recovery stops the same silent run after nudge grace 
   assert.deepEqual(f.errors, []);
 });
 
+test('a service failure satisfies no-response observation for the current delivery', { timeout: 5000 }, async t => {
+  const f = fixture(t, { initialElapsed: 0 });
+  const failureDelay = 5 * 60 * 1000;
+  f.advance(failureDelay);
+  const { runtime, runId, sessionGroup, sessionId } = f.scene;
+  const { hookHealth } = (await getRuntime(runtime)).health;
+  const identity = { runtime, session_id: sessionId, claude_pid: 123 };
+  const failure = await f.supervisor.health.consumeHook(runtime, {
+    schema_version: 1, source: 'hook', event_id: randomUUID(), prompt_id: 'prompt',
+    ...identity, event: 'stop_failure', error: 'server_error', received_at: f.now(),
+  }, { identity, hookHealth, runId, sessionGroup });
+  assert.equal(failure.status, 'processed');
+
+  f.advance(NO_RESPONSE_SILENCE_MS - failureDelay);
+  await f.observe();
+  f.advance(NO_RESPONSE_GRACE_MS);
+  await f.observe();
+  assert.equal(f.controls.length, 0);
+  assert.equal(f.stops.length, 0);
+
+  f.advance(failureDelay - NO_RESPONSE_GRACE_MS);
+  await f.observe();
+  f.advance(NO_RESPONSE_GRACE_MS);
+  await f.observe();
+  assert.equal(f.controls.length, 0);
+  assert.equal(f.stops.length, 0);
+
+  // An older failure cannot satisfy a later delivery.
+  f.delivered();
+  f.advance(NO_RESPONSE_SILENCE_MS);
+  await f.observe();
+  assert.equal(f.controls.length, 2);
+  f.advance(NO_RESPONSE_GRACE_MS);
+  await f.observe();
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.stops[0].runId, runId);
+  assert.deepEqual(f.errors, []);
+});
