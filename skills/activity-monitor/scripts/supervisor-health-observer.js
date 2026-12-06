@@ -16,11 +16,11 @@ export class SupervisorHealthObserver {
   constructor({ coordinator, listScenes, readIdentity, readState, readScreen, matchScreen,
     insertControl, getControlById, buildTargetBinding, stop,
     getModeTransition = () => null, getDrainFence = () => null, manualPending = () => false,
-    resolveToolRule = () => null, nudge, checkAuth, diagnostic = () => {}, now = Date.now,
+    resolveToolRule = () => null, nudge, checkAuth, notifyRateLimited = () => {}, diagnostic = () => {}, now = Date.now,
     log = () => {}, recoveryDeadlineMs = 120000 } = {}) {
     Object.assign(this, { coordinator, listScenes, readIdentity, readState, readScreen, matchScreen,
       insertControl, getControlById, buildTargetBinding, stop, getModeTransition,
-      getDrainFence, manualPending, resolveToolRule, nudge, checkAuth, diagnostic, now, log, recoveryDeadlineMs });
+      getDrainFence, manualPending, resolveToolRule, nudge, checkAuth, notifyRateLimited, diagnostic, now, log, recoveryDeadlineMs });
     this.probes = new Map();
     this.scenes = new Map();
     this.verifications = new Map();
@@ -44,12 +44,12 @@ export class SupervisorHealthObserver {
     }
     return state;
   }
-  notifyDelivered({ sessionGroup, runId, runtime, pastedAt }, {currentSessionTs} = {}) {
+  notifyDelivered({ sessionGroup, runId, runtime, pastedAt, conversationId }, {currentSessionTs} = {}) {
     if (this.stopped || !sessionGroup || !runId || !runtime || !Number.isFinite(pastedAt)) return false;
     const state = this.sceneState({sessionGroup, runId, runtime});
     if (!state.delivery || pastedAt > state.delivery.pastedAt) {
       const previous=state.delivery;
-      state.delivery = {pastedAt, silenceSince:previous?.noResponseEligible ? previous.silenceSince : pastedAt, noResponseEligible:!Number.isFinite(currentSessionTs) || pastedAt>=currentSessionTs,
+      state.delivery = {pastedAt, conversationId, silenceSince:previous?.noResponseEligible ? previous.silenceSince : pastedAt, noResponseEligible:!Number.isFinite(currentSessionTs) || pastedAt>=currentSessionTs,
         screenChecked:false, recovery:previous?.recovery ?? null, retryAt:previous?.retryAt ?? 0};
     }
     return true;
@@ -243,10 +243,17 @@ export class SupervisorHealthObserver {
         // The current StopFailure already owns this delivery's authentication check.
         if (awaitingAuth || (await this.checkAuth(scene.runtime))?.status !== 'failure') return false;
       }
+      const current = await this.readIdentity(scene.sessionGroup);
       if (tracked.delivery !== delivery) return false;
-      await this.coordinator.applyScreenEvidence({runtime:scene.runtime,runId:scene.runId,
-        current:await this.readIdentity(scene.sessionGroup),matches,identity:state.healthIdentity});
+      const change = await this.coordinator.applyScreenEvidence({runtime:scene.runtime,runId:scene.runId,
+        current,matches,identity:state.healthIdentity});
       tracked.sticky = null;
+      if (change?.health === 'rate_limited') {
+        tracked.rateHits = 0;
+        if (Number.isSafeInteger(delivery.conversationId) && delivery.conversationId > 0) {
+          await this.notifyRateLimited(scene, delivery.conversationId, change);
+        }
+      }
     } else if (matches.apiError?.detected) {
       tracked.rateHits=0;
       tracked.sticky ??= {firstAt:now,count:0};tracked.sticky.count++;
@@ -338,13 +345,17 @@ export class SupervisorHealthObserver {
     if(delivery.recovery?.pending)return true;
     if(delivery.recovery?.sessionId!==undefined && delivery.recovery.sessionId!==scene.sessionId)delivery.recovery=null;
     let recovery=delivery.recovery;
-    // Any actual AI work after paste disarms this observation, regardless of
-    // which turn produced it. Retain only the independent one-shot screen check.
-    const responseAt=state.sessionId===scene.sessionId ? this.responseAt(state) : 0;
+    const deliveryResponseAt = activity => {
+      const failureAt = this.coordinator.store(scene.runtime).read(scene.sessionGroup ?? 'origin').service_error?.last;
+      const workAt = activity.sessionId === scene.sessionId ? this.responseAt(activity) : 0;
+      return Math.max(workAt, failureAt <= this.now() ? failureAt : 0);
+    };
+    const responseAt = deliveryResponseAt(state);
     if(!state.transcriptPending && recovery && responseAt>recovery.responseAt) {
       delivery.recovery=null;recovery=null;
     }
     if(!recovery && !state.transcriptPending) {
+      // A completed turn after paste satisfies this delivery observation.
       if(responseAt>delivery.pastedAt)delivery.noResponseEligible=false;
       else if(responseAt>delivery.silenceSince)delivery.silenceSince=delivery.pastedAt;
     }
@@ -360,8 +371,7 @@ export class SupervisorHealthObserver {
       if(continuing)return true;
       const fresh=await this.readState(current);
       if(fresh?.sessionId!==current.sessionId || fresh.transcriptPending)return false;
-      if(episode.nudgedAt!==null)return this.responseAt(fresh)<=episode.responseAt;
-      return this.responseAt(fresh)<=episode.activityAt;
+      return deliveryResponseAt(fresh) <= (episode.nudgedAt === null ? episode.activityAt : episode.responseAt);
     };
     if(!recovery) {
       if(!await this.canRecover(scene))return false;

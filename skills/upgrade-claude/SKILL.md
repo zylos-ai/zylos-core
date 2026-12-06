@@ -1,13 +1,13 @@
 ---
 name: upgrade-claude
-description: "Upgrade Claude Code to the latest version with graceful shutdown and auto-restart. Use when the user asks to upgrade Claude Code or when a new Claude Code version is available. Claude runtime only: Codex and Antigravity CLIs are upgraded from the Dashboard."
+description: "Upgrade Claude Code to the latest version with graceful shutdown and auto-restart. Use when the user asks to upgrade Claude Code or when a new Claude Code version is available. Claude runtime only: Use zylos runtime upgrade codex or zylos runtime upgrade agy for the other CLIs."
 ---
 
 # Upgrade Claude Code Skill
 
 Upgrade Claude Code and request replacement sessions through the Supervisor.
 
-This skill installs Claude Code only. On a Codex or Antigravity instance, do not use it; upgrade that runtime's CLI from the Dashboard instead.
+This skill installs Claude Code only. To upgrade the Codex CLI, run `zylos runtime upgrade codex`. To upgrade the Antigravity CLI, run `zylos runtime upgrade agy`.
 
 ## When to Use
 

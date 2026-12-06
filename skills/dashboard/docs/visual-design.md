@@ -348,9 +348,9 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Current] The AI engine card shows and upgrades the selected engine’s CLI. If an engine installed on demand cannot be found, the card shows its version as unknown and hides the upgrade action. The server command and Check sign-in button appear below the selector when that engine is selected as a candidate for default. The version row, upgrade action and confirmation use the registered runtime display names Claude, Codex and Antigravity. The Antigravity version row states that update checks are unsupported. A missing runtime name uses the localized unknown label in confirmation. Confirmed upgrade failures and deadlines retain their specific outcomes. Lost responses and unconfirmed upstream errors identify the runtime and show an unknown outcome.
 
-[Current] A successful CLI upgrade lists the running sessions on that engine in a single restart confirmation. Long lists scroll inside the dialog and keep its actions visible. With no affected session, the engine card reports the upgrade and next-start effect. On confirmation the card reports submitted restarts or names the sessions with unsuccessful or unverified requests.
-
 [Approved] The AI engine version row starts 12 px below the selector row when no notice intervenes. The upgrade action sits 8 px after the installed version and wraps to the next line when space is tight. Hide the action when the installed and latest versions are both known and no update is available. Show the target version in the action when an update is available. Use the plain upgrade label when either version is unavailable or checking is unsupported.
+
+[Current] AI settings labels a missing version “版本未知” / “Version unknown”. If the runtime supports installation on demand, the note beside the regular “设为默认” / “Set as default” action explains that continuing installs the engine first if needed. An engine known to be signed out shows the sign-in guidance and its default action is disabled, including when the version is unknown. The existing affected-session confirmation describes the switch and its restarts. The operation line describes a switch in progress. After an interrupted reply, the result reports the observed default and version.
 
 ## 8. Review Checklist and Browser Gates
 

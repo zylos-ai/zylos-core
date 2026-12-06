@@ -82,7 +82,13 @@ The JSON output includes:
 
 ### Step 4: Verify Hooks and Service
 
-The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online) automatically. Check their step results in the JSON output:
+After stopping the service in step 1 and before taking the code snapshot in step 2, the CLI runs the installed version's `lifecycle.hooks.pre-upgrade` script, if declared. It is still reported as step 0 (`pre_upgrade_hook`). If PM2 reports the service is still online after a failed stop, step 1 fails and the hook does not run. If the script is missing, escapes the skill directory, cannot start, or exits non-zero, the upgrade aborts with `failedStep: 0`. The CLI attempts to restart any service it stopped and has not begun backing up or replacing the installed files. A broken declaration blocks future upgrades until the script or declaration in the installed SKILL.md is fixed.
+
+When an upgrade fails after the code snapshot has been created, the CLI restores the old files and dependencies before running the old version's `lifecycle.hooks.rollback` script, if declared. The service stays stopped during the hook. If the upgrade attempted to start the new service, the CLI stops it first. If that stop fails, the CLI checks PM2 and proceeds with the hook only if the service is absent or no longer online. A failed restore, an unconfirmed stop, or a missing, invalid, or failing hook is recorded as a failed `rollback_hook` result, and the CLI leaves service restart to the operator. After a successful hook, the CLI restarts a service that was running before the upgrade.
+
+The hooks receive no additional arguments or environment variables. Components decide which data to back up, how to back it up, and how to restore it. The rollback hook first takes effect when upgrading **from** a version that declares it.
+
+The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online or errored before the upgrade; a stopped service stays stopped) automatically. Check their step results in the JSON output:
 
 1. **Post-upgrade hook**: read the `post_upgrade_hook` step in the `steps` array. If it reports failure, investigate — the upgrade itself succeeded but the hook's config migration may need manual attention.
 2. **Service restart**: read the `start_service` step. If it failed, manually restart with `pm2 restart <service-name>` and verify health.

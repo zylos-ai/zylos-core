@@ -109,7 +109,7 @@ import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
-const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
+const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
 const startedAt = new Date();
@@ -117,8 +117,8 @@ const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
 let installed = { zylos: null, ...Object.fromEntries(SUPPORTED_RUNTIMES.map(id => [id, null])) };
 const installedVersionReader = createInstalledVersionReader();
-async function readInstalledVersions() {
-  installed = await installedVersionReader();
+async function readInstalledVersions(options) {
+  installed = await installedVersionReader(options);
 }
 await readInstalledVersions();
 
@@ -437,10 +437,18 @@ const scheduleWriter = createScheduleWrite({ zylosDir: config.zylosDir, schedule
 // Commands started outside Dashboard are not seen. The record is lost when Dashboard restarts.
 let runtimeOperation = null;
 async function runRuntimeOperation(record, task) {
+  // An unknown version can mean installation is needed. Core checks the executable.
+  const installationPossible = record.action === 'switch-runtime' && runtimeInstallPolicy(record.runtime) === 'whenUsed'
+    && installed[record.runtime] == null;
   runtimeOperation = record;
   scheduleFleetStateBroadcast();
-  try { return await task(); }
-  finally {
+  try {
+    const result = await task();
+    if (installationPossible) {
+      await eventLoopMonitor.runTask('installed-versions.refresh', () => readInstalledVersions({ fresh: true }));
+    }
+    return result;
+  } finally {
     runtimeOperation = null;
     scheduleFleetStateBroadcast();
   }

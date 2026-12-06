@@ -1,7 +1,5 @@
 {
   "actions.next_start": "已保存，下次会话启动时生效。",
-  "actions.upgrade_restart_detail_failed": "无法读取会话详情：{reason}",
-  "actions.upgrade_restart_runtime_changed": "此会话已改用其他引擎",
   "app.title": "Zylos Dashboard",
   "tab.overview": "总览",
   "tab.memory": "记忆",
@@ -405,7 +403,7 @@
   "memory.conflict_later": "先不保存",
   "actions.upgrade_runtime": "升级 {runtime}",
   "confirm.upgrade_runtime": "升级 {runtime}？",
-  "result.runtime_updated": "{runtime} 已更新。",
+  "result.runtime_updated": "{runtime} 已更新，重启会话后生效。",
   "result.runtime_upgrade_unsupported": "请选择要升级的 CLI：Claude、Codex 或 Antigravity。",
   "result.runtime_upgrade_incomplete": "{runtime} 升级未在 {minutes} 分钟内完成，请先核对安装版本再重试。",
   "result.runtime_upgrade_unknown": "{runtime} 升级结果未知，请先核对安装版本再重试；后台更新可能仍在进行。"

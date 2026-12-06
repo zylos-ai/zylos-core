@@ -46,7 +46,7 @@ export function renderEngineVersion(root, info, { actions, feedbackRuntime, pend
   const unsupported = version?.update_check === 'unsupported';
   const latest = unsupported ? null : version?.latest;
   const update = latest ? version.update : null;
-  const installed = version?.installed ? 'v' + version.installed : t('wb.unknown');
+  const installed = version?.installed ? 'v' + version.installed : t('wb.settings.versionUnknown');
   const updateNote = unsupported ? ` · ${t('wb.settings.updateCheckUnsupported')}` : '';
   const versionLabel = `${name} · ${installed}${updateNote}`;
   const line = root.querySelector('.wb-version-line');

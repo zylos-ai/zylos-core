@@ -59,9 +59,9 @@ export function groupDetailPath(id, include) {
   return include || id === 'origin' ? path + '?include=' + (include ?? '') : path;
 }
 
-export async function readGroupPage(read, { signal, side, runtime, cursor, q, flag } = {}) {
+export async function readGroupPage(read, { signal, side, cursor, q, flag } = {}) {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries({ side, runtime, flag, q, cursor })) {
+  for (const [key, value] of Object.entries({ side, flag, q, cursor })) {
     if (value != null) params.set(key, value);
   }
   const result = await read('/api/groups' + (params.size ? '?' + params : ''), { signal });

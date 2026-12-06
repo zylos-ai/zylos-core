@@ -8,7 +8,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
 import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
@@ -401,16 +401,29 @@ function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}
 // 7-step upgrade pipeline
 // ---------------------------------------------------------------------------
 
+function stopPm2Service(serviceName, execFile = execFileSync) {
+  try {
+    execFile('pm2', ['stop', serviceName], { stdio: 'pipe' });
+  } catch {
+    const output = execFile('pm2', ['jlist'], { encoding: 'utf8' });
+    const services = JSON.parse(output);
+    if (services.some(service => service.name === serviceName && service.pm2_env?.status === 'online')) {
+      throw new Error(`PM2 service is still online: ${serviceName}`);
+    }
+  }
+}
+
 /**
  * Step 1: stop PM2 service
  */
-function step1_stopService(ctx) {
+export function step1_stopService(ctx, deps = {}) {
   const startTime = Date.now();
+  const exec = deps.execSync ?? execSync;
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
   try {
-    const output = execSync('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+    const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
     const processes = JSON.parse(output);
     const service = processes.find(p => p.name === serviceName);
 
@@ -420,18 +433,31 @@ function step1_stopService(ctx) {
     }
 
     ctx.serviceExists = true;
-    ctx.serviceWasRunning = service.pm2_env?.status === 'online';
+    // An errored service (PM2 gave up after repeated crashes) counts as running:
+    // the upgrade is often what fixes it, so step 8 and rollback restart it.
+    // A service the user stopped stays stopped.
+    const status = service.pm2_env?.status;
+    ctx.serviceWasRunning = status === 'online' || status === 'errored';
 
     if (!ctx.serviceWasRunning) {
       return { step: 1, name: 'stop_service', status: 'skipped', message: 'not running', duration: Date.now() - startTime };
     }
 
-    execSync(`pm2 stop ${serviceName} 2>/dev/null`, { stdio: 'pipe' });
+  } catch (err) {
+    const hooks = parsed?.frontmatter?.lifecycle?.hooks;
+    if (hooks?.['pre-upgrade'] || hooks?.rollback) {
+      return { step: 1, name: 'stop_service', status: 'failed', error: `Could not check PM2 service status: ${err.message}`, duration: Date.now() - startTime };
+    }
+    return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
+  }
+
+  try {
+    stopPm2Service(serviceName, deps.execFileSync);
     ctx.serviceStopped = true;
 
     return { step: 1, name: 'stop_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
-  } catch {
-    return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
+  } catch (err) {
+    return { step: 1, name: 'stop_service', status: 'failed', error: `Could not stop ${serviceName}: ${err.message}`, duration: Date.now() - startTime };
   }
 }
 
@@ -609,39 +635,37 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
 }
 
 /**
- * Step 7: run post-upgrade hook (non-fatal).
+ * Run a lifecycle hook declared in the installed SKILL.md as a node child
+ * process in the skill directory. Each caller decides whether a problem is fatal.
  *
- * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
- * problems are reported as 'skipped' (not 'failed') so they never trigger a
- * rollback of an otherwise-successful upgrade.
+ * Returns null when the hook is not declared. Otherwise returns
+ * { hookRel, ran, error, output }: `error` is null on exit 0; `ran` tells
+ * whether a child process was attempted (path problems are reported before).
  */
-export function step7_runPostUpgradeHook(ctx, deps = {}) {
-  const startTime = Date.now();
+function runLifecycleHook(ctx, hookName, deps = {}) {
   const spawn = deps.spawnSync ?? spawnSync;
   const exists = deps.existsSync ?? fs.existsSync;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
   const parsed = parseSkillMd(ctx.skillDir);
-  const hookRel = parsed?.frontmatter?.lifecycle?.hooks?.['post-upgrade'];
-  if (!hookRel) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
-  }
+  const hookRel = parsed?.frontmatter?.lifecycle?.hooks?.[hookName];
+  if (!hookRel) return null;
 
   const hookPath = path.resolve(ctx.skillDir, hookRel);
   const hookRelativePath = path.relative(ctx.skillDir, hookPath);
   if (hookRelativePath.startsWith('..') || path.isAbsolute(hookRelativePath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook path escapes skill directory: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
   if (!exists(hookPath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook not found: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook not found: ${hookRel}` };
   }
 
   const realSkillDir = fs.realpathSync(ctx.skillDir);
   const realHookPath = fs.realpathSync(hookPath);
   const realHookRelativePath = path.relative(realSkillDir, realHookPath);
   if (realHookRelativePath.startsWith('..') || path.isAbsolute(realHookRelativePath)) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook path escapes skill directory: ${hookRel}`, duration: Date.now() - startTime };
+    return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
 
   const child = spawn(process.execPath, [hookPath], {
@@ -663,13 +687,51 @@ export function step7_runPostUpgradeHook(ctx, deps = {}) {
   };
 
   if (child.error) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${child.error.message}`, output, duration: Date.now() - startTime };
+    return { hookRel, ran: true, error: child.error.message, output };
   }
   if (child.status !== 0) {
     const detail = hookStderr.trim() || hookStdout.trim() || `exit code ${child.status}`;
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${truncateHookOutput(detail)}`, output, duration: Date.now() - startTime };
+    return { hookRel, ran: true, error: truncateHookOutput(detail), output };
   }
-  return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hookRel, output, duration: Date.now() - startTime };
+  return { hookRel, ran: true, error: null, output };
+}
+
+/**
+ * Step 0: run the installed version's pre-upgrade hook (fatal).
+ *
+ * Runs after step 1 stops the service and before the filesystem backup.
+ * Returns null when no hook is declared.
+ */
+function step0_runPreUpgradeHook(ctx, deps = {}) {
+  const startTime = Date.now();
+  const hook = runLifecycleHook(ctx, 'pre-upgrade', deps);
+  if (!hook) return null;
+  if (hook.error) {
+    return { step: 0, name: 'pre_upgrade_hook', status: 'failed', message: hook.hookRel, error: `pre-upgrade hook failed: ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  }
+  return { step: 0, name: 'pre_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
+}
+
+/**
+ * Step 7: run post-upgrade hook (non-fatal).
+ *
+ * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
+ * problems are reported as 'skipped' (not 'failed') so they never trigger a
+ * rollback of an otherwise-successful upgrade.
+ */
+export function step7_runPostUpgradeHook(ctx, deps = {}) {
+  const startTime = Date.now();
+  const hook = runLifecycleHook(ctx, 'post-upgrade', deps);
+  if (!hook) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
+  }
+  if (!hook.ran) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: hook.error, duration: Date.now() - startTime };
+  }
+  if (hook.error) {
+    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  }
+  return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
 }
 
 function truncateHookOutput(value, maxLength = 1000) {
@@ -694,6 +756,7 @@ export function step8_startService(ctx, deps = {}) {
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
   const ecosystemPath = path.join(ctx.skillDir, 'ecosystem.config.cjs');
+  ctx.serviceRestartAttempt = serviceName;
 
   try {
     restartManaged(serviceName, { ecosystemPath, stdio: 'pipe', save: true });
@@ -730,6 +793,18 @@ export function rollback(ctx, deps = {}) {
 
   // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
+    const hasRollbackHook = parseSkillMd(ctx.backupDir)?.frontmatter?.lifecycle?.hooks?.rollback;
+    let hookError;
+    if (hasRollbackHook) {
+      try {
+        if (ctx.serviceRestartAttempt) {
+          stopPm2Service(ctx.serviceRestartAttempt);
+        }
+      } catch (err) {
+        hookError = `Could not stop the upgraded service: ${err.message}`;
+      }
+    }
+
     try {
       syncTree(ctx.backupDir, ctx.skillDir, { excludes: ['node_modules', '.backup', '.zylos'] });
       results.push({ action: 'restore_files', success: true });
@@ -748,6 +823,21 @@ export function rollback(ctx, deps = {}) {
         results.push({ action: 'restore_dependencies', success: true });
       } catch (err) {
         results.push({ action: 'restore_dependencies', success: false, error: err.message });
+      }
+    }
+
+    if (hasRollbackHook) {
+      try {
+        const failedRestore = results.find(result => !result.success);
+        if (hookError) throw new Error(hookError);
+        if (failedRestore) throw new Error(`Could not run rollback hook after ${failedRestore.action} failed`);
+        const hook = runLifecycleHook(ctx, 'rollback', deps);
+        if (!hook) throw new Error('Rollback hook declaration missing after file restoration');
+        if (hook.error) throw new Error(hook.error);
+        results.push({ action: 'rollback_hook', success: true });
+      } catch (err) {
+        results.push({ action: 'rollback_hook', success: false, error: err.message });
+        return results;
       }
     }
   }
@@ -813,6 +903,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
 
   const steps = [
     step1_stopService,
+    step0_runPreUpgradeHook,
     step2_backup,
     step3_smartMerge,
     step4_npmInstall,
@@ -823,11 +914,13 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     step9_commitBaseline,
   ];
 
-  const total = steps.length;
+  const total = steps.length - 1; // The optional pre-upgrade hook is step 0.
+
   let failedStep = null;
 
   for (const stepFn of steps) {
     const result = stepFn(ctx);
+    if (!result) continue;
     result.total = total;
     ctx.steps.push(result);
     if (onStep) onStep(result);
@@ -841,7 +934,8 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
 
   // If failed, rollback
   if (failedStep) {
-    const rollbackResults = rollback(ctx);
+    const performed = failedStep.step > 1 || ctx.serviceStopped;
+    const rollbackResults = performed ? rollback(ctx) : [];
     return {
       action: 'upgrade',
       component,
@@ -851,7 +945,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
       failedStep: failedStep.step,
       error: failedStep.error,
       steps: ctx.steps,
-      rollback: { performed: true, steps: rollbackResults },
+      rollback: { performed, steps: rollbackResults },
     };
   }
 

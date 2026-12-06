@@ -4,7 +4,10 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 
-const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
+const { SUPPORTED_RUNTIMES, runtimeInstallPolicy } = await loadCoreModule('runtime/descriptors.js');
+const SWITCH_TIMEOUT_MS = 65_000;
+// Leave the normal switch budget available after installation and version verification.
+const INSTALL_TIMEOUT_MS = 610_000;
 
 const execute = promisify(execFile);
 const isTargetError = code => code === 'STALE_TARGET' || String(code || '').startsWith('TARGET_');
@@ -31,7 +34,7 @@ async function control(content, target, zylosDir) {
   return { ...reply, controlId: reply.data?.id ?? null, submission: reply.ok ? 'submitted' : reply.unknown ? 'unknown' : 'rejected', rejectionCode: reply.error?.code ?? null, targetChanged: isTargetError(reply.error?.code), currentRunId: reply.error?.runId ?? null };
 }
 
-export async function handleCoreAction(action, body, config) {
+export async function handleCoreAction(action, body, config, { run = command, runtimeFor } = {}) {
   const { readSessionMode } = await loadCoreModule('config.js');
   const { mode, keyPresent } = readSessionMode();
   const sessionGroup = keyPresent ? 'origin' : null;
@@ -84,7 +87,13 @@ export async function handleCoreAction(action, body, config) {
     if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) return { ok: false, error: 'INVALID_RUNTIME', messageKey: 'result.invalid_runtime' };
     const args = ['runtime', body.runtime, '--json'];
     if (body.confirmed === true) args.push('--yes');
-    const result = await command('zylos', args, { timeout: 65000 });
+    let timeout = SWITCH_TIMEOUT_MS;
+    if (runtimeInstallPolicy(body.runtime) === 'whenUsed') {
+      const getRuntime = runtimeFor ?? (await loadCoreModule('runtime/index.js')).getRuntime;
+      const runtime = await getRuntime(body.runtime);
+      if (runtime.identity.findExecutable() === null) timeout += INSTALL_TIMEOUT_MS;
+    }
+    const result = await run('zylos', args, { timeout });
     const saved = result.ok && result.data?.result === 'saved';
     const unchanged = result.ok && result.data?.result === 'unchanged';
     return { ...result, messageKey: saved ? 'result.runtime_saved' : unchanged ? 'result.runtime_unchanged'

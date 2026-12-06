@@ -16,10 +16,6 @@ export function buildReplyViaSuffix(channel, endpointId) {
   return ` ---- reply via: node ${path.join(__dirname, 'c4-send.js')} "${channel}" "${endpointId}"`;
 }
 
-export function hasLegacyReplyViaSuffix(content = '') {
-  return /---- reply via: node\b.*\bc4-send\.js\b/.test(content);
-}
-
 // Fallback counter for spills without a conversation id: two spills within
 // the same millisecond (e.g. a renderer looping over several long messages)
 // must never resolve to the same directory and silently overwrite each other.

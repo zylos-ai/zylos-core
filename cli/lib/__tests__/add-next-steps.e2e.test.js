@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { afterEach, describe, it } from 'node:test';
+
+const CLI = path.join(import.meta.dirname, '..', '..', 'zylos.js');
+const tmpDirs = [];
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    fs.rmSync(tmpDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+function makeFixture(name, frontmatter) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-add-next-steps-'));
+  tmpDirs.push(root);
+  const zylosDir = path.join(root, 'zylos-home');
+  fs.mkdirSync(path.join(zylosDir, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(zylosDir, '.zylos', 'components.json'), '{}\n', 'utf8');
+  const sourceDir = path.join(root, name);
+  fs.mkdirSync(sourceDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sourceDir, 'SKILL.md'),
+    `---\nname: ${name}\nversion: 1.0.0\ndescription: next-steps fixture\n${frontmatter}---\n\n# Fixture\n`,
+    'utf8'
+  );
+  return { root, zylosDir, target: `./${name}` };
+}
+
+function runAddJson({ root, zylosDir, target }) {
+  const result = spawnSync(process.execPath, [CLI, 'add', target, '--json'], {
+    cwd: root,
+    env: { ...process.env, ZYLOS_DIR: zylosDir },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.equal(result.status, 0, `add failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  return JSON.parse(result.stdout);
+}
+
+describe('zylos add next-steps', () => {
+  // Run only in an isolated environment: the real `zylos add --json` installs
+  // into a temporary ZYLOS_DIR, and the fixture declares no npm install,
+  // service, hooks, bin links or HTTP routes. Covers the boundary from a
+  // SKILL.md `next-steps` to `skill.nextSteps` and the `Next:` line of `reply`,
+  // which the install flow hands to the agent. Run it when the add output in
+  // cli/commands/add.js or SKILL.md parsing in cli/lib/skill.js changes; it can
+  // be skipped otherwise.
+  it('reports top-level next-steps in skill.nextSteps and the reply', () => {
+    const fixture = makeFixture('top-level-steps', 'next-steps: "Ask the user for the verification token, then pm2 restart zylos-top"\n');
+    const output = runAddJson(fixture);
+
+    assert.equal(output.success, true);
+    assert.equal(output.skill.nextSteps, 'Ask the user for the verification token, then pm2 restart zylos-top');
+    assert.equal(output.reply, 'top-level-steps installed (v1.0.0)\nNext: Ask the user for the verification token, then pm2 restart zylos-top');
+  });
+});
