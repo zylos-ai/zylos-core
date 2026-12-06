@@ -12,9 +12,13 @@ export function runtimeNotFound(snapshot, runtime) {
   return runtimeInstallPolicy(runtime) === 'whenUsed' && snapshot?.instance?.versions?.[runtime]?.installed === null;
 }
 
+function hasRuntimeHealthRecord(record) {
+  return record != null && record.source !== 'missing';
+}
+
 export function runtimeHealth(instance, runtime, checked) {
   const record = instance?.runtimeHealth?.[runtime];
-  if (record?.source === 'missing') return checked ?? 'unknown';
+  if (!hasRuntimeHealthRecord(record)) return checked ?? 'unknown';
   const health = record?.health;
   return health === 'auth_failed' ? 'unavailable' : health == null ? 'unknown' : 'available';
 }
@@ -71,7 +75,7 @@ export function modelSaveConfirmation(changes, t = key => key, metadata = {}, pa
     return knownGroupTotal(page) === 0 ? [label] : [label, interruptFollowers(page, t, 'wb.settings.restartModelFollowers')];
   })].join('\n');
 }
-async function restartFailures(data, getName, t) {
+export async function restartFailures(data, getName, t) {
   const failed = (data?.groups ?? []).filter(group => group.restart && group.restart.status !== 'accepted');
   const messages = await Promise.all(failed.map(async group =>
     t(group.restart.status === 'unknown' ? 'wb.settings.savedRestartUnknown' : 'wb.settings.savedRestartFailed',
@@ -203,7 +207,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   engineResult.id = 'settings-engine-result';
   engineResult.setAttribute('role', 'status');
   const engineFeedback = createActionFeedback(engineResult, redrawEngine);
-  let engineResultRuntime;
+  let engineResultRuntime, interruptedSwitch;
   line.append(selectWrap, defaultBadge, setDefault, engineResult);
   // A switch or upgrade in progress, from this page or any other; its end restores the buttons.
   const operationNote = element(document, 'p', '', 'wb-note');
@@ -211,25 +215,27 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   operationNote.setAttribute('role', 'status');
   let checked = new Map();
   const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
-  const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
+  const unrecorded = runtime => !hasRuntimeHealthRecord(instance?.runtimeHealth?.[runtime]);
   const unavailable = () => health(view) === 'unavailable';
-  const notFound = () => runtimeNotFound({ instance }, view);
+  // The version can be unknown even if the CLI is usable.
+  const mayNeedInstall = () => runtimeNotFound({ instance }, view);
   lock(select, () => savingRuntime || savingModels);
-  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || unavailable() || notFound());
+  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || unavailable());
   setDefault.addEventListener('click', async () => {
     if (setDefault.disabled || view === baselineRuntime) return;
-    const runtime = view;
+    const runtime = view, versionUnknown = mayNeedInstall();
     savingRuntime = true;
     refreshLocks();
     let feedback;
     try {
       const current = await confirmationPage(runtimeFollowerFilter);
-      if (destroyed || !writable()) return;
+      if (destroyed || !writable() || unavailable()) return;
       const needsConfirmation = knownGroupTotal(current) !== 0;
       if (needsConfirmation &&
           !(await confirm(runtimeSaveConfirmation(runtime, current, t), { title: t('wb.settings.confirm.runtime'), danger: true }))) return;
-      if (destroyed || !writable()) return;
+      if (destroyed || !writable() || unavailable()) return;
       engineResultRuntime = runtime;
+      interruptedSwitch = null;
       feedback = engineFeedback.start(setDefault);
       const result = await execute('switch-runtime', { runtime, ...(needsConfirmation && { confirmed: true }) }, { confirmed: true });
       if (result === false) {
@@ -245,20 +251,42 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       feedback.show([saved, ...failures].join('\n'), failures.length === 0);
     } catch (error) {
       if (error.code === 'operation_in_progress') feedback?.show(error.message, null);
-      else if (error.code === 'result_unknown' && feedback) await checkSwitch(feedback);
-      else feedback?.show(error.message, false);
+      else if (error.code === 'result_unknown' && feedback) await checkSwitch(runtime, feedback);
+      else {
+        if (versionUnknown && unrecorded(runtime)) {
+          if (error.code === 'AUTH_FAILED') checked.set(runtime, 'unavailable');
+          if (error.code === 'AUTH_NOT_CONFIRMED') checked.set(runtime, 'unknown');
+        }
+        feedback?.show(error.message, false);
+      }
     } finally { savingRuntime = false; refreshLocks(); }
   });
-  // The switch's result is unknown (no answer, or the server reports it unknown): read what the server reports now.
-  async function checkSwitch(feedback) {
+  // Read the instance after a lost reply. If a switch is still running, its settled
+  // instance state will arrive through the same stream (or reconnect read).
+  async function checkSwitch(runtime, feedback) {
+    interruptedSwitch = { runtime, feedback };
+    const previous = instance;
     feedback.show(t('wb.settings.runtimeOperation.checking'), null);
     try {
       const current = await read('/api/instance');
-      if (destroyed) return;
+      if (destroyed || instance !== previous) return;
       onInstance(current);
-      applyInstance(current);
-      feedback.show(t('wb.settings.runtimeOperation.checkedDefault', { runtime: runtimeName(current.default_runtime) || t('wb.unknown') }), null);
-    } catch { feedback.show(t('result.runtime_unknown'), null); }
+      if (instance === previous) applyInstance(current);
+    } catch {
+      if (interruptedSwitch && !operation()) feedback.show(t('result.runtime_unknown'), null);
+    }
+  }
+
+  function showObservedSwitch(current) {
+    if (!interruptedSwitch || current.operation_in_progress) return;
+    const { runtime, feedback } = interruptedSwitch;
+    interruptedSwitch = null;
+    const version = current.versions?.[runtime]?.installed;
+    const baseline = runtimeName(current.default_runtime) || t('wb.unknown');
+    feedback.show([
+      t('wb.settings.runtimeOperation.checkedDefault', { runtime: baseline }),
+      t('wb.settings.runtimeOperation.checkedVersion', { runtime: runtimeName(runtime), version: version ? 'v' + version : t('wb.unknown') }),
+    ].join('\n'), null);
   }
   const split = element(document, 'div', undefined, 'wb-set-split');
   // A count of zero tells nothing, so its line is left out.
@@ -282,7 +310,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const recheckButton = element(document, 'button', t('wb.settings.checkSignIn'), 'wb-btn wb-btn-sm');
   recheckButton.type = 'button';
   installNote.append(installText, recheckButton);
-  lock(recheckButton, () => !writable() || recheckBusy);
+  lock(recheckButton, () => !writable() || recheckBusy || Boolean(operation()));
   recheckButton.addEventListener('click', async () => {
     if (recheckButton.disabled || recheckBusy) return;
     recheckBusy = true;
@@ -319,7 +347,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     await Promise.all(runtimes.map(async runtime => {
       let status;
       try { ({ status } = await checkRuntimeAuth(runtime)); } catch { /* Unknown. */ }
-      if (destroyed) return;
+      if (destroyed || checked.get(runtime) !== 'checking') return;
       checked.set(runtime, status === 'success' ? 'available' : status === 'failure' ? 'unavailable' : 'unknown');
       redrawEngine();
     }));
@@ -333,18 +361,17 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     }
     select.value = view;
     const isDefault = view === baselineRuntime;
-    const missing = notFound();
     const signedOut = unavailable();
     defaultBadge.hidden = !isDefault;
     engineResult.hidden = engineResultRuntime !== view;
     setDefault.hidden = isDefault && (engineResult.hidden || !engineResult.textContent);
-    loginNote.hidden = isDefault || !signedOut || missing;
-    installText.hidden = isDefault || !missing;
+    loginNote.hidden = isDefault || !signedOut;
+    installText.hidden = isDefault || signedOut || !mayNeedInstall();
     installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(unrecorded);
     if (!installText.hidden) {
-      installText.textContent = t('wb.runtimeNotFound', { runtime: runtimeName(view), command: `zylos runtime ${view}` });
+      installText.textContent = t('wb.settings.installDefaultNote', { runtime: runtimeName(view) });
     }
-    split.hidden = isDefault || signedOut || missing;
+    split.hidden = isDefault || signedOut;
     drawVersion();
     refreshLocks();
   }
@@ -613,9 +640,13 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function applyInstance(next) {
     if (!next || destroyed) return;
     instance = next;
+    for (const runtime of checked.keys()) {
+      if (!unrecorded(runtime)) checked.delete(runtime);
+    }
     if (!operation() && typeof next.default_runtime === 'string') baselineRuntime = next.default_runtime;
     dream?.apply(next, baselineRuntime);
     redrawEngine();
+    showObservedSwitch(next);
   }
   // ─── Nightly dreaming model and effort of the current engine ───
   dream = renderDream(root, { instance, metadata, document, t, execute, confirm, technical,

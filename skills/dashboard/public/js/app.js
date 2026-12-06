@@ -1,16 +1,16 @@
 import { formatZoned, instanceZone, instanceZoneReady } from './wb/instance-zone.js';
-import { readGroupSnapshot, readGroupPage, displayGroupRow, groupDetailPath, instanceActionRequest } from './wb/group-data.js';
+import { readGroupSnapshot, readGroupPage, readGroupPages, displayGroupRow, groupDetailPath, instanceActionRequest } from './wb/group-data.js';
 import { waitUntilDeadline } from './request-timeout.js';
 import { createConversationPush } from './wb/conversation-push.js';
 import { consumeDraftReset, createDraftRestoreStore, createComposeRestoreStore, createDraftAuth, draftAuthRoot, draftInstance } from './wb/chat-drafts.js';
 import { createMarkdownRenderer, installCodeCopy, markdownHtml } from './markdown-config.js';
 import { mountSessionHostSettings } from './wb/session-host-settings.js';
-import { composeSettings, createSettingsLoader, resetSettingsDrafts } from './wb/settings.js';
+import { composeSettings, createSettingsLoader, knownGroupTotal, resetSettingsDrafts, runningRuntimeFilter } from './wb/settings.js';
 import { createPricingPanel } from './wb/settings-pricing.js';
 import { mountLanguageControl, mountThemeControl, renderLatency } from './wb/settings-ui.js';
 import { renderCreatedKey, renderRemoteAgents } from './wb/settings-access.js';
 import { createScopePicker } from './wb/api-key-scope-picker.js';
-import { runtimeNotFound } from './wb/settings-defaults.js';
+import { restartFailures, runtimeNotFound } from './wb/settings-defaults.js';
 import { keyStillListed, wireSettingsConfirmations } from './wb/settings-wiring.js';
 import { coreVersion, renderBrandVersion, renderCoreUpdate, renderEngineVersion } from './wb/settings-version.js';
 import { mountConversationPage } from './wb/conversation-page.js';
@@ -25,7 +25,7 @@ import { createRemoteAccess } from './wb/remote-access.js';
 import { mountPagedList } from './wb/paged-list.js';
 import { groupObservable, instanceStatusText, markCurrentTab, observeTheme, tabForPath, wbWritable } from './wb/view-mode.js';
 import { observerPageUsable, observerRecoveryReason, viewedAccess, runningObserverGroups, observerGroupRow, observerGroupName, observerLeaseTarget, observerLeaseMatches, observerFrameVisible, switchObserverTarget, observerTitleKey, observerNoticeHidden, observerSizeLabel, observerFrameWide, observerReturnPage } from './wb/observer-page.js';
-import { bindActionControls, createPageActions } from './wb/page-actions.js';
+import { actionConfirmOptions, actionConfirmText, bindActionControls, createPageActions } from './wb/page-actions.js';
 import { watchScrollHint } from './wb/scroll-hint.js';
 import { mountSchedule } from './wb/schedule.js';
 import { createUsagePage } from './wb/usage.js';
@@ -37,7 +37,7 @@ import { FLEET_PAGE_SIZE, fleetIconAction, fleetSelfFromSnapshot, handleFleetCli
 import { createFleetSounds } from './fleet-sounds.js';
 import { refreshDashboardState } from './state-refresh.js';
 import { formatActionResult, actionFailureMessage, createActionFeedback } from './action-result.js';
-import { copyText, runtimeName } from './wb/plain-text.js';
+import { copyText, fallbackName, runtimeName } from './wb/plain-text.js';
 import { countLabel } from './count-label.js';
 import { avatarNode, createAvatarStore } from './wb/machine-avatar.js';
 import { cropAvatarDialog } from './wb/avatar-crop.js';
@@ -1112,6 +1112,7 @@ async function refreshState() {
   if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) renderFleet();
   if (!data) return;
   state.sourceUpdatedAt = data.updated_at || new Date().toISOString();
+  settingsDefaults?.applyInstance(state.dashboardState);
   renderInfoBar();
   syncAccessControls();
   renderObserverPage();
@@ -3350,14 +3351,33 @@ function pageActions() {
   });
 }
 
+async function confirmRuntimeUpgrade(body, current) {
+  const page = await readGroupPages(path => {
+    if (!current()) throw new Error('view_changed');
+    return requestAgentJson(path);
+  }, { ...runningRuntimeFilter(body.runtime), pages: Infinity }).catch(() => null);
+  if (!current()) return null;
+  const rows = page?.rows ?? [];
+  const detail = rows.length
+    ? [countLabel(t, 'wb.settings.upgradeRuntimeUsers', rows.length), ...rows.map(row => row.displayName ?? fallbackName(row, t))]
+    : [];
+  const total = knownGroupTotal({ listKnown: page?.listKnown, total: rows.length });
+  const danger = total !== 0;
+  if (total === null) detail.push(t('wb.settings.cannotList'));
+  if (danger) detail.push(t('wb.settings.upgradeRuntimeRecheck'));
+  const accepted = await settingsWiring().confirmChange([actionConfirmText('upgrade-cc', body, { t }), ...detail].join('\n'),
+    { ...actionConfirmOptions('upgrade-cc', { t, body }), danger });
+  return accepted ? { runtime: body.runtime, ...(danger && { confirmed: true }) } : null;
+}
+
 // Sends a dashboard action after the page has checked access and asked when needed.
-async function sendAction(action, body, followUp) {
+async function sendAction(action, body) {
   const targetKey = observerTargetKey();
   const upgrading = action === 'upgrade-cc';
   const operation = { 'switch-runtime': 'switch-runtime', 'upgrade-cc': 'upgrade-runtime' }[action];
   const actionRuntime = body?.runtime ?? state.dashboardState?.default_runtime;
   const inline = inlineActions[action];
-  let feedback = followUp?.feedback;
+  let feedback;
   if (inline) {
     if (inline.pending) return false;
     const button = upgrading
@@ -3366,12 +3386,20 @@ async function sendAction(action, body, followUp) {
     if (upgrading) upgradeRuntime = actionRuntime;
     feedback = inline.start(button);
   }
-  if (followUp && !feedback.resume()) return false;
-  const showResult = (message, success) => {
-    feedback?.show(followUp ? [followUp.upgradeMessage, message].join('\n') : message, success);
-  };
-  let upgradeMessage;
+  const showResult = (message, success) => feedback?.show(message, success);
+  const current = () => observerTargetKey() === targetKey && feedback?.isCurrent();
   try {
+    if (upgrading) {
+      feedback.show('', null, { awaitingConfirmation: true });
+      const confirmedBody = await confirmRuntimeUpgrade(body, current);
+      if (!current()) return false;
+      if (!confirmedBody || remoteIsReadOnly()) {
+        showResult('', null);
+        return false;
+      }
+      feedback.resume();
+      body = confirmedBody;
+    }
     if (action === 'restart-session' && !body?.runId) {
       const origin = await fetchJson('/api/groups/origin?include=');
       if (observerTargetKey() !== targetKey || (feedback && !feedback.isCurrent())) return false;
@@ -3395,8 +3423,8 @@ async function sendAction(action, body, followUp) {
     } finally {
       if (operation) { localRuntimeOperation = null; refreshRuntimeOperation(); }
     }
-    if (feedback && !feedback.isCurrent()) return false;
-    if (answered && operation && result.error?.code === 'operation_in_progress') {
+    if (feedback && !current()) return false;
+    if (answered && operation && result?.error?.code === 'operation_in_progress') {
       if (result.operation && state.dashboardState) state.dashboardState = { ...state.dashboardState, operation_in_progress: result.operation };
       refreshRuntimeOperation();
       const message = t('result.operation_in_progress');
@@ -3407,8 +3435,13 @@ async function sendAction(action, body, followUp) {
     // A switch or upgrade may still have run when no answer came back, when the server itself reports the
     // result unknown, or when an upgrade ends in a server error other than a known failure: it is checked,
     // never reported as failed.
-    const unclear = !answered || (operation && (result.unknown === true || (upgrading && r.status >= 500
-      && !['upgrade_failed', 'deadline_exceeded'].includes(result.error?.code ?? result.error))));
+    const errorCode = typeof result?.error === 'string' ? result.error : result?.error?.code;
+    const relayReplyLost = r?.status === 502 && ['upstream_unreachable', 'upstream_body_error', 'secret_leak_blocked'].includes(errorCode);
+    const switchReplyLost = action === 'switch-runtime' &&
+      (relayReplyLost || r?.status === 504 || typeof result?.ok !== 'boolean');
+    const upgradeReplyLost = upgrading && (typeof result?.ok !== 'boolean' || (r?.status >= 500
+      && !['RUNTIME_UPGRADE_FAILED', 'RUNTIME_UPGRADE_TIMEOUT', 'upgrade_failed', 'deadline_exceeded'].includes(errorCode)));
+    const unclear = !answered || switchReplyLost || upgradeReplyLost || (operation && result?.unknown === true);
     if (unclear) {
       if (!feedback) throw Object.assign(new Error(t('wb.settings.runtimeOperation.checking')), { code: 'result_unknown' });
       await checkRuntimeUpgrade(feedback, actionRuntime, targetKey);
@@ -3418,40 +3451,29 @@ async function sendAction(action, body, followUp) {
       pendingManualRestart = result.submission === 'unknown' ? { requestId: result.requestId, submission: result.submission, runId: body?.runId } : null;
       if (pendingManualRestart) refreshModeStatus();
     }
-    const errorCode = typeof result.error === 'string' ? result.error : result.error?.code;
     const message = formatActionResult(result, t) || (result.ok ? t('status.done') :
       t('status.failed', { error: errorCode || t('wb.unknown') }));
-    const needsRestart = upgrading && result.ok && result.requires_restart;
-    if (needsRestart) {
-      upgradeMessage = message;
-      feedback.show(message, true, { awaitingConfirmation: true });
+    if (upgrading && result.ok) {
+      const failures = await restartFailures(result.data, async id => {
+        if (!current()) return id;
+        try {
+          const row = await requestAgentJson(groupDetailPath(id));
+          return row.displayName ?? id;
+        } catch { return id; }
+      }, t);
+      if (!current()) return false;
+      const noRestarts = result.data?.groupsComplete === true && result.data.groups?.length === 0;
+      showResult([message, ...(noRestarts ? [t('actions.next_start')] : []), ...failures].join('\n'), failures.length === 0);
     } else showResult(message, Boolean(result.ok));
     if (result.refreshState) await refreshState();
-    if (needsRestart) {
-      let origin;
-      try { origin = await fetchJson('/api/groups/origin?include='); }
-      catch { /* The engine was upgraded even if its current session cannot be read. */ }
-      if (observerTargetKey() !== targetKey || !feedback.isCurrent()) return false;
-      if (origin?.presence !== 'running' || !origin.live?.runId) {
-        feedback.show(t('actions.next_start'), true);
-        return true;
-      }
-      state.originGroup = origin;
-      await new Promise(r => setTimeout(r, 1500));
-      if (observerTargetKey() !== targetKey || !feedback.isCurrent()) return false;
-      await pageActions().exec('restart-session', undefined, { feedback, upgradeMessage: message });
-    }
     if (feedback) return Boolean(result.ok);
     if (observerTargetKey() !== targetKey) return false;
-    if (!result.ok) throw new Error(message);
+    if (!result.ok) throw Object.assign(new Error(message), { code: errorCode });
     return result;
   } catch (err) {
     if (!feedback) throw err;
-    if (upgradeMessage) feedback.show([upgradeMessage, t('status.failed', { error: err.message })].join('\n'), false);
-    else showResult(actionFailureMessage(action, runtimeName(actionRuntime) || t('wb.unknown'), err, t), false);
+    showResult(actionFailureMessage(action, runtimeName(actionRuntime) || t('wb.unknown'), err, t), false);
     return false;
-  } finally {
-    if (upgradeMessage && inline.pending && feedback.isCurrent()) feedback.show(upgradeMessage, true);
   }
 }
 

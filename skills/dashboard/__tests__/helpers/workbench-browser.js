@@ -228,11 +228,12 @@ export async function runWorkbenchBrowser(t, sandbox) {
     const pick = name => settingsSection(page, name);
     await pick(section);
     await upgrade().waitFor({ state: 'visible' });
-    // Each question is titled with its action and shows the names on screen, never internal values. Upgrading
-    // keeps work running (ordinary button); switching the session mode interrupts it (destructive button).
+    // Both prompts use the registered labels and existing button styles.
     const english = language === 'en';
-    const upgradeAsked = await confirmFlow(page, upgrade, 'upgrade-cc', { runtime: 'claude' });
-    assert.deepEqual([upgradeAsked.title, upgradeAsked.danger], [english ? 'Upgrade Claude' : '升级 Claude', false]);
+    const upgradeAsked = await confirmFlow(page, upgrade, 'upgrade-cc', { runtime: 'claude', confirmed: true });
+    assert.deepEqual([upgradeAsked.title, upgradeAsked.danger], [english ? 'Upgrade Claude' : '升级 Claude', true]);
+    assert.match(upgradeAsked.text, /Telegram direct chat with a long display name/);
+    assert.doesNotMatch(upgradeAsked.text, /Product weekly/);
     await pick('machine');
     const single = () => page.locator('#action-mode-seg button[data-mode="single"]');
     await single().waitFor({ state: 'visible' });
@@ -1013,23 +1014,21 @@ export async function runWorkbenchBrowser(t, sandbox) {
   const settled = (page, machinesPage) => page.waitForFunction(machinesPage => document.querySelector('#agent-detail').hidden === machinesPage
     && document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity), machinesPage);
 
-  await step('an automatic restart cannot cross machines after its Origin read settles', async () => {
+  await step('a pending engine upgrade confirmation cannot cross machines', async () => {
     const { page, context } = await open(1280, 800, '/settings');
     await answerFleet(page, { spark: '1.0.0-beta.7' });
-    const restartPosts = [];
+    const upgradePosts = [];
     page.on('request', request => {
-      if (request.method() === 'POST' && /\/actions\/restart$/.test(new URL(request.url()).pathname)) restartPosts.push(request.url());
+      if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/actions/upgrade-runtime')) upgradePosts.push(request.url());
     });
-    let hold = false, release;
+    let release, started;
     const delayed = new Promise(resolve => { release = resolve; });
-    let started;
     const waiting = new Promise(resolve => { started = resolve; });
-    await page.route(url => url.pathname === '/api/groups/origin', async route => {
-      if (hold) { started(); await delayed; }
-      const row = workbenchAnswer(new URL('http://fixture/api/groups/origin'), Date.now());
-      await route.fulfill({ json: { ...row, live: { runId: 'resolved-old-machine-run', sessionId: 'old-session' } } });
+    await page.route(url => url.pathname === '/api/groups' && url.searchParams.get('runtime') === 'claude' && !url.searchParams.has('include'), async route => {
+      started();
+      await delayed;
+      await route.fulfill({ json: workbenchAnswer(new URL(route.request().url()), Date.now()) });
     });
-    await page.route('**/api/instance/actions/upgrade-runtime', route => route.fulfill({ json: { ok: true, requires_restart: true } }));
     try {
       await page.reload();
       const upgrade = page.locator('#tab-settings [data-action="upgrade-cc"]');
@@ -1037,34 +1036,30 @@ export async function runWorkbenchBrowser(t, sandbox) {
       const section = await upgrade.evaluate(node => node.closest('section.wb-set-sec').id.replace('settings-section-', ''));
       await page.locator(`[data-settings-section="${section}"]`).click();
       await upgrade.click();
-      const dialog = page.locator('.wb-modal[role="alertdialog"]');
-      hold = true;
-      await dialog.locator('.wb-modal-acts button').last().click();
-      await dialog.waitFor({ state: 'detached' });
-      await Promise.race([waiting, page.waitForTimeout(5000).then(() => { throw new Error('automatic restart did not read canonical Origin'); })]);
+      await Promise.race([waiting, page.waitForTimeout(5000).then(() => { throw new Error('upgrade did not read the affected sessions'); })]);
       await page.locator('#fleet-manage-btn').click();
       await page.locator('#agent-fleet-root .agent-open[data-agent="spark"]').click();
       await page.waitForFunction(() => document.querySelector('#tab-bar-agent-name').textContent === 'spark');
       release();
       await page.waitForTimeout(300);
-      assert.deepEqual(restartPosts, [], 'a restart is never submitted without a current run on the original machine');
+      assert.equal(await page.locator('.wb-modal[role="alertdialog"]').count(), 0);
+      assert.deepEqual(upgradePosts, []);
     } finally { release(); await context.close(); }
   });
 
-  for (const presence of ['not_running', 'unknown', 'starting', 'running', 'read_failed']) await step(`saving a CLI change with ${presence} Origin and no readable run succeeds without restarting`, async () => {
+  await step('the CLI upgrade displays Core restart failures without another dialog or restart write', async () => {
     const { page, context, errors } = await open(390, 844, '/settings');
-    const reads = [], restartPosts = [];
+    const restartPosts = [];
     page.on('request', request => {
       const url = new URL(request.url());
       if (request.method() === 'POST' && /\/actions\/restart$/.test(url.pathname)) restartPosts.push(url.pathname);
-      if (url.pathname === '/api/groups/origin') reads.push(url.search);
     });
-    await page.route(url => url.pathname === '/api/groups/origin', route => presence === 'read_failed'
-      ? route.fulfill({ status: 503, json: { error: 'fixture_detail_unavailable' } })
-      : route.fulfill({ json: {
-        ...workbenchAnswer(new URL('http://fixture/api/groups/origin'), Date.now()), presence, live: null,
-      } }));
-    await page.route('**/api/instance/actions/upgrade-runtime', route => route.fulfill({ json: { ok: true, requires_restart: true } }));
+    await page.route('**/api/instance/actions/upgrade-runtime', route => route.fulfill({ json: {
+      ok: true, messageKey: 'result.runtime_updated', messageParams: { runtime: 'Claude' },
+      data: { result: 'updated', groups: [
+        { sessionGroup: GROUP, restart: { status: 'not_restarted', reason: 'stale_target' } },
+      ], groupsComplete: false, observationErrors: [] },
+    } }));
     try {
       await page.reload();
       const upgrade = page.locator('#tab-settings [data-action="upgrade-cc"]');
@@ -1075,13 +1070,12 @@ export async function runWorkbenchBrowser(t, sandbox) {
       const dialog = page.locator('.wb-modal[role="alertdialog"]');
       await dialog.locator('.wb-modal-acts button').last().click();
       await dialog.waitFor({ state: 'detached' });
-      const copy = JSON.parse(fs.readFileSync(path.join(publicDir, 'i18n/zh.json'), 'utf8'));
-      assert.equal(typeof copy['actions.next_start'], 'string');
-      await page.locator('#action-upgrade-result.wb-status-success').filter({ hasText: copy['actions.next_start'] }).waitFor({ state: 'visible' });
-      await page.waitForTimeout(1700);
-      assert.equal(await dialog.count(), 0, 'an absent or uncertain Origin does not ask for a restart');
+      const result = page.locator('#action-upgrade-result.wb-status-error').filter({ hasText: 'stale_target' });
+      await result.waitFor();
+      assert.match(await result.textContent(), /Claude 已更新/);
+      assert.match(await result.textContent(), /Telegram direct chat with a long display name/);
+      assert.equal(await dialog.count(), 0);
       assert.deepEqual(restartPosts, []);
-      assert.ok(reads.length > 0 && reads.every(query => query === '?include='), 'state-only Origin reads omit raw/config extras');
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

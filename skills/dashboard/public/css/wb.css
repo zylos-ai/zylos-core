@@ -590,6 +590,9 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-modal h3 { margin: 0 0 8px; font-size: var(--fs-title-sm); }
 .wb-modal p { margin: 0 0 16px; color: var(--text-dim); font-size: var(--fs-body); line-height: var(--lh-body); white-space: pre-line; }
 .wb-modal-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.wb-confirm-dialog { max-height: 100%; display: flex; flex-direction: column; }
+.wb-confirm-dialog > p { overflow-wrap: anywhere; overflow-y: auto; }
+.wb-confirm-dialog > .wb-modal-acts { flex-shrink: 0; }
 /* Machine avatar crop: drag and zoom inside the circle, previews at the sizes the fleet uses. */
 .wb-modal.wb-av-crop { width: min(580px, 100%); max-height: 100%; overflow: auto; padding: 20px 22px; }
 .wb-av-crop p { margin: 0; }

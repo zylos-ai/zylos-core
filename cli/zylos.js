@@ -165,6 +165,7 @@ Setup:
                                 (an own .env is still set to 0600)
   shell               Interactive CLI mode (REPL)
   runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
+  runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
   runtime status      Show currently configured runtime
   session-mode switch <single|multi> [--json]  Begin a session mode switch
   session-mode status [--json]  Read session mode and transition status

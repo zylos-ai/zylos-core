@@ -1,7 +1,5 @@
 import { NOTICE_LANGUAGES, resolveNoticeLanguage } from '../../../comm-bridge/scripts/notice-language.js';
 import { handleCoreAction } from './core-actions.js';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -9,7 +7,7 @@ import { getDashboardRuntime } from './runtime/index.js';
 import { UNSUPPORTED } from './runtime/contract.js';
 import { loadCoreModule } from './core-modules.js';
 
-const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, findRuntime, getRuntime, runtimeDisplayName, runtimesWith } = await loadCoreModule('runtime/index.js');
+const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 const { modelThreshold, thresholdLimit, loadRuntimeContexts, readModelWindows, migrateModelThresholds, setModelThreshold } = await loadCoreModule('model-rotation-thresholds.js');
 // This module awaits both runtime factories at top level. Runtime implementations must not statically import it.
 const thresholdContexts = await loadRuntimeContexts();
@@ -25,7 +23,6 @@ const MODEL_RUNTIMES = new Map(coreModelRuntimes.map((runtime, index) => [
   runtime.id, { config: runtime.launch.modelConfig, catalog: dashboardModelRuntimes[index].modelCatalog },
 ]));
 
-const execFileAsync = promisify(execFile);
 const DEDUP_WINDOW_MS = 2000;
 const recentInvocations = new Map();
 
@@ -60,9 +57,7 @@ export async function handleAction(action, body, config, { timezone } = {}) {
   log(reqId, `=> ${action} ${JSON.stringify(body || {})}`);
 
   if (action === 'upgrade-cc' && !SUPPORTED_RUNTIMES.includes(body?.runtime)) {
-    return { ok: false, error: 'runtime_unsupported',
-      message: `Choose ${SUPPORTED_RUNTIMES.slice(0, -1).join(', ')} or ${SUPPORTED_RUNTIMES.at(-1)} for the CLI upgrade.`,
-      messageKey: 'result.runtime_upgrade_unsupported' };
+    return handleCoreAction(action, body, { zylosDir });
   }
 
   if (action === 'set-notice-language' && !resolveNoticeLanguage(body?.language)) {
@@ -84,7 +79,8 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'chop-chop':
       case 'restart-session':
       case 'switch-mode':
-      case 'switch-runtime': result = await handleCoreAction(action, body, { ...config, zylosDir }); break;
+      case 'switch-runtime':
+      case 'upgrade-cc': result = await handleCoreAction(action, body, { ...config, zylosDir }); break;
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
@@ -92,7 +88,6 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
       case 'set-dream-model': result = setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = setDreamSetting(reqId, 'effort', body, zylosDir); break;
-      case 'upgrade-cc': result = await upgradeRuntimeCli(reqId, body.runtime, zylosDir); break;
       default: result = { ok: false, error: 'unknown_action', messageKey: 'result.unknown_action' };
     }
   } catch (err) {
@@ -219,41 +214,6 @@ async function switchEffort(reqId, body, config, zylosDir) {
   }
   log(reqId, `write ${file}: ${key} "${previous ?? '(unset)'}" → "${effort}"`);
   return { ok: true, message: `Effort changed to ${effort}.`, previous, requires_restart: body.runtime === undefined, runtime, messageKey: 'result.effort_changed', messageParams: { value: effort, runtime } };
-}
-
-async function upgradeRuntimeCli(reqId, runtime, zylosDir) {
-  const rt = await findRuntime(runtime);
-  if (!rt || rt.install.upgradeCli === UNSUPPORTED) {
-    return { ok: false, error: 'runtime_unsupported', message: `CLI upgrade is not supported for runtime: ${runtime}`,
-      messageKey: 'result.runtime_upgrade_unsupported', messageParams: { runtime } };
-  }
-  const name = runtimeDisplayName(runtime);
-  log(reqId, `exec: ${runtime} update`);
-  let executionError;
-  const result = await rt.install.upgradeCli({
-    root: zylosDir,
-    execFile: async (...args) => {
-      try { return await execFileAsync(...args); }
-      catch (err) {
-        executionError = err.stderr || err.stdout || err.message;
-        throw err;
-      }
-    },
-  });
-  if (result.outcome === 'updated') {
-    log(reqId, `${runtime} update done (${result.output.slice(0, 200)})`);
-    return { ok: true, message: `${name} updated. Restart session to apply.`, output: result.output,
-      requires_restart: true, messageKey: 'result.runtime_updated', messageParams: { runtime: name } };
-  }
-  log(reqId, `${runtime} update failed: ${String(executionError || result.error || '').slice(0, 200)}`);
-  if (result.outcome === 'timeout') {
-    const minutes = result.timeoutMs / 60000;
-    return { ok: false, error: 'deadline_exceeded',
-      message: `${name} upgrade did not complete within ${minutes} minutes. Check the installed version before retrying.`,
-      messageKey: 'result.runtime_upgrade_incomplete', messageParams: { runtime: name, minutes } };
-  }
-  return { ok: false, error: 'upgrade_failed', message: result.error,
-    messageKey: 'result.upgrade_failed', messageParams: { error: result.error } };
 }
 
 async function setThreshold(reqId, body, config, zylosDir) {

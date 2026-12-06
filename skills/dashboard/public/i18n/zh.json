@@ -403,7 +403,7 @@
   "memory.conflict_later": "先不保存",
   "actions.upgrade_runtime": "升级 {runtime}",
   "confirm.upgrade_runtime": "升级 {runtime}？",
-  "result.runtime_updated": "{runtime} 已更新，重启会话后生效。",
+  "result.runtime_updated": "{runtime} 已更新。",
   "result.runtime_upgrade_unsupported": "请选择要升级的 CLI：Claude、Codex 或 Antigravity。",
   "result.runtime_upgrade_incomplete": "{runtime} 升级未在 {minutes} 分钟内完成，请先核对安装版本再重试。",
   "result.runtime_upgrade_unknown": "{runtime} 升级结果未知，请先核对安装版本再重试；后台更新可能仍在进行。"

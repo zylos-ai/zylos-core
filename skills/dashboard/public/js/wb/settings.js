@@ -206,7 +206,7 @@ function identityEntry(document) {
 export const runtimeFollowerFilter = { side: 'running', runtimeOverridden: false };
 export const runtimeOverrideFilter = { runtimeOverridden: true };
 export const modelFollowerFilter = runtime => ({ side: 'running', runtime, modelOverridden: false });
-const priceUserFilter = runtime => ({ side: 'running', runtime });
+export const runningRuntimeFilter = runtime => ({ side: 'running', runtime });
 
 export async function readSettingsGroups(read, filter, { limit, cursor, q, total = true }) {
   const params = new URLSearchParams({ ...filter, limit });
@@ -237,7 +237,7 @@ export function createSettingsLoader({ read, onLoad }) {
         }),
         count(runtimeFollowerFilter), count(runtimeOverrideFilter),
         ...SUPPORTED_RUNTIMES.map(id => count(modelFollowerFilter(id))),
-        ...priceIds.map(id => count(priceUserFilter(id))),
+        ...priceIds.map(id => count(runningRuntimeFilter(id))),
       ]);
       if (current !== generation) return;
       const value = index => values[index].status === 'fulfilled' ? values[index].value : null;
