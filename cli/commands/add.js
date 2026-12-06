@@ -52,16 +52,6 @@ function printManualCaddyRoutes(result) {
 }
 
 /**
- * Post-install instructions declared in SKILL.md frontmatter as `next-steps`
- * (or `nextSteps`). Components place it at the top level or under
- * `lifecycle`; the top-level value wins when both are present.
- */
-function readNextSteps(fm) {
-  const lifecycle = fm.lifecycle || {};
-  return fm['next-steps'] || fm.nextSteps || lifecycle['next-steps'] || lifecycle.nextSteps || null;
-}
-
-/**
  * Main entry: zylos add <target> [--check] [--yes] [--json] [--branch <name>]
  */
 export async function addComponent(args, withUpstream = fn => fn()) {
@@ -481,7 +471,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   const config = fm.config || {};
   const hooks = lifecycle.hooks || {};
   const configureHook = hasConfigureHook(hooks) ? hooks.configure : null;
-  const nextSteps = readNextSteps(fm);
+  const nextSteps = fm['next-steps'] || fm.nextSteps || null;
   let configureResult = null;
 
   // Resolve version: prefer resolved tag, then SKILL.md frontmatter, then package.json
