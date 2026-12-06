@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as childProcess from 'node:child_process';
 import Database from '../skills/comm-bridge/scripts/sqlite-driver.js';
 import { createSessionObservations } from '../skills/dashboard/src/lib/session-observations.js';
@@ -12,7 +13,7 @@ import { CoreState } from '../skills/dashboard/src/lib/core-state.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
 import { generateApiKey, hashApiKey, hashPassword } from '../skills/dashboard/src/lib/auth.js';
 import { createGroupSnapshot, systemSample } from '../skills/dashboard/src/lib/workbench/group-snapshot.js';
-import { loadCoreModule as originalLoadCoreModule } from '../skills/dashboard/src/lib/core-modules.js';
+import { loadCoreModule as originalLoadCoreModule, resolveCoreDirectory } from '../skills/dashboard/src/lib/core-modules.js';
 import { readSessionModeStatus } from '../cli/lib/session-mode-status.js';
 import { populateSchedulePagination } from '../skills/dashboard/__tests__/fixtures/schedule-pagination.js';
 import { SseHub } from '../skills/dashboard/src/lib/sse.js';
@@ -40,6 +41,9 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   let originRuntime = 'claude', originReady = true, pinWorking = false, workingRuntime = 'claude', overrideFixture = [];
   const isOrigin = key => key === null || key === 'origin';
   const actionCalls = [], cliCalls = [], runtimeCalls = [], records = [];
+  const coreCli = fileURLToPath(new URL('../cli/zylos.js', import.meta.url));
+  const upgradeInvoker = [process.execPath, coreCli];
+  const upgradeCalls = from => cliCalls.slice(from).filter(call => call.includes('upgrade'));
   let checker, installedCore = '1.4.0', tags = ['v1.5.2', 'v2.0.0', 'v1.6.0-beta.1'];
   let runtimeHold = null; // while set, the next `zylos runtime` answers only when this promise settles
   const savedRoot = process.env.ZYLOS_DIR;
@@ -123,9 +127,9 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       hold.then(() => fakeExecute(file, args, options, callback));
       return new EventEmitter();
     }
-    else if (file === 'zylos' && args[0] === 'runtime' && args[1] === 'upgrade') {
+    else if (file === process.execPath && args[0] === coreCli && args[1] === 'runtime' && args[2] === 'upgrade') {
       assert.equal(options.timeout, 365_000);
-      const runtime = args[2];
+      const runtime = args[3];
       const code = !args.includes('--yes') ? 'CONFIRMATION_REQUIRED'
         : { claude: 'RUNTIME_UPGRADE_FAILED', agy: 'RUNTIME_UPGRADE_TIMEOUT' }[runtime];
       if (code) {
@@ -222,7 +226,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     if (name === 'session-state-reader.js') return reader;
     return originalLoadCoreModule(name);
   };
-  t.mock.module('../skills/dashboard/src/lib/core-modules.js', { namedExports: { loadCoreModule: core } });
+  t.mock.module('../skills/dashboard/src/lib/core-modules.js', { namedExports: { loadCoreModule: core, resolveCoreDirectory } });
   // The real shared provider was imported before the module mock above. Inject
   // its Core loader explicitly so the batch and HTTP routes share this fixture.
   t.mock.module('../skills/dashboard/src/lib/session-observations.js', { namedExports: {
@@ -329,7 +333,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       const invalid = await request(upgrade, { method: 'POST', identity: 'admin', body, expected: 400 });
       assert.equal(invalid.error.code, 'RUNTIME_UNSUPPORTED');
     }
-    assert.equal(cliCalls.slice(before).filter(([, arg]) => arg === 'update' || arg === 'upgrade').length, 0);
+    assert.equal(upgradeCalls(before).length, 0);
 
     const checkStarted = Date.now();
     await checker.check();
@@ -359,12 +363,12 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       const rejected = await requestUpgrade({ runtime, confirmed: true }, status);
       assert.deepEqual(rejected.error, { code, message: 'Fixture upgrade response' });
     }
-    assert.deepEqual(cliCalls.slice(before).filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade'), [
-      ['zylos', 'runtime', 'upgrade', 'codex', '--json'],
-      ['zylos', 'runtime', 'upgrade', 'codex', '--json'],
-      ['zylos', 'runtime', 'upgrade', 'codex', '--json', '--yes'],
-      ['zylos', 'runtime', 'upgrade', 'claude', '--json', '--yes'],
-      ['zylos', 'runtime', 'upgrade', 'agy', '--json', '--yes'],
+    assert.deepEqual(upgradeCalls(before), [
+      [...upgradeInvoker, 'runtime', 'upgrade', 'codex', '--json'],
+      [...upgradeInvoker, 'runtime', 'upgrade', 'codex', '--json'],
+      [...upgradeInvoker, 'runtime', 'upgrade', 'codex', '--json', '--yes'],
+      [...upgradeInvoker, 'runtime', 'upgrade', 'claude', '--json', '--yes'],
+      [...upgradeInvoker, 'runtime', 'upgrade', 'agy', '--json', '--yes'],
     ]);
     tags = ['v2.0.0', 'v1.5.2'];
     await checker.check();
@@ -824,7 +828,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     runtimeHold = new Promise(resolve => { release = resolve; });
     try {
       assert.equal((await request('/api/instance')).operation_in_progress, null);
-      const calls = runtimeCalls.length, updates = cliCalls.filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade').length;
+      const calls = runtimeCalls.length, updates = upgradeCalls().length;
       const first = request(switchRoute, { method: 'POST', body: { runtime: 'codex' }, identity: 'admin' });
       const pushed = await nextOperation(operation => operation !== null);
       const running = (await request('/api/instance')).operation_in_progress;
@@ -844,7 +848,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       assert.equal(await nextOperation(operation => operation === null), null);
       assert.equal((await request('/api/instance')).operation_in_progress, null);
       assert.equal(runtimeCalls.length, calls + 1, 'refused requests run no command');
-      assert.equal(cliCalls.filter(([, family, operation]) => family === 'runtime' && operation === 'upgrade').length, updates);
+      assert.equal(upgradeCalls().length, updates);
       assert.equal((await request(switchRoute, { method: 'POST', body: { runtime: 'claude', confirmed: true }, identity: 'admin' })).data.result, 'saved');
     } finally {
       release();

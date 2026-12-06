@@ -42,9 +42,11 @@ export async function handleCoreAction(action, body, config, { run = command, ru
       return { ok: false, error: { code: 'RUNTIME_UNSUPPORTED', message: 'Choose a supported runtime for the CLI upgrade.' },
         messageKey: 'result.runtime_upgrade_unsupported' };
     }
-    const args = ['runtime', 'upgrade', body.runtime, '--json'];
+    const { resolveCoreDirectory } = await import('./core-modules.js');
+    const cli = path.resolve(resolveCoreDirectory(), '..', 'zylos.js');
+    const args = [cli, 'runtime', 'upgrade', body.runtime, '--json'];
     if (body.confirmed === true) args.push('--yes');
-    const result = await run('zylos', args, { timeout: UPGRADE_TIMEOUT_MS });
+    const result = await run(process.execPath, args, { timeout: UPGRADE_TIMEOUT_MS });
     if (result.ok && result.data?.result === 'updated') {
       return { ...result, messageKey: 'result.runtime_updated', messageParams: { runtime: runtimeDisplayName(body.runtime) } };
     }
