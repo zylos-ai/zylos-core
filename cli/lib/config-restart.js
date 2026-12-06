@@ -26,7 +26,7 @@ export async function requestConfigRestart({ sessionGroup, runId }, send = submi
 }
 
 export async function observeRuntimeGroups(baseline, sessionMode, { list = listGroupTmuxSessions,
-  modelRuntime = null, overrides = configurationOverrides,
+  modelRuntime = null, upgrade = false, overrides = configurationOverrides,
   identity = readLiveIdentity } = {}) {
   const result = { groups: [], groupsComplete: true, observationErrors: [] };
   const names = new Set(['origin']);
@@ -36,16 +36,28 @@ export async function observeRuntimeGroups(baseline, sessionMode, { list = listG
   };
   try { if (sessionMode !== 'single') for (const row of await list()) names.add(row.sessionGroup); } catch (error) { failures('tmux', null, error); }
   let configured;
-  try {
-    configured = new Set((await overrides([...names], modelRuntime)).map(row => row.sessionGroup));
-    for (const group of configured) names.add(group);
+  if (!upgrade) {
+    try {
+      configured = new Set((await overrides([...names], modelRuntime)).map(row => row.sessionGroup));
+      for (const group of configured) names.add(group);
+    } catch (error) { failures('overrides', null, error); }
   }
-  catch (error) { failures('overrides', null, error); }
   for (const sessionGroup of [...names].sort()) {
     let live = null, error = null;
     try { if (sessionMode !== 'single' || sessionGroup === 'origin') live = await identity(sessionGroup); }
     catch (cause) { error = { code: 'READ_FAILED', message: cause.message }; failures('session', sessionGroup, cause); }
     const liveRuntime = live?.present ? live.runtime : null;
+    if (upgrade) {
+      // A CLI upgrade affects the running binary regardless of saved runtime or model overrides.
+      if (!live?.present || !live.ready) continue;
+      if (!liveRuntime || liveRuntime === 'unknown') {
+        failures('session', sessionGroup, new Error('Cannot identify the running runtime'));
+      } else if (liveRuntime === baseline) {
+        result.groups.push({ sessionGroup, liveRuntime, status: 'restart_needed', error,
+          ...(typeof live.runId === 'string' && live.runId && { runId: live.runId }) });
+      }
+      continue;
+    }
     const inherits = modelRuntime && live?.launchConfig?.mode === 'override' ? false
       : configured ? !configured.has(sessionGroup) : null;
     const otherRuntime = modelRuntime && liveRuntime && liveRuntime !== 'unknown' && liveRuntime !== modelRuntime;
