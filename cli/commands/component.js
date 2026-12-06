@@ -32,6 +32,7 @@ import { evaluateUpgrade } from '../lib/claude-eval.js';
 import { resumeFinalize } from '../lib/upgrade-resume.js';
 import { recoverBeforeUpgrade, runningUpgradeNotice } from '../lib/upgrade-discovery.js';
 import { upgradeFailureCode, upgradeFailureMessage } from '../lib/upgrade-admission.js';
+import { failBranchDownload, formatBranchCheckFailure } from '../lib/branch-check.js';
 import { inspectDashboardRegistrationCleanup, cleanupDashboardRegistration } from '../lib/dashboard-registration-cleanup.js';
 
 /**
@@ -80,6 +81,9 @@ export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
       const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch, beta } = data;
+      if (branch && data.success === false && data.error === 'download_failed') {
+        return formatBranchCheckFailure(component, branch, data);
+      }
       if (!hasUpdate) return `${component} is up to date (v${current})`;
       let r = `${component}: ${current} -> ${latest}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -589,6 +593,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
         process.exitCode = 1;
         return;
+      } else if (branch) {
+        failBranchDownload(result, dlResult.error);
       } else if (!branch) {
         // Fallback: fetch changelog from remote (only for non-branch)
         try {
@@ -634,7 +640,9 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     });
     console.log(JSON.stringify(output, null, 2));
   } else {
-    if (!result.hasUpdate && !branch) {
+    if (branch && result.success === false && result.error === 'download_failed') {
+      console.error(error(formatBranchCheckFailure(component, branch, result)));
+    } else if (!result.hasUpdate && !branch) {
       console.log(success(`${bold(component)} is up to date (v${result.current})`));
     } else if (result.hasUpdate) {
       const label = branch ? `${dim(result.current)} → ${bold(result.latest)} (branch: ${branch})` : `${dim(result.current)} → ${bold(result.latest)}`;
