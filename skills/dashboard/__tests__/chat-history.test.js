@@ -16,6 +16,7 @@ import { handleChatHistory } from '../src/lib/chat/history-routes.js';
 import { sendJson } from '../src/lib/http.js';
 import { migrateSchema } from '../../comm-bridge/scripts/c4-migrations.js';
 import { migrateToV2 } from '../../comm-bridge/scripts/c4-migrations-v2.js';
+import { migrateToV5 } from '../../comm-bridge/scripts/c4-migrations-v5.js';
 
 const groupId = value => `g:${Buffer.from(value).toString('hex').toUpperCase()}`;
 
@@ -218,32 +219,67 @@ test('Mine list and read anchor report the same unread count', t => {
 
 // These cases exercise the conversation list and Fleet data against private
 // SQLite fixtures. Run for changes to address scope, timestamps or unread counts.
-test('multi-session Dashboard rows use their own address for previews and timestamps', t => {
+test('multi-session Origin uses its own address for the list and the whole group for history', t => {
   const { add, db, history } = fixture(t, false, () => 'multi');
   const originTime = '2026-01-01 12:01:00';
-  const dialogTime = '2026-01-01 12:03:00';
-  const dialog = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };
-  const dialogId = groupId(dialog.session_group);
   add({ ...originAddress, id: 1, timestamp: '2026-01-01 12:00:00', content: 'Origin question' });
   add({ ...originAddress, id: 2, direction: 'out', timestamp: originTime, content: 'Origin reply' });
-  add({ ...dialog, id: 3, timestamp: '2026-01-01 12:02:00', content: 'Local question' });
-  add({ ...dialog, id: 4, direction: 'out', endpoint_id: 'a|msg:3', timestamp: dialogTime, content: 'Local reply' });
-  add({ ...dialog, id: 5, channel: 'telegram', endpoint_id: '-100123|msg:5', timestamp: '2026-01-01 12:04:00' });
-  add({ id: 6, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:05:00', content: 'External activity' });
+  add({ id: 3, channel: 'openmax', session_group: 'origin', timestamp: '2026-01-01 12:05:00', content: 'External activity' });
 
-  const stamp = db.prepare('SELECT julianday(?)').pluck();
-  const { items } = history.list();
-  const fields = ({ preview, previewDirection, stamp }) => ({ preview, previewDirection, stamp });
-  assert.deepEqual(fields(items.find(row => row.id === ORIGIN_ID)),
-    { preview: 'Origin reply', previewDirection: 'out', stamp: stamp.get(originTime) });
-  assert.deepEqual(fields(items.find(row => row.id === dialogId)),
-    { preview: 'Local reply', previewDirection: 'out', stamp: stamp.get(dialogTime) });
+  const stamp = db.prepare('SELECT julianday(?)').pluck().get(originTime);
+  const { items: [origin] } = history.list();
+  assert.deepEqual([origin.preview, origin.previewDirection, origin.stamp], ['Origin reply', 'out', stamp]);
 
   const timeline = history.messages(ORIGIN_ID).items;
-  assert.equal(timeline.find(row => row.id === 6)?.content, 'External activity');
-  const update = history.chatChangeSnapshot({ conversationId: ORIGIN_ID }, { afterId: 4 });
+  assert.equal(timeline.find(row => row.id === 3)?.content, 'External activity');
+  const update = history.chatChangeSnapshot({ conversationId: ORIGIN_ID }, { afterId: 2 });
   assert.equal(update.listChanged, false);
-  assert.equal(update.latestId, 6);
+  assert.equal(update.latestId, 3);
+});
+
+test('multi-session Dashboard history follows the recorded group across hosting changes', t => {
+  const { add, db, history } = fixture(t, false, () => 'multi');
+  const target = 'dash-owned:a';
+  const source = 'even-ai:glasses';
+  const hosted = { channel: 'even-ai', endpoint_id: 'glasses' };
+  migrateToV5(db);
+  db.prepare('INSERT INTO session_hosts VALUES (?,?,?,?)').run(source, target, 'origin', 1);
+  add({ id: 1, ...hosted, session_group: source });
+  add({ id: 2, channel: 'dashboard', endpoint_id: 'a', session_group: target });
+  add({ id: 3, ...hosted, session_group: target });
+  add({ id: 4, ...hosted, session_group: target, direction: 'out' });
+
+  const timeline = () => history.messages(groupId(target)).items.map(
+    row => [row.id, row.channel, row.endpoint_id, row.direction]);
+  const expected = [[2, 'dashboard', 'a', 'in'], [3, 'even-ai', 'glasses', 'in'], [4, 'even-ai', 'glasses', 'out']];
+  assert.deepEqual(timeline(), expected);
+  db.prepare('DELETE FROM session_hosts WHERE source_group=?').run(source);
+  assert.deepEqual(timeline(), expected);
+});
+
+test('multi-session Mine list includes hosted activity and keeps its preview and unread exclusions', t => {
+  const { add, db, history } = fixture(t, false, () => 'multi');
+  const dialog = { channel: 'dashboard', endpoint_id: 'a', session_group: 'dash-owned:a' };
+  const id = groupId(dialog.session_group);
+  const hosted = { ...dialog, channel: 'even-ai', endpoint_id: 'glasses' };
+  const receivedAt = '2026-01-01 12:03:00';
+  const scheduledAt = '2026-01-01 12:04:00';
+  add({ ...dialog, id: 1 });
+  add({ ...dialog, id: 2, channel: 'internal', endpoint_id: 'tg:a' });
+  add({ ...hosted, id: 3, timestamp: receivedAt, content: 'Hosted question' });
+
+  const listRow = () => history.list().items.find(row => row.id === id);
+  const stamp = db.prepare('SELECT julianday(?)').pluck();
+  const row = listRow();
+  assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.stamp, row.unreadCount],
+    ['dashboard', 'a', 'Hosted question', stamp.get(receivedAt), 1]);
+  const update = history.chatChangeSnapshot({ conversationId: id }, { afterId: 2 });
+  assert.equal(update.listChanged, true);
+  assert.equal(update.latestId, 3);
+
+  add({ ...hosted, id: 4, timestamp: scheduledAt, content: '[Scheduled Task: reminder] Check in' });
+  const after = listRow();
+  assert.deepEqual([after.preview, after.stamp, after.unreadCount], ['Hosted question', stamp.get(scheduledAt), 2]);
 });
 
 test('multi-session Origin list unread counts only replies at its own address', t => {
