@@ -7,7 +7,7 @@ import { copyText, element, icon } from './plain-text.js';
 import { asDate } from './conversation-time.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
 import { channelIcon, channelIcons } from './board.js';
-import { answersQuestion, conversationAddress, countsUnread, createConversationState, isOriginConversation, isOwnChatMessage } from './conversation-state.js';
+import { answersQuestion, countsUnread, createConversationState, isOriginConversation, isOwnChatMessage } from './conversation-state.js';
 import { createListPresence } from './conversation-presence.js';
 import { messageState, receiptState } from './chat-delivery-state.js';
 import { renderQuestion } from './chat-questions.js';
@@ -233,8 +233,10 @@ export function mountConversationPage({
     || (s.tab === 'mine' && row.channel !== 'dashboard' && (originPage(s) || row.channel !== 'internal'));
   // Only the conversation's own rows can be quoted or answered on its page.
   const foreignRow = (row, s) => {
-    const own = s.tab === 'mine' ? conversationAddress(s.selectedId) : null;
-    return own !== null && (originPage(s) || row.channel !== 'internal')
+    if (s.tab !== 'mine') return false;
+    const origin = originPage(s);
+    const own = origin ? 'origin' : s.conversation?.localId ?? s.conversation?.endpoint_id;
+    return !!own && (origin || row.channel !== 'internal')
       && !(row.channel === 'dashboard' && row.endpoint_id?.split('|', 1)[0] === own);
   };
   // Beside the owner's own exchange: relays, scheduled-task runs, and messages to or from another channel (every row
@@ -1638,7 +1640,7 @@ export function mountConversationPage({
       record.statusIcon.replaceChildren(icon(document, statusSymbol));
       record.statusIcon.dataset.icon = statusSymbol;
     }
-    record.statusButton.hidden = delivery !== 'pending_reconciliation';
+    record.statusButton.hidden = delivery !== 'pending_reconciliation' || foreignRow(row, s);
     text(record.statusButtonLabel, t('chat.refreshStatus'));
     record.statusButton.setAttribute('aria-label', t('chat.refreshStatus'));
     for (const q of record.questions) {
