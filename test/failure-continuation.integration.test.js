@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { RuntimeHealthCoordinator } from '../skills/activity-monitor/scripts/runtime-health.js';
 import { HealthEventReader } from '../skills/activity-monitor/scripts/health-event-reader.js';
 import { HealthStore } from '../skills/activity-monitor/scripts/health-store.js';
@@ -13,6 +14,7 @@ import { freezeFirstFailureNotice, processFirstFailureNotices } from '../skills/
 import { appendEvent } from '../cli/lib/event-log.js';
 import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 import { SessionActivity } from '../skills/activity-monitor/scripts/session-activity.js';
+import { createSupervisor } from '../skills/activity-monitor/scripts/supervisor.js';
 
 const hookHealth = (await getRuntime('claude')).health.hookHealth;
 const agyHookHealth = (await getRuntime('agy')).health.hookHealth;
@@ -50,13 +52,23 @@ test('three failed continuations preserve delays and send one existing error not
  t.after(()=>native.close());
  const readNativeActivity=()=>native.read(f.now());
  const hook=(event,ts)=>appendEvent(path.join(f.scene.runDir,'events.jsonl'),{v:1,event,ts,run_id:'r1',session_id:'s1',runtime:'claude'});
- for(let attempt=1;attempt<=4;attempt++) {
+ const sent=[];
+ const options={store:f.store,database:f.db,sessionGroup:f.group,identity:async()=>f.identity,now:f.now,
+   reserve:(_channel,endpoint)=>{assert.equal(endpoint,'changed-target');return {};},send:async(_,message)=>{sent.push(message);return {outcome:'sent'};}};
+ let since;
+ for(let attempt=1;attempt<=3;attempt++) {
   if(attempt===2)f.db.prepare("UPDATE conversations SET endpoint_id='changed-target'").run();
   const failure=f.write('stop_failure','server_error');hook('stop',failure.received_at+1);await f.consume();
   await f.process({readNativeActivity});
-  if(attempt===4)break;
-  assert.equal(f.store.read(f.group).pending_notice,undefined);
-  await f.process({readNativeActivity});
+  since ??= failure.received_at;
+  if (attempt < 3) {
+   assert.equal(f.store.read(f.group).pending_notice,undefined);
+  } else {
+   assert.equal(failure.received_at-since,510400);
+   assert.equal(f.store.read(f.group).pending_notice?.notice.noticeCode,'service_error');
+   await processFirstFailureNotices(options);
+   assert.equal(sent.length,1);
+  }
   const retry=f.store.read(f.group).failure_retry;
   assert.equal(retry.attempts,attempt);
   const row=f.db.prepare('SELECT * FROM control_queue WHERE id=?').get(retry.controlId);
@@ -64,6 +76,7 @@ test('three failed continuations preserve delays and send one existing error not
   assert.equal(row.available_at,Math.ceil((failure.received_at+[30000,120000,300000][attempt-1])/1000));
   f.advance(retry.dueAt-f.now());f.c4.claimControl(row.id);
   hook('prompt',f.now()+1);f.write('prompt_submit');
+  f.advance(180000);
   // Failure can precede the dispatcher's done publication. Keep it unconsumed
   // while running, then settle through the existing terminal row state.
   if(attempt===3) {
@@ -80,10 +93,7 @@ test('three failed continuations preserve delays and send one existing error not
  }
  const state=f.store.read(f.group);
  assert.equal(state.failure_retry,undefined);
- assert.equal(state.pending_notice.notice.noticeCode,'service_error');
- const sent=[];
- const options={store:f.store,database:f.db,sessionGroup:f.group,identity:async()=>f.identity,now:f.now,
-   reserve:(_channel,endpoint)=>{assert.equal(endpoint,'owner');return {};},send:async(_,message)=>{sent.push(message);return {outcome:'sent'};}};
+ assert.equal(state.pending_notice,undefined);
  await processFirstFailureNotices(options);await processFirstFailureNotices(options);await f.process();
  assert.equal(sent.length,1);assert.match(sent[0],/服务返回了服务端错误或过载/);assert.doesNotMatch(sent[0],/重试 3 次|Automatic retries/);
  assert.equal(f.db.prepare('SELECT count(*) n FROM control_queue').get().n,3);
@@ -94,6 +104,72 @@ test('three failed continuations preserve delays and send one existing error not
  assert.equal(f.store.read(f.group).failure_retry.attempts,1);
  assert.equal(f.store.read(f.group).failure_retry.eventId,fresh.event_id);
  assert.equal(f.store.read(f.group).pending_notice,undefined);
+});
+
+// Boundary: terminal hooks, real delivery handler, persisted group health and notice worker.
+// Run for service outage timing/dedup, delivery reset or health persistence changes. Skip otherwise.
+test('service outage reminders survive ordinary delivery and run replacement, then reset on a normal stop',async t=>{
+ const f=setup(t);
+ const supervisor=createSupervisor({db:f.c4,scenes:{readRun:async()=>f.scene},zylosDir:f.root,
+   env:{ZYLOS_DIR:f.root},now:f.now,readMode:()=>({mode:'multi'})});
+ t.after(()=>supervisor.stop());
+ supervisor.admission.openEntry();
+
+ const first=f.write('stop_failure','server_error');
+ await f.consume();
+ f.advance(120000);
+ const input=f.c4.insertConversation('in','telegram','new-owner','more work');
+ f.c4.claimConversation(input.id);f.c4.markDelivered(input.id,{sessionId:f.scene.sessionId});
+ const socket=new EventEmitter();
+ let response;
+ socket.end=body=>{response=JSON.parse(body);};
+ socket.destroy=()=>{};
+ supervisor.connectionHandler(socket);
+ socket.emit('data',Buffer.from(JSON.stringify({version:2,type:'notify_delivered',requestId:'delivery',
+   conversationId:input.id,sessionGroup:f.group,runtime:f.scene.runtime,runId:f.scene.runId,pastedAt:f.now()})+'\n'));
+ await supervisor.connectionHandler.drain();
+ assert.equal(response?.type,'ack');
+ assert.equal(f.store.read(f.group).failure_retry,undefined);
+
+ f.write('stop_failure','server_error');
+ await f.consume();
+ Object.assign(f.scene,{runId:'r2',sessionId:'s2',runDir:path.join(f.root,'replacement-run')});
+ Object.assign(f.identity,{session_id:'s2',claude_pid:456});
+ const reloaded=new HealthStore({runtime:f.scene.runtime,zylosDir:f.root,now:f.now});
+ assert.equal(reloaded.read(f.group).service_error?.since,first.received_at);
+ await f.process({store:reloaded});
+ assert.equal(reloaded.read(f.group).failure_retry,undefined);
+
+ const sent=[];
+ const drain=()=>processFirstFailureNotices({store:f.store,database:f.db,sessionGroup:f.group,identity:async()=>f.identity,now:f.now,
+   reserve:(_channel,endpoint)=>{assert.equal(endpoint,'new-owner');return {};},
+   send:async(_,message)=>{sent.push(message);return {outcome:'sent'};}});
+
+ f.advance(first.received_at+300000-200-f.now());
+ f.write('stop_failure','server_error');
+ await f.consume();await drain();
+ assert.equal(sent.length,0);
+ const due=f.write('stop_failure','server_error');
+ await f.consume();
+ assert.equal(f.store.read(f.group).pending_notice?.event_id,due.event_id);
+ await drain();
+ assert.equal(sent.length,1);
+ f.advance(180000);
+ f.write('stop_failure','server_error');
+ await f.consume();await drain();
+ assert.equal(sent.length,1);
+
+ f.write('stop');
+ await f.consume();
+ assert.equal(f.store.read(f.group).service_error,undefined);
+ const next=f.write('stop_failure','server_error');
+ await f.consume();await drain();
+ assert.equal(f.store.read(f.group).service_error?.since,next.received_at);
+ assert.equal(sent.length,1);
+ f.advance(300000-100);
+ f.write('stop_failure','server_error');
+ await f.consume();await drain();
+ assert.equal(sent.length,2);
 });
 
 // Boundary: Fresh scene identity → intent invalidation. Run for identity/binding changes; skip otherwise.
