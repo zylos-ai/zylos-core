@@ -12,6 +12,18 @@ const pathFor = id => `${base}/${encodeURIComponent(id)}`;
 /** The fixed Origin conversation: group `origin` encoded like every other group ID. */
 export const ORIGIN_CONVERSATION_ID = 'g:6F726967696E';
 export const isOriginConversation = id => id === ORIGIN_CONVERSATION_ID;
+/** The Dashboard address (`origin` or the conversation's local ID) of a group conversation ID, else null. */
+export function conversationAddress(id) {
+  if (isOriginConversation(id)) return 'origin';
+  const hex = /^g:((?:[0-9A-Fa-f]{2})+)$/.exec(id ?? '')?.[1];
+  if (!hex) return null;
+  try {
+    const group = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16)));
+    return group.includes(':') ? group.slice(group.indexOf(':') + 1) : null;
+  } catch {
+    return null;
+  }
+}
 const sortTime = row => conversationStampMs(row.stamp) || 0;
 const activityOrder = (a, b) => sortTime(b) - sortTime(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const received = row => row.direction === 'in' && row.channel && !['void', 'control'].includes(row.channel);
