@@ -84,7 +84,7 @@ The JSON output includes:
 
 Before changing anything, the CLI runs the installed version's pre-upgrade hook (if declared) and reports it as step 0 (`pre_upgrade_hook`). If the hook is missing, escapes the skill directory, cannot start or exits non-zero, the upgrade stops as a preflight failure (`failedStep: 0`): the service keeps running and no file is changed. Known limit: a broken installed pre-upgrade hook blocks every upgrade of that component until the hook script is fixed, or the `lifecycle.hooks.pre-upgrade` entry is removed from the installed component's SKILL.md. Removing only the hook file while the entry stays still fails the upgrade with `hook not found`.
 
-The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online) automatically. Check their step results in the JSON output:
+The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online or errored before the upgrade; a stopped service stays stopped) automatically. Check their step results in the JSON output:
 
 1. **Post-upgrade hook**: read the `post_upgrade_hook` step in the `steps` array. If it reports failure, investigate — the upgrade itself succeeded but the hook's config migration may need manual attention.
 2. **Service restart**: read the `start_service` step. If it failed, manually restart with `pm2 restart <service-name>` and verify health.
