@@ -83,8 +83,9 @@ export function runtimeOperationText(operation, t = key => key) {
 }
 
 /** The engine switch confirmation: what happens, then which groups restart with it. */
-export function runtimeSaveConfirmation(runtime, page, t = key => key) {
-  return [t('confirm.switch_runtime', { value: runtimeName(runtime) }), interruptFollowers(page, t)].join('\n');
+export function runtimeSaveConfirmation(runtime, page, t = key => key, { install = false } = {}) {
+  const key = install ? 'wb.settings.confirmInstallDefault' : 'confirm.switch_runtime';
+  return [t(key, { value: runtimeName(runtime) }), interruptFollowers(page, t)].join('\n');
 }
 
 export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}, sessionRoot, document = root.ownerDocument,
@@ -192,29 +193,30 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const selectWrap = wrapSelect(document, select, 'wb-select-wrap wb-engine-select');
   const defaultBadge = element(document, 'span', t('wb.settings.defaultEngineBadge'), 'wb-default-badge');
   const setDefault = element(document, 'button', undefined, 'wb-btn wb-btn-primary');
-  setDefault.append(actionSpinner(document), element(document, 'span', t('wb.settings.setDefault')));
+  const setDefaultLabel = element(document, 'span');
+  setDefault.append(actionSpinner(document), setDefaultLabel);
   setDefault.type = 'button';
   setDefault.id = 'settings-set-default';
   const engineResult = element(document, 'span', '', 'wb-note wb-action-result');
   engineResult.id = 'settings-engine-result';
   engineResult.setAttribute('role', 'status');
   const engineFeedback = createActionFeedback(engineResult, redrawEngine);
-  let engineResultRuntime;
+  let engineResultRuntime, interruptedSwitch;
   line.append(selectWrap, defaultBadge, setDefault, engineResult);
   // A switch or upgrade in progress, from this page or any other; its end restores the buttons.
   const operationNote = element(document, 'p', '', 'wb-note');
   operationNote.id = 'settings-runtime-operation';
   operationNote.setAttribute('role', 'status');
   let checked = new Map();
-  const health = runtime => runtimeHealth(instance, runtime, checked.get(runtime));
+  const health = runtime => checked.get(runtime) ?? runtimeHealth(instance, runtime);
   const unrecorded = runtime => instance?.runtimeHealth?.[runtime]?.source === 'missing';
   const unavailable = () => health(view) === 'unavailable';
   const notFound = () => runtimeNotFound({ instance }, view);
   lock(select, () => savingRuntime || savingModels);
-  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || unavailable() || notFound());
+  lock(setDefault, () => savingRuntime || savingModels || Boolean(operation()) || view === baselineRuntime || !writable() || (unavailable() && !notFound()));
   setDefault.addEventListener('click', async () => {
     if (setDefault.disabled || view === baselineRuntime) return;
-    const runtime = view;
+    const runtime = view, install = notFound();
     savingRuntime = true;
     refreshLocks();
     let feedback;
@@ -223,9 +225,10 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       if (destroyed || !writable()) return;
       const needsConfirmation = knownGroupTotal(current) !== 0;
       if (needsConfirmation &&
-          !(await confirm(runtimeSaveConfirmation(runtime, current, t), { title: t('wb.settings.confirm.runtime'), danger: true }))) return;
+          !(await confirm(runtimeSaveConfirmation(runtime, current, t, { install }), { title: t('wb.settings.confirm.runtime'), danger: true }))) return;
       if (destroyed || !writable()) return;
       engineResultRuntime = runtime;
+      interruptedSwitch = null;
       feedback = engineFeedback.start(setDefault);
       const result = await execute('switch-runtime', { runtime, ...(needsConfirmation && { confirmed: true }) }, { confirmed: true });
       if (result === false) {
@@ -241,20 +244,40 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       feedback.show([saved, ...failures].join('\n'), failures.length === 0);
     } catch (error) {
       if (error.code === 'operation_in_progress') feedback?.show(error.message, null);
-      else if (error.code === 'result_unknown' && feedback) await checkSwitch(feedback);
-      else feedback?.show(error.message, false);
+      else if (error.code === 'result_unknown' && feedback) await checkSwitch(runtime, feedback);
+      else {
+        if (install && error.code === 'AUTH_FAILED') checked.set(runtime, 'unavailable');
+        if (install && error.code === 'AUTH_NOT_CONFIRMED') checked.set(runtime, 'unknown');
+        feedback?.show(error.message, false);
+      }
     } finally { savingRuntime = false; refreshLocks(); }
   });
-  // The switch's result is unknown (no answer, or the server reports it unknown): read what the server reports now.
-  async function checkSwitch(feedback) {
+  // Read the instance after a lost reply. If a switch is still running, its settled
+  // instance state will arrive through the same stream (or reconnect read).
+  async function checkSwitch(runtime, feedback) {
+    interruptedSwitch = { runtime, feedback };
+    const previous = instance;
     feedback.show(t('wb.settings.runtimeOperation.checking'), null);
     try {
       const current = await read('/api/instance');
-      if (destroyed) return;
+      if (destroyed || instance !== previous) return;
       onInstance(current);
-      applyInstance(current);
-      feedback.show(t('wb.settings.runtimeOperation.checkedDefault', { runtime: runtimeName(current.default_runtime) || t('wb.unknown') }), null);
-    } catch { feedback.show(t('result.runtime_unknown'), null); }
+      if (instance === previous) applyInstance(current);
+    } catch {
+      if (interruptedSwitch && !operation()) feedback.show(t('result.runtime_unknown'), null);
+    }
+  }
+
+  function showObservedSwitch(current) {
+    if (!interruptedSwitch || current.operation_in_progress) return;
+    const { runtime, feedback } = interruptedSwitch;
+    interruptedSwitch = null;
+    const version = current.versions?.[runtime]?.installed;
+    const baseline = runtimeName(current.default_runtime) || t('wb.unknown');
+    feedback.show([
+      t('wb.settings.runtimeOperation.checkedDefault', { runtime: baseline }),
+      t('wb.settings.runtimeOperation.checkedVersion', { runtime: runtimeName(runtime), version: version ? 'v' + version : t('wb.unknown') }),
+    ].join('\n'), null);
   }
   const split = element(document, 'div', undefined, 'wb-set-split');
   // A count of zero tells nothing, so its line is left out.
@@ -278,7 +301,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const recheckButton = element(document, 'button', t('wb.settings.checkSignIn'), 'wb-btn wb-btn-sm');
   recheckButton.type = 'button';
   installNote.append(installText, recheckButton);
-  lock(recheckButton, () => !writable() || recheckBusy);
+  lock(recheckButton, () => !writable() || recheckBusy || Boolean(operation()));
   recheckButton.addEventListener('click', async () => {
     if (recheckButton.disabled || recheckBusy) return;
     recheckBusy = true;
@@ -309,7 +332,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   root.append(engine.card);
   async function checkUnrecordedRuntimes() {
     if (!checkRuntimeAuth || !writable()) return;
-    const runtimes = SUPPORTED_RUNTIMES.filter(unrecorded);
+    const runtimes = SUPPORTED_RUNTIMES.filter(runtime => unrecorded(runtime) || checked.has(runtime));
     checked = new Map(runtimes.map(runtime => [runtime, 'checking']));
     redrawEngine();
     await Promise.all(runtimes.map(async runtime => {
@@ -324,7 +347,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function redrawEngine() {
     for (const option of options) {
       const runtime = option.value;
-      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + health(runtime)),
+      const status = runtimeNotFound({ instance }, runtime) ? 'notInstalled' : health(runtime);
+      option.textContent = [runtimeName(runtime), t('wb.settings.health.' + status),
         ...(runtime === baselineRuntime ? [t('wb.settings.defaultEngineBadge')] : [])].join(' · ');
     }
     select.value = view;
@@ -334,11 +358,12 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     defaultBadge.hidden = !isDefault;
     engineResult.hidden = engineResultRuntime !== view;
     setDefault.hidden = isDefault && (engineResult.hidden || !engineResult.textContent);
+    setDefaultLabel.textContent = t(missing ? 'wb.settings.installDefault' : 'wb.settings.setDefault');
     loginNote.hidden = isDefault || !signedOut || missing;
     installText.hidden = isDefault || !missing;
-    installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(unrecorded);
+    installNote.hidden = installText.hidden && !SUPPORTED_RUNTIMES.some(runtime => unrecorded(runtime) || checked.has(runtime));
     if (!installText.hidden) {
-      installText.textContent = t('wb.runtimeNotFound', { runtime: runtimeName(view), command: `zylos runtime ${view}` });
+      installText.textContent = t('wb.settings.installDefaultNote', { runtime: runtimeName(view) });
     }
     split.hidden = isDefault || signedOut || missing;
     drawVersion();
@@ -543,7 +568,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   function refreshLocks() {
     const current = operation();
     operationNote.hidden = !current;
-    operationNote.textContent = runtimeOperationText(current, t);
+    operationNote.textContent = current?.action === 'switch-runtime' && runtimeNotFound({ instance }, current.runtime)
+      ? t('wb.settings.runtimeOperation.installing', { runtime: runtimeName(current.runtime) })
+      : runtimeOperationText(current, t);
     for (const { node, lock: fn } of controls) node.disabled = fn();
     dream?.refresh();
   }
@@ -554,6 +581,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     if (!operation() && typeof next.default_runtime === 'string') baselineRuntime = next.default_runtime;
     dream?.apply(next, baselineRuntime);
     redrawEngine();
+    showObservedSwitch(next);
   }
   // ─── Nightly dreaming model and effort of the current engine ───
   dream = renderDream(root, { instance, metadata, document, t, execute, confirm, technical,

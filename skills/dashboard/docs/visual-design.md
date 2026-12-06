@@ -350,6 +350,8 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Approved] The AI engine version row starts 12 px below the selector row when no notice intervenes. The upgrade action sits 8 px after the installed version and wraps to the next line when space is tight. Hide the action when the installed and latest versions are both known and no update is available. Show the target version in the action when an update is available. Use the plain upgrade label when either version is unavailable or checking is unsupported.
 
+[Current] In AI settings, selecting a missing engine with on-demand installation changes the existing primary button to “安装并设为默认” / “Install and set as default”. Its note explains the wait and possible sign-in. The existing affected-session confirmation names the installation and switch. After an interrupted reply, the operation line follows the instance status and the result line reports the observed default and version. An installed engine uses the normal default button and sign-in guidance.
+
 ## 8. Review Checklist and Browser Gates
 
 [Approved] Read this document before every visual change, check delivery against all eight sections, and update affected rules. The approved requirements in the decision list govern the 22 decisions; historical values help locate migrations. Documentation-only changes do not introduce product mechanisms or site-wide tests.

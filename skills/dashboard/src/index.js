@@ -117,8 +117,8 @@ const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
 let installed = { zylos: null, ...Object.fromEntries(SUPPORTED_RUNTIMES.map(id => [id, null])) };
 const installedVersionReader = createInstalledVersionReader();
-async function readInstalledVersions() {
-  installed = await installedVersionReader();
+async function readInstalledVersions(options) {
+  installed = await installedVersionReader(options);
 }
 await readInstalledVersions();
 
@@ -439,8 +439,13 @@ let runtimeOperation = null;
 async function runRuntimeOperation(record, task) {
   runtimeOperation = record;
   scheduleFleetStateBroadcast();
-  try { return await task(); }
-  finally {
+  try {
+    const result = await task();
+    if (record.action === 'switch-runtime') {
+      await eventLoopMonitor.runTask('installed-versions.refresh', () => readInstalledVersions({ fresh: true }));
+    }
+    return result;
+  } finally {
     runtimeOperation = null;
     scheduleFleetStateBroadcast();
   }

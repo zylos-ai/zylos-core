@@ -13,8 +13,8 @@ export function createInstalledVersionReader({
 } = {}) {
   let pending = null;
   let versions = { zylos: null, ...Object.fromEntries(SUPPORTED_RUNTIMES.map(runtime => [runtime, null])) };
-  return function read() {
-    if (pending) return pending;
+  return function read({ fresh = false } = {}) {
+    if (pending) return fresh ? pending.then(() => read()) : pending;
     pending = Promise.all(Object.keys(versions).map(async command => {
       try {
         if (command === 'zylos') {
