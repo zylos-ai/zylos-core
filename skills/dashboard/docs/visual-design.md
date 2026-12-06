@@ -350,6 +350,8 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Approved] The AI engine version row starts 12 px below the selector row when no notice intervenes. The upgrade action sits 8 px after the installed version and wraps to the next line when space is tight. Hide the action when the installed and latest versions are both known and no update is available. Show the target version in the action when an update is available. Use the plain upgrade label when either version is unavailable or checking is unsupported.
 
+[Current] AI settings labels a missing version “版本未知” / “Version unknown”. If the runtime supports installation on demand, the note beside the regular “设为默认” / “Set as default” action explains that continuing installs the engine first if needed. An engine known to be signed out shows the sign-in guidance and its default action is disabled, including when the version is unknown. The existing affected-session confirmation describes the switch and its restarts. The operation line describes a switch in progress. After an interrupted reply, the result reports the observed default and version.
+
 ## 8. Review Checklist and Browser Gates
 
 [Approved] Read this document before every visual change, check delivery against all eight sections, and update affected rules. The approved requirements in the decision list govern the 22 decisions; historical values help locate migrations. Documentation-only changes do not introduce product mechanisms or site-wide tests.

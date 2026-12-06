@@ -1112,6 +1112,7 @@ async function refreshState() {
   if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) renderFleet();
   if (!data) return;
   state.sourceUpdatedAt = data.updated_at || new Date().toISOString();
+  settingsDefaults?.applyInstance(state.dashboardState);
   renderInfoBar();
   syncAccessControls();
   renderObserverPage();
@@ -3396,7 +3397,7 @@ async function sendAction(action, body, followUp) {
       if (operation) { localRuntimeOperation = null; refreshRuntimeOperation(); }
     }
     if (feedback && !feedback.isCurrent()) return false;
-    if (answered && operation && result.error?.code === 'operation_in_progress') {
+    if (answered && operation && result?.error?.code === 'operation_in_progress') {
       if (result.operation && state.dashboardState) state.dashboardState = { ...state.dashboardState, operation_in_progress: result.operation };
       refreshRuntimeOperation();
       const message = t('result.operation_in_progress');
@@ -3407,8 +3408,12 @@ async function sendAction(action, body, followUp) {
     // A switch or upgrade may still have run when no answer came back, when the server itself reports the
     // result unknown, or when an upgrade ends in a server error other than a known failure: it is checked,
     // never reported as failed.
-    const unclear = !answered || (operation && (result.unknown === true || (upgrading && r.status >= 500
-      && !['upgrade_failed', 'deadline_exceeded'].includes(result.error?.code ?? result.error))));
+    const errorCode = typeof result?.error === 'string' ? result.error : result?.error?.code;
+    const relayReplyLost = r?.status === 502 && ['upstream_unreachable', 'upstream_body_error', 'secret_leak_blocked'].includes(errorCode);
+    const switchReplyLost = action === 'switch-runtime' &&
+      (relayReplyLost || r?.status === 504 || typeof result?.ok !== 'boolean');
+    const unclear = !answered || switchReplyLost || (operation && (result.unknown === true || (upgrading && r.status >= 500
+      && !['upgrade_failed', 'deadline_exceeded'].includes(errorCode))));
     if (unclear) {
       if (!feedback) throw Object.assign(new Error(t('wb.settings.runtimeOperation.checking')), { code: 'result_unknown' });
       await checkRuntimeUpgrade(feedback, actionRuntime, targetKey);
@@ -3418,7 +3423,6 @@ async function sendAction(action, body, followUp) {
       pendingManualRestart = result.submission === 'unknown' ? { requestId: result.requestId, submission: result.submission, runId: body?.runId } : null;
       if (pendingManualRestart) refreshModeStatus();
     }
-    const errorCode = typeof result.error === 'string' ? result.error : result.error?.code;
     const message = formatActionResult(result, t) || (result.ok ? t('status.done') :
       t('status.failed', { error: errorCode || t('wb.unknown') }));
     const needsRestart = upgrading && result.ok && result.requires_restart;
@@ -3443,7 +3447,7 @@ async function sendAction(action, body, followUp) {
     }
     if (feedback) return Boolean(result.ok);
     if (observerTargetKey() !== targetKey) return false;
-    if (!result.ok) throw new Error(message);
+    if (!result.ok) throw Object.assign(new Error(message), { code: errorCode });
     return result;
   } catch (err) {
     if (!feedback) throw err;

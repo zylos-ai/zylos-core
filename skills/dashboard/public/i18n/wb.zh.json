@@ -1140,6 +1140,8 @@
   "wb.settings.prioritySub": "Codex 的快速模式走 Priority 档，按这张表计费",
   "wb.settings.revert": "撤销修改",
   "wb.settings.runtimeNote": "没登录的引擎不能设为默认。",
+  "wb.settings.installDefaultNote": "如尚未安装 {runtime}，继续后会先安装，可能需要几分钟。",
+  "wb.settings.versionUnknown": "版本未知",
   "wb.settings.setDefault": "设为默认…",
   "wb.settings.searchGroups": "搜组名或组键",
   "wb.settings.session.multi": "多组并行",

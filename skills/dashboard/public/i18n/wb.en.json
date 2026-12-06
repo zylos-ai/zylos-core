@@ -1142,6 +1142,8 @@
   "wb.settings.prioritySub": "Codex fast mode uses the Priority tier, billed with this table",
   "wb.settings.revert": "Discard changes",
   "wb.settings.runtimeNote": "An engine that is not signed in cannot be set as default.",
+  "wb.settings.installDefaultNote": "If {runtime} is not installed, continuing will install it first. This can take several minutes.",
+  "wb.settings.versionUnknown": "Version unknown",
   "wb.settings.setDefault": "Set as default…",
   "wb.settings.searchGroups": "Search name or group key",
   "wb.settings.session.multi": "Multiple groups",
