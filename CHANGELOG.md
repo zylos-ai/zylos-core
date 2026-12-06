@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`c4-receive` no longer outwaits its caller**: the route query over the activity monitor socket now
+  waits 8 s instead of 30 s before falling back to the file route, so a slow activity monitor no longer
+  gets `c4-receive` killed by a 30 s channel timeout before the message is stored.
 - **Component upgrade restarts an errored service**: `zylos upgrade <component>` now treats a service
   that PM2 had marked errored before the upgrade as running, so it is restarted after the upgrade and
   on rollback. A service the user stopped stays stopped.

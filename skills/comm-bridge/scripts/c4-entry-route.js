@@ -26,7 +26,11 @@ export function validRouteResponse(response, request) {
   return true;
 }
 
-export function ipcRoute(request, { socketPath = path.join(ACTIVITY_MONITOR_DIR, 'am.sock'), timeoutMs = 30000 } = {}) {
+// Channel components run c4-receive with timeouts of about 30 s. The route wait must leave
+// room for the file-route fallback and the insert, or a slow activity monitor loses the message.
+export const ROUTE_IPC_TIMEOUT_MS = 8000;
+
+export function ipcRoute(request, { socketPath = path.join(ACTIVITY_MONITOR_DIR, 'am.sock'), timeoutMs = ROUTE_IPC_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let data = '', settled = false;

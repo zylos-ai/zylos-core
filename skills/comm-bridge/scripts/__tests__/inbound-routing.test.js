@@ -6,7 +6,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { fixture } from './c4-v2-test-helpers.js';
 import { receive } from '../c4-receive.js';
-import { validRouteResponse, queryRoute, fallbackFileRoute } from '../c4-entry-route.js';
+import { validRouteResponse, queryRoute, fallbackFileRoute, ROUTE_IPC_TIMEOUT_MS } from '../c4-entry-route.js';
 
 const input = ['--channel', 'chat', '--endpoint', 'room|msg:1', '--content', 'hello'];
 const pending = { decision: 'pending', recovered: true, runtime: 'codex', health: 'rate_limited', reason: 'quota', transitionHold: false };
@@ -126,4 +126,8 @@ test('fallback six-level order, target runtime only, and Core external auth dist
       assert.equal(healthReads, 0, 'transition and unknown runtime must stop before reading health');
     }
   }
+});
+
+test('route IPC wait stays well below the 30 s timeout channel components give c4-receive', () => {
+  assert.ok(ROUTE_IPC_TIMEOUT_MS <= 10000, `route IPC wait ${ROUTE_IPC_TIMEOUT_MS} ms leaves no room for the file-route fallback and the insert`);
 });
