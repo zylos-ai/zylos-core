@@ -345,7 +345,8 @@ export async function getRuntimeOptions(config) {
   return getActionsMeta(config, await readCatalog(catalog, config.zylosDir));
 }
 
-export function getActionsMeta(config, { catalogData, catalogError = null } = {}) {
+export function getActionsMeta(config, options = {}) {
+  const { catalogData, catalogError = null } = options ?? {};
   const runtime = config.runtime || process.env.ZYLOS_RUNTIME || DEFAULT_RUNTIME;
   const zylosDir = config.zylosDir || path.join(os.homedir(), 'zylos');
   const catalog = MODEL_RUNTIMES.get(runtime)?.catalog;
@@ -364,10 +365,10 @@ export function getActionsMeta(config, { catalogData, catalogError = null } = {}
 
   const windows = readModelWindows({ contexts: thresholdContexts });
   const thresholdModels = [...new Set([...models.map(item => item.id), currentModel, config.thresholdModel].filter(Boolean))];
-  const options = model => ({ runtime, context: thresholdContexts[runtime], model, defaultModel: currentModel, modelWindows: windows });
-  const model_thresholds = Object.fromEntries(thresholdModels.map(model => [model, modelThreshold(config, options(model))]));
-  const model_threshold_max = Object.fromEntries(thresholdModels.map(model => [model, thresholdLimit(options(model))]));
-  const newSessionThreshold = modelThreshold(config, options(currentModel));
+  const thresholdOptions = model => ({ runtime, context: thresholdContexts[runtime], model, defaultModel: currentModel, modelWindows: windows });
+  const model_thresholds = Object.fromEntries(thresholdModels.map(model => [model, modelThreshold(config, thresholdOptions(model))]));
+  const model_threshold_max = Object.fromEntries(thresholdModels.map(model => [model, thresholdLimit(thresholdOptions(model))]));
+  const newSessionThreshold = modelThreshold(config, thresholdOptions(currentModel));
 
   return {
     runtime,

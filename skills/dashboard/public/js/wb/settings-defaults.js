@@ -1,7 +1,7 @@
 import { SUPPORTED_RUNTIMES, runtimeInstallPolicy, runtimesWith } from '../../runtime-descriptors.js';
 import { createActionFeedback } from '../action-result.js';
 import { countLabel } from '../count-label.js';
-import { catalogMessage, effortOptionState, modelEfforts, modelOptionState } from '../runtime-ui.js';
+import { catalogMessage, effortAfterModelChange, effortOptionState, modelEfforts, modelOptionState } from '../runtime-ui.js';
 import { element, fallbackName, icon, runtimeName } from './plain-text.js';
 import { annotateStatus } from './board.js';
 import { knownGroupTotal, modelFollowerFilter, readSettingsGroups, runtimeFollowerFilter, runtimeOverrideFilter, settingsCard } from './settings.js';
@@ -431,8 +431,12 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       } catch { /* The empty disabled threshold remains explicitly unknown. */ }
     };
     const changed = () => {
-      drafts[runtime].model = modelValue();
-      if (meta.combined_model_effort && !modelEfforts(meta, modelValue())?.includes(drafts[runtime].effort)) drafts[runtime].effort = '';
+      const selected = modelValue();
+      drafts[runtime].model = selected;
+      if (meta.combined_model_effort) {
+        const saved = selected === meta.current_model ? meta.current_effort : '';
+        drafts[runtime].effort = effortAfterModelChange(modelEfforts(meta, selected) ?? [], drafts[runtime].effort, saved);
+      }
       renderEffort(); void loadThreshold(); redrawModels();
     };
     model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); changed(); });

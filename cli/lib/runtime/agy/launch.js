@@ -15,7 +15,7 @@ export const overrideHelpFlags = Object.freeze(['--model']);
 export function buildArgs(config, { root, env: sessionEnv, bypassPermissions = true }) {
   const args = [];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
-  const selected = config.mode === 'override' ? config : modelConfig.read(root);
+  const selected = config?.mode === 'override' ? config : modelConfig.read(root);
   if (selected.model) args.push('--model', modelId(selected.model, selected.effort));
   args.push(...settingsArgs(root, sessionEnv ? sessionEnv.GEMINI_API_KEY : agyApiKey(root)), '-i', buildKickPrompt());
   return args;

@@ -3,6 +3,11 @@ export const visibleEffort = effort => effort === NO_MODEL_EFFORT ? null : effor
 export const modelEfforts = (meta, model) => meta?.efforts_by_model?.[model] ?? meta?.efforts_by_model?.['*'];
 export const catalogMessage = (error, t) => t('wb.catalog.' + (error?.code ?? 'command_failed'));
 
+export function effortAfterModelChange(choices, draft, saved = '') {
+  if (choices.includes(draft)) return draft;
+  return choices.includes(saved) ? saved : '';
+}
+
 export function modelOptionState(meta) {
   const models = (meta.models || []).map(model => ({ value: model.id, label: model.display_name || model.id, selected: model.id === meta.current_model }));
   const currentIsListed = models.some(model => model.selected);

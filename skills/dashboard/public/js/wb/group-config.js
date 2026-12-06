@@ -1,7 +1,7 @@
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
 import { element, icon, runtimeName } from './plain-text.js';
-import { catalogMessage, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
+import { catalogMessage, effortAfterModelChange, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
 
 export function responseError(value, fallback = 'request_failed') {
   const error = value?.error;
@@ -313,8 +313,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   });
   model.addEventListener(manualModel ? 'input' : 'change', () => {
     const selected = modelId();
-    const kept = selected && effortChoices(meta, selected).includes(effort.value) ? effort.value : '';
-    setEffort(kept);
+    const saved = selected === start?.model ? visibleEffort(start.effort) ?? '' : '';
+    setEffort(effortAfterModelChange(selected ? effortChoices(meta, selected) : [], effort.value, saved));
     rememberPair(); showThreshold(); syncSave();
   });
   effort.addEventListener('change', () => { rememberPair(); syncSave(); });

@@ -28,9 +28,9 @@ export function modelId(model, effort) {
   return effort && effort !== noEffort ? `${model}-${effort}` : model;
 }
 
-export function settingsArgs(root, apiKey) {
+export function settingsArgs(root, apiKey, { forceSubscription = false } = {}) {
   const settings = providerSettings({ trustedWorkspaces: [root] }, apiKey);
-  if (!apiKey) settings.modelProvider = '';
+  if (forceSubscription && !apiKey) settings.modelProvider = '';
   return ['--settings', JSON.stringify(settings)];
 }
 
@@ -71,7 +71,7 @@ function classify(error) {
 function commandArgs(root, sourceEnv) {
   const command = runtimeExecutable('agy', sourceEnv);
   const runtimeEnv = launchEnvironment(root, sourceEnv, { runtimeEnv: env });
-  return [command, [...settingsArgs(root, runtimeEnv.GEMINI_API_KEY), 'models'], {
+  return [command, [...settingsArgs(root, runtimeEnv.GEMINI_API_KEY, { forceSubscription: true }), 'models'], {
     env: runtimeEnv, cwd: root, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
   }];
 }
