@@ -174,6 +174,9 @@ export class Sanitizer {
           return u.hostname + u.pathname;
         } catch { return null; }
       }
+      // Other tools arrive already projected by their runtime adapter to the file they act on or their search text.
+      if (typeof toolInput.file_path === 'string' && toolInput.file_path) return this.sanitizePath(toolInput.file_path);
+      if (typeof toolInput.query === 'string' && toolInput.query) return `"${toolInput.query}"`;
     } catch { /* extraction failed — not critical */ }
     return null;
   }

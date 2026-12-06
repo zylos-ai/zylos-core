@@ -77,8 +77,14 @@ Each launch prepares the agy configuration before tmux starts, including the fir
 launch through a group runtime override.
 The `PreToolUse` hook denies `ask_question` with a plain-text questioning
 alternative, preventing an unattended session from opening a keyboard dialog.
-Matching `run_command` PreToolUse/PostToolUse events track tool activity across
-background command execution using the shared tool-call ID. The tracking
+PreToolUse/PostToolUse events for `run_command`, `read_file`, `edit_file`,
+`write_file` and `search_web` track tool activity, including background command
+execution, using the shared tool-call ID; other tools are not tracked. The
+names and argument keys come from the native CLI 1.5.25. Each record keeps only
+what a Dashboard step shows: the command and its working directory, the target
+file (`Path`, `AbsolutePath` or `TargetFile`, recorded as `file_path`), or the
+search text (`query`). File content, edits and model-written summaries are
+dropped. The tracking
 PreToolUse entrypoint explicitly returns `{"decision":"allow"}` with exit code
 0 for main and child conversations, including lifecycle exceptions and its
 process deadline. Tracking failures must not block shell execution; the
