@@ -59,8 +59,23 @@ function readRecord(runDir, now, identity) {
   return { value: readRateLimits(sample.value.quota, now), mtime: sample.mtime, recordedAt: sample.sampledAt };
 }
 
+function root({ home }) {
+  return path.join(home, '.gemini', 'antigravity-cli', 'brain');
+}
+
+export const transcript = Object.freeze({
+  root,
+  projectDir: UNSUPPORTED,
+  isTranscriptFile: file => path.basename(file) === 'transcript.jsonl',
+  pathMarker: '/.gemini/antigravity-cli/',
+  pathForSession(options, sessionId) {
+    if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(sessionId)) return null;
+    return path.join(root(options), sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+  },
+});
+
 export const usage = Object.freeze({
-  transcript: UNSUPPORTED,
+  transcript,
   legacyAccountRecord: UNSUPPORTED,
   accountQuota: Object.freeze({
     readLiveSample({ sessionGroup, identity, env, now = Date.now() }) {

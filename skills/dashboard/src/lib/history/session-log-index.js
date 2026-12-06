@@ -180,6 +180,12 @@ export class HistoryParser {
     if (!this.loads.has(id)) this.loads.set(id, this._loadSession(id).finally(() => this.loads.delete(id)));
     return this.loads.get(id);
   }
+  sanitizeRecord(record) {
+    return withoutReasoning(record);
+  }
+  invalidRecord(text, id) {
+    return { id, kind: 'internal', fields: { body: text } };
+  }
   async _loadSession(id) {
     if (!this.paths.has(id)) await this.listSessions();
     const filePath = this.paths.get(id);
@@ -193,9 +199,9 @@ export class HistoryParser {
           fields: { body: `Oversized record · ${line.length} bytes. Expand to view complete content.` } });
       } else {
         let record;
-        try { record = withoutReasoning(JSON.parse(text)); }
+        try { record = this.sanitizeRecord(JSON.parse(text)); }
         catch {
-          state.entries.push({ id: `o:${line.offset}`, kind: 'internal', fields: { body: text } });
+          state.entries.push(this.invalidRecord(text, `o:${line.offset}`));
           state.next++; return;
         }
         const parsed = await this.parseRecord(record, line.offset, state, id);
@@ -212,7 +218,7 @@ export class HistoryParser {
     if (!line.deferred) return loaded.entries.find(row => row.id === entryId);
     const raw = await loaded.index.readLine(line);
     let record;
-    try { record = withoutReasoning(JSON.parse(raw)); } catch { return { id: entryId, kind: 'internal', fields: { body: raw } }; }
+    try { record = this.sanitizeRecord(JSON.parse(raw)); } catch { return this.invalidRecord(raw, entryId); }
     const entries = await this.parseRecord(record, line.offset, { calls: new Map(), nearest: new Map() }, id);
     // Preserve every block of a deferred record under the existing entry id.
     const fields = {}, binaries = {};

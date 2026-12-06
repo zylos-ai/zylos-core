@@ -1516,6 +1516,8 @@ a.wb-btn { text-decoration: none; }
 .wb-rt-tabs::after { content: ""; position: absolute; z-index: 1; left: 4px; right: 4px; bottom: 4px; height: 1px; background: linear-gradient(var(--wb-line), var(--wb-line)), var(--bg); pointer-events: none; }
 .wb-rt-tab { display: inline-flex; align-items: center; gap: 7px; margin-bottom: -1px; padding: 9px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-dim); font-size: var(--fs-body-sm); white-space: nowrap; cursor: pointer; }
 .wb-rt-tab small { color: var(--text-muted); font-weight: var(--fw-body); }
+.wb-rt-tabs:has(> :nth-child(3)) .wb-rt-tab { flex: 1 1 0; min-width: 0; flex-wrap: wrap; white-space: normal; text-align: left; }
+.wb-rt-tabs:has(> :nth-child(3)) .wb-rt-tab small { flex-basis: 100%; }
 .wb-rt-tab[aria-selected="true"] { border-bottom-color: var(--text); color: var(--text); font-weight: var(--fw-strong); }
 .settings-table-scroll, .wb-tscroll { overflow-x: auto; }
 /* While columns are still hidden to the right, the right edge fades out; scrolled to the end, the fade is gone. */

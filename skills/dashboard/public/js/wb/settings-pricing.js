@@ -1,4 +1,3 @@
-import { DEFAULT_RUNTIME, runtimesWith } from '../../runtime-descriptors.js';
 import { countLabel } from '../count-label.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { money } from './instance-strip.js';
@@ -91,18 +90,18 @@ export function priceRowCosts(payload, costs = []) {
 
 export function createPricingPanel({ root, host, groupCounts = {}, data, usage = {}, document = root.ownerDocument,
   t = key => key, formatTokens = value => Number(value).toLocaleString(), writable = () => true, write, onRuntime = () => {}, onDirty = () => {} }) {
-  const usageRuntimes = runtimesWith('usage');
+  const usageRuntimes = Object.keys(data.runtimes);
   const mode = id => data.runtimes[id]?.fastMode?.mode;
-  const pricingRuntime = value => usageRuntimes.includes(value) ? value : DEFAULT_RUNTIME;
+  const pricingRuntime = value => usageRuntimes.includes(value) ? value : usageRuntimes[0];
   let runtime = pricingRuntime(data.active), stopped = false;
   const saved = structuredClone(data.runtimes), drafts = structuredClone(data.runtimes), usedModels = usage?.models ?? [];
   const top = host.querySelector('#settings-pricing-top') ?? root;
   const summary = element(document, 'p', undefined, 'wb-price-sum'), unmatched = element(document, 'div');
-  // The instance default engine may keep no usage records; the tabs then open on Claude's prices, so say they are not its prices.
+  // A server can report an active runtime without a price table.
   const noUsage = data.active && !usageRuntimes.includes(data.active) ? element(document, 'p', t('pricing.runtime_no_usage', { runtime: runtimeName(data.active) }), 'wb-note') : null;
   const tabs = element(document, 'div', undefined, 'wb-rt-tabs'); tabs.setAttribute('role', 'tablist');
   const tabButtons = new Map();
-  for (const value of runtimesWith('usage')) {
+  for (const value of usageRuntimes) {
     const button = element(document, 'button', undefined, 'wb-rt-tab'); button.type = 'button'; button.id = 'settings-price-tab-' + value; button.setAttribute('role', 'tab');
     button.addEventListener('click', () => { try { capture(); runtime = value; render(); } catch (error) { status.textContent = error.message; status.hidden = false; } });
     tabs.append(button); tabButtons.set(value, button);
@@ -135,7 +134,7 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
   /** Unsaved changes per engine: the visible tab is read as typed, the other one from its captured draft. */
   function changes() {
     const counts = {};
-    for (const value of runtimesWith('usage')) {
+    for (const value of usageRuntimes) {
       const payload = drafts[value], original = saved[value] ?? {};
       const base = value === runtime ? draftPriceRows([...baseRows.querySelectorAll('tr')]) : payload.modelPrices;
       let count = countPriceChanges(original.modelPrices, base);
@@ -161,7 +160,7 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
       if (counts[value]) button.append(element(document, 'span', t('wb.settings.changedN', { count: counts[value] }), 'wb-dirty'));
     }
     if (savebar) savebar.hidden = !total;
-    if (dirtyText) dirtyText.textContent = t('wb.settings.unsavedList', { list: runtimesWith('usage').filter(value => counts[value]).map(value => t('wb.settings.unsavedRuntime', { runtime: runtimeName(value), count: counts[value] })).join(t('wb.settings.listSep')) });
+    if (dirtyText) dirtyText.textContent = t('wb.settings.unsavedList', { list: usageRuntimes.filter(value => counts[value]).map(value => t('wb.settings.unsavedRuntime', { runtime: runtimeName(value), count: counts[value] })).join(t('wb.settings.listSep')) });
     onDirty(total);
     return total;
   }
@@ -187,7 +186,7 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
     summary.replaceChildren();
     if (usage == null) summary.append(element(document, 'span', t('wb.unknown') + ' · ' + t('wb.readFailed')));
     else {
-      for (const value of runtimesWith('usage')) {
+      for (const value of usageRuntimes) {
         const part = element(document, 'span', undefined, 'wb-price-sum-rt');
         part.append(element(document, 'i', undefined, 'wb-sw wb-sw-' + value), element(document, 'span', runtimeName(value)),
           element(document, 'b', money(usedModels.filter(row => row.runtime === value).reduce((sum, row) => sum + Number(row.cost ?? 0), 0))));
@@ -229,7 +228,7 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
       try {
         capture();
         const runtimes = {};
-        for (const value of runtimesWith('usage')) {
+        for (const value of usageRuntimes) {
           const payload = drafts[value]; runtimes[value] = { modelPrices: payload.modelPrices };
           if (mode(value) === 'service_tier') runtimes[value].priorityModelPrices = payload.priorityModelPrices;
           else if (mode(value) === 'multiplier' && Object.hasOwn(payload, '_editedFastMultiplier')) runtimes[value].fastModeMultiplier = payload._editedFastMultiplier;
@@ -237,7 +236,7 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
         await write({ runtimes });
         if (stopped) return;
         // What was written is the new baseline: dirty marks, the save bar and the navigation count all clear.
-        for (const value of runtimesWith('usage')) {
+        for (const value of usageRuntimes) {
           saved[value] ??= {};
           saved[value].modelPrices = structuredClone(runtimes[value].modelPrices);
           if (mode(value) === 'service_tier') saved[value].priorityModelPrices = structuredClone(runtimes[value].priorityModelPrices);

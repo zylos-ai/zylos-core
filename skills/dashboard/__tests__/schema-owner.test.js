@@ -189,13 +189,13 @@ test('the Dashboard migration chain preserves custom objects and columns from sc
 test('schema 31 creates push targets both on empty databases and when upgrading schema 30', t => {
   const file = fixture(t);
   const fresh = new Store(file);
-  assert.equal(owner.inspectSchema(fresh.db).currentVersion, 31);
+  assert.equal(owner.inspectSchema(fresh.db).currentVersion, TARGET_SCHEMA_VERSION);
   assert.deepEqual(fresh.db.pragma('table_info(push_targets)').map(column => column.name),
     ['token', 'relay', 'session_hash', 'created_at']);
 
   // Version 31 adds only this table. Revert it to the v30 layout before upgrading.
   fresh.db.exec(`DROP TABLE push_targets;
-    DELETE FROM schema_migrations WHERE version=31;
+    DELETE FROM schema_migrations WHERE version>=31;
     INSERT INTO auth_sessions VALUES ('kept-login',1,2,1);
     INSERT INTO chat_read_positions VALUES ('kept-conversation',42);
     CREATE TABLE user_push_migration_note(value TEXT);
@@ -204,7 +204,7 @@ test('schema 31 creates push targets both on empty databases and when upgrading 
   fresh.close();
   assertStoreRefuses(file);
 
-  assert.equal(migrateFile(file).currentVersion, 31);
+  assert.equal(migrateFile(file).currentVersion, TARGET_SCHEMA_VERSION);
   const upgraded = new Store(file);
   t.after(() => upgraded.close());
   assert.deepEqual(upgraded.getSession('kept-login'),
@@ -212,4 +212,61 @@ test('schema 31 creates push targets both on empty databases and when upgrading 
   assert.equal(upgraded.db.prepare("SELECT last_read FROM chat_read_positions WHERE conversation_id='kept-conversation'").pluck().get(), 42);
   assert.equal(upgraded.db.prepare('SELECT value FROM user_push_migration_note').pluck().get(), 'keep');
   assert.deepEqual(upgraded.db.prepare('SELECT * FROM push_targets').all(), []);
+});
+
+// Private historical SQLite fixtures. Run for usage schema/owner changes;
+// skip UI-only changes. No services and no external databases.
+test('usage transcript migration preserves old mappings and admits any nonempty runtime', t => {
+  const file = fixture(t);
+  const store = new Store(file);
+  const db = store.db;
+  t.after(() => store.close());
+  db.exec(`
+    DROP TABLE usage_transcripts;
+    CREATE TABLE usage_transcripts (
+      transcript_path TEXT PRIMARY KEY, parent_path TEXT,
+      runtime TEXT NOT NULL CHECK (runtime IN ('claude','codex')),
+      session_group TEXT, run_id TEXT, session_id TEXT NOT NULL,
+      byte_offset INTEGER NOT NULL DEFAULT 0 CHECK (byte_offset >= 0),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','finished','missing')),
+      first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      kind TEXT NOT NULL DEFAULT 'session' CHECK(kind IN ('session','child')),
+      operator_note TEXT DEFAULT 'kept'
+    );
+    CREATE INDEX idx_usage_transcripts_status_updated ON usage_transcripts(status, updated_at);
+    CREATE INDEX operator_note_idx ON usage_transcripts(operator_note);
+    INSERT INTO usage_transcripts(transcript_path,runtime,session_id,byte_offset,kind)
+      VALUES('/old/one.jsonl','claude','one',75,'session'),('/old/two.jsonl','codex','two',99,'child');
+    DELETE FROM schema_migrations WHERE version>31;
+  `);
+  const before = db.prepare('SELECT rowid, * FROM usage_transcripts ORDER BY rowid').all();
+  assert.equal(owner.migrate(db).currentVersion, TARGET_SCHEMA_VERSION);
+  assert.deepEqual(db.prepare('SELECT rowid, * FROM usage_transcripts ORDER BY rowid').all(), before);
+  const indexed = db.prepare(`SELECT byte_offset FROM usage_transcripts
+    INDEXED BY idx_usage_transcripts_status_updated WHERE status='active' ORDER BY updated_at, byte_offset`).pluck();
+  assert.deepEqual(indexed.all(), [75, 99]);
+  assert.ok(db.pragma('index_list(usage_transcripts)').some(index => index.name === 'operator_note_idx'));
+
+  const insert = db.prepare('INSERT INTO usage_transcripts(transcript_path,runtime,session_id) VALUES(?,?,?)');
+  for (const runtime of ['agy', 'future-runtime']) assert.equal(insert.run(runtime, runtime, runtime).changes, 1);
+  for (const runtime of ['', ' ']) assert.throws(() => insert.run('blank', runtime, 'blank'), { code: 'SQLITE_CONSTRAINT_CHECK' });
+  assert.throws(() => insert.run('null', null, 'null'), { code: 'SQLITE_CONSTRAINT_NOTNULL' });
+});
+
+test('upgrade from the first Dashboard schema retains operator-owned columns and tables', t => {
+  const db = new Database(fixture(t));
+  t.after(() => db.close());
+  db.exec(SCHEMA_V1);
+  db.exec(`
+    INSERT INTO schema_migrations(version) VALUES (1);
+    ALTER TABLE runtime_events ADD COLUMN operator_note TEXT;
+    INSERT INTO runtime_events(id,ingest_id,event_seq,timestamp,event_type,category,operator_note)
+      VALUES('old','old',1,'2026-01-01','prompt','activity','retained');
+    CREATE TABLE operator_notes(body TEXT);
+    INSERT INTO operator_notes VALUES('retained');
+  `);
+  assert.equal(owner.migrate(db).currentVersion, TARGET_SCHEMA_VERSION);
+  assert.equal(db.prepare('SELECT operator_note FROM runtime_events').pluck().get(), 'retained');
+  assert.equal(db.prepare('SELECT body FROM operator_notes').pluck().get(), 'retained');
 });

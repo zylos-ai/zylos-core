@@ -1,3 +1,5 @@
+import { migrateUsageTranscriptRuntime, runtimeConstraint } from './usage-transcript-migration.js';
+
 const SCHEMA_V2_SESSIONS = `
 CREATE TABLE IF NOT EXISTS auth_sessions (
   token_hash TEXT PRIMARY KEY,
@@ -83,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_latest ON state_snapshots(runtime, sess
 `;
 
 // Shared by the service and the side-effect-free schema owner.
-export const TARGET_SCHEMA_VERSION = 31;
+export const TARGET_SCHEMA_VERSION = 32;
 
 export function inspectDatabase(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
@@ -186,6 +188,11 @@ export function inspectDatabase(db) {
       const index = db.pragma(`index_list(${table})`).find(item => item.name === name);
       const actual = db.pragma(`index_info(${name})`).map(column => column.name);
       if (!index || index.unique || index.partial || actual.join(',') !== columns) throw new Error('Unsupported Dashboard group data index');
+    }
+    const usageTableSql = db.prepare("SELECT sql FROM sqlite_master WHERE name='usage_transcripts'").get()?.sql;
+    if (!usageTableSql?.includes(runtimeConstraint)
+        || !db.pragma('table_info(usage_transcripts)').find(column => column.name === 'runtime')?.notnull) {
+      throw new Error('Unsupported Dashboard usage transcript runtime constraint');
     }
     const draftIndex = db.pragma('index_list(chat_conversations)').find(index => index.name === 'idx_chat_conversations_drafts_page');
     const draftIndexSql = db.prepare("SELECT sql FROM sqlite_master WHERE name='idx_chat_conversations_drafts_page'").get()?.sql ?? '';
@@ -639,6 +646,12 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
           );
           INSERT OR IGNORE INTO schema_migrations(version) VALUES(31);
         `);
+      }).immediate();
+    }
+    if (currentVersion < 32) {
+      db.transaction(() => {
+        migrateUsageTranscriptRuntime(db);
+        db.exec('INSERT INTO schema_migrations(version) VALUES(32)');
       }).immediate();
     }
 }

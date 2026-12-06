@@ -1132,7 +1132,7 @@
   "wb.settings.lead.account": "Who can get into this machine: your sign-in, keys for other machines and scripts, and whether remote machines can see conversations.",
   "wb.settings.lead.general": "Applies to this browser only.",
   "wb.settings.lead.machine": "Applies to every group on this machine.",
-  "wb.settings.lead.pricing": "US dollars per million tokens. Both tables are used: different groups can run different AI engines.",
+  "wb.settings.lead.pricing": "Prices are in US dollars per million tokens. Each group uses its own engine’s prices.",
   "wb.settings.lead.fleet": "Machines added here appear together on the Agent Fleet page.",
   "wb.settings.listSep": ", ",
   "wb.settings.logout": "Log out",
