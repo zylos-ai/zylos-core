@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { describe, it, test } from 'node:test';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
+import { generateManifest, saveMergeBaseline } from '../manifest.js';
 
 const { rollback, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
 const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
@@ -56,6 +58,73 @@ describe('step7_runPostUpgradeHook', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+// Runs the real runUpgrade() in a child process (ZYLOS_DIR fixture, PATH pm2 stub that
+// logs every call). Installed 1.0.0 declares a pre-upgrade hook; 2.0.0 is staged in next/.
+function preHookUpgrade(t, installedHook) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-pre-hook-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const installed = path.join(root, 'home/.claude/skills/example');
+  const [oldSource, nextSource, bin] = ['old', 'next', 'bin'].map(d => path.join(root, d));
+  const skill = version => `---\nname: example\nversion: ${version}\nlifecycle:\n  service:\n    name: zylos-example\n  hooks:\n    pre-upgrade: hooks/pre-upgrade.js\n---\n`;
+  for (const [dir, version] of [[installed, '1.0.0'], [oldSource, '1.0.0'], [nextSource, '2.0.0']]) {
+    fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), skill(version));
+  }
+  const log = path.join(root, 'pm2.log');
+  const logLine = text => `require('node:fs').appendFileSync(process.env.ZYLOS_TEST_PM2_LOG, ${text} + '\\n');\n`;
+  fs.writeFileSync(path.join(nextSource, 'hooks/pre-upgrade.js'), logLine("'new hook'"));
+  if (installedHook !== null) {
+    for (const dir of [installed, oldSource]) fs.writeFileSync(path.join(dir, 'hooks/pre-upgrade.js'), installedHook(logLine));
+  }
+  saveMergeBaseline(installed, oldSource, generateManifest(oldSource));
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"\nif [ "$1" = jlist ]; then printf '[{"name":"zylos-example","pm2_env":{"status":"online"}}]\\n'; fi\n`, { mode: 0o755 });
+  const snapshot = () => fs.readdirSync(installed, { recursive: true }).sort()
+    .map(f => [f, fs.statSync(path.join(installed, f)).isFile() ? fs.readFileSync(path.join(installed, f), 'utf8') : 'dir']);
+  const before = snapshot();
+  const driver = new URL('../../../test/helpers/run-upgrade-driver.mjs', import.meta.url);
+  const child = spawnSync(process.execPath, [driver.pathname, 'example', nextSource, '2.0.0'], {
+    env: { ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`, ZYLOS_TEST_PM2_LOG: log },
+    encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+  return { result: JSON.parse(child.stdout), lines, before, after: snapshot() };
+}
+
+describe('pre-upgrade hook (step 0)', () => {
+  it('aborts before the service stops or any file changes when the installed hook fails', t => {
+    const cases = [
+      [logLine => "process.stderr.write('config.json is not valid JSON');\nprocess.exit(1);\n", /config\.json is not valid JSON/],
+      [null, /hook not found: hooks\/pre-upgrade\.js/],
+    ];
+    for (const [hook, error] of cases) {
+      const { result, lines, before, after } = preHookUpgrade(t, hook);
+      assert.equal(result.success, false);
+      assert.equal(result.failedStep, 0);
+      assert.match(result.error, error);
+      assert.deepEqual(result.rollback, { performed: false, steps: [] });
+      assert.deepEqual(result.steps.map(s => [s.step, s.name, s.status]), [[0, 'pre_upgrade_hook', 'failed']]);
+      assert.deepEqual(lines, [], 'no pm2 call and no hook from the new version');
+      assert.deepEqual(after, before, 'installed files unchanged, no .backup');
+    }
+  });
+
+  it('runs the installed hook once before the service stops, then completes the upgrade', t => {
+    const { result, lines } = preHookUpgrade(t, logLine =>
+      logLine("'old hook backup=' + require('node:fs').existsSync('.backup')") + "console.log('pre-upgrade ok');\n");
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(result.to, '2.0.0');
+    assert.deepEqual(result.steps.map(s => s.step), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(result.steps[0], { ...result.steps[0], name: 'pre_upgrade_hook', status: 'done', message: 'hooks/pre-upgrade.js', total: 9 });
+    assert.match(result.steps[0].output.stdout, /pre-upgrade ok/);
+    assert.equal(result.steps.find(s => s.name === 'stop_service').status, 'done');
+    assert.equal(lines.filter(l => /hook/.test(l)).length, 1);
+    assert.equal(lines[0], 'old hook backup=false');
+    assert.ok(lines.indexOf('stop zylos-example') > 0, lines.join('\n'));
   });
 });
 
