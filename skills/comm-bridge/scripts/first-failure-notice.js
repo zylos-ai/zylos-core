@@ -8,6 +8,7 @@ import { reserveStatusNotice, sendStatusNotice, logStatusNotice } from './status
 import { messageForStatus } from './status-notice-templates.js';
 import { runtimeRoot } from '../../activity-monitor/scripts/runtime-generation.js';
 import { currentOutageNotice } from '../../activity-monitor/scripts/outage-notice.js';
+import { quotaNoticeAt } from './status-notice-catalog.js';
 
 export const FIRST_NOTICE_QUOTA_WAIT_MS = 750;
 
@@ -98,17 +99,19 @@ export async function processFirstFailureNotices({ store, database = getDb(), id
   if (!sameScope(intent,current)) { await finish('stale'); return 1; }
   const target = database.prepare('SELECT status, session_group, delivery_action FROM conversations WHERE id=?').get(intent.conversation_id);
   if (!['running','delivered'].includes(target?.status)) { await finish('suppressed'); return 1; }
-  let notice = intent.notice;
+  const checkedAt = now();
+  let notice = quotaNoticeAt(intent.notice, checkedAt);
   if (intent.error === 'rate_limit') {
     const state = store.read(sessionGroup);
     if (state.evidence_id === intent.event_id && state.health === 'rate_limited') {
-      const enriched = currentOutageNotice(state,current,quota(current),now());
-      if (enriched.annotation) notice = enriched.notice;
-      if (!enriched.annotation && notice?.noticeCode !== 'quota_exhausted_reset' && now()-intent.created_at < Math.min(quotaWaitMs,FIRST_NOTICE_QUOTA_WAIT_MS)) return 0;
+      const enriched = currentOutageNotice(state,current,quota(current),checkedAt);
+      if (enriched.annotation || intent.notice?.quotaPools?.length) notice = enriched.notice ?? notice;
+      if (!enriched.annotation && notice?.noticeCode !== 'quota_exhausted_reset' && checkedAt-intent.created_at < Math.min(quotaWaitMs,FIRST_NOTICE_QUOTA_WAIT_MS)) return 0;
     }
   }
   const route = {sessionGroup:target.session_group === '' ? 'origin' : target.session_group, runtime:intent.runtime,
-    health:intent.health, reason:intent.reason, context:'failure',noticeKind:'first-failure',noticeCode:notice?.noticeCode,resetAt:notice?.resetAt,
+    health:intent.health, reason:intent.notice?.quotaPools?.length ? notice?.reason ?? intent.reason : intent.reason,
+    context:'failure',noticeKind:'first-failure',noticeCode:notice?.noticeCode,resetAt:notice?.resetAt,
     quotaPools:notice?.quotaPools};
   const message = messageForStatus(route);
   // A restart after this point must never resend this same pending intent.

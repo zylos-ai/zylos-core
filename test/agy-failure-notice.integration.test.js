@@ -16,6 +16,8 @@ import { collectHealthHook } from '../skills/activity-monitor/scripts/hook-healt
 import { readScopedHealthQuota } from '../skills/activity-monitor/scripts/health-quota.js';
 import { publishContextSample } from '../skills/activity-monitor/scripts/context-monitor.js';
 import { groupRunDir } from '../cli/lib/session-group-paths.js';
+import { currentOutageNotice } from '../skills/activity-monitor/scripts/outage-notice.js';
+import { messageForStatus } from '../skills/comm-bridge/scripts/status-notice-templates.js';
 
 const identity = { session_id: 'session', claude_pid: 123 };
 
@@ -45,17 +47,24 @@ test('native terminal failures name only the exhausted pool for the failing mode
   const runtime = await getRuntime('agy');
   const scope = { ...identity, runtime: runtime.id };
   const group = 'fake';
-  const sampledAt = Date.now();
-  const reset = new Date(sampledAt + 3_600_000).toISOString();
+  const sampledAt = 1_800_000_000_000;
+  const resetAt = sampledAt + 3_600_000;
+  const reset = new Date(resetAt).toISOString();
+  t.mock.timers.enable({ apis: ['Date'], now: sampledAt });
+  t.after(() => t.mock.timers.reset());
   const rateLimit = 'generating and executing: Error 429, Message: fixture@example.test, Status: RESOURCE_EXHAUSTED, Details: []';
-  for (const { error, modelName, code, pool, delayed = true } of [
+  for (const { error, modelName, code, pool, delayed = true, deliveryAt = sampledAt, recovered = false } of [
     { error: rateLimit, modelName: 'gemini-3.1-pro-low', code: 'quota_exhausted_reset', pool: 'Gemini', delayed: false },
+    { error: rateLimit, modelName: 'gemini-3.1-pro-low', code: 'rate_limited', delayed: false, deliveryAt: resetAt },
+    { error: rateLimit, modelName: 'gemini-3.1-pro-low', code: 'rate_limited', delayed: false,
+      deliveryAt: sampledAt + 30_000, recovered: true },
     { error: rateLimit, modelName: 'claude-opus-5-5-high', code: 'quota_exhausted_reset', pool: 'Claude/GPT' },
     { error: rateLimit, modelName: 'claude-opus-5-5-high', code: 'rate_limited' },
     { error: rateLimit, modelName: 'gemini-pro-orchestrator', code: 'rate_limited' },
     { error: 'generating and executing: Error 503, Message: busy, Status: UNAVAILABLE, Details: []',
       modelName: 'gemini-3.1-pro-low', code: 'service_error' },
   ]) {
+    t.mock.timers.setTime(sampledAt);
     const f = fixture(t, group, sampledAt, runtime.id);
     inbound(f.db, 1, { sessionGroup: group });
     const runId = 'fixture-run';
@@ -76,7 +85,7 @@ test('native terminal failures name only the exhausted pool for the failing mode
         return event;
       },
     });
-    const quota = () => readScopedHealthQuota({ runDir, runId, identity: scope, nowMs: sampledAt, read: runtime.usage.healthQuota });
+    const quota = () => readScopedHealthQuota({ runDir, runId, identity: scope, nowMs: Date.now(), read: runtime.usage.healthQuota });
     const result = f.store.consume(event, { identity: scope, hookHealth: runtime.health.hookHealth,
       quota: quota(), runId, sessionGroup: group });
     assert.equal(result.status, 'processed');
@@ -87,11 +96,29 @@ test('native terminal failures name only the exhausted pool for the failing mode
       assert.ok(f.store.read(group).failure_retry);
       continue;
     }
+    const frozen = f.store.read(group).pending_notice.notice;
+    t.mock.timers.setTime(deliveryAt);
+    if (recovered) {
+      await publishContextSample({ conversation_id: scope.session_id, quota: {
+        'gemini-5h': { remaining_fraction: 0.9, reset_time: reset },
+      } }, { env, now: deliveryAt });
+    }
+    if (deliveryAt !== sampledAt) {
+      assert.equal(frozen.noticeCode, 'quota_exhausted_reset');
+      assert.deepEqual(frozen.quotaPools, ['Gemini']);
+      assert.equal(currentOutageNotice(f.store.read(group), scope, quota(), deliveryAt).notice.noticeCode, code);
+    }
+    if (deliveryAt === resetAt) {
+      const route = { ...frozen, health: 'rate_limited' };
+      assert.match(messageForStatus(route, {}, 'en'), /rate-limited/);
+      assert.match(messageForStatus({ ...route, quotaPools: undefined }, {}, 'en'), /exhausted/);
+    }
     const sent = [];
-    await processFirstFailureNotices(options(f, { now: sampledAt, scope, sent, quota, sessionGroup: group }));
+    await processFirstFailureNotices(options(f, { now: deliveryAt, scope, sent, quota, sessionGroup: group }));
     assert.equal(sent.length, 1);
     assert.equal(sent[0].route.noticeCode, code);
     assert.deepEqual(sent[0].route.quotaPools, pool ? [pool] : undefined);
+    assert.equal(sent[0].route.resetAt, pool ? resetAt : null);
     assert.equal(sent[0].message.includes('Gemini'), pool === 'Gemini');
     assert.equal(sent[0].message.includes('Claude/GPT'), pool === 'Claude/GPT');
     assert.doesNotMatch(JSON.stringify({ event, sent }), /fixture@example\.test/);

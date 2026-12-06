@@ -1,5 +1,5 @@
 import { readNoticeConfig, renderNotice } from './notice-language.js';
-import { NOTICE_TEMPLATES } from './status-notice-catalog.js';
+import { NOTICE_TEMPLATES, quotaNoticeAt } from './status-notice-catalog.js';
 
 const DEFAULTS = {
   rate_limited: {
@@ -94,19 +94,22 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
     if (language === undefined) language = current.language;
   }
   config = config && typeof config === 'object' ? config : {};
-  const category = Object.hasOwn(DEFAULTS, noticeCode) ? noticeCode : Object.hasOwn(DEFAULTS, health) ? health : 'unavailable';
+  const now = Date.now();
+  const currentNotice = quotaNoticeAt({ noticeCode, resetAt, quotaPools }, now);
+  const category = Object.hasOwn(DEFAULTS, currentNotice.noticeCode) ? currentNotice.noticeCode
+    : Object.hasOwn(DEFAULTS, health) ? health : 'unavailable';
   const mode = context === 'repeated_failure' && Object.hasOwn(REPEATED_FAILURE_TEMPLATES, noticeCode) ? 'repeated_failure'
     : context === 'capacity' && Object.hasOwn(CAPACITY_TEMPLATES, noticeCode)
     ? 'capacity' : context === 'failure' ? 'failure' : 'inbound';
   const brand = validText(config.brand, 80) && !/[\r\n]/.test(config.brand) ? config.brand.trim() : 'Zylos';
-  const now = Date.now();
   const validReset = Number.isSafeInteger(resetAt) && resetAt > now && resetAt - now <= 8 * 86400000;
   const resetText = validReset ? formatResetTime(resetAt,config.timeZone) : null;
   const oldestText = Number.isSafeInteger(oldestAt) ? formatResetTime(oldestAt, config.timeZone) : undefined;
-  let code = ['capacity', 'repeated_failure'].includes(mode) ? noticeCode : Object.hasOwn(NOTICE_TEMPLATES,noticeCode) ? noticeCode : null;
+  let code = ['capacity', 'repeated_failure'].includes(mode) ? noticeCode
+    : Object.hasOwn(NOTICE_TEMPLATES, currentNotice.noticeCode) ? currentNotice.noticeCode : null;
   if (code === 'quota_exhausted_reset' && !resetText) code = 'quota_exhausted';
-  const poolNames = ['quota_exhausted', 'quota_exhausted_reset'].includes(code) && Array.isArray(quotaPools)
-    ? quotaPools.slice(0, 8).filter(label => typeof label === 'string' && /^[A-Za-z0-9 /-]{1,60}$/.test(label)) : [];
+  const poolNames = ['quota_exhausted', 'quota_exhausted_reset'].includes(code) && Array.isArray(currentNotice.quotaPools)
+    ? currentNotice.quotaPools.slice(0, 8).filter(label => typeof label === 'string' && /^[A-Za-z0-9 /-]{1,60}$/.test(label)) : [];
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
   return renderNotice(locale => {
