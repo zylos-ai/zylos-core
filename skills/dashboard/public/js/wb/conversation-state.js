@@ -19,7 +19,8 @@ export function conversationAddress(id) {
   if (!hex) return null;
   try {
     const group = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(hex.match(/../g), byte => parseInt(byte, 16)));
-    return group.includes(':') ? group.slice(group.indexOf(':') + 1) : null;
+    const prefix = 'dashboard:';
+    return group.startsWith(prefix) && group.length > prefix.length ? group.slice(prefix.length) : null;
   } catch {
     return null;
   }
