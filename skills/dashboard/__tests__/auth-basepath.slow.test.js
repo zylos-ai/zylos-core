@@ -279,7 +279,9 @@ test('logout always clears browser sessions and respects forwarded prefix', { ti
   }
 });
 
+// Run for changes to instance identity or runtime version projection. Skip for quota-only rendering.
 test('/api/instance exposes stable agent identity without fleet secrets', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const { versionSource } = await import('../../../cli/lib/runtime/agy/install.js');
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-dashboard-test-'));
   const legacyMarker = path.join(zylosDir, 'components', 'dashboard', 'upgrade-zylos-pending.json');
   writeConfig(zylosDir, 'secret', {
@@ -311,10 +313,10 @@ test('/api/instance exposes stable agent identity without fleet secrets', { time
     assert.deepEqual(Object.keys(body.versions).sort(), ['agy', 'claude', 'codex', 'zylos']);
     for (const [runtime, version] of Object.entries(body.versions)) {
       const keys = ['installed', 'latest', 'update'];
-      if (runtime === 'agy') keys.push('update_check');
+      if (runtime === 'agy' && !versionSource()) keys.push('update_check');
       assert.deepEqual(Object.keys(version).sort(), keys);
     }
-    assert.equal(body.versions.agy.update_check, 'unsupported');
+    assert.equal(body.versions.agy.update_check, versionSource() ? undefined : 'unsupported');
     assert.ok(body.resources && typeof body.resources === 'object');
     assert.ok(Object.hasOwn(body.resources, 'cpu_pct'));
     assert.ok(Object.hasOwn(body.resources, 'mem_pct'));

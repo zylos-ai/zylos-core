@@ -16,15 +16,19 @@ export function classifyHealthNotice(event, now = Date.now()) {
   // A snapshot is frozen at collection. Later status updates cannot change the
   // meaning of an older failure; resets must still be future at consumption.
   const snapshot = sanitizeHealthQuota(event.quota, { identity: event, nowMs: event.received_at });
-  const full = ['five_hour','seven_day'].filter(name => {
-    const window = snapshot?.rate_limits[name];
-    return window?.used_percentage === 100 && (window.resets_at === undefined || window.resets_at * 1000 > now);
-  });
+  const limits = snapshot?.rate_limits;
+  const full = (limits?.pools ?? [limits]).flatMap(pool => ['five_hour', 'seven_day'].flatMap(name => {
+    const window = pool?.[name];
+    return window?.used_percentage === 100 && (window.resets_at === undefined || window.resets_at * 1000 > now)
+      ? [{ name, reset: window.resets_at, pool: pool.label }] : [];
+  }));
   if (full.length) {
-    const resets = full.map(name => snapshot.rate_limits[name].resets_at);
+    const resets = full.map(window => window.reset);
     const resetAt = resets.every(Number.isSafeInteger) ? Math.max(...resets) * 1000 : null;
+    const quotaPools = [...new Set(full.map(window => window.pool).filter(Boolean))];
     return { ...fallback, eligible: true, noticeCode: resetAt ? 'quota_exhausted_reset' : 'quota_exhausted', resetAt,
-      reason: full.includes('seven_day') ? 'rate_limit_seven_day' : 'rate_limit_five_hour' };
+      ...(quotaPools.length ? { quotaPools } : {}),
+      reason: full.some(window => window.name === 'seven_day') ? 'rate_limit_seven_day' : 'rate_limit_five_hour' };
   }
   if (match && ['warning','temporary','excluded'].includes(match.kind)) return fallback;
   const codes = { model_quota:'model_quota_exhausted', credits_required:'usage_credits_required', credits_exhausted:'usage_credits_exhausted', quota:'quota_exhausted', allocation:'quota_allocation_unavailable' };

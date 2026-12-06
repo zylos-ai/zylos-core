@@ -72,6 +72,8 @@ Runtime model selectors use the existing labeled controls and action row. For a 
 
 [Current] Workbench runtime colors are separately working `#1b9d75`, idle `#82b9ac`, waiting `#d69b35`, and error `#db5252`. Usage chart series use `#0d9488/#6366f1/#d97706`; conversation chart series use `#35a998/#e1a33d/#4f8cf7/#e06b83/#aa79e8/#73859f`. Quota bars change color continuously with the remaining proportion and must not become fixed success/failure colors.
 
+Host details use the existing account quota grid for named pools, with separate five-hour and seven-day readings and reset times. Each row wraps on narrow screens. Overview uses the primary weekly reading.
+
 [Current] Light-theme `--text-muted` is `#64717d` (4.8:1 on the page, 5.0:1 on cards; formerly `#7a8794`, 3.5:1) so captions, headers, timestamps and hints meet 4.5:1 on page and card surfaces (tinted selected and hover rows stay near 4.3:1). Chart ticks follow it in light theme. Browser-drawn surfaces (text selection, native checks and radios) use the theme accent; headings balance their line breaks and paragraphs avoid a lone last word. Group subtitles on Overview, task descriptions in the Schedule list and the conversation activity notes (more, thinking, handled) use the description tier `--c-ink-meta` (decision 17). (Howard, TG topic 5950 msg 9721)
 
 ### 1.2 Token and Formula Maintenance References

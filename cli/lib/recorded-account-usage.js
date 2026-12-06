@@ -32,5 +32,5 @@ export async function readRecordedAccountUsage(runtimeId, env, now, liveSamples 
     const sample = legacyAccountRecord({ env });
     if (sample) consider(sample);
   }
-  return latest && currentRecordedWeekly(latest.value, latest.recordedAt, now) ? latest : null;
+  return latest && (latest.value?.pools?.length || currentRecordedWeekly(latest.value, latest.recordedAt, now)) ? latest : null;
 }

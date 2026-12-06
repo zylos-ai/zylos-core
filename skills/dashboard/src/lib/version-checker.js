@@ -61,6 +61,15 @@ export function fetchNpmLatest(pkg) {
   });
 }
 
+export async function fetchManifestVersion(url, request = fetch) {
+  const response = await request(url, { signal: AbortSignal.timeout(15000), headers: { Accept: 'application/json' } });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Version manifest HTTP ${response.status}`);
+  const { version } = await response.json();
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)
+    ? version : null;
+}
+
 export class VersionChecker {
   constructor({
     onUpdate,
@@ -70,6 +79,7 @@ export class VersionChecker {
     fetchZylosLatest,
     fetchGithub = fetchLatestTag,
     fetchNpm = fetchNpmLatest,
+    fetchManifest = fetchManifestVersion,
   } = {}) {
     this._latest = {};
     this._readCoreVersion = readCoreVersion;
@@ -78,12 +88,15 @@ export class VersionChecker {
     this._checks = new Map();
     this._unsupported = new Set();
     for (const [id, source] of Object.entries(sources)) {
-      if (source === UNSUPPORTED || !['github', 'npm'].includes(source?.source)) {
+      const fetchVersion = source?.source === 'manifest' ? () => fetchManifest(source.url)
+        : source?.source === 'github' ? () => fetchGithub(source.repo)
+        : source?.source === 'npm' ? () => fetchNpm(source.package) : null;
+      if (source === UNSUPPORTED || !fetchVersion) {
         this._unsupported.add(id);
         continue;
       }
       this._latest[id] = null;
-      this._checks.set(id, source.source === 'github' ? () => fetchGithub(source.repo) : () => fetchNpm(source.package));
+      this._checks.set(id, fetchVersion);
     }
     this._onUpdate = onUpdate || null;
     this._timer = null;

@@ -7,7 +7,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     install: 'optional',
     installNotice: 'optional',
     upgradeCli: 'optional',
-    latestVersion: 'optional',
+    latestVersion: 'optional', // Static GitHub, npm or platform JSON manifest source.
     installsToLocalBin: 'optional',
     dailyUpgradePrompt: 'optional',
     uninstall: 'optional',
@@ -85,10 +85,10 @@ export const RUNTIME_CONTRACT = Object.freeze({
     noticeRules: 'optional',
   }) }),
   usage: Object.freeze({ required: false, members: Object.freeze({
-    accountQuota: 'optional',
+    accountQuota: 'optional', // Standard windows and optional named pools of the same windows.
     transcript: 'optional',
     legacyAccountRecord: 'optional',
-    healthQuota: 'optional',
+    healthQuota: 'optional', // Run-scoped observation with standard windows and optional named pools.
   }) }),
   switch: Object.freeze({ required: true, members: Object.freeze({
     command: 'required',

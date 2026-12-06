@@ -87,7 +87,7 @@ function formatResetTime(resetAt, requestedZone) {
 }
 
 // Configuration is trusted operator input. Runtime error text is never rendered.
-export function messageForStatus({ health, reason, noticeCode, resetAt, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config, language) {
+export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPools, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config, language) {
   if (language === undefined || config === undefined) {
     const current = readNoticeConfig();
     if (config === undefined) config = current.statusNotices;
@@ -105,6 +105,8 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
   const oldestText = Number.isSafeInteger(oldestAt) ? formatResetTime(oldestAt, config.timeZone) : undefined;
   let code = ['capacity', 'repeated_failure'].includes(mode) ? noticeCode : Object.hasOwn(NOTICE_TEMPLATES,noticeCode) ? noticeCode : null;
   if (code === 'quota_exhausted_reset' && !resetText) code = 'quota_exhausted';
+  const poolNames = ['quota_exhausted', 'quota_exhausted_reset'].includes(code) && Array.isArray(quotaPools)
+    ? quotaPools.slice(0, 8).filter(label => typeof label === 'string' && /^[A-Za-z0-9 /-]{1,60}$/.test(label)) : [];
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
   return renderNotice(locale => {
@@ -142,7 +144,8 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, group, c
     const body = safeOverride ? override.trim() : mode === 'capacity' ? description
       : `${description}${locale === 'zh' ? '' : ' '}${suffix}`;
     const rendered = code === 'quota_exhausted_reset' ? body.replaceAll('{resetAt}',resetText) : body;
-    return `[${brand}] ${rendered}`;
+    const pools = poolNames.length ? (locale === 'zh' ? ` 额度池：${poolNames.join('、')}。` : ` Quota pools: ${poolNames.join(', ')}.`) : '';
+    return `[${brand}] ${rendered}${pools}`;
   }, { language });
 }
 

@@ -108,7 +108,8 @@ export async function processFirstFailureNotices({ store, database = getDb(), id
     }
   }
   const route = {sessionGroup:target.session_group === '' ? 'origin' : target.session_group, runtime:intent.runtime,
-    health:intent.health, reason:intent.reason, context:'failure',noticeKind:'first-failure',noticeCode:notice?.noticeCode,resetAt:notice?.resetAt};
+    health:intent.health, reason:intent.reason, context:'failure',noticeKind:'first-failure',noticeCode:notice?.noticeCode,resetAt:notice?.resetAt,
+    quotaPools:notice?.quotaPools};
   const message = messageForStatus(route);
   // A restart after this point must never resend this same pending intent.
   const markSending = () => mutate(() => store.updatePending(intent.event_id,{status:'sending',updated_at:now()},sessionGroup));

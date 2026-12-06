@@ -22,7 +22,7 @@ export const RUNTIME_DESCRIPTORS = Object.freeze([
     id: 'agy',
     displayName: 'Antigravity',
     installPolicy: 'whenUsed',
-    capabilities: { modelOverride: 'supported', accountQuota: 'unsupported', usage: 'unsupported', hookHealth: 'supported' },
+    capabilities: { modelOverride: 'supported', accountQuota: 'supported', usage: 'unsupported', hookHealth: 'supported' },
   },
 ].map(descriptor => Object.freeze({ ...descriptor, capabilities: Object.freeze(descriptor.capabilities) })));
 

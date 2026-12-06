@@ -65,7 +65,7 @@ test('Antigravity publishes the native conversation identity and reads its conte
   assert.deepEqual(sample.value, published);
   assert.deepEqual(context.usageFacts(sample.value), {
     model: native.model.id,
-    contextWindow: 1_048_576,
+    contextWindow: native.context_window.context_window_size,
     usedPercent: native.context_window.used_percentage,
     usedTokens: null,
     effort: native.model.effort,
