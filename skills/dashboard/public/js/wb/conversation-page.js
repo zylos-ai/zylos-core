@@ -1588,7 +1588,9 @@ export function mountConversationPage({
       canWrite: s.canWrite && s.questionsReady,
       stateAvailable: s.questionsReady && !s.questionError,
       readOnlyExternal: s.tab === 'external',
-      readOnlyOther: foreignRow(record.row, s),
+      readOnlyOther: foreignRow(record.row, s)
+        ? t(originPage(s) ? 'chat.question.otherConversationReadOnly' : 'chat.question.readOnly')
+        : null,
       statePendingPage: !!s.questionCursor,
       otherAnswerDisclosure: true,
       formState: form,

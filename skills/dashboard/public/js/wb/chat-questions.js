@@ -11,7 +11,7 @@ const referenceMatches = (question, envelope, block, row) => question && !questi
   && question.questionSummary === envelope.questionSummary && envelope.interrupt?.blockId === block.id;
 
 /** A question uses its immutable message for fields and Dashboard for its current lifecycle. */
-export function renderQuestion({ document, envelope, block, row, question, canWrite = false, stateAvailable = true, statePendingPage = false, readOnlyExternal = false, readOnlyOther = false,
+export function renderQuestion({ document, envelope, block, row, question, canWrite = false, stateAvailable = true, statePendingPage = false, readOnlyExternal = false, readOnlyOther = null,
   t = key => key, onSubmit = null, formState = {}, onDraftChange = null, otherAnswerDisclosure = false, timeZone = null } = {}) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const root = node('div', undefined, 'chat-question');
@@ -30,10 +30,8 @@ export function renderQuestion({ document, envelope, block, row, question, canWr
   const settled = lifecycle === 'answered' && !actionUnavailable && ['choice', 'confirmation'].includes(block.type)
     ? question.action?.payload ?? null : null;
   if (readOnlyExternal) root.append(node('p', t('chat.question.externalReadOnly'), 'chat-question-status'));
-  // Another conversation's question shown in the Origin conversation: not answered from the card; the user replies
-  // in the Origin conversation, or answers it in its own conversation after switching back to multi. Its state
-  // belongs to that conversation, so the card shows this explanation as a full-width line instead of a status.
-  else if (readOnlyOther) root.append(node('p', t('chat.question.otherConversationReadOnly'), 'chat-notice'));
+  // A question from another conversation shows the owning page's read-only explanation instead of a status.
+  else if (readOnlyOther) root.append(node('p', readOnlyOther, 'chat-notice'));
   else {
     if (statePendingPage && !question) root.append(node('p', t('chat.question.stateNotLoaded'), 'chat-question-status'));
     else if ((valid || stateAvailable) && !settled) root.append(node('p', t('chat.question.' + lifecycle), 'chat-question-status'));
