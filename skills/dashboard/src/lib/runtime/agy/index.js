@@ -3,6 +3,7 @@ import history from './history.js';
 import pricing from './pricing.js';
 import { loadCoreModule } from '../../core-modules.js';
 import { UNSUPPORTED } from '../contract.js';
+import { loadReleaseCatalog } from './model-catalog.js';
 import { matchesObservation } from './observation.js';
 import activityVocabulary from './activity-vocabulary.js';
 
@@ -19,7 +20,8 @@ export default Object.freeze({
     effortsFor: () => null,
     defaultEfforts: UNSUPPORTED,
     strict: true,
-    load: loadModelCatalog,
+    load: loadReleaseCatalog,
+    loadForSave: loadModelCatalog,
     combinedModelEffort: true,
     matchesObservation,
   }),

@@ -114,9 +114,9 @@ function resolveModelRuntime(body, config) {
   return implementation ? { runtime, ...implementation } : null;
 }
 
-async function readCatalog(catalog, zylosDir) {
-  if (typeof catalog?.load !== 'function') return {};
-  try { return { catalogData: await catalog.load(zylosDir) }; }
+async function readCatalog(load, zylosDir) {
+  if (typeof load !== 'function') return {};
+  try { return { catalogData: await load(zylosDir) }; }
   catch ({ code, message }) { return { catalogError: { code, message } }; }
 }
 
@@ -139,7 +139,7 @@ async function switchModel(reqId, body, config, zylosDir) {
   const combined = catalog.combinedModelEffort === true;
   const effort = body.effort ?? null;
   if (combined) {
-    const { catalogData, catalogError } = await readCatalog(catalog, zylosDir);
+    const { catalogData, catalogError } = await readCatalog(catalog.loadForSave, zylosDir);
     if (catalogError) return { ok: false, status: 503, error: catalogError };
     const allowed = catalogEfforts(catalogData, model);
     if (!allowed) return { ok: false, status: 400, error: 'invalid_model', messageKey: 'result.invalid_model' };
@@ -173,7 +173,7 @@ async function switchModel(reqId, body, config, zylosDir) {
     }
   }
   await migrateModelThresholds({ zylosDir });
-  // Discovery yields to other writes. Core reads the current file at save time.
+  // Validation yields to other writes. Core reads the current file at save time.
   const { changed, previous, file, key } = await modelConfig.write(zylosDir, 'model', model, { effort });
   if (!changed) {
     log(reqId, `no-op: ${file}: ${key} already "${model}"`);
@@ -194,7 +194,7 @@ async function switchEffort(reqId, body, config, zylosDir) {
   if (!resolved) return { ok: false, error: 'INVALID_RUNTIME' };
   const { runtime, config: modelConfig, catalog } = resolved;
   const effort = body?.effort;
-  const { catalogData, catalogError } = await readCatalog(catalog, zylosDir);
+  const { catalogData, catalogError } = await readCatalog(catalog.loadForSave, zylosDir);
   if (catalogError) return { ok: false, status: 503, error: catalogError };
   const model = modelConfig.read(zylosDir).model ?? '';
   const valid = catalogData ? catalogEfforts(catalogData, model) : catalog.effortsFor(model);
@@ -302,7 +302,7 @@ function dreamApiSettings(config, runtime) {
 
 export async function getRuntimeOptions(config) {
   const catalog = MODEL_RUNTIMES.get(config.runtime)?.catalog;
-  return getActionsMeta(config, await readCatalog(catalog, config.zylosDir));
+  return getActionsMeta(config, await readCatalog(catalog?.load, config.zylosDir));
 }
 
 export function getActionsMeta(config, options = {}) {
