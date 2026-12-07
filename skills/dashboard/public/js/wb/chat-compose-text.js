@@ -14,7 +14,9 @@ const REPLYING_TO_BLOCK = /(?:^|\n)<replying-to>\r?\n?([\s\S]*?)\r?\n?<\/replyin
 const XML_WRAPPER_BLOCK = /(?:^|\n)<([a-z][a-z0-9-]*)>\r?\n?[\s\S]*?\r?\n?<\/\1>(?=\s|$)/g;
 const CHANNEL_HEADER_LINE = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?$/;
 const CHANNEL_HEADER_SENDER = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?[^\n:[\]]{1,80} said: /;
-const FENCE_LINE = /^\s*```/gm;
+const SENDER_PREFIX = /^[^\n:]{1,80} said: /;
+const FENCE_OPEN_OR_CLOSE = /^\s*(`{3,}|~{3,})(.*)$/;
+const MEDIA_NOTICE_SINGLE = /^\[MEDIA:[^\r\n]*$/;
 const MEDIA_NOTICE_LINE = /^\[MEDIA:[^\r\n]*$/gm;
 
 const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
@@ -22,6 +24,25 @@ const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replace
 function hasChannelEnvelopeHeader(content) {
   const firstLine = content.split(/\r?\n/, 1)[0].trim();
   return CHANNEL_HEADER_LINE.test(firstLine) || CHANNEL_HEADER_SENDER.test(firstLine);
+}
+
+function isInsideFence(prefix) {
+  let fenceChar = null;
+  let fenceLen = 0;
+  for (const line of prefix.split(/\r?\n/)) {
+    const match = FENCE_OPEN_OR_CLOSE.exec(line);
+    if (!match) continue;
+    const [, run, rest] = match;
+    if (fenceChar === null) {
+      if (run[0] === '`' && rest.includes('`')) continue;
+      fenceChar = run[0];
+      fenceLen = run.length;
+    } else if (run[0] === fenceChar && run.length >= fenceLen && rest.trim() === '') {
+      fenceChar = null;
+      fenceLen = 0;
+    }
+  }
+  return fenceChar !== null;
 }
 
 /**
@@ -33,14 +54,19 @@ export function parseExternalInbound(content) {
   if (typeof content !== 'string' || !hasChannelEnvelopeHeader(content)) return null;
   const current = CURRENT_MESSAGE_BLOCK.exec(content);
   if (!current) return null;
-  if ((content.slice(0, current.index).match(FENCE_LINE)?.length ?? 0) % 2 === 1) return null;
+  if (isInsideFence(content.slice(0, current.index))) return null;
   const parts = [];
   const reply = REPLYING_TO_BLOCK.exec(content);
   if (reply) {
-    const quoted = unescapeXml(reply[1]).trim();
-    if (quoted) parts.push(quoted.split('\n').map(line => `> ${line}`).join('\n'));
+    const quotedLines = unescapeXml(reply[1])
+      .trim()
+      .split(/\r?\n/)
+      .filter(line => !MEDIA_NOTICE_SINGLE.test(line.trim()));
+    if (quotedLines.some(line => line.trim())) {
+      parts.push(quotedLines.map(line => `> ${line}`).join('\n'));
+    }
   }
-  const body = unescapeXml(current[1]).trim();
+  const body = unescapeXml(current[1]).trim().replace(SENDER_PREFIX, '');
   if (body) parts.push(body);
   let topLevel = `${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`;
   for (let pass = 0; pass < 4; pass++) {

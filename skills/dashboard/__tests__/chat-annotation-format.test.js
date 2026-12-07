@@ -38,9 +38,9 @@ test('external inbound <current-message> wrappers unwrap for display and readabl
     + '<replying-to>\n[Luna]: prev &lt;a&gt;\n</replying-to>\n\n'
     + '<current-message>\nHoward said: check &lt;tag&gt; &amp; logs\n</current-message>';
   const extIn = { channel: 'telegram', direction: 'in', content: raw };
-  assert.equal(parseExternalInbound(raw), '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
-  assert.equal(displayRow(extIn).content, '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
-  assert.equal(readableText(extIn), '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
+  assert.equal(parseExternalInbound(raw), '> [Luna]: prev <a>\n\ncheck <tag> & logs');
+  assert.equal(displayRow(extIn).content, '> [Luna]: prev <a>\n\ncheck <tag> & logs');
+  assert.equal(readableText(extIn), '> [Luna]: prev <a>\n\ncheck <tag> & logs');
 
   const dashIn = { channel: 'dashboard', direction: 'in', content: raw };
   assert.equal(displayRow(dashIn).content, raw);
@@ -48,20 +48,24 @@ test('external inbound <current-message> wrappers unwrap for display and readabl
   const extOut = { channel: 'telegram', direction: 'out', content: raw };
   assert.equal(displayRow(extOut).content, raw);
 
-  // Plain Markdown containing a literal fenced <current-message> example must stay intact.
+  // Plain Markdown containing a literal fenced <current-message> example (with or without a bracketed first line, backtick or tilde fence) must stay intact.
   const plainMarkdown = 'Example wrapper:\n\n```xml\n<current-message>\nAlice said: hi\n</current-message>\n```\n\nTrailing explanation.';
   const plainExtIn = { channel: 'telegram', direction: 'in', content: plainMarkdown };
   assert.equal(parseExternalInbound(plainMarkdown), null);
   assert.equal(displayRow(plainExtIn).content, plainMarkdown);
   assert.equal(readableText(plainExtIn), plainMarkdown);
 
-  // [MEDIA:…] inside <replying-to> or history blocks must not be duplicated; only top-level notices append.
+  const tildeWithHeader = '[Note]\n~~~xml\n<current-message>\nAlice said: hi\n</current-message>\n~~~\n\nTrailing explanation.';
+  assert.equal(parseExternalInbound(tildeWithHeader), null);
+  assert.equal(displayRow({ channel: 'telegram', direction: 'in', content: tildeWithHeader }).content, tildeWithHeader);
+
+  // [MEDIA:…] inside <replying-to> or history blocks must not leak paths or duplicate; only top-level notices append.
   const withMedia = '[TG GROUP:dev]\n<group-context>\nBob: old\n[MEDIA:file]/tmp/history.pdf\n</group-context>\n\n'
     + '<replying-to>\nAlice: old shot\n[MEDIA:image]/tmp/quoted.png\n</replying-to>\n\n'
     + '<current-message>\nHoward said: sending a new one\n</current-message>\n'
     + '[MEDIA:image]/tmp/current.png';
   assert.equal(
     parseExternalInbound(withMedia),
-    '> Alice: old shot\n> [MEDIA:image]/tmp/quoted.png\n\nHoward said: sending a new one\n\n[MEDIA:image]/tmp/current.png',
+    '> Alice: old shot\n\nsending a new one\n\n[MEDIA:image]/tmp/current.png',
   );
 });
