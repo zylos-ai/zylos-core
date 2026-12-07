@@ -85,6 +85,7 @@ test('group start admission runs the lifecycle decision inside the serial queue 
   const start = sessionGroup => ({ version: 1, type: 'start_group', requestId: `start-${sessionGroup}`, sessionGroup });
   assert.equal((await f.admission.handle(start('origin'))).code, 'invalid_request');
   assert.equal((await f.admission.handle({ ...start('telegram:a'), sessionGroup: '../x' })).code, 'invalid_request');
+  assert.equal((await f.admission.handle({ ...start('telegram:a'), evictExempt: 'true' })).code, 'invalid_request');
   assert.deepEqual(await f.admission.handle(start('telegram:a')), { version: 1, type: 'start_group', requestId: 'start-telegram:a', ok: true, result: 'accepted' });
   f.admission.startGroup = async () => { throw Object.assign(new Error('unreadable'), { code: 'requests_unreadable' }); };
   assert.deepEqual(await f.admission.handle(start('telegram:b')),

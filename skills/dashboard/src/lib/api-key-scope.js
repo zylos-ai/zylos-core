@@ -24,7 +24,7 @@ const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/groups(?:\/(?:counts|activity))?$/, 'groups.read'],
   [['GET'], new RegExp(`^/api/groups/${GROUP}(?:/(?:runs|events|messages|backlog|usage))?$`), 'groups.read'],
   [['GET'], new RegExp(`^/api/groups/${GROUP}/restarts/${GROUP}$`), 'groups.read'],
-  [['POST'], new RegExp(`^/api/groups/${GROUP}/actions/(?:restart|interrupt|chop-chop)$`), 'groups.control'],
+  [['POST'], new RegExp(`^/api/groups/${GROUP}/actions/(?:restart|interrupt|chop-chop|start)$`), 'groups.control'],
   [['PUT'], new RegExp(`^/api/groups/${GROUP}/config$`), 'groups.settings'],
   [['PUT', 'DELETE'], new RegExp(`^/api/groups/${GROUP}/name$`), 'groups.settings'],
   [['POST'], /^\/api\/groups\/naming-prompt$/, 'groups.settings'],

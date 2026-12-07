@@ -40,21 +40,61 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       throw error;
     }
   }
+  function validateModel(rt, model, effort) {
+    if ([model, effort].some(value => typeof value !== 'string' || !value.trim())) throw dataError('MODEL_PAIR_REQUIRED', 'Provide both nonempty model and effort');
+    if (typeof dependencies.validateModel !== 'function') throw dataError('MODEL_CONFIG_INVALID', 'Runtime adapter validation is unavailable');
+    const validation = dependencies.validateModel(rt, { model, effort });
+    if (validation === false || validation?.valid === false) throw dataError('MODEL_CONFIG_INVALID', validation?.message ?? 'Invalid model/effort pair');
+  }
+  const writeModel = (c, group, rt, model, effort) =>
+    run(c, 'INSERT INTO group_model_overrides(session_group,runtime,model,effort) VALUES(?,?,?,?) ON CONFLICT(session_group,runtime) DO UPDATE SET model=excluded.model,effort=excluded.effort', group, rt, model, effort);
+  const writeRuntime = (c, group, rt) =>
+    run(c, 'INSERT INTO group_runtime_overrides(session_group,runtime) VALUES(?,?) ON CONFLICT(session_group) DO UPDATE SET runtime=excluded.runtime', group, rt);
+  function prepareStart(c, group, { runtime: requestedRuntime, model, effort }) {
+    if (requestedRuntime === undefined && model === undefined && effort === undefined) return null;
+    const selectedRuntime = requestedRuntime === undefined ? effectiveRuntime(c, group) : runtime(requestedRuntime);
+    if (model !== undefined || effort !== undefined) {
+      try { validateModel(selectedRuntime, model, effort); }
+      catch (error) {
+        if (error.code === 'MODEL_CONFIG_INVALID') throw dataError(error.code, error.message, { cause: error });
+        throw error;
+      }
+    }
+    return { requestedRuntime, selectedRuntime, model, effort };
+  }
+
+  function applyStart(c, group, config) {
+    if (!config) return;
+    const { requestedRuntime, selectedRuntime, model, effort } = config;
+    if (get(c, "SELECT 1 FROM slot_occupancy WHERE session_group=? AND state='running'", group)) {
+      throw dataError('start_config_conflict', 'The group is already starting');
+    }
+    const currentRuntime = effectiveRuntime(c, group);
+    if (requestedRuntime === undefined && currentRuntime !== selectedRuntime) {
+      throw dataError('start_config_conflict', 'The effective runtime changed during admission');
+    }
+    const current = modelValue(c, group, selectedRuntime);
+    const changesLaunch = currentRuntime !== selectedRuntime ||
+      (model !== undefined && (current.model !== model || current.effort !== effort));
+    if (changesLaunch && get(c, 'SELECT 1 FROM run_endings WHERE session_group=? AND continuation_pending=1', group)) {
+      throw dataError('start_config_conflict', 'A different launch configuration is already queued');
+    }
+    if (requestedRuntime !== undefined) writeRuntime(c, group, requestedRuntime);
+    if (model !== undefined) writeModel(c, group, selectedRuntime, model, effort);
+  }
+
   const api = {
     getSessionModelConfig: ({ sessionGroup, runtime: rt }) => read(c => { knownGroup(c, sessionGroup); runtime(rt); return modelValue(c, sessionGroup, rt); }),
     setSessionModelConfig: ({ sessionGroup, runtime: rt, model, effort, beforeRestartingChange }) => {
       runtime(rt);
-      if ([model, effort].some(value => typeof value !== 'string' || !value.trim())) throw dataError('MODEL_PAIR_REQUIRED', 'Provide both nonempty model and effort');
-      if (typeof dependencies.validateModel !== 'function') throw dataError('MODEL_CONFIG_INVALID', 'Runtime adapter validation is unavailable');
-      const validation = dependencies.validateModel(rt, { model, effort });
-      if (validation === false || validation?.valid === false) throw dataError('MODEL_CONFIG_INVALID', validation?.message ?? 'Invalid model/effort pair');
+      validateModel(rt, model, effort);
       return configWrite(c => {
         knownGroup(c, sessionGroup);
         const old = modelValue(c, sessionGroup, rt);
         const changed = old.mode !== 'override' || old.model !== model || old.effort !== effort;
         if (changed) {
           if (beforeRestartingChange && effectiveRuntime(c, sessionGroup) === rt) beforeRestartingChange();
-          run(c, 'INSERT INTO group_model_overrides(session_group,runtime,model,effort) VALUES(?,?,?,?) ON CONFLICT(session_group,runtime) DO UPDATE SET model=excluded.model,effort=excluded.effort', sessionGroup, rt, model, effort);
+          writeModel(c, sessionGroup, rt, model, effort);
         }
         return { changed, desired: { runtime: rt, mode: 'override', model, effort } };
       });
@@ -74,7 +114,7 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       const changed = runtimeValue(c, sessionGroup).runtime !== rt;
       if (changed) {
         if (beforeRestartingChange && effectiveRuntime(c, sessionGroup) !== rt) beforeRestartingChange();
-        run(c, 'INSERT INTO group_runtime_overrides(session_group,runtime) VALUES(?,?) ON CONFLICT(session_group) DO UPDATE SET runtime=excluded.runtime', sessionGroup, rt);
+        writeRuntime(c, sessionGroup, rt);
       }
       return { changed, desired: { mode: 'override', runtime: rt } };
     }); },
@@ -116,5 +156,5 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     }),
     readBaseline: baseline,
   };
-  return { api, baseline };
+  return { api, baseline, prepareStart, applyStart };
 }

@@ -48,6 +48,7 @@ test('group start reports started only once the new run is ready, and marks runn
   assert.deepEqual(f.io.stdout.lines, [{ result: 'started', sessionGroup: 'test:warm', runId: slot.runId, evictExempt: true }]);
   assert.equal(slot.evictExempt, true);
   assert.equal(f.requests[0].type, 'start_group');
+  assert.deepEqual(f.db.listOverridesForGroups(['test:warm']), { runtime: [], model: [] });
 
   // A group already running from ordinary traffic is exempted by running the command on it.
   const live = f.put('test:live');
@@ -64,4 +65,26 @@ test('group start stops waiting at its timeout and leaves the start request in p
   assert.equal(code, 5);
   assert.deepEqual(f.io.stdout.lines, [{ result: 'timeout', sessionGroup: 'test:slow', timeoutSeconds: 2 }]);
   assert.deepEqual(f.db.listPendingContinuations().map(row => row.sessionGroup), ['test:slow']);
+});
+
+test('configured group start launches with the saved configuration before the first message', async t => {
+  const f = await fixture(t);
+  const sessionGroup = 'test:configured';
+  const selected = { runtime: 'codex', model: 'example-model', effort: 'high' };
+  const submit = async request => {
+    const reply = await f.submit(request);
+    assert.deepEqual(f.db.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' }),
+      { ...selected, mode: 'override' });
+    assert.throws(() => f.db.setSessionRuntimeConfig({ sessionGroup, runtime: selected.runtime }),
+      { code: 'SESSION_GROUP_NOT_FOUND' });
+    assert.throws(() => f.db.setSessionModelConfig({ sessionGroup, ...selected }), { code: 'SESSION_GROUP_NOT_FOUND' });
+    return reply;
+  };
+  const code = await runGroupStartCli(['--group', sessionGroup, '--runtime', selected.runtime,
+    '--model', selected.model, '--effort', selected.effort, '--timeout', '12'], {
+    io: f.io, submit, db: f.db, now: f.now,
+    sleep: async ms => { f.advance(ms); await f.rounds(1); },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(f.scene.get(sessionGroup)?.launchConfig, { ...selected, mode: 'override' });
 });

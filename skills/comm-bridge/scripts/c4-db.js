@@ -14,7 +14,7 @@ import { guardDatabase, assertCoreDatabaseAvailable } from './sqlite-schema.js';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { DATA_DIR, DB_PATH, CONTROL_MAX_RETRIES } from './c4-config.js';
+import { DATA_DIR, DB_PATH, CONTROL_MAX_RETRIES, SKILLS_DIR } from './c4-config.js';
 import { buildReplyViaSuffix, truncateForDelivery } from './c4-utils.js';
 import { projectC4Content } from './c4-content-projection.js';
 import { dashboardSource, readOwnerName, resolveDashboardQuote } from './dashboard-source.js';
@@ -40,6 +40,7 @@ export { composeSessionGroup, parseSessionGroup } from './c4-session-group.js';
 
 const store = createStore(getDb, {
   validateComponent: name => validateChannel(name, true),
+  hasChannelSender: name => fs.statSync(path.join(SKILLS_DIR, name, 'scripts', 'send.js'), { throwIfNoEntry: false })?.isFile() === true,
   readConfig: coreConfig.readZylosConfigStrict,
   readSessionMode: coreConfig.readSessionMode,
   resolveTarget: observeCoreTarget,
@@ -499,6 +500,7 @@ export const pruneSlots = (...args) => store.pruneSlots(...args);
 export const recordRunEnd = (...args) => store.recordRunEnd(...args);
 export const listRunEndings = (...args) => store.listRunEndings(...args);
 export const listPendingContinuations = (...args) => store.listPendingContinuations(...args);
+export const prepareGroupStart = (...args) => store.prepareGroupStart(...args);
 export const markGroupStart = (...args) => store.markGroupStart(...args);
 export const clearContinuation = (...args) => store.clearContinuation(...args);
 export const clearContinuationsExceptOrigin = (...args) => store.clearContinuationsExceptOrigin(...args);

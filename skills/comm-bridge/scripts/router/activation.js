@@ -5,6 +5,11 @@ const timedCodes = new Set(['rate_limit_cooldown', 'probe_cache', 'attempt_backo
 const plainCodes = new Set(['invalid_request', 'auth_blocked', 'scene_present', 'probe_inflight', 'health_write_failed']);
 const absent = (value, fields) => fields.every(field => !Object.hasOwn(value, field));
 
+function sameLaunchConfig(first, current) {
+  return first.runtime === current.runtime && first.mode === current.mode &&
+    first.model === current.model && first.effort === current.effort;
+}
+
 /** Validate the caller-specific branch, even with an injected transport. */
 export function validStartAttemptReply(reply, request) {
   if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return false;
@@ -117,6 +122,9 @@ export function createActivationManager(context) {
           return;
         }
         context.capacityWaits?.acquired(group);
+        // A configured start can commit after the first read but before slot acquisition.
+        // After taking the slot, that path can no longer replace these overrides.
+        if (!sameLaunchConfig(launchConfig, deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode }))) return;
         if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasRuntime(launchConfig.runtime)) {
           requestRuntime = launchConfig.runtime;
           if (requests.has(requestRuntime) || uncertain.get(requestRuntime) === state.round) return;
@@ -221,6 +229,9 @@ export function createActivationManager(context) {
         return;
       }
       context.capacityWaits?.acquired(group);
+      // A configured start can commit after the first read but before slot acquisition.
+      // After taking the slot, that path can no longer replace these overrides.
+      if (!sameLaunchConfig(launchConfig, deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode }))) return;
       activation = { group, runId, launchConfig, startedAt: now(), monotonicStartedAt: performance.now(), message: null,
         resident: false, continuation: true, slotTaken: true, slotPrior: slot.prior, launchStarted: false, launchSettled: false, launchError: null };
       state.activations.set(group, activation);

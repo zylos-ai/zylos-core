@@ -1,7 +1,7 @@
 import { findRuntime } from '../lib/runtime/index.js';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 
-const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] | zylos group start --group <group> [--evict-exempt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group>';
+const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] | zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group>';
 
 export async function groupCommand(args, { run, io = process, runtimeFor = findRuntime, prepareCli } = {}) {
   const [kind, ...flags] = args;

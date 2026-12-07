@@ -29,8 +29,8 @@ async function fixture(t, { capacity = 2, groups = [] } = {}) {
   f.context = () => ({ configuration: { mode: 'multi', capacity }, transition: null, restartRequests: [],
     fences: f.db.listDrainFences(), scenes: [...f.scene].map(([sessionGroup, live]) =>
       ({ ...live, sessionGroup, createdAt: live.createdAt * 1000 })) });
-  f.start = (sessionGroup, requestId = `start-${sessionGroup}`) =>
-    f.lifecycle.requestStart({ version: 1, type: 'start_group', requestId, sessionGroup }, f.context());
+  f.start = (sessionGroup, requestId = `start-${sessionGroup}`, config) =>
+    f.lifecycle.requestStart({ version: 1, type: 'start_group', requestId, sessionGroup, ...config }, f.context());
   f.checks = () => f.sqlite.prepare('SELECT session_group FROM control_queue WHERE raw_content=? ORDER BY id').pluck().all(PRE_RECLAIM_CHECK_PROMPT);
   return f;
 }
@@ -55,7 +55,8 @@ test('a requested start with a free slot is started by the Router without any me
 test('a full pool with only exempt groups answers no_capacity and leaves no start mark', async t => {
   const f = await fixture(t, { groups: [['test:exempt', 900000], ['test:other', 900000]] });
   for (const row of f.db.listSlotOccupancy()) f.db.markSlotEvictExempt(row.sessionGroup, { runId: row.runId });
-  assert.deepEqual(await f.start('test:new'), { ok: true, result: 'no_capacity' });
+  assert.deepEqual(await f.start('test:new', 'full-pool', { runtime: 'codex' }), { ok: true, result: 'no_capacity' });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
   assert.deepEqual(f.db.listRunEndings(['test:new']), []);
   assert.deepEqual(f.db.listPendingContinuations(), []);
   await f.lifecycle.checkEviction(f.context().scenes, f.context());
@@ -108,8 +109,10 @@ test('a continuation without a slot counts as eviction demand after its held slo
 test('start requests are rejected outside multi mode, during a transition and under a group fence', async t => {
   const f = await fixture(t, { groups: [['test:fenced', 900000]] });
   const request = group => ({ version: 1, type: 'start_group', requestId: 'start-x', sessionGroup: group });
-  assert.deepEqual(await f.lifecycle.requestStart(request('test:new'), { ...f.context(), configuration: { mode: 'single', capacity: 2 } }),
-    { ok: false, result: 'rejected', reason: 'not_multi' });
+  assert.deepEqual(await f.lifecycle.requestStart({ ...request('test:new'), runtime: 'codex' }, {
+    ...f.context(), configuration: { mode: 'single', capacity: 2 },
+  }), { ok: false, result: 'rejected', reason: 'not_multi' });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
   const runId = f.db.listSlotOccupancy()[0].runId;
   f.db.setDrainFence('test:fenced', { reason: 'release', runId });
   f.scene.delete('test:fenced');
@@ -117,4 +120,81 @@ test('start requests are rejected outside multi mode, during a transition and un
   f.db.setDrainFence('*');
   assert.deepEqual(await f.start('test:new'), { ok: false, result: 'rejected', reason: 'transition_open' });
   assert.deepEqual(f.db.listRunEndings(['test:new', 'test:fenced']), []);
+});
+
+test('conflicting starts preserve the accepted launch configuration while queued and running', async t => {
+  const f = await fixture(t);
+  const group = 'test:configured';
+  const selected = { runtime: 'codex', model: 'example-model', effort: 'high' };
+  const different = { ...selected, effort: 'low' };
+  assert.equal((await f.start(group, 'first-start', selected)).result, 'accepted');
+  assert.deepEqual(await f.start(group, 'queued-conflict', different),
+    { ok: false, result: 'rejected', reason: 'start_config_conflict' });
+  await f.rounds(2);
+  f.advance(5000);
+  await f.rounds(4);
+  const live = f.scene.get(group);
+  assert.ok(live);
+  assert.deepEqual(await f.start(group, 'running-conflict', different),
+    { ok: false, result: 'rejected', reason: 'start_config_conflict' });
+  assert.deepEqual(await f.start(group, 'same-config', selected),
+    { ok: true, result: 'already_running', runId: live.runId });
+  assert.deepEqual(f.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: 'multi' }),
+    { ...selected, mode: 'override' });
+  assert.equal(f.calls.filter(([type, input]) => type === 'launch' && input.sessionGroup === group).length, 1);
+});
+
+test('start admission rejects invalid configuration and unavailable channels before writing', async t => {
+  const f = await fixture(t);
+  f.dependencies.validateComponent = name => name === 'test';
+  f.dependencies.validateModel = () => false;
+  for (const [group, config, reason] of [
+    ['missing:new', { runtime: 'codex' }, 'SESSION_GROUP_INVALID'],
+    ['test:new', { runtime: 'invalid' }, 'RUNTIME_UNSUPPORTED'],
+    ['test:new', { model: 'example-model' }, 'MODEL_PAIR_REQUIRED'],
+    ['test:new', { model: 'example-model', effort: 'invalid' }, 'MODEL_CONFIG_INVALID'],
+  ]) {
+    assert.deepEqual(await f.start(group, 'invalid-start', config), { ok: false, result: 'rejected', reason });
+  }
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new', 'missing:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listPendingContinuations(), []);
+});
+
+// Run when start commits or Router slot acquisition changes. The injected slot
+// call models a commit by the supervisor between the Router's read and claim.
+test('inbound activation rechecks launch configuration after acquiring its slot', async t => {
+  const f = await fixture(t);
+  const group = 'test:race';
+  const runtime = 'codex';
+  const takeSlot = f.db.takeSlot;
+  let committed = false;
+  f.db.takeSlot = (sessionGroup, options) => {
+    if (sessionGroup === group && !committed) {
+      committed = true;
+      const config = f.db.prepareGroupStart(group, { runtime });
+      f.db.markGroupStart(group, { requestId: 'concurrent-start', config });
+    }
+    return takeSlot(sessionGroup, options);
+  };
+  f.add('test', { groupName: 'race' });
+  await f.rounds(4);
+  assert.equal(committed, true);
+  const launches = f.calls.filter(([type, input]) => type === 'launch' && input.sessionGroup === group);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0][1].launchConfig.runtime, runtime);
+});
+
+test('a failed start marker rolls back both launch overrides', async t => {
+  const f = await fixture(t);
+  const group = 'test:rollback';
+  f.sqlite.exec(`
+    CREATE TRIGGER reject_start BEFORE INSERT ON run_endings
+    BEGIN SELECT RAISE(ABORT, 'start marker unavailable'); END;
+  `);
+  const result = await f.start(group, 'failed-start', {
+    runtime: 'codex', model: 'example-model', effort: 'high',
+  });
+  assert.deepEqual(result, { ok: false, result: 'rejected', reason: 'DB_WRITE_FAILED' });
+  assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listRunEndings([group]), []);
 });
