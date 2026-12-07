@@ -122,6 +122,9 @@ export function formatC4Reply(type, data) {
         if (rollback?.performed) {
           r += '\nRollback: ' + (rollback.steps || []).map(s => `${s.success ? 'OK' : 'FAIL'}: ${s.action}`).join(', ');
         }
+        // Whether PM2 can still start the old version is not visible from the action name.
+        const keepStopped = rollback?.steps?.find(s => s.action === 'keep_service_stopped' && !s.success);
+        if (keepStopped) r += `\nkeep_service_stopped failed: ${keepStopped.error}`;
         return r;
       }
       let r = `${component} upgraded: ${from} -> ${to}`;
@@ -875,6 +878,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         for (const r of result.rollback.steps || []) {
           if (r.success) {
             console.log(`  ${success(r.action)}`);
+          } else if (r.action === 'keep_service_stopped') {
+            console.log(`  ${error(`${r.action}: ${r.error}`)}`);
           } else {
             console.log(`  ${error(r.action)}`);
           }

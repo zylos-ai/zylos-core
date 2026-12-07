@@ -415,35 +415,58 @@ function stopPm2Service(serviceName, execFile = execFileSync) {
   }
 }
 
+function readSavedProcessList(file) {
+  try {
+    const apps = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(apps)) throw new Error('not a PM2 process list');
+    return apps;
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw new Error(`Could not read ${path.basename(file)}: ${err.message}`);
+  }
+}
+
 // After a failed rollback hook the old version must not start against data the
 // hook did not restore, including from PM2's saved startup list. `pm2 save`
 // copies dump.pm2 to dump.pm2.bak before rewriting it, and `pm2 resurrect`
 // falls back to dump.pm2.bak when dump.pm2 cannot be read or parsed, so the
 // list is saved twice and both files are read back.
 function keepServicesStopped(serviceNames) {
+  const files = ['dump.pm2', 'dump.pm2.bak'].map(file => path.join(resolvePm2Home(), file));
   try {
     for (const name of serviceNames) stopPm2Service(name);
+    // Plain `pm2 save` leaves both files untouched when PM2 has no process left,
+    // e.g. after step 8 deleted the only service. Force the save only when the
+    // saved lists hold no other service, so a PM2 daemon that has lost unrelated
+    // services cannot erase them from the saved lists.
+    let onlyAffected = false;
+    try {
+      onlyAffected = files.flatMap(readSavedProcessList).every(app => serviceNames.includes(app?.name));
+    } catch {}
+    const args = onlyAffected ? ['save', '--force'] : ['save'];
+    const save = () => {
+      try {
+        execFileSync('pm2', args, { stdio: 'pipe' });
+      } catch (err) {
+        const detail = String(err.stderr ?? '').split('\n').find(line => line.trim()) || err.message.split('\n')[0];
+        throw new Error(`pm2 ${args.join(' ')} failed: ${detail.trim()}`);
+      }
+    };
     for (let i = 0; i < 2; i++) {
-      if (!savePm2ProcessList({ save: () => execFileSync('pm2', ['save'], { stdio: 'pipe' }) })) {
+      if (!savePm2ProcessList({ save })) {
         throw new Error('PM2 save was skipped because Core upgrade recovery is active');
       }
     }
-    const pm2Home = resolvePm2Home();
-    for (const file of ['dump.pm2', 'dump.pm2.bak']) {
-      let apps;
-      try {
-        apps = JSON.parse(fs.readFileSync(path.join(pm2Home, file), 'utf8'));
-      } catch (err) {
-        if (err.code === 'ENOENT') continue;
-        throw new Error(`Could not read ${file}: ${err.message}`);
-      }
-      if (!Array.isArray(apps)) throw new Error(`${file} is not a PM2 process list`);
-      const started = apps.find(app => serviceNames.includes(app?.name) && app.status !== 'stopped');
-      if (started) throw new Error(`${file} would still start ${started.name}`);
+    for (const file of files) {
+      const started = readSavedProcessList(file).find(app => serviceNames.includes(app?.name) && app.status !== 'stopped');
+      if (started) throw new Error(`${path.basename(file)} would still start ${started.name}`);
     }
     return { action: 'keep_service_stopped', success: true };
   } catch (err) {
-    return { action: 'keep_service_stopped', success: false, error: err.message };
+    return {
+      action: 'keep_service_stopped', success: false,
+      error: `${err.message}; pm2 resurrect may start the old version of ${serviceNames.join(', ')}`,
+    };
   }
 }
 
