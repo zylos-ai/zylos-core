@@ -263,34 +263,47 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
   const editor = meta?.session_model;
   const modelValue = draft.model ?? start?.model ?? '';
+  const choicesList = modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue);
+  const defaultModel = typeof meta?.current_model === 'string' && meta.current_model.trim() ? meta.current_model.trim() : '';
+  const defaultModelLabel = choicesList.find(item => item.value === defaultModel)?.label ?? defaultModel;
+  const followLabel = start == null
+    ? t('wb.unknown')
+    : defaultModelLabel ? `${t('wb.config.followGlobal')} · ${defaultModelLabel}` : t('wb.config.followGlobal');
+  const defaultEffort = visibleEffort(meta?.current_effort) ?? '';
+  const canPromoteDefault = Boolean(defaultModel) && (manualModel || choicesList.some(item => item.value === defaultModel));
   const model = manualModel ? element(document, 'input') : select(modelLabel, [
-    { value: '', label: t(start == null ? 'wb.unknown' : 'wb.config.followGlobal') },
-    ...modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue),
+    { value: '', label: followLabel },
+    ...choicesList,
     ...(editor ? [{ value: editor.id, label: t(editor.label) }] : []),
   ], modelValue);
   if (manualModel) {
     model.type = 'text';
     model.value = modelValue;
-    model.placeholder = t('wb.config.followGlobal');
+    model.placeholder = followLabel;
     model.setAttribute('aria-label', modelLabel);
   }
   model.disabled = pairLocked || meta === undefined || Boolean(meta?.catalog_error);
   const modelId = () => model.value.trim() ? model.value : '';
-  const effortOptions = (modelId, current) => [
-    option('', t('wb.config.pickEffort')),
-    ...(modelId ? effortChoices(meta, modelId, current).map(value => option(value)) : []),
-  ];
+  const effectiveModel = () => modelId() || (canPromoteDefault ? defaultModel : '');
   const effort = select(effortLabel, [], '');
   const effortField = field(effortLabel, effort);
-  const noEffort = () => meta?.combined_model_effort && modelEfforts(meta, modelId())?.length === 0;
+  const noEffort = () => Boolean(meta?.combined_model_effort && effectiveModel() && modelEfforts(meta, effectiveModel())?.length === 0);
   const customSelected = () => Boolean(editor && modelId() === editor.id);
-  const effortValue = () => customSelected() ? editor.effort : modelId() && noEffort() ? NO_MODEL_EFFORT : effort.value;
+  const effortValue = () => customSelected() ? editor.effort : modelId() && noEffort() ? NO_MODEL_EFFORT : modelId() ? effort.value : '';
   const setEffort = value => {
-    const displayValue = visibleEffort(value) ?? '';
-    effort.replaceChildren(...effortOptions(modelId(), displayValue));
-    effort.value = displayValue;
+    const selected = modelId();
+    const effModel = effectiveModel();
+    const displayValue = visibleEffort(selected ? value : (defaultEffort || value)) ?? '';
+    const choices = effModel ? effortChoices(meta, effModel, selected ? displayValue : '') : [];
+    const current = choices.includes(displayValue) ? displayValue : '';
+    const options = [
+      ...(selected || !current ? [option('', t('wb.config.pickEffort'))] : []),
+      ...choices.map(item => option(item)),
+    ];
+    effort.replaceChildren(...options);
+    effort.value = current;
     effortField.hidden = Boolean(customSelected() || noEffort() || value === NO_MODEL_EFFORT);
-    effort.disabled = model.disabled || !modelId();
+    effort.disabled = model.disabled || !effModel;
   };
   setEffort(draft.effort ?? start?.effort ?? '');
   if (ready && supportsModelOverride) void controller.loadMeta(target);
@@ -343,6 +356,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   });
   model.addEventListener(manualModel ? 'input' : 'change', () => {
     const selected = modelId();
+    state.draft.promotedFromInherit = false;
     const saved = selected === start?.model ? visibleEffort(start.effort) ?? '' : '';
     setEffort(effortAfterModelChange(selected ? effortChoices(meta, selected) : [], effort.value, saved));
     rememberPair();
@@ -354,7 +368,30 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       syncSave();
     }
   });
-  effort.addEventListener('change', () => { rememberPair(); syncSave(); });
+  effort.addEventListener('change', () => {
+    const chosen = effort.value;
+    if (!modelId()) {
+      if (!canPromoteDefault || !chosen || chosen === defaultEffort) return;
+      model.value = defaultModel;
+      state.draft.promotedFromInherit = true;
+      setEffort(chosen);
+      rememberPair();
+      showThreshold();
+      syncSave();
+      return;
+    }
+    if (state.draft.modelRuntime === target && state.draft.promotedFromInherit && chosen === defaultEffort) {
+      model.value = '';
+      state.draft.promotedFromInherit = false;
+      setEffort('');
+      rememberPair();
+      showThreshold();
+      syncSave();
+      return;
+    }
+    rememberPair();
+    syncSave();
+  });
   syncSave();
   save.addEventListener('click', () => { if (!save.disabled) void onSave(changes()); });
   const cancel = element(document, 'button', t('wb.cancel'), 'wb-btn wb-btn-sm');
