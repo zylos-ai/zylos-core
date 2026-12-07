@@ -34,6 +34,8 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     defaultEfforts: 'optional',
     strict: 'required',
     load: 'optional',
+    // Live validation for combined overrides, independent of options discovery.
+    loadForSave: 'optional',
     combinedModelEffort: 'optional',
     matchesObservation: 'optional',
   }) }),
