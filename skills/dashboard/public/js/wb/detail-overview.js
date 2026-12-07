@@ -3,7 +3,7 @@ import { visibleEffort } from '../runtime-ui.js';
 import { countLabel } from '../count-label.js';
 import { listen } from './detail-update.js';
 import { element, icon, lastReceived, runtimeName } from './plain-text.js';
-import { annotateStatus, modelCell, pendingModel, shortDuration } from './board.js';
+import { annotateStatus, customModelText, modelCell, pendingModel, shortDuration } from './board.js';
 import { toolLabel, waitText } from './view-mode.js';
 import { displayTime, eventLabel, timeValue } from './event-labels.js';
 import { eventRows, newestFirst, plainActivityRows, recentRows } from './timeline-rows.js';
@@ -189,6 +189,9 @@ export function configStatus(row) {
 export function configText(row, level = 'plain', t = key => key) {
   const running = ['running', 'starting'].includes(row.presence) && row.launchConfig;
   const value = running ? row.launchConfig : row.target?.runtime ? row.target : null;
+  if (row.customModel) {
+    return customModelText(value?.runtime, row.customModel, t);
+  }
   if (level === 'technical' || !value) return modelCell(row, t);
   const model = typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode;
   const effort = visibleEffort(value.effort ?? value.model?.effort);

@@ -55,7 +55,6 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   fs.writeFileSync(agyBin, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   process.env.CODEX_BIN = codexBin;
   process.env.AGY_BIN = agyBin;
-  let agyCatalogReady = false;
   process.env.ZYLOS_DIR = root;
   const writeMode = next => { mode = next; clock += 3000; fs.writeFileSync(configFile, JSON.stringify({ session_mode: mode, runtime: 'claude' })); };
   writeMode('single');
@@ -126,8 +125,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       return { stdin: Object.assign(new EventEmitter(), { end() {} }) };
     }
     if (file === agyBin && args.at(-1) === 'models') {
-      if (agyCatalogReady) callback(null, 'gemini-4-neon-high\tGemini 4 Neon (High)\n', '');
-      else callback(Object.assign(new Error('fixture login required'), { code: 1,
+      callback(Object.assign(new Error('fixture login required'), { code: 1,
         stdout: '', stderr: 'Please sign in' }), '', 'Please sign in');
       return new EventEmitter();
     }
@@ -556,16 +554,20 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
         const before = catalogCalls();
         assert.equal((await request('/api/instance')).defaults.agy.model, 'gemini-4-neon');
         assert.equal(catalogCalls(), before);
-        const failed = await request('/api/instance/runtime-options?runtime=agy');
-        assert.equal(failed.catalog_error.code, 'not_logged_in');
-        assert.equal(failed.combined_model_effort, true);
-        assert.equal(failed.current_model, 'gemini-4-neon');
-        assert.equal(failed.current_effort, 'high');
-        agyCatalogReady = true;
-        const retried = await request('/api/instance/runtime-options?runtime=agy');
-        assert.equal(retried.catalog_error, null);
-        assert.deepEqual(retried.efforts_by_model['gemini-4-neon'], ['high']);
-        assert.equal(catalogCalls(), before + 2);
+        const sessionOptions = await request('/api/instance/runtime-options?runtime=agy&model=gemini-4-neon');
+        const globalOptions = await request('/api/instance/runtime-options?runtime=agy');
+        for (const options of [sessionOptions, globalOptions]) {
+          assert.equal(options.catalog_error, null);
+          assert.equal(options.combined_model_effort, true);
+          assert.equal(options.current_model, 'gemini-4-neon');
+          assert.equal(options.current_effort, 'high');
+          assert.ok(options.efforts_by_model['gemini-4-neon'].includes('high'));
+          for (const id of ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon']) {
+            assert.ok(options.models.some(model => model.id === id));
+            assert.deepEqual(options.efforts_by_model[id], []);
+          }
+        }
+        assert.equal(catalogCalls(), before);
       } finally {
         fs.writeFileSync(configFile, saved);
       }

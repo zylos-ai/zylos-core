@@ -8,7 +8,13 @@ import { createFetchGuard } from './fetch-guard.js';
 import { visibleEffort } from '../runtime-ui.js';
 const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
   (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
+export function customModelText(runtime, custom, t) {
+  return [runtimeName(runtime), t(custom.label), ...custom.labels].filter(Boolean).join(' · ');
+}
 export function modelCell(row, t = key => key) {
+  if (row.customModel && !row.modelObserved) {
+    return customModelText(row.runtime ?? row.launchConfig?.runtime ?? row.target?.runtime, row.customModel, t);
+  }
   if (row.runtime) return [runtimeName(row.runtime), row.model].filter(Boolean).join(' · ');
   if (['running', 'starting'].includes(row.presence) && !row.launchConfig && row.target?.reason === 'launch_config_unreadable') {
     return [runtimeName(row.target.runtime), t('wb.unknown')].filter(Boolean).join(' · ');
