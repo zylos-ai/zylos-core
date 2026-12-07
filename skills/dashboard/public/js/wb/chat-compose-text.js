@@ -11,19 +11,29 @@ const QUOTE_MARKER = /^\[quote c4_id=([1-9][0-9]{0,18})\](?:\r?\n|$)/;
 const ATTACHMENT_LINE = /^\[attachment:(?:image|file) .+ name="(?:\\.|[^"\\])*" [^\]]+\]\r?$/;
 const CURRENT_MESSAGE_BLOCK = /(?:^|\n)(?:[^\n<]{1,200} said: )?<current-message>\r?\n?([\s\S]*?)\r?\n?<\/current-message>(?=\s|$)/;
 const REPLYING_TO_BLOCK = /(?:^|\n)<replying-to>\r?\n?([\s\S]*?)\r?\n?<\/replying-to>(?=\s|$)/;
+const XML_WRAPPER_BLOCK = /(?:^|\n)<([a-z][a-z0-9-]*)>\r?\n?[\s\S]*?\r?\n?<\/\1>(?=\s|$)/g;
+const CHANNEL_HEADER_LINE = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?$/;
+const CHANNEL_HEADER_SENDER = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?[^\n:[\]]{1,80} said: /;
+const FENCE_LINE = /^\s*```/gm;
 const MEDIA_NOTICE_LINE = /^\[MEDIA:[^\r\n]*$/gm;
 
 const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
+function hasChannelEnvelopeHeader(content) {
+  const firstLine = content.split(/\r?\n/, 1)[0].trim();
+  return CHANNEL_HEADER_LINE.test(firstLine) || CHANNEL_HEADER_SENDER.test(firstLine);
+}
+
 /**
  * Extracts the person's message (and optional `<replying-to>` quote) from an
  * external channel's wrapped inbound payload, returning null when the payload
- * is not wrapped in `<current-message>`.
+ * is not a supported channel envelope.
  */
 export function parseExternalInbound(content) {
-  if (typeof content !== 'string') return null;
+  if (typeof content !== 'string' || !hasChannelEnvelopeHeader(content)) return null;
   const current = CURRENT_MESSAGE_BLOCK.exec(content);
   if (!current) return null;
+  if ((content.slice(0, current.index).match(FENCE_LINE)?.length ?? 0) % 2 === 1) return null;
   const parts = [];
   const reply = REPLYING_TO_BLOCK.exec(content);
   if (reply) {
@@ -32,8 +42,13 @@ export function parseExternalInbound(content) {
   }
   const body = unescapeXml(current[1]).trim();
   if (body) parts.push(body);
-  const outside = `${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`;
-  for (const match of outside.matchAll(MEDIA_NOTICE_LINE)) {
+  let topLevel = `${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`;
+  for (let pass = 0; pass < 4; pass++) {
+    const stripped = topLevel.replace(XML_WRAPPER_BLOCK, '\n');
+    if (stripped === topLevel) break;
+    topLevel = stripped;
+  }
+  for (const match of topLevel.matchAll(MEDIA_NOTICE_LINE)) {
     const line = match[0].trim();
     if (line) parts.push(line);
   }

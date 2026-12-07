@@ -47,4 +47,21 @@ test('external inbound <current-message> wrappers unwrap for display and readabl
 
   const extOut = { channel: 'telegram', direction: 'out', content: raw };
   assert.equal(displayRow(extOut).content, raw);
+
+  // Plain Markdown containing a literal fenced <current-message> example must stay intact.
+  const plainMarkdown = 'Example wrapper:\n\n```xml\n<current-message>\nAlice said: hi\n</current-message>\n```\n\nTrailing explanation.';
+  const plainExtIn = { channel: 'telegram', direction: 'in', content: plainMarkdown };
+  assert.equal(parseExternalInbound(plainMarkdown), null);
+  assert.equal(displayRow(plainExtIn).content, plainMarkdown);
+  assert.equal(readableText(plainExtIn), plainMarkdown);
+
+  // [MEDIA:…] inside <replying-to> or history blocks must not be duplicated; only top-level notices append.
+  const withMedia = '[TG GROUP:dev]\n<group-context>\nBob: old\n[MEDIA:file]/tmp/history.pdf\n</group-context>\n\n'
+    + '<replying-to>\nAlice: old shot\n[MEDIA:image]/tmp/quoted.png\n</replying-to>\n\n'
+    + '<current-message>\nHoward said: sending a new one\n</current-message>\n'
+    + '[MEDIA:image]/tmp/current.png';
+  assert.equal(
+    parseExternalInbound(withMedia),
+    '> Alice: old shot\n> [MEDIA:image]/tmp/quoted.png\n\nHoward said: sending a new one\n\n[MEDIA:image]/tmp/current.png',
+  );
 });
