@@ -1,4 +1,4 @@
-import { getDashboardRuntime } from '../runtime/index.js';
+import { describeSessionModel, getDashboardRuntime } from '../runtime/index.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { configFailure, createConfigHandler } from '../../../../comm-bridge/scripts/c4-config-handler.js';
@@ -10,12 +10,6 @@ function parse(stdout) {
     const value = JSON.parse(stdout);
     return typeof value?.ok === 'boolean' ? value : null;
   } catch { return null; }
-}
-
-export async function describeSessionModel(runtime, model) {
-  if (!runtime || typeof model !== 'string') return null;
-  const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
-  return editor?.describe(model) ?? null;
 }
 
 async function describeResult(result) {

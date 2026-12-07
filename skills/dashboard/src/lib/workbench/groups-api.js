@@ -1,4 +1,4 @@
-import { describeSessionModel } from './group-config.js';
+import { describeSessionModel } from '../runtime/index.js';
 import { BOOLEAN, listFailure, parseListQuery } from '../list-query.js';
 import { DASHBOARD_RUNTIMES } from '../runtime-api.js';
 import { validKey, fallbackName } from './display-names.js';

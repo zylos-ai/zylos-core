@@ -5,7 +5,7 @@ import { Sanitizer } from '../sanitizer.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createSessionObservations } from '../session-observations.js';
 import { createCoreReads } from './core-reads.js';
-import { describeSessionModel } from './group-config.js';
+import { describeSessionModel } from '../runtime/index.js';
 import { mergeGroups, previewTaskIds, safePreview, safeRaw } from './group-merge.js';
 import { readTaskNames as defaultReadTaskNames } from './schedule-read.js';
 import { waitingReason } from './waiting-reason.js';
