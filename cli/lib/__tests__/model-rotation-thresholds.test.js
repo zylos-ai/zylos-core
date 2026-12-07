@@ -57,6 +57,24 @@ test('models in the runtime window table default to 1M and keep entries stored u
     'a model outside the table keeps its window variants apart');
 });
 
+test('Antigravity settings and session samples use the same rotation policy', () => {
+  const context = contexts.agy;
+  const settings = { runtime: 'agy', context, model: 'claude-opus-5-5' };
+  const session = { ...settings, ...context.usageFacts({
+    model: { id: 'Claude Opus 5.5 (High)', effort: 'high' },
+    context_window: { context_window_size: 1_000_000, used_percentage: 25 },
+  }), launchConfig: { runtime: 'agy', mode: 'override', model: settings.model } };
+
+  for (const options of [settings, session]) {
+    assert.equal(modelThreshold({}, options), 20);
+    for (const value of [42, 75]) {
+      const config = { model_rotation_thresholds: { agy: { [settings.model]: value } } };
+      assert.equal(modelThreshold(config, options), value);
+    }
+  }
+  assert.equal(modelThreshold({}, { ...settings, model: 'unlisted-model' }), 75);
+});
+
 test('migration leaves absent or invalid legacy thresholds implicit instead of storing policy defaults', async t => {
   const f = fixture(t);
   f.write('.claude/settings.json', { model: 'opus[1m]' });
