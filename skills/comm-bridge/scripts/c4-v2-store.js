@@ -124,6 +124,18 @@ export function createStore(database, dependencies = {}) {
       throw dataError('UNKNOWN_TARGET_GROUP', 'Unknown target session group');
     }
   }
+  function validateStartGroup(c, sessionGroup) {
+    const parsed = parseSessionGroup(sessionGroup);
+    if (!parsed || sessionGroup === 'origin') throw dataError('SESSION_GROUP_INVALID', 'Invalid group start target');
+    const owner = get(c, 'SELECT component_name FROM channel_namespaces WHERE namespace=?', parsed.namespace)?.component_name;
+    if (!owner && binding(c, parsed.namespace)) throw dataError('SESSION_GROUP_INVALID', 'Channel namespace is not bound to this channel');
+    try {
+      installed(owner ?? parsed.namespace);
+      if (!owner && dependencies.hasChannelSender?.(parsed.namespace) === false) throw new Error('Channel send script is unavailable');
+    } catch (cause) {
+      throw dataError('SESSION_GROUP_INVALID', 'Group channel is not installed', { cause });
+    }
+  }
   function advanceHead(c, group, id) {
     run(c, 'INSERT INTO group_heads(session_group,head_id) VALUES(?,?) ON CONFLICT(session_group) DO UPDATE SET head_id=max(head_id,excluded.head_id)', group, id);
   }
@@ -188,7 +200,11 @@ export function createStore(database, dependencies = {}) {
   const config = configFunctions(context);
   const progress = progressFunctions(context);
   const transitions = transitionFunctions(context);
-  Object.assign(api, deletionFunctions(context), deliveryFunctions(context), config.api, progress.api, controlFunctions({ ...context, baseline: config.baseline, queued }), transitions.api);
+  Object.assign(api, deletionFunctions(context), deliveryFunctions(context), config.api, progress.api, controlFunctions({ ...context, baseline: config.baseline, applyStart: config.applyStart, queued }), transitions.api);
+  api.prepareGroupStart = (sessionGroup, options) => read(c => {
+    validateStartGroup(c, sessionGroup);
+    return config.prepareStart(c, sessionGroup, options);
+  });
   api.buildTargetBinding = createTargetBindingBuilder({ ...context, baseline: config.baseline, resolveTarget: dependencies.resolveTarget });
   function listGroups({ match, limit, activeSince, keyMatch, raw } = {}) {
     if (match !== undefined && typeof match !== 'string') throw dataError('INVALID_ARGS', 'match must be a string');

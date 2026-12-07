@@ -14,6 +14,16 @@ function parse(text) {
   } catch { return null; }
 }
 const invalid = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
+const startFields = new Set(['runtime', 'model', 'effort', 'evictExempt']);
+
+function validateStartBody(body) {
+  if (Object.keys(body).some(key => !startFields.has(key)) ||
+      ['runtime', 'model', 'effort'].some(key => Object.hasOwn(body, key) && typeof body[key] !== 'string') ||
+      (Object.hasOwn(body, 'evictExempt') && typeof body.evictExempt !== 'boolean')) {
+    throw invalid('INVALID_ARGUMENT', 'Invalid group start options');
+  }
+}
+
 const uncertain = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });
 
 /** Submit a snapshot-bound operation once; admission remains owned by Core. */
@@ -43,14 +53,41 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       currentRunId: reply.error?.runId ?? null };
   }
   return async function groupAction(key, action, body = {}) {
-    if (!['interrupt', 'chop-chop', 'restart'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
+    if (!['interrupt', 'chop-chop', 'restart', 'start'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
-    if (key === 'origin') return handleCoreAction(action === 'restart' ? 'restart-session' : action, body, config);
+    if (key === 'origin') {
+      if (action === 'start') throw invalid('SESSION_GROUP_INVALID', 'Choose a session group other than origin');
+      return handleCoreAction(action === 'restart' ? 'restart-session' : action, body, config);
+    }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('INVALID_ARGUMENT', 'A target object is required');
+    if (action === 'start') validateStartBody(body);
     if (body.sessionId !== undefined && body.sessionId !== null &&
         (typeof body.sessionId !== 'string' || !body.sessionId)) throw invalid('INVALID_ARGUMENT', 'Invalid session target');
     const coreConfig = await loadCoreModule('config.js');
     if (coreConfig.readSessionMode().mode !== 'multi') throw invalid('not_multi', 'Group actions require multi mode', 409);
+    if (action === 'start' || action === 'restart') {
+      if (coreConfig.ZYLOS_DIR && path.resolve(coreConfig.ZYLOS_DIR) !== path.resolve(zylosDir)) {
+        return { ok: false, submission: 'not_submitted',
+          error: { code: 'INSTANCE_ROOT_MISMATCH', message: 'Core instance root does not match this Dashboard' } };
+      }
+    }
+    if (action === 'start') {
+      const { submit } = await loadCoreModule('am-sock-client.js');
+      const { submitGroupStart } = await loadCoreModule('group-start.js');
+      const socketPath = path.join(zylosDir, 'activity-monitor', 'am.sock');
+      try {
+        const { kind, sent, reply, requestId } = await submitGroupStart({ ...body, sessionGroup: key }, {
+          submit, deadlineAt: now() + 10000, socketPath, uuid,
+        });
+        if (kind === 'accepted' || kind === 'rejected') {
+          return { ...reply, ok: kind === 'accepted', requestId, submission: kind };
+        }
+        return { ok: false, requestId, submission: sent ? 'unknown' : 'not_submitted', unknown: Boolean(sent), error: kind };
+      } catch (error) {
+        return { ok: false, submission: 'not_submitted',
+          error: { code: error.code ?? 'GROUP_START_FAILED', message: error.message } };
+      }
+    }
     if (typeof body.runId !== 'string' || !body.runId) throw invalid('TARGET_REQUIRED', 'Refresh and confirm the current group run');
     const target = { sessionGroup: key, runId: body.runId, sessionId: body.sessionId ?? null };
     if (action !== 'restart') {
@@ -65,10 +102,6 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
         try { onInterrupt({ ...target, controlId: first.controlId, at: now() }); } catch { /* Recording never changes the result. */ }
       }
       return { ...first, steps: [first] };
-    }
-    if (coreConfig.ZYLOS_DIR && path.resolve(coreConfig.ZYLOS_DIR) !== path.resolve(zylosDir)) {
-      return { ok: false, submission: 'not_submitted',
-        error: { code: 'INSTANCE_ROOT_MISMATCH', message: 'Core instance root does not match this Dashboard' } };
     }
     const { submit, lookupRestartRequest } = await loadCoreModule('am-sock-client.js');
     const requestId = uuid(), deadlineAt = now() + 10000;

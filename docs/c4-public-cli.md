@@ -21,6 +21,16 @@ command lists affected running sessions. Only runs that inherit the default
 are eligible for an immediate restart. If an agent is asked in chat to switch
 its own session, it replies before triggering the restart.
 
+Use `zylos group start --group <group>` in multi-session mode to start a
+non-Origin group in an installed channel. The group can start before it has
+received a message. Use `--runtime <runtime>` to select the runtime. Supply
+`--model <model>` and `--effort <effort>` together to select a model and effort
+for the group's effective runtime. Without configuration flags, the command uses
+the existing launch configuration. `--timeout <seconds>` controls how long the
+command waits for readiness. `--evict-exempt` marks the resulting run exempt
+from capacity eviction when the slot is acquired. The accepted request can still
+start an exempt run after the CLI wait times out.
+
 ## External sends and session handoffs
 
 `c4-send.js <channel> [endpoint] --stdin` asks the installed component's

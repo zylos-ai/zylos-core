@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import { SUPPORTED_SCHEMA_VERSION } from '../skills/comm-bridge/scripts/c4-schema.js';
 import { seedHistoricalAbsorption } from '../skills/comm-bridge/scripts/__tests__/fixtures/historical-absorption.js';
 import { deliveryFixture } from '../skills/comm-bridge/scripts/__tests__/helpers/session-delivery-fixture.js';
 import { routerFixture } from '../skills/comm-bridge/scripts/__tests__/helpers/router-fixture.js';
@@ -49,7 +50,7 @@ test('upgrade waits for the baseline and then delivers queued legacy input under
   storage.dependencies.readConfig = () => ({ state: 'ok',
     config: { runtime: 'claude', ...(mode === null ? {} : { session_mode: mode }) } });
   const { store, sqlite: db } = storage;
-  assert.equal(db.pragma('user_version', { simple: true }), 6);
+  assert.equal(db.pragma('user_version', { simple: true }), SUPPORTED_SCHEMA_VERSION);
   assert.equal(db.pragma('table_info(mode_transitions)').some(column => column.name === 'kind'), false);
   const origin = store.insertConversation('in', 'dashboard', 'origin', 'already assigned to Origin');
   assert.equal(origin.session_group, 'origin');

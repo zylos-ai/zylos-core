@@ -4,12 +4,13 @@ import { migrateToV3 } from './c4-migrations-v3.js';
 import { migrateToV4 } from './c4-migrations-v4.js';
 import { migrateToV5 } from './c4-migrations-v5.js';
 import { migrateToV6 } from './c4-migrations-v6.js';
+import { migrateToV7 } from './c4-migrations-v7.js';
 import { inspectLayout } from './sqlite-schema.js';
 import { rejectLegacySchemaProbe } from './upgrade-admission.js';
 
 rejectLegacySchemaProbe();
 
-export const SUPPORTED_SCHEMA_VERSION = 6;
+export const SUPPORTED_SCHEMA_VERSION = 7;
 export const supportsNewDatabase = true;
 
 export const COLUMN_DEFINITIONS = {
@@ -128,7 +129,8 @@ export const COLUMN_DEFINITIONS = {
     run_id: { type: 'TEXT', pk: false },
     reason: { type: 'TEXT', pk: false },
     ended_at: { type: 'INTEGER', pk: false },
-    continuation_pending: { type: 'INTEGER', pk: false }
+    continuation_pending: { type: 'INTEGER', pk: false },
+    evict_exempt: { type: 'INTEGER', pk: false }
   },
   slot_occupancy: {
     session_group: { type: 'TEXT', pk: true },
@@ -159,6 +161,9 @@ export const TABLES = Object.fromEntries(
 );
 
 export const MIGRATIONS = Object.freeze({
+  6: Object.freeze({ to: 7, migrate: migrateToV7, changes: {
+    addColumns: { run_endings: { evict_exempt: COLUMN_DEFINITIONS.run_endings.evict_exempt } },
+  } }),
   5: Object.freeze({ to: 6, migrate: migrateToV6, changes: {
     addColumns: { slot_occupancy: { evict_exempt: COLUMN_DEFINITIONS.slot_occupancy.evict_exempt } },
   } }),
@@ -200,7 +205,7 @@ export const MIGRATIONS = Object.freeze({
         ]
           .map(table => [table, Object.fromEntries(Object.entries(COLUMN_DEFINITIONS[table])
             .filter(([name]) => !(table === 'drain_fences' && ['operation_id', 'actor'].includes(name)) &&
-              !(table === 'slot_occupancy' && name === 'evict_exempt')))]),
+              !(['slot_occupancy', 'run_endings'].includes(table) && name === 'evict_exempt')))]),
       ),
     },
   }),

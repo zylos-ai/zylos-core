@@ -152,3 +152,51 @@ test('upgrading an existing database adds a non-exempt column and keeps occupanc
   assert.deepEqual(rows(db), before.map(row => ({ ...row, evict_exempt: 0 })));
   assert.throws(() => db.prepare("UPDATE slot_occupancy SET evict_exempt=2 WHERE session_group='test:a'").run(), { code: 'SQLITE_CONSTRAINT_CHECK' });
 });
+
+test('migration from version 6 preserves pending endings and defaults them to non-exempt', t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  seedV1(db, { extensions: true });
+  for (let from = 1; from < 6; from++) {
+    const step = owner.MIGRATIONS[from];
+    step.migrate(db, { isNew: false, from, to: step.to });
+    db.pragma(`user_version=${step.to}`);
+  }
+  db.exec("INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES('test:a','request','start',1,1)");
+  const before = db.prepare('SELECT * FROM run_endings').get();
+  migrateExisting(db, owner);
+  assert.equal(db.pragma('user_version', { simple: true }), 7);
+  assert.deepEqual(db.prepare('SELECT * FROM run_endings').get(), { ...before, evict_exempt: 0 });
+  assert.throws(() => db.exec('UPDATE run_endings SET evict_exempt=2'), { code: 'SQLITE_CONSTRAINT_CHECK' });
+});
+
+test('a pending exemption survives a repeated start and a failed held-slot takeover', t => {
+  const { store, db } = fixture(t);
+  const group = 'test:a';
+  take(store);
+  store.recordRunEnd(group, { runId: 'first', reason: 'auth' });
+  store.markGroupStart(group, { requestId: 'exempt', evictExempt: true });
+  store.markGroupStart(group, { requestId: 'ordinary' });
+  const pending = () => db.prepare('SELECT evict_exempt FROM run_endings WHERE session_group=?').get(group).evict_exempt;
+  assert.equal(pending(), 1);
+  const acquired = take(store, group, 'retry');
+  assert.equal(acquired.taken, true);
+  assert.equal(rows(db)[0].evict_exempt, 1);
+  assert.deepEqual(store.releaseSlot(group, { runId: 'retry', prior: acquired.prior }), { released: true });
+  assert.equal(rows(db)[0].evict_exempt, 0);
+  assert.equal(pending(), 1);
+  assert.equal(take(store, group, 'success').taken, true);
+  assert.equal(store.clearContinuation(group, { runId: 'success' }).cleared, true);
+  assert.equal(rows(db)[0].evict_exempt, 1);
+  assert.equal(pending(), 0);
+});
+
+test('clearing a continuation applies an exemption admitted after slot acquisition', t => {
+  const { store, db } = fixture(t);
+  take(store);
+  store.markGroupStart('test:a', { requestId: 'late-start', evictExempt: true });
+  assert.equal(rows(db)[0].evict_exempt, 0);
+  assert.equal(store.clearContinuation('test:a', { runId: 'first' }).cleared, true);
+  assert.equal(rows(db)[0].evict_exempt, 1);
+  assert.equal(db.prepare('SELECT evict_exempt FROM run_endings').get().evict_exempt, 0);
+});

@@ -19,10 +19,10 @@ function gateWithKey(t, scope) {
     cleanupSessions() {}, cleanupExpiredApiSessions() {},
   });
   t.after(() => clearInterval(gate._cleanupTimer));
-  const send = async (method, path) => {
+  const send = async (method, path, headers = { authorization: `Bearer ${token}` }) => {
     const url = new URL(path, 'http://dashboard.test');
     const res = { status: null, body: null, setHeader() {}, writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
-    const handled = await gate.handle({ method, url: url.pathname + url.search, headers: { authorization: `Bearer ${token}` } }, res, url);
+    const handled = await gate.handle({ method, url: url.pathname + url.search, headers }, res, url);
     return handled ? { status: res.status, required: res.body.required } : { status: 'pass' };
   };
   return { gate, key, send, headers: { authorization: `Bearer ${token}` } };
@@ -77,6 +77,17 @@ test('a custom key reaches only the routes its permissions name', async t => {
     ['POST', '/api/schedules/task-1/actions/run-now']]) {
     assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `${method} ${path}`);
   }
+});
+
+test('group start uses the group control scope and requires the API session in the Authorization header', async t => {
+  const { key, send, headers } = gateWithKey(t, 'groups.settings');
+  const path = '/api/groups/dashboard%3Anew/actions/start';
+  assert.deepEqual(await send('POST', path, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 403, required: 'groups.control' });
+  key.scope = 'groups.control';
+  const token = headers.authorization.slice('Bearer '.length);
+  assert.deepEqual(await send('POST', `${path}?token=${token}`, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 'pass' });
 });
 
 test('a scope change applies to an existing token at its next request and to long-lived access at its next check', async t => {

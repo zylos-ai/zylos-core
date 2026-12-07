@@ -4,6 +4,11 @@ import { MANUAL_WAKE_PROMPT } from './origin-prompts.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/index.js');
 
+const START_CONFIG_REJECTIONS = new Set([
+  'SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
+  'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi',
+  'transition_open', 'fence_conflict', 'DB_BUSY', 'DB_WRITE_FAILED',
+]);
 const TERMINAL_CONTROLS = new Set(['done', 'timeout', 'superseded', 'failed', 'cancelled']);
 const CAPACITY_REASONS = new Set(['ttl', 'evict', 'upgrade', 'auth']);
 const RECLAIM_REASONS = new Set([...CAPACITY_REASONS, 'mode_switch', 'delete', 'release']);
@@ -492,8 +497,29 @@ export class SupervisorLifecycle {
     if (!this.allowed(group, context)) return reject('fence_conflict');
     const failure = context.scenes.find(scene => scene.observationError);
     if (failure) throw failure.observationError;
+    let config;
+    try { config = this.d.db.prepareGroupStart(group, request); }
+    catch (cause) {
+      if (START_CONFIG_REJECTIONS.has(cause.code)) return reject(cause.code);
+      throw cause;
+    }
     const scene = context.scenes.find(item => item.sessionGroup === group && item.present);
-    if (scene) return nonemptyRun(scene) ? { ok: true, result: 'already_running', runId: scene.runId } : reject('identity_unavailable');
+    if (scene) {
+      if (!nonemptyRun(scene)) return reject('identity_unavailable');
+      if (config) {
+        const launch = scene.launchConfig;
+        if (!launch || launch.runtime !== scene.runtime) return reject('identity_unavailable');
+        if ((config.requestedRuntime !== undefined && launch.runtime !== config.requestedRuntime) ||
+            (config.model !== undefined && (launch.runtime !== config.selectedRuntime ||
+              launch.model !== config.model || launch.effort !== config.effort))) {
+          return reject('start_config_conflict');
+        }
+      }
+      const exemption = request.evictExempt === true
+        ? { evictExempt: (await this.d.db.markSlotEvictExempt(group, { runId: scene.runId })).marked }
+        : {};
+      return { ok: true, result: 'already_running', runId: scene.runId, ...exemption };
+    }
     if (context.configuration.capacityUnavailable === true) return reject('capacity_unavailable');
     const capacity = context.configuration.capacity;
     if (!Number.isInteger(capacity) || capacity < 1) throw error('CONFIG_UNREADABLE', 'Pool capacity must be positive');
@@ -503,7 +529,11 @@ export class SupervisorLifecycle {
       await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'no_capacity' });
       return { ok: true, result: 'no_capacity' };
     }
-    await this.d.db.markGroupStart(group, { requestId: request.requestId });
+    try { await this.d.db.markGroupStart(group, { requestId: request.requestId, config, evictExempt: request.evictExempt }); }
+    catch (cause) {
+      if (START_CONFIG_REJECTIONS.has(cause.code)) return reject(cause.code);
+      throw cause;
+    }
     await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'accepted' });
     return { ok: true, result: 'accepted' };
   }

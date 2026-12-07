@@ -7,6 +7,9 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import * as childProcess from 'node:child_process';
 import Database from '../../comm-bridge/scripts/sqlite-driver.js';
+import { routerFixture } from '../../comm-bridge/scripts/__tests__/helpers/router-fixture.js';
+import { SupervisorLifecycle } from '../../activity-monitor/scripts/supervisor-lifecycle.js';
+import { validateReply } from '../../../cli/lib/am-sock-client.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { AuthGate, hashApiKey } from '../src/lib/auth.js';
 import { C4Reader, prepareLatestReceived, receivedMessage } from '../src/lib/c4-reader.js';
@@ -38,7 +41,11 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   put.run(4, 'telegram:a', 'in', 'telegram', '2026-10-01 12:00:00', 'private ordinary body');
   let clock = 1800000000000;
   let engine, auth, reader, server, view = 'multi', cachedSnapshot = null;
-  const calls = [], restarts = [];
+  const router = routerFixture(t);
+  const startStore = router.db;
+  const lifecycle = new SupervisorLifecycle({ db: startStore,
+    observeGroup: async group => router.scene.get(group) ?? { present: false } }, { now: router.now });
+  const calls = [], restarts = [], starts = [];
   let controlFailure = null;
   const previous = process.env.ZYLOS_DIR;
   t.after(async () => {
@@ -110,10 +117,23 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   t.mock.module('../src/lib/core-modules.js', { namedExports: {
     loadCoreModule: async name => {
       if (['runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js', 'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
-      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
+      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'group-start.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
       if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: 'multi' }) };
       if (name === 'am-sock-client.js') return {
-        submit: async request => { restarts.push(request); return { kind: 'accepted', reply: { result: 'accepted' } }; },
+        submit: async request => {
+          if (request.type === 'start_group') {
+            starts.push(request);
+            const result = await lifecycle.requestStart(request, {
+              configuration: { mode: view, capacity: 2 }, fences: [], restartRequests: [],
+              scenes: [...router.scene].map(([sessionGroup, live]) => ({ ...live, sessionGroup })),
+            });
+            const reply = { version: 1, type: request.type, requestId: request.requestId, ...result };
+            assert.equal(validateReply(request, reply), true);
+            return { kind: reply.ok ? 'accepted' : 'rejected', reply };
+          }
+          restarts.push(request);
+          return { kind: 'accepted', reply: { result: 'accepted' } };
+        },
         lookupRestartRequest: () => assert.fail('accepted restart must not query a second time'),
       };
       assert.fail(`Unexpected Core module: ${name}`);
@@ -141,6 +161,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   });
   const writes = [
     { route: '/config', body: { kind: 'runtime', value: 'codex' } },
+    { route: '/actions/start', body: {} },
     ...['interrupt', 'chop-chop', 'restart'].map(action => ({ route: `/actions/${action}`, body: { runId: 'fixture-run', sessionId: 'fixture-session' } })),
   ];
 
@@ -153,6 +174,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     }
     assert.equal(calls.length, before, 'denied writes must never reach a child transport');
     assert.equal(restarts.length, 0);
+    assert.equal(starts.length, 0);
   });
 
 
@@ -179,5 +201,60 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     }
     assert.equal(calls.length, before);
     assert.equal(restarts.length, restartBefore);
+    assert.equal(starts.length, 0);
+  });
+
+  // Run when group start dispatch, body decoding, or supervisor admission transport changes.
+  // Skip rendering-only changes. This uses the same private loopback and injected IPC above.
+  await t.test('an asynchronous start applies the selected configuration and exemption to a new run', async () => {
+    const response = await request('/api/groups/dashboard%3Anew/actions/start', 'admin', {
+      runtime: 'codex', model: 'example-model', effort: 'high', evictExempt: true,
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.result, 'accepted');
+    assert.equal(result.submission, 'accepted');
+    assert.equal(starts.length, 1);
+    assert.deepEqual(starts[0], { version: 1, type: 'start_group', requestId: result.requestId,
+      sessionGroup: 'dashboard:new', runtime: 'codex', model: 'example-model', effort: 'high', evictExempt: true });
+    assert.deepEqual(startStore.resolveSessionLaunchConfig({ sessionGroup: 'dashboard:new', sessionMode: 'multi' }),
+      { mode: 'override', runtime: 'codex', model: 'example-model', effort: 'high' });
+    const group = 'dashboard:new';
+    const slot = () => startStore.listSlotOccupancy().find(row => row.sessionGroup === group);
+    const marker = () => router.sqlite.prepare('SELECT evict_exempt FROM run_endings WHERE session_group=?').get(group).evict_exempt;
+    assert.equal(startStore.listPendingContinuations()[0]?.sessionGroup, group);
+    assert.equal(slot(), undefined);
+    assert.equal(marker(), 1);
+    router.put('origin');
+    await router.create().initialize();
+    await router.rounds(2);
+    router.advance(5000);
+    await router.rounds(4);
+    assert.equal(slot()?.evictExempt, true);
+    assert.equal(marker(), 0);
+    startStore.recordRunEnd(group, { runId: slot().runId, reason: 'ttl' });
+    router.scene.delete(group);
+    assert.equal(slot(), undefined);
+    router.put(group, { runId: 'replacement' });
+    assert.equal(slot()?.evictExempt, false);
+
+    const inherited = await fetch(origin + '/api/groups/dashboard%3Ainherit/actions/start', {
+      method: 'POST', headers: { Authorization: `Bearer ${tokens.admin}` }, signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(inherited.status, 200);
+    assert.equal((await inherited.json()).result, 'accepted');
+    assert.deepEqual(startStore.listOverridesForGroups(['dashboard:inherit']), { runtime: [], model: [] });
+  });
+
+  // Run for the existing-run exemption path through HTTP and Supervisor admission.
+  await t.test('a start for a compatible running group marks the current run exempt', async () => {
+    const group = 'dashboard:new';
+    const response = await request('/api/groups/dashboard%3Anew/actions/start', 'admin', { evictExempt: true });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.result, 'already_running');
+    assert.equal(result.runId, 'replacement');
+    assert.equal(result.evictExempt, true);
+    assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
   });
 });

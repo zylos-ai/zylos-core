@@ -38,7 +38,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth` |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.read` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
-| `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop` |
+| `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop`, `start` |
 | `groups.settings` | `PUT /api/groups/:id/config`, `PUT` and `DELETE /api/groups/:id/name`, `POST /api/groups/naming-prompt` |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series`, `/api/usage/pricing` |
 | `memory.list` | `GET /api/memory/entries`, `/api/memory/backlog` |
@@ -596,6 +596,18 @@ Returns the supervisor result with `ok:boolean`, `requestId?:string`, `submissio
 **Errors:** same target/mode/access errors as interrupt; `INSTANCE_ROOT_MISMATCH`; supervisor rejection/unavailable result codes.
 
 Example: `POST /api/groups/telegram%3Aexample/actions/restart` with `{"runId":"observed-run"}`.
+
+### POST /api/groups/:id/actions/start
+
+**Access:** Admin or an API key with `groups.control` in the Authorization header. Multi mode is required.
+
+Pass an encoded session group ID and an optional JSON object `{runtime?:string,model?:string,effort?:string,evictExempt?:boolean}`. The ID must belong to an installed channel. Origin is excluded. The group can start before its first message. Model and effort must be supplied together and pass validation for the selected runtime. Omit the runtime to use the group's effective runtime. Omit all configuration fields to use the existing launch configuration.
+
+On HTTP 200, `submission` is `accepted` and `result` is `accepted`, `already_running` or `no_capacity`. The supervisor commits supplied overrides together with the start request before returning `accepted`. The response does not wait for readiness. `evictExempt: true` applies a capacity-eviction exemption when the Router acquires the slot, or directly to the current run. The exemption ends when the slot is removed. `already_running` includes `runId` and reports whether the exemption was applied when requested. Each submitted request includes `requestId`.
+
+Validation can return 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `RUNTIME_UNSUPPORTED`, `MODEL_PAIR_REQUIRED` or `MODEL_CONFIG_INVALID`. A conflicting running or queued start returns 409 `start_config_conflict`. Single mode returns 409 `not_multi`. Admission also uses the common group action errors for fences, transitions and supervisor availability. An uncertain submission includes `submission:"unknown"`.
+
+Example request to `POST /api/groups/dashboard%3Aad70f0ad-7ff4-4171-b4cb-b5b4bddf9e2d/actions/start` with body `{"runtime":"codex"}`.
 
 ### GET /api/groups/:id/restarts/:requestId
 

@@ -20,7 +20,10 @@ export function validSupervisorRequest(request) {
       && (!Object.hasOwn(request, 'expectedSessionId') || typeof request.expectedSessionId === 'string')
       && (!Object.hasOwn(request, 'sessionGroup') || validGroup(request.sessionGroup));
     case 'request_release': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId);
-    case 'start_group': return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin';
+    case 'start_group':
+      return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin'
+        && ['runtime', 'model', 'effort'].every(key => !Object.hasOwn(request, key) || typeof request[key] === 'string')
+        && (!Object.hasOwn(request, 'evictExempt') || typeof request.evictExempt === 'boolean');
     case 'defer_reclaim': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId)
       && nonempty(request.reason) && request.reason.trim().length > 0;
     case 'mode_switch': return ['single', 'multi'].includes(request.target);

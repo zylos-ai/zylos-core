@@ -13,7 +13,9 @@ const oneOf = (x, values) => values.includes(x);
 const absent = (x, keys) => keys.every(k => !Object.hasOwn(x, k));
 const publicCodes = ['invalid_request', 'entry_not_open'];
 const releaseReasons = ['not_multi', 'transition_open', 'run_changed', 'not_ready', 'other_fence', 'manual_restart_pending', 'requests_unreadable'];
-const startReasons = ['not_multi', 'transition_open', 'fence_conflict', 'identity_unavailable', 'capacity_unavailable', 'requests_unreadable'];
+const startReasons = ['not_multi', 'transition_open', 'fence_conflict', 'identity_unavailable', 'capacity_unavailable',
+  'requests_unreadable', 'SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
+  'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'DB_BUSY', 'DB_WRITE_FAILED'];
 const manualReasons = ['target_required', 'not_multi', 'transition_open', 'restart_all_pending', 'fence_conflict', 'manual_restart_pending', 'identity_unavailable', 'not_ready', 'requests_unreadable', 'request_conflict', 'wake_failed'];
 
 /** Validate the first reply line, including branch relationships rather than types alone. */
@@ -49,7 +51,7 @@ export function validateReply(request, reply) {
       return reply.ok ? reply.result === 'accepted'
         : reply.result === 'rejected' && oneOf(reply.reason, ['no_preparation', 'run_changed', 'reclaim_started', 'preparation_expired', 'restart_pending', 'requests_unreadable']);
     case 'start_group':
-      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
+      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) && (!Object.hasOwn(reply, 'evictExempt') || typeof reply.evictExempt === 'boolean') : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
         : reply.result === 'rejected' && oneOf(reply.reason, startReasons);
     case 'manual_restart':
       return reply.ok ? oneOf(reply.result, ['accepted', 'already_accepted', 'already_stopped'])

@@ -1,10 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
+import { DEFAULT_START_TIMEOUT_SECONDS, submitGroupStart, waitForGroupStart } from './group-start.js';
 
-export const DEFAULT_START_TIMEOUT_SECONDS = 60;
+export { DEFAULT_START_TIMEOUT_SECONDS };
 export const MAX_START_TIMEOUT_SECONDS = 600;
-const POLL_MS = 250;
 
 // Each result has its own exit code; stdout always carries one JSON line.
 export const START_EXIT_CODES = Object.freeze({ started: 0, error: 1, already_running: 3, no_capacity: 4, timeout: 5 });
@@ -18,11 +16,12 @@ export function parseGroupStartArgs(args) {
     seen.add(flag);
     if (flag === '--evict-exempt') { options.evictExempt = true; continue; }
     const value = args[i + 1];
-    if (!['--group', '--timeout'].includes(flag) || value === undefined || value.startsWith('--')) {
-      throw new Error('Usage: zylos group start --group <group> [--evict-exempt] [--timeout <seconds>]');
+    if (!['--group', '--timeout', '--runtime', '--model', '--effort'].includes(flag) || value === undefined || value.startsWith('--')) {
+      throw new Error('Usage: zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--timeout <seconds>]');
     }
     i++;
     if (flag === '--group') options.sessionGroup = value;
+    else if (flag !== '--timeout') options[flag.slice(2)] = value;
     else {
       if (!/^[1-9][0-9]*$/.test(value) || Number(value) > MAX_START_TIMEOUT_SECONDS) {
         throw new Error(`--timeout must be a whole number of seconds from 1 to ${MAX_START_TIMEOUT_SECONDS}`);
@@ -36,7 +35,7 @@ export function parseGroupStartArgs(args) {
 }
 
 /** Ask the supervisor to start a group without a message, then wait for the new run to become ready. */
-export async function runGroupStartCli(args, { io = process, submit, db, now = Date.now, sleep = delay } = {}) {
+export async function runGroupStartCli(args, { io = process, submit, db, now = Date.now, sleep } = {}) {
   const write = result => {
     io.stdout.write(`${JSON.stringify(result)}\n`);
     return START_EXIT_CODES[result.result];
@@ -48,29 +47,19 @@ export async function runGroupStartCli(args, { io = process, submit, db, now = D
   const deadlineAt = now() + timeoutSeconds * 1000;
   submit ??= (await import('./am-sock-client.js')).submit;
   db ??= await import('../../skills/comm-bridge/scripts/c4-db.js');
-  const markExempt = runId => evictExempt ? db.markSlotEvictExempt(sessionGroup, { runId }).marked : false;
   try {
-    const request = { version: 1, type: 'start_group', requestId: `start-${randomUUID()}`, sessionGroup };
-    const response = await submit(request, { deadlineAt });
+    const response = await submitGroupStart(options, { submit, deadlineAt });
     if (response.kind !== 'accepted') {
       const code = response.reply?.reason ?? response.reply?.code ?? response.kind;
       return write({ result: 'error', sessionGroup, code,
         message: response.sent && !response.reply ? 'The supervisor did not answer; the group may still start' : 'The supervisor did not accept the start request' });
     }
     const { result, runId } = response.reply;
-    if (result === 'already_running') return write({ result, sessionGroup, runId, evictExempt: markExempt(runId) });
+    if (result === 'already_running') return write({ result, sessionGroup, runId, evictExempt: evictExempt && response.reply.evictExempt === true });
     if (result === 'no_capacity') return write({ result, sessionGroup });
-    // Accepted: the Router starts the group from its pending-start mark. A started run clears
-    // that mark once it is observed ready.
-    for (;;) {
-      const slot = db.listSlotOccupancy().find(row => row.sessionGroup === sessionGroup && row.state === 'running');
-      if (slot && !db.listPendingContinuations().some(row => row.sessionGroup === sessionGroup)) {
-        return write({ result: 'started', sessionGroup, runId: slot.runId, evictExempt: markExempt(slot.runId) });
-      }
-      const remaining = deadlineAt - now();
-      if (remaining <= 0) return write({ result: 'timeout', sessionGroup, timeoutSeconds });
-      await sleep(Math.min(POLL_MS, remaining));
-    }
+    const readyRun = await waitForGroupStart(db, sessionGroup, { deadlineAt, now, sleep });
+    if (readyRun) return write({ result: 'started', sessionGroup, runId: readyRun.runId, evictExempt: evictExempt && readyRun.evictExempt === true });
+    return write({ result: 'timeout', sessionGroup, timeoutSeconds });
   } catch (cause) {
     return write({ result: 'error', sessionGroup, code: cause.code ?? 'GROUP_START_FAILED', message: cause.message });
   }
