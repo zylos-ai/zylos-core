@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, setModelThreshold } from '../model-rotation-thresholds.js';
+import { encodeOrchestrator, orchestratorPreset } from '../runtime/agy/orchestrator.js';
 
 const contexts = await loadRuntimeContexts();
 
@@ -73,6 +74,15 @@ test('Antigravity settings and session samples use the same rotation policy', ()
     }
   }
   assert.equal(modelThreshold({}, { ...settings, model: 'unlisted-model' }), 75);
+});
+
+test('custom Antigravity Orchestrator uses its launch preset window before the first sample', () => {
+  const model = encodeOrchestrator(['gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+  assert.ok(model);
+  const options = { runtime: 'agy', context: contexts.agy, model };
+  assert.equal(modelThreshold({}, options), 20);
+  const config = { model_rotation_thresholds: { agy: { [orchestratorPreset]: 42 } } };
+  assert.equal(modelThreshold(config, options), 20);
 });
 
 test('migration leaves absent or invalid legacy thresholds implicit instead of storing policy defaults', async t => {

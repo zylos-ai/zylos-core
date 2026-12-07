@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readJsonSample } from '../../session-usage-reader.js';
 import { UNSUPPORTED } from '../contract.js';
 import { modelConfig, observedModelId, splitModel } from './models.js';
+import { decodeOrchestrator, orchestratorPreset } from './orchestrator.js';
 import { normalizeQuotaBuckets } from './usage.js';
 
 // Context windows reported by the Antigravity 1.5.25 status line.
@@ -30,7 +31,14 @@ export const context = Object.freeze({
     effort: value?.model?.effort,
     version: value?.version ?? value?.cliVersion,
   }),
-  contextWindowFor: model => modelWindows.get(standardModelId(model)) ?? null,
+  contextWindowFor: model => {
+    try {
+      if (decodeOrchestrator(model)) return modelWindows.get(orchestratorPreset);
+    } catch {
+      return null;
+    }
+    return modelWindows.get(standardModelId(model)) ?? null;
+  },
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({
     key: standardModelId,
