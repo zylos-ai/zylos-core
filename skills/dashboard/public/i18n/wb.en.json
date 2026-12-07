@@ -1258,6 +1258,7 @@
   "chat.upload.remote_chat_disabled": "The other machine does not allow remote access to conversations.",
   "chat.upload.chat_requires_multi": "This instance is not in multi mode. Attachments cannot be uploaded.",
   "chat.upload.invalid_chat_upload": "The upload arrived incomplete. Retry it.",
+  "chat.external.technicalDetails": "Technical details",
   "chat.attachment.externalMedia": "[Media] Attachment in the original channel",
   "chat.upload.tray": "Pending attachments",
   "chat.upload.trayCount": "{count} pending attachments",

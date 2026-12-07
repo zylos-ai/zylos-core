@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL && new URL(specifier, context.parentURL).pathname === schemaPath) return next(sourceSchema, context);
   return next(specifier, context);
 } });
-const { composeContent, parseSentAnnotations } = await import('../public/js/wb/chat-compose-text.js');
+const { composeContent, displayRow, parseSentAnnotations, readableText } = await import('../public/js/wb/chat-compose-text.js');
 
 // The annotation message is a text format shared by the web and App composers and read back by both message views:
 // whatever either language pack composes must read back whole, and anything else must stay plain text.
@@ -31,4 +31,23 @@ test('annotation messages composed in either language read back as their items',
     assert.equal(parseSentAnnotations(compose('').replace('c4_id=34', 'c4_id=x')), null, lang);
   }
   assert.equal(parseSentAnnotations('plain text'), null);
+});
+
+test('readable text uses the projected body and localizes original-channel media', () => {
+  const row = {
+    channel: 'telegram', direction: 'in', content: 'Stored wrapper',
+    displayContent: '> Earlier words\n\nCurrent words\n\n[MEDIA:image]/private/photo.jpg',
+  };
+  assert.equal(displayRow(row).content, row.displayContent);
+  assert.equal(row.content, 'Stored wrapper');
+  assert.equal(readableText(row), '> Earlier words\n\nCurrent words\n\n[Media] Attachment in the original channel');
+  assert.equal(readableText(row, { t: () => '[媒体] 原渠道附件' }), '> Earlier words\n\nCurrent words\n\n[媒体] 原渠道附件');
+
+  for (const ordinary of [
+    { channel: 'dashboard', direction: 'in', content: '[MEDIA:file] literal note' },
+    { channel: 'telegram', direction: 'out', content: 'Sent words' },
+  ]) {
+    assert.equal(displayRow(ordinary), ordinary);
+    assert.equal(readableText(ordinary), ordinary.content);
+  }
 });

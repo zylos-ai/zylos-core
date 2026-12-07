@@ -1405,7 +1405,15 @@ export function mountConversationPage({
       if (!destroyed && !statusButton.disabled) void state.refreshStatus();
     });
     status.append(statusIcon, statusText, statusButton);
-    body.append(meta, content, copyBubbleFeedback, status);
+    body.append(meta, content);
+    let rawSummary;
+    if (typeof row.displayContent === 'string') {
+      const rawDetails = node('details', undefined, 'conversation-internal-raw');
+      rawSummary = node('summary');
+      rawDetails.append(rawSummary, node('pre', row.content));
+      body.append(rawDetails);
+    }
+    body.append(copyBubbleFeedback, status);
     article.append(avatar, body);
     const record = {
       node: article,
@@ -1421,6 +1429,8 @@ export function mountConversationPage({
       resource: content,
       attachmentKey: JSON.stringify(row.attachments || []),
       content: row.content,
+      displayContent: row.displayContent,
+      rawSummary,
       quoteKey: JSON.stringify(row.quote ?? null),
       quoteButton,
       copyButton,
@@ -1453,7 +1463,7 @@ export function mountConversationPage({
     text(record.copyBubbleFeedback, copyFromMenu ? feedback : '');
   }
   async function copyMessage(record, fromMenu = false) {
-    const result = await copyText(readableText(record.row), view) ? 'copied' : 'failed';
+    const result = await copyText(readableText(record.row, { t }), view) ? 'copied' : 'failed';
     if (!record.node.isConnected) return;
     view.clearTimeout(record.copyTimer);
     record.copyResult = result;
@@ -1482,7 +1492,7 @@ export function mountConversationPage({
     if (!row || !quotable(s) || foreignRow(row, s) || scheduledTaskText(row) !== null) return;
     locateNotice = null;
     if (!state.setQuote({ id: String(row.id), direction: row.direction === 'out' ? 'out' : 'in',
-      timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? ''), text: previewLine(readableText(row)),
+      timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? ''), text: previewLine(readableText(row, { t })),
       internal: row.channel === 'internal' })) return;
     quoteBar.classList.remove('conversation-bump');
     void quoteBar.offsetWidth;
@@ -1634,6 +1644,7 @@ export function mountConversationPage({
       ? s.groupHealth === 'recovering' ? 'chat.page.delivery.recovering' : 'chat.page.delivery.rateLimited'
       : 'chat.page.delivery.' + delivery) : '';
     text(record.author, messageAuthor(row, s));
+    if (record.rawSummary) text(record.rawSummary, t('chat.external.technicalDetails'));
     text(record.statusText, status);
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';
@@ -1878,7 +1889,8 @@ export function mountConversationPage({
         if (hidden) for (const item of members) foldedInRun.set(String(item.id), entry.node);
       }
       let record = messages.get(id);
-      if (record && (record.content !== row.content || record.quoteKey !== JSON.stringify(row.quote ?? null))) {
+      if (record && (record.content !== row.content || record.displayContent !== row.displayContent
+        || record.quoteKey !== JSON.stringify(row.quote ?? null))) {
         record.resource?.destroy?.();
         record.node.remove();
         messages.delete(id);

@@ -135,6 +135,30 @@ test('history list and message rows project the external inbound body', t => {
   assert.equal(history.messages(groupId('tg:a'), { tab: 'external' }).items[0].preview, '帮我看一下日志');
 });
 
+// Exercises the timeline row contract against private SQLite fixtures. Run for
+// changes to external message projection or timeline serialization. No service is started.
+test('history preserves content and exposes displayContent only for unwrapped external inbound rows', t => {
+  const { add, history } = fixture(t, false, () => 'multi');
+  const wrapped = wrappedInbound('Plain words') + '\n[MEDIA:file]/private/current';
+  const rows = [
+    { id: 1, content: wrapped },
+    { ...originAddress, id: 2, content: wrapped },
+    { id: 3, direction: 'out', content: wrapped },
+    { id: 4, channel: 'web-console', content: wrapped },
+    { id: 5, content: 'Unwrapped external text' },
+    { id: 6, channel: 'internal', endpoint_id: 'origin', content: wrapped },
+    { id: 7, content: '[TG DM]\n~~~xml\n' + wrappedInbound('Example').split('\n').slice(1).join('\n') + '\n~~~' },
+  ];
+  for (const row of rows) add({ ...row, session_group: 'origin' });
+  const { items } = history.messages(ORIGIN_ID);
+  assert.equal(items.length, rows.length);
+  for (const item of items) {
+    assert.equal(item.content, rows.find(row => row.id === item.id).content);
+    if (item.id === 1) assert.equal(item.displayContent, 'Plain words\n\n[MEDIA:file]/private/current');
+    else assert.equal(Object.hasOwn(item, 'displayContent'), false);
+  }
+});
+
 function collect(history, tab, limit = 2, expectedCount) {
   const items = [];
   let cursor;

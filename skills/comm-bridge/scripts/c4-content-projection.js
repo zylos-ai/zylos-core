@@ -132,6 +132,61 @@ export function messageStart(text, { limit = 2000 } = {}) {
   return cut.trimEnd() + '…';
 }
 
+const unwrapChannelXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+const CHANNEL_FENCE = /^ {0,3}(\x60{3,}|~{3,})(.*)$/;
+
+/** Extract Markdown for a wrapped external inbound message in the Dashboard timeline. */
+export function extractExternalInboundDisplay(content) {
+  if (typeof content !== 'string') return null;
+  const header = content.split(/\r?\n/, 1)[0];
+  const inlineSender = HEADER_SENDER.exec(header);
+  if (!inlineSender && !CHANNEL_HEADER.test(header.trim())) return null;
+  const payload = inlineSender ? content.slice(inlineSender[0].length) : content.slice(header.length).replace(/^\r?\n/, '');
+  const currentBlock = new RegExp(CURRENT_MESSAGE.source, 'my');
+  const contextBlock = new RegExp(CONTEXT_BLOCK.source, 'my');
+  let body = null, quote = '', fence = '';
+  const media = [];
+  for (let offset = 0; offset < payload.length;) {
+    const newline = payload.indexOf('\n', offset);
+    const nextLine = newline === -1 ? payload.length : newline + 1;
+    const line = payload.slice(offset, newline === -1 ? nextLine : newline).replace(/\r$/, '');
+    const delimiter = CHANNEL_FENCE.exec(line);
+    if (fence) {
+      if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length
+        && !delimiter[2].trim()) fence = '';
+    } else if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('\x60'))) {
+      fence = delimiter[1];
+    } else {
+      if (line.trimStart().startsWith(OVERFLOW_POINTER)) return null;
+      if (REPLY_ROUTE.test(line) && !line.replace(REPLY_ROUTE, '').trim()) break;
+      currentBlock.lastIndex = contextBlock.lastIndex = offset;
+      const current = line ? currentBlock.exec(payload) : null;
+      const context = current || !line ? null : contextBlock.exec(payload);
+      if (current || context) {
+        if (current && body === null) {
+          const raw = current[1].trim();
+          body = unwrapChannelXml(inlineSender ? raw : raw.replace(SENDER, '')).trim();
+        } else if (context?.[1] === 'replying-to' && body === null && !quote) {
+          const quoted = unwrapChannelXml(context[0].slice('<replying-to>'.length, -'</replying-to>'.length))
+            .split(/\r?\n/).filter(text => !text.trim().match(MEDIA_NOTICE)).join('\n').trim();
+          if (quoted) quote = quoted.split('\n').map(text => '> ' + text).join('\n');
+        }
+        // A channel may append the route on the closing tag's line.
+        const end = current ? currentBlock.lastIndex : contextBlock.lastIndex;
+        const closingNewline = payload.indexOf('\n', end);
+        if (REPLY_ROUTE.test(payload.slice(end, closingNewline === -1 ? payload.length : closingNewline))) break;
+        offset = closingNewline === -1 ? payload.length : closingNewline + 1;
+        continue;
+      }
+      const text = line.replace(REPLY_ROUTE, '');
+      if (text.match(MEDIA_NOTICE)) media.push(text);
+      if (text !== line) break;
+    }
+    offset = nextLine;
+  }
+  return body === null ? null : [quote, body, ...media].filter(Boolean).join('\n\n') || null;
+}
+
 /** The text of {@link previewMessage}. */
 export function previewMessageText(content, options) {
   return previewMessage(content, options).text;

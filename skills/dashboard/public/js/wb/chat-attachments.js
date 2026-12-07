@@ -12,12 +12,19 @@ export function chatAttachmentURL(attachment, { conversationId, endpoint = path 
   return typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !/[\r\n\\]/.test(url) ? url : null;
 }
 
+export function externalMediaDisplayLine(line, t = key => key) {
+  if (!/^\[MEDIA:[^\r\n]*\r?$/.test(line)) return line;
+  const key = 'chat.attachment.externalMedia';
+  const label = t(key);
+  return label === key ? '[Media] Attachment in the original channel' : label;
+}
+
 /** Hide transport annotations, never parse their paths into browser authority. */
 export function attachmentDisplayText(content, { external = false, t = key => key } = {}) {
   const lines = String(content || '').split('\n');
   const body = lines.filter(line => !/^\[attachment:(?:image|file) .+ name="(?:\\.|[^"\\])*" [^\]]+\]\r?$/.test(line))
     .map(line => /^\[attachment:(?:image|file) /.test(line) ? t('chat.attachment.unavailable')
-      : external && /^\[MEDIA:[^\r\n]*$/.test(line) ? t('chat.attachment.externalMedia') : line).join('\n');
+      : external ? externalMediaDisplayLine(line, t) : line).join('\n');
   return lines.length !== body.split('\n').length ? body.trim() : body;
 }
 

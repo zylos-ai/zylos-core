@@ -47,7 +47,7 @@ export function renderConversationContent({
 }) {
   const resources = [];
   const attachmentResources = [];
-  const plainAttachments = parseC4Content(row.content).kind === 'text';
+  const plainAttachments = typeof row.displayContent === 'string' || parseC4Content(row.content).kind === 'text';
   let mounted = false, destroyed = false;
   let hasCharts = false;
   const makeAttachment = attachment => createChatAttachment({ document, attachment, context: attachmentContext, t });
