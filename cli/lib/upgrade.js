@@ -24,7 +24,7 @@ import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
-import { restartFromEcosystem, restartManagedProcess } from './pm2.js';
+import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { resolvePm2Home } from './pm2-logrotate.js';
 
@@ -426,41 +426,54 @@ function readSavedProcessList(file) {
   }
 }
 
+function runPm2Save(args = ['save']) {
+  try {
+    execFileSync('pm2', args, { stdio: 'pipe' });
+  } catch (err) {
+    const detail = String(err.stderr ?? '').split('\n').find(line => line.trim()) || err.message.split('\n')[0];
+    throw new Error(`pm2 ${args.join(' ')} failed: ${detail.trim()}`);
+  }
+}
+
+// Start a component service from its current files. With an ecosystem file the
+// process is deleted and started again: `pm2 start --only` keeps an existing
+// process's old script and cwd. PM2 exits 0 when --only matches no app, so the
+// process list is checked afterwards. Saving is left to the caller.
+function startComponentService(serviceName, ecosystemPath, deps = {}) {
+  const exec = deps.execSync ?? execSync;
+  const exists = deps.existsSync ?? fs.existsSync;
+  if (!exists(ecosystemPath)) {
+    exec(`pm2 restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
+    return;
+  }
+  try { exec(`pm2 delete "${serviceName}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
+  exec(`pm2 start "${ecosystemPath}" --only "${serviceName}" --update-env 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
+  const processes = JSON.parse(exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' }));
+  if (!processes.some(service => service.name === serviceName)) {
+    throw new Error(`PM2 did not create ${serviceName} from ${path.basename(ecosystemPath)}`);
+  }
+}
+
 // After a failed rollback hook the old version must not start against data the
-// hook did not restore, including from PM2's saved startup list. `pm2 save`
-// copies dump.pm2 to dump.pm2.bak before rewriting it, and `pm2 resurrect`
-// falls back to dump.pm2.bak when dump.pm2 cannot be read or parsed, so the
-// list is saved twice and both files are read back.
+// hook did not restore, including from PM2's saved startup list dump.pm2.
 function keepServicesStopped(serviceNames) {
-  const files = ['dump.pm2', 'dump.pm2.bak'].map(file => path.join(resolvePm2Home(), file));
+  const dump = path.join(resolvePm2Home(), 'dump.pm2');
   try {
     for (const name of serviceNames) stopPm2Service(name);
-    // Plain `pm2 save` leaves both files untouched when PM2 has no process left,
-    // e.g. after step 8 deleted the only service. Force the save only when the
-    // saved lists hold no other service, so a PM2 daemon that has lost unrelated
-    // services cannot erase them from the saved lists.
+    // Plain `pm2 save` leaves dump.pm2 untouched when PM2 has no process left,
+    // e.g. after step 8 deleted the only service. Force the save only when
+    // dump.pm2 holds no other service, so a PM2 daemon that has lost unrelated
+    // services cannot erase them from the saved list.
     let onlyAffected = false;
     try {
-      onlyAffected = files.flatMap(readSavedProcessList).every(app => serviceNames.includes(app?.name));
+      onlyAffected = readSavedProcessList(dump).every(app => serviceNames.includes(app?.name));
     } catch {}
     const args = onlyAffected ? ['save', '--force'] : ['save'];
-    const save = () => {
-      try {
-        execFileSync('pm2', args, { stdio: 'pipe' });
-      } catch (err) {
-        const detail = String(err.stderr ?? '').split('\n').find(line => line.trim()) || err.message.split('\n')[0];
-        throw new Error(`pm2 ${args.join(' ')} failed: ${detail.trim()}`);
-      }
-    };
-    for (let i = 0; i < 2; i++) {
-      if (!savePm2ProcessList({ save })) {
-        throw new Error('PM2 save was skipped because Core upgrade recovery is active');
-      }
+    if (!savePm2ProcessList({ save: () => runPm2Save(args) })) {
+      throw new Error('PM2 save was skipped because Core upgrade recovery is active');
     }
-    for (const file of files) {
-      const started = readSavedProcessList(file).find(app => serviceNames.includes(app?.name) && app.status !== 'stopped');
-      if (started) throw new Error(`${path.basename(file)} would still start ${started.name}`);
-    }
+    const started = readSavedProcessList(dump).find(app => serviceNames.includes(app?.name) && app.status !== 'stopped');
+    if (started) throw new Error(`dump.pm2 would still start ${started.name}`);
     return { action: 'keep_service_stopped', success: true };
   } catch (err) {
     return {
@@ -468,6 +481,20 @@ function keepServicesStopped(serviceNames) {
       error: `${err.message}; pm2 resurrect may start the old version of ${serviceNames.join(', ')}`,
     };
   }
+}
+
+// Step 8 does not save, so a failed upgrade never leaves the new version in
+// PM2's saved startup list. Once the baseline is committed the upgrade stands,
+// so a failed save is returned as a warning instead of being rolled back.
+function saveUpgradedService(serviceName) {
+  let reason;
+  try {
+    if (savePm2ProcessList({ save: () => runPm2Save(), log: () => {} })) return null;
+    reason = 'skipped because Core upgrade recovery is active';
+  } catch (err) {
+    reason = err.message;
+  }
+  return `Could not save the PM2 process list (${reason}). The saved startup list still has the previous definition of ${serviceName}; run "pm2 save" so a PM2 restart starts the upgraded service.`;
 }
 
 /**
@@ -801,10 +828,6 @@ function truncateHookOutput(value, maxLength = 1000) {
  */
 export function step8_startService(ctx, deps = {}) {
   const startTime = Date.now();
-  const exec = deps.execSync ?? execSync;
-  const exists = deps.existsSync ?? fs.existsSync;
-  const restartManaged = deps.restartManagedProcess ?? restartManagedProcess;
-  const restartViaEcosystem = deps.restartFromEcosystem ?? restartFromEcosystem;
 
   if (!ctx.serviceWasRunning) {
     return { step: 8, name: 'start_service', status: 'skipped', message: 'was not running', duration: Date.now() - startTime };
@@ -812,25 +835,16 @@ export function step8_startService(ctx, deps = {}) {
 
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
-  const ecosystemPath = path.join(ctx.skillDir, 'ecosystem.config.cjs');
   ctx.serviceRestartAttempt = serviceName;
 
   try {
-    restartManaged(serviceName, { ecosystemPath, stdio: 'pipe', save: true });
+    startComponentService(serviceName, path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+    ctx.serviceStarted = serviceName;
     return { step: 8, name: 'start_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
-  } catch {
-    // If the process disappeared from PM2 between step1 and step8, retry via
-    // the component ecosystem so PM2 reloads the current service definition.
-    try {
-      if (!exists(ecosystemPath)) {
-        throw new Error(`ecosystem config not found: ${ecosystemPath}`);
-      }
-      try { exec(`pm2 delete "${serviceName}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
-      restartViaEcosystem([serviceName], { ecosystemPath, stdio: 'pipe', save: true });
-      return { step: 8, name: 'start_service', status: 'done', message: `${serviceName} (restarted from ecosystem)`, duration: Date.now() - startTime };
-    } catch {
-      return { step: 8, name: 'start_service', status: 'failed', error: `Failed to restart ${serviceName}`, duration: Date.now() - startTime };
-    }
+  } catch (err) {
+    // A failed pm2 command (stderr discarded) has an exit status and no useful message.
+    const reason = err.status === undefined ? `: ${err.message}` : '';
+    return { step: 8, name: 'start_service', status: 'failed', error: `Failed to restart ${serviceName}${reason}`, duration: Date.now() - startTime };
   }
 }
 
@@ -904,15 +918,13 @@ export function rollback(ctx, deps = {}) {
 
   // Restart service if it was running
   if (ctx.serviceWasRunning) {
-    const restartManaged = deps.restartManagedProcess ?? restartManagedProcess;
     const parsed = parseSkillMd(ctx.skillDir);
     const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
-    const ecosystemPath = path.join(ctx.skillDir, 'ecosystem.config.cjs');
     try {
-      // save: true persists the PM2 dump so the rolled-back service survives a
-      // reboot. Without it, a recreated process (pm2 delete + start) lives only
-      // in memory and is lost on the next `pm2 resurrect`.
-      restartManaged(serviceName, { ecosystemPath, stdio: 'pipe', save: true });
+      // Recreating the process drops the definition step 8 loaded from the new
+      // version. Saving keeps the recreated process across `pm2 resurrect`.
+      startComponentService(serviceName, path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+      savePm2ProcessList({ save: () => runPm2Save() });
       results.push({ action: 'restart_service', success: true });
     } catch (err) {
       results.push({ action: 'restart_service', success: false, error: err.message });
@@ -1009,7 +1021,12 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     };
   }
 
-  // Success — read the new version and SKILL.md metadata
+  // Success — persist the started service, then read the new version and SKILL.md metadata
+  const warnings = [];
+  if (ctx.serviceStarted) {
+    const warning = saveUpgradedService(ctx.serviceStarted);
+    if (warning) warnings.push(warning);
+  }
   ctx.to = readComponentVersion(ctx.skillDir) || ctx.to;
 
   // Include SKILL.md metadata for Claude (hooks, config, service info)
@@ -1041,5 +1058,6 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     },
     mergeConflicts: ctx.mergeConflicts.length > 0 ? ctx.mergeConflicts : null,
     mergedFiles: ctx.mergedFiles.length > 0 ? ctx.mergedFiles : null,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

@@ -115,7 +115,7 @@ export function formatC4Reply(type, data) {
       return r;
     }
     case 'upgrade': {
-      const { component, success, from, to, changelog, failedStep, error, rollback, mergeConflicts, mergedFiles, skill } = data;
+      const { component, success, from, to, changelog, failedStep, error, rollback, mergeConflicts, mergedFiles, skill, warnings } = data;
       if (!success) {
         const failureLabel = failedStep === 0 ? 'upgrade preflight failed' : `upgrade failed (step ${failedStep})`;
         let r = `${component} ${failureLabel}: ${error}`;
@@ -145,6 +145,7 @@ export function formatC4Reply(type, data) {
         }
       }
       if (skill?.caddy?.notice) r += `\n\nCaddy routes: ${skill.caddy.notice}`;
+      for (const warning of warnings || []) r += `\n\nWarning: ${warning}`;
       return r;
     }
     case 'check-all': {
@@ -153,7 +154,7 @@ export function formatC4Reply(type, data) {
       for (const [status, label] of [['failed', 'failed'], ['skipped', 'skipped'], ['upgraded', 'upgraded']]) {
         const entries = components.filter(c => c.status === status);
         if (entries.length === 0) continue;
-        const details = entries.map(c => `  ${c.component}: ${c.message || c.error || `${c.from ?? c.current} -> ${c.to ?? c.latest}`}`);
+        const details = entries.map(c => `  ${c.component}: ${c.message || c.error || `${c.from ?? c.current} -> ${c.to ?? c.latest}`}${(c.warnings || []).map(w => `\n    Warning: ${w}`).join('')}`);
         sections.push(`${entries.length} of ${total} component(s) ${label}:\n${details.join('\n')}`);
       }
       const available = components.filter(c => c.status === 'available');
@@ -866,6 +867,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
     if (result.success) {
       console.log(`\n${success(`${bold(component)} upgraded: ${dim(result.from)} → ${bold(result.to)}`)}`);
+      for (const warning of result.warnings || []) console.log(`  ${warn(warning)}`);
       if (changelog) {
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }

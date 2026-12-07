@@ -62,24 +62,29 @@ describe('step7_runPostUpgradeHook', () => {
 });
 
 // Runs the real runUpgrade() in a child process (ZYLOS_DIR fixture, PATH pm2 stub that
-// logs every call). Installed 1.0.0 is upgraded to the version staged in next/.
-// Like PM2, the stub's save copies dump.pm2 to dump.pm2.bak in PM2_HOME before
-// rewriting dump.pm2, and without --force skips an empty process list.
-// zylos-other stands for an unrelated service; soleService leaves it out and adds
-// an ecosystem file, so a failed step 8 deletes the service before retrying.
-function hookUpgrade(t, { preHook, rollbackExit, saveFails = false, soleService = false } = {}) {
+// logs every call; start lines end with the installed version). Installed 1.0.0 is
+// upgraded to the version staged in next/. Like PM2, the stub's save rewrites dump.pm2
+// in PM2_HOME and without --force skips an empty process list; start exits 0 without creating a process when the ecosystem
+// does not define it (startCreatesNothing). A hook is declared only when preHook or
+// rollbackExit is given. zylos-other stands for an unrelated service; soleService
+// leaves it out. ecosystem (implied by soleService) adds ecosystem.config.cjs.
+function hookUpgrade(t, {
+  preHook, rollbackExit, saveFails = false, soleService = false, ecosystem = soleService,
+  failNewStart = rollbackExit !== undefined, startCreatesNothing = false, failCommit = false,
+} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-pre-hook-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const installed = path.join(root, 'home/.claude/skills/example');
   const [oldSource, nextSource, bin] = ['old', 'next', 'bin'].map(d => path.join(root, d));
   const rollbackTest = rollbackExit !== undefined;
   const hookName = rollbackTest ? 'rollback' : 'pre-upgrade';
-  const skill = version => `---\nname: example\nversion: ${version}\nlifecycle:\n  service:\n    name: zylos-example\n  hooks:\n    ${hookName}: hooks/${hookName}.js\n---\n`;
+  const hooks = rollbackTest || preHook !== undefined ? `  hooks:\n    ${hookName}: hooks/${hookName}.js\n` : '';
+  const skill = version => `---\nname: example\nversion: ${version}\nlifecycle:\n  service:\n    name: zylos-example\n${hooks}---\n`;
   for (const [dir, version] of [[installed, '1.0.0'], [oldSource, '1.0.0'], [nextSource, '2.0.0']]) {
     fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'SKILL.md'), skill(version));
     if (rollbackTest) fs.writeFileSync(path.join(dir, 'package.json'), '{"name":"example"}');
-    if (soleService) fs.writeFileSync(path.join(dir, 'ecosystem.config.cjs'), "module.exports = { apps: [{ name: 'zylos-example' }] };\n");
+    if (ecosystem) fs.writeFileSync(path.join(dir, 'ecosystem.config.cjs'), "module.exports = { apps: [{ name: 'zylos-example' }] };\n");
   }
   const log = path.join(root, 'pm2.log');
   const logLine = text => `require('node:fs').appendFileSync(process.env.ZYLOS_TEST_PM2_LOG, ${text} + '\\n');\n`;
@@ -99,9 +104,13 @@ function hookUpgrade(t, { preHook, rollbackExit, saveFails = false, soleService 
   fs.mkdirSync(pm2Home);
   const onlineDump = JSON.stringify([{ name: 'zylos-example', status: 'online' }, ...(soleService ? [] : [{ name: 'zylos-other', status: 'online' }])]);
   fs.writeFileSync(path.join(pm2Home, 'dump.pm2'), onlineDump);
-  fs.writeFileSync(path.join(pm2Home, 'dump.pm2.bak'), onlineDump);
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
-printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
+if [ "$1" = start ]; then
+  printf 'start %s %s %s %s %s\\n' "$(basename "$2")" "$3" "$4" "$5" "$(sed -n 's/^version: //p' "$ZYLOS_TEST_INSTALLED/SKILL.md")" >> "$ZYLOS_TEST_PM2_LOG"
+else
+  printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
+fi
+new_version() { grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; }
 entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s"}}' "$1" "$2"; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
 entries() {
   sep=''
@@ -117,14 +126,14 @@ case "$1" in
   restart|start)
     # A failed restart leaves the process online (PM2 restarts it); a failed start adds nothing.
     if [ "$1" = restart ]; then printf 'online\\n' > "$ZYLOS_TEST_PM2_STATUS"; fi
-    if [ "$ZYLOS_TEST_FAIL_NEW_RESTART" = 1 ] && grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; then exit 1; fi
+    if [ "$ZYLOS_TEST_FAIL_NEW_RESTART" = 1 ] && new_version; then exit 1; fi
+    if [ "$1" = start ] && [ "$ZYLOS_TEST_START_CREATES_NOTHING" = 1 ] && new_version; then exit 0; fi
     printf 'online\\n' > "$ZYLOS_TEST_PM2_STATUS"
     ;;
   save)
     if [ "$ZYLOS_TEST_PM2_SAVE_FAIL" = 1 ]; then echo 'EACCES: dump.pm2' >&2; exit 1; fi
     list="$(entries dump)"
     if [ -z "$list" ] && [ "$2" != --force ]; then echo 'PM2 is not managing any process, skipping save...'; exit 0; fi
-    cp "$PM2_HOME/dump.pm2" "$PM2_HOME/dump.pm2.bak"
     printf '[%s]\\n' "$list" > "$PM2_HOME/dump.pm2"
     ;;
 esac
@@ -142,7 +151,8 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
     env: {
       ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
-      ZYLOS_TEST_FAIL_NEW_RESTART: rollbackTest ? '1' : '0',
+      ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
+      ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
       PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
     },
     encoding: 'utf8', timeout: 15000,
@@ -152,7 +162,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   const saved = file => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(pm2Home, file), 'utf8')).map(app => [app.name, app.status]));
   return {
     result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim(),
-    dumps: { main: saved('dump.pm2'), backup: saved('dump.pm2.bak') },
+    savedList: saved('dump.pm2'),
   };
 }
 
@@ -205,7 +215,6 @@ describe('step8_startService', () => {
 
   it('restarts a component service that was errored before the upgrade', () => {
     const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  service:\n    name: zylos-demo\n');
-    const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
     const ctx = { component: 'demo', skillDir };
     const commands = [];
     const restarts = [];
@@ -220,18 +229,13 @@ describe('step8_startService', () => {
         },
         execFileSync: (file, args) => commands.push([file, ...args].join(' ')),
       });
-      const started = step8_startService(ctx, {
-        restartManagedProcess: (name, opts) => restarts.push({ name, opts }),
-        restartFromEcosystem: () => {
-          throw new Error('should not reach ecosystem fallback');
-        },
-      });
+      const started = step8_startService(ctx, { execSync: command => restarts.push(command) });
 
       assert.equal(stopped.status, 'done');
       assert.equal(ctx.serviceWasRunning, true);
       assert.ok(commands.some(command => command.startsWith('pm2 stop zylos-demo')));
       assert.equal(started.status, 'done');
-      assert.deepStrictEqual(restarts, [{ name: 'zylos-demo', opts: { ecosystemPath, stdio: 'pipe', save: true } }]);
+      assert.deepStrictEqual(restarts, ['pm2 restart "zylos-demo" 2>/dev/null']);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -242,7 +246,7 @@ describe('step8_startService', () => {
     const ctx = { component: 'demo', skillDir };
     const commands = [];
     const restarts = [];
-    const restartManagedProcess = (name, opts) => restarts.push({ name, opts });
+    const execSync = command => restarts.push(command);
 
     try {
       const stopped = step1_stopService(ctx, {
@@ -254,13 +258,8 @@ describe('step8_startService', () => {
         },
         execFileSync: (file, args) => commands.push([file, ...args].join(' ')),
       });
-      const started = step8_startService(ctx, {
-        restartManagedProcess,
-        restartFromEcosystem: () => {
-          throw new Error('should not restart from ecosystem');
-        },
-      });
-      const rolledBack = rollback(ctx, { restartManagedProcess });
+      const started = step8_startService(ctx, { execSync });
+      const rolledBack = rollback(ctx, { execSync });
 
       assert.equal(stopped.status, 'skipped');
       assert.equal(commands.some(command => command.startsWith('pm2 stop')), false);
@@ -271,39 +270,49 @@ describe('step8_startService', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
 
-  it('persists the PM2 dump (save: true) on a normal upgrade restart (#1696)', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-step8-save-'));
-    const skillDir = path.join(tmpDir, 'demo');
-    const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
-    fs.mkdirSync(skillDir, { recursive: true });
-    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\nname: demo\nlifecycle:\n  service:\n    name: zylos-demo\n---\n`, 'utf8');
-    fs.writeFileSync(ecosystemPath, 'module.exports = { apps: [] };\n', 'utf8');
-
-    const calls = [];
-    const result = step8_startService({
-      component: 'demo',
-      skillDir,
-      serviceWasRunning: true,
-    }, {
-      restartManagedProcess: (name, opts) => {
-        calls.push({ name, opts });
-      },
-      restartFromEcosystem: () => {
-        throw new Error('should not reach ecosystem fallback on the happy path');
-      },
-      existsSync: (file) => file === ecosystemPath,
-    });
-
-    assert.equal(result.status, 'done');
-    assert.deepStrictEqual(calls, [{
-      name: 'zylos-demo',
-      opts: { ecosystemPath, stdio: 'pipe', save: true },
-    }]);
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+describe('component service start from ecosystem', () => {
+  it('recreates the service from the new ecosystem in step 8 and saves the PM2 list only after the baseline commit', t => {
+    const { result, lines, status, savedList } = hookUpgrade(t, { ecosystem: true });
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(result.warnings, undefined);
+    assert.deepEqual(lines, [
+      'jlist', 'stop zylos-example', 'delete zylos-example',
+      'start ecosystem.config.cjs --only zylos-example --update-env 2.0.0', 'jlist', 'save',
+    ]);
+    assert.equal(status, 'online');
+    assert.equal(savedList['zylos-example'], 'online');
   });
 
+  it('fails step 8 and rolls back when PM2 lists no process after starting from the ecosystem', t => {
+    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
+    assert.equal(result.failedStep, 8);
+    assert.match(result.error, /PM2 did not create zylos-example from ecosystem\.config\.cjs/);
+    assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
+    assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
+    assert.equal(status, 'online');
+  });
+
+  it('recreates the old service definition when the baseline commit fails after step 8 started the new one', t => {
+    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, failCommit: true });
+    assert.equal(result.failedStep, 9);
+    assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
+    assert.deepEqual(lines.slice(2), [
+      'delete zylos-example', 'start ecosystem.config.cjs --only zylos-example --update-env 2.0.0', 'jlist',
+      'delete zylos-example', 'start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save',
+    ]);
+    assert.equal(status, 'online');
+  });
+
+  it('keeps a committed upgrade and returns a warning when the PM2 list cannot be saved', t => {
+    const { result, status } = hookUpgrade(t, { ecosystem: true, saveFails: true });
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(result.rollback, undefined);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /pm2 save failed: EACCES: dump\.pm2[\s\S]*run "pm2 save"/);
+    assert.equal(status, 'online');
+  });
 });
 
 describe('component upgrade rollback', () => {
@@ -323,8 +332,8 @@ describe('component upgrade rollback', () => {
     assert.equal(status, 'online');
   });
 
-  it('keeps the service stopped in PM2 and in both saved startup lists when the restored hook exits nonzero', t => {
-    const { result, lines, status, dumps } = hookUpgrade(t, { rollbackExit: 1 });
+  it('keeps the service stopped in PM2 and in the saved startup list when the restored hook exits nonzero', t => {
+    const { result, lines, status, savedList } = hookUpgrade(t, { rollbackExit: 1 });
     assert.equal(result.failedStep, 8);
     assert.deepEqual(result.rollback.steps, [
       { action: 'restore_files', success: true },
@@ -332,25 +341,25 @@ describe('component upgrade rollback', () => {
       { action: 'rollback_hook', success: false, error: 'exit code 1' },
       { action: 'keep_service_stopped', success: true },
     ]);
-    assert.deepEqual(lines.slice(-6), [
-      'stop zylos-example', 'npm version: 1.0.0', 'old rollback stopped args=0', 'stop zylos-example', 'save', 'save',
+    assert.deepEqual(lines.slice(-5), [
+      'stop zylos-example', 'npm version: 1.0.0', 'old rollback stopped args=0', 'stop zylos-example', 'save',
     ]);
     assert.equal(status, 'stopped');
-    const expected = { 'zylos-example': 'stopped', 'zylos-other': 'online' };
-    assert.deepEqual(dumps, { main: expected, backup: expected });
+    assert.deepEqual(savedList, { 'zylos-example': 'stopped', 'zylos-other': 'online' });
   });
 
-  it('removes the only PM2 service from both saved startup lists after a failed step 8 deleted it and the restored hook failed', t => {
-    const { result, lines, status, dumps } = hookUpgrade(t, { rollbackExit: 1, soleService: true });
+  it('removes the only PM2 service from the saved startup list after a failed step 8 deleted it and the restored hook failed', t => {
+    const { result, lines, status, savedList } = hookUpgrade(t, { rollbackExit: 1, soleService: true });
     assert.equal(result.failedStep, 8);
     assert.deepEqual(result.rollback.steps.slice(-2), [
       { action: 'rollback_hook', success: false, error: 'exit code 1' },
       { action: 'keep_service_stopped', success: true },
     ]);
     assert.ok(lines.includes('delete zylos-example'));
-    assert.deepEqual(lines.slice(-2), ['save --force', 'save --force']);
+    assert.equal(lines.at(-1), 'save --force');
+    assert.equal(lines.filter(line => line.startsWith('save')).length, 1);
     assert.equal(status, 'absent');
-    assert.deepEqual(dumps, { main: {}, backup: {} });
+    assert.deepEqual(savedList, {});
   });
 
   it('reports a failed save of the stopped state alongside the failed rollback hook', t => {
