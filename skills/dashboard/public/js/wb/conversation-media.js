@@ -263,7 +263,7 @@ export function createConversationMedia({ document, t = key => key, state, attac
     card.dataset.messageId = String(row.id);
     const who = quoteAuthor({ internal: row.channel === 'internal', direction: row.direction }, t);
     card.append(node('span', [who, timeText(row.timestamp ?? row.created_at)].filter(Boolean).join(' · '), 'conversation-media-match-label'),
-      highlighted(searchExcerpt(readableText({ ...row, attachments: [] }), query)));
+      highlighted(searchExcerpt(readableText({ ...row, attachments: [] }, { t }), query)));
     card.addEventListener('click', () => onJump(row.id));
     return card;
   }

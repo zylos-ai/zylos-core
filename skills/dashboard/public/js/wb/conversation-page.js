@@ -1463,7 +1463,7 @@ export function mountConversationPage({
     text(record.copyBubbleFeedback, copyFromMenu ? feedback : '');
   }
   async function copyMessage(record, fromMenu = false) {
-    const result = await copyText(readableText(record.row), view) ? 'copied' : 'failed';
+    const result = await copyText(readableText(record.row, { t }), view) ? 'copied' : 'failed';
     if (!record.node.isConnected) return;
     view.clearTimeout(record.copyTimer);
     record.copyResult = result;
@@ -1492,7 +1492,7 @@ export function mountConversationPage({
     if (!row || !quotable(s) || foreignRow(row, s) || scheduledTaskText(row) !== null) return;
     locateNotice = null;
     if (!state.setQuote({ id: String(row.id), direction: row.direction === 'out' ? 'out' : 'in',
-      timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? ''), text: previewLine(readableText(row)),
+      timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? ''), text: previewLine(readableText(row, { t })),
       internal: row.channel === 'internal' })) return;
     quoteBar.classList.remove('conversation-bump');
     void quoteBar.offsetWidth;

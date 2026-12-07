@@ -68,4 +68,19 @@ test('external inbound <current-message> wrappers unwrap for display and readabl
     parseExternalInbound(withMedia),
     '> Alice: old shot\n\nsending a new one\n\n[MEDIA:image]/tmp/current.png',
   );
+  // readableText (used by copy, quote preview, and search excerpt) replaces external [MEDIA:…] lines with the media placeholder rather than leaking local paths.
+  const extMediaRow = { channel: 'telegram', direction: 'in', content: withMedia };
+  assert.equal(
+    readableText(extMediaRow),
+    '> Alice: old shot\n\nsending a new one\n\n[Media] Attachment in the original channel',
+  );
+  assert.equal(
+    readableText(extMediaRow, { t: key => key === 'chat.attachment.externalMedia' ? '[媒体] 原渠道附件' : key }),
+    '> Alice: old shot\n\nsending a new one\n\n[媒体] 原渠道附件',
+  );
+  // Dashboard messages containing literal [MEDIA:…] text stay untouched.
+  assert.equal(
+    readableText({ channel: 'dashboard', direction: 'in', content: '[MEDIA:image]/tmp/current.png' }),
+    '[MEDIA:image]/tmp/current.png',
+  );
 });

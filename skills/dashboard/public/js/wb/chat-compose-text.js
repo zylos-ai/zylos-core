@@ -16,7 +16,7 @@ const CHANNEL_HEADER_LINE = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?$
 const CHANNEL_HEADER_SENDER = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?[^\n:[\]]{1,80} said: /;
 const SENDER_PREFIX = /^[^\n:]{1,80} said: /;
 const FENCE_OPEN_OR_CLOSE = /^\s*(`{3,}|~{3,})(.*)$/;
-const MEDIA_NOTICE_SINGLE = /^\[MEDIA:[^\r\n]*$/;
+const MEDIA_NOTICE_SINGLE = /^\[MEDIA:[^\r\n]*\r?$/;
 const MEDIA_NOTICE_LINE = /^\[MEDIA:[^\r\n]*$/gm;
 
 const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
@@ -81,7 +81,8 @@ export function parseExternalInbound(content) {
   return parts.length ? parts.join('\n\n') : null;
 }
 
-const isExternalInbound = row => Boolean(row?.channel && row.channel !== 'dashboard' && row.channel !== 'internal' && row.direction === 'in');
+const isExternalRow = row => Boolean(row?.channel && row.channel !== 'dashboard' && row.channel !== 'internal');
+const isExternalInbound = row => isExternalRow(row) && row.direction === 'in';
 
 export const chars = value => Array.from(String(value ?? '')).length;
 export const contentBytes = value => new TextEncoder().encode(String(value ?? '')).byteLength;
@@ -111,14 +112,26 @@ export function displayRow(row) {
  * A message's readable text: without the quote marker and attachment annotation lines, with each attachment's name
  * after it; a structured message reads as its fallback text, an internal row as its relayed text.
  */
-export function readableText(row) {
+export function readableText(row, { t } = {}) {
   if (row?.channel === 'internal') return String(typeof row.internal?.content === 'string' ? row.internal.content : row.content ?? '').trim();
   const parsed = parseC4Content(String(row?.content ?? ''));
   const unwrapped = parsed.kind === 'text' && isExternalInbound(row) ? parseExternalInbound(parsed.text) : null;
   const source = unwrapped !== null ? unwrapped
     : parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
     : parsed.kind === 'envelope' ? parsed.envelope.fallbackText ?? '' : parsed.fallbackText ?? '';
-  let text = String(source).split('\n').filter(line => !ATTACHMENT_LINE.test(line)).join('\n').trim();
+  const external = isExternalRow(row);
+  const mediaLabel = external
+    ? (() => {
+        const translated = typeof t === 'function' ? t('chat.attachment.externalMedia') : 'chat.attachment.externalMedia';
+        return translated !== 'chat.attachment.externalMedia' ? translated : FALLBACK['chat.attachment.externalMedia'];
+      })()
+    : null;
+  let text = String(source)
+    .split('\n')
+    .filter(line => !ATTACHMENT_LINE.test(line))
+    .map(line => external && MEDIA_NOTICE_SINGLE.test(line) ? mediaLabel : line)
+    .join('\n')
+    .trim();
   for (const attachment of Array.isArray(row?.attachments) ? row.attachments.slice(0, 20) : []) {
     if (attachment?.name) text += `\n（附件：${attachment.name}）`;
   }
@@ -162,6 +175,7 @@ const indent = value => String(value).split('\n').map((line, index) => index ===
 // The English pack's wording, used when the workbench pack has not loaded: the user's excerpts and comments must
 // still go out in full rather than vanish with an untranslated template.
 const FALLBACK = {
+  'chat.attachment.externalMedia': '[Media] Attachment in the original channel',
   'chat.annotation.sendIntro': 'Please review the marked text below ({count} total) and respond to each comment.',
   'chat.annotation.sendHeading': '[Annotations: {count}] The original messages are in this conversation. Use c4_id to identify each message.',
   'chat.annotation.sendMe': 'Me',
