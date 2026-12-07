@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { collectStatus } from '../../../cli/lib/status-view.js';
+import { encodeOrchestrator } from '../../../cli/lib/runtime/agy/orchestrator.js';
 import { RestartRequestStore } from '../../activity-monitor/scripts/restart-request-store.js';
 import { createGroupSnapshot } from '../src/lib/workbench/group-snapshot.js';
 import { createCoreCli } from '../src/lib/workbench/core-cli.js';
@@ -18,6 +19,31 @@ registerHooks({
     if (context.parentURL && new URL(specifier, context.parentURL).pathname === browserDescriptors) return next(sourceDescriptors, context);
     return next(specifier, context);
   },
+});
+
+// Integration: launch evidence flows to list and detail presentation. Run for
+// model fallback changes. The isolated runner and fixture use no service or DB.
+test('custom launched models have a readable description when native observation is missing', async t => {
+  const f = fixture(t);
+  const key = 'telegram:g0';
+  const model = encodeOrchestrator(['gemini-4-carbon-medium', 'gemini-4-neon-xhigh']);
+  Object.assign(f.live.get(key).identity, { runtime: 'agy',
+    launchConfig: { runtime: 'agy', mode: 'override', model, effort: 'not_applicable' } });
+  const api = createGroupsApi({ workbench: f.service });
+  const listRow = (await api.list()).items.find(row => row.id === key);
+  const detail = await api.detail(key);
+  const labels = ['Gemini 4 Carbon (Medium)', 'Gemini 4 Neon (XHigh)'];
+  assert.equal(listRow.model, null);
+  assert.deepEqual(listRow.customModel, { label: 'wb.config.customOrchestrator', labels });
+  assert.equal(detail.modelObserved, false);
+  assert.equal(detail.launchConfig.model, model);
+  assert.deepEqual(detail.customModel.labels, labels);
+  const { modelCell } = await import('../public/js/wb/board.js');
+  const translate = key => key === 'wb.config.customOrchestrator' ? 'Custom Orchestrator' : key;
+  assert.equal(modelCell(listRow, translate), 'Antigravity · Custom Orchestrator · ' + labels.join(' · '));
+  assert.equal(modelCell(detail, translate), modelCell(listRow, translate));
+  assert.equal(modelCell({ ...detail, modelObserved: true, model: 'Observed model' }, translate),
+    'Antigravity · Observed model');
 });
 
 function fixture(t, { count = 1, statusError = false, modeError = false, overrideError = false,

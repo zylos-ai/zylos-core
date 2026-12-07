@@ -25,3 +25,9 @@ export function getDashboardRuntime(id) {
   }
   return cache.get(id);
 }
+
+export async function describeSessionModel(runtime, model) {
+  if (!runtime || typeof model !== 'string') return null;
+  const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
+  return editor?.describe(model) ?? null;
+}

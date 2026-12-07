@@ -1,3 +1,4 @@
+import { describeSessionModel, getDashboardRuntime } from '../runtime/index.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { configFailure, createConfigHandler } from '../../../../comm-bridge/scripts/c4-config-handler.js';
@@ -9,6 +10,13 @@ function parse(stdout) {
     const value = JSON.parse(stdout);
     return typeof value?.ok === 'boolean' ? value : null;
   } catch { return null; }
+}
+
+async function describeResult(result) {
+  const desired = result?.data?.desired;
+  if (!result?.ok || desired?.mode !== 'override') return result;
+  const custom = await describeSessionModel(desired.runtime, desired.model);
+  return custom ? { ...result, data: { ...result.data, desired: { ...desired, custom } } } : result;
 }
 
 /** Configuration writes are submitted once; the caller owns the one readback. */
@@ -39,7 +47,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
         }
         const model = await handle('model', { action: 'get', sessionGroup: key, runtime: resolvedRuntime })
           .catch(error => configFailure(error));
-        return { runtime, model };
+        return { runtime, model: await describeResult(model) };
       } finally {
         close();
       }
@@ -59,16 +67,21 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       return command(args);
     }
     if (change?.kind === 'model') {
+      let model = change.model;
+      if (!change.reset && model && typeof model === 'object') {
+        const editor = (await getDashboardRuntime(change.runtime).catch(() => null))?.modelCatalog?.sessionModel;
+        model = editor?.encode(model);
+      }
       if (typeof change.runtime !== 'string' || !change.runtime || (!change.reset &&
-          (typeof change.model !== 'string' || !change.model.trim() || typeof change.effort !== 'string' || !change.effort.trim()))) {
+          (typeof model !== 'string' || !model.trim() || typeof change.effort !== 'string' || !change.effort.trim()))) {
         return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'A runtime and a complete model/effort pair are required' } };
       }
       const args = change.reset
         ? ['group', 'model', 'reset', '--group', key, '--runtime', change.runtime, '--json']
         : ['group', 'model', 'set', '--group', key, '--runtime', change.runtime,
-          '--model', change.model, '--effort', change.effort, '--json'];
+          '--model', model, '--effort', change.effort, '--json'];
       if (change.confirmed === true) args.push('--yes');
-      return command(args);
+      return describeResult(await command(args));
     }
     return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'Submit one runtime or model change' } };
   }

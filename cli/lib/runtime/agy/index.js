@@ -13,7 +13,8 @@ import { install, probeVersion, installNotice, agyCliEnv, versionSource } from '
 import { UNSUPPORTED } from '../contract.js';
 import { createIdentity } from '../shared/identity.js';
 import { createUpgradeCli } from '../shared/upgrade-cli.js';
-import { modelConfig, validateOverride } from './models.js';
+import { modelConfig } from './models.js';
+import { validateSessionOverride as validateOverride } from './orchestrator.js';
 
 const id = 'agy';
 const identity = Object.freeze({

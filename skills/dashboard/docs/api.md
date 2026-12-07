@@ -201,6 +201,8 @@ Returns `runtime:string`, `current_model:string|null`, `current_effort:string|nu
 
 When `combined_model_effort` is true, send a new model and its selected effort together. An empty array for a listed model means it has no independent effort, and a missing entry means its capabilities are unavailable. Antigravity returns the model catalog bundled with the installed Zylos version. Saving a model or effort still validates the selection against the instance's current CLI authentication mode. `GET /api/instance` and the corresponding stream projection expose `defaults[runtime].combined_model_effort:boolean` along with saved values without discovering the catalog.
 
+When the runtime supports a custom session model, the response includes `session_model:{id:string,label:string,effort:string}`. The label is a Dashboard translation key. Use `session_model_choices=1` when opening the custom model editor. That request returns only `{session_model}` and checks the runtime account. Its `roles` field lists ordered `{label,models}` entries, where each model has `id`, `label`, and `variants:Array<{id,label,effort}>`. A null `roles` means the account lacks customization. A failed probe returns `session_model.error:"catalog_unavailable"`. A runtime without a custom editor returns `session_model:null` for this request.
+
 `dream` is `{model:string|null,effort:string|null,default_model:string,default_effort:string|null,efforts:string[]}` for this runtime's nightly dreaming calls: `model` and `effort` are the values saved for this runtime (`memory_dream_model` / `memory_dream_effort` in the instance configuration, also written by `zylos config set`), null meaning the runtime's default is used; `default_model` and `default_effort` are those defaults; `efforts` lists the effort values the runtime accepts. A runtime whose model name carries the effort (Antigravity) has `default_effort:null` and empty `efforts`.
 
 `notice_language` is `{language:string|null, options:Array<{code:string,label:string}>}`. It reports the same instance-wide setting for every runtime. A null value uses legacy notice wording. The options pair each supported code with its native name.
@@ -345,7 +347,8 @@ Lists contain presentation observations only. Running rows have exactly these fi
 | `id` | string | Stable API identity; `origin` represents the single session |
 | `displayName` | string | Effective human-readable name or fallback |
 | `channel` | string / null | Channel namespace; Origin has no channel |
-| `runtime`, `model` | string / null | Current runtime and model observations |
+| `runtime`, `model` | string / null | Current runtime and model observations. A custom model fallback uses `customModel` and leaves `model` null |
+| `customModel` | optional `{label:string,labels:(string\|null)[]}` | Localized label key and ordered role labels from the launched configuration when the native model observation is missing. Null role labels indicate runtime defaults |
 | `state` | `{kind:string,since:string\|null,stale?:boolean,sampledAt?:string,lastState?:"busy"\|"idle"}` | Mutually exclusive primary state and its known start. A stale busy/idle sample remains usable for less than 60 seconds. Older samples yield `unknown` with `sampledAt` and `lastState` as historical context |
 | `duration` | number / null | State duration in seconds; a tolerated stale idle sample retains its last recorded idle duration |
 | `flags` | object | Independent conditions, below |
@@ -443,6 +446,9 @@ When requested, `raw:string|null` contains sanitized first-message content and `
 
 `config.modelOverrides` is a read-only `Array<{runtime:string,model:string,effort:string}>|null` from the same group snapshot. It contains only the requested group's saved model and effort pairs, including pairs for runtimes other than the selected one. A runtime missing from a successful array follows the instance default. An empty array means no pairs are saved, and `null` means the snapshot could not read the overrides. For example, the field may be `[{"runtime":"codex","model":"gpt-5","effort":"high"}]` when the selected runtime is Claude.
 
+Custom overrides include `custom:{id:string,label:string,selections:string[],labels:(string|null)[]}` in the desired pair and the corresponding `config.modelOverrides` entry. The arrays use the runtime editor's role order. A null label indicates a role using its default. A successful configuration write returns the same description in `data.desired.custom`. Group detail includes the full `customModel` description for the selected custom configuration. The `modelObserved` boolean indicates whether the running model came from a native observation.
+
+
 Group IDs other than Origin are namespaced. The retired paths `/api/groups/running`, `/api/groups/offline`, `/api/groups/search`, and `/api/groups/runtime-overrides` return 404 `not_found`.
 
 **Errors:** 400 `SESSION_GROUP_INVALID` or `invalid_parameter` with `error.param` for invalid query parameters; 404 `not_found`; 502 `GROUP_CATALOG_UNREADABLE` when an unknown group cannot be checked against the catalog or a historical key cannot be verified; 503 `unavailable` if required snapshot events cannot be read; common read errors. Detail for a current valid key remains readable when unrelated catalog collection fails. Individual Core configuration errors can also appear inside their configuration envelopes.
@@ -518,6 +524,10 @@ Example: `GET /api/groups/origin/backlog`.
 - `{kind:"runtime",value:"claude"|"codex"|"inherit"}` changes or resets runtime override.
 - `{kind:"model",runtime:"claude"|"codex"|"agy",model:string,effort:string}` sets a complete pair. For Antigravity, use `effort:"not_applicable"` only for a catalog model that has no independent effort.
 - `{kind:"model",runtime:"claude"|"codex"|"agy",reset:true}` restores the runtime's default model/effort.
+
+- A runtime with a custom session editor accepts `model:{id:string,selections:string[]}` with the editor's `effort` value. Send one exact variant ID per role in the order returned by `session_model.roles`. An empty string uses that role's runtime default. Core checks current account availability before saving the pair.
+
+For example, send `{"kind":"model","runtime":"agy","model":{"id":"orchestrator-custom","selections":["gemini-4-carbon-medium",""]},"effort":"not_applicable"}` to set the Planner and leave the Executor on its default.
 
 Include optional `confirmed:boolean` on any change. Only `true` passes `--yes` to Core. An effective engine or active model/effort change that could interrupt a running group requires confirmation before it is stored. Saving a stopped group does not start it.
 
