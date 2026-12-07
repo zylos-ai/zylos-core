@@ -1,4 +1,5 @@
 import { element, icon } from './plain-text.js';
+import { externalMediaDisplayLine } from './chat-compose-text.js';
 
 const displayName = name => String(name || '').split(/[/\\]/).at(-1).replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 160);
 export const sizeLabel = value => !Number.isFinite(value) || value < 0 ? '' : value < 1024 ? `${value} B`
@@ -10,13 +11,6 @@ export function chatAttachmentURL(attachment, { conversationId, endpoint = path 
     || !attachment.id || typeof conversationId !== 'string' || !conversationId) return null;
   const url = endpoint(`/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachment.id)}`);
   return typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !/[\r\n\\]/.test(url) ? url : null;
-}
-
-export function externalMediaDisplayLine(line, t = key => key) {
-  if (!/^\[MEDIA:[^\r\n]*\r?$/.test(line)) return line;
-  const key = 'chat.attachment.externalMedia';
-  const label = t(key);
-  return label === key ? '[Media] Attachment in the original channel' : label;
 }
 
 /** Hide transport annotations, never parse their paths into browser authority. */

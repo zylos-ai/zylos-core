@@ -164,7 +164,7 @@ export function extractExternalInboundDisplay(content) {
       const context = current || !line ? null : contextBlock.exec(payload);
       if (current || context) {
         if (current && body === null) {
-          const raw = current[1].trim();
+          const raw = current[1].trimStart();
           body = unwrapChannelXml(inlineSender ? raw : raw.replace(SENDER, '')).trim();
         } else if (context?.[1] === 'replying-to' && body === null && !quote) {
           const quoted = unwrapChannelXml(context[0].slice('<replying-to>'.length, -'</replying-to>'.length))

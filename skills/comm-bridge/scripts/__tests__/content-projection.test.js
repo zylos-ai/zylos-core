@@ -60,3 +60,10 @@ test('an overflow pointer has no external inbound display projection', () => {
   assert.equal(extractExternalInboundDisplay('[TG DM]\n<current-message>\nAlice said: preview\n</current-message>\n[C4] Full message /private/full'), null);
   assert.equal(extractExternalInboundDisplay('[TG DM]\n<current-message>\n</current-message>'), null);
 });
+
+test('media-only inbound messages omit the channel sender prefix', () => {
+  const withoutCaption = '[TG DM]\n<current-message>\nAlice said: \n</current-message>';
+  const media = '[MEDIA:image]/private/photo.jpg';
+  assert.equal(extractExternalInboundDisplay(withoutCaption + '\n' + media), media);
+  assert.equal(extractExternalInboundDisplay(withoutCaption), null);
+});

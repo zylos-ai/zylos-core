@@ -1,5 +1,4 @@
 import { parseC4Content } from '../../chat-schema.js';
-import { externalMediaDisplayLine } from './chat-attachments.js';
 import { asDate } from './conversation-time.js';
 
 /** Limits of one message: one quote, 20 annotations, 4000 characters per excerpt or comment, 65536 UTF-8 bytes. */
@@ -29,6 +28,13 @@ export function displayRow(row) {
   if (!quote || typeof row.content !== 'string') return row;
   const { quoteId, body } = splitQuoteMarker(row.content);
   return quoteId !== null && quoteId === String(quote.id) ? { ...row, content: body } : row;
+}
+
+export function externalMediaDisplayLine(line, t = key => key) {
+  if (!/^\[MEDIA:[^\r\n]*\r?$/.test(line)) return line;
+  const key = 'chat.attachment.externalMedia';
+  const label = t(key);
+  return label === key ? '[Media] Attachment in the original channel' : label;
 }
 
 /**
