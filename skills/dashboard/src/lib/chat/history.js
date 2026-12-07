@@ -98,7 +98,7 @@ function attachmentPreview(content, { external = false, locale = 'zh', quote = f
     // Channel media notices, like attachment names, are plain text outside Markdown.
     return text.split(/(^\[MEDIA:[^\r\n]*$)/gm)
       .map(part => /^\[MEDIA:[^\r\n]*$/.test(part) ? labels.media : format(part))
-      .filter(Boolean).join('\n');
+      .filter(part => part.trim()).join('\n');
   };
   if (parsed.kind === 'invalid') return body(parsed.fallbackText ?? labels.invalid, true);
   if (parsed.kind === 'envelope') {
