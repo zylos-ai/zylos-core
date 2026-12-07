@@ -10,7 +10,7 @@ import { Store } from '../src/lib/store.js';
 import { C4Reader } from '../src/lib/c4-reader.js';
 import { AuthGate } from '../src/lib/auth.js';
 
-import { ChatHistory, messageSearchText } from '../src/lib/chat/history.js';
+import { ChatHistory, conversationPreview, messageSearchText, quotePreview } from '../src/lib/chat/history.js';
 import { ChatConversations } from '../src/lib/chat/conversations.js';
 import { handleChatHistory } from '../src/lib/chat/history-routes.js';
 import { sendJson } from '../src/lib/http.js';
@@ -71,6 +71,56 @@ test('message search projects displayed body text from the stored content format
   ] };
   assert.equal(body(`[C4-JSON]\n${JSON.stringify(envelope)}`, 'out'), 'Visible reply');
 });
+const externalInbound = { channel: 'telegram', direction: 'in', external: true };
+const wrappedInbound = body => `[TG GROUP:dev]\n<smart-mode>\nDecide whether to respond.\n</smart-mode>\n<current-message>\nAlice said: ${body}\n</current-message>`;
+
+test('external inbound previews remove channel context before formatting and truncating Markdown', () => {
+  const content = wrappedInbound('帮我看一下日志\n\n```sh\nprivate_command\n```')
+    + ' ---- reply via: node /private/send.js';
+  const expected = '帮我看一下日志\n[代码]';
+  assert.equal(conversationPreview(content, externalInbound), expected);
+  assert.equal(quotePreview({ ...externalInbound, content }), expected);
+  assert.equal(conversationPreview(wrappedInbound('字'.repeat(161)), externalInbound), '字'.repeat(160));
+});
+
+test('external inbound previews localize original-channel media without showing storage paths', () => {
+  const wrapped = wrappedInbound('看附件') + '\n[MEDIA:image]/private/photo.jpg';
+  assert.equal(conversationPreview(wrapped, externalInbound), '看附件\n[媒体] 原渠道附件');
+  assert.equal(conversationPreview('[MEDIA:image]/private/photo.jpg', { ...externalInbound, locale: 'en' }),
+    '[Media] Original-channel attachment');
+});
+
+test('external inbound previews are empty for channel-only text and overflow pointers', () => {
+  assert.equal(conversationPreview('[TG GROUP:dev]\n<smart-mode>context</smart-mode>', externalInbound), '');
+  assert.equal(conversationPreview(wrappedInbound('') + '\n[C4] Full message /private/overflow.txt', externalInbound), '');
+});
+
+test('external outbound and direct inbound previews keep leading labels', () => {
+  assert.equal(conversationPreview('[进度] 已完成', { ...externalInbound, direction: 'out' }), '[进度] 已完成');
+  for (const channel of ['dashboard', 'web-console']) {
+    assert.equal(conversationPreview('[TODO] check', { channel, direction: 'in' }), '[TODO] check');
+  }
+});
+
+test('external inbound previews keep structured fallback and attachment summary rules', () => {
+  const envelope = { version: 1, kind: 'message', messageId: 'preview', fallbackText: '[TODO] check', blocks: [
+    { id: 'body', type: 'markdown', schemaVersion: 1, data: { text: '[TODO] check' } },
+  ] };
+  assert.equal(conversationPreview(`[C4-JSON]\n${JSON.stringify(envelope)}`, externalInbound), '[TODO] check');
+  const content = wrappedInbound('看附件') + '\n[attachment:file /private/agenda.txt name="agenda.txt" 8B]';
+  assert.equal(conversationPreview(content, externalInbound), '看附件\n[文件] agenda.txt');
+  assert.equal(quotePreview({ ...externalInbound, content }, { singleLine: true }), '看附件 （附件：agenda.txt）');
+});
+
+// Reads the conversation and message lists against the private fixture DB.
+// Run for preview projection or row selection changes. No service is started.
+test('history list and message rows project the external inbound body', t => {
+  const { add, history } = fixture(t);
+  add({ id: 1, content: wrappedInbound('帮我看一下日志') });
+  assert.equal(history.list({ tab: 'external' }).items[0].preview, '帮我看一下日志');
+  assert.equal(history.messages(groupId('tg:a'), { tab: 'external' }).items[0].preview, '帮我看一下日志');
+});
+
 function collect(history, tab, limit = 2, expectedCount) {
   const items = [];
   let cursor;

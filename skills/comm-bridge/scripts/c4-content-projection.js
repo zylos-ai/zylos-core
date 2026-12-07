@@ -69,11 +69,12 @@ const withoutIds = text => text.replace(LABELLED_ID, '').replace(ID_GROUP, '').r
  * "[…]" is the person's text and stays. The appended reply route is dropped. `text` is null
  * when there is nothing to read (wrapping only, invalid content without fallback text, an overflow pointer to a
  * stored file), so a reader shows channel and time. Whitespace is collapsed; longer text is cut to `limit` code
- * points ending in "…".
+ * points ending in "…". With `preserveFormatting`, return the extracted text with its whitespace intact
+ * so the caller can format and bound it.
  * `source` says where text that is not a person's own words came from: `{kind: 'scheduled_task', taskId}` or
  * `{kind: 'header'}` (a header core does not know; a reader names the channel). It is absent otherwise.
  */
-export function previewMessage(content, { limit = 80, channel } = {}) {
+export function previewMessage(content, { limit = 80, channel, preserveFormatting = false } = {}) {
   if (typeof content !== 'string') return { text: null };
   const parsed = parseC4Content(content);
   let text, source;
@@ -98,8 +99,8 @@ export function previewMessage(content, { limit = 80, channel } = {}) {
       } else text = body;
     }
   }
-  const result = source ? { text: cutPreview(text, limit), source } : { text: cutPreview(text, limit) };
-  return result.text === null ? { text: null } : result;
+  const preview = preserveFormatting ? (text?.trim() ? text : null) : cutPreview(text, limit);
+  return preview !== null && source ? { text: preview, source } : { text: preview };
 }
 
 /**

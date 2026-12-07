@@ -1,5 +1,6 @@
 import { markdownPreview } from './markdown-preview.js';
 import { createHash } from 'node:crypto';
+import { previewMessage } from '../../../../comm-bridge/scripts/c4-content-projection.js';
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { splitContentAndAttachments, sanitizeDisplayName } from '../../../../comm-bridge/scripts/attachment-annotations.js';
 import { answerDisplay } from '../../../public/js/wb/chat-answer.js';
@@ -67,6 +68,8 @@ const scheduledTaskPrefix = '[Scheduled Task: ';
 const scheduledTask = `c.direction='in' AND substr(c.content, 1, ${scheduledTaskPrefix.length}) = '${scheduledTaskPrefix}'`;
 const previewEligible = `NOT (c.channel='dashboard' AND ${scheduledTask})`;
 
+const directPreviewChannels = new Set(['dashboard', 'web-console', 'internal']);
+const mediaNotice = /^\[MEDIA:[^\r\n]*(?=\r?$)/gm;
 const previewLabels = locale => locale === 'en'
   ? { image: '[Image]', file: '[File]', chart: '[Chart]', component: '[Component]', media: '[Media] Original-channel attachment', invalid: 'Unable to display message' }
   : { image: '[图片]', file: '[文件]', chart: '[图表]', component: '[组件]', media: '[媒体] 原渠道附件', invalid: '无法显示的消息' };
@@ -84,7 +87,7 @@ export function chatAttachmentPreview(content, { external = false, locale = 'zh'
   return attachmentPreview(content, { external, locale });
 }
 
-function attachmentPreview(content, { external = false, locale = 'zh', quote = false } = {}, format = null) {
+function attachmentPreview(content, { external = false, locale = 'zh', quote = false, channel, direction } = {}, format = null) {
   const parsed = parseC4Content(content);
   const labels = previewLabels(locale);
   const body = (text, literal = false) => {
@@ -111,10 +114,18 @@ function attachmentPreview(content, { external = false, locale = 'zh', quote = f
         : ['time_series', 'breakdown', 'category_series'].includes(block.type) ? labels.chart : labels.component).filter(Boolean).join('\n');
   }
   const split = splitContentAndAttachments(content);
-  if (!split.attachments.length) {
-    return body(content);
+  let text = split.attachments.length ? split.content : content;
+  const media = [];
+  if (direction === 'in' && channel && !directPreviewChannels.has(channel)) {
+    // A channel can append its media notices outside the extracted message.
+    text = text.replace(mediaNotice, () => {
+      media.push(labels.media);
+      return '';
+    });
+    text = previewMessage(text, { channel, preserveFormatting: true }).text ?? '';
   }
-  return [body(split.content), ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote))].filter(Boolean).join('\n');
+  return [body(text), ...media, ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote))]
+    .filter(Boolean).join('\n');
 }
 
 /** The same bounded human summary is used by lists and incremental message reads. */
@@ -125,7 +136,7 @@ export function conversationPreview(content, options = {}) {
 /** One quote projection for the history API and Core's text history reader. */
 export function quotePreview(row, { singleLine = false, ...options } = {}) {
   const content = stripChatQuote(row.channel === 'internal' ? internalContent(row) : row.content);
-  const preview = conversationPreview(content, { ...options, quote: singleLine });
+  const preview = conversationPreview(content, { ...options, channel: row.channel, direction: row.direction, quote: singleLine });
   return singleLine ? preview.replace(/\s+/g, ' ') : preview;
 }
 
@@ -294,6 +305,7 @@ export class ChatHistory {
         const preview = (row, message) => conversationPreview(message?.channel === 'internal'
           ? internalContent(message) : previewContent(message), {
           external: tab === 'external' || (row.origin || multiMine) && message?.channel !== 'dashboard', locale,
+          channel: message?.channel, direction: message?.direction,
         });
 
         const append = (row, head) => {
@@ -651,7 +663,9 @@ export class ChatHistory {
         return { ...row, internal: { ...peers.get(row.endpoint_id), content: internalContent(row) }, attachments: [] };
       }
       return { ...row, deliveryState: deliveryState(row),
-        preview: conversationPreview(previewContent(row), { external: externalRow(row), locale }), attachments: rowAttachments(row),
+        preview: conversationPreview(previewContent(row), {
+          external: externalRow(row), channel: row.channel, direction: row.direction, locale,
+        }), attachments: rowAttachments(row),
         ...(range.origin && row.channel === 'dashboard' ? { conversationName: names(dashboardConversationId(row.endpoint_id)) } : {}) };
     });
     const newest = items.at(-1)?.id ?? position ?? readUpTo ?? 0;
