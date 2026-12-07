@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { loadReleaseCatalog, modelVariants } from '../agy/model-catalog.js';
 import { buildArgs } from '../agy/launch.js';
 import { loadModelCatalog, modelConfig, parseModels, validateOverride } from '../agy/models.js';
 
@@ -23,6 +24,19 @@ test('catalog preserves base labels, available variants and models without indep
     assert.equal(models[0].display_name, 'Gemini 4 Neon');
     for (const [id, , efforts] of groups) assert.deepEqual(effortsByModel[id], efforts);
   }
+});
+
+test('the bundled catalog exposes a native variant label alongside its grouped model', () => {
+  const variant = modelVariants.find(({ id }) => id === 'gemini-4-carbon-medium');
+  assert.deepEqual(variant, {
+    id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', effort: 'medium',
+  });
+
+  const { models, effortsByModel } = loadReleaseCatalog();
+  assert.deepEqual(models.find(({ id }) => id === 'gemini-4-carbon'), {
+    id: 'gemini-4-carbon', display_name: 'Gemini 4 Carbon',
+  });
+  assert.ok(effortsByModel['gemini-4-carbon'].includes(variant.effort));
 });
 
 test('override validation admits only a catalog pair and uses the instance auth mode', t => {
