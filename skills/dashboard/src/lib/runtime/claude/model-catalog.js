@@ -37,6 +37,8 @@ function effortsFor(model) {
 
 export default Object.freeze({
   load: UNSUPPORTED,
+  loadForSave: UNSUPPORTED,
+  sessionModel: UNSUPPORTED,
   combinedModelEffort: UNSUPPORTED,
   matchesObservation: UNSUPPORTED,
   models,

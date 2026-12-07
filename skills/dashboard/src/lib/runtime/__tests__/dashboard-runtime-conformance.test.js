@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { loadCoreModule } from '../../core-modules.js';
+import { handleRuntimeOptions } from '../../runtime-api.js';
+import { createGroupConfig } from '../../workbench/group-config.js';
 
 import { DASHBOARD_CAPABILITIES, UNSUPPORTED } from '../contract.js';
-import { getDashboardRuntime } from '../index.js';
+import { describeSessionModel, getDashboardRuntime } from '../index.js';
 
 const { getRuntime, SUPPORTED_RUNTIMES, runtimesWith } = await loadCoreModule('runtime/index.js');
 const coreContract = await loadCoreModule('runtime/contract.js');
@@ -56,4 +58,41 @@ test('Dashboard runtime objects conform to the contract and registry', async () 
   for (const id of ['foo', 'constructor', '__proto__']) {
     await assert.rejects(getDashboardRuntime(id), { code: 'RUNTIME_UNSUPPORTED' });
   }
+});
+
+test('describing a session model returns null when the adapter has no editor', async () => {
+  for (const runtime of ['claude', 'codex']) {
+    assert.equal(await describeSessionModel(runtime, 'configured-model'), null, runtime);
+  }
+});
+
+test('runtime options omit an unsupported editor and return null for a choices request', async () => {
+  for (const runtime of ['claude', 'codex']) {
+    for (const choices of [false, true]) {
+      const url = new URL('http://localhost/api/instance/runtime-options');
+      if (choices) url.searchParams.set('session_model_choices', '1');
+      let status;
+      let body;
+      await handleRuntimeOptions(url, {
+        writeHead(value) { status = value; },
+        end(value) { body = JSON.parse(value); },
+      }, { activeRuntime: runtime, zylosConfig: { zylosDir: process.env.ZYLOS_DIR }, installedVersions: {} });
+      assert.equal(status, 200, runtime);
+      if (choices) assert.deepEqual(body, { session_model: null }, runtime);
+      else assert.equal(Object.hasOwn(body, 'session_model'), false, runtime);
+    }
+  }
+});
+
+test('group config rejects an object model when the adapter has no editor', async () => {
+  const commands = [];
+  const config = createGroupConfig({ execute: async (...args) => { commands.push(args); } });
+  for (const runtime of ['claude', 'codex']) {
+    const result = await config.submit('telegram:fixture', {
+      kind: 'model', runtime, model: { id: 'custom', selections: ['variant'] }, effort: 'high',
+    });
+    assert.equal(result.ok, false, runtime);
+    assert.equal(result.error.code, 'INVALID_ARGUMENT', runtime);
+  }
+  assert.deepEqual(commands, []);
 });
