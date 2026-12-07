@@ -40,19 +40,25 @@ export function modelId(model, effort) {
   return effort && effort !== noEffort ? `${model}-${effort}` : model;
 }
 
-export function settingsArgs(root, apiKey, { forceSubscription = false } = {}) {
+export function settingsArgs(root, apiKey, { forceSubscription = false, orchestrator } = {}) {
   const settings = providerSettings({ trustedWorkspaces: [root] }, apiKey);
+  if (orchestrator !== undefined) settings.orchestrator = orchestrator;
   if (forceSubscription && !apiKey) settings.modelProvider = '';
   return ['--settings', JSON.stringify(settings)];
 }
 
-export function parseModels(stdout) {
-  const grouped = new Map();
+export function* modelRows(stdout) {
   for (const line of stdout.split(/\r?\n/)) {
     const [id, label] = line.split('\t');
-    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id) || !label?.trim()) continue;
+    if (/^[a-z0-9][a-z0-9._-]*$/i.test(id) && label?.trim()) yield { id, label: label.trim() };
+  }
+}
+
+export function parseModels(stdout) {
+  const grouped = new Map();
+  for (const { id, label } of modelRows(stdout)) {
     const { model, effort } = splitModel(id);
-    const baseLabel = effort ? label.trim().replace(new RegExp(`\\s*\\(${effort}\\)$`, 'i'), '') : label.trim();
+    const baseLabel = effort ? label.replace(new RegExp(`\\s*\\(${effort}\\)$`, 'i'), '') : label;
     const entry = grouped.get(model) ?? { id: model, display_name: baseLabel, efforts: new Set() };
     if (effort) entry.efforts.add(effort);
     grouped.set(model, entry);
@@ -89,18 +95,24 @@ function commandArgs(root, sourceEnv) {
 }
 
 const executeModels = promisify(execFile);
-export async function loadModelCatalog(root = ZYLOS_DIR, { env = process.env, execute = executeModels } = {}) {
-  let stdout;
-  try { ({ stdout } = await execute(...commandArgs(root, env))); }
-  catch (error) { throw classify(error); }
-  return parseModels(stdout);
+export async function queryModels(root = ZYLOS_DIR, { env = process.env, execute = executeModels } = {}) {
+  try {
+    const { stdout } = await execute(...commandArgs(root, env));
+    return stdout;
+  } catch (error) { throw classify(error); }
 }
 
-export function validateOverride({ model, effort }, { root = ZYLOS_DIR, env = process.env, execute = execFileSync } = {}) {
-  let stdout;
-  try { stdout = execute(...commandArgs(root, env)); }
+export async function loadModelCatalog(root, options) {
+  return parseModels(await queryModels(root, options));
+}
+
+export function queryModelsSync({ root = ZYLOS_DIR, env = process.env, execute = execFileSync } = {}) {
+  try { return execute(...commandArgs(root, env)); }
   catch (error) { throw classify(error); }
-  const { effortsByModel } = parseModels(stdout);
+}
+
+export function validateOverride({ model, effort }, options) {
+  const { effortsByModel } = parseModels(queryModelsSync(options));
   const allowed = Object.hasOwn(effortsByModel, model) ? effortsByModel[model] : null;
   if (!allowed) return { valid: false, message: 'Choose a model from the runtime catalog.' };
   const choices = allowed.length ? allowed : [noEffort];

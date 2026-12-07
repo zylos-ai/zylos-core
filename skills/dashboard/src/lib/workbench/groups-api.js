@@ -1,3 +1,4 @@
+import { describeSessionModel } from './group-config.js';
 import { BOOLEAN, listFailure, parseListQuery } from '../list-query.js';
 import { DASHBOARD_RUNTIMES } from '../runtime-api.js';
 import { validKey, fallbackName } from './display-names.js';
@@ -266,12 +267,16 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
           if (!config) return null;
           const models = snapshot.groupEvidence?.modelsByGroup;
           const saved = models ? [...(models.get(id)?.values() ?? [])] : snapshot.overrides?.model.filter(item => item.sessionGroup === id);
-          const modelOverrides = snapshot.overrides ? saved.map(({ runtime, model, effort }) => ({ runtime, model, effort })) : null;
+          const modelOverrides = snapshot.overrides ? await Promise.all(saved.map(async ({ runtime, model, effort }) => {
+            const custom = await describeSessionModel(runtime, model);
+            return { runtime, model, effort, ...(custom ? { custom } : {}) };
+          })) : null;
           return { ...config, modelOverrides };
         }),
       ]);
       const selected = ['running', 'starting'].includes(row.presence) ? row.launchConfig : row.target;
-      return { ...row, currentAction: item.currentAction ?? projectCurrentAction(row), readAt: snapshot.readAt, ...raw, ...config, runtimeInfo: getRuntimeInfo(row),
+      const customModel = await describeSessionModel(selected?.runtime, selected?.model?.model ?? selected?.model);
+      return { ...row, ...(customModel ? { customModel } : {}), currentAction: item.currentAction ?? projectCurrentAction(row), readAt: snapshot.readAt, ...raw, ...config, runtimeInfo: getRuntimeInfo(row),
         effective: { runtime: row.runtime, model: row.model ?? selected?.model?.model ?? (typeof selected?.model === 'string' && selected.model !== 'default' ? selected.model : null),
           effort: row.effort ?? selected?.effort ?? selected?.model?.effort ?? null,
           runtimeOverridden: row.runtimeOverridden, modelOverridden: row.modelOverridden },

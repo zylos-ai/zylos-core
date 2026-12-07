@@ -1,3 +1,4 @@
+import { renderModelRole } from './group-model-role.js';
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
 import { element, icon, runtimeName } from './plain-text.js';
@@ -42,7 +43,8 @@ function restartText(restart, t) {
 export function validConfigChange(change) {
   return change?.kind === 'runtime' ? ['inherit', ...SUPPORTED_RUNTIMES].includes(change.value)
     : change?.kind === 'model' && runtimesWith('modelOverride').includes(change.runtime) &&
-      (change.reset === true || (typeof change.model === 'string' && change.model.trim() !== '' &&
+      (change.reset === true || ((typeof change.model === 'string' && change.model.trim() !== '' ||
+        typeof change.model?.id === 'string' && Array.isArray(change.model.selections)) &&
         typeof change.effort === 'string' && change.effort.trim() !== ''));
 }
 
@@ -76,6 +78,18 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     publish();
     return state.meta[runtime];
   }
+  async function loadCustom(runtime) {
+    const pending = { runtime };
+    state.custom = pending;
+    const params = new URLSearchParams({ runtime, session_model_choices: '1' });
+    let editor;
+    try { editor = (await request('/api/instance/runtime-options?' + params)).session_model; }
+    catch { editor = null; }
+    if (state.custom !== pending || !active()) return;
+    pending.roles = editor?.roles;
+    pending.error = !editor || Boolean(editor.error);
+    publish();
+  }
   async function load(detail) {
     detail ??= await request(groupDetailPath(key, 'config'));
     const value = detail.config;
@@ -88,7 +102,8 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     return value;
   }
   return {
-    key, state, load, loadMeta, loadThreshold, redraw: publish,
+    key, state, load, loadMeta, loadThreshold, loadCustom, redraw: publish,
+    closeCustom() { state.custom = null; },
     async save(changes, { confirm } = {}) {
       if (!active() || confirming || state.busy || !changes.length) return;
       if (!changes.every(validConfigChange)) {
@@ -197,7 +212,7 @@ function savedPair(value, runtime) {
   const pair = hasCurrentPair ? (data.desired?.mode === 'override' ? data.desired : null)
     : value?.modelOverrides?.find(item => item.runtime === runtime);
   if (!hasCurrentPair && !Array.isArray(value?.modelOverrides)) return null;
-  return { model: pair?.model ?? '', effort: pair?.effort ?? '' };
+  return { model: pair?.custom?.id ?? pair?.model ?? '', effort: pair?.effort ?? '', custom: pair?.custom };
 }
 
 export function renderGroupConfig(root, controller, { document = root.ownerDocument, t = key => key, writable = true,
@@ -246,10 +261,12 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const draft = state.draft.modelRuntime === target ? state.draft : {};
   const manualModel = start != null && supportsModelOverride && meta != null &&
     !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
+  const editor = meta?.session_model;
   const modelValue = draft.model ?? start?.model ?? '';
   const model = manualModel ? element(document, 'input') : select(modelLabel, [
     { value: '', label: t(start == null ? 'wb.unknown' : 'wb.config.followGlobal') },
-    ...modelChoices(!supportsModelOverride ? null : meta, modelValue),
+    ...modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue),
+    ...(editor ? [{ value: editor.id, label: t(editor.label) }] : []),
   ], modelValue);
   if (manualModel) {
     model.type = 'text';
@@ -266,12 +283,13 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const effort = select(effortLabel, [], '');
   const effortField = field(effortLabel, effort);
   const noEffort = () => meta?.combined_model_effort && modelEfforts(meta, modelId())?.length === 0;
-  const effortValue = () => modelId() && noEffort() ? NO_MODEL_EFFORT : effort.value;
+  const customSelected = () => Boolean(editor && modelId() === editor.id);
+  const effortValue = () => customSelected() ? editor.effort : modelId() && noEffort() ? NO_MODEL_EFFORT : effort.value;
   const setEffort = value => {
     const displayValue = visibleEffort(value) ?? '';
     effort.replaceChildren(...effortOptions(modelId(), displayValue));
     effort.value = displayValue;
-    effortField.hidden = Boolean(noEffort() || value === NO_MODEL_EFFORT);
+    effortField.hidden = Boolean(customSelected() || noEffort() || value === NO_MODEL_EFFORT);
     effort.disabled = model.disabled || !modelId();
   };
   setEffort(draft.effort ?? start?.effort ?? '');
@@ -285,13 +303,24 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     threshold.textContent = Number.isFinite(value) ? t('wb.config.modelThreshold', { value }) : t('wb.config.modelThresholdUnknown');
     if (selected && !Number.isFinite(value) && meta) void controller.loadThreshold(target, selected);
   };
-  if (supportsModelOverride) showThreshold();
+  if (supportsModelOverride && !customSelected()) showThreshold();
+
+  const custom = state.custom?.runtime === target ? state.custom : null;
+  const savedSelections = start?.custom?.selections;
+  const selections = [...(draft.selections ?? savedSelections ?? ['', ''])];
+  if (customSelected() && !custom && !locked) void controller.loadCustom(target);
+  const validSelections = () => custom?.roles?.every(({ models }, index) =>
+    !selections[index] || models.some(({ variants }) => variants.some(({ id }) => id === selections[index])));
+  const customChanged = () => validSelections() && (!savedSelections || selections.some((id, index) => id !== savedSelections[index]));
 
   const changes = () => {
     const edits = [];
     const selected = modelId();
     if (runtime.value !== savedRuntime) edits.push({ kind: 'runtime', value: runtime.value });
-    if (!model.disabled && (selected !== start.model || (selected && effortValue() !== start.effort))) {
+    if (!model.disabled && customSelected()) {
+      if (customChanged()) edits.push({ kind: 'model', runtime: target,
+        model: { id: editor.id, selections: [...selections] }, effort: editor.effort });
+    } else if (!model.disabled && (selected !== start.model || (selected && effortValue() !== start.effort))) {
       edits.push(selected ? { kind: 'model', runtime: target, model: selected, effort: effortValue() }
         : { kind: 'model', runtime: target, reset: true });
     }
@@ -308,6 +337,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   const rememberPair = () => { Object.assign(state.draft, { modelRuntime: target, model: modelId(), effort: effortValue() }); };
   runtime.addEventListener('change', () => {
+    controller.closeCustom();
     state.draft = { runtime: runtime.value };
     controller.redraw();
   });
@@ -315,7 +345,14 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const selected = modelId();
     const saved = selected === start?.model ? visibleEffort(start.effort) ?? '' : '';
     setEffort(effortAfterModelChange(selected ? effortChoices(meta, selected) : [], effort.value, saved));
-    rememberPair(); showThreshold(); syncSave();
+    rememberPair();
+    if (editor) {
+      if (!customSelected()) controller.closeCustom();
+      controller.redraw();
+    } else {
+      showThreshold();
+      syncSave();
+    }
   });
   effort.addEventListener('change', () => { rememberPair(); syncSave(); });
   syncSave();
@@ -323,7 +360,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const cancel = element(document, 'button', t('wb.cancel'), 'wb-btn wb-btn-sm');
   cancel.type = 'button';
   cancel.disabled = state.busy;
-  cancel.addEventListener('click', () => { state.draft = {}; onCancel(); });
+  cancel.addEventListener('click', () => { state.draft = {}; controller.closeCustom(); onCancel(); });
 
   const form = element(document, 'div', undefined, 'wb-cfg-edit');
   const engineRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-engine');
@@ -373,8 +410,40 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
     form.append(note);
   }
-  form.append(modelRow, !supportsModelOverride
-    ? element(document, 'p', t('wb.config.modelUnavailable', { runtime: runtimeName(target) }), 'wb-note') : threshold, actions);
+  form.append(modelRow);
+  if (customSelected()) {
+    if (custom?.roles) {
+      custom.roles.forEach(({ label, models }, index) => {
+        form.append(renderModelRole({ document, t, select, field, label, models, variantId: selections[index],
+          disabled: model.disabled, onChange(id) {
+            selections[index] = id;
+            state.draft.selections = [...selections];
+            syncSave();
+          } }));
+      });
+    } else {
+      const status = element(document, 'div', undefined, 'wb-action-row');
+      const key = custom?.error ? 'customFailed' : custom?.roles === null ? 'customUnavailable' : 'customLoading';
+      const note = element(document, 'span', t('wb.config.' + key), 'wb-note');
+      note.setAttribute('role', 'status');
+      status.append(note);
+      if (savedSelections && start.custom.labels.some(Boolean)) {
+        const savedLabels = start.custom.labels.map(label => label ?? t('wb.config.roleDefault')).join(' · ');
+        if (!custom?.roles) status.append(element(document, 'span', savedLabels, 'wb-note'));
+      }
+      if (custom?.error && !model.disabled) {
+        const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+        retry.type = 'button';
+        retry.addEventListener('click', () => { void controller.loadCustom(target); controller.redraw(); });
+        status.append(retry);
+      }
+      form.append(status);
+    }
+  } else {
+    form.append(!supportsModelOverride
+      ? element(document, 'p', t('wb.config.modelUnavailable', { runtime: runtimeName(target) }), 'wb-note') : threshold);
+  }
+  form.append(actions);
   root.append(form);
   if (!writable) root.append(element(document, 'p', t('wb.readOnly'), 'wb-note'));
   const feedback = element(document, 'div');

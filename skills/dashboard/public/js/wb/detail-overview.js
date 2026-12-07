@@ -189,6 +189,9 @@ export function configStatus(row) {
 export function configText(row, level = 'plain', t = key => key) {
   const running = ['running', 'starting'].includes(row.presence) && row.launchConfig;
   const value = running ? row.launchConfig : row.target?.runtime ? row.target : null;
+  if (row.customModel) {
+    return [runtimeName(value?.runtime), t(row.customModel.label), ...row.customModel.labels].filter(Boolean).join(' · ');
+  }
   if (level === 'technical' || !value) return modelCell(row, t);
   const model = typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode;
   const effort = visibleEffort(value.effort ?? value.model?.effort);

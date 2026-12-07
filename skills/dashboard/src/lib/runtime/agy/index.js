@@ -1,3 +1,4 @@
+import sessionModel from './session-model.js';
 import collector from './collector.js';
 import history from './history.js';
 import pricing from './pricing.js';
@@ -24,5 +25,6 @@ export default Object.freeze({
     loadForSave: loadModelCatalog,
     combinedModelEffort: true,
     matchesObservation,
+    sessionModel,
   }),
 });

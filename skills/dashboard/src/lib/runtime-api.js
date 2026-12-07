@@ -1,3 +1,4 @@
+import { getDashboardRuntime } from './runtime/index.js';
 import { getActionsMeta, getRuntimeOptions } from './actions.js';
 import { sendJson } from './http.js';
 import { isNewerVersion } from './version-utils.js';
@@ -31,7 +32,21 @@ export async function handleRuntimeOptions(url, res, { activeRuntime, zylosConfi
   if (!DASHBOARD_RUNTIMES.includes(runtime)) {
     sendJson(res, 400, { error: 'INVALID_RUNTIME' }); return;
   }
+  const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
+  let session_model;
+  if (editor) {
+    const { id, label, effort } = editor;
+    session_model = { id, label, effort };
+  }
+  if (url.searchParams.get('session_model_choices') === '1') {
+    if (editor) {
+      try { session_model.roles = await editor.choices(zylosConfig.zylosDir); }
+      catch { session_model.error = 'catalog_unavailable'; }
+    }
+    sendJson(res, 200, { session_model: session_model ?? null });
+    return;
+  }
   const meta = await getRuntimeOptions({ ...zylosConfig, runtime, thresholdModel: url.searchParams.get('model') });
-  sendJson(res, 200, { ...meta, zylos_version: zylosVersion, runtime_cli: runtime,
+  sendJson(res, 200, { ...meta, session_model, zylos_version: zylosVersion, runtime_cli: runtime,
     cc_version: installedVersions[runtime] ?? null });
 }
