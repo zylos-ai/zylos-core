@@ -23,7 +23,7 @@ import { renderInternalMessage } from './conversation-internal.js';
 import { messageRuns, scheduledTaskText } from './conversation-folds.js';
 import { createFold } from './fold.js';
 import { parseC4Content } from './chat-blocks.js';
-import { composeContent, contentBytes, displayRow, previewLine, readableText, shortStamp, storedContent, MAX_CONTENT_BYTES } from './chat-compose-text.js';
+import { composeContent, contentBytes, displayRow, parseExternalInbound, previewLine, readableText, shortStamp, storedContent, MAX_CONTENT_BYTES } from './chat-compose-text.js';
 import { createQuoteGesture } from './chat-quote-gesture.js';
 import { createAnnotationUi, quoteAuthor } from './chat-annotations.js';
 const laterThan = (left, right) => {
@@ -1404,8 +1404,17 @@ export function mountConversationPage({
     statusButton.addEventListener('click', () => {
       if (!destroyed && !statusButton.disabled) void state.refreshStatus();
     });
+    let rawSummary = null;
+    let rawDetails = null;
+    if (row.channel && row.channel !== 'dashboard' && row.channel !== 'internal' && row.direction === 'in'
+      && parseExternalInbound(row.content) !== null) {
+      rawDetails = node('details', undefined, 'conversation-internal-raw');
+      rawSummary = node('summary', t('chat.external.technicalDetails'));
+      const rawPre = node('pre', row.content);
+      rawDetails.append(rawSummary, rawPre);
+    }
     status.append(statusIcon, statusText, statusButton);
-    body.append(meta, content, copyBubbleFeedback, status);
+    body.append(meta, content, ...(rawDetails ? [rawDetails] : []), copyBubbleFeedback, status);
     article.append(avatar, body);
     const record = {
       node: article,
@@ -1417,6 +1426,7 @@ export function mountConversationPage({
       statusButton,
       statusButtonLabel,
       author,
+      rawSummary,
       questions,
       resource: content,
       attachmentKey: JSON.stringify(row.attachments || []),
@@ -1634,6 +1644,7 @@ export function mountConversationPage({
       ? s.groupHealth === 'recovering' ? 'chat.page.delivery.recovering' : 'chat.page.delivery.rateLimited'
       : 'chat.page.delivery.' + delivery) : '';
     text(record.author, messageAuthor(row, s));
+    if (record.rawSummary) text(record.rawSummary, t('chat.external.technicalDetails'));
     text(record.statusText, status);
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';

@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL && new URL(specifier, context.parentURL).pathname === schemaPath) return next(sourceSchema, context);
   return next(specifier, context);
 } });
-const { composeContent, parseSentAnnotations } = await import('../public/js/wb/chat-compose-text.js');
+const { composeContent, displayRow, parseExternalInbound, parseSentAnnotations, readableText } = await import('../public/js/wb/chat-compose-text.js');
 
 // The annotation message is a text format shared by the web and App composers and read back by both message views:
 // whatever either language pack composes must read back whole, and anything else must stay plain text.
@@ -31,4 +31,20 @@ test('annotation messages composed in either language read back as their items',
     assert.equal(parseSentAnnotations(compose('').replace('c4_id=34', 'c4_id=x')), null, lang);
   }
   assert.equal(parseSentAnnotations('plain text'), null);
+});
+
+test('external inbound <current-message> wrappers unwrap for display and readableText while leaving Dashboard/outbound intact', () => {
+  const raw = '[TG GROUP:dev]\n<smart-mode>\nDecide whether to respond.\n</smart-mode>\n\n'
+    + '<replying-to>\n[Luna]: prev &lt;a&gt;\n</replying-to>\n\n'
+    + '<current-message>\nHoward said: check &lt;tag&gt; &amp; logs\n</current-message>';
+  const extIn = { channel: 'telegram', direction: 'in', content: raw };
+  assert.equal(parseExternalInbound(raw), '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
+  assert.equal(displayRow(extIn).content, '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
+  assert.equal(readableText(extIn), '> [Luna]: prev <a>\n\nHoward said: check <tag> & logs');
+
+  const dashIn = { channel: 'dashboard', direction: 'in', content: raw };
+  assert.equal(displayRow(dashIn).content, raw);
+
+  const extOut = { channel: 'telegram', direction: 'out', content: raw };
+  assert.equal(displayRow(extOut).content, raw);
 });

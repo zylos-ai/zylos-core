@@ -1383,6 +1383,7 @@
   "chat.external.internalSent": "Sent →",
   "chat.external.internalReceived": "Received ←",
   "chat.external.internal": "Internal",
+  "chat.external.technicalDetails": "Technical details",
   "chat.internal.sent": "To",
   "chat.internal.received": "From",
   "chat.internal.unavailable": "(conversation unavailable)",

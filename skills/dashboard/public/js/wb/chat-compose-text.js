@@ -9,6 +9,38 @@ const PREVIEW_CHARS = 160;
 // The Dashboard server writes this first line into the stored content when a message is sent with `quote`.
 const QUOTE_MARKER = /^\[quote c4_id=([1-9][0-9]{0,18})\](?:\r?\n|$)/;
 const ATTACHMENT_LINE = /^\[attachment:(?:image|file) .+ name="(?:\\.|[^"\\])*" [^\]]+\]\r?$/;
+const CURRENT_MESSAGE_BLOCK = /(?:^|\n)(?:[^\n<]{1,200} said: )?<current-message>\r?\n?([\s\S]*?)\r?\n?<\/current-message>(?=\s|$)/;
+const REPLYING_TO_BLOCK = /(?:^|\n)<replying-to>\r?\n?([\s\S]*?)\r?\n?<\/replying-to>(?=\s|$)/;
+const MEDIA_NOTICE_LINE = /^\[MEDIA:[^\r\n]*$/gm;
+
+const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+
+/**
+ * Extracts the person's message (and optional `<replying-to>` quote) from an
+ * external channel's wrapped inbound payload, returning null when the payload
+ * is not wrapped in `<current-message>`.
+ */
+export function parseExternalInbound(content) {
+  if (typeof content !== 'string') return null;
+  const current = CURRENT_MESSAGE_BLOCK.exec(content);
+  if (!current) return null;
+  const parts = [];
+  const reply = REPLYING_TO_BLOCK.exec(content);
+  if (reply) {
+    const quoted = unescapeXml(reply[1]).trim();
+    if (quoted) parts.push(quoted.split('\n').map(line => `> ${line}`).join('\n'));
+  }
+  const body = unescapeXml(current[1]).trim();
+  if (body) parts.push(body);
+  const outside = `${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`;
+  for (const match of outside.matchAll(MEDIA_NOTICE_LINE)) {
+    const line = match[0].trim();
+    if (line) parts.push(line);
+  }
+  return parts.length ? parts.join('\n\n') : null;
+}
+
+const isExternalInbound = row => Boolean(row?.channel && row.channel !== 'dashboard' && row.channel !== 'internal' && row.direction === 'in');
 
 export const chars = value => Array.from(String(value ?? '')).length;
 export const contentBytes = value => new TextEncoder().encode(String(value ?? '')).byteLength;
@@ -21,10 +53,15 @@ export function splitQuoteMarker(content) {
   return match ? { quoteId: match[1], body: text.slice(match[0].length) } : { quoteId: null, body: text };
 }
 
-/** A history row as the page shows it: the quote marker line is replaced by the row's quote block. */
+/** A history row as the page shows it: the quote marker line is replaced by the row's quote block, and external inbound wrappers show the person's own words. */
 export function displayRow(row) {
+  if (typeof row?.content !== 'string') return row;
+  if (isExternalInbound(row)) {
+    const unwrapped = parseExternalInbound(row.content);
+    if (unwrapped !== null) return { ...row, content: unwrapped };
+  }
   const quote = row?.quote;
-  if (!quote || typeof row.content !== 'string') return row;
+  if (!quote) return row;
   const { quoteId, body } = splitQuoteMarker(row.content);
   return quoteId !== null && quoteId === String(quote.id) ? { ...row, content: body } : row;
 }
@@ -36,7 +73,9 @@ export function displayRow(row) {
 export function readableText(row) {
   if (row?.channel === 'internal') return String(typeof row.internal?.content === 'string' ? row.internal.content : row.content ?? '').trim();
   const parsed = parseC4Content(String(row?.content ?? ''));
-  const source = parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
+  const unwrapped = parsed.kind === 'text' && isExternalInbound(row) ? parseExternalInbound(parsed.text) : null;
+  const source = unwrapped !== null ? unwrapped
+    : parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
     : parsed.kind === 'envelope' ? parsed.envelope.fallbackText ?? '' : parsed.fallbackText ?? '';
   let text = String(source).split('\n').filter(line => !ATTACHMENT_LINE.test(line)).join('\n').trim();
   for (const attachment of Array.isArray(row?.attachments) ? row.attachments.slice(0, 20) : []) {

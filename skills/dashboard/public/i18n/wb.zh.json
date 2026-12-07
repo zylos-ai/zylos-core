@@ -1379,6 +1379,7 @@
   "chat.external.internalSent": "发出 →",
   "chat.external.internalReceived": "收到 ←",
   "chat.external.internal": "内部",
+  "chat.external.technicalDetails": "技术详情",
   "chat.internal.sent": "发给",
   "chat.internal.received": "来自",
   "chat.internal.unavailable": "（会话不可用）",
