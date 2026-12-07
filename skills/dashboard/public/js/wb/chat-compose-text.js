@@ -23,22 +23,33 @@ export function splitQuoteMarker(content) {
 
 /** A history row as the page shows it: the quote marker line is replaced by the row's quote block. */
 export function displayRow(row) {
+  if (typeof row?.displayContent === 'string') return { ...row, content: row.displayContent };
   const quote = row?.quote;
   if (!quote || typeof row.content !== 'string') return row;
   const { quoteId, body } = splitQuoteMarker(row.content);
   return quoteId !== null && quoteId === String(quote.id) ? { ...row, content: body } : row;
 }
 
+export function externalMediaDisplayLine(line, t = key => key) {
+  if (!/^\[MEDIA:[^\r\n]*\r?$/.test(line)) return line;
+  const key = 'chat.attachment.externalMedia';
+  const label = t(key);
+  return label === key ? '[Media] Attachment in the original channel' : label;
+}
+
 /**
  * A message's readable text: without the quote marker and attachment annotation lines, with each attachment's name
  * after it; a structured message reads as its fallback text, an internal row as its relayed text.
  */
-export function readableText(row) {
+export function readableText(row, { t } = {}) {
   if (row?.channel === 'internal') return String(typeof row.internal?.content === 'string' ? row.internal.content : row.content ?? '').trim();
   const parsed = parseC4Content(String(row?.content ?? ''));
-  const source = parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
+  const source = typeof row?.displayContent === 'string' ? row.displayContent
+    : parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
     : parsed.kind === 'envelope' ? parsed.envelope.fallbackText ?? '' : parsed.fallbackText ?? '';
-  let text = String(source).split('\n').filter(line => !ATTACHMENT_LINE.test(line)).join('\n').trim();
+  const external = Boolean(row?.channel) && !['dashboard', 'web-console'].includes(row.channel);
+  let text = String(source).split('\n').filter(line => !ATTACHMENT_LINE.test(line))
+    .map(line => external ? externalMediaDisplayLine(line, t) : line).join('\n').trim();
   for (const attachment of Array.isArray(row?.attachments) ? row.attachments.slice(0, 20) : []) {
     if (attachment?.name) text += `\n（附件：${attachment.name}）`;
   }

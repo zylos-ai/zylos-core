@@ -1,4 +1,5 @@
 import { element, icon } from './plain-text.js';
+import { externalMediaDisplayLine } from './chat-compose-text.js';
 
 const displayName = name => String(name || '').split(/[/\\]/).at(-1).replace(/[\x00-\x1f\x7f]/g, '_').slice(0, 160);
 export const sizeLabel = value => !Number.isFinite(value) || value < 0 ? '' : value < 1024 ? `${value} B`
@@ -17,7 +18,7 @@ export function attachmentDisplayText(content, { external = false, t = key => ke
   const lines = String(content || '').split('\n');
   const body = lines.filter(line => !/^\[attachment:(?:image|file) .+ name="(?:\\.|[^"\\])*" [^\]]+\]\r?$/.test(line))
     .map(line => /^\[attachment:(?:image|file) /.test(line) ? t('chat.attachment.unavailable')
-      : external && /^\[MEDIA:[^\r\n]*$/.test(line) ? t('chat.attachment.externalMedia') : line).join('\n');
+      : external ? externalMediaDisplayLine(line, t) : line).join('\n');
   return lines.length !== body.split('\n').length ? body.trim() : body;
 }
 

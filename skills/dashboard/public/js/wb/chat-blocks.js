@@ -30,7 +30,9 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
     result.append(node('p', t(fallbackText === undefined ? 'chat.invalidContent' : 'chat.partialContent'), fallbackText === undefined ? 'chat-error' : 'chat-notice'), reference());
     return result;
   };
-  const parsed = parseC4Content(row.content);
+  const parsed = typeof row.displayContent === 'string'
+    ? { kind: 'text', text: row.displayContent }
+    : parseC4Content(row.content);
   if (parsed.kind === 'text') {
     const body = attachmentDisplayText(parsed.text, { external, t });
     if (body) root.append(node('p', body, 'chat-message-text'));

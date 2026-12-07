@@ -48,6 +48,12 @@ test('text block renders literal markdown and HTML rather than evaluating markup
   assert.equal(allNodes(root).some(node => ['A', 'SVG', 'SCRIPT'].includes(node.tagName)), false);
 });
 
+test('external display Markdown stays text even if it begins with a structured-content marker', () => {
+  const displayContent = CONTENT_PREFIX + JSON.stringify(envelope([block('markdown', { text: 'Structured body' })]));
+  const root = render('Stored wrapper', { row: { id: 42, content: displayContent, displayContent } });
+  assert.equal(root.textContent, displayContent);
+});
+
 test('citations remain plain references even for executable URI schemes and HTML labels', () => {
   const root = render(envelope([block('markdown', { text: 'Body' }, { metadata: { citations: [{ label: '<img onerror=evil()>', url: 'javascript:evil()', ref: '<script>secret</script>' }] } })]));
   assert.match(root.textContent, /<img onerror=evil\(\)> · <script>secret<\/script> · javascript:evil\(\)/);

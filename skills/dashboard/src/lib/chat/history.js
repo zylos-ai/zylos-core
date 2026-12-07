@@ -1,6 +1,6 @@
 import { markdownPreview } from './markdown-preview.js';
 import { createHash } from 'node:crypto';
-import { previewMessage } from '../../../../comm-bridge/scripts/c4-content-projection.js';
+import { extractExternalInboundDisplay, previewMessage } from '../../../../comm-bridge/scripts/c4-content-projection.js';
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { splitContentAndAttachments, sanitizeDisplayName } from '../../../../comm-bridge/scripts/attachment-annotations.js';
 import { answerDisplay } from '../../../public/js/wb/chat-answer.js';
@@ -658,7 +658,10 @@ export class ChatHistory {
         if (!peers.has(row.endpoint_id)) peers.set(row.endpoint_id, this._internalPeer(row.endpoint_id));
         return { ...row, internal: { ...peers.get(row.endpoint_id), content: internalContent(row) }, attachments: [] };
       }
+      const displayContent = row.direction === 'in' && isExternalChannel(row.channel)
+        ? extractExternalInboundDisplay(row.content) : null;
       return { ...row, deliveryState: deliveryState(row),
+        ...(displayContent === null ? {} : { displayContent }),
         preview: conversationPreview(previewContent(row), {
           external: externalRow(row), channel: row.channel, direction: row.direction, locale,
         }), attachments: rowAttachments(row),

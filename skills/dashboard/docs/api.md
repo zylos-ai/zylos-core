@@ -797,6 +797,8 @@ Draft deletion preview and confirmation return HTTP 503 with
 `GROUP_DELETE_CORE_UNAVAILABLE` if the Core database cannot be opened. An
 unsent draft can be deleted before Dashboard has a Core namespace binding.
 
+Message items can include an optional string `displayContent` for a successfully unwrapped external inbound message. It contains Markdown with the quoted reply, current message and top-level `[MEDIA:…]` notices when present. Use it for display and localize the media notices as attachment labels. The stored `content` remains available for technical details. Dashboard, web-console and internal messages, outbound messages, and messages without a readable projection omit the field. Clients can fall back to `content` when the field is absent.
+
 A Dashboard reply sent through the agent's `<conversation-id>|msg:<id>`
 route carries a `quote` object in message history when a newer owner message
 in that conversation arrived before the reply. The object has `id`,
