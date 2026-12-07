@@ -347,7 +347,8 @@ Lists contain presentation observations only. Running rows have exactly these fi
 | `id` | string | Stable API identity; `origin` represents the single session |
 | `displayName` | string | Effective human-readable name or fallback |
 | `channel` | string / null | Channel namespace; Origin has no channel |
-| `runtime`, `model` | string / null | Current runtime and model observations |
+| `runtime`, `model` | string / null | Current runtime and model observations. A custom model fallback uses `customModel` and leaves `model` null |
+| `customModel` | optional `{label:string,labels:(string\|null)[]}` | Localized label key and ordered role labels from the launched configuration when the native model observation is missing. Null role labels indicate runtime defaults |
 | `state` | `{kind:string,since:string\|null,stale?:boolean,sampledAt?:string,lastState?:"busy"\|"idle"}` | Mutually exclusive primary state and its known start. A stale busy/idle sample remains usable for less than 60 seconds. Older samples yield `unknown` with `sampledAt` and `lastState` as historical context |
 | `duration` | number / null | State duration in seconds; a tolerated stale idle sample retains its last recorded idle duration |
 | `flags` | object | Independent conditions, below |
@@ -445,7 +446,7 @@ When requested, `raw:string|null` contains sanitized first-message content and `
 
 `config.modelOverrides` is a read-only `Array<{runtime:string,model:string,effort:string}>|null` from the same group snapshot. It contains only the requested group's saved model and effort pairs, including pairs for runtimes other than the selected one. A runtime missing from a successful array follows the instance default. An empty array means no pairs are saved, and `null` means the snapshot could not read the overrides. For example, the field may be `[{"runtime":"codex","model":"gpt-5","effort":"high"}]` when the selected runtime is Claude.
 
-Custom overrides include `custom:{id:string,label:string,selections:string[],labels:(string|null)[]}` in the desired pair and the corresponding `config.modelOverrides` entry. The arrays use the runtime editor's role order. A null label indicates a role using its default. A successful configuration write returns the same description in `data.desired.custom`. Group detail includes `customModel` with this description when its selected launch configuration uses a custom model.
+Custom overrides include `custom:{id:string,label:string,selections:string[],labels:(string|null)[]}` in the desired pair and the corresponding `config.modelOverrides` entry. The arrays use the runtime editor's role order. A null label indicates a role using its default. A successful configuration write returns the same description in `data.desired.custom`. Group detail includes the full `customModel` description for the selected custom configuration. The `modelObserved` boolean indicates whether the running model came from a native observation.
 
 
 Group IDs other than Origin are namespaced. The retired paths `/api/groups/running`, `/api/groups/offline`, `/api/groups/search`, and `/api/groups/runtime-overrides` return 404 `not_found`.

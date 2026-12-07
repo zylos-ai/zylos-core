@@ -5,6 +5,7 @@ import { Sanitizer } from '../sanitizer.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createSessionObservations } from '../session-observations.js';
 import { createCoreReads } from './core-reads.js';
+import { describeSessionModel } from './group-config.js';
 import { mergeGroups, previewTaskIds, safePreview, safeRaw } from './group-merge.js';
 import { readTaskNames as defaultReadTaskNames } from './schedule-read.js';
 import { waitingReason } from './waiting-reason.js';
@@ -251,6 +252,13 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         includeLegacyOrigin: mode === 'single' && row.sessionGroup === null });
     }
     const { groups, restarts } = await readEvents({ at, requests });
+    await Promise.all(rows.filter(row => row.presence === 'running' && row.launchConfig?.mode === 'override')
+      .map(async row => {
+        const { runtime, model } = row.launchConfig;
+        if (!SUPPORTED_RUNTIMES.includes(runtime)) return;
+        const custom = await describeSessionModel(runtime, model);
+        if (custom) row.customModel = custom;
+      }));
     for (const row of rows) {
       const evidence = groups.get(row.sessionGroup);
       row.working = evidence?.workingEvents

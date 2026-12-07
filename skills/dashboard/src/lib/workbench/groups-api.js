@@ -129,8 +129,10 @@ export function projectListRow(row) {
   const common = { id: row.id, displayName: row.displayName, channel: row.channel,
     lastActivityAt: row.lastActivityAt, flags: row.flags,
     runtimeOverridden: row.runtimeOverridden, modelOverridden: row.modelOverridden };
+  const custom = row.modelObserved ? null : row.customModel;
   return row.side === 'offline' ? { ...common, ...(row.runtimeOverridden && { runtime: row.runtime }) } : { ...common,
-    runtime: row.runtime ?? null, model: row.model ?? null, state: row.state,
+    runtime: row.runtime ?? null, model: custom ? null : row.model ?? null,
+    ...(custom && { customModel: { label: custom.label, labels: custom.labels } }), state: row.state,
     duration: row.duration ?? null, currentAction: projectCurrentAction(row), mainAgent: row.mainAgent ?? 'unknown', contextPct: row.contextPct ?? null };
 }
 
@@ -275,7 +277,7 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
         }),
       ]);
       const selected = ['running', 'starting'].includes(row.presence) ? row.launchConfig : row.target;
-      const customModel = await describeSessionModel(selected?.runtime, selected?.model?.model ?? selected?.model);
+      const customModel = row.customModel ?? await describeSessionModel(selected?.runtime, selected?.model?.model ?? selected?.model);
       return { ...row, ...(customModel ? { customModel } : {}), currentAction: item.currentAction ?? projectCurrentAction(row), readAt: snapshot.readAt, ...raw, ...config, runtimeInfo: getRuntimeInfo(row),
         effective: { runtime: row.runtime, model: row.model ?? selected?.model?.model ?? (typeof selected?.model === 'string' && selected.model !== 'default' ? selected.model : null),
           effort: row.effort ?? selected?.effort ?? selected?.model?.effort ?? null,
