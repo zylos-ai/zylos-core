@@ -21,11 +21,6 @@ const MEDIA_NOTICE_LINE = /^\[MEDIA:[^\r\n]*$/gm;
 
 const unescapeXml = value => String(value ?? '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 
-function hasChannelEnvelopeHeader(content) {
-  const firstLine = content.split(/\r?\n/, 1)[0].trim();
-  return CHANNEL_HEADER_LINE.test(firstLine) || CHANNEL_HEADER_SENDER.test(firstLine);
-}
-
 function isInsideFence(prefix) {
   let fenceChar = null;
   let fenceLen = 0;
@@ -45,16 +40,29 @@ function isInsideFence(prefix) {
   return fenceChar !== null;
 }
 
+function stripXmlWrapperBlocks(text) {
+  let out = text;
+  for (let pass = 0; pass < 4; pass++) {
+    const stripped = out.replace(XML_WRAPPER_BLOCK, '\n');
+    if (stripped === out) break;
+    out = stripped;
+  }
+  return out;
+}
+
 /**
  * Extracts the person's message (and optional `<replying-to>` quote) from an
  * external channel's wrapped inbound payload, returning null when the payload
  * is not a supported channel envelope.
  */
 export function parseExternalInbound(content) {
-  if (typeof content !== 'string' || !hasChannelEnvelopeHeader(content)) return null;
+  if (typeof content !== 'string') return null;
+  const firstLine = content.split(/\r?\n/, 1)[0].trim();
+  const headerHasSender = CHANNEL_HEADER_SENDER.test(firstLine);
+  if (!headerHasSender && !CHANNEL_HEADER_LINE.test(firstLine)) return null;
   const current = CURRENT_MESSAGE_BLOCK.exec(content);
   if (!current) return null;
-  if (isInsideFence(content.slice(0, current.index))) return null;
+  if (isInsideFence(stripXmlWrapperBlocks(content.slice(0, current.index)))) return null;
   const parts = [];
   const reply = REPLYING_TO_BLOCK.exec(content);
   if (reply) {
@@ -66,14 +74,10 @@ export function parseExternalInbound(content) {
       parts.push(quotedLines.map(line => `> ${line}`).join('\n'));
     }
   }
-  const body = unescapeXml(current[1]).trim().replace(SENDER_PREFIX, '');
+  const rawBody = unescapeXml(current[1]).trim();
+  const body = headerHasSender ? rawBody : rawBody.replace(SENDER_PREFIX, '');
   if (body) parts.push(body);
-  let topLevel = `${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`;
-  for (let pass = 0; pass < 4; pass++) {
-    const stripped = topLevel.replace(XML_WRAPPER_BLOCK, '\n');
-    if (stripped === topLevel) break;
-    topLevel = stripped;
-  }
+  const topLevel = stripXmlWrapperBlocks(`${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`);
   for (const match of topLevel.matchAll(MEDIA_NOTICE_LINE)) {
     const line = match[0].trim();
     if (line) parts.push(line);

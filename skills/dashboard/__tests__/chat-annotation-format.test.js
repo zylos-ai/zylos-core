@@ -83,4 +83,14 @@ test('external inbound <current-message> wrappers unwrap for display and readabl
     readableText({ channel: 'dashboard', direction: 'in', content: '[MEDIA:image]/tmp/current.png' }),
     '[MEDIA:image]/tmp/current.png',
   );
+
+  // Unmatched fence inside <replying-to> metadata must not poison top-level fence detection.
+  const unmatchedFenceReply = '[TG GROUP:dev]\n<replying-to>\n[Bob]: ```js\nconst x = 1;\n</replying-to>\n\n'
+    + '<current-message>\nHoward said: real reply\n</current-message>';
+  assert.equal(parseExternalInbound(unmatchedFenceReply), '> [Bob]: ```js\n> const x = 1;\n\nreal reply');
+
+  // Feishu puts the sender on the routing header and only the user text in <current-message>; prose starting with "Alice said:" must stay intact.
+  const feishuProse = '[Feishu GROUP:Dev] Howard said: <current-message>\nAlice said: ship it\n</current-message>';
+  assert.equal(parseExternalInbound(feishuProse), 'Alice said: ship it');
+  assert.equal(readableText({ channel: 'feishu', direction: 'in', content: feishuProse }), 'Alice said: ship it');
 });
