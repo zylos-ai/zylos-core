@@ -90,6 +90,20 @@ test('external inbound previews localize original-channel media without showing 
     '[Media] Original-channel attachment');
 });
 
+test('external inbound previews show current media without repeating media from context', () => {
+  const context = '[TG GROUP:dev]\n<replying-to>\n[Bob]:\n[MEDIA:image]/private/reply.jpg\n</replying-to>\n'
+    + '<group-context>\n[MEDIA:image]/private/history.jpg\n</group-context>\n';
+  const content = context + '<current-message>\nAlice said: 收到\n[MEDIA:image]/private/current.jpg\n</current-message>\n'
+    + '[MEDIA:image]/private/appended.jpg';
+  const marker = '[媒体] 原渠道附件';
+  assert.equal(conversationPreview(content, externalInbound), `收到\n${marker}\n${marker}`);
+});
+
+test('single-line quotes localize external media after removing the sender prefix', () => {
+  const row = { channel: 'telegram', direction: 'in', content: wrappedInbound('[MEDIA:image]/private/photo.jpg') };
+  assert.equal(quotePreview(row, { singleLine: true, locale: 'en' }), '[Media] Original-channel attachment');
+});
+
 test('external inbound previews are empty for channel-only text and overflow pointers', () => {
   assert.equal(conversationPreview('[TG GROUP:dev]\n<smart-mode>context</smart-mode>', externalInbound), '');
   assert.equal(conversationPreview(wrappedInbound('') + '\n[C4] Full message /private/overflow.txt', externalInbound), '');

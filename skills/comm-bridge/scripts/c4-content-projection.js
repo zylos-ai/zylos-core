@@ -25,6 +25,9 @@ export function projectC4Content(content, { c4Id } = {}) {
 // tags, and starts them with "<sender> said: ". Older channels put "<sender> said: " before the opening tag on
 // the same line. The block must open a line (optionally after that prefix): a tag quoted mid-sentence is text.
 const CURRENT_MESSAGE = /(?:^|\n)(?:[^\n<]{1,200} said: )?<current-message>\n?([\s\S]*?)\n?<\/current-message>(?=\s|$)/;
+// Wrapper contents can contain media notices from earlier messages.
+const CONTEXT_BLOCK = /(?:^|\n)<([a-z][a-z0-9-]*)>[\s\S]*?<\/\1>(?=\s|$)/g;
+const MEDIA_NOTICE = /^\[MEDIA:[^\r\n]*$/gm;
 const SENDER = /^[^\n:]{1,80} said: /;
 // A first line made only of bracketed routing tags (with an optional "(org: …)") is a channel header.
 const CHANNEL_HEADER = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?$/;
@@ -70,35 +73,46 @@ const withoutIds = text => text.replace(LABELLED_ID, '').replace(ID_GROUP, '').r
  * when there is nothing to read (wrapping only, invalid content without fallback text, an overflow pointer to a
  * stored file), so a reader shows channel and time. Whitespace is collapsed; longer text is cut to `limit` code
  * points ending in "…". With `preserveFormatting`, return the extracted text with its whitespace intact
- * so the caller can format and bound it.
+ * so the caller can format and bound it. `includeMediaNotices` retains original-channel media lines outside
+ * the wrapper for a caller that localizes those notices.
  * `source` says where text that is not a person's own words came from: `{kind: 'scheduled_task', taskId}` or
  * `{kind: 'header'}` (a header core does not know; a reader names the channel). It is absent otherwise.
  */
-export function previewMessage(content, { limit = 80, channel, preserveFormatting = false } = {}) {
+export function previewMessage(content, { limit = 80, channel, preserveFormatting = false, includeMediaNotices = false } = {}) {
   if (typeof content !== 'string') return { text: null };
   const parsed = parseC4Content(content);
-  let text, source;
+  let text, source, media = [];
   if (parsed.kind === 'envelope') text = parsed.envelope.fallbackText;
   else if (parsed.kind !== 'text') text = parsed.fallbackText;
   else {
     if (parsed.text.includes(OVERFLOW_POINTER)) return { text: null };
     // The block comes first: what the person wrote may itself quote a reply route, which then stays.
     const block = CURRENT_MESSAGE.exec(parsed.text);
-    const task = block ? null : SCHEDULED_TASK.exec(parsed.text);
+    let body = parsed.text;
+    if (includeMediaNotices) {
+      const outside = block
+        ? body.slice(0, block.index) + '\n' + body.slice(block.index + block[0].length)
+        : body;
+      media = outside.replace(REPLY_ROUTE, '').replace(CONTEXT_BLOCK, '\n').match(MEDIA_NOTICE) ?? [];
+      if (!block && media.length) body = body.replace(MEDIA_NOTICE, '');
+    }
+    const task = block ? null : SCHEDULED_TASK.exec(body);
     if (block) text = block[1].replace(SENDER, '');
     else if (task) {
       source = { kind: 'scheduled_task', taskId: task[1] };
-      text = withoutIds(firstLine(parsed.text.slice(task[0].length).replace(SCHEDULER_DONE, '').replace(REPLY_ROUTE, '')));
+      text = withoutIds(firstLine(body.slice(task[0].length).replace(SCHEDULER_DONE, '').replace(REPLY_ROUTE, '')));
     } else {
-      const body = parsed.text.replace(REPLY_ROUTE, '');
+      body = body.replace(REPLY_ROUTE, '');
       if (HEADER_SENDER.test(body)) text = body.replace(HEADER_SENDER, '');
-      else if (CHANNEL_HEADER.test(body.split('\n', 1)[0].trim())) return { text: null };
-      else if (!DIRECT_CHANNELS.has(channel) && LEADING_TAGS.test(body)) {
-        source = { kind: 'header' };
-        text = withoutIds(firstLine(body.replace(LEADING_TAGS, '')));
-      } else text = body;
+      else if (!CHANNEL_HEADER.test(body.split('\n', 1)[0].trim())) {
+        if (!DIRECT_CHANNELS.has(channel) && LEADING_TAGS.test(body)) {
+          source = { kind: 'header' };
+          text = withoutIds(firstLine(body.replace(LEADING_TAGS, '')));
+        } else text = body;
+      }
     }
   }
+  if (media.length) text = [text, ...media].filter(Boolean).join('\n');
   const preview = preserveFormatting ? (text?.trim() ? text : null) : cutPreview(text, limit);
   return preview !== null && source ? { text: preview, source } : { text: preview };
 }

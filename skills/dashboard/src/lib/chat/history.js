@@ -69,7 +69,7 @@ const scheduledTask = `c.direction='in' AND substr(c.content, 1, ${scheduledTask
 const previewEligible = `NOT (c.channel='dashboard' AND ${scheduledTask})`;
 
 const directPreviewChannels = new Set(['dashboard', 'web-console', 'internal']);
-const mediaNotice = /^\[MEDIA:[^\r\n]*(?=\r?$)/gm;
+const isExternalChannel = channel => Boolean(channel) && !directPreviewChannels.has(channel);
 const previewLabels = locale => locale === 'en'
   ? { image: '[Image]', file: '[File]', chart: '[Chart]', component: '[Component]', media: '[Media] Original-channel attachment', invalid: 'Unable to display message' }
   : { image: '[图片]', file: '[文件]', chart: '[图表]', component: '[组件]', media: '[媒体] 原渠道附件', invalid: '无法显示的消息' };
@@ -90,9 +90,11 @@ export function chatAttachmentPreview(content, { external = false, locale = 'zh'
 function attachmentPreview(content, { external = false, locale = 'zh', quote = false, channel, direction } = {}, format = null) {
   const parsed = parseC4Content(content);
   const labels = previewLabels(locale);
+  const fromExternalChannel = isExternalChannel(channel);
+  const localizeMedia = external || fromExternalChannel;
   const body = (text, literal = false) => {
-    if (!format || literal) return external ? text.replace(/^\[MEDIA:[^\r\n]*$/gm, labels.media) : text;
-    if (!external) return format(text);
+    if (!format || literal) return localizeMedia ? text.replace(/^\[MEDIA:[^\r\n]*$/gm, labels.media) : text;
+    if (!localizeMedia) return format(text);
     // Channel media notices, like attachment names, are plain text outside Markdown.
     return text.split(/(^\[MEDIA:[^\r\n]*$)/gm)
       .map(part => /^\[MEDIA:[^\r\n]*$/.test(part) ? labels.media : format(part))
@@ -115,16 +117,10 @@ function attachmentPreview(content, { external = false, locale = 'zh', quote = f
   }
   const split = splitContentAndAttachments(content);
   let text = split.attachments.length ? split.content : content;
-  const media = [];
-  if (direction === 'in' && channel && !directPreviewChannels.has(channel)) {
-    // A channel can append its media notices outside the extracted message.
-    text = text.replace(mediaNotice, () => {
-      media.push(labels.media);
-      return '';
-    });
-    text = previewMessage(text, { channel, preserveFormatting: true }).text ?? '';
+  if (direction === 'in' && fromExternalChannel) {
+    text = previewMessage(text, { channel, preserveFormatting: true, includeMediaNotices: true }).text ?? '';
   }
-  return [body(text), ...media, ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote))]
+  return [body(text), ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote))]
     .filter(Boolean).join('\n');
 }
 
