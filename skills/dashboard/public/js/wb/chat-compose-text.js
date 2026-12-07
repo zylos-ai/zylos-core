@@ -57,14 +57,18 @@ function stripXmlWrapperBlocks(text) {
  */
 export function parseExternalInbound(content) {
   if (typeof content !== 'string') return null;
-  const firstLine = content.split(/\r?\n/, 1)[0].trim();
-  const headerHasSender = CHANNEL_HEADER_SENDER.test(firstLine);
-  if (!headerHasSender && !CHANNEL_HEADER_LINE.test(firstLine)) return null;
-  const current = CURRENT_MESSAGE_BLOCK.exec(content);
+  const firstLine = content.split(/\r?\n/, 1)[0];
+  const senderHeader = CHANNEL_HEADER_SENDER.exec(firstLine);
+  const headerHasSender = Boolean(senderHeader);
+  if (!headerHasSender && !CHANNEL_HEADER_LINE.test(firstLine.trim())) return null;
+  const payload = headerHasSender
+    ? content.slice(senderHeader[0].length)
+    : content.slice(firstLine.length).replace(/^\r?\n/, '');
+  const current = CURRENT_MESSAGE_BLOCK.exec(payload);
   if (!current) return null;
-  if (isInsideFence(stripXmlWrapperBlocks(content.slice(0, current.index)))) return null;
+  if (isInsideFence(stripXmlWrapperBlocks(payload.slice(0, current.index)))) return null;
   const parts = [];
-  const reply = REPLYING_TO_BLOCK.exec(content);
+  const reply = REPLYING_TO_BLOCK.exec(payload);
   if (reply) {
     const quotedLines = unescapeXml(reply[1])
       .trim()
@@ -77,7 +81,7 @@ export function parseExternalInbound(content) {
   const rawBody = unescapeXml(current[1]).trim();
   const body = headerHasSender ? rawBody : rawBody.replace(SENDER_PREFIX, '');
   if (body) parts.push(body);
-  const topLevel = stripXmlWrapperBlocks(`${content.slice(0, current.index)}\n${content.slice(current.index + current[0].length)}`);
+  const topLevel = stripXmlWrapperBlocks(`${payload.slice(0, current.index)}\n${payload.slice(current.index + current[0].length)}`);
   for (const match of topLevel.matchAll(MEDIA_NOTICE_LINE)) {
     const line = match[0].trim();
     if (line) parts.push(line);
