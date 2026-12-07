@@ -63,7 +63,9 @@ describe('step7_runPostUpgradeHook', () => {
 
 // Runs the real runUpgrade() in a child process (ZYLOS_DIR fixture, PATH pm2 stub that
 // logs every call). Installed 1.0.0 is upgraded to the version staged in next/.
-function hookUpgrade(t, { preHook, rollbackExit } = {}) {
+// Like PM2, the stub's save copies dump.pm2 to dump.pm2.bak in PM2_HOME before
+// rewriting dump.pm2; zylos-other stands for an unrelated service.
+function hookUpgrade(t, { preHook, rollbackExit, saveFails = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-pre-hook-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const installed = path.join(root, 'home/.claude/skills/example');
@@ -90,6 +92,11 @@ function hookUpgrade(t, { preHook, rollbackExit } = {}) {
   fs.mkdirSync(bin);
   const status = path.join(root, 'pm2.status');
   fs.writeFileSync(status, 'online\n');
+  const pm2Home = path.join(root, 'pm2-home');
+  fs.mkdirSync(pm2Home);
+  const onlineDump = '[{"name":"zylos-example","status":"online"},{"name":"zylos-other","status":"online"}]\n';
+  fs.writeFileSync(path.join(pm2Home, 'dump.pm2'), onlineDump);
+  fs.writeFileSync(path.join(pm2Home, 'dump.pm2.bak'), onlineDump);
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
 printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
 case "$1" in
@@ -98,6 +105,11 @@ case "$1" in
   restart)
     printf 'online\\n' > "$ZYLOS_TEST_PM2_STATUS"
     if [ "$ZYLOS_TEST_FAIL_NEW_RESTART" = 1 ] && grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; then exit 1; fi
+    ;;
+  save)
+    if [ "$ZYLOS_TEST_PM2_SAVE_FAIL" = 1 ]; then echo 'EACCES: dump.pm2' >&2; exit 1; fi
+    cp "$PM2_HOME/dump.pm2" "$PM2_HOME/dump.pm2.bak"
+    printf '[{"name":"zylos-example","status":"%s"},{"name":"zylos-other","status":"online"}]\n' "$(cat "$ZYLOS_TEST_PM2_STATUS")" > "$PM2_HOME/dump.pm2"
     ;;
 esac
 `, { mode: 0o755 });
@@ -115,12 +127,17 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
       ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
       ZYLOS_TEST_FAIL_NEW_RESTART: rollbackTest ? '1' : '0',
+      PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0',
     },
     encoding: 'utf8', timeout: 15000,
   });
   assert.equal(child.status, 0, child.stderr);
   const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
-  return { result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim() };
+  const saved = file => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(pm2Home, file), 'utf8')).map(app => [app.name, app.status]));
+  return {
+    result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim(),
+    dumps: { main: saved('dump.pm2'), backup: saved('dump.pm2.bak') },
+  };
 }
 
 describe('pre-upgrade hook (step 0)', () => {
@@ -290,15 +307,27 @@ describe('component upgrade rollback', () => {
     assert.equal(status, 'online');
   });
 
-  it('keeps the service stopped when the restored hook exits nonzero', t => {
-    const { result, lines, status } = hookUpgrade(t, { rollbackExit: 1 });
+  it('keeps the service stopped in PM2 and in both saved startup lists when the restored hook exits nonzero', t => {
+    const { result, lines, status, dumps } = hookUpgrade(t, { rollbackExit: 1 });
     assert.equal(result.failedStep, 8);
     assert.deepEqual(result.rollback.steps, [
       { action: 'restore_files', success: true },
       { action: 'restore_dependencies', success: true },
       { action: 'rollback_hook', success: false, error: 'exit code 1' },
+      { action: 'keep_service_stopped', success: true },
     ]);
-    assert.deepEqual(lines.slice(-3), ['stop zylos-example', 'npm version: 1.0.0', 'old rollback stopped args=0']);
+    assert.deepEqual(lines.slice(-6), [
+      'stop zylos-example', 'npm version: 1.0.0', 'old rollback stopped args=0', 'stop zylos-example', 'save', 'save',
+    ]);
+    assert.equal(status, 'stopped');
+    const expected = { 'zylos-example': 'stopped', 'zylos-other': 'online' };
+    assert.deepEqual(dumps, { main: expected, backup: expected });
+  });
+
+  it('reports a failed save of the stopped state alongside the failed rollback hook', t => {
+    const { result, status } = hookUpgrade(t, { rollbackExit: 1, saveFails: true });
+    assert.deepEqual(result.rollback.steps.slice(-2).map(s => [s.action, s.success]), [['rollback_hook', false], ['keep_service_stopped', false]]);
+    assert.match(result.rollback.steps.at(-1).error, /pm2 save[\s\S]*EACCES: dump\.pm2/);
     assert.equal(status, 'stopped');
   });
 

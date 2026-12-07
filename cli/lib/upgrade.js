@@ -25,6 +25,8 @@ import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { restartFromEcosystem, restartManagedProcess } from './pm2.js';
+import { savePm2ProcessList } from './pm2-save.js';
+import { resolvePm2Home } from './pm2-logrotate.js';
 
 // ---------------------------------------------------------------------------
 // Version helpers
@@ -413,6 +415,38 @@ function stopPm2Service(serviceName, execFile = execFileSync) {
   }
 }
 
+// After a failed rollback hook the old version must not start against data the
+// hook did not restore, including from PM2's saved startup list. `pm2 save`
+// copies dump.pm2 to dump.pm2.bak before rewriting it, and `pm2 resurrect`
+// falls back to dump.pm2.bak when dump.pm2 cannot be read or parsed, so the
+// list is saved twice and both files are read back.
+function keepServicesStopped(serviceNames) {
+  try {
+    for (const name of serviceNames) stopPm2Service(name);
+    for (let i = 0; i < 2; i++) {
+      if (!savePm2ProcessList({ save: () => execFileSync('pm2', ['save'], { stdio: 'pipe' }) })) {
+        throw new Error('PM2 save was skipped because Core upgrade recovery is active');
+      }
+    }
+    const pm2Home = resolvePm2Home();
+    for (const file of ['dump.pm2', 'dump.pm2.bak']) {
+      let apps;
+      try {
+        apps = JSON.parse(fs.readFileSync(path.join(pm2Home, file), 'utf8'));
+      } catch (err) {
+        if (err.code === 'ENOENT') continue;
+        throw new Error(`Could not read ${file}: ${err.message}`);
+      }
+      if (!Array.isArray(apps)) throw new Error(`${file} is not a PM2 process list`);
+      const started = apps.find(app => serviceNames.includes(app?.name) && app.status !== 'stopped');
+      if (started) throw new Error(`${file} would still start ${started.name}`);
+    }
+    return { action: 'keep_service_stopped', success: true };
+  } catch (err) {
+    return { action: 'keep_service_stopped', success: false, error: err.message };
+  }
+}
+
 /**
  * Step 1: stop PM2 service
  */
@@ -793,7 +827,8 @@ export function rollback(ctx, deps = {}) {
 
   // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
-    const hasRollbackHook = parseSkillMd(ctx.backupDir)?.frontmatter?.lifecycle?.hooks?.rollback;
+    const oldLifecycle = parseSkillMd(ctx.backupDir)?.frontmatter?.lifecycle;
+    const hasRollbackHook = oldLifecycle?.hooks?.rollback;
     let hookError;
     if (hasRollbackHook) {
       try {
@@ -837,6 +872,8 @@ export function rollback(ctx, deps = {}) {
         results.push({ action: 'rollback_hook', success: true });
       } catch (err) {
         results.push({ action: 'rollback_hook', success: false, error: err.message });
+        const oldService = oldLifecycle?.service?.name || `zylos-${ctx.component}`;
+        results.push(keepServicesStopped([...new Set([oldService, ctx.serviceRestartAttempt].filter(Boolean))]));
         return results;
       }
     }
