@@ -5,8 +5,11 @@ import assert from 'node:assert/strict';
 
 const schemaPath = new URL('../public/chat-schema.js', import.meta.url).pathname;
 const sourceSchema = new URL('../../comm-bridge/scripts/c4-content-schema.js', import.meta.url).href;
+const descriptorPath = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
+const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
 registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL && new URL(specifier, context.parentURL).pathname === schemaPath) return next(sourceSchema, context);
+  if (context.parentURL && new URL(specifier, context.parentURL).pathname === descriptorPath) return next(sourceDescriptors, context);
   return next(specifier, context);
 } });
 const { composeContent, displayRow, parseSentAnnotations, readableText } = await import('../public/js/wb/chat-compose-text.js');
