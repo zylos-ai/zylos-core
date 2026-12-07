@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { getDashboardRuntime } from '../skills/dashboard/src/lib/runtime/index.js';
+import { getDataDir, loadConfig } from '../skills/dashboard/src/lib/config.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
 import { HistoryService } from '../skills/dashboard/src/lib/history/history-service.js';
 import { DEFERRED_LINE_BYTES } from '../skills/dashboard/src/lib/history/session-log-index.js';
@@ -40,15 +41,30 @@ function setup(t) {
   return { file, full, store, homeDir, zylosDir: root };
 }
 
-// Private fixture files and SQLite only. Run when discovery, usage metrics or
-// pricing change. Skip for UI-only changes. No child processes or network.
+// Private fixture files and SQLite cover default and overridden prices, unknown
+// models and replay. Run for discovery, usage metrics or pricing changes. Skip
+// for UI-only changes. No child processes or network.
 test('native planner steps keep split token counts and do not charge twice on replay', async t => {
-  const { collector } = await getDashboardRuntime(runtime);
-  for (const configured of [false, true]) {
-    const { file, full, store, ...dirs } = setup(t);
-    const config = { ...dirs, runtimeModelPrices: { [runtime]: configured ? {
-      [model]: { input: 2, output: 8, cacheRead: 0.5, cacheCreation: 0 },
-    } : {} } };
+  const { collector, pricing: adapterPricing } = await getDashboardRuntime(runtime);
+  const scenarios = [
+    { model, expectedCost: 0.045951 },
+    { model, override: { input: 2, output: 8, cacheRead: 0.5, cacheCreation: 0 }, expectedCost: 0.071294 },
+    { model: 'gemini-pro-orchestrator-neon', expectedCost: null },
+  ];
+  for (const scenario of scenarios) {
+    const { file, full, store, homeDir, zylosDir } = setup(t);
+    if (scenario.model !== model) {
+      const records = fs.readFileSync(file, 'utf8').replaceAll(model, scenario.model);
+      fs.writeFileSync(file, records);
+    }
+    if (scenario.override) {
+      const dataDir = getDataDir(zylosDir);
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
+        runtimeModelPrices: { [runtime]: { 'gemini-4-neon': scenario.override } },
+      }));
+    }
+    const config = { ...loadConfig({ zylosDir, pricing: { [runtime]: adapterPricing } }), homeDir };
     const transcripts = new UsageTranscripts(store, config, { collectors: { [runtime]: collector }, now: () => +now });
     const instance = collector.create(store, config, { transcripts });
     assert.equal(await instance.collect(), 2);
@@ -63,14 +79,14 @@ test('native planner steps keep split token counts and do not charge twice on re
     assert.equal(counts.cacheReadTokens, 106160);
     assert.equal(counts.outputTokens, 902);
     const pricing = usagePricing(store, { now, tz: 'Asia/Singapore' });
-    if (configured) {
+    if (scenario.expectedCost === null) {
+      assert.equal(pricing.models.length, 0);
+      assert.deepEqual(pricing.unmatched, [{ runtime, model: scenario.model, tokens: 112561 }]);
+    } else {
       assert.equal(pricing.unmatched.length, 0);
       assert.equal(pricing.models.length, 1);
-      assert.equal(pricing.models[0].model, model);
-      assert.ok(Math.abs(pricing.models[0].cost - 0.071294) < 1e-12);
-    } else {
-      assert.equal(pricing.models.length, 0);
-      assert.deepEqual(pricing.unmatched, [{ runtime, model, tokens: 112561 }]);
+      assert.equal(pricing.models[0].model, scenario.model);
+      assert.ok(Math.abs(pricing.models[0].cost - scenario.expectedCost) < 1e-12);
     }
   }
 });

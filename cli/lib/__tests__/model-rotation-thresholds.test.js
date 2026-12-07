@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, setModelThreshold } from '../model-rotation-thresholds.js';
+import { encodeOrchestrator, orchestratorPreset } from '../runtime/agy/orchestrator.js';
 
 const contexts = await loadRuntimeContexts();
 
@@ -55,6 +56,33 @@ test('models in the runtime window table default to 1M and keep entries stored u
   assert.equal(modelThreshold({ model_rotation_thresholds: { claude: { 'claude-opus-4-6': 60 } } }, { runtime: 'claude', context: contexts.claude,
     model: 'claude-opus-4-6', contextWindow: 1000000, launchConfig: { runtime: 'claude', mode: 'override', model: 'claude-opus-4-6[1m]' } }), 20,
     'a model outside the table keeps its window variants apart');
+});
+
+test('Antigravity settings and session samples use the same rotation policy', () => {
+  const context = contexts.agy;
+  const settings = { runtime: 'agy', context, model: 'claude-opus-5-5' };
+  const session = { ...settings, ...context.usageFacts({
+    model: { id: 'Claude Opus 5.5 (High)', effort: 'high' },
+    context_window: { context_window_size: 1_000_000, used_percentage: 25 },
+  }), launchConfig: { runtime: 'agy', mode: 'override', model: settings.model } };
+
+  for (const options of [settings, session]) {
+    assert.equal(modelThreshold({}, options), 20);
+    for (const value of [42, 75]) {
+      const config = { model_rotation_thresholds: { agy: { [settings.model]: value } } };
+      assert.equal(modelThreshold(config, options), value);
+    }
+  }
+  assert.equal(modelThreshold({}, { ...settings, model: 'unlisted-model' }), 75);
+});
+
+test('custom Antigravity Orchestrator uses its launch preset window before the first sample', () => {
+  const model = encodeOrchestrator(['gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+  assert.ok(model);
+  const options = { runtime: 'agy', context: contexts.agy, model };
+  assert.equal(modelThreshold({}, options), 20);
+  const config = { model_rotation_thresholds: { agy: { [orchestratorPreset]: 42 } } };
+  assert.equal(modelThreshold(config, options), 20);
 });
 
 test('migration leaves absent or invalid legacy thresholds implicit instead of storing policy defaults', async t => {

@@ -2,8 +2,21 @@ import path from 'node:path';
 import { readJsonSample } from '../../session-usage-reader.js';
 import { UNSUPPORTED } from '../contract.js';
 import { modelConfig, observedModelId, splitModel } from './models.js';
+import { decodeOrchestrator, orchestratorPreset } from './orchestrator.js';
 import { normalizeQuotaBuckets } from './usage.js';
 
+// Context windows reported by the Antigravity 1.5.25 status line.
+const modelWindows = new Map([
+  ['claude-opus-5-5', 1_000_000],
+  ['claude-sonnet-5-5', 1_000_000],
+  ['gemini-4-neon', 1_048_576],
+  ['gemini-4-carbon', 1_048_576],
+  ['gemini-4-hydrogen', 1_048_576],
+  ['gemini-pro-orchestrator-neon', 1_048_576],
+  ['gemini-pro-orchestrator', 1_048_576],
+  ['gemini-pro-orchestrator-argon', 1_048_576],
+]);
+const standardModelId = model => splitModel(observedModelId(model)).model;
 const positive = value => Number.isFinite(value) && value > 0 ? value : null;
 const defined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
 
@@ -18,10 +31,17 @@ export const context = Object.freeze({
     effort: value?.model?.effort,
     version: value?.version ?? value?.cliVersion,
   }),
-  contextWindowFor: () => null,
+  contextWindowFor: model => {
+    try {
+      if (decodeOrchestrator(model)) return modelWindows.get(orchestratorPreset);
+    } catch {
+      return null;
+    }
+    return modelWindows.get(standardModelId(model)) ?? null;
+  },
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({
-    key: model => splitModel(observedModelId(model)).model,
+    key: standardModelId,
     alias: () => null,
     isAlias: () => false,
   }),
