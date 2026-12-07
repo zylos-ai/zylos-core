@@ -1,3 +1,4 @@
+import { UNSUPPORTED } from '../runtime/contract.js';
 import { describeSessionModel, getDashboardRuntime } from '../runtime/index.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -70,7 +71,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       let model = change.model;
       if (!change.reset && model && typeof model === 'object') {
         const editor = (await getDashboardRuntime(change.runtime).catch(() => null))?.modelCatalog?.sessionModel;
-        model = editor?.encode(model);
+        if (editor && editor !== UNSUPPORTED) model = editor.encode(model);
       }
       if (typeof change.runtime !== 'string' || !change.runtime || (!change.reset &&
           (typeof model !== 'string' || !model.trim() || typeof change.effort !== 'string' || !change.effort.trim()))) {

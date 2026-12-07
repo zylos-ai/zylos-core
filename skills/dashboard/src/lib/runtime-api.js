@@ -1,3 +1,4 @@
+import { UNSUPPORTED } from './runtime/contract.js';
 import { getDashboardRuntime } from './runtime/index.js';
 import { getActionsMeta, getRuntimeOptions } from './actions.js';
 import { sendJson } from './http.js';
@@ -34,12 +35,12 @@ export async function handleRuntimeOptions(url, res, { activeRuntime, zylosConfi
   }
   const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
   let session_model;
-  if (editor) {
+  if (editor && editor !== UNSUPPORTED) {
     const { id, label, effort } = editor;
     session_model = { id, label, effort };
   }
   if (url.searchParams.get('session_model_choices') === '1') {
-    if (editor) {
+    if (editor && editor !== UNSUPPORTED) {
       try { session_model.roles = await editor.choices(zylosConfig.zylosDir); }
       catch { session_model.error = 'catalog_unavailable'; }
     }

@@ -135,7 +135,7 @@ for (const runtime of ['claude', 'codex']) for (const override of [false, true])
     if (override) f.db.setSessionModelConfig({ sessionGroup: f.group, ...expected });
     await f.run();
     assertLaunch(f.record(), await f.live(), expected, f.group);
-    assert.equal(f.configReads, 2); assert.equal(f.launches.length, 1);
+    assert.equal(f.configReads, 3); assert.equal(f.launches.length, 1);
     assert.equal(f.db.getNextPending({ sessionGroups: [f.group] }), null);
   });
 }

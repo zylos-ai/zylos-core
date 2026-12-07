@@ -29,5 +29,6 @@ export function getDashboardRuntime(id) {
 export async function describeSessionModel(runtime, model) {
   if (!runtime || typeof model !== 'string') return null;
   const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
-  return editor?.describe(model) ?? null;
+  if (!editor || editor === UNSUPPORTED) return null;
+  return editor.describe(model) ?? null;
 }
