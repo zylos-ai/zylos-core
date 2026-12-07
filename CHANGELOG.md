@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-08
+
+Antigravity gains a bundled Dashboard model catalog, custom per-session Orchestrator model
+selection, and observed context-window rotation defaults with API pricing. Dashboard renders
+external inbound messages cleanly in previews and history, and configured group starts can set
+runtime, model, effort and eviction exemption together.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container. The runtime image is unchanged.
+- C4 migrates `comm-bridge/c4.db` from schema v6 to v7 to persist capacity-eviction exemption on
+  `run_endings` (#1825). Existing rows default to non-exempt. To return to 1.0.4 after migration,
+  restore the pre-upgrade C4 database together with the 1.0.4 installation.
+
+### Added
+- **Antigravity bundled model catalog and pricing.** Dashboard serves the Antigravity model catalog
+  bundled with the Core adapter (#1819) and prices Antigravity usage using official API rates (#1815).
+- **Custom Antigravity Orchestrator session models.** Dashboard group settings let each conversation
+  choose Planner and Executor models and reasoning effort independently, validated against the
+  account's advertised variants (#1820).
+- **Configured group starts and eviction exemption.** Synchronous `zylos group start` and the
+  asynchronous Dashboard start action accept optional runtime, model and effort, committing overrides
+  and the start marker atomically, and persist capacity-eviction exemption until slot acquisition (#1825).
+
+### Changed
+- **External inbound message previews and display.** Dashboard conversation, message and quote
+  previews reuse C4's `previewMessage` (#1824), and the Dashboard message API projects readable
+  external inbound display text on the server with an expandable raw view (#1826).
+
+### Fixed
+- **Antigravity initial rotation defaults.** Context-window rotation defaults use observed model
+  windows from first selection, including custom Orchestrator presets (#1815).
+- **Dashboard runtime adapter contract.** Claude and Codex adapters explicitly declare unsupported
+  model-catalog capabilities (`loadForSave`, `sessionModel`), and shared callers guard against
+  `UNSUPPORTED` (#1828).
+
 ## [1.0.4] - 2026-12-07
 
 Dashboard can install and configure Antigravity, show its usage and conversation history, and
