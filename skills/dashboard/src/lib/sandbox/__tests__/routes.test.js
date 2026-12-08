@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+import { AuthGate } from '../../auth.js';
+import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
+import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
+import { createSandboxRoutes } from '../routes.js';
+import { createGatewayClient } from '../gateway.js';
+import { launchHash, sandboxPaths } from '../files.js';
+
+const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
+const COOKIE = 'c'.repeat(64);
+const TOKENS = { read: 'r', admin: 'a', custom: 'x' };
+const bearer = scope => ({ authorization: `Bearer zylos_st_${TOKENS[scope].repeat(64)}` });
+const owner = { cookie: `__Secure-zylos_dashboard_session=${COOKIE}`, 'sec-fetch-site': 'same-origin' };
+
+const ROUTES = [
+  ['GET', '/api/sandbox/support'], ['GET', '/api/sandbox/components'], ['GET', '/api/sandbox/components/pages'],
+  ['PUT', '/api/sandbox/components/pages'], ['POST', '/api/sandbox/components/pages/restart'],
+  ['POST', '/api/sandbox/reload'], ['POST', '/api/sandbox/gateway/restart'], ['GET', '/api/sandbox/denied'],
+  ['POST', '/api/sandbox/denied/d1/grant'],
+];
+
+function request(method, pathname, headers, body) {
+  const payload = body === undefined ? (method === 'PUT' ? defaultProfile('pages') : method === 'POST' ? {} : null) : body;
+  const req = Readable.from(payload === null ? [] : [Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload))]);
+  return Object.assign(req, { method, url: pathname, headers: { host: 'dash.test', ...headers } });
+}
+
+function response() {
+  return { status: null, body: null, setHeader() {}, getHeader() {}, writeHead(status) { this.status = status; },
+    end(text) { this.body = text ? JSON.parse(text) : null; } };
+}
+
+/**
+ * The real AuthGate in front of the real sandbox routes, over a temporary zylos directory. The gateway client is the
+ * real one with its socket request and PM2 status replaced; Core's validator, the probe and PM2 restarts are stubs.
+ */
+function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { ok: true } }, pm2Status = async () => 'online',
+  coreValidate = () => {}, skill = { lifecycle: { service: { name: 'zylos-pages' } } } } = {}) {
+  const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-routes-'));
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(zylosDir, '.zylos'));
+  fs.writeFileSync(path.join(zylosDir, '.zylos', 'components.json'), JSON.stringify({
+    pages: { version: '0.19.0', repo: 'zylos-ai/zylos-pages' }, telegram: { version: '1.0.0' },
+  }));
+
+  const now = Date.now();
+  const scopes = { read: 'read', admin: 'admin', custom: API_KEY_PERMISSIONS.join(',') };
+  const sessions = new Map(Object.entries(TOKENS).map(([name, letter]) => [sha256(`zylos_st_${letter.repeat(64)}`),
+    { api_key_id: 1, scope: scopes[name], key_scope: scopes[name], expires_at: now + 60_000, key_revoked_at: null }]));
+  const gate = new AuthGate({ auth: { password: 'scrypt:fixture' } }, {
+    getSession: hash => (hash === sha256(COOKIE) ? { created_at: now, last_activity_at: now, remember: 0 } : null),
+    touchSession() {}, deleteSession() {},
+    getApiSession: hash => sessions.get(hash) ?? null,
+    cleanupSessions() {}, cleanupExpiredApiSessions() {},
+  });
+  t.after(() => clearInterval(gate._cleanupTimer));
+
+  const calls = { reload: [], restarts: [], gatewayRestarts: 0, probes: 0, validated: 0 };
+  const gateway = createGatewayClient({
+    socketPath: sandboxPaths(zylosDir).adminSocket,
+    request: async (socketPath, { path: route, body }) => {
+      if (route === '/admin/health') return { kind: 'response', status: 200, body: { ok: true } };
+      calls.reload.push(body);
+      return typeof gatewayAnswer === 'function' ? gatewayAnswer(body) : gatewayAnswer;
+    },
+    processStatus: pm2Status,
+    restartProcess: async () => { calls.gatewayRestarts += 1; },
+  });
+  const handler = createSandboxRoutes({
+    auth: gate, zylosDir, home: '/home/owner', log: () => {}, gateway,
+    loadCore: async () => ({ parseSkillMd: () => ({ frontmatter: skill }) }),
+    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
+    probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
+    restartService: async name => { calls.restarts.push(name); },
+    liveRun: () => false,
+  });
+  const serve = async req => {
+    const res = response(), url = new URL(req.url, 'http://dash.test');
+    if (!(await gate.handle(req, res, url))) assert.equal(await handler(req, res, url), true, req.url);
+    return res;
+  };
+  const profileFile = name => path.join(zylosDir, 'sandbox', 'profiles', 'components', `${name}.json`);
+  const readSaved = name => JSON.parse(fs.readFileSync(profileFile(name), 'utf8'));
+  const writeDenied = entries => {
+    fs.mkdirSync(path.join(zylosDir, 'sandbox'), { recursive: true });
+    fs.writeFileSync(path.join(zylosDir, 'sandbox', 'denied.json'), JSON.stringify({ schemaVersion: 1, entries }));
+  };
+  const work = () => calls.reload.length + calls.restarts.length + calls.gatewayRestarts + calls.probes + calls.validated;
+  return { serve, calls, zylosDir, profileFile, readSaved, writeDenied, work };
+}
+
+const enabled = (changes = {}) => ({ ...defaultProfile('pages'), enabled: true, ...changes });
+
+test('the owner password session reaches every sandbox route', async t => {
+  const { serve, writeDenied } = harness(t);
+  writeDenied([{ id: 'd1', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+    reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 }]);
+  assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()))).status, 200);
+  for (const [method, pathname] of ROUTES) {
+    const res = await serve(request(method, pathname, owner));
+    assert.ok(![401, 403].includes(res.status), `${method} ${pathname} answered ${res.status}`);
+  }
+});
+
+test('every API key, admin included, is refused on every sandbox route before any work', async t => {
+  const { serve, work, profileFile } = harness(t);
+  for (const scope of ['read', 'admin', 'custom']) {
+    for (const [method, pathname] of [...ROUTES, ['GET', '/api/sandbox/unknown'], ['DELETE', '/api/sandbox/components/pages']]) {
+      const res = await serve(request(method, pathname, bearer(scope)));
+      assert.equal(res.status, 403, `${scope} ${method} ${pathname}`);
+      assert.equal(res.body.error.code, 'insufficient_scope');
+    }
+  }
+  assert.equal(work(), 0);
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+});
+
+test('no session is 401, and owner writes from another site are refused', async t => {
+  const { serve, work } = harness(t);
+  assert.equal((await serve(request('GET', '/api/sandbox/support', {}))).status, 401);
+  const crossSite = await serve(request('PUT', '/api/sandbox/components/pages',
+    { ...owner, 'sec-fetch-site': 'cross-site' }, enabled()));
+  assert.equal(crossSite.status, 403);
+  assert.equal(crossSite.body.error.code, 'same_origin_required');
+  assert.equal(work(), 0);
+});
+
+test('a valid profile is written and reloaded for its component', async t => {
+  const { serve, calls, readSaved } = harness(t);
+  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.equal(res.body.effect, 'restart_required');
+  assert.deepEqual(res.body.changes.boundary, ['enabled']);
+  assert.equal(res.body.isolation.state, 'pending_restart');
+  assert.deepEqual(readSaved('pages'), enabled());
+  assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
+  assert.equal(calls.validated, 1);
+
+  const channelOnly = await serve(request('PUT', '/api/sandbox/components/pages', owner,
+    enabled({ network: { allowDomains: ['api.example.com'] } })));
+  assert.equal(channelOnly.body.effect, 'immediate');
+  assert.deepEqual(channelOnly.body.changes, { channel: ['network'], boundary: [] });
+});
+
+test('unknown fields and raw bwrap arguments are refused with 400 and nothing is written', async t => {
+  const { serve, calls, profileFile } = harness(t);
+  for (const body of [
+    { ...enabled(), bwrapArgs: ['--bind', '/', '/'] },
+    enabled({ mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false, args: ['--bind'] } }),
+    enabled({ dashboardApi: [{ action: 'instance.read' }, { action: 'keys.write' }] }),
+    enabled({ dashboardApi: [{ action: 'groups.read' }] }),
+    enabled({ dashboardApi: [{ action: 'stream.read' }] }),
+    { ...enabled(), name: 'telegram' },
+  ]) {
+    const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, body));
+    assert.equal(res.status, 400, JSON.stringify(body));
+    assert.equal(res.body.error.code, 'invalid_profile');
+  }
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+  assert.equal(calls.reload.length + calls.validated, 0);
+});
+
+test('Core validation decides the rest, and a Core without the sandbox refuses the write', async t => {
+  const refused = harness(t, { coreValidate: () => { throw Object.assign(new Error('Invalid component sandbox field mount path /'), { code: 'INVALID_SANDBOX_PROFILE' }); } });
+  const res = await refused.serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  assert.equal(res.status, 400);
+  assert.equal(res.body.error.reason, 'INVALID_SANDBOX_PROFILE');
+  assert.equal(fs.existsSync(refused.profileFile('pages')), false);
+
+  const missing = harness(t, { coreValidate: () => { throw Object.assign(new Error('none'), { code: 'sandbox_core_unavailable' }); } });
+  const unavailable = await missing.serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.body.error.code, 'sandbox_core_unavailable');
+  assert.equal(fs.existsSync(missing.profileFile('pages')), false);
+  assert.equal(missing.calls.reload.length, 0);
+});
+
+test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {
+  const cases = [
+    ['gateway answered with a failure', { gatewayAnswer: { kind: 'response', status: 500, body: { error: 'apply_failed', reason: 'GATEWAY_APPLY_FAILED', message: 'bad rule' } } }, 'GATEWAY_APPLY_FAILED'],
+    ['gateway answered non-2xx without a reason', { gatewayAnswer: { kind: 'response', status: 422, body: null } }, 'GATEWAY_APPLY_FAILED'],
+    ['socket refused and PM2 shows the gateway stopped', { gatewayAnswer: { kind: 'refused', code: 'ECONNREFUSED' }, pm2Status: async () => 'stopped' }, 'GATEWAY_UNREACHABLE'],
+    ['socket missing and the gateway is not in PM2', { gatewayAnswer: { kind: 'refused', code: 'ENOENT' }, pm2Status: async () => null }, 'GATEWAY_UNREACHABLE'],
+    ['socket refused but PM2 still shows it online', { gatewayAnswer: { kind: 'refused', code: 'ECONNREFUSED' }, pm2Status: async () => 'online' }, 'GATEWAY_RELOAD_TIMEOUT'],
+    ['socket refused and PM2 cannot be asked', { gatewayAnswer: { kind: 'refused', code: 'ENOENT' }, pm2Status: async () => { throw new Error('pm2 down'); } }, 'GATEWAY_RELOAD_TIMEOUT'],
+    ['request timed out', { gatewayAnswer: { kind: 'timeout' } }, 'GATEWAY_RELOAD_TIMEOUT'],
+    ['connection broke mid-request', { gatewayAnswer: { kind: 'broken', code: 'ECONNRESET' } }, 'GATEWAY_RELOAD_TIMEOUT'],
+  ];
+  for (const [label, options, reason] of cases) {
+    const { serve, readSaved } = harness(t, options);
+    const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+    assert.equal(res.status, 503, label);
+    assert.equal(res.body.error.code, 'GATEWAY_RELOAD_FAILED', label);
+    assert.equal(res.body.error.reason, reason, label);
+    assert.equal(res.body.error.saved, true, label);
+    assert.deepEqual(readSaved('pages'), enabled(), label);
+
+    const retry = await serve(request('POST', '/api/sandbox/reload', owner, { source: 'component:pages' }));
+    assert.equal(retry.status, 503, label);
+    assert.equal(retry.body.error.reason, reason, label);
+  }
+});
+
+test('reload accepts only an installed component as its source', async t => {
+  const { serve, calls } = harness(t);
+  assert.equal((await serve(request('POST', '/api/sandbox/reload', owner, {}))).status, 200);
+  assert.equal((await serve(request('POST', '/api/sandbox/reload', owner, { source: 'component:pages' }))).status, 200);
+  for (const source of ['component:nope', 'pages', 'component:../x']) {
+    assert.equal((await serve(request('POST', '/api/sandbox/reload', owner, { source }))).status, 400, source);
+  }
+  assert.equal((await serve(request('POST', '/api/sandbox/reload', owner, { source: 'component:pages', force: true }))).status, 400);
+  assert.deepEqual(calls.reload, [{}, { source: 'component:pages' }]);
+});
+
+test('a missing denied.json is an empty list', async t => {
+  const { serve } = harness(t);
+  const res = await serve(request('GET', '/api/sandbox/denied', owner));
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { items: [], count: 0 });
+});
+
+test('denied entries are listed exactly as the gateway wrote them', async t => {
+  const { serve, writeDenied } = harness(t);
+  writeDenied([
+    { id: 'old', source: 'component:pages', action: 'network.connect', target: 'a.example.com', reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true, firstSeen: '2026-12-08T01:00:00Z', lastSeen: '2026-12-08T01:00:00Z', count: 1 },
+    { id: 'new', source: 'component:pages', action: 'mount.read', target: '/home/owner/.ssh', reasonCode: 'FIXED_BOUNDARY', grantable: false, firstSeen: '2026-12-08T01:00:00Z', lastSeen: '2026-12-08T02:00:00Z', count: 7 },
+  ]);
+  const res = await serve(request('GET', '/api/sandbox/denied', owner));
+  assert.deepEqual(res.body.items.map(item => [item.id, item.grantable, item.count]), [['new', false, 7], ['old', true, 1]]);
+});
+
+test('a fixed-boundary refusal cannot be granted and leaves the profile alone', async t => {
+  const { serve, calls, readSaved, writeDenied } = harness(t);
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  calls.reload.length = 0;
+  writeDenied([{ id: 'fixed', source: 'component:pages', action: 'dashboard.api', target: 'POST /api/keys', reasonCode: 'API_NOT_ALLOWED', grantable: false, firstSeen: 'a', lastSeen: 'b', count: 3 }]);
+  const res = await serve(request('POST', '/api/sandbox/denied/fixed/grant', owner));
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error.code, 'not_grantable');
+  assert.deepEqual(readSaved('pages'), enabled());
+  assert.equal(calls.reload.length, 0);
+});
+
+test('a grantable domain refusal is written into the profile and reloaded', async t => {
+  const { serve, calls, readSaved, writeDenied } = harness(t);
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  calls.reload.length = 0;
+  writeDenied([{ id: 'dom', source: 'component:pages', action: 'network.connect', target: 'api.example.com', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 2 }]);
+  const res = await serve(request('POST', '/api/sandbox/denied/dom/grant', owner));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.effect, 'immediate');
+  assert.deepEqual(readSaved('pages').network.allowDomains, ['api.example.com']);
+  assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
+});
+
+test('a refused Dashboard API read is granted through the phase 1 route table, scoped to the own channel', async t => {
+  const { serve, calls, readSaved, writeDenied } = harness(t);
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  calls.reload.length = 0;
+  writeDenied([
+    { id: 'usage', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/usage/series', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'group', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/groups/telegram/runs', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+  ]);
+  const usage = await serve(request('POST', '/api/sandbox/denied/usage/grant', owner));
+  assert.equal(usage.status, 200);
+  assert.deepEqual(usage.body.granted, { id: 'usage', field: 'dashboardApi', value: { action: 'usage.read' } });
+  const group = await serve(request('POST', '/api/sandbox/denied/group/grant', owner));
+  assert.equal(group.status, 200);
+  assert.deepEqual(readSaved('pages').dashboardApi,
+    [{ action: 'instance.read' }, { action: 'usage.read' }, { action: 'groups.read', scope: { channel: 'pages' } }]);
+  assert.deepEqual(calls.reload, [{ source: 'component:pages' }, { source: 'component:pages' }]);
+});
+
+test('grants that do not map to a profile rule, or name another component, are refused', async t => {
+  const { serve, writeDenied, readSaved } = harness(t);
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  writeDenied([
+    { id: 'tier3', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/keys', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'messages', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/groups/telegram/messages', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'write', source: 'component:pages', action: 'dashboard.api', target: 'POST /api/groups', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'port', source: 'component:pages', action: 'network.connect', target: 'api.example.com:443', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'send', source: 'component:pages', action: 'messaging.send', target: 'telegram', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'control', source: 'component:pages', action: 'control.action', target: 'groups.restart', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'odd', source: 'component:pages', action: 'mount.write', target: '/srv', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+    { id: 'other', source: 'component:ghost', action: 'network.connect', target: 'x.example.com', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
+  ]);
+  for (const id of ['tier3', 'messages', 'write', 'port', 'send', 'control', 'odd']) {
+    const res = await serve(request('POST', `/api/sandbox/denied/${id}/grant`, owner));
+    assert.equal(res.status, 400, id);
+    assert.equal(res.body.error.code, 'grant_unsupported', id);
+  }
+  assert.equal((await serve(request('POST', '/api/sandbox/denied/other/grant', owner))).status, 404);
+  assert.equal((await serve(request('POST', '/api/sandbox/denied/missing/grant', owner))).status, 404);
+  assert.deepEqual(readSaved('pages'), enabled());
+});
+
+test('detail shows the saved profile, the SKILL.md request preview and the run state', async t => {
+  const { serve, zylosDir } = harness(t, { skill: { lifecycle: { service: { name: 'zylos-pages' } },
+    sandbox: { env: ['PAGES_TOKEN'], domains: ['API.example.com'], public_web: true,
+      dashboard_api: [{ action: 'instance.read' }, { action: 'groups.read', scope: 'own_channel' }, { action: 'keys.write' }] } } });
+  const before = await serve(request('GET', '/api/sandbox/components/pages', owner));
+  assert.equal(before.status, 200);
+  assert.equal(before.body.profile, null);
+  assert.equal(before.body.isolation.state, 'unisolated');
+  assert.deepEqual(before.body.preview.profile.dashboardApi, [{ action: 'instance.read' }]);
+  assert.deepEqual(before.body.preview.requested, { env: ['PAGES_TOKEN'], domains: ['api.example.com'], publicWeb: true,
+    dashboardApi: [{ action: 'groups.read', scope: { channel: 'pages' } }] });
+  assert.equal(before.body.paths.root, zylosDir);
+
+  fs.mkdirSync(path.join(zylosDir, 'sandbox', 'run'), { recursive: true });
+  fs.writeFileSync(path.join(zylosDir, 'sandbox', 'run', 'r1.json'), JSON.stringify({ id: 'r1', kind: 'component',
+    target: 'component:pages', state: 'failed', startedAt: '2026-12-08T01:00:00Z', lastError: 'bwrap: setting up uid map: Permission denied',
+    profileHash: launchHash(enabled()) }));
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  const after = await serve(request('GET', '/api/sandbox/components/pages', owner));
+  assert.equal(after.body.isolation.state, 'blocked');
+  assert.match(after.body.isolation.lastError, /uid map/);
+  const list = await serve(request('GET', '/api/sandbox/components', owner));
+  assert.deepEqual(list.body.items.map(item => [item.name, item.state]), [['pages', 'blocked'], ['telegram', 'unisolated']]);
+});
+
+test('restart restarts only the component service; unknown components and components without one are refused', async t => {
+  const { serve, calls } = harness(t);
+  const res = await serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls.restarts, ['zylos-pages']);
+  assert.equal((await serve(request('POST', '/api/sandbox/components/ghost/restart', owner))).status, 404);
+  const none = harness(t, { skill: {} });
+  assert.equal((await none.serve(request('POST', '/api/sandbox/components/pages/restart', owner))).status, 409);
+  assert.deepEqual(none.calls.restarts, []);
+});
+
+test('gateway restart waits for the admin socket health check', async t => {
+  const { serve, calls } = harness(t);
+  const res = await serve(request('POST', '/api/sandbox/gateway/restart', owner));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ready, true);
+  assert.equal(calls.gatewayRestarts, 1);
+});

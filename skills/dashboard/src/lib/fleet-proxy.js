@@ -1,4 +1,5 @@
 import { isCustomScope } from './api-key-scope.js';
+import { isSandboxPath } from './sandbox/routes.js';
 import { isConversationApiPath, isRetiredConversationApiPath } from './api-routes.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { SESSION_HOST_CHANNELS_PATH, SESSION_HOST_PATH } from './session-host-routes.js';
@@ -137,8 +138,9 @@ function observerLeaseId(req, suffix) {
 }
 
 function isLocalOnlyEndpoint(suffix, method) {
+  // A sandbox control plane takes only its own machine's password session, never a relayed key.
   return suffix === CHAT_SETTINGS_PATH && method !== 'GET' || suffix === '/api/fleet/agents' ||
-    suffix.startsWith('/api/fleet/agents/') || suffix === '/api/instance/name';
+    suffix.startsWith('/api/fleet/agents/') || suffix === '/api/instance/name' || isSandboxPath(suffix);
 }
 
 function normalizeProxySuffix(suffix) {

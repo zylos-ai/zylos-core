@@ -26,7 +26,7 @@ Fleet views load the local module through `/fleet/:name/_assets/runtime-descript
 - **Read**: an authenticated browser session or an API session with `read` or `admin` scope. An API key must first be exchanged for an API session through the existing authentication API.
 - **Admin**: an authenticated administrator. Browser-cookie writes also require a same-origin request. Read-scope API sessions cannot write or read conversation content, attachments or full terminal history.
 - **Local owner**: an administrator logged in with the local password cookie.
-- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, and writes to `/api/settings/chat`. Direct requests follow each route's own access rules.
+- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, writes to `/api/settings/chat`, and everything under `/api/sandbox`. Direct requests follow each route's own access rules.
 
 ### API key scopes
 
@@ -52,7 +52,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
 
-Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
+Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox` (no API key can), deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
 The scope is stored as `read`, `admin`, or the permission names deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). The same string is used by the API, the `api-key.js` CLI and `GET /api/keys`. Every request is judged by the key's current scope: after a change, the next request with an existing token follows it, and open pushes, terminal leases and streams that no longer hold their permission are closed at their next check.
 
@@ -722,6 +722,57 @@ A child command that fails answers with a fixed code and sentence; its own outpu
 | `POST /api/components/:name/uninstall` | JSON `{purge?:boolean,confirmName?:string}`. Purging requires `purge:true` and `confirmName` equal to `:name`; otherwise nothing is queued. The server re-runs the uninstall preview and refuses while dependents exist. The instruction keeps the data directory (`zylos uninstall :name --yes --json` without `--purge`) unless purging was confirmed (`--purge`), and always says never to use `--force` and to stop and report if another component depends on it. Returns `{ok:true,controlId,sessionGroup}`. | 400 `confirm_name_mismatch`, `invalid_request`; 404 `unknown_component`; 409 `component_has_dependents` (with `dependents`); 502 `uninstall_preview_failed`; C4 failures as in `POST /api/groups/naming-prompt`. Example body: `{"purge":true,"confirmName":"telegram"}`. |
 | `GET /api/skills` | Every directory under `~/zylos/.claude/skills`: `{items,nextCursor:null,counts:{core,component,custom,invalid}}`. Items: `{name,group,component,summary,description,version,path}`. `group` is `core` (same name as a skill shipped in the installed zylos-core package's `skills/`), `component` (the `skillDir` of a registered component, named in `component`), `custom` (any other directory with SKILL.md) or `invalid` (no SKILL.md). Ordered by group, then name. | Example: `GET /api/skills`. |
 
+## Component Sandbox
+
+**Access (every route here):** Local owner only — the local password session. Every API key is refused, admin included: read keys at the read boundary and admin and custom keys here, all with 403 `insufficient_scope` (`required:"owner_session"` from this gate). A key that could change sandbox profiles could let a sandboxed component grant itself a way out. Writes also require a same-origin request (403 `same_origin_required`). The routes are Local only: `/fleet/:name/api/sandbox/...` returns 403 `local_endpoint_not_proxyable`. An unknown path under `/api/sandbox/` returns 404 `not_found`; a known path with another method returns 405 `method_not_allowed`.
+
+The Dashboard reads and writes files under `~/zylos/sandbox/` in the format of Core's component sandbox contract: it writes only component profiles (`profiles/components/<name>.json`, atomically, mode 0600, directories 0700), and only reads run records (`run/*.json`, written by Core's runner) and `denied.json` (written by `sandbox-gateway`). It never writes or clears `denied.json`: after a profile change the gateway drops the entries it no longer refuses. Profiles are checked twice, by the contract checks shared with the page (`public/js/wb/sandbox-profile.js`) and by Core's own `validateComponentProfile`; when the installed Core has no sandbox module, every profile write returns 503 `sandbox_core_unavailable`. `:name` must be a component registered in `components.json` (404 `unknown_component` otherwise).
+
+**Isolation state.** `isolation` is `{state,lastError,run}` and comes from the run records, never from the profile alone. `run` is `{id,state,startedAt,live}` for the live run (or the newest one) or null. A run is live when its record is from this boot and its runner PID still has the recorded start time. `state` is:
+
+| State | Meaning |
+|---|---|
+| `unisolated` | No live sandbox, and the profile does not ask for one. |
+| `sandboxed` | A live sandbox whose `profileHash` equals the current profile's launch hash. |
+| `pending_restart` | A live sandbox started with an older launch boundary, a live sandbox the profile no longer wants, or an assigned component that has not yet started in a sandbox. |
+| `blocked` | The newest run failed to start and the profile still asks for a sandbox; `lastError` is the runner's reason. |
+| `unknown` | The run records or the profile could not be read. |
+
+The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON scalars, SHA-256) over the launch boundary `{enabled,mount,env,publicWeb,hooks}`. Changing only network, Dashboard API, messaging, control or auto-upgrade rules takes effect through the gateway without a restart.
+
+**Gateway reload.** Profile writes ask `sandbox-gateway` to apply the change over its admin socket (`~/zylos/sandbox/admin.sock`, `POST /admin/reload` with `{source?}`, up to 10 s). A failed reload returns 503 `GATEWAY_RELOAD_FAILED` with `reason`; the profile stays written (`saved:true`):
+
+| `reason` | When |
+|---|---|
+| `GATEWAY_APPLY_FAILED` | The gateway answered with a non-2xx status: it applied nothing. Its `{status,error,message}` is returned as `gateway`. A gateway answer naming one of these three reasons is passed through. |
+| `GATEWAY_UNREACHABLE` | The socket was missing or refused the connection and PM2 confirms `sandbox-gateway` is not online. |
+| `GATEWAY_RELOAD_TIMEOUT` | Anything less certain: a timeout, a connection that broke mid-request, or a refused connection while PM2 still reports the gateway online or cannot be asked. Old grants and long-lived connections may still be in force. |
+
+| Endpoint | Purpose and response | Failures / example |
+|---|---|---|
+| `GET /api/sandbox/support` | Runs Core's support probe (up to 15 s): `{status:"supported",code:null,executable,repair:null,checkedAt}`, `{status:"unsupported",code,repair,exitCode,stderr,checkedAt}` (`code` is the probe code, for example `APPARMOR_BLOCKED`; `repair` is Core's repair text) or `{status:"unavailable",code:"CORE_UNAVAILABLE",repair:null,checkedAt}` when Core has no sandbox. | 502 `probe_failed`. Example: `GET /api/sandbox/support`. |
+| `GET /api/sandbox/components` | Every registered component, sorted by name: `{items:[{name,enabled,state,lastError}]}`. `enabled` is the profile's value, false without a profile, or null when the profile cannot be read (`state` is then `unknown`). One request fills the isolation column of the component list. | 503 `components_unreadable`. Example: `GET /api/sandbox/components`. |
+| `GET /api/sandbox/components/:name` | `{name,profile,preview:{profile,requested},isolation,paths:{root,home}}`. `profile` is the saved profile or null; `preview.profile` is the default profile for a first assignment; `preview.requested` lists the Dashboard API grants the component's SKILL.md `sandbox:` block asks for (`dashboard_api` entries; `scope: own_channel` becomes `{channel:<name>}`). `paths` lets the page warn about sensitive mounts. | 404 `unknown_component`; 503 `profile_unreadable`, `components_unreadable`. Example: `GET /api/sandbox/components/pages`. |
+| `PUT /api/sandbox/components/:name` | Body: the whole profile (up to 64 KiB). Validates, writes, then reloads the gateway for `component:<name>`. Returns `{ok:true,profile,changes:{channel,boundary},effect,isolation}`; `changes` lists the changed top-level fields, `effect` is `immediate` when only gateway rules changed and `restart_required` when the launch boundary changed. Unassigning is `enabled:false` here, then a restart. | 400 `invalid_profile` (`field`, `reason`), `invalid_request`; 404 `unknown_component`; 413 `payload_too_large`; 503 `sandbox_core_unavailable`, `profile_unreadable`, `GATEWAY_RELOAD_FAILED` (with the saved `profile`, `changes`, `effect`, `isolation`). Example body: the profile from the detail response with `"enabled":true`. |
+| `POST /api/sandbox/components/:name/restart` | No body. Restarts the PM2 service named by SKILL.md `lifecycle.service.name`, so the component starts with its current launch boundary. Returns `{ok:true,service,isolation}`. | 404 `unknown_component`; 409 `no_service`; 502 `restart_failed`. Example: `POST /api/sandbox/components/pages/restart`. |
+| `POST /api/sandbox/reload` | Optional JSON `{source}`, where `source` is `component:<registered name>`; an empty body reloads everything. Returns `{ok:true}`. Used after a failed reload ("Apply again"). | 400 `invalid_request`; 503 `GATEWAY_RELOAD_FAILED`. Example body: `{"source":"component:pages"}`. |
+| `POST /api/sandbox/gateway/restart` | No body. Runs `pm2 restart sandbox-gateway` and waits up to 20 s for `GET /admin/health` on the admin socket to answer 200. Returns `{ok:true,ready:true}`. | 502 `restart_failed`; 503 `gateway_not_ready`. Example: `POST /api/sandbox/gateway/restart`. |
+| `GET /api/sandbox/denied` | The entries of `denied.json` as the gateway wrote them, newest `lastSeen` first: `{items,count}`. Items: `{id,source,action,target,reasonCode,grantable,firstSeen,lastSeen,count}`; missing fields are null, `count` is at least 1, and entries without `id`, `source`, `action` or `target` are skipped. A missing file is an empty list. | 503 `denied_unreadable` (including a file that is not `schemaVersion:1`). Example: `GET /api/sandbox/denied`. |
+| `POST /api/sandbox/denied/:id/grant` | No body. Adds the rule that would have allowed the denied request to its component's profile (table below), validates, writes and reloads as in `PUT`. Returns the `PUT` result plus `granted:{id,field,value}`. Grants and saves are serialized, so one cannot overwrite another. | 400 `grant_unsupported`, `invalid_profile`; 403 `not_grantable` (a fixed boundary); 404 `denied_entry_not_found`, `unknown_component`; 409 `no_profile`; 503 as in `PUT`. Example: `POST /api/sandbox/denied/d-7f3a/grant`. |
+
+**Grant mapping (phase 1).** Shared by the server and the page (`deniedGrant` in `public/js/wb/sandbox-profile.js`). `:name` is the component in the entry's `source` (`component:<name>`).
+
+| Denied `action` | `target` | Rule added |
+|---|---|---|
+| `network.connect` | A bare host, lowercased | `network.allowDomains` gets the host. A target with a port or a `*.` wildcard has no grant. |
+| `dashboard.api` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | `dashboardApi` `{action:"instance.read"}` |
+| `dashboard.api` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | `{action:"groups.read",scope:{channel:<name>}}` — the component's own channel only; sensitive, the page asks for a second confirmation. |
+| `dashboard.api` | `GET /api/schedules`, `/api/schedules/:id` | `{action:"schedules.read",scope:{channel:<name>}}` — sensitive, as above. |
+| `dashboard.api` | `GET /api/usage/summary`, `/api/usage/series` | `{action:"usage.read"}` |
+| `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
+| `dashboard.api` | Any other method or path (group messages, writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
+| `messaging.*`, `control.*` | — | None in phase 1: 400 `grant_unsupported`. |
+
 ## Memory
 
 Read-scope callers can list entries and read the backlog. File bodies and Git metadata require admin access. PUT requires admin and browser same origin. Paths are relative to the memory root; absolute paths, traversal, symlinks and unsupported text files are rejected.
@@ -991,6 +1042,7 @@ Example: `GET /api/stream` with `Accept: text/event-stream`.
 - Group config/actions/runs/backlog/deletion: adjacent Workbench modules.
 - Usage windows, attribution and pricing: [usage-api.js](../src/lib/workbench/usage-api.js), [cost-query.js](../src/lib/workbench/cost-query.js), [usage-series.js](../src/lib/workbench/usage-series.js).
 - Components and skills: [components-skills/routes.js](../src/lib/components-skills/routes.js), [catalog.js](../src/lib/components-skills/catalog.js), [instructions.js](../src/lib/components-skills/instructions.js).
+- Component sandbox: [sandbox/routes.js](../src/lib/sandbox/routes.js), [gateway.js](../src/lib/sandbox/gateway.js), [files.js](../src/lib/sandbox/files.js), [state.js](../src/lib/sandbox/state.js), shared profile rules [sandbox-profile.js](../public/js/wb/sandbox-profile.js).
 - Readiness and push: [readiness.js](../src/lib/readiness.js), [sse.js](../src/lib/sse.js), [chat/stream.js](../src/lib/chat/stream.js).
 
 Retired state/system/metric/Workbench group and usage paths are absent from the public API and return 404; callers must use the object APIs above. Fleet mixed-version reads do not fall back to retired state paths.

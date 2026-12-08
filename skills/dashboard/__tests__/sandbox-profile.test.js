@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dashboardApiRoute, deniedGrant } from '../public/js/wb/sandbox-profile.js';
+
+test('refused Dashboard API reads map to their phase 1 action', () => {
+  const cases = {
+    'GET /api/health': 'instance.read', 'GET /api/instance': 'instance.read', 'GET /api/instance/resources': 'instance.read',
+    'GET /api/groups': 'groups.read', 'GET /api/groups/counts': 'groups.read', 'GET /api/groups/activity': 'groups.read',
+    'GET /api/groups/telegram': 'groups.read', 'GET /api/groups/telegram/runs': 'groups.read',
+    'GET /api/groups/telegram/events': 'groups.read', 'GET /api/groups/telegram/backlog': 'groups.read',
+    'GET /api/groups/telegram/usage': 'groups.read',
+    'GET /api/usage/summary': 'usage.read', 'GET /api/usage/series': 'usage.read',
+    'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read',
+    'GET /api/stream': 'stream.read',
+  };
+  for (const [target, action] of Object.entries(cases)) assert.equal(dashboardApiRoute(target), action, target);
+});
+
+test('messages, writes, credentials and the sandbox itself have no grant', () => {
+  for (const target of ['GET /api/groups/telegram/messages', 'GET /api/groups/counts/runs', 'POST /api/groups',
+    'PUT /api/schedules/1', 'GET /api/sandbox/components', 'GET /api/keys', 'POST /api/auth/token', 'GET /api/usage',
+    'GET /api/instance/', 'GET /api/groups/../keys', 'get /api/health', 'GET  /api/health', 'GET api/health', '', null]) {
+    assert.equal(dashboardApiRoute(target), null, String(target));
+  }
+});
+
+test('denied entries turn into a profile rule only where phase 1 has one', () => {
+  const entry = (action, target) => ({ action, target, grantable: true });
+  assert.deepEqual(deniedGrant(entry('network.connect', 'API.Example.com'), 'pages'), { field: 'network.allowDomains', value: 'api.example.com' });
+  assert.equal(deniedGrant(entry('network.connect', 'api.example.com:443'), 'pages'), null);
+  assert.equal(deniedGrant(entry('network.connect', '*.example.com'), 'pages'), null);
+  assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/health'), 'pages'),
+    { field: 'dashboardApi', value: { action: 'instance.read' }, sensitive: false });
+  assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/schedules'), 'pages'),
+    { field: 'dashboardApi', value: { action: 'schedules.read', scope: { channel: 'pages' } }, sensitive: true });
+  assert.equal(deniedGrant(entry('dashboard.api', 'GET /api/schedules'), 'Bad Name'), null);
+  assert.equal(deniedGrant(entry('messaging.send', 'telegram'), 'pages'), null);
+  assert.equal(deniedGrant(entry('control.action', 'groups.restart'), 'pages'), null);
+});
