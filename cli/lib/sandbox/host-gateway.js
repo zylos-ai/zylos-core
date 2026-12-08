@@ -1,10 +1,12 @@
+import { isIP } from 'node:net';
 import { lstat, mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { allows, deniedGrant, denialFor, loadPolicy } from './policy.js';
+import { allows, deniedGrant, loadPolicy } from './policy.js';
 import { openDeniedStore } from './denied-store.js';
 import { dialPinnedAddress, parseAuthority, resolvePublicAddresses } from './egress.js';
 import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
+import { dashboardRequestDecision } from './dashboard-policy.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, requestTimeout, rpcError, tunnel } from './gateway-http.js';
 
@@ -22,11 +24,16 @@ const componentOf = record => record.target.slice('component:'.length);
 const respond = (socket, status) => {
   if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 };
-const validScope = scope => scope && Object.getPrototypeOf(scope) === Object.prototype &&
-  Object.keys(scope).length === 1 && typeof scope.channel === 'string' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(scope.channel);
-const isAllowed = (profile, grant) => allows(profile, grant) &&
-  (grant.key !== 'stream.read' || grant.source !== 'dashboardApi' ||
-    ['instance.read', 'groups.read'].every(key => allows(profile, { ...grant, key })));
+function streamGrants(profile, grant, component) {
+  if (grant?.key !== 'stream.read') return [];
+  return [
+    { source: 'dashboardApi', key: 'instance.read' },
+    { source: 'dashboardApi', key: 'groups.read', scope: { channel: component } },
+  ].filter(dependency => allows(profile, dependency));
+}
+
+const isAllowed = (profile, grant, component) => allows(profile, grant) &&
+  (grant.key !== 'stream.read' || streamGrants(profile, grant, component).length > 0);
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
@@ -68,13 +75,13 @@ export async function startSandboxGateway({
     return profiles.get(run.component);
   }
 
-  async function admitOperation(run, socket, grant) {
+  async function admitOperation(run, socket, grant, rejection) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended) {
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
-    if (!isAllowed(state.profile, grant)) {
-      denied.record(run.component, denialFor(grant));
+    if (!isAllowed(state.profile, grant, run.component)) {
+      if (state.profile?.enabled) denied.record(run.component, rejection);
       throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
     }
     const record = await readSandboxRun(root, run.record.id);
@@ -90,13 +97,14 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        state.version !== version || !isAllowed(state.profile, grant)) {
+        state.version !== version || !isAllowed(state.profile, grant, run.component)) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
   }
 
   function track(run, socket, grant) {
-    run.operations.set(socket, grant);
+    const dependencies = streamGrants(current(run).profile, grant, run.component);
+    run.operations.set(socket, { grant, dependencies });
     socket.once('close', () => run.operations.delete(socket));
   }
 
@@ -114,9 +122,16 @@ export async function startSandboxGateway({
       const { domain, port } = parseAuthority(request.url);
       const grant = { source: 'network', key: domain };
       track(run, socket, grant);
-      const version = await admitOperation(run, socket, grant);
+      const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
+      const version = await admitOperation(run, socket, grant, rejection);
       assertCurrent(run, socket, grant, version);
-      const addresses = await resolve(domain);
+      let addresses;
+      try { addresses = await resolve(domain); }
+      catch (error) {
+        denied.record(run.component, { ...rejection, grantable: false,
+          reasonCode: error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED' });
+        throw error;
+      }
       assertCurrent(run, socket, grant, version);
       signal.throwIfAborted();
       upstream = await dial(addresses[0], port, { proxy, signal });
@@ -131,37 +146,33 @@ export async function startSandboxGateway({
     }
   }
 
-  async function rpc(run, req, res) {
-    if (req.method !== 'POST' || req.url !== '/v1/rpc') throw rpcError(404, 'ROUTE_NOT_FOUND');
+  async function dashboardOperation(run, req, socket, handler, signal) {
+    const { grant, target, reasonCode } = dashboardRequestDecision(req.method, req.url, run.component);
+    const rejection = { action: 'dashboard.api', target };
+    if (!grant) {
+      if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
+      throw rpcError(403, reasonCode);
+    }
     const release = acquire(run.component, 'dashboard', limits.rpc);
-    const controller = new AbortController();
-    res.once('close', () => controller.abort());
     try {
-      const message = await readJson(req).catch(() => { throw rpcError(400, 'INVALID_SANDBOX_RPC'); });
-      const { source, key, scope, data } = message;
-      if (source !== 'dashboardApi' ||
-          typeof key !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key) ||
-          (scope !== undefined && (!validScope(scope)))) {
-        throw rpcError(400, 'INVALID_SANDBOX_RPC');
-      }
-      const grant = { source, key, scope };
-      track(run, req.socket, grant);
-      const version = await admitOperation(run, req.socket, grant);
-      assertCurrent(run, req.socket, grant, version);
-      const result = await dashboard({
-        id: run.record.id, component: run.component, grant, data, signal: controller.signal,
-        req, res, ready: () => {
-          assertCurrent(run, req.socket, grant, version);
-          req.socket.gatewayReady();
-        },
+      track(run, socket, grant);
+      const version = await admitOperation(run, socket, grant, { ...rejection, reasonCode: 'API_NOT_ALLOWED' });
+      assertCurrent(run, socket, grant, version);
+      const check = () => assertCurrent(run, socket, grant, version);
+      await handler({
+        id: run.record.id, component: run.component, grant, signal, req, socket, check,
+        ready: () => { check(); socket.gatewayReady(); },
+        crossChannel: () => denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'CROSS_CHANNEL_FORBIDDEN' }),
       });
-      if (!res.headersSent) {
-        assertCurrent(run, req.socket, grant, version);
-        json(res, 200, { ok: true, data: result });
-      }
     } finally {
       release();
     }
+  }
+
+  async function rpc(run, req, res) {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    await dashboardOperation(run, req, req.socket, request => dashboard({ ...request, res }), controller.signal);
   }
 
   async function upgrade(run, req, socket, head) {
@@ -169,28 +180,11 @@ export async function startSandboxGateway({
     socket.pause();
     const controller = new AbortController();
     socket.once('close', () => controller.abort());
-    let release;
     try {
-      const key = req.headers['x-zylos-sandbox-action'];
-      const scope = req.headers['x-zylos-sandbox-scope'] === undefined
-        ? undefined : JSON.parse(decodeURIComponent(req.headers['x-zylos-sandbox-scope']));
-      if (req.url !== '/v1/rpc' || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' ||
-          typeof key !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key) || (scope !== undefined && !validScope(scope))) {
-        throw rpcError(400, 'INVALID_SANDBOX_RPC');
-      }
-      release = acquire(run.component, 'dashboard', limits.rpc);
-      const grant = { source: 'dashboardApi', key, scope };
-      track(run, socket, grant);
-      const version = await admitOperation(run, socket, grant);
-      assertCurrent(run, socket, grant, version);
-      await dashboardUpgrade({
-        id: run.record.id, component: run.component, grant, req, socket, head, signal: controller.signal,
-        ready: () => assertCurrent(run, socket, grant, version),
-      });
+      if (req.headers.upgrade?.toLowerCase() !== 'websocket') throw rpcError(400, 'INVALID_UPGRADE');
+      await dashboardOperation(run, req, socket, request => dashboardUpgrade({ ...request, head }), controller.signal);
     } catch (error) {
       respond(socket, error.status === 403 ? '403 Forbidden' : '502 Bad Gateway');
-    } finally {
-      release?.();
     }
   }
 
@@ -265,8 +259,8 @@ export async function startSandboxGateway({
     profiles.set(component, state);
     for (const run of runs.values()) {
       if (run.component !== component) continue;
-      for (const [socket, grant] of run.operations) {
-        if (!isAllowed(profile, grant)) socket.destroy();
+      for (const [socket, { grant, dependencies }] of run.operations) {
+        if (!isAllowed(profile, grant, component) || dependencies.some(dependency => !allows(profile, dependency))) socket.destroy();
       }
     }
     return { component, state, failure };
@@ -295,7 +289,7 @@ export async function startSandboxGateway({
     await denied.prune(row => {
       const result = applied.get(row.source.slice('component:'.length));
       if (!result || result.failure) return false;
-      return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row)));
+      return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row), result.component));
     });
     if ([...applied.values()].some(result => result.failure)) throw rpcError(503, 'GATEWAY_APPLY_FAILED');
     return { sources: [...applied.values()].map(({ component, state }) => ({
