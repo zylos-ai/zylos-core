@@ -9,6 +9,9 @@ import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
 import { openDeniedStore } from '../sandbox/denied-store.js';
 import { gatewayRequest, reloadSandboxGateway } from '../sandbox/gateway-client.js';
+import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
+import { dashboardBackend } from '../sandbox/gateway-backends.js';
+import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
@@ -90,7 +93,7 @@ test('reload distinguishes confirmed process exit from an unconfirmed transport 
   assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => false })).reason, 'GATEWAY_RELOAD_TIMEOUT');
 });
 
-test('register publishes private sockets, reload blocks an in-flight dial, and disable prunes denied rows', { timeout: 5000 }, async t => {
+async function runFixture(t) {
   const root = await fixture(t);
   const sockets = prepareSandboxSocketDir(root, 'run-1');
   const profileDir = path.join(root, 'sandbox/profiles/components');
@@ -111,6 +114,16 @@ test('register publishes private sockets, reload blocks an in-flight dial, and d
     socketDir: sockets, profileHash: hashComponentProfile(profile), startedAt: new Date().toISOString(), lastError: null,
   };
   writeSandboxRun(root, record, { create: true });
+  const running = () => writeSandboxRun(root, {
+    ...record, state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3, innerPidStartTime: '1',
+  });
+  const admin = (action, data) => gatewayRequest(root, 'POST', '/admin/' + action, data);
+  return { root, sockets, save, profile, record, running, admin };
+}
+
+
+test('register publishes private sockets, reload blocks an in-flight dial, and disable prunes denied rows', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
   const starting = deferred();
   const dns = deferred();
   let dialCount = 0;
@@ -120,14 +133,11 @@ test('register publishes private sockets, reload blocks an in-flight dial, and d
     dial: async () => { dialCount += 1; throw new Error('Unexpected dial'); },
   });
   t.after(gateway.close);
-  const admin = (action, data) => gatewayRequest(root, 'POST', '/admin/' + action, data);
   assert.equal((await admin('register', { id: record.id })).status, 200);
   for (const name of ['egress.sock', 'dashboard.sock', 'host.sock']) {
     assert.equal((await lstat(path.join(sockets, name))).mode & 0o777, 0o600);
   }
-  writeSandboxRun(root, {
-    ...record, state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3, innerPidStartTime: '1',
-  });
+  running();
   function connect(target) {
     const socket = createConnection(path.join(sockets, 'egress.sock'));
     socket.setEncoding('utf8');
@@ -153,4 +163,61 @@ test('register publishes private sockets, reload blocks an in-flight dial, and d
     return '{"entries":[]}';
   });
   assert.deepEqual(JSON.parse(entries).entries, []);
+});
+
+test('Dashboard routes derive a source scope and exclude chat, messages, and encoded separators', () => {
+  const decision = (url, method = 'GET') => dashboardRequestDecision(method, url, 'openmax');
+  assert.deepEqual(decision('/api/groups/openmax%3Agroup/usage').grant, {
+    source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' },
+  });
+  assert.equal(decision('/api/groups/telegram%3Agroup/usage').reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
+  assert.equal(decision('/api/stream?chat=private').target, 'GET /api/stream');
+  for (const route of ['/api/groups/openmax:group/messages', '/api/keys', '/api/groups/openmax%2Fprivate']) {
+    assert.equal(decision(route).grant, undefined);
+  }
+  assert.equal(decision('/api/health', 'POST').grant, undefined);
+});
+
+test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  const grant = { action: 'stream.read' };
+  const instance = { action: 'instance.read' };
+  const groups = { action: 'groups.read', scope: { channel: 'test' } };
+  await save({ ...profile, dashboardApi: [grant, instance, groups] });
+  const upstreamClosed = deferred();
+  const upstreamRequest = deferred();
+  const upstream = http.createServer((req, res) => {
+    upstreamRequest.resolve(req.headers);
+    res.once('close', upstreamClosed.resolve);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('event: instance\ndata: {}\n\n');
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    dashboard: dashboardBackend(root),
+  });
+  t.after(async () => { await gateway.close(); upstream.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+
+  const request = http.get({ socketPath: path.join(sockets, 'dashboard.sock'), path: '/api/stream',
+    headers: { 'X-Zylos-Sandbox-Component': 'forged', Authorization: 'ignored' } });
+  const [stream] = await once(request, 'response');
+  const [body] = await once(stream, 'data');
+  assert.match(String(body), /event: instance/);
+  const headers = await upstreamRequest.promise;
+  assert.equal(headers['x-zylos-sandbox-component'], 'test');
+  assert.equal(headers['x-zylos-sandbox-scope'], undefined);
+  assert.equal(headers.authorization, undefined);
+
+  const closed = new Promise(resolve => stream.once('close', resolve));
+  stream.on('error', () => {});
+  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [grant, instance] });
+  assert.equal(result.status, 200);
+  await Promise.all([closed, upstreamClosed.promise]);
+
+  await writeFile(path.join(root, 'sandbox/profiles/components/test.json'), '{');
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
 });

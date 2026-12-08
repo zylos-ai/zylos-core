@@ -4,7 +4,7 @@ import { parse } from 'dotenv';
 import { ZYLOS_DIR } from '../config.js';
 import { parseUpstreamProxy } from './egress.js';
 import { startSandboxGateway } from './host-gateway.js';
-import { dashboardBackend, dashboardUpgradeBackend } from './gateway-backends.js';
+import { dashboardBackend } from './gateway-backends.js';
 
 try {
   const settings = await readFile(path.join(ZYLOS_DIR, '.env'), 'utf8').then(parse).catch(error => {
@@ -15,7 +15,6 @@ try {
     root: ZYLOS_DIR,
     proxy: parseUpstreamProxy(settings.PROXY ?? process.env.PROXY),
     dashboard: dashboardBackend(ZYLOS_DIR),
-    dashboardUpgrade: dashboardUpgradeBackend(ZYLOS_DIR),
   });
   const stop = async () => {
     try { await gateway.close(); }

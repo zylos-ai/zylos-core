@@ -110,6 +110,9 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   return {
+    components() {
+      return [...sources.keys()].map(source => source.slice('component:'.length));
+    },
     record(component, { action, target, reasonCode = 'PERMISSION_DENIED', grantable = true }) {
       if (closed) return;
       const source = 'component:' + component;
