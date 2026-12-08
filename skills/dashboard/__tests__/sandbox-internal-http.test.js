@@ -122,19 +122,9 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     await res.arrayBuffer();
   });
 
-  await t.test('missing or malformed context and unregistered routes fail closed', async () => {
-    await refusedWith('/api/instance', trusted(null), 'SANDBOX_CONTEXT_INVALID');
-    await refusedWith('/api/instance', trusted('instance.read, groups.read'), 'SANDBOX_CONTEXT_INVALID');
-    await refusedWith('/api/instance', trusted('instance.read', 'discord'), 'SANDBOX_CONTEXT_INVALID');
-    const all = trusted('instance.read,groups.read,usage.read,schedules.read,stream.read');
-    for (const route of ['/api/keys', '/api/sandbox/profiles', '/api/auth/token', '/api/groups/g/messages',
-      '/api/components', '/api/observer/sessions', '/api/fleet', '/api/conversations']) {
-      await refusedWith(route, all, 'API_NOT_REGISTERED');
-    }
-    await refusedWith('/api/usage/summary', trusted('instance.read'), 'API_NOT_ALLOWED');
-    await refusedWith('/api/groups', trusted('groups.read', null), 'SANDBOX_CHANNEL_REQUIRED');
-    await refusedWith('/api/stream', trusted('stream.read'), 'API_NOT_ALLOWED');
-    await refusedWith('/api/stream?chat=x', trusted('instance.read,stream.read'), 'API_NOT_ALLOWED');
+  // The route table itself is covered by internal-channel.test.js; the chat refusal lives in the server's stream handler.
+  await t.test('the stream handler refuses chat subscriptions', async () => {
+    await refusedWith('/api/stream?chat=1', trusted('instance.read,stream.read'), 'API_NOT_ALLOWED');
   });
 
   await t.test('instance reads return only the whitelisted view', async () => {

@@ -17,9 +17,12 @@ const KNOWN_ACTIONS = new Set(DASHBOARD_API_ACTIONS);
 
 /** Drop every X-Zylos-Sandbox-* header from a request that did not arrive on the internal socket. */
 export function stripSandboxHeaders(req) {
-  for (const name of Object.keys(req.headers)) {
-    if (name.startsWith(HEADER_PREFIX)) delete req.headers[name];
+  if (req?.headers) {
+    for (const name of Object.keys(req.headers)) {
+      if (name.startsWith(HEADER_PREFIX)) delete req.headers[name];
+    }
   }
+  if (!Array.isArray(req?.rawHeaders)) return;
   for (let index = req.rawHeaders.length - 2; index >= 0; index -= 2) {
     if (String(req.rawHeaders[index]).toLowerCase().startsWith(HEADER_PREFIX)) req.rawHeaders.splice(index, 2);
   }
