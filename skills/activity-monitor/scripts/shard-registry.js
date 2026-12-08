@@ -10,7 +10,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 /**
  * Per-shard output budget. Dual limit:
@@ -34,6 +33,7 @@ export const SIDE_EFFECT_NAMES = Object.freeze({
   foreground: 'fg',
   startPrompt: 'start-prompt',
 });
+const COMPONENT_HOOK_SHARD = 'component-hooks';
 
 export const CORE_SHARDS = Object.freeze([
   {
@@ -82,6 +82,7 @@ const RESERVED_NAMES = new Set([
   ...CORE_SHARDS.map(shard => shard.name),
   SIDE_EFFECT_NAMES.foreground,
   SIDE_EFFECT_NAMES.startPrompt,
+  COMPONENT_HOOK_SHARD,
 ]);
 
 export function defaultZylosDir(env = process.env) {
@@ -149,12 +150,29 @@ function validateDeclaration(raw, { zylosDir, takenNames }) {
   };
 }
 
+export function legacyComponentHook(shard, root) {
+  const skills = path.join(root, '.claude', 'skills');
+  const [component, ...parts] = path.relative(skills, shard.emitterPath).split(path.sep);
+  if (!/^[a-z0-9][a-z0-9._-]{0,95}$/.test(component) || !parts.length || parts.includes('node_modules')) return null;
+  return { component, event: 'session_start', hookId: shard.name, entry: parts.join('/'), timeoutMs: 5000,
+    directory: path.join(skills, component), legacy: { name: shard.name, order: shard.order, budget: shard.budget } };
+}
+
+export function removeLegacyComponentShards(root, component) {
+  const { declarations } = loadComponentShardDeclarations({ zylosDir: root, includeDuplicates: true });
+  for (const shard of declarations) {
+    if (legacyComponentHook(shard, root)?.component === component) {
+      fs.rmSync(path.join(shardsDeclarationDir(root), shard.file), { force: true });
+    }
+  }
+}
+
 /**
  * Load component shard declarations from <zylosDir>/.zylos/shards.d/*.json.
  * Invalid declarations are skipped (collected in `warnings`), never fatal —
  * a malformed component file must not break session start or hook sync.
  */
-export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } = {}) {
+export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir(), includeDuplicates = false } = {}) {
   const dir = shardsDeclarationDir(zylosDir);
   const declarations = [];
   const warnings = [];
@@ -175,7 +193,7 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } 
       warnings.push(`${file}: unreadable declaration (${error.message})`);
       continue;
     }
-    const result = validateDeclaration(raw, { zylosDir, takenNames });
+    const result = validateDeclaration(raw, { zylosDir, takenNames: includeDuplicates ? new Set() : takenNames });
     if (result.error) {
       warnings.push(`${file}: ${result.error}`);
       continue;
@@ -184,20 +202,18 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } 
       warnings.push(`${file}: claimHooks is ignored and no longer removes legacy hooks; the component must remove its old SessionStart hooks in post-upgrade`);
     }
     takenNames.add(result.declaration.name);
-    declarations.push(result.declaration);
+    declarations.push({ ...result.declaration, file });
   }
 
   declarations.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
   return { declarations, warnings };
 }
 
-async function emitComponentShard(declaration, payload) {
-  const module = await import(pathToFileURL(declaration.emitterPath).href);
-  const emit = module.emit ?? module.default;
-  if (typeof emit !== 'function') {
-    throw new Error(`emitter ${declaration.emitterPath} exports no emit() function`);
-  }
-  return emit(payload);
+async function emitComponentShard(declaration, payload, root) {
+  const hook = legacyComponentHook(declaration, root);
+  if (!hook || !fs.existsSync(hook.directory)) return '';
+  const { emitComponentHook } = await import('./component-session-start.js');
+  return emitComponentHook(root, hook, payload);
 }
 
 /**
@@ -215,8 +231,15 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       order: declaration.order,
       budget: declaration.budget,
       source: 'component',
-      emit: payload => emitComponentShard(declaration, payload),
+      emit: payload => emitComponentShard(declaration, payload, zylosDir),
     })),
+    {
+      name: COMPONENT_HOOK_SHARD,
+      budget: { ...DEFAULT_SHARD_BUDGET },
+      source: 'component',
+      emit: async payload =>
+        (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload),
+    },
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };
 }

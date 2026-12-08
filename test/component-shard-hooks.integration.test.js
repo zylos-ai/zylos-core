@@ -8,13 +8,13 @@ import { desiredClaudeHooks, syncHooks } from '../cli/lib/runtime/claude/hooks.j
 import { codexHooksPath, installCoreCodexHook } from '../cli/lib/runtime/codex/hooks.js';
 
 // Boundary: real declaration loading and Claude reconciliation, real Codex file
-// synchronization, then the actual content-shard CLI emitting startup context.
+// synchronization, then the actual content-shard CLI refusing an unapproved emitter.
 // Run when declaration compatibility or component-hook preservation changes;
 // unrelated docs/UI edits may skip. Official runner isolates HOME/ZYLOS_DIR/
 // PM2_HOME/short TMPDIR. Every child gets fixture-owned paths, has a timeout and
 // bounded output, and exits before fixture cleanup. No model, network, tmux or
 // services are started; this proves hook output, not model context attachment.
-test('a legacy shard declaration warns and emits while synchronization preserves component and user hooks', t => {
+test('a legacy declaration still synchronizes and an unapproved shard emits no context', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-hooks-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home'), zylosDir = path.join(home, 'zylos');
@@ -56,6 +56,7 @@ test('a legacy shard declaration warns and emits while synchronization preserves
     PM2_HOME: path.join(root, 'pm2'), TMPDIR: path.join(root, 'tmp'), TMUX_TMPDIR: path.join(root, 'tmux'),
     ZYLOS_PACKAGE_ROOT: path.resolve(import.meta.dirname, '..') };
   for (const key of ['ZYLOS_SESSION_GROUP', 'ZYLOS_RUN_ID', 'CLAUDE_SESSION_ID', 'CODEX_SESSION_ID']) delete env[key];
+  env.ZYLOS_SESSION_GROUP = 'demo';
   for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'TMUX_TMPDIR', 'CODEX_HOME']) {
     assert.ok(env[key].startsWith(root + path.sep), `${key} must be fixture-owned`);
   }
@@ -66,7 +67,8 @@ test('a legacy shard declaration warns and emits while synchronization preserves
   ], { env, cwd: zylosDir, input: JSON.stringify({ source: 'startup' }), encoding: 'utf8', timeout: 15000, maxBuffer: 65536 });
   assert.equal(output.error, undefined);
   assert.equal(output.status, 0, output.stderr);
-  assert.equal(output.stdout.split('COMPONENT_CONTEXT_PRESENT').length - 1, 1);
+  assert.doesNotMatch(output.stdout, /COMPONENT_CONTEXT_PRESENT/);
+  assert.match(output.stderr, /HOOK_APPROVAL_REQUIRED/);
   assert.match(output.stderr, /claimHooks is ignored.*component must remove.*post-upgrade/);
-  t.diagnostic('content occurrences=1; retired field warning observed; both runtime legacy hooks preserved');
+  t.diagnostic('Unapproved emitter produced no context, and synchronization preserved both runtime configurations');
 });

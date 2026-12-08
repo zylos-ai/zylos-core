@@ -16,6 +16,14 @@ import { prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, so
 
 const runner = fileURLToPath(import.meta.url);
 
+export function componentHookProcess(root, { component, entry, sourceTreeSha256, legacy }) {
+  return {
+    command: process.execPath,
+    args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, sourceTreeSha256, legacy: Boolean(legacy) } })],
+    env: { ZYLOS_DIR: root },
+  };
+}
+
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -25,9 +33,9 @@ export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(
   return spawn(process.execPath, [runner, options], { detached: true, stdio: 'inherit' });
 }
 
-function projectedEnvironment(root, profile, staging) {
+function projectedEnvironment(root, profile, { staging, hook }) {
   const env = Object.create(null);
-  if (!staging && profile.env.allowNames.length) {
+  if (!staging && !hook && profile.env.allowNames.length) {
     const file = readEnvFile(path.join(root, '.env'));
     for (const key of profile.env.allowNames) {
       const value = file.get(key) ?? process.env[key];
@@ -115,7 +123,7 @@ export function waitForSandboxChild(child) {
   });
 }
 
-export async function runComponentSandbox({ root, name, id, staging, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, hook, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -141,6 +149,11 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
     const profile = readComponentProfile(root, name);
     if (!profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
+    if (hook) {
+      command = '/zylos/runtime/bin/node';
+      args = ['/zylos/hook-entry.mjs', hook.sourceTreeSha256, hook.entry];
+      if (hook.legacy) args.push('legacy');
+    }
     if (staging && command === undefined) {
       command = 'npm';
       args = ['install'];
@@ -158,8 +171,8 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
     parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
     const socketDir = prepareSandboxSocketDir(root, id);
-    const mounts = componentMountArgs(root, profile, socketDir, { staging });
-    const env = projectedEnvironment(root, profile, staging);
+    const mounts = componentMountArgs(root, profile, socketDir, { staging, hook });
+    const env = projectedEnvironment(root, profile, { staging, hook });
     const admitted = {
       id, state: 'admitted', kind: 'component', target: 'component:' + name,
       bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
@@ -241,7 +254,7 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
       try { writeSandboxRun(root, record); }
       catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
     }
-    try { await alert(message); }
+    try { if (!hook) await alert(message); }
     catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
     throw error;
   } finally {

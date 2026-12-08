@@ -74,5 +74,5 @@ assert.equal(fs.existsSync(path.join(root, '.zylos/instructions/onboarding.md'))
 const shard = spawnSync(process.execPath, [path.join(root, '.claude/skills/activity-monitor/scripts/session-start-orchestrator.js'), '--shard', 'onboarding'],
   { env: process.env, cwd: process.env.HOME, input: '{"source":"startup"}', encoding: 'utf8', timeout: 15000, maxBuffer: 65536 });
 assert.equal(shard.status, 0, shard.stderr);
-assert.equal(shard.stdout, '=== ZYLOS STARTUP CONTEXT [5/5] onboarding ===\n' + fs.readFileSync(new URL('../../templates/onboarding.md', import.meta.url), 'utf8').trimEnd() + '\n');
+assert.equal(shard.stdout, '=== ZYLOS STARTUP CONTEXT [5/6] onboarding ===\n' + fs.readFileSync(new URL('../../templates/onboarding.md', import.meta.url), 'utf8').trimEnd() + '\n');
 console.log('Installed onboarding shard resolves the packaged template.');

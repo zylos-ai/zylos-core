@@ -1633,6 +1633,12 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     if (!jsonOutput) console.log(`  ${error(`Caddy route removal failed: ${caddyResult.error}`)}`);
   }
 
+  // Clear executable approvals before removing the code. Reinstall must ask again.
+  const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
+  const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
+  removeComponentHookApprovals(ZYLOS_DIR, target);
+  removeLegacyComponentShards(ZYLOS_DIR, target);
+
   // 3. Remove skill directory
   if (fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
     const root = fs.realpathSync(SKILLS_DIR);

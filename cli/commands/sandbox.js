@@ -2,9 +2,35 @@ import { ZYLOS_DIR } from '../lib/config.js';
 import { reloadSandboxGateway, restartSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
+import path from 'node:path';
+import { loadComponents } from '../lib/components.js';
+import { readComponentHook } from '../lib/component-hook-declarations.js';
+import { approveComponentHook, describeComponentHook } from '../lib/component-hook-approvals.js';
+import { legacyComponentHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
-const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart';
+const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart\n' +
+  '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [session-group ...]]';
 const component = /^[a-z0-9][a-z0-9._-]{0,95}$/;
+
+function manageHook(root, [action, name, event, digest, ...groups]) {
+  if (!component.test(name ?? '') || !event ||
+      !((action === 'inspect' && digest === undefined) || (action === 'approve' && digest))) throw new Error(usage);
+  if (!Object.hasOwn(loadComponents(path.join(root, '.zylos/components.json')) ?? {}, name)) {
+    throw new Error('Component is not installed');
+  }
+  let declaration;
+  if (event.startsWith('session_start:')) {
+    const shardName = event.slice('session_start:'.length);
+    const { declarations } = loadComponentShardDeclarations({ zylosDir: root });
+    const shard = declarations.find(shard => shard.name === shardName);
+    if (shard) declaration = legacyComponentHook(shard, root);
+  } else {
+    declaration = readComponentHook(name, event, path.join(root, '.claude/skills'));
+  }
+  if (declaration?.component !== name) throw new Error('Component hook declaration was not found');
+  return action === 'inspect' ? describeComponentHook(declaration)
+    : approveComponentHook(root, declaration, digest, groups.length ? groups : 'own_channel');
+}
 
 export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway } = {}) {
   const [action, name] = args;
@@ -14,7 +40,8 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
   }
   try {
     let result;
-    if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
+    if (action === 'hooks') result = manageHook(root, args.slice(1));
+    else if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
     else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {

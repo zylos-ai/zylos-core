@@ -10,6 +10,9 @@ import { createStore } from '../c4-v2-store.js';
 import { guardDatabase } from '../sqlite-schema.js';
 import * as schema from '../c4-schema.js';
 import { sendExternal } from '../c4-send-external.js';
+import { runHookProcess } from '../c4-hook-process.js';
+import { readComponentHook } from '../../../../cli/lib/component-hook-declarations.js';
+import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const packageRoot = path.resolve(scripts, '../../..');
@@ -66,7 +69,9 @@ function setup(t, { installed = false } = {}) {
     console.log('Installed send isolation:', JSON.stringify(Object.fromEntries(['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'TMUX_TMPDIR', 'PATH'].map(key => [key, env[key]]))));
   }
   return { root, x, y, db, api, calls, env, skillsDir, markers, cli,
-    options: { api, skillsDir, env },
+    options: { api, skillsDir, env, runHook: options => runHookProcess({
+      ...options, args: [path.join(x, validHook.entry)], cwd: x,
+    }) },
     manifest: source => fs.writeFileSync(path.join(x, 'SKILL.md'), source),
     invoke: (channel = 'x', args = []) => spawnSync(process.execPath, [cli, channel, 'private-endpoint', '--stdin', ...args], {
       cwd: root, env, input: `${message}\n`, encoding: 'utf8', timeout: 3000, maxBuffer: 65536
@@ -89,6 +94,12 @@ function empty(f) {
 function hook(f, source, timeout_ms = 500) {
   f.manifest(frontmatter({ before_send: { ...validHook, timeout_ms } }));
   fs.writeFileSync(path.join(f.x, 'scripts', 'before-send.js'), source);
+  approve(f);
+}
+
+function approve(f) {
+  const declaration = readComponentHook('x', 'before_send', f.skillsDir);
+  approveComponentHook(f.env.ZYLOS_DIR, declaration, describeComponentHook(declaration).digest);
 }
 
 const output = value => `process.stdout.write(${JSON.stringify(JSON.stringify(value))});`;
@@ -141,15 +152,18 @@ test('installed sender rejects invalid declarations with zero rows, heads and de
   assert.equal(f.db.prepare("SELECT channel FROM conversations").get().channel, 'y');
 });
 
-test('continue preserves original route and content, with Core IDs and stdin-only input before writing', async t => {
+test('continue and rewrite preserve the route, with Core IDs and stdin-only input before writing', async t => {
   const f = setup(t);
   const captured = path.join(f.root, 'hook-input.json');
   hook(f, `import fs from 'node:fs'; let input=''; for await (const chunk of process.stdin) input+=chunk;
     fs.writeFileSync(${JSON.stringify(captured)},JSON.stringify({input:JSON.parse(input),argv:process.argv.slice(2),cwd:process.cwd(),environment:process.env.SEND_HOOK_SENTINEL}));
-    ${output({ version: 1, decision: 'continue' })}`);
+    process.stdout.write(JSON.stringify(JSON.parse(input).request.content.startsWith('rewrite:')
+      ? { version: 1, decision: 'rewrite', content: 'rewritten' }
+      : { version: 1, decision: 'continue' }));`);
   f.api.insertConversation('in', 'x', 'original-endpoint', 'owner', { groupName: 'room' });
   f.calls.insert = 0;
   fs.writeFileSync(path.join(f.x, 'scripts', 'session-group.js'), `process.stdout.write(${JSON.stringify('room\n')})`);
+  approve(f);
   f.env.ZYLOS_SESSION_GROUP = 'x:room';
   f.env.ZYLOS_RUN_ID = 'sender-run';
   f.env.ZYLOS_MODEL_CONFIG = JSON.stringify({ runtime: 'codex', mode: 'default' });
@@ -158,6 +172,8 @@ test('continue preserves original route and content, with Core IDs and stdin-onl
   f.env.SEND_HOOK_SENTINEL = 'unchanged';
   const ids = new Set();
   for (let index = 0; index < 2; index++) {
+    const inputMessage = index === 0 ? message : 'rewrite: ' + message;
+    const deliveredMessage = index === 0 ? message : 'rewritten';
     const request = { channel: 'x', endpoint: 'original-endpoint', groupName: 'not-created',
       hook_id: 'forged-hook', request_id: 'forged-request', invocation_id: 'forged-invocation', context: { component: 'y' } };
     const originalInsert = f.api.insertConversation;
@@ -167,7 +183,7 @@ test('continue preserves original route and content, with Core IDs and stdin-onl
       assert.equal(f.db.prepare('SELECT count(*) AS n FROM channel_namespaces').get().n, 1);
       return originalInsert(...args);
     };
-    const record = await sendExternal(request, message, f.options);
+    const record = await sendExternal(request, inputMessage, f.options);
     f.api.insertConversation = originalInsert;
     const capture = JSON.parse(fs.readFileSync(captured, 'utf8'));
     assert.deepEqual(Object.keys(capture.input).sort(), ['context', 'hook_event_name', 'hook_id', 'invocation_id', 'request', 'request_id', 'version']);
@@ -179,13 +195,13 @@ test('continue preserves original route and content, with Core IDs and stdin-onl
       assert.equal(ids.has(capture.input[key]), false);
       ids.add(capture.input[key]);
     }
-    assert.deepEqual(capture.input.request, { channel: 'x', endpoint: 'original-endpoint', content: message, options: { groupName: 'room', wholeGroup: false } });
+    assert.deepEqual(capture.input.request, { channel: 'x', endpoint: 'original-endpoint', content: inputMessage, options: { groupName: 'room', wholeGroup: false } });
     assert.deepEqual(capture.input.context, { component: 'x', session_group: 'x:room', run_id: 'sender-run', runtime: 'codex', session_id: 'sender-codex' });
     assert.deepEqual(capture.argv, []);
     assert.equal(capture.cwd, fs.realpathSync(f.x));
-    assert.equal(capture.environment, 'unchanged');
-    assert.equal(record.channel, 'x'); assert.equal(record.endpoint_id, 'original-endpoint'); assert.equal(record.content, message);
-    assert.deepEqual(JSON.parse(fs.readFileSync(f.markers.x, 'utf8')), ['original-endpoint', message]);
+    assert.equal(capture.environment, undefined);
+    assert.equal(record.channel, 'x'); assert.equal(record.endpoint_id, 'original-endpoint'); assert.equal(record.content, deliveredMessage);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.markers.x, 'utf8')), ['original-endpoint', deliveredMessage]);
   }
   assert.equal(f.calls.insert, 2);
   assert.equal(fs.existsSync(path.join(f.root, 'y-hook-started')), false);
