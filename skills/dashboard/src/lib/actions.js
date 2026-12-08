@@ -20,7 +20,7 @@ const modelRuntimeIds = runtimesWith('modelOverride');
 const dashboardModelRuntimes = await Promise.all(modelRuntimeIds.map(id => getDashboardRuntime(id)));
 const coreModelRuntimes = await Promise.all(modelRuntimeIds.map(id => getRuntime(id)));
 const MODEL_RUNTIMES = new Map(coreModelRuntimes.map((runtime, index) => [
-  runtime.id, { config: runtime.launch.modelConfig, catalog: dashboardModelRuntimes[index].modelCatalog },
+  runtime.id, { config: runtime.launch.modelConfig, validateOverride: runtime.launch.validateOverride, catalog: dashboardModelRuntimes[index].modelCatalog },
 ]));
 
 const DEDUP_WINDOW_MS = 2000;
@@ -128,21 +128,28 @@ async function switchModel(reqId, body, config, zylosDir) {
   if (body?.runtime !== undefined && !MODEL_RUNTIMES.has(body.runtime)) {
     return { ok: false, error: 'INVALID_RUNTIME' };
   }
-  const model = body?.model;
-  if (!model || typeof model !== 'string') {
-    return { ok: false, error: 'invalid_model', message: 'model is required', messageKey: 'result.invalid_model' };
-  }
-
   const resolved = resolveModelRuntime(body, config);
   if (!resolved) return { ok: false, error: 'INVALID_RUNTIME' };
-  const { runtime, config: modelConfig, catalog } = resolved;
+  const { runtime, config: modelConfig, catalog, validateOverride } = resolved;
   const combined = catalog.combinedModelEffort === true;
-  const effort = body.effort ?? null;
-  if (combined) {
+  const editor = catalog.sessionModel === UNSUPPORTED ? null : catalog.sessionModel;
+  const input = body?.model;
+  const custom = typeof input === 'string' ? editor?.describe(input) : input;
+  const model = custom ? editor?.encode(custom) : input;
+  const invalidModel = () => ({ ok: false, status: 400, error: 'invalid_model', messageKey: 'result.invalid_model' });
+  if (typeof model !== 'string' || !model.trim()) return invalidModel();
+
+  const effort = custom ? editor.effort : body.effort ?? null;
+  if (custom) {
+    const { catalogData: valid, catalogError } = await readCatalog(
+      root => validateOverride({ model, effort }, { root }), zylosDir);
+    if (catalogError) return { ok: false, status: 503, error: catalogError };
+    if (valid !== true) return invalidModel();
+  } else if (combined) {
     const { catalogData, catalogError } = await readCatalog(catalog.loadForSave, zylosDir);
     if (catalogError) return { ok: false, status: 503, error: catalogError };
     const allowed = catalogEfforts(catalogData, model);
-    if (!allowed) return { ok: false, status: 400, error: 'invalid_model', messageKey: 'result.invalid_model' };
+    if (!allowed) return invalidModel();
     if (allowed.length ? !allowed.includes(effort) : effort !== null) {
       return { ok: false, status: 400, error: 'invalid_effort', messageKey: 'result.invalid_effort', messageParams: { values: allowed.join(', ') } };
     }
@@ -152,7 +159,7 @@ async function switchModel(reqId, body, config, zylosDir) {
     messageKey: 'result.already_set_model', messageParams: { value: model },
   });
   const current = modelConfig.read(zylosDir);
-  if (current.model === model && (!combined || current.effort === effort)) {
+  if (current.model === model && (custom || !combined || current.effort === effort)) {
     log(reqId, `no-op: ${runtime} model already "${model}"`);
     return alreadySet();
   }
@@ -186,6 +193,7 @@ async function switchModel(reqId, body, config, zylosDir) {
     await restartObservedGroups(observed, { modeChanged });
   }
   return { ok: true, message: `Model changed to ${model}.`, previous, requires_restart: body.runtime === undefined, runtime,
+    ...(custom && { model, session_model: editor.describe(model) }),
     ...(observed && { data: observed }), messageKey: 'result.model_changed', messageParams: { value: model, runtime } };
 }
 
@@ -312,8 +320,12 @@ export function getActionsMeta(config, options = {}) {
   const catalog = MODEL_RUNTIMES.get(runtime)?.catalog;
   const { model, effort: currentEffort } = instanceDefaults(runtime, zylosDir);
   const currentModel = model || null;
+  const editor = catalog?.sessionModel;
+  const sessionModel = editor && editor !== UNSUPPORTED ? {
+    id: editor.id, label: editor.label, effort: editor.effort, current: editor.describe(currentModel),
+  } : null;
   const models = [...(catalogData?.models ?? catalog?.models() ?? [])];
-  if (catalog?.strict && currentModel && !models.some(model => model.id === currentModel)) {
+  if (catalog?.strict && currentModel && !sessionModel?.current && !models.some(model => model.id === currentModel)) {
     models.push({ id: currentModel, display_name: currentModel });
   }
   const efforts_by_model = catalogData?.effortsByModel ??
@@ -345,6 +357,7 @@ export function getActionsMeta(config, options = {}) {
     catalog_strict: catalog?.strict ?? null,
     catalog_error: catalogError,
     combined_model_effort: catalog?.combinedModelEffort === true,
+    ...(sessionModel && { session_model: sessionModel }),
     dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
   };
 }

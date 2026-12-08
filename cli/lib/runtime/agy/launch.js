@@ -18,7 +18,7 @@ export function buildArgs(config, { root, env: sessionEnv, bypassPermissions = t
   const args = [];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
   const selected = config?.mode === 'override' ? config : modelConfig.read(root);
-  const choices = config?.mode === 'override' && decodeOrchestrator(selected.model);
+  const choices = decodeOrchestrator(selected.model);
   const model = choices ? orchestratorPreset : selected.model && modelId(selected.model, selected.effort);
   const orchestrator = choices ? orchestratorSettings(choices) : undefined;
   if (model) args.push('--model', model);

@@ -1,7 +1,7 @@
 import { loadReleaseCatalog, modelVariants } from './model-catalog.js';
-import { efforts, modelRows, noEffort, parseModels, queryModels, queryModelsSync, splitModel, validateOverride } from './models.js';
+import { customModel, efforts, modelRows, noEffort, parseModels, queryModels, queryModelsSync, splitModel, validateOverride } from './models.js';
 
-export const customModel = 'orchestrator-custom';
+export { customModel };
 export const orchestratorPreset = 'gemini-pro-orchestrator-neon';
 const prefix = customModel + ':';
 const roleModels = {

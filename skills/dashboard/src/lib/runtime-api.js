@@ -24,7 +24,8 @@ export function runtimeDefaults(zylosConfig) {
     const meta = getActionsMeta({ ...zylosConfig, runtime });
     return [runtime, { model: meta.current_model, effort: meta.current_effort, combined_model_effort: meta.combined_model_effort,
       threshold: meta.new_session_threshold, model_thresholds: meta.model_thresholds,
-      session_hot_ttl: meta.session_hot_ttl, dream: meta.dream }];
+      session_hot_ttl: meta.session_hot_ttl, dream: meta.dream,
+      ...(meta.session_model && { session_model: meta.session_model }) }];
   }));
 }
 
@@ -33,21 +34,19 @@ export async function handleRuntimeOptions(url, res, { activeRuntime, zylosConfi
   if (!DASHBOARD_RUNTIMES.includes(runtime)) {
     sendJson(res, 400, { error: 'INVALID_RUNTIME' }); return;
   }
-  const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
-  let session_model;
-  if (editor && editor !== UNSUPPORTED) {
-    const { id, label, effort } = editor;
-    session_model = { id, label, effort };
-  }
   if (url.searchParams.get('session_model_choices') === '1') {
+    const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;
+    let session_model = null;
     if (editor && editor !== UNSUPPORTED) {
+      const { id, label, effort } = editor;
+      session_model = { id, label, effort };
       try { session_model.roles = await editor.choices(zylosConfig.zylosDir); }
       catch { session_model.error = 'catalog_unavailable'; }
     }
-    sendJson(res, 200, { session_model: session_model ?? null });
+    sendJson(res, 200, { session_model });
     return;
   }
   const meta = await getRuntimeOptions({ ...zylosConfig, runtime, thresholdModel: url.searchParams.get('model') });
-  sendJson(res, 200, { ...meta, session_model, zylos_version: zylosVersion, runtime_cli: runtime,
+  sendJson(res, 200, { ...meta, zylos_version: zylosVersion, runtime_cli: runtime,
     cc_version: installedVersions[runtime] ?? null });
 }
