@@ -83,7 +83,10 @@ const CORE_SERVICE_NAMES = new Set([
   'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'sandbox-gateway', 'caddy', 'zylos-dashboard',
 ]);
 // PM2 filters inherited environment before applying the app's explicit env.
-const SENSITIVE_COMPONENT_ENV = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'SSH_AUTH_SOCK'];
+const SENSITIVE_COMPONENT_ENV = [
+  'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+  'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+];
 
 // Parse SKILL.md YAML frontmatter service block.
 // Returns { name, entry } or null if no service declared.

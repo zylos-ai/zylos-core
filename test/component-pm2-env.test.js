@@ -19,12 +19,19 @@ test('Core filters host component apps and preserves explicitly configured envir
   fs.writeFileSync(path.join(custom, 'ecosystem.config.cjs'), `
     module.exports = { apps: [{
       name: 'custom', script: 'service.js',
-      env: { ANTHROPIC_BASE_URL: 'configured', COMPONENT_SETTING: 'enabled' },
+      env: { ANTHROPIC_BASE_URL: 'configured', GH_TOKEN: 'configured', COMPONENT_SETTING: 'enabled' },
       filter_env: ['COMPONENT_PRIVATE_'],
     }] };
   `);
 
-  const keys = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'SSH_AUTH_SOCK'];
+  const patterns = [
+    'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+    'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+  ];
+  const keys = [
+    'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_SESSION_ID',
+    'CLAUDECODE', 'ANTIGRAVITY_CSRF_TOKEN', 'GH_TOKEN', 'SSH_AUTH_SOCK',
+  ];
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { createRequire } from 'node:module';
     import { filteredComponentServices } from './cli/lib/pm2.js';
@@ -43,9 +50,10 @@ test('Core filters host component apps and preserves explicitly configured envir
   assert.deepEqual(filtered.sort(), ['custom', 'generated']);
   const generatedApp = apps.find(app => app.name === 'generated');
   const customApp = apps.find(app => app.name === 'custom');
-  assert.deepEqual(generatedApp.filter_env, keys);
-  assert.deepEqual(customApp.filter_env, ['COMPONENT_PRIVATE_', ...keys]);
+  assert.deepEqual(generatedApp.filter_env, patterns);
+  assert.deepEqual(customApp.filter_env, ['COMPONENT_PRIVATE_', ...patterns]);
   for (const key of keys) assert.equal(Object.hasOwn(generatedApp.env, key), false);
   assert.equal(customApp.env.ANTHROPIC_BASE_URL, 'configured');
+  assert.equal(customApp.env.GH_TOKEN, 'configured');
   assert.equal(customApp.env.COMPONENT_SETTING, 'enabled');
 });

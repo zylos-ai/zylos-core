@@ -7,11 +7,16 @@ import { savePm2ProcessList } from './pm2-save.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 
 const require = createRequire(import.meta.url);
-const SENSITIVE_COMPONENT_ENV = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'SSH_AUTH_SOCK'];
+const SENSITIVE_COMPONENT_ENV = [
+  'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+  'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+];
 
 export function componentPm2Environment(env = process.env) {
   const childEnv = systemSendEnvironment(env);
-  for (const key of SENSITIVE_COMPONENT_ENV) delete childEnv[key];
+  for (const key of Object.keys(childEnv)) {
+    if (SENSITIVE_COMPONENT_ENV.some(pattern => key.includes(pattern))) delete childEnv[key];
+  }
   return childEnv;
 }
 

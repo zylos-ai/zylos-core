@@ -13,20 +13,33 @@ function recordCall(calls, cmd, opts) {
 }
 
 describe('PM2 ecosystem restart helpers', () => {
-  it('removes only the sensitive inherited keys and system session identity from host component starts', () => {
+  it('matches PM2 environment filter patterns without changing the parent or ordinary component environment', () => {
     const hostEnv = {
       ANTHROPIC_AUTH_TOKEN: 'synthetic',
       ANTHROPIC_BASE_URL: 'synthetic',
+      CLAUDE_CODE_SESSION_ID: 'synthetic',
+      CLAUDECODE: 'synthetic',
+      OPENAI_API_KEY: 'synthetic',
+      CODEX_THREAD_ID: 'synthetic',
+      GEMINI_API_KEY: 'synthetic',
+      ANTIGRAVITY_CSRF_TOKEN: 'synthetic',
+      AGY_SESSION_ID: 'synthetic',
+      GH_TOKEN: 'synthetic',
+      PARENT_GITHUB_TOKEN: 'synthetic',
+      GITLAB_TOKEN: 'synthetic',
       SSH_AUTH_SOCK: 'synthetic',
       ZYLOS_SESSION_GROUP: 'test',
       ZYLOS_DIR: '/isolated/zylos',
       COMPONENT_SETTING: 'enabled',
+      TELEGRAM_BOT_TOKEN: 'synthetic',
     };
+    const originalEnv = { ...hostEnv };
     assert.deepEqual(componentPm2Environment(hostEnv), {
       ZYLOS_DIR: '/isolated/zylos',
       COMPONENT_SETTING: 'enabled',
+      TELEGRAM_BOT_TOKEN: 'synthetic',
     });
-    assert.equal(hostEnv.SSH_AUTH_SOCK, 'synthetic');
+    assert.deepEqual(hostEnv, originalEnv);
   });
 
   it('recreates a filtered service before starting from its ecosystem', () => {
