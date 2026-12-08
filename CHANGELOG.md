@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.1] - 2026-12-09
+
+First beta of the component sandbox release. Core introduces the bubblewrap component sandbox
+runtime, host gateway, Dashboard sandbox control plane and channel-scoped internal API, staged
+sandboxed installs and transactional upgrades, unified component session/send hooks, and native
+Node proxy egress. Also includes global custom Orchestrator defaults, unified session follow-global
+configuration, upgrade backup/rollback hardening, and runtime reliability fixes.
+
+### Upgrade notes
+- Beta prerelease: run `zylos upgrade --self --beta` (or `--version 1.1.0-beta.1`). In Docker, run
+  it inside the container. The runtime image and database schemas are unchanged.
+- Minimum Node.js version is raised from `>=20.20.0` to `>=22.21.0` for native Node proxy support
+  in sandboxed components (#1854).
+- `sandbox-gateway` is added as a Core PM2 service in `templates/pm2/ecosystem.config.cjs` (#1843,
+  #1855).
+
+### Added
+- **Component sandbox runtime foundation and host gateway.** Adds Linux bubblewrap sandbox probing,
+  profile validation, process identity records, the `sandbox-gateway` PM2 service with live policy
+  reload and connection budgets, and host CLI controls (#1837, #1843).
+- **Dashboard sandbox control plane and channel-scoped internal channel.** Adds owner-password-only
+  `/api/sandbox/*` routes and Components page sandbox UI (#1840), plus a host-only Unix socket
+  (`~/zylos/sandbox/dashboard-internal.sock`) serving channel-scoped `instance.read`, `groups.read`,
+  `schedules.read`, and `stream.read` to sandboxed components (#1846).
+- **Sandboxed component wiring, staged installs, and transactional upgrades.** Wires assigned
+  components through the Core sandbox runner and channel-bound C4 gateway RPCs (#1844), stages
+  sandboxed component installs with transactional upgrades and rollback (#1848), runs target
+  pre-upgrade and rollback lifecycle hooks (#1850), and supports native Node proxy and public
+  sandbox egress (#1854).
+- **Unified component session and send hooks.** Unifies component startup and `BeforeSend` hook
+  approvals and execution across host and sandboxed components (#1845).
+- **Global custom Orchestrator default model.** Dashboard global defaults support custom
+  Antigravity Orchestrator Planner/Executor presets (#1834).
+- **Dashboard slow request correlation.** Correlates Dashboard slow request logs with Fleet request
+  IDs (#1827).
+
+### Changed
+- **Unified session follow-global configuration.** Aligns follow-global default config across Core
+  storage and Dashboard group settings (#1835).
+- **Filtered PM2 environment for host components.** Strips sensitive inherited runtime and token
+  environment variables from host-run component PM2 processes (#1847).
+- **Antigravity queued message delivery.** Defaults Antigravity queued messages to immediate
+  delivery (#1836).
+
+### Fixed
+- **Component upgrade rollback PM2 persistence.** Recreates component services from ecosystem on
+  upgrade/rollback and persists stopped state across `pm2 resurrect` when a rollback hook fails
+  (#1822).
+- **Core self-upgrade backup retention and disk preflight.** Fixes backup retention pruning and
+  migration disk space preflight checks for Core self-upgrades (#1842).
+- **Runtime help and Claude cold-start version checks.** Reads runtime `--help` from both stdout
+  and stderr (#1832) and retries Claude cold-start version check timeouts (#1849).
+- **Pre-release Core regressions.** Registers `sandbox-gateway` in Dashboard `CORE_SERVICES`,
+  migrates remaining product file/tree cleanups to `unlink` / `removeOwnedTree`, and avoids extra
+  config reads in `setSessionModelConfig` without a restart callback (#1855).
+
 ## [1.0.5] - 2026-12-08
 
 Antigravity gains a bundled Dashboard model catalog, custom per-session Orchestrator model
