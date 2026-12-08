@@ -1130,20 +1130,20 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     ctx.modeStatus={state:'unavailable',error:{code:error.code || 'SESSION_MODE_STATUS_UNAVAILABLE',message:error.message}};
   }
   if (ctx.publication?.state === 'done') finishUpgradeUserInstructions(ctx);
+  completion.install='done';
+  ctx.completion=completion;
+  if (pm2SavePending) try {
+    await (deps.savePm2ProcessList || (()=>execFileSync('pm2',['save'],{stdio:'pipe',timeout:10000})))();
+    setPm2SavePending(false);
+  } catch {
+    (ctx.runtimeWarnings ||= []).push('Could not save the PM2 startup list. Run pm2 save so Web Console is not resurrected.');
+  }
+  await (deps.protectedSuccess || protectedSuccess)(ctx);
   try {
     const restart=await (deps.restart || requestRuntimeRestart)({afterServiceRestart:true});
     completion.sessionRestart=restart.ok ? (restart.data?.result || 'accepted') : 'manual_required';
     ctx.restart=restart;
   } catch(error) {ctx.restart={ok:false,error:{code:error.code || 'RESTART_UNAVAILABLE',message:error.message}};}
-  completion.install='done';
-  ctx.completion=completion;
-  if (pm2SavePending) try {
-    (deps.savePm2ProcessList || (()=>execFileSync('pm2',['save'],{stdio:'pipe',timeout:10000})))();
-    setPm2SavePending(false);
-  } catch {
-    (ctx.runtimeWarnings ||= []).push('Could not save the PM2 startup list. Run pm2 save so Web Console is not resurrected.');
-  }
-  (deps.protectedSuccess || protectedSuccess)(ctx);
   return {...buildSelfUpgradeResult(ctx,null),completion,dashboard,sessionRestart:ctx.restart,
     modeStatus:ctx.modeStatus,publication:ctx.publication,preparationWarnings:ctx.preparationWarnings || [],next:dashboardNext(dashboard)};
 }
