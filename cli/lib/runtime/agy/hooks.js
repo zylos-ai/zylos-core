@@ -94,8 +94,10 @@ export function syncAgyConfig({ zylosDir = ZYLOS_DIR, home = os.homedir(), dryRu
     delete mcp.mcpServers['zylos-memory'];
   }
   const command = event => `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/agy-hooks.js'))} ${event}`;
+  // Keep the position of an explicit setting for the JSON change check below.
+  const defaults = Object.hasOwn(current.settings, 'queuedMessages') ? {} : { queuedMessages: 'send-immediately' };
   const desired = {
-    settings: providerSettings({ ...current.settings, userDataCollectionForceDisabled: true,
+    settings: providerSettings({ ...defaults, ...current.settings, userDataCollectionForceDisabled: true,
       statusLine: { ...current.settings.statusLine, type: 'command', command: `node ${quote(path.join(root, '.claude/skills/activity-monitor/scripts/context-monitor.js'))}` } }, apiKey),
     // Register only in HOME: agy executes global and workspace hook copies independently.
     hooks: { ...current.hooks, zylos: {
