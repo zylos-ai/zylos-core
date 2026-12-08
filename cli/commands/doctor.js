@@ -426,7 +426,7 @@ function displaySystemGroup(diag, jsonGroup) {
   const sandbox = jsonGroup.checks.sandbox;
   if (sandbox?.ok) checks.push('Component sandbox available');
   else if (sandbox) {
-    const exit = sandbox.exitCode === undefined ? '' : ' (exit ' + sandbox.exitCode + ')';
+    const exit = sandbox.exitCode == null ? '' : ' (exit ' + sandbox.exitCode + ')';
     checks.push(yellow('Component sandbox unavailable: ' + sandbox.code + exit));
     if (sandbox.stderr) checks.push(sandbox.stderr);
     if (sandbox.repair) checks.push(sandbox.repair);

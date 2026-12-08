@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
-import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
+import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
+import { waitForSandboxChild } from '../sandbox/runner.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
@@ -37,6 +39,7 @@ test('component claims are previewed without granting requested Dashboard or con
   const preview = previewComponentProfile(root, 'sample', root);
   assert.equal(preview.profile.autoUpgrade, false);
   assert.deepEqual(preview.profile.control.allowActions, []);
+  assert.deepEqual(preview.profile.messaging.outboundChannels, ['sample']);
   assert.deepEqual(preview.profile.dashboardApi, [{ action: 'instance.read' }]);
   assert.deepEqual(preview.dashboardApi, [
     { action: 'instance.read', selected: true, requested: false },
@@ -49,7 +52,7 @@ test('profile parser rejects unknown keys, wrong types, and mounts overlapping p
   const { profile } = previewComponentProfile(root, 'sample', root);
   const dir = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(dir, 'sample.json'), JSON.stringify(profile));
+  fs.writeFileSync(path.join(dir, 'sample.json'), JSON.stringify(profile), { mode: 0o600 });
   assert.deepEqual(readComponentProfile(root, 'sample'), profile);
   const invalid = draft => assert.throws(() => validateComponentProfile(draft, { root }),
     { code: 'INVALID_SANDBOX_PROFILE' });
@@ -128,4 +131,39 @@ test('verified children remain live without authorizing a numeric process group'
     read: async () => ['/usr/bin/bwrap', '--ro-bind', run.socketDir, '/zylos/sock'].join('\0'),
   });
   assert.deepEqual(result, { status: 'live', pgid: null, runner: 'unverifiable', child: 'verified', inner: 'verified' });
+});
+
+test('clean exit removes the run record when the gateway already removed its socket directory', async t => {
+  const root = fixture(t);
+  const run = runFixture(root);
+  writeSandboxRun(root, run, { create: true });
+  fs.rmdirSync(run.socketDir);
+
+  removeSandboxRun(root, run);
+  await assert.rejects(readSandboxRun(root, run.id), { code: 'ENOENT' });
+  assert.doesNotThrow(() => removeSandboxRun(root, run));
+});
+
+test('failed exec settles the child wait without a close event', async () => {
+  const child = new EventEmitter();
+  const exited = waitForSandboxChild(child);
+  const error = Object.assign(new Error('spawn failed'), { code: 'ENOENT' });
+
+  child.emit('error', error);
+  assert.deepEqual(await exited, { error });
+});
+
+test('a child with a PID must close before its wait settles', async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 101 });
+  let settled = false;
+  const exited = waitForSandboxChild(child).then(result => {
+    settled = true;
+    return result;
+  });
+
+  child.emit('error', new Error('signal delivery failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false);
+  child.emit('close', null, 'SIGKILL');
+  assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });
 });
