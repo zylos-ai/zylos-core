@@ -22,10 +22,20 @@ export function supportsStopFailureVersion(version) {
   return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 78)));
 }
 
-export function detectStopFailureSupport({ execFileSyncImpl = execFileSync, binary = process.env.CLAUDE_BIN || 'claude' } = {}) {
+function detectClaudeVersion({ execFileSyncImpl = execFileSync, binary = process.env.CLAUDE_BIN || 'claude' } = {}) {
   try {
-    return supportsStopFailureVersion(execFileSyncImpl(binary, ['--version'], { encoding: 'utf8', stdio: 'pipe', timeout: 2000 }));
-  } catch { return false; }
+    return execFileSyncImpl(binary, ['--version'], { encoding: 'utf8', stdio: 'pipe', timeout: 2000 });
+  } catch (err) {
+    if (err?.code !== 'ETIMEDOUT') return null;
+    try {
+      return execFileSyncImpl(binary, ['--version'], { encoding: 'utf8', stdio: 'pipe', timeout: 5000 });
+    } catch { return null; }
+  }
+}
+
+export function detectStopFailureSupport(opts = {}) {
+  const version = detectClaudeVersion(opts);
+  return version !== null && supportsStopFailureVersion(version);
 }
 
 export function supportsSubagentHooksVersion(version) {
@@ -37,10 +47,9 @@ export function supportsSubagentHooksVersion(version) {
   return major > 2 || (major === 2 && (minor > 0 || patch >= 43));
 }
 
-export function detectSubagentHooksSupport({ execFileSyncImpl = execFileSync, binary = process.env.CLAUDE_BIN || 'claude' } = {}) {
-  try {
-    return supportsSubagentHooksVersion(execFileSyncImpl(binary, ['--version'], { encoding: 'utf8', stdio: 'pipe', timeout: 2000 }));
-  } catch { return false; }
+export function detectSubagentHooksSupport(opts = {}) {
+  const version = detectClaudeVersion(opts);
+  return version !== null && supportsSubagentHooksVersion(version);
 }
 
 export function desiredClaudeHooks({
@@ -380,10 +389,15 @@ export function syncHooks(installedSettings, _templateSettings, {
 async function sync({
   zylosDir = ZYLOS_DIR,
   dryRun = false,
-  stopFailureSupported = detectStopFailureSupport(),
-  subagentHooksSupported = detectSubagentHooksSupport(),
+  stopFailureSupported,
+  subagentHooksSupported,
   log = console.log,
 } = {}) {
+  if (stopFailureSupported === undefined || subagentHooksSupported === undefined) {
+    const version = detectClaudeVersion();
+    stopFailureSupported ??= version !== null && supportsStopFailureVersion(version);
+    subagentHooksSupported ??= version !== null && supportsSubagentHooksVersion(version);
+  }
   const settingsPath = path.join(zylosDir, '.claude', 'settings.json');
 
   if (!fs.existsSync(TEMPLATE_SETTINGS)) {
@@ -497,15 +511,20 @@ async function ready({ zylosDir }) {
   try {
     const settings = JSON.parse(fs.readFileSync(path.join(zylosDir, '.claude', 'settings.json'), 'utf8'));
     const copy = structuredClone(settings);
+    const version = detectClaudeVersion();
     const changes = syncHooks(copy, null, { zylosDir, dryRun: true, log: () => {},
-      desiredHooks: desiredClaudeHooks({ stopFailureSupported: detectStopFailureSupport(), subagentHooksSupported: detectSubagentHooksSupport() }) });
+      desiredHooks: desiredClaudeHooks({
+        stopFailureSupported: version !== null && supportsStopFailureVersion(version),
+        subagentHooksSupported: version !== null && supportsSubagentHooksVersion(version),
+      }) });
     return changes.added + changes.updated + changes.removed === 0;
   } catch { return false; }
 }
 
 function stage(settings, { zylosDir, existsSync, stopFailureSupported, subagentHooksSupported, templateSettings, cfg }) {
-  const stopFailure = stopFailureSupported ?? detectStopFailureSupport();
-  const subagentHooks = subagentHooksSupported ?? detectSubagentHooksSupport();
+  const version = (stopFailureSupported === undefined || subagentHooksSupported === undefined) ? detectClaudeVersion() : null;
+  const stopFailure = stopFailureSupported ?? (version !== null && supportsStopFailureVersion(version));
+  const subagentHooks = subagentHooksSupported ?? (version !== null && supportsSubagentHooksVersion(version));
   syncHooks(settings, {}, { zylosDir, log: () => {},
     desiredHooks: desiredClaudeHooks({ zylosDir, existsSync, stopFailureSupported: stopFailure, subagentHooksSupported: subagentHooks }) });
   if (templateSettings.statusLine) settings.statusLine = templateSettings.statusLine;
