@@ -3,12 +3,13 @@ import { lstat, mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { allows, deniedGrant, loadPolicy } from './policy.js';
 import { openDeniedStore } from './denied-store.js';
-import { dialPinnedAddress, isPublicAddress, parseAuthority, resolvePublicAddresses } from './egress.js';
+import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
 import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
+import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision } from './dashboard-policy.js';
 import { guardHostRpc } from './host-rpc.js';
-import { json, listen, makeServer, readJson, requestTimeout, rpcError, tunnel } from './gateway-http.js';
+import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
 
 async function privateDirectory(dir, create = false) {
   if (create) await mkdir(dir, { mode: 0o700 }).catch(error => {
@@ -38,7 +39,7 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
-  dashboard = unsupported, limits = { runs: 128, sockets: 512, perComponent: 32, rpc: 8 },
+  dashboard = unsupported, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
 }) {
   const directory = path.join(root, 'sandbox');
   await privateDirectory(directory, true);
@@ -97,9 +98,14 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        state.version !== version || !isAllowed(state.profile, grant, run.component)) {
+        !isAllowed(state.profile, grant, run.component)) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
+    if (state.version !== version) {
+      const operation = run.operations.get(socket);
+      if (operation && !operation.streaming) operation.dependencies = streamGrants(state.profile, grant, run.component);
+    }
+    return state;
   }
 
   function track(run, socket, grant) {
@@ -108,18 +114,10 @@ export async function startSandboxGateway({
     socket.once('close', () => run.operations.delete(socket));
   }
 
-  async function connect(run, request, socket, head) {
-    socket.on('error', () => socket.destroy());
-    socket.pause();
-    const controller = new AbortController();
-    socket.once('close', () => controller.abort());
-    const { signal } = controller;
-    const timer = setTimeout(() => controller.abort(), requestTimeout);
-    let release;
+  async function openEgress(run, socket, { domain, port }, signal) {
+    const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
-      release = acquire(run.component, "connect", limits.rpc);
-      const { domain, port } = parseAuthority(request.url);
       const grant = { source: 'network', key: domain };
       track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
@@ -128,26 +126,52 @@ export async function startSandboxGateway({
         throw rpcError(403, 'NON_PUBLIC_ADDRESS');
       }
       const version = await admitOperation(run, socket, grant, rejection);
-      assertCurrent(run, socket, grant, version);
+      const check = () => assertCurrent(run, socket, grant, version);
+      check();
       let addresses;
       try { addresses = await resolve(domain); }
       catch (error) {
-        denied.record(run.component, { ...rejection, grantable: false,
-          reasonCode: error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED' });
-        throw error;
+        const reasonCode = error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED';
+        if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
+        throw rpcError(reasonCode === 'NON_PUBLIC_ADDRESS' ? 403 : 502, reasonCode);
       }
-      assertCurrent(run, socket, grant, version);
+      check();
       signal.throwIfAborted();
       upstream = await dial(addresses[0], port, { proxy, signal });
-      assertCurrent(run, socket, grant, version);
-      tunnel(socket, upstream, head, 'HTTP/1.1 200 Connection Established\r\n\r\n');
+      check();
+      return { upstream, check };
     } catch (error) {
       upstream?.destroy();
-      respond(socket, error.status === 403 ? '403 Forbidden' : error.status === 429 ? '429 Too Many Requests' : '502 Bad Gateway');
+      throw error;
     } finally {
-      clearTimeout(timer);
-      release?.();
+      release();
     }
+  }
+
+  async function connect(run, request, socket, head) {
+    socket.on('error', () => socket.destroy());
+    socket.pause();
+    const controller = new AbortController();
+    socket.once('close', () => controller.abort());
+    try {
+      const { upstream } = await openEgress(run, socket, parseAuthority(request.url), controller.signal);
+      tunnel(socket, upstream, head, 'HTTP/1.1 200 Connection Established\r\n\r\n');
+    } catch (error) {
+      respond(socket, error.status === 403 ? '403 Forbidden' : error.status === 429 ? '429 Too Many Requests' : '502 Bad Gateway');
+    }
+  }
+
+  async function forwardHttp(run, req, res) {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    let target;
+    try { target = parseHttpTarget(req.url); }
+    catch { throw rpcError(400, 'INVALID_HTTP_PROXY_TARGET'); }
+    const { upstream, check } = await openEgress(run, req.socket, target, controller.signal);
+    await forwardPinnedHttp(req, res, target, upstream, controller.signal, () => {
+      check();
+      req.socket.gatewayReady();
+    });
   }
 
   async function dashboardOperation(run, req, socket, handler, signal) {
@@ -161,11 +185,20 @@ export async function startSandboxGateway({
     try {
       track(run, socket, grant);
       const version = await admitOperation(run, socket, grant, { ...rejection, reasonCode: 'API_NOT_ALLOWED' });
-      assertCurrent(run, socket, grant, version);
       const check = () => assertCurrent(run, socket, grant, version);
+      const actions = () => [...new Set(check().profile.dashboardApi.filter(grant => !grant.scope ||
+        grant.scope.channel === run.component).map(grant => grant.action))].sort();
       await handler({
-        id: run.record.id, component: run.component, grant, signal, req, socket, check,
-        ready: () => { check(); socket.gatewayReady(); },
+        component: run.component, key: grant.key, actions, signal, req, check,
+        ready: sentActions => {
+          const state = check();
+          if (sentActions.join(',') !== actions().join(',')) return false;
+          const op = run.operations.get(socket);
+          op.dependencies = streamGrants(state.profile, grant, run.component);
+          op.streaming = true;
+          socket.gatewayReady();
+          return true;
+        },
         crossChannel: () => denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'CROSS_CHANNEL_FORBIDDEN' }),
       });
     } finally {
@@ -200,7 +233,7 @@ export async function startSandboxGateway({
     await Promise.all(run.listeners.map(listener => listener.close()));
   }
 
-  async function register(id) {
+  async function register(id, { recovering = false } = {}) {
     validateSandboxName(id);
     const record = await readSandboxRun(root, id);
     const identity = await verify(record);
@@ -210,10 +243,13 @@ export async function startSandboxGateway({
     if (runs.has(id)) return;
     if (runs.size >= limits.runs) throw rpcError(429, 'SANDBOX_RUN_LIMIT');
     const component = componentOf(record);
-    const profile = await loadPolicy(root, component);
+    let profile;
+    try { profile = await loadPolicy(root, component); }
+    catch (error) { if (!recovering) throw error; }
     const cached = profiles.get(component);
-    if (!profile.enabled || (record.state === 'admitted' && hashComponentProfile(profile) !== record.profileHash) ||
-        (cached && (cached.suspended || JSON.stringify(cached.profile) !== JSON.stringify(profile)))) {
+    if (!recovering && (!profile.enabled ||
+        (record.state === 'admitted' && hashComponentProfile(profile) !== record.profileHash) ||
+        (cached && (cached.suspended || JSON.stringify(cached.profile) !== JSON.stringify(profile))))) {
       throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
     }
     const dir = sandboxSocketDir(root, id);
@@ -221,13 +257,12 @@ export async function startSandboxGateway({
     await privateDirectory(dir);
     const run = { component, record, operations: new Map(), listeners: [] };
     const admit = socket => accept(run, socket);
-    const rejectHttp = (req, res) => json(res, 405, { code: 'CONNECT_REQUIRED' });
     const servers = [
-      ['egress.sock', makeServer(rejectHttp, { admit, connect: (...args) => void connect(run, ...args) })],
+      ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
       ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
       ['host.sock', makeServer((req, res) => host(run.component, req, res), { admit })],
     ];
-    if (!cached) profiles.set(component, { profile, version: 1, suspended: false });
+    if (!cached) profiles.set(component, { profile, version: 1, suspended: !profile });
     runs.set(id, run);
     try {
       for (const [name, listener] of servers) {
@@ -246,8 +281,8 @@ export async function startSandboxGateway({
     profiles.set(component, state);
     for (const run of runs.values()) {
       if (run.component !== component) continue;
-      for (const [socket, { grant, dependencies }] of run.operations) {
-        if (!isAllowed(profile, grant, component) || dependencies.some(dependency => !allows(profile, dependency))) socket.destroy();
+      for (const [socket, { grant, dependencies, streaming }] of run.operations) {
+        if (!isAllowed(profile, grant, component) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
     return state;
@@ -267,7 +302,8 @@ export async function startSandboxGateway({
       if (typeof source !== 'string' || !source.startsWith('component:')) {
         throw rpcError(400, 'INVALID_SANDBOX_SOURCE');
       }
-      names = [validateSandboxName(source.slice('component:'.length))];
+      try { names = [validateSandboxName(source.slice('component:'.length))]; }
+      catch { throw rpcError(400, 'INVALID_SANDBOX_SOURCE'); }
     } else {
       const files = await readdir(path.join(directory, 'profiles/components')).catch(error => {
         if (error.code !== 'ENOENT') {
@@ -320,7 +356,8 @@ export async function startSandboxGateway({
       } else {
         try { json(res, 200, { ok: true, ...await reload(body.source) }); }
         catch (error) {
-          json(res, error.status === 400 ? 400 : 503, { error: 'GATEWAY_RELOAD_FAILED', reason: 'GATEWAY_APPLY_FAILED' });
+          if (error.status === 400) json(res, 400, { error: error.code });
+          else json(res, 503, { error: 'GATEWAY_RELOAD_FAILED', reason: 'GATEWAY_APPLY_FAILED' });
         }
       }
     });
@@ -335,14 +372,7 @@ export async function startSandboxGateway({
   // arriving during recovery line up behind the startup transaction.
   const recovery = serialize(async () => {
     await listen(admin.server, path.join(directory, 'admin.sock'));
-    const files = await readdir(path.join(directory, 'run')).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return [];
-    });
-    for (const file of files) {
-      if (!file.endsWith('.json')) continue;
-      try { await register(file.slice(0, -5)); } catch { /* Unverified runs stay closed. */ }
-    }
+    await recoverSandboxRuns({ root, verify, register: id => register(id, { recovering: true }) });
   });
   try { await recovery; } catch (error) {
     await admin.close();

@@ -6,7 +6,7 @@ import { readDenied, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/
 const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart';
 const component = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 
-export async function sandboxCommand(args, { root = ZYLOS_DIR } = {}) {
+export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway } = {}) {
   const [action, name] = args;
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(action))) {
     console.log(usage);
@@ -16,7 +16,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR } = {}) {
     let result;
     if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
-    else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restartSandboxGateway(root);
+    else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {
       result = await reloadSandboxGateway(root, name === undefined ? undefined : 'component:' + name);
     } else if (args.length === 2 && component.test(name) && action === 'profile') result = await loadPolicy(root, name);
