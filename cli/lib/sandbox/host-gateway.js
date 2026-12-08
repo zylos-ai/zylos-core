@@ -1,0 +1,385 @@
+import { lstat, mkdir, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { allows, deniedGrant, denialFor, loadPolicy } from './policy.js';
+import { openDeniedStore } from './denied-store.js';
+import { dialPinnedAddress, parseAuthority, resolvePublicAddresses } from './egress.js';
+import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
+import { hashComponentProfile, validateSandboxName } from './profile.js';
+import { guardHostRpc } from './host-rpc.js';
+import { json, listen, makeServer, readJson, requestTimeout, rpcError, tunnel } from './gateway-http.js';
+
+async function privateDirectory(dir, create = false) {
+  if (create) await mkdir(dir, { mode: 0o700 }).catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  const stat = await lstat(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) {
+    throw new Error('Expected an owner-only sandbox directory');
+  }
+}
+
+const componentOf = record => record.target.slice('component:'.length);
+const respond = (socket, status) => {
+  if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+};
+const validScope = scope => scope && Object.getPrototypeOf(scope) === Object.prototype &&
+  Object.keys(scope).length === 1 && typeof scope.channel === 'string' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(scope.channel);
+const isAllowed = (profile, grant) => allows(profile, grant) &&
+  (grant.key !== 'stream.read' || grant.source !== 'dashboardApi' ||
+    ['instance.read', 'groups.read'].every(key => allows(profile, { ...grant, key })));
+const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
+
+export async function startSandboxGateway({
+  root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  dashboard = unsupported, dashboardUpgrade = unsupported, limits = { runs: 128, sockets: 512, perComponent: 32, rpc: 8 },
+}) {
+  const directory = path.join(root, 'sandbox');
+  await privateDirectory(directory, true);
+  const runs = new Map();
+  const profiles = new Map();
+  const socketCounts = new Map();
+  const operationCounts = new Map();
+
+  function acquire(component, category, max) {
+    const id = category + ":" + component;
+    const count = operationCounts.get(id) ?? 0;
+    if (count >= max) throw rpcError(429, "SANDBOX_OPERATION_LIMIT");
+    operationCounts.set(id, count + 1);
+    return () => {
+      const remaining = operationCounts.get(id) - 1;
+      if (remaining) operationCounts.set(id, remaining);
+      else operationCounts.delete(id);
+    };
+  }
+  const host = guardHostRpc();
+  const denied = await openDeniedStore(path.join(directory, 'denied.json'));
+  let sockets = 0;
+  let adminSockets = 0;
+  let tail = Promise.resolve();
+  let stopping = false;
+
+  function serialize(operation) {
+    const job = tail.then(operation);
+    tail = job.catch(() => {});
+    return job;
+  }
+
+  function current(run) {
+    return profiles.get(run.component);
+  }
+
+  async function admitOperation(run, socket, grant) {
+    const state = current(run);
+    if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended) {
+      throw rpcError(403, 'SANDBOX_SUSPENDED');
+    }
+    if (!isAllowed(state.profile, grant)) {
+      denied.record(run.component, denialFor(grant));
+      throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
+    }
+    const record = await readSandboxRun(root, run.record.id);
+    const identity = await verify(record);
+    if (record.state !== 'running' || record.profileHash !== run.record.profileHash ||
+        record.runnerPid !== run.record.runnerPid || record.runnerPidStartTime !== run.record.runnerPidStartTime ||
+        identity.status !== 'live' || identity.runner !== 'verified') {
+      throw rpcError(403, 'SANDBOX_RUN_UNVERIFIED');
+    }
+    return state.version;
+  }
+
+  function assertCurrent(run, socket, grant, version) {
+    const state = current(run);
+    if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
+        state.version !== version || !isAllowed(state.profile, grant)) {
+      throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
+    }
+  }
+
+  function track(run, socket, grant) {
+    run.operations.set(socket, grant);
+    socket.once('close', () => run.operations.delete(socket));
+  }
+
+  async function connect(run, request, socket, head) {
+    socket.on('error', () => socket.destroy());
+    socket.pause();
+    const controller = new AbortController();
+    socket.once('close', () => controller.abort());
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(), requestTimeout);
+    let release;
+    let upstream;
+    try {
+      release = acquire(run.component, "connect", limits.rpc);
+      const { domain, port } = parseAuthority(request.url);
+      const grant = { source: 'network', key: domain };
+      track(run, socket, grant);
+      const version = await admitOperation(run, socket, grant);
+      assertCurrent(run, socket, grant, version);
+      const addresses = await resolve(domain);
+      assertCurrent(run, socket, grant, version);
+      signal.throwIfAborted();
+      upstream = await dial(addresses[0], port, { proxy, signal });
+      assertCurrent(run, socket, grant, version);
+      tunnel(socket, upstream, head, 'HTTP/1.1 200 Connection Established\r\n\r\n');
+    } catch (error) {
+      upstream?.destroy();
+      respond(socket, error.status === 403 ? '403 Forbidden' : error.status === 429 ? '429 Too Many Requests' : '502 Bad Gateway');
+    } finally {
+      clearTimeout(timer);
+      release?.();
+    }
+  }
+
+  async function rpc(run, req, res) {
+    if (req.method !== 'POST' || req.url !== '/v1/rpc') throw rpcError(404, 'ROUTE_NOT_FOUND');
+    const release = acquire(run.component, 'dashboard', limits.rpc);
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      const message = await readJson(req).catch(() => { throw rpcError(400, 'INVALID_SANDBOX_RPC'); });
+      const { source, key, scope, data } = message;
+      if (source !== 'dashboardApi' ||
+          typeof key !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key) ||
+          (scope !== undefined && (!validScope(scope)))) {
+        throw rpcError(400, 'INVALID_SANDBOX_RPC');
+      }
+      const grant = { source, key, scope };
+      track(run, req.socket, grant);
+      const version = await admitOperation(run, req.socket, grant);
+      assertCurrent(run, req.socket, grant, version);
+      const result = await dashboard({
+        id: run.record.id, component: run.component, grant, data, signal: controller.signal,
+        req, res, ready: () => {
+          assertCurrent(run, req.socket, grant, version);
+          req.socket.gatewayReady();
+        },
+      });
+      if (!res.headersSent) {
+        assertCurrent(run, req.socket, grant, version);
+        json(res, 200, { ok: true, data: result });
+      }
+    } finally {
+      release();
+    }
+  }
+
+  async function upgrade(run, req, socket, head) {
+    socket.on('error', () => socket.destroy());
+    socket.pause();
+    const controller = new AbortController();
+    socket.once('close', () => controller.abort());
+    let release;
+    try {
+      const key = req.headers['x-zylos-sandbox-action'];
+      const scope = req.headers['x-zylos-sandbox-scope'] === undefined
+        ? undefined : JSON.parse(decodeURIComponent(req.headers['x-zylos-sandbox-scope']));
+      if (req.url !== '/v1/rpc' || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' ||
+          typeof key !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(key) || (scope !== undefined && !validScope(scope))) {
+        throw rpcError(400, 'INVALID_SANDBOX_RPC');
+      }
+      release = acquire(run.component, 'dashboard', limits.rpc);
+      const grant = { source: 'dashboardApi', key, scope };
+      track(run, socket, grant);
+      const version = await admitOperation(run, socket, grant);
+      assertCurrent(run, socket, grant, version);
+      await dashboardUpgrade({
+        id: run.record.id, component: run.component, grant, req, socket, head, signal: controller.signal,
+        ready: () => assertCurrent(run, socket, grant, version),
+      });
+    } catch (error) {
+      respond(socket, error.status === 403 ? '403 Forbidden' : '502 Bad Gateway');
+    } finally {
+      release?.();
+    }
+  }
+
+  function accept(run, socket) {
+    const count = socketCounts.get(run.component) ?? 0;
+    if (stopping || sockets >= limits.sockets || count >= limits.perComponent) return false;
+    sockets += 1;
+    socketCounts.set(run.component, count + 1);
+    socket.once('close', () => {
+      sockets -= 1;
+      const remaining = socketCounts.get(run.component) - 1;
+      if (remaining) socketCounts.set(run.component, remaining);
+      else socketCounts.delete(run.component);
+    });
+    return true;
+  }
+
+  async function dropRun(id) {
+    const run = runs.get(id);
+    if (!run) return;
+    runs.delete(id);
+    await Promise.all(run.listeners.map(listener => listener.close()));
+  }
+
+  async function register(id) {
+    validateSandboxName(id);
+    const record = await readSandboxRun(root, id);
+    const identity = await verify(record);
+    if (!['admitted', 'running'].includes(record.state) || identity.status !== 'live' || identity.runner !== 'verified') {
+      throw rpcError(403, 'SANDBOX_RUN_UNVERIFIED');
+    }
+    if (runs.has(id)) return;
+    if (runs.size >= limits.runs) throw rpcError(429, 'SANDBOX_RUN_LIMIT');
+    const component = componentOf(record);
+    const profile = await loadPolicy(root, component);
+    const cached = profiles.get(component);
+    if (!profile.enabled || (record.state === 'admitted' && hashComponentProfile(profile) !== record.profileHash) ||
+        (cached && (cached.suspended || JSON.stringify(cached.profile) !== JSON.stringify(profile)))) {
+      throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
+    }
+    const dir = sandboxSocketDir(root, id);
+    await privateDirectory(path.dirname(dir));
+    await privateDirectory(dir);
+    const run = { component, record, operations: new Map(), listeners: [] };
+    const admit = socket => accept(run, socket);
+    const rejectHttp = (req, res) => json(res, 405, { code: 'CONNECT_REQUIRED' });
+    const servers = [
+      ['egress.sock', makeServer(rejectHttp, { admit, connect: (...args) => void connect(run, ...args) })],
+      ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit, upgrade: (...args) => void upgrade(run, ...args) })],
+      ['host.sock', makeServer((req, res) => host(run.component, req, res), { admit })],
+    ];
+    if (!cached) profiles.set(component, { profile, version: 1, suspended: false });
+    runs.set(id, run);
+    try {
+      for (const [name, listener] of servers) {
+        run.listeners.push(listener);
+        await listen(listener.server, path.join(dir, name));
+      }
+    } catch (error) {
+      await dropRun(id);
+      throw error;
+    }
+  }
+
+  async function apply(component) {
+    let profile;
+    let failure;
+    try { profile = await loadPolicy(root, component); }
+    catch (error) { if (error.code !== 'ENOENT') failure = error; }
+    const old = profiles.get(component);
+    const state = { profile, version: (old?.version ?? 0) + 1, suspended: Boolean(failure) };
+    profiles.set(component, state);
+    for (const run of runs.values()) {
+      if (run.component !== component) continue;
+      for (const [socket, grant] of run.operations) {
+        if (!isAllowed(profile, grant)) socket.destroy();
+      }
+    }
+    return { component, state, failure };
+  }
+
+  async function reload(source) {
+    let names;
+    if (source !== undefined) {
+      if (typeof source !== 'string' || !source.startsWith('component:')) {
+        throw rpcError(400, 'INVALID_SANDBOX_SOURCE');
+      }
+      names = [validateSandboxName(source.slice('component:'.length))];
+    } else {
+      const files = await readdir(path.join(directory, 'profiles/components')).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return [];
+      });
+      names = [...new Set([...profiles.keys(), ...files.filter(file => /^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file))
+        .map(file => file.slice(0, -5))])];
+    }
+    const applied = new Map();
+    for (const component of names) {
+      const result = await apply(component);
+      applied.set(component, result);
+    }
+    await denied.prune(row => {
+      const result = applied.get(row.source.slice('component:'.length));
+      if (!result || result.failure) return false;
+      return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row)));
+    });
+    if ([...applied.values()].some(result => result.failure)) throw rpcError(503, 'GATEWAY_APPLY_FAILED');
+    return { sources: [...applied.values()].map(({ component, state }) => ({
+      source: 'component:' + component, profileVersion: state.version, suspended: state.suspended,
+    })) };
+  }
+
+  let initialized = false;
+  const admin = makeServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/admin/health') {
+      return json(res, initialized && !stopping ? 200 : 503, { ok: initialized && !stopping });
+    }
+    if (req.method !== 'POST' || !['/admin/register', '/admin/unregister', '/admin/reload'].includes(req.url)) {
+      throw rpcError(404, 'ROUTE_NOT_FOUND');
+    }
+    const body = await readJson(req).catch(() => { throw rpcError(400, 'INVALID_GATEWAY_REQUEST'); });
+    await serialize(async () => {
+      if (stopping || req.socket.destroyed) return;
+      if (req.url === '/admin/register') {
+        await register(body.id);
+        json(res, 200, { ok: true });
+      } else if (req.url === '/admin/unregister') {
+        await dropRun(validateSandboxName(body.id));
+        json(res, 200, { ok: true });
+      } else {
+        try { json(res, 200, { ok: true, ...await reload(body.source) }); }
+        catch (error) {
+          json(res, error.status === 400 ? 400 : 503, { error: 'GATEWAY_RELOAD_FAILED', reason: 'GATEWAY_APPLY_FAILED' });
+        }
+      }
+    });
+  }, { admit: socket => {
+    if (adminSockets >= 16) return false;
+    adminSockets += 1;
+    socket.once('close', () => { adminSockets -= 1; });
+    return true;
+  } });
+
+  // Hold the admin socket before touching stale per-run sockets. Requests
+  // arriving during recovery line up behind the startup transaction.
+  const recovery = serialize(async () => {
+    await listen(admin.server, path.join(directory, 'admin.sock'));
+    const files = await readdir(path.join(directory, 'run')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      try { await register(file.slice(0, -5)); } catch { /* Unverified runs stay closed. */ }
+    }
+  });
+  try { await recovery; } catch (error) {
+    await admin.close();
+    await Promise.all([...runs.keys()].map(dropRun));
+    throw error;
+  }
+
+  initialized = true;
+
+  async function reap() {
+    for (const [id] of runs) {
+      try {
+        const record = await readSandboxRun(root, id);
+        const identity = await verify(record);
+        if (identity.status === 'live' && identity.runner === 'verified') continue;
+      } catch { /* A missing or invalid run can no longer own sockets. */ }
+      await dropRun(id);
+    }
+  }
+  let reaping = false;
+  const timer = setInterval(() => {
+    if (reaping) return;
+    reaping = true;
+    serialize(reap).catch(() => {}).finally(() => { reaping = false; });
+  }, 5000);
+  timer.unref();
+  return {
+    async close() {
+      stopping = true;
+      clearInterval(timer);
+      await admin.close();
+      await tail;
+      await Promise.all([...runs.keys()].map(dropRun));
+      await denied.close();
+    },
+  };
+}

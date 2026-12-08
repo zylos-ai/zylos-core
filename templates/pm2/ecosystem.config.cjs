@@ -59,14 +59,15 @@ const CODEX_BYPASS_PERMISSIONS = readEnvValue('CODEX_BYPASS_PERMISSIONS', 'true'
 // Resolve the zylos package root so deployed skills can import CLI modules.
 // activity-monitor.js imports from cli/lib/runtime/, which is part of the
 // zylos npm package — not the skill's deployed directory.
-let ZYLOS_PACKAGE_ROOT = '';
+const sourceRoot = path.resolve(__dirname, '../..');
+let ZYLOS_PACKAGE_ROOT = fs.existsSync(path.join(sourceRoot, 'cli', 'zylos.js')) ? sourceRoot : '';
 try {
   const { execSync } = require('child_process');
   const zylosBin = execSync(
     'command -v zylos 2>/dev/null || true',
     { encoding: 'utf8', env: { ...process.env, PATH: ENHANCED_PATH }, stdio: ['pipe', 'pipe', 'pipe'] }
   ).trim();
-  if (zylosBin) {
+  if (!ZYLOS_PACKAGE_ROOT && zylosBin) {
     // Follow symlinks: npm installs a wrapper in .bin/ pointing to the package main file
     const realPath = fs.realpathSync(zylosBin);
     // Installed path: <prefix>/lib/node_modules/zylos/cli/zylos.js → package root 2 dirs up
@@ -79,7 +80,7 @@ try {
 
 // Core service names — components must not collide with these
 const CORE_SERVICE_NAMES = new Set([
-  'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'caddy', 'zylos-dashboard',
+  'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'sandbox-gateway', 'caddy', 'zylos-dashboard',
 ]);
 
 // Parse SKILL.md YAML frontmatter service block.
@@ -202,6 +203,16 @@ function loadComponentServices() {
 
 module.exports = {
   apps: [
+    {
+      name: 'sandbox-gateway',
+      script: path.join(ZYLOS_PACKAGE_ROOT, 'cli', 'lib', 'sandbox', 'gateway-service.js'),
+      cwd: ZYLOS_DIR,
+      env: { PATH: ENHANCED_PATH, NODE_ENV: 'production', ZYLOS_DIR },
+      autorestart: true,
+      max_restarts: 10,
+      min_uptime: '10s',
+      kill_timeout: 7000,
+    },
     {
       name: 'zylos-dashboard',
       script: path.join(SKILLS_DIR, 'dashboard', 'src', 'index.js'),

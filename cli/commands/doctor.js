@@ -36,6 +36,7 @@ import { dashboardAccessAddress } from '../lib/dashboard-access.js';
 import { readSessionModeStatus } from '../lib/session-mode-status.js';
 import { childRuntimeEnv } from '../lib/child-runtime-env.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
+import { gatewayRequest } from '../lib/sandbox/gateway-client.js';
 
 const LOG_DIR = path.join(ZYLOS_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'doctor.log');
@@ -215,7 +216,8 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   },
 }),
   pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus,
-  sandboxCheck = probeSandboxSupport } = {}) {
+  sandboxCheck = probeSandboxSupport,
+  sandboxGatewayCheck = () => gatewayRequest(ZYLOS_DIR, 'GET', '/admin/health', undefined, { timeoutMs: 1000 }) } = {}) {
   const selected = await resolve();
   const runtime = selected.runtime;
   const known = isRegistered(runtime);
@@ -263,12 +265,16 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   }
 
   const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
+  const gatewayProcess = services.procs.find(proc => proc.name === 'sandbox-gateway');
+  const gatewayHealth = gatewayProcess?.pm2_env?.status === 'online' ? await sandboxGatewayCheck() : null;
+  const sandboxGateway = { status: gatewayProcess?.pm2_env?.status ?? 'missing', ready: gatewayHealth?.status === 200 };
+
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
     origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
     system: { tmux, pm2, ps, envFile, sandbox: sandboxCheck() },
     ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
-    services: { ...services, session },
+    services: { ...services, session, sandboxGateway },
   };
 }
 
@@ -331,6 +337,12 @@ export function buildDiagnosticJson(diag, coreVersion) {
     }
   }
 
+  if (diag.system.pm2.installed && diag.services.sandboxGateway && !diag.services.sandboxGateway.ready &&
+      ['online', 'missing'].includes(diag.services.sandboxGateway.status)) {
+    issues.push({ id: 'sandbox_gateway_unavailable', label: 'Sandbox gateway is unavailable',
+      hint: 'Run: zylos start; inspect pm2 logs sandbox-gateway' });
+  }
+
   if (diag.origin?.failure) {
     const descriptions = {
       wake_overdue: { id: 'origin_wake_overdue',
@@ -381,8 +393,10 @@ export function buildDiagnosticJson(diag, coreVersion) {
       services: {
         passed: diag.services.running && diag.services.total > 0 &&
           diag.services.procs.every(p => p.pm2_env?.status === 'online') && !diag.origin?.failure &&
+          diag.services.sandboxGateway?.ready !== false &&
           !(modeStatus?.error && !modeStatus.skipped) && !modeStatus?.status?.blocked,
         procs: diag.services.procs.map(p => ({ name: p.name, status: p.pm2_env?.status || 'unknown' })),
+        sandboxGateway: diag.services.sandboxGateway ?? null,
         session: { active: diag.services.session, origin: diag.origin?.state ?? null },
         sessionModeStatus: modeStatus ?? null,
       },
@@ -498,6 +512,9 @@ function displayServiceGroup(diag, jsonGroup) {
     }
   }
 
+  if (diag.services.sandboxGateway && !diag.services.sandboxGateway.ready) {
+    checks.push(red('Sandbox gateway administration socket unavailable'));
+  }
   const originMessage = diag.origin && formatOriginDescription(diag.origin, diag.targetRuntime, diag.originNeed);
   if (session) {
     checks.push(`${diag.display} session: ${green('active')}`);
