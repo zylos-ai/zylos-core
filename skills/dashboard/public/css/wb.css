@@ -506,7 +506,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-cfg-edit { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--wb-line-strong); border-radius: var(--wb-r); background: var(--wb-panel); }
 .wb-cfg-label { color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); }
 .wb-cfg-follow { display: inline-flex; align-items: center; gap: 6px; width: fit-content; color: var(--text); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); cursor: pointer; user-select: none; }
-.wb-cfg-follow input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.wb-cfg-follow input { width: 15px; height: 15px; margin: 0; padding: 0; border: 0; accent-color: var(--accent); cursor: pointer; }
 .wb-cfg-follow:has(input:disabled) { color: var(--text-muted); cursor: not-allowed; }
 .wb-cfg-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .wb-cfg-field { display: grid; gap: 4px; min-width: 0; }
@@ -651,7 +651,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
   .wb-act-label { display: inline; }
 }
 @media (max-width: 760px) {
-  .wb-cfg-label { font-size: var(--fs-body); line-height: inherit; }
+  .wb-cfg-label, .wb-cfg-follow { font-size: var(--fs-body); line-height: inherit; }
   .wb-cfg-model { grid-template-columns: minmax(0, 1fr); }
   :root { --wb-header-h: 0px; }
   /* Phones: one compact row (name, technical switch, three icons) over one scrollable row of sections; both
