@@ -191,12 +191,13 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
     const admit = () => {
-      if (!staging) assertComponentAdmission(root, name, opId, { id });
+      const upgrade = staging ? undefined : assertComponentAdmission(root, name, opId, { id });
       const profile = staging ? { name } : readComponentProfile(root, name);
       if (!staging && !profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
       const socketDir = prepareSandboxSocketDir(root, id);
       try {
-        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook });
+        const stagedCode = upgrade?.phase === 'pre_upgrade' ? name + '-' + upgrade.opId : undefined;
+        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode });
         const env = projectedEnvironment(root, profile, { staging, hook });
         const admitted = {
           id, state: 'admitted', kind: 'component', target: 'component:' + name,

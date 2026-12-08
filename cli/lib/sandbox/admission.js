@@ -32,7 +32,7 @@ export function assertComponentAdmission(root, name, opId, { parentPid = process
   const transaction = transactionFor(root, name, opId);
   if (!transaction) return;
   if (transaction.runId === id && typeof id === 'string' && transaction.ownerPid === parentPid &&
-      ['post_upgrade', 'probing'].includes(transaction.phase)) return transaction;
+      ['pre_upgrade', 'post_upgrade', 'probing', 'rollback'].includes(transaction.phase)) return transaction;
   throw upgradeInProgress();
 }
 

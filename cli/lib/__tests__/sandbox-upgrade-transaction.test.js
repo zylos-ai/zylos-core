@@ -76,17 +76,88 @@ test('failed new-profile reload rolls back before starting any new code', async 
 
 test('failed post-upgrade hook restores code and data before the probe', async t => {
   const f = fixture(t);
-  Object.assign(f.options, { postUpgrade: 'hook.js', serviceScript: 'service.js' });
-  f.deps.spawnRun = (_root, txn, id, script) => {
-    assert.equal(txn.phase, 'post_upgrade');
+  Object.assign(f.options, {
+    postUpgrade: 'hook.js', serviceScript: 'service.js', rollback: 'undo.js', version: '2',
+    targetProfile: { ...f.profile, network: { allowDomains: ['example.com'] } },
+  });
+  const registry = path.join(f.root, '.zylos/components.json');
+  fs.writeFileSync(registry, JSON.stringify({ demo: { version: '1' } }));
+  f.deps.spawnRun = (root, txn, id, script) => {
     assert.equal(txn.runId, id);
-    assert.equal(script, 'hook.js');
-    fs.writeFileSync(path.join(f.data, 'value'), 'hook modified data');
-    return { closed: Promise.resolve({ code: 1 }) };
+    f.events.push(txn.phase);
+    if (txn.phase === 'post_upgrade') {
+      assert.equal(script, 'hook.js');
+      fs.writeFileSync(path.join(f.data, 'value'), 'hook modified data');
+      return { closed: Promise.resolve({ code: 1 }) };
+    }
+    assert.equal(txn.phase, 'rollback');
+    assert.equal(script, 'undo.js');
+    assertComponentAdmission(root, txn.name, txn.opId, { id, parentPid: process.pid });
+    assert.equal(read(f.live, 'version'), 'new');
+    assert.equal(read(f.data, 'value'), 'hook modified data');
+    assert.deepEqual(readComponentProfile(f.root, f.name), f.options.targetProfile);
+    return { closed: Promise.resolve({ code: 0 }) };
   };
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /hook failed/);
   assert.equal(read(f.live, 'version'), 'old');
   assert.equal(read(f.data, 'value'), 'original data');
+  assert.deepEqual(readComponentProfile(f.root, f.name), f.profile);
+  assert.equal(JSON.parse(fs.readFileSync(registry, 'utf8')).demo.version, '1');
+  assert.deepEqual(f.events, ['stop', 'drain', 'reload', 'post_upgrade', 'drain', 'rollback', 'stop', 'drain', 'reload', 'start']);
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('rollback timeout after a failed probe still restores local state', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { serviceScript: 'service.js', rollback: 'undo.js' });
+  let probeId;
+  f.deps.spawnRun = (root, txn, id, script) => {
+    if (txn.phase === 'probing') {
+      probeId = id;
+      return {};
+    }
+    assert.equal(txn.phase, 'rollback');
+    assert.equal(script, 'undo.js');
+    assert.throws(() => assertComponentAdmission(root, txn.name, txn.opId, { id: probeId, parentPid: process.pid }),
+      { code: 'UPGRADE_IN_PROGRESS' });
+    assert.equal(read(f.live, 'version'), 'new');
+    assert.equal(read(f.data, 'value'), 'probe modified data');
+    f.events.push('rollback');
+    return { closed: new Promise(() => {}) };
+  };
+  f.deps.probe = async () => {
+    fs.writeFileSync(path.join(f.data, 'value'), 'probe modified data');
+    throw new Error('probe failed');
+  };
+  let elapsed = 0;
+  f.deps.hookWait = async ms => { elapsed += ms; };
+  const warnings = [];
+  f.deps.alert = warning => warnings.push(warning);
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /probe failed/);
+  assert.equal(elapsed, 60_000);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /rollback hook.*timed out/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(read(f.data, 'value'), 'original data');
+  assert.deepEqual(f.events, ['stop', 'drain', 'drain', 'rollback', 'stop', 'drain', 'reload', 'start']);
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('failed pre-upgrade restores data before any live code switch', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'after.js', rollback: 'undo.js' });
+  f.deps.spawnRun = (_root, txn, _id, script) => {
+    f.events.push(txn.phase);
+    assert.equal(script, 'before.js');
+    assert.equal(read(f.live, 'version'), 'old');
+    assert.equal(read(txn.dataSnapshot, 'value'), 'original data');
+    fs.writeFileSync(path.join(f.data, 'value'), 'pre-upgrade modified data');
+    return { closed: Promise.resolve({ code: 1 }) };
+  };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /pre-upgrade hook failed/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(read(f.data, 'value'), 'original data');
+  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'stop', 'drain', 'reload']);
   assert.equal(fs.existsSync(f.marker), false);
 });
 
@@ -136,16 +207,23 @@ test('a dead coordinator during probing drains before restoring old code and ret
 
 test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
   const f = fixture(t);
-  Object.assign(f.options, { postUpgrade: 'hook.js', serviceScript: 'service.js' });
-  f.deps.spawnRun = (_root, txn, id) => {
+  Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
+  f.deps.spawnRun = (root, txn, id, script) => {
     assert.equal(txn.runId, id);
     f.events.push(txn.phase);
     assert.throws(() => assertComponentAdmission(f.root, f.name), { code: 'UPGRADE_IN_PROGRESS' });
+    if (txn.phase === 'pre_upgrade') {
+      assert.equal(script, 'before.js');
+      assert.equal(read(txn.stagingDir, 'version'), 'new');
+      assert.equal(read(txn.liveDir, 'version'), 'old');
+      assert.equal(read(txn.dataSnapshot, 'value'), 'original data');
+      assertComponentAdmission(root, txn.name, txn.opId, { id, parentPid: process.pid });
+    }
     return { closed: Promise.resolve({ code: 0 }) };
   };
   f.deps.probe = async () => { assert.equal(read(f.live, 'version'), 'new'); };
   assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), { opId: f.options.opId, status: 'upgraded' });
-  assert.deepEqual(f.events, ['stop', 'drain', 'post_upgrade', 'probing', 'drain', 'start']);
+  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'start']);
   assert.equal(fs.existsSync(f.marker), false);
 });
 
