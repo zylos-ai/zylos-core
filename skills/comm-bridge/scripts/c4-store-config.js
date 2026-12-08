@@ -80,6 +80,7 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       throw dataError('start_config_conflict', 'A different launch configuration is already queued');
     }
     if (requestedRuntime !== undefined) writeRuntime(c, group, requestedRuntime);
+    else if (model !== undefined && runtimeValue(c, group).mode !== 'override') writeRuntime(c, group, selectedRuntime);
     if (model !== undefined) writeModel(c, group, selectedRuntime, model, effort);
   }
 
@@ -91,10 +92,16 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       return configWrite(c => {
         knownGroup(c, sessionGroup);
         const old = modelValue(c, sessionGroup, rt);
-        const changed = old.mode !== 'override' || old.model !== model || old.effort !== effort;
+        const currentRt = runtimeValue(c, sessionGroup);
+        const pinRuntime = currentRt.mode !== 'override';
+        const modelChanged = old.mode !== 'override' || old.model !== model || old.effort !== effort;
+        const changed = modelChanged || pinRuntime;
         if (changed) {
-          if (beforeRestartingChange && effectiveRuntime(c, sessionGroup) === rt) beforeRestartingChange();
-          writeModel(c, sessionGroup, rt, model, effort);
+          const activeRuntime = effectiveRuntime(c, sessionGroup);
+          const affectsRunning = (pinRuntime && activeRuntime !== rt) || (modelChanged && (pinRuntime || activeRuntime === rt));
+          if (beforeRestartingChange && affectsRunning) beforeRestartingChange();
+          if (pinRuntime) writeRuntime(c, sessionGroup, rt);
+          if (modelChanged) writeModel(c, sessionGroup, rt, model, effort);
         }
         return { changed, desired: { runtime: rt, mode: 'override', model, effort } };
       });
@@ -121,10 +128,15 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     resetSessionRuntimeConfig: ({ sessionGroup, beforeRestartingChange }) => configWrite(c => {
       knownGroup(c, sessionGroup);
       const { runtime: previous } = runtimeValue(c, sessionGroup);
-      const changed = previous !== undefined;
+      const hasModelOverride = Boolean(get(c, 'SELECT 1 FROM group_model_overrides WHERE session_group=? LIMIT 1', sessionGroup));
+      const changed = previous !== undefined || hasModelOverride;
       if (changed) {
-        if (beforeRestartingChange && previous !== baseline().runtime) beforeRestartingChange();
-        run(c, 'DELETE FROM group_runtime_overrides WHERE session_group=?', sessionGroup);
+        const baseRuntime = baseline().runtime;
+        const activeBefore = modelValue(c, sessionGroup, previous ?? baseRuntime);
+        const affectsRunning = activeBefore.runtime !== baseRuntime || activeBefore.mode !== 'default';
+        if (beforeRestartingChange && affectsRunning) beforeRestartingChange();
+        if (previous !== undefined) run(c, 'DELETE FROM group_runtime_overrides WHERE session_group=?', sessionGroup);
+        if (hasModelOverride) run(c, 'DELETE FROM group_model_overrides WHERE session_group=?', sessionGroup);
       }
       return { changed, desired: { mode: 'inherit' } };
     }),
