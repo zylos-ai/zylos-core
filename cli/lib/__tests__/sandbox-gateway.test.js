@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
@@ -85,6 +85,20 @@ test('deny store evicts within each source, deduplicates and awaits persisted pr
   assert.equal((await read()).find(row => row.id === kept.id).count, 2);
   assert.equal((await read()).some(row => row.source === 'component:bar'), false);
   await store.close();
+});
+
+test('direct dialing receives the already verified address and its family', async () => {
+  const connected = new EventEmitter();
+  const socket = await dialPinnedAddress('9.9.9.9', 443, {
+    connect(options) {
+      assert.equal(options.host, '9.9.9.9');
+      assert.equal(options.family, 4);
+      assert.equal(options.port, 443);
+      queueMicrotask(() => connected.emit('connect'));
+      return connected;
+    },
+  });
+  assert.equal(socket, connected);
 });
 
 test('reload distinguishes confirmed process exit from an unconfirmed transport failure', async t => {
@@ -220,4 +234,39 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
 
   await writeFile(path.join(root, 'sandbox/profiles/components/test.json'), '{');
   assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
+});
+
+test('an established CONNECT tunnel closes at both ends after live permission revocation', { timeout: 5000 }, async t => {
+  const { root, sockets, profile, record, running, admin } = await runFixture(t);
+  const upstreamClosed = deferred();
+  const upstream = createServer(socket => {
+    socket.once('close', upstreamClosed.resolve);
+    socket.on('data', chunk => socket.write(chunk));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => ['9.9.9.9'],
+    dial: async () => {
+      const socket = createConnection(upstream.address().port, '127.0.0.1');
+      await once(socket, 'connect');
+      return socket;
+    },
+  });
+  t.after(async () => { await gateway.close(); upstream.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const socket = createConnection(path.join(sockets, 'egress.sock'));
+  const closed = once(socket, 'close');
+  await once(socket, 'connect');
+  socket.write('CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n');
+  assert.match(String((await once(socket, 'data'))[0]), /200 Connection Established/);
+  socket.write('hello');
+  assert.equal(String((await once(socket, 'data'))[0]), 'hello');
+
+  assert.equal((await updateSandboxProfile(root, 'test', {
+    network: { ...profile.network, allowDomains: [] },
+  })).status, 200);
+  await Promise.all([closed, upstreamClosed.promise]);
 });
