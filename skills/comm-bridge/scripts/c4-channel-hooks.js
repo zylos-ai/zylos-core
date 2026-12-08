@@ -9,6 +9,7 @@ import { runHookProcess } from './c4-hook-process.js';
 import { normalizeHookMessage, validateHookOutput } from './c4-content-schema.js';
 
 // Resolve Core's declared YAML dependency in both repository and installed layouts.
+const { assertComponentAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
 const yaml = createRequire(resolveCoreConfigModule())('js-yaml');
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -126,6 +127,8 @@ async function existingContext(channel, env) {
 
 /** Gate this channel's original request without reading or creating C4 state. */
 export async function runBeforeSendHook(request, content, { skillsDir, env = process.env, run = runHookProcess } = {}) {
+  const root = path.resolve(skillsDir, '../..');
+  assertComponentAdmission(root, request.channel);
   const declaration = readBeforeSendHook(request.channel, { skillsDir });
   if (declaration === null) return null;
   if ((request.endpoint !== null && typeof request.endpoint !== 'string') || typeof content !== 'string' || (request.groupName !== undefined && typeof request.groupName !== 'string') ||
@@ -141,12 +144,16 @@ export async function runBeforeSendHook(request, content, { skillsDir, env = pro
     request: { channel: request.channel, endpoint: request.endpoint, content, options },
     context: await existingContext(request.channel, env),
   };
-  let result;
+  let result, sandbox;
   try {
-    const sandbox = componentSandboxCommand(path.resolve(skillsDir, '../..'), request.channel, declaration.directory, declaration.entry);
+    sandbox = componentSandboxCommand(root, request.channel, declaration.directory, declaration.entry);
     result = await run({ command: sandbox?.file ?? 'node', args: sandbox?.args ?? [declaration.entry], input: JSON.stringify(input),
       timeoutMs: declaration.timeoutMs, cwd: declaration.directory, env });
-  } catch { throw sendError('HOOK_EXEC_FAILED', 'BeforeSend hook execution failed'); }
+  } catch (error) {
+    if (error.code === UPGRADE_IN_PROGRESS) throw error;
+    throw sendError('HOOK_EXEC_FAILED', 'BeforeSend hook execution failed');
+  }
+  if (sandbox && result.exitCode === UPGRADE_BLOCKED_EXIT) throw upgradeInProgress();
   assertHookProcessSucceeded(result);
   const output = parseBeforeSendOutput(result.stdout);
   if (output.decision === 'abort') throw sendError('HOOK_ABORTED', output.message);

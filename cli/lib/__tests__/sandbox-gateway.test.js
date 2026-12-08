@@ -612,3 +612,34 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     assert.equal(JSON.parse(response.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   }
 });
+
+test('host upgrade requests honor opt-in, component identity, and duplicate admission', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, admin, running } = await runFixture(t);
+  let requests = 0;
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    hostRoutes: c4HostRoutes(root, {
+      requestUpgrade(component, options) {
+        assert.equal(component, 'test');
+        assert.deepEqual(options, { automatic: true });
+        if (requests++) throw Object.assign(new Error('Duplicate upgrade'), { code: 'UPGRADE_IN_PROGRESS', status: 409 });
+        return { phase: 'preparing' };
+      },
+    }),
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const request = data => unixHttp(path.join(sockets, 'host.sock'), '/component/upgrade-request', {
+    method: 'POST', chunks: [JSON.stringify(data)],
+  });
+  assert.equal((await request({})).status, 403);
+  assert.equal(requests, 0);
+  await save({ ...profile, autoUpgrade: true });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal((await request({ component: 'other' })).status, 400);
+  assert.equal((await request({})).status, 202);
+  const duplicate = await request({});
+  assert.equal(duplicate.status, 409);
+  assert.equal(JSON.parse(duplicate.body).code, 'UPGRADE_IN_PROGRESS');
+});

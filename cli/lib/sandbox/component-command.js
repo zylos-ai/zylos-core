@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertComponentAdmission } from './admission.js';
 import { readComponentProfile } from './profile.js';
 
 export function componentSandboxSelected(root, name) {
@@ -10,8 +11,10 @@ export function componentSandboxSelected(root, name) {
   }
 }
 
-export function componentSandboxCommand(root, name, skillDir, script, args = []) {
-  if (!componentSandboxSelected(root, name)) return null;
+export function componentSandboxCommand(root, name, skillDir, script, args = [], { opId, id } = {}) {
+  // The authorized coordinator's wrapper checks ownership under the lock.
+  if (opId === undefined) assertComponentAdmission(root, name);
+  if (opId === undefined && !componentSandboxSelected(root, name)) return null;
   const relative = path.relative(skillDir, path.resolve(skillDir, script));
   if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) {
     throw new Error('Component script must be inside its skill directory');
@@ -19,7 +22,7 @@ export function componentSandboxCommand(root, name, skillDir, script, args = [])
   return {
     file: process.execPath,
     args: [fileURLToPath(new URL('./runner.js', import.meta.url)), JSON.stringify({
-      root, name, command: '/zylos/runtime/bin/node',
+      root, name, opId, id, command: '/zylos/runtime/bin/node',
       args: ['/zylos/component/' + relative, ...args],
     })],
   };

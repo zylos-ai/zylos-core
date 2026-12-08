@@ -15,6 +15,7 @@ import { githubUrl, getUpstreamSnapshot } from './upstreams.js';
 import { githubRequestSync, UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree } from './fs-utils.js';
 import { parseSkillMd } from './skill.js';
+import { sha256File } from './checksum.js';
 
 function getWritableTmpBase() {
   let base = os.tmpdir();
@@ -158,9 +159,10 @@ export function downloadArchive(repo, version, destDir) {
     fs.mkdirSync(destDir, { recursive: true });
     curlDownload(repo, tag, 'tag', tarballPath);
     const commit = archiveCommit(tarballPath);
+    const artifactSha256 = sha256File(tarballPath);
     const result = extractTarball(tarballPath, destDir);
     removeOwnedTree(path.dirname(tmpDir), tmpDir);
-    return result.success ? { ...result, ref: tag, refType: 'tag', commit } : result;
+    return result.success ? { ...result, ref: tag, refType: 'tag', commit, artifactSha256 } : result;
   } catch (err) {
     removeOwnedTree(path.dirname(tmpDir), tmpDir);
     return {
@@ -329,9 +331,10 @@ export function downloadBranch(repo, branch, destDir) {
     fs.mkdirSync(destDir, { recursive: true });
     curlDownload(repo, branch, 'branch', tarballPath);
     const commit = archiveCommit(tarballPath);
+    const artifactSha256 = sha256File(tarballPath);
     const result = extractTarball(tarballPath, destDir);
     removeOwnedTree(path.dirname(tmpDir), tmpDir);
-    return result.success ? { ...result, ref: branch, refType: 'branch', commit } : result;
+    return result.success ? { ...result, ref: branch, refType: 'branch', commit, artifactSha256 } : result;
   } catch (err) {
     removeOwnedTree(path.dirname(tmpDir), tmpDir);
     return {
@@ -423,6 +426,7 @@ function extractLocalTarball(tarballPath, destDir) {
       return { success: false, extractedDir: null, error: `Local source not found: ${srcPath}` };
     }
 
+    const artifactSha256 = sha256File(srcPath);
     const listing = execFileSync('tar', ['tzf', srcPath], {
       timeout: 30000,
       encoding: 'utf8',
@@ -461,7 +465,8 @@ function extractLocalTarball(tarballPath, destDir) {
     const args = ['xzf', srcPath, '-C', destDir];
     if (hasSingleWrapper) args.push('--strip-components=1');
     execFileSync('tar', args, { timeout: 30000, stdio: 'pipe' });
-    return { success: true, extractedDir: destDir, commit: archiveCommit(srcPath) };
+    if (artifactSha256 !== sha256File(srcPath)) throw new Error('Archive changed during extraction');
+    return { success: true, extractedDir: destDir, commit: archiveCommit(srcPath), artifactSha256 };
   } catch (err) {
     return {
       success: false,

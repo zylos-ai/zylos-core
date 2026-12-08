@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 
 const [command, ...args] = process.argv.slice(2);
 const sockets = '/zylos/sock/';
-const ports = { 'egress.sock': 18080, 'dashboard.sock': 18765 };
+const staging = process.env.ZYLOS_NPM_STAGING === '1';
+const ports = staging ? { 'egress.sock': 18080 } : { 'egress.sock': 18080, 'dashboard.sock': 18765 };
 const servers = [];
 const connections = new Set();
 
@@ -35,7 +36,8 @@ let gateOpen = true;
 try {
   // The files are synthesized by the wrapper and the command has not started.
   const env = { ...JSON.parse(fs.readFileSync('/zylos/environment.json', 'utf8')), ...process.env };
-  for (const name of [...Object.keys(ports), 'host.sock']) await probe(sockets + name);
+  for (const name of Object.keys(ports)) await probe(sockets + name);
+  if (!staging) await probe(sockets + 'host.sock');
   for (const [name, port] of Object.entries(ports)) {
     const server = net.createServer({ allowHalfOpen: true }, socket => forward(socket, sockets + name));
     servers.push(server);

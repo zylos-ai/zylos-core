@@ -1,0 +1,358 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { isLocked } from '../lock.js';
+import { Worker } from 'node:worker_threads';
+import { assertComponentAdmission } from './admission.js';
+import { rpcError } from './gateway-http.js';
+import { allows } from './policy.js';
+import { hashUpgradeProfile, previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
+import { hashComponentSourceTree, installStagedDependencies, readStagedSkill, removeComponentStaging } from './staging.js';
+import { commitComponentUpgrade } from './upgrade-transaction.js';
+import { readSandboxRun } from './run-record.js';
+
+const approvalLifetime = 30 * 60_000;
+const maxActiveUpgrades = 8;
+
+function prepareUpgrade(root, name, opId, options) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./upgrade-prepare-worker.js', import.meta.url), {
+      workerData: { root, name, opId, options },
+      env: { ...process.env, ZYLOS_DIR: root },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => reject(rpcError(502, 'UPGRADE_PREPARATION_FAILED')));
+  });
+}
+
+function installedUpgrade(root, name, automatic) {
+  const directory = path.join(root, '.claude/skills', name);
+  let registry, profile;
+  try {
+    registry = JSON.parse(fs.readFileSync(path.join(root, '.zylos/components.json'), 'utf8'));
+    if (!Object.hasOwn(registry, name) || !fs.lstatSync(directory).isDirectory()) {
+      throw rpcError(404, 'COMPONENT_NOT_INSTALLED');
+    }
+    profile = readComponentProfile(root, name);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw rpcError(404, 'COMPONENT_NOT_INSTALLED');
+    throw error;
+  }
+  if (!profile.enabled) throw rpcError(403, 'SANDBOX_DISABLED');
+  if (automatic && !profile.autoUpgrade) throw rpcError(403, 'AUTO_UPGRADE_DISABLED');
+  return { directory, profile, registration: registry[name] };
+}
+
+function additions(old, next) {
+  return next.filter(value => !old.some(existing => isDeepStrictEqual(existing, value)));
+}
+
+function targetPermissions(root, name, installed, staged, beforeSkill, afterSkill, current) {
+  const previous = previewComponentProfile(root, name, installed, beforeSkill);
+  const next = previewComponentProfile(root, name, staged, afterSkill);
+  const profile = structuredClone(current);
+  const grants = {};
+  grants.env = additions(previous.requests.env, next.requests.env).filter(name => !current.env.allowNames.includes(name));
+  grants.domains = additions(previous.requests.domains, next.requests.domains)
+    .filter(domain => !allows(current, { source: 'network', key: domain.toLowerCase() }));
+  grants.publicWeb = additions(previous.requests.publicWeb, next.requests.publicWeb)
+    .filter(route => !current.publicWeb.enabled || !current.publicWeb.routes.includes(route));
+  const requestedDashboard = preview => preview.dashboardApi.filter(item => item.requested).map(({ action, scope }) =>
+    scope ? { action, scope } : { action });
+  grants.dashboardApi = additions(requestedDashboard(previous), requestedDashboard(next))
+    .filter(({ action, scope }) => !allows(current, { source: 'dashboardApi', key: action, scope }));
+
+  profile.env.allowNames.push(...new Set(grants.env));
+  profile.network.allowDomains.push(...new Set(grants.domains));
+  if (grants.publicWeb.length) profile.publicWeb.enabled = true;
+  profile.publicWeb.routes = [...new Set([...profile.publicWeb.routes, ...grants.publicWeb])];
+  profile.dashboardApi.push(...grants.dashboardApi);
+  return { profile: validateComponentProfile(profile, { root, name }), grants };
+}
+
+function scriptPath(directory, relative) {
+  if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) ||
+      relative.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw rpcError(400, 'INVALID_UPGRADE_SCRIPT');
+  }
+  const resolved = path.join(directory, relative);
+  if (fs.realpathSync(resolved) !== resolved || !fs.lstatSync(resolved).isFile()) {
+    throw rpcError(400, 'INVALID_UPGRADE_SCRIPT');
+  }
+  return resolved;
+}
+
+function scriptHashes(directory, hooks) {
+  return Object.fromEntries(Object.entries(hooks).map(([name, script]) =>
+    [name, createHash('sha256').update(fs.readFileSync(scriptPath(directory, script))).digest('hex')]));
+}
+
+function hasScriptHook(hooks) {
+  if (!hooks || typeof hooks !== 'object') return typeof hooks === 'string';
+  if (hooks.type === 'command' || hooks.type === 'script' ||
+      Object.hasOwn(hooks, 'script') || Object.hasOwn(hooks, 'command')) return true;
+  return Object.values(hooks).some(value => typeof value === 'object' ? hasScriptHook(value) :
+    typeof value === 'string' && /[/.\\]|\s/.test(value));
+}
+
+function upgradePlan(root, name, installed, staged, current) {
+  const beforeSkill = readStagedSkill(installed);
+  const afterSkill = readStagedSkill(staged);
+  const before = beforeSkill.frontmatter;
+  const after = afterSkill.frontmatter;
+  if (String(after.name || '').replace(/^zylos-/, '') !== name) throw rpcError(400, 'COMPONENT_NAME_MISMATCH');
+  const beforeLifecycle = before.lifecycle ?? {};
+  const afterLifecycle = after.lifecycle ?? {};
+  const previous = scriptHashes(installed, beforeLifecycle.hooks ?? {});
+  const next = scriptHashes(staged, afterLifecycle.hooks ?? {});
+  const declarationChanged = !isDeepStrictEqual(beforeLifecycle, afterLifecycle) ||
+    !isDeepStrictEqual(before.hooks, after.hooks) || !isDeepStrictEqual(before.sandbox?.hooks, after.sandbox?.hooks) ||
+    !isDeepStrictEqual(before.http_routes, after.http_routes) || !isDeepStrictEqual(before.bin, after.bin);
+  const { profile, grants } = targetPermissions(root, name, installed, staged, beforeSkill, afterSkill, current);
+  const reasons = [];
+  if (Object.values(grants).some(values => values.length)) reasons.push('permissions_added');
+  if (declarationChanged || !isDeepStrictEqual(previous, next)) reasons.push('declarations_changed');
+  if (hasScriptHook(after.hooks) || hasScriptHook(after.sandbox?.hooks)) reasons.push('script_hooks');
+  const service = afterLifecycle.service;
+  if (service?.entry) scriptPath(staged, service.entry);
+  return {
+    targetProfile: profile, grants, reasons,
+    postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
+    serviceScript: service?.entry, serviceName: service?.name,
+    previousServiceName: beforeLifecycle.service?.entry ?
+      (beforeLifecycle.service.name || 'zylos-' + name) : undefined,
+  };
+}
+
+export function createComponentUpgrades(root, {
+  prepare = prepareUpgrade,
+  install = installStagedDependencies,
+  commit = commitComponentUpgrade,
+  notify = async () => {},
+  log = console.error,
+  now = Date.now,
+} = {}) {
+  const jobs = new Map();
+  let accepting = true;
+
+  async function reapAbandonedStaging() {
+    const stagingDirectory = path.join(root, '.zylos/staging');
+    async function entries(directory) {
+      return fs.promises.readdir(directory).catch(error => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+    }
+    const staged = await entries(stagingDirectory);
+    const pattern = /^([a-z0-9][a-z0-9._-]{0,95})-(upgrade-[0-9a-f-]{36})$/;
+    const abandoned = [];
+    for (const basename of staged) {
+      const match = basename.match(pattern);
+      if (!match) continue;
+      const [, name, opId] = match;
+      if (jobs.get(name)?.opId === opId) continue;
+      const info = fs.lstatSync(path.join(stagingDirectory, basename), { throwIfNoEntry: false });
+      if (info?.isDirectory() && info.uid === process.getuid() && info.mtimeMs <= now() - approvalLifetime) {
+        abandoned.push({ name, opId, basename });
+      }
+    }
+    if (!abandoned.length) return;
+
+    // Preserve any staging directory referenced by a run, including uncertain
+    // runs. A record that cannot be read also prevents this cleanup pass.
+    const inUse = new Set();
+    for (const file of await entries(path.join(root, 'sandbox/run'))) {
+      if (!/^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file)) continue;
+      try {
+        const record = await readSandboxRun(root, file.slice(0, -5));
+        if (record.staging) inUse.add(record.staging);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    for (const { name, opId, basename } of abandoned) {
+      if (jobs.get(name)?.opId === opId || inUse.has(basename)) continue;
+      try {
+        assertComponentAdmission(root, name);
+        removeComponentStaging(root, name, basename);
+      } catch (error) {
+        if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+      }
+    }
+  }
+
+  function publicState(job) {
+    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt } = job;
+    return {
+      name, opId, phase, failure, current, latest, binding, expiresAt,
+      approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants,
+        service: plan.serviceScript, postUpgrade: plan.postUpgrade } : undefined,
+    };
+  }
+
+  function finish(job, phase, failure) {
+    job.phase = phase;
+    job.failure = failure;
+    job.expiresAt = now() + approvalLifetime;
+    if (!job.staged) return;
+    try { removeComponentStaging(root, job.name, job.staged.staging); }
+    catch { log('Component staging cleanup failed for ' + job.name); }
+    job.staged = undefined;
+  }
+
+  function sweep() {
+    for (const [name, job] of jobs) {
+      if (job.expiresAt === undefined || job.expiresAt > now() || job.phase === 'installing') continue;
+      if (job.phase === 'awaiting_approval') finish(job, 'expired', 'UPGRADE_APPROVAL_EXPIRED');
+      else jobs.delete(name);
+    }
+  }
+
+  function checkEligibility(job) {
+    const { directory, profile, registration } = installedUpgrade(root, job.name, job.automatic);
+    if (!job.approved || (job.expiresAt !== undefined && now() >= job.expiresAt)) {
+      throw rpcError(409, 'UPGRADE_APPROVAL_EXPIRED');
+    }
+    if (hashUpgradeProfile(profile) !== job.priorProfileHash ||
+        hashUpgradeProfile(registration) !== job.registrationHash ||
+        hashComponentSourceTree(directory) !== job.liveSourceHash) {
+      throw rpcError(409, 'UPGRADE_ELIGIBILITY_CHANGED');
+    }
+    if (isLocked(job.name).locked) throw rpcError(409, 'UPGRADE_IN_PROGRESS');
+    readStagedSkill(job.staged.directory);
+    const actual = {
+      artifactSha256: job.staged.artifactSha256,
+      sourceTreeSha256: hashComponentSourceTree(job.staged.directory),
+      targetProfileHash: hashUpgradeProfile(job.plan.targetProfile),
+    };
+    if (!isDeepStrictEqual(actual, job.binding)) throw rpcError(409, 'UPGRADE_DIGEST_CHANGED');
+  }
+
+  function fail(job, error) {
+    const code = error.code || 'COMPONENT_UPGRADE_FAILED';
+    log('Component upgrade failed for ' + job.name + ' (' + code + ')');
+    finish(job, 'failed', code);
+  }
+
+  async function apply(job) {
+    job.phase = 'installing';
+    try {
+      assertComponentAdmission(root, job.name);
+      checkEligibility(job);
+      await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
+      const result = await commit(root, job.name, {
+        opId: job.opId, stagingDir: job.staged.directory,
+        targetProfile: job.plan.targetProfile, checkEligibility: () => checkEligibility(job),
+        postUpgrade: job.plan.postUpgrade, serviceScript: job.plan.serviceScript,
+        serviceName: job.plan.serviceName, previousServiceName: job.plan.previousServiceName,
+        version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
+      });
+      finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
+    } catch (error) { fail(job, error); }
+  }
+
+  async function start(job, options) {
+    try {
+      const result = await prepare(root, job.name, job.opId, options);
+      if (!accepting && !result.failure) {
+        job.staged = result.staged;
+        return finish(job, 'failed', 'GATEWAY_STOPPING');
+      }
+      if (result.failure) throw rpcError(502, result.failure);
+      Object.assign(job, result);
+      if (!job.staged) return finish(job, 'up_to_date');
+      const { directory, profile, registration } = installedUpgrade(root, job.name, job.automatic);
+      job.priorProfileHash = hashUpgradeProfile(profile);
+      if (job.registrationHash !== hashUpgradeProfile(registration)) throw rpcError(409, 'UPGRADE_ELIGIBILITY_CHANGED');
+      job.liveSourceHash = hashComponentSourceTree(directory);
+      job.plan = upgradePlan(root, job.name, directory, job.staged.directory, profile);
+      job.binding = {
+        artifactSha256: job.staged.artifactSha256,
+        sourceTreeSha256: job.staged.sourceTreeSha256,
+        targetProfileHash: hashUpgradeProfile(job.plan.targetProfile),
+      };
+      if (job.plan.reasons.length) {
+        job.phase = 'awaiting_approval';
+        job.expiresAt = now() + approvalLifetime;
+        const preview = publicState(job);
+        try {
+          await notify('Sandbox upgrade awaiting owner approval for ' + job.name + '.\n' +
+            'Inspect the staged upgrade using `zylos sandbox upgrade-status ' + job.name + '`.\n' +
+            'After owner approval, run `zylos sandbox upgrade-approve ' + job.name + ' ' + job.opId + '`.\n' +
+            JSON.stringify(preview, null, 2));
+        } catch { log('Component upgrade approval notification failed for ' + job.name); }
+      } else {
+        job.approved = true;
+        await apply(job);
+      }
+    } catch (error) { fail(job, error); }
+  }
+
+  return {
+    request(name, { automatic = false, ...options } = {}) {
+      validateSandboxName(name);
+      sweep();
+      if (!accepting) throw rpcError(503, 'GATEWAY_STOPPING');
+      assertComponentAdmission(root, name);
+      const active = [...jobs.values()].filter(job => ['preparing', 'awaiting_approval', 'installing'].includes(job.phase));
+      if (active.some(job => job.name === name)) throw rpcError(409, 'UPGRADE_IN_PROGRESS');
+      if (active.length >= maxActiveUpgrades) throw rpcError(429, 'UPGRADE_LIMIT');
+      const { registration } = installedUpgrade(root, name, automatic);
+      const job = {
+        name, opId: 'upgrade-' + randomUUID(), phase: 'preparing', automatic,
+        registrationHash: hashUpgradeProfile(registration),
+      };
+      jobs.set(name, job);
+      setImmediate(() => { void start(job, options); });
+      return publicState(job);
+    },
+    status(name) {
+      validateSandboxName(name);
+      sweep();
+      return jobs.has(name) ? publicState(jobs.get(name)) : { name, phase: 'idle' };
+    },
+    approve(name, opId) {
+      validateSandboxName(name);
+      sweep();
+      if (!accepting) throw rpcError(503, 'GATEWAY_STOPPING');
+      const job = jobs.get(name);
+      if (job?.phase !== 'awaiting_approval' || job.opId !== opId) {
+        throw rpcError(409, 'UPGRADE_APPROVAL_UNAVAILABLE');
+      }
+      job.approved = true;
+      void apply(job);
+      return publicState(job);
+    },
+    sweep,
+    reapAbandonedStaging,
+    stop() {
+      accepting = false;
+      for (const job of jobs.values()) {
+        if (job.phase === 'awaiting_approval') finish(job, 'failed', 'GATEWAY_STOPPING');
+      }
+    },
+  };
+}
+
+export function componentUpgradeAdmin(upgrades) {
+  function validOptions(options = {}) {
+    return Object.entries(options).every(([key, value]) => key === 'beta' ? typeof value === 'boolean' :
+      ['branch', 'localPath', 'gitUrl'].includes(key) && typeof value === 'string' && value.length > 0 && !value.includes('\0'));
+  }
+
+  return (route, { name, options, opId }) => {
+    try { validateSandboxName(name); }
+    catch { throw rpcError(400, 'INVALID_COMPONENT_NAME'); }
+    if (route === '/admin/upgrade/request') {
+      if ((options !== undefined && (!options || Object.getPrototypeOf(options) !== Object.prototype)) || !validOptions(options)) {
+        throw rpcError(400, 'INVALID_UPGRADE_OPTIONS');
+      }
+      return { status: 202, ...upgrades.request(name, options) };
+    }
+    if (route === '/admin/upgrade/status') return { status: 200, ...upgrades.status(name) };
+    if (route === '/admin/upgrade/approve') return { status: 202, ...upgrades.approve(name, opId) };
+    throw rpcError(404, 'ROUTE_NOT_FOUND');
+  };
+}

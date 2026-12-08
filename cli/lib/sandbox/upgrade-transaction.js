@@ -1,0 +1,454 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission,
+} from './admission.js';
+import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { readZylosConfigStrict } from '../config.js';
+import { recordedSource } from '../components.js';
+import { componentSandboxCommand } from './component-command.js';
+import { reloadSandboxGateway } from './gateway-client.js';
+import { sandboxGatewayRequest } from './gateway.js';
+import { componentProfilePath } from './policy.js';
+import { hashUpgradeProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
+import { ensurePrivateDirectory, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity } from './run-record.js';
+import { drainComponentRuns } from './upgrade-drain.js';
+
+const exec = promisify(execFile);
+const active = new Set();
+const phases = ['draining', 'switching', 'post_upgrade', 'probing', 'publishing', 'restoring'];
+const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
+const missing = error => error.code === 'ENOENT';
+const exists = file => !!fs.lstatSync(file, { throwIfNoEntry: false });
+
+function syncDir(dir) {
+  const fd = fs.openSync(dir, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function publish(file, bytes) {
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, file);
+    syncDir(path.dirname(file));
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
+
+function publishJson(file, value) {
+  publish(file, JSON.stringify(value) + '\n');
+}
+
+function rename(from, to) {
+  fs.renameSync(from, to);
+  syncDir(path.dirname(from));
+  if (path.dirname(from) !== path.dirname(to)) syncDir(path.dirname(to));
+}
+
+function locations(root, name, opId) {
+  validateSandboxName(opId);
+  const file = upgradeTransactionPath(root, name);
+  const base = path.join(path.dirname(file), name);
+  const liveDir = path.join(root, '.claude/skills', name);
+  const dataDir = path.join(root, 'components', name);
+  return {
+    file, receipt: base + '.restart', profile: componentProfilePath(root, name),
+    registry: path.join(root, '.zylos/components.json'),
+    liveDir, previousDir: liveDir + '.' + opId + '.prev', dataDir,
+    stagingDir: path.join(root, '.zylos/staging', name + '-' + opId),
+    dataSnapshot: base + '.' + opId + '.data',
+    profileBackup: base + '.prev-profile.json',
+    restoring: dataDir + '.' + opId + '.restore',
+    discarded: dataDir + '.' + opId + '.discard',
+  };
+}
+
+function validateServiceName(name) {
+  if (name !== null && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name)) throw new Error('Invalid PM2 service name');
+}
+
+function readTransaction(root, name, file) {
+  const txn = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const paths = locations(root, name, txn.opId);
+  for (const key of ['stagingDir', 'liveDir', 'previousDir', 'dataDir', 'dataSnapshot', 'profileBackup']) {
+    if (txn[key] !== paths[key]) throw new Error('Invalid component upgrade path ' + key);
+  }
+  if (txn.name !== name || !phases.includes(txn.phase) ||
+      !['oldProfileHash', 'newProfileHash'].every(key => /^[a-f0-9]{64}$/.test(txn[key]))) {
+    throw new Error('Invalid component upgrade transaction');
+  }
+  validateServiceName(txn.previousServiceName);
+  validateServiceName(txn.serviceName);
+  validateServiceName(txn.restartService ?? null);
+  return { txn, paths };
+}
+
+const pm2 = (root, ...args) => exec('pm2', args, {
+  timeout: 30_000, env: { ...process.env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
+});
+
+async function findService(root, service, name) {
+  const { stdout } = await pm2(root, 'jlist');
+  const matches = JSON.parse(stdout).filter(row => row.name === service);
+  if (!matches.length) return;
+  const [match] = matches;
+  const [script, options] = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
+  let command;
+  try { command = JSON.parse(options); } catch { /* Reject an unrelated service below. */ }
+  if (matches.length !== 1 || !script?.endsWith('/cli/lib/sandbox/runner.js') ||
+      command?.name !== name || command.root !== root || command.opId !== undefined) {
+    throw new Error('PM2 service name belongs to another process: ' + service);
+  }
+  return match;
+}
+
+async function stopService(root, service, name) {
+  if (service && await findService(root, service, name)) await pm2(root, 'stop', service);
+}
+
+async function waitForManagedService(root, service, name) {
+  const deadline = performance.now() + 30_000;
+  const runDir = path.join(root, 'sandbox/run');
+  let runningSince;
+  let runnerPid;
+  do {
+    const serviceRecord = await findService(root, service, name);
+    const files = await fs.promises.readdir(runDir).catch(error => {
+      if (!missing(error)) throw error;
+      return [];
+    });
+    let verified = false;
+    for (const file of files) {
+      if (!/^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file)) continue;
+      const record = await readSandboxRun(root, file.slice(0, -5)).catch(error => {
+        if (!missing(error)) throw error;
+      });
+      if (record?.target === 'component:' + name && record.runnerPid === serviceRecord?.pid &&
+          record.state === 'running' && (await verifySandboxRunIdentity(record)).runner === 'verified') {
+        verified = true;
+        if (runnerPid !== record.runnerPid) {
+          runnerPid = record.runnerPid;
+          runningSince = performance.now();
+        }
+        if (performance.now() - runningSince >= 5000) return;
+        break;
+      }
+    }
+    if (!verified) runnerPid = undefined;
+    await sleep(250);
+  } while (performance.now() < deadline);
+  throw new Error('PM2 service did not become healthy: ' + service);
+}
+
+async function startService(root, service, name) {
+  // Replace the process so PM2 cannot reuse a stale service entry or arguments.
+  if (await findService(root, service, name)) await pm2(root, 'delete', service);
+  await pm2(root, 'start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env');
+  await waitForManagedService(root, service, name);
+  await pm2(root, 'save');
+}
+
+function spawnUpgradeRun(root, txn, id, script) {
+  const command = componentSandboxCommand(root, txn.name, txn.liveDir, script, [], { opId: txn.opId, id });
+  if (!command) throw new Error('Component sandbox is unavailable during upgrade');
+  const child = spawn(command.file, command.args, { detached: true, cwd: root, stdio: 'inherit' });
+  const closed = new Promise(resolve => {
+    child.once('error', error => resolve({ error }));
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  const result = { child, closed, outcome: null };
+  closed.then(outcome => { result.outcome = outcome; });
+  return result;
+}
+
+async function waitForHook(run, timeoutMs) {
+  const controller = new AbortController();
+  try {
+    const outcome = await Promise.race([
+      run.closed,
+      sleep(timeoutMs, null, { signal: controller.signal }).then(() => {
+        throw new Error('Component post-upgrade hook timed out');
+      }),
+    ]);
+    if (outcome.code !== 0) throw outcome.error ?? new Error('Component post-upgrade hook failed');
+  } finally { controller.abort(); }
+}
+
+export async function waitForUpgradeProbe(root, txn, id, run, {
+  now = () => performance.now(), wait = sleep, readRun = readSandboxRun, verify = verifySandboxRunIdentity,
+  probeGraceMs = 5000, probeTimeoutMs = 30_000,
+} = {}) {
+  const deadline = now() + probeTimeoutMs;
+  let runningSince;
+  while (now() < deadline) {
+    if (run.outcome) throw run.outcome.error ?? new Error('Component exited during upgrade probe');
+    const record = await readRun(root, id).catch(error => {
+      if (!missing(error)) throw error;
+    });
+    if (record && (record.target !== 'component:' + txn.name || record.opId !== txn.opId ||
+        record.runnerPid !== run.child.pid || record.state === 'failed')) {
+      throw new Error('Component upgrade probe record is invalid');
+    }
+    if (record?.state === 'running' && (await verify(record)).runner === 'verified' && !run.outcome) {
+      runningSince ??= now();
+      if (now() - runningSince >= probeGraceMs) return;
+    } else {
+      runningSince = undefined;
+    }
+    await wait(100);
+  }
+  throw new Error('Component upgrade probe did not become healthy');
+}
+
+function dependencies(overrides) {
+  return {
+    admission: withComponentAdmission, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
+    drain: (root, name) => drainComponentRuns(root, name, { release: async record => {
+      await sandboxGatewayRequest(root, 'unregister', record.id);
+      removeSandboxRun(root, record);
+    } }),
+    findService, stopService, startService, reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
+    probe: waitForUpgradeProbe, hookTimeoutMs: 60_000,
+    alert: message => {
+      console.error(message);
+      notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }).catch(console.error);
+    },
+    ...overrides,
+  };
+}
+
+function advance(root, paths, txn, deps, phase, runId = null) {
+  deps.admission(root, txn.name, () => {
+    publishJson(paths.file, { ...txn, phase, runId });
+    Object.assign(txn, { phase, runId });
+  });
+}
+
+async function reloadProfile(root, txn, deps) {
+  const result = await deps.reload(root, 'component:' + txn.name, { opId: txn.opId });
+  if (result.status !== 200) throw new Error('Sandbox gateway could not load the component profile');
+}
+
+async function captureBackups(root, paths, txn, deps) {
+  if (exists(paths.dataDir)) {
+    const info = fs.lstatSync(paths.dataDir);
+    if (!info.isDirectory()) throw new Error('Component data directory is invalid');
+    await fs.promises.cp(paths.dataDir, paths.dataSnapshot, copyOptions);
+  } else {
+    await fs.promises.mkdir(paths.dataSnapshot, { mode: 0o700 });
+  }
+  publish(paths.profileBackup, fs.readFileSync(paths.profile));
+  advance(root, paths, txn, deps, 'switching');
+}
+
+function writeRegistration(paths, txn, replacement) {
+  if (!replacement) return;
+  const registry = JSON.parse(fs.readFileSync(paths.registry, 'utf8'));
+  if (!Object.hasOwn(registry, txn.name)) throw new Error('Component registration disappeared');
+  if (hashUpgradeProfile(registry[txn.name]) !== hashUpgradeProfile(replacement)) {
+    publishJson(paths.registry, { ...registry, [txn.name]: replacement });
+  }
+}
+
+async function restore(root, paths, txn, deps) {
+  const switched = txn.phase !== 'draining';
+  if (switched) advance(root, paths, txn, deps, 'restoring');
+  await deps.stopService(root, txn.previousServiceName, txn.name);
+  await deps.drain(root, txn.name);
+  if (!switched) return;
+  // Each rename and copy can be replayed after a crash. The original
+  // snapshot is kept intact until the gateway confirms the old profile.
+  if (exists(paths.previousDir)) {
+    await fs.promises.rm(paths.liveDir, { recursive: true, force: true });
+    rename(paths.previousDir, paths.liveDir);
+  }
+  await fs.promises.rm(paths.restoring, { recursive: true, force: true });
+  await fs.promises.cp(paths.dataSnapshot, paths.restoring, copyOptions);
+  await fs.promises.rm(paths.discarded, { recursive: true, force: true });
+  if (exists(paths.dataDir)) rename(paths.dataDir, paths.discarded);
+  rename(paths.restoring, paths.dataDir);
+  const backup = fs.readFileSync(paths.profileBackup);
+  const profile = validateComponentProfile(JSON.parse(backup), { root, name: txn.name });
+  if (hashUpgradeProfile(profile) !== txn.oldProfileHash) throw new Error('Previous component profile digest changed');
+  publish(paths.profile, backup);
+  deps.admission(root, txn.name, () => writeRegistration(paths, txn, txn.oldRegistration));
+  await reloadProfile(root, txn, deps);
+}
+
+async function finishReceipt(root, paths, txn, deps) {
+  // If the operator changed the component after reopening admissions, the
+  // restart belongs to the newer state and must no longer be replayed.
+  if (txn.restartService) {
+    let actual;
+    try { actual = hashUpgradeProfile(readComponentProfile(root, txn.name)); }
+    catch (error) { if (!missing(error)) throw error; }
+    if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
+      await deps.startService(root, txn.restartService, txn.name);
+    }
+  }
+  for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
+  fs.rmSync(paths.profileBackup, { force: true });
+  fs.rmSync(paths.receipt, { force: true });
+  syncDir(path.dirname(paths.receipt));
+}
+
+function closeTransaction(root, paths, txn, restartService, restartProfileHash, deps) {
+  deps.admission(root, txn.name, () => {
+    // A receipt allows the ordinary PM2 entry point to start after the
+    // admission marker is cleared, even if the coordinator dies in between.
+    publishJson(paths.receipt, { ...txn, restartService, restartProfileHash });
+    fs.unlinkSync(paths.file);
+    syncDir(path.dirname(paths.file));
+  });
+}
+
+export async function commitComponentUpgrade(root, name, {
+  opId, stagingDir, targetProfile, checkEligibility, postUpgrade,
+  serviceScript, serviceName = serviceScript ? 'zylos-' + name : null, previousServiceName = serviceName,
+  version, source, downloadResult,
+}, overrides) {
+  root = path.resolve(root);
+  const deps = dependencies(overrides);
+  const paths = locations(root, name, opId);
+  if (path.resolve(stagingDir) !== paths.stagingDir) throw new Error('Invalid component upgrade staging directory');
+  const target = validateComponentProfile(targetProfile, { root, name });
+  const newProfileHash = hashUpgradeProfile(target);
+  validateServiceName(serviceName);
+  validateServiceName(previousServiceName);
+  const previousService = previousServiceName ? await deps.findService(root, previousServiceName, name) : null;
+  if (serviceName && serviceName !== previousServiceName) await deps.findService(root, serviceName, name);
+  const wasRunning = !!previousService?.pid;
+  const txn = deps.admission(root, name, () => {
+    assertComponentAdmission(root, name);
+    if (exists(paths.receipt)) throw new Error('A component upgrade restart is pending');
+    if (checkEligibility() instanceof Promise) throw new Error('Component upgrade gate must be synchronous');
+    const oldProfile = readComponentProfile(root, name);
+    let oldRegistration, newRegistration;
+    if (version !== undefined || source !== undefined) {
+      const registry = JSON.parse(fs.readFileSync(paths.registry, 'utf8'));
+      if (!Object.hasOwn(registry, name)) throw new Error('Component registration disappeared');
+      oldRegistration = registry[name];
+      newRegistration = {
+        ...oldRegistration, ...(version != null ? { version } : {}),
+        ...(source ? { source: recordedSource(source, downloadResult) } : {}),
+      };
+    }
+    ensurePrivateDirectory(path.dirname(paths.file));
+    const record = {
+      name, opId, ownerPid: process.pid, ownerPidStartTime: deps.stat(process.pid).startTime,
+      bootId: deps.boot(), phase: 'draining', liveDir: paths.liveDir, previousDir: paths.previousDir,
+      stagingDir: paths.stagingDir, dataDir: paths.dataDir, dataSnapshot: paths.dataSnapshot,
+      profileBackup: paths.profileBackup, oldProfileHash: hashUpgradeProfile(oldProfile), newProfileHash,
+      previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration,
+    };
+    publishJson(paths.file, record);
+    return record;
+  });
+  active.add(paths.file);
+  try {
+    try {
+      await deps.stopService(root, previousServiceName, name);
+      await deps.drain(root, name);
+      await captureBackups(root, paths, txn, deps);
+      rename(paths.liveDir, paths.previousDir);
+      rename(paths.stagingDir, paths.liveDir);
+      if (txn.oldProfileHash !== txn.newProfileHash) {
+        publishJson(paths.profile, target);
+        await reloadProfile(root, txn, deps);
+      }
+      if (postUpgrade) {
+        const id = randomUUID();
+        advance(root, paths, txn, deps, 'post_upgrade', id);
+        await waitForHook(deps.spawnRun(root, txn, id, postUpgrade), deps.hookTimeoutMs);
+      }
+      if (serviceScript) {
+        const id = randomUUID();
+        advance(root, paths, txn, deps, 'probing', id);
+        await deps.probe(root, txn, id, deps.spawnRun(root, txn, id, serviceScript));
+        // The temporary wrapper has verified readiness. Quiesce it before
+        // allowing the permanent service to acquire resources.
+        advance(root, paths, txn, deps, 'switching');
+        await deps.drain(root, name);
+      }
+      if (txn.newRegistration) {
+        advance(root, paths, txn, deps, 'publishing');
+        deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
+      }
+    } catch (error) {
+      try {
+        await restore(root, paths, txn, deps);
+        closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);
+        await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps);
+      } catch (failure) {
+        deps.alert('Component upgrade recovery required for ' + name + ': ' + failure.message);
+        throw new AggregateError([error, failure], 'Component upgrade failed and recovery is pending');
+      }
+      throw error;
+    }
+    closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
+    try { await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
+    catch (error) {
+      deps.alert('Component upgrade committed, but its service restart or cleanup is pending for ' + name + ': ' + error.message);
+      return { opId, status: 'restart_pending' };
+    }
+    return { opId, status: 'upgraded' };
+  } finally {
+    active.delete(paths.file);
+  }
+}
+
+export async function recoverComponentUpgrades(root, overrides) {
+  root = path.resolve(root);
+  const deps = dependencies(overrides);
+  const directory = path.dirname(upgradeTransactionPath(root, 'placeholder'));
+  const files = await fs.promises.readdir(directory).catch(error => {
+    if (!missing(error)) throw error;
+    return [];
+  });
+  const names = new Set(files.flatMap(file => {
+    if (file.endsWith('.prev-profile.json') || !/^[a-z0-9][a-z0-9._-]{0,95}\.(?:json|restart)$/.test(file)) return [];
+    return [file.slice(0, file.lastIndexOf('.'))];
+  }));
+  for (const name of names) {
+    const file = upgradeTransactionPath(root, name);
+    if (active.has(file)) continue;
+    active.add(file);
+    try {
+      if (exists(file)) {
+        const { txn, paths } = deps.admission(root, name, () => {
+          const snapshot = readTransaction(root, name, file);
+          if (snapshot.txn.ownerPid !== process.pid && deps.ownerIsLive(snapshot.txn)) return {};
+          const claimed = {
+            ...snapshot.txn, bootId: deps.boot(), ownerPid: process.pid,
+            ownerPidStartTime: deps.stat(process.pid).startTime,
+          };
+          publishJson(file, claimed);
+          return { txn: claimed, paths: snapshot.paths };
+        });
+        if (!txn) continue;
+        await restore(root, paths, txn, deps);
+        closeTransaction(root, paths, txn, txn.wasRunning ? txn.previousServiceName : null, txn.oldProfileHash, deps);
+      }
+      const receipt = path.join(directory, name + '.restart');
+      if (exists(receipt)) {
+        const { txn, paths } = readTransaction(root, name, receipt);
+        await finishReceipt(root, paths, txn, deps);
+      }
+    } catch (error) {
+      deps.alert('Component upgrade recovery is blocked for ' + name + ': ' + error.message);
+    } finally {
+      active.delete(file);
+    }
+  }
+}

@@ -92,12 +92,13 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
           const spec = await handler({ component, data, ...policy });
           controller.signal.throwIfAborted();
           req.socket.gatewayReady?.();
+          if (req.url === '/component/upgrade-request') return spec();
           return run(spec, controller);
         },
         signal: controller.signal, resolve, reject,
       });
       drain(component, budget);
     });
-    json(res, 200, { ok: true, ...output });
+    json(res, req.url === '/component/upgrade-request' ? 202 : 200, { ok: true, ...output });
   };
 }

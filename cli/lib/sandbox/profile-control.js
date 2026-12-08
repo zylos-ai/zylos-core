@@ -1,5 +1,6 @@
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
 import { previewComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
@@ -42,6 +43,7 @@ export async function sandboxStatus(root) {
 
 export async function updateSandboxProfile(root, name, changes) {
   validateSandboxName(name);
+  assertComponentAdmission(root, name);
   const file = componentProfilePath(root, name);
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     await ensurePrivateDirectory(path.join(root, dir));
@@ -62,8 +64,11 @@ export async function updateSandboxProfile(root, name, changes) {
   const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));
   const capability = detectConfigLockCapability();
   if (!capability) throw new Error('Sandbox profile write lock is unavailable');
-  updateConfigWithLock({
-    configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
-  }, { capability });
+  withComponentAdmission(root, name, () => {
+    assertComponentAdmission(root, name);
+    updateConfigWithLock({
+      configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
+    }, { capability });
+  });
   return { profile: await loadPolicy(root, name), ...(await reloadSandboxGateway(root, 'component:' + name)) };
 }

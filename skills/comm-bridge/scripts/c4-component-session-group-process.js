@@ -6,7 +6,8 @@ let reason;
 let stdout = Buffer.alloc(0);
 let stderr = Buffer.alloc(0);
 let timer;
-const report = () => process.stdout.write(JSON.stringify({ reason: reason || null,
+let exitCode;
+const report = () => process.stdout.write(JSON.stringify({ exitCode, reason: reason || null,
   output: stdout.toString('utf8'), stderr: [...stderr.toString('utf8')].slice(0, 200).join('') }));
 try {
   child = spawn(process.execPath, sandbox.length ? sandbox : [script, endpoint], { detached: sandbox.length > 0, cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -38,6 +39,7 @@ if (child) {
   });
   child.once('error', error => { reason ??= `could not start: ${error.code || 'UNKNOWN'}`; });
   child.once('close', code => {
+    exitCode = code;
     clearTimeout(timer);
     process.off('exit', killSandbox);
     if (code !== 0) reason ??= `exit code ${code}`;

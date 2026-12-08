@@ -105,19 +105,24 @@ export function readComponentProfile(root, name) {
   }
 }
 
-export function hashComponentProfile(profile) {
-  function encode(value) {
-    if (Array.isArray(value)) return '[' + value.map(encode).join(',') + ']';
-    if (value !== null && typeof value === 'object') {
-      return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + encode(value[key])).join(',') + '}';
-    }
-    return JSON.stringify(value);
+function encodeProfile(value) {
+  if (Array.isArray(value)) return '[' + value.map(encodeProfile).join(',') + ']';
+  if (value !== null && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + encodeProfile(value[key])).join(',') + '}';
   }
-  const { enabled, mount, env, publicWeb, hooks } = profile;
-  return createHash('sha256').update(encode({ enabled, mount, env, publicWeb, hooks })).digest('hex');
+  return JSON.stringify(value);
 }
 
-export function previewComponentProfile(root, name, componentDir) {
+export function hashUpgradeProfile(profile) {
+  return createHash('sha256').update(encodeProfile(profile)).digest('hex');
+}
+
+export function hashComponentProfile(profile) {
+  const { enabled, mount, env, publicWeb, hooks } = profile;
+  return hashUpgradeProfile({ enabled, mount, env, publicWeb, hooks });
+}
+
+export function previewComponentProfile(root, name, componentDir, skill = parseSkillMd(componentDir)) {
   const profile = validateComponentProfile({
     schemaVersion: 1, kind: 'component', name, enabled: false,
     mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
@@ -125,7 +130,7 @@ export function previewComponentProfile(root, name, componentDir) {
     dashboardApi: [{ ...instanceRead }], messaging: { outboundChannels: [name] },
     control: { allowActions: [] }, publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
   }, { root });
-  const sandbox = parseSkillMd(componentDir)?.frontmatter?.sandbox;
+  const sandbox = skill?.frontmatter?.sandbox;
   const claimed = sandbox?.dashboard_api;
   const dashboardApi = [{ ...instanceRead, selected: true, requested: false }];
   if (Array.isArray(claimed)) {

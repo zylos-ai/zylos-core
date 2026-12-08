@@ -15,23 +15,28 @@ import yaml from 'js-yaml';
  * @param {string} dir - Component directory containing SKILL.md
  * @returns {{ frontmatter: object, body: string } | null} null if no SKILL.md found
  */
-export function parseSkillMd(dir) {
+export function parseSkillMd(dir, { strict = false } = {}) {
   const skillPath = path.join(dir, 'SKILL.md');
   if (!fs.existsSync(skillPath)) return null;
 
   const content = fs.readFileSync(skillPath, 'utf8');
 
   // Extract YAML frontmatter between --- delimiters
-  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
+  const fmMatch = content.match(strict ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/ : /^---\n([\s\S]*?)\n---/);
   if (!fmMatch) {
+    if (strict && /^---(?:\r?\n|$)/.test(content)) throw new Error('Unterminated SKILL.md frontmatter');
     return { frontmatter: {}, body: content };
   }
 
   try {
     const frontmatter = yaml.load(fmMatch[1], { schema: yaml.JSON_SCHEMA }) || {};
+    if (strict && Object.getPrototypeOf(frontmatter) !== Object.prototype) {
+      throw new Error('SKILL.md frontmatter must be a mapping');
+    }
     const body = content.slice(fmMatch[0].length).trim();
     return { frontmatter, body };
   } catch (err) {
+    if (strict) throw err;
     console.warn(`Warning: Failed to parse SKILL.md frontmatter: ${err.message}`);
     return { frontmatter: {}, body: content };
   }

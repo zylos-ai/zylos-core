@@ -38,8 +38,10 @@ export async function gatewayRequest(root, method, route, body, { timeoutMs = 50
         response.on('end', () => {
           try {
             const result = JSON.parse(content);
-            if (response.statusCode === 200 && result?.ok === true) resolve({ ...result, status: 200 });
-            else if (response.statusCode === 400) resolve({ status: 400, error: result.error });
+            if (route.startsWith('/admin/upgrade/')) {
+              resolve({ ...result, status: response.statusCode });
+            } else if (response.statusCode === 200 && result?.ok === true) resolve({ ...result, status: 200 });
+            else if (response.statusCode === 400 || response.statusCode === 409) resolve({ status: response.statusCode, error: result.error });
             else if (result?.reason === 'GATEWAY_APPLY_FAILED') resolve(unavailable(result.reason));
             else resolve(unavailable('GATEWAY_RELOAD_TIMEOUT'));
           } catch (error) { reject(error); }
@@ -57,8 +59,8 @@ export async function gatewayRequest(root, method, route, body, { timeoutMs = 50
   }
 }
 
-export function reloadSandboxGateway(root, source, options) {
-  return gatewayRequest(root, 'POST', '/admin/reload', source === undefined ? {} : { source }, options);
+export function reloadSandboxGateway(root, source, { opId, ...options } = {}) {
+  return gatewayRequest(root, 'POST', '/admin/reload', { source, opId }, options);
 }
 
 export async function restartSandboxGateway(root, { runPm2 = exec } = {}) {
@@ -73,4 +75,16 @@ export async function restartSandboxGateway(root, { runPm2 = exec } = {}) {
     } while (Date.now() < deadline);
   } catch { /* A failed PM2 operation leaves readiness unconfirmed. */ }
   return unavailable('GATEWAY_RELOAD_TIMEOUT');
+}
+
+export function requestSandboxUpgrade(root, name, options) {
+  return gatewayRequest(root, 'POST', '/admin/upgrade/request', { name, options });
+}
+
+export function sandboxUpgradeStatus(root, name) {
+  return gatewayRequest(root, 'POST', '/admin/upgrade/status', { name });
+}
+
+export function approveSandboxUpgrade(root, name, opId) {
+  return gatewayRequest(root, 'POST', '/admin/upgrade/approve', { name, opId });
 }

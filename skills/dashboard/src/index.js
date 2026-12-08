@@ -421,7 +421,7 @@ const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sand
   coreDirectory: resolveCoreDirectory });
 const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,
   loadCore: async () => loadCoreModule('skill.js'),
-  validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe,
+  validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),
