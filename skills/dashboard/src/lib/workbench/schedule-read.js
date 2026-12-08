@@ -167,6 +167,35 @@ export function deliveryTarget(task, snapshotRows, names = new Map()) {
   };
 }
 
+/**
+ * Whether a task runs in a session group of `channel`: its delivery target must resolve to a complete session group
+ * that the C4 catalog lists under that channel. Origin, an unresolved component and a named group the catalog no
+ * longer lists all fail, whatever the task's component or reply fields say.
+ */
+export function taskInChannel(task, snapshotRows, channel) {
+  const { target } = deliveryTarget(task, snapshotRows);
+  return target.kind === 'group' && target.componentName === channel &&
+    (snapshotRows ?? []).some(row => row.sessionGroup === target.sessionGroup && row.c4?.componentName === channel);
+}
+
+// A channel-scoped read sees only tasks of that channel; their reply address is withheld when it is another channel's.
+function channelScope(channel, snapshotRows, names) {
+  const known = new Map();
+  const visible = (sessionComponent, sessionGroupName, replyChannel) => {
+    const key = JSON.stringify([sessionComponent, sessionGroupName, replyChannel]);
+    if (!known.has(key)) known.set(key, taskInChannel({ session_component: sessionComponent,
+      session_group_name: sessionGroupName, reply_channel: replyChannel }, snapshotRows, channel));
+    return known.get(key);
+  };
+  const resolve = task => {
+    const { target, reply } = deliveryTarget(task, snapshotRows, names);
+    return { target, reply: reply?.channel === channel ? reply : null };
+  };
+  return { visible, resolve };
+}
+
+const SCOPE_SQL = 'schedule_in_channel(session_component, session_group_name, reply_channel)';
+
 export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async () => null,
   displayNames = { listAll: () => new Map() }, now = Date.now,
   cronModule = CRON_MODULE, timeModule = TIME_MODULE,
@@ -198,45 +227,55 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
       return task => deliveryTarget(task, []);
     }
     let rows = [];
-    let names = new Map();
     try {
       rows = (await getSnapshot())?.rows ?? [];
     } catch {
       rows = [];
     }
-    try {
-      names = displayNames.listAll();
-    } catch {
-      names = new Map();
-    }
+    const names = readNames();
     return task => deliveryTarget(task, rows, names);
   }
 
-  async function read(at = now(), query = scheduleListQuery(new URLSearchParams())) {
+  function readNames() {
+    try {
+      return displayNames.listAll();
+    } catch {
+      return new Map();
+    }
+  }
+
+  async function channelRows() {
+    try {
+      return (await getSnapshot())?.rows ?? [];
+    } catch {
+      throw listFailure(503, 'unavailable', 'The session group snapshot cannot be read');
+    }
+  }
+
+  // `channel` limits the list, counts, KPIs, timeline and 7-day history to that channel's tasks (taskInChannel).
+  async function read(at = now(), query = scheduleListQuery(new URLSearchParams()), { channel } = {}) {
     const status = query.filters.status ?? 'all';
     const withTotal = query.include.has('total');
     if (query.after !== null && !cursorPosition(query.after)) throw listFailure(400, 'invalid_cursor', 'The cursor is no longer valid; reload the first page');
     if (!fs.existsSync(dbFile)) return { available: false, items: [], nextCursor: null, ...(withTotal ? { total: 0 } : {}) };
     const target = query.filters.target ?? null;
     let snapshotRows = [];
-    if (target !== null && target !== 'origin') {
-      try {
-        snapshotRows = (await getSnapshot())?.rows ?? [];
-      } catch {
-        throw listFailure(503, 'unavailable', 'The session group snapshot cannot be read');
-      }
-    }
+    if (channel !== undefined || (target !== null && target !== 'origin')) snapshotRows = await channelRows();
+    const scope = channel === undefined ? null : channelScope(channel, snapshotRows, readNames());
+    const scoped = scope ? ` AND ${SCOPE_SQL}` : '';
     const nowSec = Math.floor(at / 1000);
     let enabledTasks, page, total, recent, week, statusRows;
     let db;
     try {
       db = openDb(dbFile);
       // Keep the page, counts and history on one SQLite snapshot while tasks finish.
+      if (scope) db.function('schedule_in_channel', (component, group, replyChannel) =>
+        Number(scope.visible(component, group, replyChannel)));
       db.exec('BEGIN');
       // The next-24-hours lane and its KPI span every enabled task, whichever page is shown.
       enabledTasks = db.prepare(`SELECT id, name, priority, status, type, cron_expression, interval_seconds, next_run_at
-        FROM tasks WHERE ${STATUS_WHERE.enabled}`).all();
-      statusRows = db.prepare('SELECT status, count(*) AS count FROM tasks GROUP BY status').all();
+        FROM tasks WHERE ${STATUS_WHERE.enabled}${scoped}`).all();
+      statusRows = db.prepare(`SELECT status, count(*) AS count FROM tasks WHERE 1 = 1${scoped} GROUP BY status`).all();
       // q matches the task name only, with Unicode lowercase and literal %, _ and backslashes.
       if (query.q) {
         const needle = query.q.toLowerCase();
@@ -244,7 +283,7 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
       }
       const byTarget = target === null ? null
         : targetCondition(target, snapshotRows);
-      const where = `${STATUS_WHERE[status]}${query.q ? ' AND schedule_name_match(name)' : ''}${byTarget ? ` AND ${byTarget.sql}` : ''}`;
+      const where = `${STATUS_WHERE[status]}${query.q ? ' AND schedule_name_match(name)' : ''}${byTarget ? ` AND ${byTarget.sql}` : ''}${scoped}`;
       const whereParams = byTarget?.params ?? [];
       const after = query.after ? 'WHERE (section_rank, section_key, id) > (?, ?, ?)' : '';
       page = db.prepare(`SELECT * FROM (SELECT *, ${SECTION_RANK} AS section_rank, ${SECTION_KEY} AS section_key
@@ -256,7 +295,8 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
       const latest = db.prepare(`SELECT id, task_id, status, executed_at, completed_at, duration_ms, error FROM task_history
         WHERE task_id = ? ORDER BY executed_at DESC, id DESC LIMIT ${RECENT_RUNS}`);
       recent = pageIds.flatMap(id => latest.all(id));
-      week = db.prepare('SELECT status, executed_at FROM task_history WHERE executed_at >= ?').all(nowSec - 8 * DAY);
+      week = db.prepare(`SELECT status, executed_at FROM task_history WHERE executed_at >= ?${scope
+        ? ` AND task_id IN (SELECT id FROM tasks WHERE ${SCOPE_SQL})` : ''}`).all(nowSec - 8 * DAY);
       db.exec('COMMIT');
     } catch {
       throw listFailure(503, 'unavailable', 'The scheduler database cannot be read');
@@ -268,7 +308,8 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     const zone = await scheduleTz();
     const tz = zone.tz ?? 'UTC';
     const [preview, previews, resolve] = await Promise.all([
-      listPreview(enabledTasks.map(scheduleFields), at, tz), taskPreviews(page, nowSec, tz), delivery(page),
+      listPreview(enabledTasks.map(scheduleFields), at, tz), taskPreviews(page, nowSec, tz),
+      scope ? scope.resolve : delivery(page),
     ]);
     const byTask = new Map();
     for (const row of recent) {
@@ -325,8 +366,10 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     };
   }
 
-  async function detail(id, at = now()) {
-    if (!fs.existsSync(dbFile)) throw httpError(404, 'task_not_found');
+  // With `channel`, a task outside that channel is refused as if it belonged to another channel, missing ones too.
+  async function detail(id, at = now(), { channel } = {}) {
+    const refused = () => httpError(403, 'CROSS_CHANNEL_FORBIDDEN');
+    if (!fs.existsSync(dbFile)) throw channel === undefined ? httpError(404, 'task_not_found') : refused();
     let db, task, recent;
     try {
       db = openDb(dbFile);
@@ -340,10 +383,15 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     } finally {
       db?.close();
     }
+    let scope = null;
+    if (channel !== undefined) {
+      scope = channelScope(channel, await channelRows(), readNames());
+      if (!task || !scope.visible(task.session_component, task.session_group_name, task.reply_channel)) throw refused();
+    }
     if (!task) throw httpError(404, 'task_not_found');
     const zone = await scheduleTz();
     const [[preview], resolve] = await Promise.all([
-      taskPreviews([task], Math.floor(at / 1000), zone.tz ?? 'UTC'), delivery([task]),
+      taskPreviews([task], Math.floor(at / 1000), zone.tz ?? 'UTC'), scope ? scope.resolve : delivery([task]),
     ]);
     return { task: serializeTask(task, recent.reverse().map(historyRow), preview, resolve, true) };
   }

@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { DASHBOARD_API_FORBIDDEN } from '../../../../public/js/wb/sandbox-profile.js';
+import { SseHub } from '../../sse.js';
+import {
+  INTERNAL_SOCKET, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal, sandboxContext,
+  sandboxInstanceView, stripSandboxHeaders,
+} from '../internal-channel.js';
+
+const ALL = 'groups.read,instance.read,schedules.read,stream.read,usage.read';
+const trusted = (actions = ALL, extra = {}) => ({
+  'x-zylos-sandbox-source': 'component:telegram', 'x-zylos-sandbox-channel': 'telegram',
+  'x-zylos-sandbox-actions': actions, ...extra,
+});
+
+function response() {
+  return {
+    status: null, body: null, headersSent: false, setHeader() {},
+    writeHead(status) { this.status = status; this.headersSent = true; },
+    end(text) { this.body = text ? JSON.parse(text) : null; },
+  };
+}
+
+// Every handler records which route reached it; none of them checks permissions itself.
+function harness() {
+  const calls = [];
+  const handlers = Object.fromEntries(SANDBOX_ROUTES.map(route => [route.handler, async request => {
+    calls.push({ handler: route.handler, params: request.params, headers: { ...request.req.headers }, context: request.context });
+    request.res.writeHead(200);
+    request.res.end('{}');
+  }]));
+  const handle = createSandboxInternalHandler(handlers);
+  return {
+    calls,
+    async send(target, headers = trusted(), method = 'GET') {
+      const res = response();
+      await handle({ method, url: target, headers: { ...headers } }, res);
+      return res;
+    },
+  };
+}
+
+test('sandbox context needs a component source and well-formed actions, and binds the channel to the source', () => {
+  const context = sandboxContext(trusted('instance.read,groups.read,future.read'));
+  assert.equal(context.component, 'telegram');
+  assert.equal(context.channel, 'telegram');
+  assert.deepEqual([...context.actions].sort(), ['groups.read', 'instance.read']);
+  assert.equal(sandboxContext(trusted('instance.read', { 'x-zylos-sandbox-channel': undefined })).channel, null);
+  for (const headers of [
+    {},
+    trusted('instance.read', { 'x-zylos-sandbox-source': undefined }),
+    trusted('instance.read', { 'x-zylos-sandbox-source': 'telegram' }),
+    trusted('instance.read', { 'x-zylos-sandbox-source': 'component:../x' }),
+    trusted('instance.read', { 'x-zylos-sandbox-actions': undefined }),
+    trusted(''),
+    // Two copies of a header arrive joined with ", ".
+    trusted('instance.read, groups.read'),
+    trusted('instance.read,'),
+    trusted('instance.read', { 'x-zylos-sandbox-channel': 'slack' }),
+    trusted('instance.read', { 'x-zylos-sandbox-channel': 'telegram, telegram' }),
+  ]) assert.equal(sandboxContext(headers), null, JSON.stringify(headers));
+});
+
+test('missing or malformed context is refused before any route is matched', async () => {
+  const { calls, send } = harness();
+  for (const headers of [{}, trusted(''), trusted('instance.read', { 'x-zylos-sandbox-source': 'component:slack' })]) {
+    const res = await send('/api/instance', headers);
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SANDBOX_CONTEXT_INVALID');
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('only registered GET routes reach a handler; protected and unlisted paths stay closed with every grant', async () => {
+  const { calls, send } = harness();
+  const closed = [
+    '/api/sandbox/components', '/api/sandbox/denied', '/api/keys', '/api/keys/k1', '/api/auth/token',
+    '/api/components', '/api/components/pages/upgrade', '/api/skills', '/api/observer/status', '/observer/stream',
+    '/api/fleet', '/api/fleet/agents', '/fleet/other/api/instance', '/api/conversations', '/api/memory/file',
+    '/api/groups/telegram%3Aa/messages', '/api/groups/telegram%3Aa/restarts/r1', '/api/usage/pricing',
+    '/api/schedules/t1/history', '/api/instance/runtime-options', '/api/instance/core-update', '/api/health/ready',
+    '/api//instance', '/api/instance/', '/api/settings/pricing',
+  ];
+  for (const forbidden of DASHBOARD_API_FORBIDDEN) closed.push(forbidden.replace('/*', '/x'));
+  for (const target of closed) {
+    const res = await send(target);
+    assert.equal(res.status, 403, target);
+    assert.equal(res.body.error.code, 'API_NOT_REGISTERED', target);
+  }
+  for (const method of ['POST', 'PUT', 'DELETE', 'HEAD']) {
+    assert.equal((await send('/api/instance', trusted(), method)).status, 403, method);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('each route is served by its own handler only when its grant and channel are present', async () => {
+  const { calls, send } = harness();
+  const cases = [
+    ['/api/health', 'health', 'instance.read'], ['/api/instance', 'instance', 'instance.read'],
+    ['/api/instance/resources?range=1h', 'resources', 'instance.read'], ['/api/groups?limit=1', 'groupList', 'groups.read'],
+    ['/api/groups/counts', 'groupCounts', 'groups.read'], ['/api/groups/activity', 'groupActivity', 'groups.read'],
+    ['/api/groups/telegram%3Aa', 'group', 'groups.read'], ['/api/groups/telegram%3Aa/events', 'groupPart', 'groups.read'],
+    ['/api/usage/summary', 'usageSummary', 'usage.read'], ['/api/usage/series', 'usageSeries', 'usage.read'],
+    ['/api/schedules', 'scheduleList', 'schedules.read'], ['/api/schedules/t1', 'schedule', 'schedules.read'],
+    ['/api/stream', 'stream', 'stream.read,instance.read'],
+  ];
+  for (const [target, handler, action] of cases) {
+    calls.length = 0;
+    const others = ALL.split(',').filter(name => !action.split(',').includes(name)).join(',');
+    const refused = await send(target, trusted(others));
+    assert.equal(refused.status, 403, target);
+    assert.equal(refused.body.error.code, 'API_NOT_ALLOWED', target);
+    assert.equal((await send(target, trusted(action))).status, 200, target);
+    assert.deepEqual(calls.map(call => call.handler), [handler], target);
+  }
+  calls.length = 0;
+  const unscoped = trusted(ALL, { 'x-zylos-sandbox-channel': undefined });
+  for (const target of ['/api/groups', '/api/groups/counts', '/api/groups/activity', '/api/groups/telegram%3Aa',
+    '/api/groups/telegram%3Aa/usage', '/api/schedules', '/api/schedules/t1']) {
+    const res = await send(target, unscoped);
+    assert.equal(res.status, 403, target);
+    assert.equal(res.body.error.code, 'SANDBOX_CHANNEL_REQUIRED', target);
+  }
+  assert.equal((await send('/api/instance', unscoped)).status, 200);
+  assert.deepEqual(calls.map(call => call.handler), ['instance']);
+});
+
+test('the stream needs an instance or a channel-scoped group grant beside stream.read', async () => {
+  const { calls, send } = harness();
+  assert.equal((await send('/api/stream', trusted('stream.read'))).status, 403);
+  assert.equal((await send('/api/stream', trusted('stream.read,usage.read,schedules.read'))).status, 403);
+  assert.equal((await send('/api/stream', trusted('stream.read,groups.read', { 'x-zylos-sandbox-channel': undefined }))).status, 403);
+  assert.equal(calls.length, 0);
+  assert.equal((await send('/api/stream', trusted('stream.read,groups.read'))).status, 200);
+  assert.equal(calls.length, 1);
+});
+
+test('credentials never reach an internal handler and the TCP listener drops all sandbox headers', async () => {
+  const { calls, send } = harness();
+  await send('/api/instance', trusted('instance.read', { authorization: 'Bearer zylos_st_x', cookie: 'session=x' }));
+  assert.equal(calls[0].headers.authorization, undefined);
+  assert.equal(calls[0].headers.cookie, undefined);
+
+  const req = {
+    headers: { host: 'h', authorization: 'Bearer b', ...trusted(), 'x-zylos-sandbox-other': '1' },
+    rawHeaders: ['Host', 'h', 'X-Zylos-Sandbox-Source', 'component:telegram', 'Authorization', 'Bearer b',
+      'x-zylos-sandbox-actions', ALL, 'X-ZYLOS-SANDBOX-CHANNEL', 'telegram'],
+  };
+  stripSandboxHeaders(req);
+  assert.deepEqual(req.headers, { host: 'h', authorization: 'Bearer b' });
+  assert.deepEqual(req.rawHeaders, ['Host', 'h', 'Authorization', 'Bearer b']);
+});
+
+test('the instance view keeps only the listed fields', () => {
+  const view = sandboxInstanceView({
+    agent: { name: 'felix', color: '#123456', avatar_version: 'v1', hash: 7, hue: 1, avatar: 'secret.png' },
+    tz: 'UTC',
+    session_mode: { sessionMode: 'multi', transition: {}, globalGate: {}, blocked: {}, supervisor: 'x', lastCompleted: {}, lastEvents: [1] },
+    default_runtime: 'claude', defaults: { model: 'm' }, versions: { zylos: {} }, runtimeHealth: { claude: {} },
+    resources: { cpu: 1 }, services: { online: 1 },
+    accounts: { claude: { email: 'owner@example.com' } }, supervisorPaused: true, autoRestarts: 3,
+    operation_in_progress: { action: 'switch-runtime' }, subscription: 'max', apiKey: 'sk-x',
+  });
+  assert.deepEqual(view, {
+    agent: { name: 'felix', color: '#123456', avatar_version: 'v1' }, tz: 'UTC', session_mode: { sessionMode: 'multi' },
+    default_runtime: 'claude', defaults: { model: 'm' }, versions: { zylos: {} }, runtimeHealth: { claude: {} },
+    resources: { cpu: 1 }, services: { online: 1 },
+  });
+});
+
+test('stream subscribers with a projection receive only what it returns', () => {
+  const hub = new SseHub(60_000);
+  const sink = () => {
+    const chunks = [];
+    return { chunks, writableLength: 0, on() {}, writeHead() {}, write(chunk) { chunks.push(chunk); return true }, end() {} };
+  };
+  const plain = sink(), scoped = sink();
+  hub.addClient(plain);
+  const client = hub.addClient(scoped, null, {
+    project: (type, data, source) => type === 'groups' ? { n: source.n } : type === 'instance' ? { name: data.name } : undefined,
+  });
+  hub.broadcast('instance', { name: 'a', accounts: 1 });
+  hub.broadcast('groups', { all: 9 }, { n: 2 });
+  hub.broadcast('metric_update', { cpu: 1 });
+  hub.broadcast('fleet', { agents: [] });
+  hub.sendTo(client, 'history_changed', {});
+  hub.closeAll();
+  const events = chunks => chunks.filter(chunk => chunk.startsWith('id:')).map(chunk => chunk.split('\n').slice(1, 3).join('|'));
+  assert.deepEqual(events(scoped.chunks), ['event: instance|data: {"name":"a"}', 'event: groups|data: {"n":2}']);
+  assert.equal(events(plain.chunks).length, 4);
+});
+
+test('the internal socket is owner-only, replaces a stale socket and refuses a live or foreign one', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sbx-int-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const handler = (req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ url: req.url })); };
+  const file = path.join(root, 'sandbox', INTERNAL_SOCKET);
+
+  const server = await listenSandboxInternal(root, handler);
+  assert.equal(fs.statSync(path.join(root, 'sandbox')).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const body = await new Promise((resolve, reject) => {
+    http.get({ socketPath: file, path: '/api/instance' }, res => {
+      let text = '';
+      res.on('data', chunk => { text += chunk; });
+      res.on('end', () => resolve(JSON.parse(text)));
+    }).on('error', reject);
+  });
+  assert.deepEqual(body, { url: '/api/instance' });
+  await assert.rejects(listenSandboxInternal(root, handler), { code: 'socket_busy' });
+  await new Promise(resolve => server.close(resolve));
+
+  // A socket left by a stopped process is replaced.
+  const { createServer } = await import('node:net');
+  const leftover = createServer();
+  await new Promise(resolve => leftover.listen(path.join(root, 'leftover.sock'), resolve));
+  fs.renameSync(path.join(root, 'leftover.sock'), file);
+  leftover.close();
+  const again = await listenSandboxInternal(root, handler);
+  await new Promise(resolve => again.close(resolve));
+
+  fs.writeFileSync(file, 'not a socket');
+  await assert.rejects(listenSandboxInternal(root, handler), { code: 'unsafe_socket' });
+  fs.rmSync(file);
+  fs.chmodSync(path.join(root, 'sandbox'), 0o750);
+  await assert.rejects(listenSandboxInternal(root, handler), { code: 'unsafe_directory' });
+});

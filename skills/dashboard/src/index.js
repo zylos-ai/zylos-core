@@ -103,8 +103,10 @@ import { createSandboxRoutes } from './lib/sandbox/routes.js';
 import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
+import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, streamEvents,
+  stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
-import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
+import { createScheduleRead, scheduleListQuery, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
@@ -287,7 +289,8 @@ async function broadcastFleetState() {
     const instanceKey = publicationKey(instance), groupsKey = publicationKey({ counts, running });
     const instanceChanged = instanceKey !== lastInstancePublication, groupsChanged = groupsKey !== lastGroupsPublication;
     if (instanceChanged) { sse.broadcast('instance', instance); lastInstancePublication = instanceKey; }
-    if (groupsChanged) { sse.broadcast('groups', counts); lastGroupsPublication = groupsKey; }
+    // Channel-scoped subscribers count their own groups from the same snapshot.
+    if (groupsChanged) { sse.broadcast('groups', counts, snapshot); lastGroupsPublication = groupsKey; }
     if ((instanceChanged || groupsChanged) && fleetPollerReady) {
       void broadcastFleet();
     }
@@ -920,6 +923,90 @@ function loadZylosConfig(zylosDir, fallback = {}) {
 
 const checkReadiness = createReadinessCheck();
 
+async function readInstancePayload() {
+  await Promise.all([refreshDashboardState({ fresh: true }), scheduleTz()]);
+  return buildInstancePayload();
+}
+
+function scheduleFailure(res, error) {
+  sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
+}
+
+/**
+ * Handlers of the sandbox internal socket (lib/sandbox/internal-channel.js), one per registered route. Each runs only
+ * after its route's grant was checked. Channel-scoped reads pass the trusted channel down to the query; reads that
+ * need no filtering reuse the ordinary handler.
+ */
+function sandboxInternalHandlers() {
+  const crossChannel = () => Object.assign(new Error('The session group belongs to another channel'),
+    { code: 'CROSS_CHANNEL_FORBIDDEN', statusCode: 403 });
+  const ownGroup = async (encoded, channel) => {
+    const key = workbenchGroupDetailKey(encoded);
+    if (await groupsApi.channel(key) !== channel) throw crossChannel();
+    return key;
+  };
+  const read = run => async request => {
+    try { await run(request); }
+    catch (error) { if (!request.res.headersSent) workbenchFailure(request.res, error); }
+  };
+  const reuse = read(async ({ req, res, url }) => {
+    if (!await handleApi(req, res, url.pathname, url, null)) sendJson(res, 404, { error: 'not_found' });
+  });
+  return {
+    health: reuse,
+    instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
+    resources: reuse,
+    groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
+    groupCounts: read(async ({ res, context }) => sendJson(res, 200, await groupsApi.counts({ channel: context.channel }))),
+    groupActivity: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.activity(url.searchParams, { channel: context.channel }))),
+    group: read(async request => {
+      await ownGroup(request.params[0], request.context.channel);
+      // The stored message start is message content, which a group read grant does not cover.
+      if (request.url.searchParams.getAll('include').some(value => value.split(',').includes('raw'))) {
+        refuse(request.res, 'API_NOT_ALLOWED', 'The sandbox grant does not cover message content');
+        return;
+      }
+      await reuse(request);
+    }),
+    groupPart: read(async request => {
+      await ownGroup(request.params[0], request.context.channel);
+      await reuse(request);
+    }),
+    usageSummary: reuse,
+    usageSeries: reuse,
+    scheduleList: async ({ res, url, context }) => {
+      try { sendJson(res, 200, await scheduleReader.read(undefined, scheduleListQuery(url.searchParams), { channel: context.channel })); }
+      catch (error) { scheduleFailure(res, error); }
+    },
+    schedule: async ({ res, params, context }) => {
+      try {
+        let id;
+        try { id = decodeURIComponent(params[0]); }
+        catch { throw Object.assign(new Error('invalid_task'), { statusCode: 400, code: 'invalid_task' }); }
+        sendJson(res, 200, await scheduleReader.detail(id, undefined, { channel: context.channel }));
+      } catch (error) { scheduleFailure(res, error); }
+    },
+    stream: read(async ({ res, url, context }) => {
+      if (url.searchParams.has('chat')) { refuse(res, 'API_NOT_ALLOWED'); return; }
+      const events = streamEvents(context);
+      await refreshDashboardState({ fresh: true });
+      const snapshot = await workbench.getSnapshot();
+      // The first events and every later push go through this one projection.
+      const project = (eventType, data, source) => {
+        if (eventType === 'instance' && events.instance) return sandboxInstanceView(data);
+        if (eventType === 'groups' && events.groups && source) {
+          return groupCounts(source, { allowUnreadable: true, channel: context.channel });
+        }
+        return undefined;
+      };
+      if (res.destroyed) return;
+      const client = sse.addClient(res, null, { project });
+      if (events.instance) sse.sendTo(client, 'instance', buildInstancePayload());
+      if (events.groups) sse.sendTo(client, 'groups', null, snapshot);
+    }),
+  };
+}
+
 async function handleApi(req, res, pathname, url, history) {
   if (pathname === '/api/health' || pathname === '/api/health/ready') {
     if (pathname === '/api/health' && url.searchParams.has('probe')) { sendJson(res, 404, { error: 'not_found' }); return true; }
@@ -950,8 +1037,7 @@ async function handleApi(req, res, pathname, url, history) {
     return true;
   }
   if (pathname === '/api/instance') {
-    await Promise.all([refreshDashboardState({ fresh: true }), scheduleTz()]);
-    sendJson(res, 200, buildInstancePayload());
+    sendJson(res, 200, await readInstancePayload());
     return true;
   }
   if (pathname === '/api/groups') {
@@ -1367,6 +1453,8 @@ export function createServer() {
   }
 
   const server = http.createServer(async (req, res) => {
+    // Sandbox context is trusted only on the internal socket; on this listener it is never read or forwarded.
+    stripSandboxHeaders(req);
     const started = performance.now();
     const header = req.headers['x-request-id'];
     const requestId = typeof header === 'string' && /^[\w.-]{1,64}$/.test(header) ? header : null;
@@ -1712,6 +1800,8 @@ export function createServer() {
     },
   });
   watchFleetChat();
+  // Served on the host-only sandbox socket (listenSandboxInternal), never on this listener.
+  server.sandboxInternal = createSandboxInternalHandler(sandboxInternalHandlers());
   const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
   namingTimer.unref();
   let attachmentClose = null;
@@ -1727,6 +1817,7 @@ export function createServer() {
     });
   });
   server.on('upgrade', (req, socket, head) => {
+    stripSandboxHeaders(req);
     let url;
     try { url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); } catch {
       socket.on('error', () => socket.destroy());
@@ -1786,6 +1877,13 @@ if (isMain && process.argv.includes('--smoke')) {
   const retentionAbort = new AbortController();
 
   publishHealthProcess(config.dataDir);
+  let internalServer = null;
+  // Without this socket sandboxed components get no Dashboard data; the rest of Dashboard is unaffected.
+  const internalReady = listenSandboxInternal(config.zylosDir, server.sandboxInternal).then(listener => {
+    internalServer = listener;
+  }).catch(error => {
+    process.stderr.write(`[sandbox] internal channel unavailable: ${error.code || 'listen_failed'}\n`);
+  });
   server.listen(config.port, config.host, () => {
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
@@ -1842,6 +1940,9 @@ if (isMain && process.argv.includes('--smoke')) {
       await retentionRun;
       fleetPoller.stop();
       sse.closeAll();
+      await internalReady;
+      internalServer?.closeAllConnections();
+      internalServer?.close();
       workbenchReads.close();
       let exitCode = 0;
       const shutdown = await shutdownDashboardTransports({

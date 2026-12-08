@@ -168,12 +168,22 @@ function requireCatalog(snapshot) {
   if (snapshot.sources?.c4?.ok === false) throw failure('GROUP_CATALOG_UNREADABLE', 'Session group catalog could not be read', 502);
 }
 
-export function groupCounts(snapshot, { allowUnreadable = false } = {}) {
+/**
+ * The channel component the C4 catalog attributes a group to, or null when it attributes none: Origin, a group
+ * the catalog does not list, or one known only by the namespace in its ID.
+ */
+export function groupChannel(snapshot, id) {
+  return projection(snapshot).byId.get(id)?.row.c4?.componentName ?? null;
+}
+
+/** With `channel`, only that channel's groups are counted and the instance-wide slot pool is withheld. */
+export function groupCounts(snapshot, { allowUnreadable = false, channel } = {}) {
   if (!allowUnreadable) requireCatalog(snapshot);
   const states = Object.fromEntries(STATES.map(key => [key, 0]));
   const flags = Object.fromEntries(FLAGS.map(key => [key, 0]));
   const offline = { total: 0, waitingSlot: 0, startFailed: 0 };
   for (const row of projection(snapshot).rows) {
+    if (channel !== undefined && row.c4?.componentName !== channel) continue;
     if (row.side === 'offline') {
       offline.total++;
       if (row.flags.waitingSlot) offline.waitingSlot++;
@@ -185,7 +195,8 @@ export function groupCounts(snapshot, { allowUnreadable = false } = {}) {
   }
   return { readAt: snapshot.readAt, listKnown: snapshot.listKnown === true && snapshot.sources?.c4?.ok !== false,
     running: { total: Object.values(states).reduce((sum, count) => sum + count, 0), states, flags }, offline,
-    pool: snapshot.instance?.pool ? { used: snapshot.instance.pool.used ?? null, capacity: snapshot.instance.pool.capacity ?? null } : null };
+    pool: channel === undefined && snapshot.instance?.pool
+      ? { used: snapshot.instance.pool.used ?? null, capacity: snapshot.instance.pool.capacity ?? null } : null };
 }
 
 /** Object APIs reuse the existing request snapshot; no second poller or cache. */
@@ -196,8 +207,10 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       if (!requireGroupReadShape(id)) return id;
       return requireReadMembership(id, await workbench.getSnapshot());
     },
-    counts: async () => groupCounts(await workbench.getSnapshot()),
-    async list(params = new URLSearchParams()) {
+    counts: async ({ channel } = {}) => groupCounts(await workbench.getSnapshot(), { channel }),
+    channel: async id => groupChannel(await workbench.getSnapshot(), id),
+    // `channel` keeps only groups the C4 catalog attributes to that channel, before paging and the total.
+    async list(params = new URLSearchParams(), { channel } = {}) {
       const query = parseListQuery('groups', params, { filters: listFilters, q: true, include: ['total'] });
       const snapshot = await workbench.getSnapshot();
       if (snapshot.sources?.c4?.ok === false || snapshot.groupEvidence?.messageOrderKnown === false) {
@@ -207,7 +220,8 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       const text = query.q?.toLowerCase();
       let listKnown = snapshot.listKnown === true;
       const matches = projection(snapshot).ordered.filter(({ row, search }) => {
-        if ((side && row.side !== side) || (flag && !Object.hasOwn(row.flags, flag))
+        if ((channel !== undefined && row.c4?.componentName !== channel)
+          || (side && row.side !== side) || (flag && !Object.hasOwn(row.flags, flag))
           || (runtime && (row.presence !== 'running' || row.runtime !== runtime))
           || (text && !search.some(value => value.includes(text)))) return false;
         if (runtimeOverridden !== undefined) {
@@ -228,9 +242,26 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
         nextCursor: remaining.length > query.limit ? query.nextCursor(page.at(-1).key) : null,
         ...(query.include.has('total') ? { total: matches.length } : {}) };
     },
-    async activity(params) {
-      const ids = (params.get('ids') ?? '').split(',').map(id => id.trim());
-      if (ids.length > 100 || ids.some(id => !id)) throw failure('INVALID_IDS', 'ids must contain 1 to 100 group IDs');
+    // With `channel`, every requested group must belong to that channel, otherwise the whole request is refused;
+    // without target IDs the channel's own groups are read.
+    async activity(params, { channel } = {}) {
+      if (channel === undefined) {
+        const ids = (params.get('ids') ?? '').split(',').map(id => id.trim());
+        if (ids.length > 100 || ids.some(id => !id)) throw failure('INVALID_IDS', 'ids must contain 1 to 100 group IDs');
+        return workbench.activity(params.get('range') || '6h', ids);
+      }
+      const snapshot = await workbench.getSnapshot();
+      const named = ['ids', 'groups'].flatMap(name => params.getAll(name));
+      let ids;
+      if (named.length) {
+        ids = named.flatMap(value => value.split(',')).map(id => id.trim());
+        if (ids.length > 100 || ids.some(id => !id)) throw failure('INVALID_IDS', 'ids must contain 1 to 100 group IDs');
+        if (ids.some(id => groupChannel(snapshot, id) !== channel)) {
+          throw failure('CROSS_CHANNEL_FORBIDDEN', 'A requested session group belongs to another channel', 403);
+        }
+      } else {
+        ids = projection(snapshot).ordered.filter(({ row }) => row.c4?.componentName === channel).map(({ row }) => row.id);
+      }
       return workbench.activity(params.get('range') || '6h', ids);
     },
     async detail(id, params = new URLSearchParams()) {
