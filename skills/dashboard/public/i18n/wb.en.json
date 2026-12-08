@@ -1738,6 +1738,7 @@
   "wb.cs.sbx.assign.title": "Put {name} in a sandbox",
   "wb.cs.sbx.assign.lead": "{name} restarts inside a sandbox that only reaches what you allow here.",
   "wb.cs.sbx.assign.default": "Allowed by default",
+  "wb.cs.sbx.assign.send": "Send messages to the {value} channel",
   "wb.cs.sbx.assign.requested": "Requested by the component",
   "wb.cs.sbx.assign.requestedLead": "From its SKILL.md. Nothing is granted unless you tick it.",
   "wb.cs.sbx.assign.none": "It does not request anything else.",

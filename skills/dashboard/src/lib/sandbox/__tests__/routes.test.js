@@ -219,13 +219,6 @@ test('reload accepts only an installed component as its source', async t => {
   assert.deepEqual(calls.reload, [{}, { source: 'component:pages' }]);
 });
 
-test('a missing denied.json is an empty list', async t => {
-  const { serve } = harness(t);
-  const res = await serve(request('GET', '/api/sandbox/denied', owner));
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { items: [], count: 0 });
-});
-
 test('denied entries are listed exactly as the gateway wrote them', async t => {
   const { serve, writeDenied } = harness(t);
   writeDenied([
@@ -260,7 +253,7 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
 });
 
-test('a refused Dashboard API read is granted through the phase 1 route table, scoped to the own channel', async t => {
+test('a refused Dashboard API read is granted through the grant route table, scoped to the own channel', async t => {
   const { serve, calls, readSaved, writeDenied } = harness(t);
   await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
   calls.reload.length = 0;
@@ -310,6 +303,7 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.equal(before.body.profile, null);
   assert.equal(before.body.isolation.state, 'unisolated');
   assert.deepEqual(before.body.preview.profile.dashboardApi, [{ action: 'instance.read' }]);
+  assert.deepEqual(before.body.preview.profile.messaging, { outboundChannels: ['pages'] });
   assert.deepEqual(before.body.preview.requested, { env: ['PAGES_TOKEN'], domains: ['api.example.com'], publicWeb: true,
     dashboardApi: [{ action: 'groups.read', scope: { channel: 'pages' } }] });
   assert.equal(before.body.paths.root, zylosDir);

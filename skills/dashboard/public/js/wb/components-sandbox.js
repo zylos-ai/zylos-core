@@ -345,7 +345,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ok.textContent = t('wb.cs.sbx.assign.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.assign.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
       const defaults = node('ul', undefined, 'cs-will');
-      const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', apiLabel({ action: 'instance.read' }))); defaults.append(li);
+      const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
+      allowed(apiLabel({ action: 'instance.read' }));
+      for (const channel of base.messaging.outboundChannels) allowed(t('wb.cs.sbx.assign.send', { value: channel }));
       nodes.push(defaults);
       const picks = [];
       const pick = (label, apply, sensitive = false) => {

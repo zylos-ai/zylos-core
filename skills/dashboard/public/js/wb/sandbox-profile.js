@@ -160,13 +160,13 @@ export function validateProfile(profile, { name } = {}) {
   return { ...profile, autoUpgrade: profile.autoUpgrade ?? false };
 }
 
-/** The profile a component gets before the owner changes anything: off, nothing extra, instance.read only. */
+/** The profile a component gets before the owner changes anything: off, nothing extra, instance.read, and sending to its own channel. */
 export function defaultProfile(name) {
   return {
     schemaVersion: 1, kind: 'component', name, enabled: false, autoUpgrade: false,
     mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
     env: { allowNames: [] }, network: { allowDomains: [] },
-    dashboardApi: [{ action: 'instance.read' }], messaging: { outboundChannels: [] },
+    dashboardApi: [{ action: 'instance.read' }], messaging: { outboundChannels: validIdentifier(name) ? [name] : [] },
     control: { allowActions: [] }, publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
   };
 }
@@ -216,7 +216,7 @@ export function requestedGrants(sandbox, name) {
   return out;
 }
 
-// Phase 1 route table for refused Dashboard API calls: the gateway reports a refusal as "<METHOD> <pathname>" and only
+// Grant route table for refused Dashboard API calls: the gateway reports a refusal as "<METHOD> <pathname>" and only
 // these read routes map to a grant. Everything else (/api/sandbox, /api/keys, /api/auth/token, group messages, any write)
 // has no grant here.
 const GROUP_PAGE = '/api/groups/[^/]+';
@@ -244,8 +244,8 @@ export function dashboardApiRoute(target) {
 }
 
 /**
- * The profile rule a grantable denied entry adds for component `name`, or null when this kind of refusal has no grant
- * in phase 1. network.connect targets are hosts; dashboard.api targets go through the route table above, and the
+ * The profile rule a grantable denied entry adds for component `name`, or null when this kind of refusal has no grant.
+ * network.connect targets are hosts; dashboard.api targets go through the route table above, and the
  * scoped reads are granted for the component's own channel only. Messaging and control refusals have no grant yet.
  */
 export function deniedGrant(entry, name) {

@@ -1699,6 +1699,7 @@
   "wb.cs.sbx.assign.title": "把 {name} 放入沙箱",
   "wb.cs.sbx.assign.lead": "{name} 会在沙箱中重启，只能访问你在这里允许的内容。",
   "wb.cs.sbx.assign.default": "默认允许",
+  "wb.cs.sbx.assign.send": "向 {value} 渠道发送消息",
   "wb.cs.sbx.assign.requested": "组件申请的权限",
   "wb.cs.sbx.assign.requestedLead": "来自它的 SKILL.md。只有勾选的才会授予。",
   "wb.cs.sbx.assign.none": "它没有申请其他权限。",

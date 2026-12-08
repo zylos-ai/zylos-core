@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardApiRoute, deniedGrant } from '../public/js/wb/sandbox-profile.js';
 
-test('refused Dashboard API reads map to their phase 1 action', () => {
+test('refused Dashboard API reads map to their grant action', () => {
   const cases = {
     'GET /api/health': 'instance.read', 'GET /api/instance': 'instance.read', 'GET /api/instance/resources': 'instance.read',
     'GET /api/groups': 'groups.read', 'GET /api/groups/counts': 'groups.read', 'GET /api/groups/activity': 'groups.read',
@@ -24,7 +24,7 @@ test('messages, writes, credentials and the sandbox itself have no grant', () =>
   }
 });
 
-test('denied entries turn into a profile rule only where phase 1 has one', () => {
+test('denied entries turn into a profile rule only where a grant rule exists', () => {
   const entry = (action, target) => ({ action, target, grantable: true });
   assert.deepEqual(deniedGrant(entry('network.connect', 'API.Example.com'), 'pages'), { field: 'network.allowDomains', value: 'api.example.com' });
   assert.equal(deniedGrant(entry('network.connect', 'api.example.com:443'), 'pages'), null);
