@@ -49,12 +49,9 @@ test('approved wire contains only the original request and Core-generated correl
   const inputs = [];
   const run = async options => {
     assert.equal(options.command, process.execPath);
-    assert.match(options.args[0], /sandbox\/runner\.js$/);
-    const parameters = JSON.parse(options.args[1]);
-    assert.equal(parameters.name, 'x');
-    assert.equal(parameters.hook.entry, 'check.js');
-    assert.equal(parameters.hook.sourceTreeSha256, approved.sourceTreeSha256);
-    assert.deepEqual(options.env, { ZYLOS_DIR: f.root });
+    assert.match(options.args[0], /sandbox\/hook-entry\.mjs$/);
+    assert.equal(options.args[1], approved.sourceTreeSha256);
+    assert.equal(options.args[2], 'check.js');
     assert.equal(options.timeoutMs, 250);
     const input = JSON.parse(options.input); inputs.push(input);
     assert.deepEqual(Object.keys(input).sort(), ['context','hook_event_name','hook_id','invocation_id','request','request_id','version']);

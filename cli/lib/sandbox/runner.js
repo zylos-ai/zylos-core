@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,7 +17,23 @@ import { prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, so
 
 const runner = fileURLToPath(import.meta.url);
 
-export function componentHookProcess(root, { component, entry, sourceTreeSha256, legacy }) {
+export function componentHookProcess(root, { component, directory, entry, sourceTreeSha256, legacy }) {
+  let profile;
+  try {
+    profile = readComponentProfile(root, component);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!profile?.enabled) {
+    const args = [fileURLToPath(new URL('./hook-entry.mjs', import.meta.url)), sourceTreeSha256, entry];
+    if (legacy) args.push('legacy');
+    return {
+      command: process.execPath,
+      args,
+      cwd: directory,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: os.homedir(), ZYLOS_DIR: root },
+    };
+  }
   return {
     command: process.execPath,
     args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, sourceTreeSha256, legacy: Boolean(legacy) } })],

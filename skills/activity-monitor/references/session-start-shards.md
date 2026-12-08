@@ -3,7 +3,8 @@
 Declare new session-start hooks in SKILL.md using the
 [component hook contract](../../../docs/component-hooks.md). Core still reads
 existing `shards.d` declarations as described below. The owner must approve
-each legacy emitter and enable its component sandbox before it runs.
+each legacy emitter before it runs. The execution environment follows the
+component's sandbox profile.
 
 Keep startup context fast and local:
 

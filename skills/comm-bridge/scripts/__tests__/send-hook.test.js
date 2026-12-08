@@ -10,7 +10,6 @@ import { createStore } from '../c4-v2-store.js';
 import { guardDatabase } from '../sqlite-schema.js';
 import * as schema from '../c4-schema.js';
 import { sendExternal } from '../c4-send-external.js';
-import { runHookProcess } from '../c4-hook-process.js';
 import { readComponentHook } from '../../../../cli/lib/component-hook-declarations.js';
 import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
 
@@ -69,9 +68,7 @@ function setup(t, { installed = false } = {}) {
     console.log('Installed send isolation:', JSON.stringify(Object.fromEntries(['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'TMUX_TMPDIR', 'PATH'].map(key => [key, env[key]]))));
   }
   return { root, x, y, db, api, calls, env, skillsDir, markers, cli,
-    options: { api, skillsDir, env, runHook: options => runHookProcess({
-      ...options, args: [path.join(x, validHook.entry)], cwd: x,
-    }) },
+    options: { api, skillsDir, env },
     manifest: source => fs.writeFileSync(path.join(x, 'SKILL.md'), source),
     invoke: (channel = 'x', args = []) => spawnSync(process.execPath, [cli, channel, 'private-endpoint', '--stdin', ...args], {
       cwd: root, env, input: `${message}\n`, encoding: 'utf8', timeout: 3000, maxBuffer: 65536

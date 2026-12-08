@@ -222,7 +222,9 @@ c4:
   delivery: stdin
 ```
 
-The component chooses a finite positive `timeout_ms` and declares one synchronous script with an entry relative to its source directory. Core checks the [owner's approval and session scope](component-hooks.md) before execution and invokes the entry inside the component sandbox. The sandboxed process receives message content through stdin.
+The component chooses a finite positive `timeout_ms` and declares one synchronous script with an entry relative to its source directory. Core requires [owner approval and session scope](component-hooks.md) before execution. The explicit `all` scope is available only for `session_start`, including legacy startup shards.
+
+With an enabled sandbox profile, Core uses bubblewrap with read-only code at `/zylos/component` and writable data at `/zylos/data`. With a missing or disabled profile, Core uses a host subprocess in the component directory with a minimal environment. An invalid or unreadable profile, or an unavailable enabled sandbox, refuses execution. Both modes recheck the approved source digest before importing the entry and receive message content through stdin.
 
 stdout has a 1 MiB cap. On overflow Core terminates the child and reports HOOK_INVALID_OUTPUT; simultaneous overflow/timeout reports HOOK_TIMEOUT. A signal Core sends for timeout/overflow is that cause, not an independent HOOK_EXEC_FAILED signal exit. stderr is not part of the wire; drain and discard it.
 

@@ -29,12 +29,17 @@ to the approval command. Run these commands from the instance owner's shell.
 ```sh
 zylos sandbox hooks inspect example session_start
 zylos sandbox hooks approve example session_start <digest>
+zylos sandbox hooks approve example session_start <digest> all
 zylos sandbox hooks inspect example before_send
 zylos sandbox hooks approve example before_send <digest> example:group-42
 ```
 
-Without explicit session groups, approval covers the component's channel
-namespace. Exact groups can include `origin`. Startup uses the managed
+By default, approval uses `own_channel` and covers the component's channel
+namespace. Exact groups can include `origin`. For `session_start`, the owner
+can pass `all` as the sole scope argument to cover Origin and every current
+and future session group. The same scope is available for legacy
+`session_start:<shard-name>` approvals. BeforeSend accepts only the default
+or exact groups. Startup uses the managed
 session group or Origin. BeforeSend uses the sender's session, including a
 hosting session. A sessionless send uses Origin in native single mode and
 the resolved destination group otherwise. A hook outside its approved
@@ -52,12 +57,19 @@ legacy shard declarations.
 
 ## Script execution
 
-Enable the component sandbox before running approved scripts. Core uses
-the component's existing sandbox and read-only code mount, rechecks the
-source digest inside the mount, and passes one JSON object on stdin.
-Hook processes receive a sandbox environment without session or projected
-component environment variables. Stdout is limited to 1 MiB, stderr is
-discarded, and Core stops the process tree when the timeout or output
+With an enabled sandbox profile, Core runs the hook under bubblewrap with
+read-only code at `/zylos/component` and writable data at `/zylos/data`.
+An unavailable sandbox refuses execution. With a disabled or missing
+profile, Core starts the approved script as a host subprocess in the
+component source directory with only `PATH`, `HOME` and `ZYLOS_DIR` in
+its environment. The subprocess runs with the host user's permissions.
+Core refuses execution if an existing profile is invalid or unreadable.
+
+Both modes require current owner approval and recheck the source digest
+in the child before importing the script. Core passes one JSON object on
+stdin without injecting session variables or projecting component `.env`
+values into the hook environment. Stdout is limited to 1 MiB, stderr is
+discarded, and Core kills the hook process group when the timeout or output
 limit is reached. Session-start hooks also share the component shard's
 five-second budget.
 
@@ -78,4 +90,4 @@ Existing `shards.d` declarations keep their names, order, and budgets.
 Their emitter must belong to the declaring component's skill directory.
 Inspect and approve one with `session_start:<shard-name>` in place of the
 event name. Core invokes its existing `emit(payload)` export (or default
-export) inside the sandbox with the normalized SessionStart context.
+export) with the normalized SessionStart context under the same execution rules.

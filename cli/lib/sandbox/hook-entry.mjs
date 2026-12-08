@@ -1,13 +1,14 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sourceTreeSha256 } from './source-tree.mjs';
 
 const [digest, entry, legacy] = process.argv.slice(2);
-const component = '/zylos/component';
+const component = process.cwd();
 if (sourceTreeSha256(component) !== digest) {
   throw new Error('Component hook source changed after approval');
 }
-const script = component + '/' + entry;
+const script = path.join(component, entry);
 process.argv = [process.execPath, script];
 const module = await import(pathToFileURL(script).href);
 if (legacy) {

@@ -9,7 +9,7 @@ import { approveComponentHook, describeComponentHook } from '../lib/component-ho
 import { legacyComponentHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
 const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart\n' +
-  '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [session-group ...]]';
+  '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [all|session-group ...]]';
 const component = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 
 function manageHook(root, [action, name, event, digest, ...groups]) {
@@ -28,8 +28,9 @@ function manageHook(root, [action, name, event, digest, ...groups]) {
     declaration = readComponentHook(name, event, path.join(root, '.claude/skills'));
   }
   if (declaration?.component !== name) throw new Error('Component hook declaration was not found');
-  return action === 'inspect' ? describeComponentHook(declaration)
-    : approveComponentHook(root, declaration, digest, groups.length ? groups : 'own_channel');
+  if (action === 'inspect') return describeComponentHook(declaration);
+  const scope = groups.length === 1 && groups[0] === 'all' ? 'all' : groups.length ? groups : 'own_channel';
+  return approveComponentHook(root, declaration, digest, scope);
 }
 
 export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway } = {}) {
