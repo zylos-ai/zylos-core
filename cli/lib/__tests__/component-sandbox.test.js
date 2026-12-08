@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { probeSandboxSupport } from '../sandbox/probe.js';
+import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
+import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('sandbox probe returns actionable codes and preserves unknown diagnostics', () => {
+  const find = () => '/usr/bin/bwrap';
+  const blocked = () => ({ status: 1, stderr: 'bwrap: Operation not permitted\n' });
+  assert.equal(probeSandboxSupport({ platform: 'linux', find: () => null }).code, 'BWRAP_NOT_FOUND');
+  assert.equal(probeSandboxSupport({ platform: 'linux', find, read: () => '0', spawn: assert.fail }).code, 'USERNS_DISABLED');
+  const read = file => file.endsWith('apparmor_restrict_unprivileged_userns') ? '1' : null;
+  const apparmor = probeSandboxSupport({ platform: 'linux', find, read, spawn: blocked });
+  assert.equal(apparmor.code, 'APPARMOR_BLOCKED');
+  assert.match(apparmor.repair, /abi <abi\/4\.0>,\ninclude <tunables\/global>/);
+  assert.match(apparmor.repair, /apparmor_parser -r/);
+  assert.doesNotMatch(apparmor.repair, /sysctl/);
+  assert.deepEqual(probeSandboxSupport({ platform: 'linux', find, read: () => null, spawn: blocked }),
+    { ok: false, code: 'UNKNOWN', repair: null, exitCode: 1, stderr: blocked().stderr });
+});
+
+test('component claims are previewed without granting requested Dashboard or control permissions', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'SKILL.md'), [
+    '---', 'sandbox:', '  autoUpgrade: true', '  control:', '    allowActions: [run]',
+    '  dashboard_api:', '    - instance.read', '    - action: groups.read', '      scope: own_channel', '---',
+  ].join('\n'));
+  const preview = previewComponentProfile(root, 'sample', root);
+  assert.equal(preview.profile.autoUpgrade, false);
+  assert.deepEqual(preview.profile.control.allowActions, []);
+  assert.deepEqual(preview.profile.dashboardApi, [{ action: 'instance.read' }]);
+  assert.deepEqual(preview.dashboardApi, [
+    { action: 'instance.read', selected: true, requested: false },
+    { action: 'groups.read', scope: { channel: 'sample' }, selected: false, requested: true },
+  ]);
+});
+
+test('profile parser rejects unknown keys, wrong types, and mounts overlapping protected paths', t => {
+  const root = fixture(t);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const dir = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'sample.json'), JSON.stringify(profile));
+  assert.deepEqual(readComponentProfile(root, 'sample'), profile);
+  const invalid = draft => assert.throws(() => validateComponentProfile(draft, { root }),
+    { code: 'INVALID_SANDBOX_PROFILE' });
+  invalid({ ...profile, mount: { ...profile.mount, bwrapArgs: [] } });
+  invalid({ ...profile, enabled: 'true' });
+  invalid({ ...profile, schemaVersion: 2 });
+  for (const scope of ['own_channel', { channel: 5 }, { channel: 'openmax', region: 'example' }]) {
+    invalid({ ...profile, dashboardApi: [{ action: 'groups.read', scope }] });
+  }
+  for (const file of ['relative', '/srv/../tmp', path.join(root, 'sandbox/run'), root, path.dirname(root)]) {
+    invalid({ ...profile, mount: { ...profile.mount, extraReadOnly: [file] } });
+  }
+  assert.equal(hashComponentProfile(profile), hashComponentProfile({ autoUpgrade: false, ...profile }));
+});
+
+function runFixture(root) {
+  return {
+    id: 'sample-one', state: 'admitted', kind: 'component', target: 'component:sample',
+    bootId: 'current', pgid: 100, runnerPid: 100, runnerPidStartTime: '500',
+    childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
+    socketDir: prepareSandboxSocketDir(root, 'sample-one'), profileHash: 'a'.repeat(64),
+    startedAt: new Date().toISOString(), lastError: null,
+  };
+}
+
+test('admitted records are atomic and an existing ID cannot be reused', async t => {
+  const root = fixture(t);
+  const run = runFixture(root);
+  writeSandboxRun(root, run, { create: true });
+  assert.throws(() => writeSandboxRun(root, run, { create: true }), { code: 'EEXIST' });
+  assert.deepEqual(await readSandboxRun(root, run.id), run);
+  assert.throws(() => writeSandboxRun(root, { ...run, state: 'running' }));
+});
+
+test('only startup boundary changes affect profileHash', t => {
+  const root = fixture(t);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  assert.equal(hashComponentProfile(profile), hashComponentProfile({
+    ...profile, autoUpgrade: true, network: { allowDomains: ['example.com'] },
+    control: { allowActions: ['batch.run'] }, messaging: { outboundChannels: ['openmax'] },
+    dashboardApi: [{ action: 'groups.read', scope: { channel: 'openmax' } }],
+  }));
+  assert.notEqual(hashComponentProfile(profile), hashComponentProfile({ ...profile, enabled: true }));
+});
+
+test('proc stat handles comm containing a closing parenthesis and whitespace', () => {
+  assert.deepEqual(parseProcStat('65 (x ) y) S 21 65 ' + '0 '.repeat(16) + '98765 0'),
+    { state: 'S', ppid: 21, pgid: 65, startTime: '98765' });
+});
+
+test('boot ID short-circuits all recorded PID reads', async t => {
+  const run = runFixture(fixture(t));
+  const result = await verifySandboxRunIdentity(run, { boot: async () => 'previous', stat: assert.fail });
+  assert.equal(result.status, 'exited');
+  assert.equal(result.pgid, null);
+});
+
+test('a missing admitted runner prevents drain and group signaling even with zero matching PIDs', async t => {
+  const run = runFixture(fixture(t));
+  const result = await verifySandboxRunIdentity(run, {
+    boot: async () => run.bootId,
+    stat: async () => { throw Object.assign(new Error(), { code: 'ENOENT' }); },
+  });
+  assert.equal(result.status, 'unverifiable');
+  assert.equal(result.pgid, null);
+});
+
+test('verified children remain live without authorizing a numeric process group', async t => {
+  const run = {
+    ...runFixture(fixture(t)), state: 'running', childPid: 101, childPidStartTime: '501',
+    innerPid: 102, innerPidStartTime: '502',
+  };
+  const result = await verifySandboxRunIdentity(run, {
+    boot: async () => run.bootId,
+    stat: async pid => ({ startTime: String(pid + 400), pgid: 900, ppid: pid - 1 }),
+    read: async () => ['/usr/bin/bwrap', '--ro-bind', run.socketDir, '/zylos/sock'].join('\0'),
+  });
+  assert.deepEqual(result, { status: 'live', pgid: null, runner: 'unverifiable', child: 'verified', inner: 'verified' });
+});

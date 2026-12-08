@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseSkillMd } from '../skill.js';
@@ -45,7 +44,8 @@ export function validateSandboxName(name) {
   return validate(matches(identifier), name, 'name');
 }
 
-const dashboardGrant = object({ action: matches(action), scope: optional(text) });
+const dashboardGrant = object({ action: matches(action), scope: optional(object({ channel: matches(identifier) })) });
+const isDomain = matches(/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i);
 const profileShape = object({
   schemaVersion: value => value === 1,
   kind: value => value === 'component',
@@ -58,7 +58,7 @@ const profileShape = object({
     persistentHome: boolean,
   }),
   env: object({ allowNames: list(matches(/^[A-Za-z_][A-Za-z0-9_]*$/)) }),
-  network: object({ allowDomains: list(matches(/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i)) }),
+  network: object({ allowDomains: list(isDomain) }),
   dashboardApi: list(dashboardGrant),
   messaging: object({ outboundChannels: list(matches(identifier)) }),
   control: object({ allowActions: list(matches(action)) }),
@@ -69,32 +69,40 @@ const profileShape = object({
 const covers = (parent, child) => child === parent || child.startsWith(parent + '/');
 const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
-export function validateMountPath(file, { root, home = os.homedir() }) {
-  const reserved = [
-    root, '/zylos', '/tmp', '/proc', '/sys', '/dev', '/run', '/var/run',
-    '/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/boot', '/root',
-    path.join(home, '.ssh'), path.join(home, '.npm'), path.join(home, '.env'),
-  ];
-  if (!normalized(file) || reserved.some(entry => entry && overlaps(entry, file)) ||
-      file.split('/').some(part => ['.ssh', '.npm', '.env', 'admin.sock', 'dashboard-internal.sock'].includes(part))) {
-    invalid('mount path ' + file);
-  }
+export function validateMountPath(file, { root } = {}) {
+  const controlPlane = root && path.resolve(root, 'sandbox');
+  if (!normalized(file) || (controlPlane && overlaps(controlPlane, file))) invalid('mount path ' + file);
 }
 
-export function validateComponentProfile(profile, { root, name = profile?.name, home } = {}) {
+export function validateComponentProfile(profile, { root, name = profile?.name } = {}) {
   validate(profileShape, profile, 'profile');
   if (profile.name !== name) invalid('profile.name');
   const mounts = [...profile.mount.extraReadOnly, ...profile.mount.extraReadWrite];
   for (const [index, mount] of mounts.entries()) {
-    validateMountPath(mount, { root, home });
+    validateMountPath(mount, { root });
     if (mounts.slice(0, index).some(previous => overlaps(previous, mount))) invalid('overlapping mounts');
   }
   return { ...profile, autoUpgrade: profile.autoUpgrade ?? false };
 }
 
 export function readComponentProfile(root, name) {
-  const file = path.join(root, 'sandbox/profiles/components', validateSandboxName(name) + '.json');
-  return validateComponentProfile(JSON.parse(fs.readFileSync(file, 'utf8')), { root, name });
+  const dir = path.join(root, 'sandbox/profiles/components');
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) {
+    invalid('profile directory must be owner-only');
+  }
+  const file = path.join(dir, validateSandboxName(name) + '.json');
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) !== 0) invalid('profile file');
+    let profile;
+    try { profile = JSON.parse(fs.readFileSync(fd, 'utf8')); }
+    catch (error) { throw Object.assign(new Error('Could not parse component sandbox profile'), { code: 'INVALID_SANDBOX_PROFILE', cause: error }); }
+    return validateComponentProfile(profile, { root, name });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function hashComponentProfile(profile) {
@@ -105,7 +113,8 @@ export function hashComponentProfile(profile) {
     }
     return JSON.stringify(value);
   }
-  return createHash('sha256').update(encode(profile)).digest('hex');
+  const { enabled, mount, env, publicWeb, hooks } = profile;
+  return createHash('sha256').update(encode({ enabled, mount, env, publicWeb, hooks })).digest('hex');
 }
 
 export function previewComponentProfile(root, name, componentDir) {
@@ -117,16 +126,23 @@ export function previewComponentProfile(root, name, componentDir) {
     control: { allowActions: [] }, publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
   }, { root });
   const sandbox = parseSkillMd(componentDir)?.frontmatter?.sandbox;
-  const claimed = sandbox?.dashboardApi;
+  const claimed = sandbox?.dashboard_api;
   const dashboardApi = [{ ...instanceRead, selected: true, requested: false }];
   if (Array.isArray(claimed)) {
     for (const grant of claimed) {
-      const entry = typeof grant === 'string' ? { action: grant } : grant;
+      let entry = typeof grant === 'string' ? { action: grant } : grant;
+      if (entry?.scope === 'own_channel') entry = { ...entry, scope: { channel: name } };
       try { validate(dashboardGrant, entry, 'sandbox.dashboardApi'); } catch { continue; }
-      if (!dashboardApi.some(item => item.action === entry.action && item.scope === entry.scope)) {
+      if (!dashboardApi.some(item => item.action === entry.action && item.scope?.channel === entry.scope?.channel)) {
         dashboardApi.push({ ...entry, selected: false, requested: true });
       }
     }
   }
-  return { profile, dashboardApi };
+  const env = Array.isArray(sandbox?.env)
+    ? sandbox.env.filter(matches(/^[A-Za-z_][A-Za-z0-9_]*$/)) : [];
+  const domains = Array.isArray(sandbox?.domains)
+    ? sandbox.domains.filter(isDomain) : [];
+  const publicWeb = Array.isArray(sandbox?.public_web?.routes)
+    ? sandbox.public_web.routes.filter(route => route === '/' || normalized(route)) : [];
+  return { profile, dashboardApi, requests: { env, domains, publicWeb } };
 }

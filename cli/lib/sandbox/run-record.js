@@ -85,8 +85,8 @@ export function writeSandboxRun(root, record, { create = false } = {}) {
   ensurePrivateDirectory(path.join(root, 'sandbox/run'));
   const dest = runFile(root, record.id);
   const temporary = dest + '.' + randomUUID() + '.tmp';
-  fs.writeFileSync(temporary, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
   try {
+    fs.writeFileSync(temporary, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
     // A run ID has one author. The first write must never replace a record.
     if (create) fs.linkSync(temporary, dest);
     else fs.renameSync(temporary, dest);
@@ -95,17 +95,29 @@ export function writeSandboxRun(root, record, { create = false } = {}) {
   }
 }
 
+export function removeSandboxRun(root, record) {
+  for (const name of socketNames) {
+    const file = path.join(record.socketDir, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isSocket()) fs.unlinkSync(file);
+  }
+  fs.rmdirSync(record.socketDir);
+  fs.unlinkSync(runFile(root, record.id));
+}
+
 function gone(error) {
   return error.code === 'ENOENT' || error.code === 'ESRCH';
 }
 
-function matchProcess(pid, start, marker, stat) {
+async function matchProcess(pid, start, marker, stat) {
   if (pid === null) return 'exited';
   try {
-    const before = stat(pid);
+    const before = await stat(pid);
     if (before.startTime !== start || ['Z', 'X'].includes(before.state)) return 'exited';
-    const marked = marker(before);
-    const after = stat(pid);
+    let marked = false;
+    try { marked = await marker(before); }
+    catch { /* Recheck the process before treating missing metadata as exit. */ }
+    const after = await stat(pid);
     if (after.startTime !== start || ['Z', 'X'].includes(after.state)) return 'exited';
     return marked ? 'verified' : 'unverifiable';
   } catch (error) {
@@ -118,21 +130,23 @@ function matchProcess(pid, start, marker, stat) {
  * anchors it. Consumers must verify again immediately before using a PID.
  */
 export async function verifySandboxRunIdentity(record, {
-  boot = readBootId, stat = readProcStat, read = fs.readFileSync,
+  read = fs.promises.readFile,
+  boot = async () => (await read('/proc/sys/kernel/random/boot_id', 'utf8')).trim(),
+  stat = async pid => parseProcStat(await read('/proc/' + pid + '/stat', 'utf8')),
 } = {}) {
   const result = { status: 'unverifiable', pgid: null, runner: null, child: null, inner: null };
   let bootId;
-  try { bootId = boot(); } catch { return result; }
+  try { bootId = await boot(); } catch { return result; }
   if (bootId !== record.bootId) return { ...result, status: 'exited' };
-  const runner = matchProcess(record.runnerPid, record.runnerPidStartTime,
+  const runner = await matchProcess(record.runnerPid, record.runnerPidStartTime,
     info => info.pgid === record.pgid && record.pgid === record.runnerPid, stat);
-  const child = matchProcess(record.childPid, record.childPidStartTime, () => {
-    const args = read('/proc/' + record.childPid + '/cmdline', 'utf8').split('\0');
+  const child = await matchProcess(record.childPid, record.childPidStartTime, async () => {
+    const args = (await read('/proc/' + record.childPid + '/cmdline', 'utf8')).split('\0');
     return path.basename(args[0]) === 'bwrap' && args.includes(record.socketDir);
   }, stat);
-  const inner = matchProcess(record.innerPid, record.innerPidStartTime, info => {
+  const inner = await matchProcess(record.innerPid, record.innerPidStartTime, async info => {
     if (child === 'verified' && info.ppid === record.childPid) return true;
-    const mounts = read('/proc/' + record.innerPid + '/mountinfo', 'utf8');
+    const mounts = await read('/proc/' + record.innerPid + '/mountinfo', 'utf8');
     return mounts.split('\n').some(line => {
       const [, , , root, dest] = line.split(' ');
       return dest === '/zylos/sock' && root?.replace(/\\([0-7]{3})/g,
@@ -140,7 +154,7 @@ export async function verifySandboxRunIdentity(record, {
     });
   }, stat);
 
-  const anchored = runner === 'verified' && matchProcess(record.runnerPid, record.runnerPidStartTime,
+  const anchored = runner === 'verified' && await matchProcess(record.runnerPid, record.runnerPidStartTime,
     info => info.pgid === record.pgid, stat) === 'verified';
   let status = 'unverifiable';
   if (record.state !== 'admitted' || anchored) {

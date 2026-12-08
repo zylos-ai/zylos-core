@@ -6,6 +6,9 @@ const repair = {
   BWRAP_NOT_FOUND: 'sudo apt-get update && sudo apt-get install -y bubblewrap',
   APPARMOR_BLOCKED: [
     "sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'",
+    'abi <abi/4.0>,',
+    'include <tunables/global>',
+    '',
     'profile bwrap /usr/bin/bwrap flags=(unconfined) {',
     '  userns,',
     '  include if exists <local/bwrap>',
