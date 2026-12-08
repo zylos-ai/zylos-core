@@ -29,7 +29,9 @@ export async function loadPolicy(root, name) {
 export function deniedGrant({ action, target, source }) {
   if (action === 'c4.control') return { source: 'control', key: target };
   if (action === 'c4.send') return { source: 'messaging', key: target };
-  if (action === 'network.connect') return { source: 'network', key: target };
+  if (action === 'network.connect') {
+    return typeof target !== 'string' || target.includes('*') ? null : { source: 'network', key: target };
+  }
   if (action === 'dashboard.api') {
     const [method, pathname] = target.split(' ', 2);
     return dashboardRouteGrant(method, pathname, source.slice('component:'.length));
@@ -44,6 +46,7 @@ export function allows(profile, grant) {
     case 'network':
       return profile.network.allowDomains.some(value => {
         const rule = value.toLowerCase();
+        if (rule === '*') return true;
         return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
       });
     case 'dashboardApi':

@@ -27,7 +27,7 @@
   "author": "Zylos AI",
   "license": "MIT",
   "engines": {
-    "node": ">=20.20.0"
+    "node": ">=22.21.0"
   },
   "dependencies": {
     "better-sqlite3": "12.6.2",

@@ -54,7 +54,7 @@ export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
-function projectedEnvironment(root, profile, { staging, hook }) {
+export function projectedEnvironment(root, profile, { staging, hook }) {
   const env = Object.create(null);
   if (!staging && !hook && profile.env.allowNames.length) {
     const file = readEnvFile(path.join(root, '.env'));
@@ -70,6 +70,7 @@ function projectedEnvironment(root, profile, { staging, hook }) {
   if (!staging) Object.assign(env, {
     ZYLOS_COMPONENT: profile.name, ZYLOS_SKILL_DIR: '/zylos/component', ZYLOS_DATA_DIR: '/zylos/data',
   });
+  env.NODE_USE_ENV_PROXY = '1';
   env.NO_PROXY = env.no_proxy = 'localhost,127.0.0.1';
   const dotenv = Object.entries(env).map(([key, value]) => {
     for (const quote of ['', "'", '"', '\x60']) {

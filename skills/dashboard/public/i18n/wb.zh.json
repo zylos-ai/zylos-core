@@ -1600,6 +1600,7 @@
   "wb.cs.sbx.probe.BWRAP_NOT_FOUND": "没有安装 bubblewrap（bwrap）。",
   "wb.cs.sbx.probe.APPARMOR_BLOCKED": "AppArmor 阻止了 bwrap 创建用户命名空间。",
   "wb.cs.sbx.probe.USERNS_DISABLED": "内核关闭了非特权用户命名空间。",
+  "wb.cs.sbx.probe.NODE_VERSION_UNSUPPORTED": "请升级到 Node.js 22.21.0 或更高的 22.x 版本，或升级到 24.5.0 及以上版本，以启用沙箱联网。",
   "wb.cs.sbx.probe.UNKNOWN": "bwrap 无法启动测试沙箱（退出码 {code}）。",
   "wb.cs.sbx.copy": "复制",
   "wb.cs.sbx.copied": "已复制",

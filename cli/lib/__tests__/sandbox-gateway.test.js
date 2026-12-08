@@ -295,8 +295,10 @@ for (const revoked of ['stream.read', 'instance.read', 'groups.read']) {
   });
 }
 
-test('an established CONNECT tunnel closes at both ends after live permission revocation', { timeout: 5000 }, async t => {
-  const { root, sockets, profile, record, running, admin } = await runFixture(t);
+// Exercise the gateway over private Unix sockets when network policy or revocation changes.
+test('wildcard egress admits public tunnels, rejects non-public addresses, and closes revoked tunnels', { timeout: 5000 }, async t => {
+  const { root, sockets, profile, save, record, running, admin } = await runFixture(t);
+  await save({ ...profile, network: { allowDomains: ['*'] } });
   const upstreamClosed = deferred();
   const upstream = createServer(socket => {
     socket.once('close', upstreamClosed.resolve);
@@ -306,7 +308,11 @@ test('an established CONNECT tunnel closes at both ends after live permission re
   await once(upstream, 'listening');
   const gateway = await startSandboxGateway({
     root, verify: async () => ({ status: 'live', runner: 'verified' }),
-    resolve: async () => ['9.9.9.9'],
+    resolve: domain => resolvePublicAddresses(domain, {
+      v4: async () => [domain === 'private.example.org' ? '10.0.0.1' : '9.9.9.9'],
+      v6: async () => { throw Object.assign(new Error('No IPv6'), { code: 'ENODATA' }); },
+      interfaces: () => ({}),
+    }),
     dial: async () => {
       const socket = createConnection(upstream.address().port, '127.0.0.1');
       await once(socket, 'connect');
@@ -316,7 +322,14 @@ test('an established CONNECT tunnel closes at both ends after live permission re
   t.after(async () => { await gateway.close(); upstream.close(); });
   assert.equal((await admin('register', { id: record.id })).status, 200);
   running();
-  const socket = createConnection(path.join(sockets, 'egress.sock'));
+  const egress = path.join(sockets, 'egress.sock');
+  for (const target of ['127.0.0.1', 'private.example.org', '169.254.169.254']) {
+    const denied = await unixHttp(egress, 'http://' + target + '/');
+    assert.equal(denied.status, 403, target);
+    assert.equal(JSON.parse(denied.body).code, 'NON_PUBLIC_ADDRESS', target);
+  }
+  const socket = createConnection(egress);
+  t.after(() => socket.destroy());
   const closed = once(socket, 'close');
   await once(socket, 'connect');
   socket.write('CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n');

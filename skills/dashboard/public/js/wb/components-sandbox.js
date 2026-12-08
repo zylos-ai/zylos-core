@@ -13,7 +13,7 @@ import {
 
 export const ISOLATION_STATES = ['unisolated', 'sandboxed', 'pending_restart', 'blocked'];
 export const RELOAD_REASONS = ['GATEWAY_APPLY_FAILED', 'GATEWAY_UNREACHABLE', 'GATEWAY_RELOAD_TIMEOUT'];
-const PROBE_CODES = ['BWRAP_NOT_FOUND', 'APPARMOR_BLOCKED', 'USERNS_DISABLED', 'UNKNOWN'];
+const PROBE_CODES = ['BWRAP_NOT_FOUND', 'APPARMOR_BLOCKED', 'USERNS_DISABLED', 'NODE_VERSION_UNSUPPORTED', 'UNKNOWN'];
 
 /** The reload failure in a 503 answer, or null. */
 export function reloadFailure(body) {
@@ -81,7 +81,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const head = node('div', undefined, 'cs-sbx-alert-h');
     head.append(icon(document, 'alert', 'xs'), node('b', t('wb.cs.sbx.support.blocked')), node('span', undefined, 'wb-grow'), recheck);
     bar.append(head, node('p', t(`wb.cs.sbx.probe.${code}`, { code: support.exitCode ?? '—' }), 'cs-sbx-alert-why'));
-    if (support.repair) bar.append(node('p', t('wb.cs.sbx.support.repair'), 'cs-sbx-alert-why'), commandBox(support.repair));
+    if (support.repair && code !== 'NODE_VERSION_UNSUPPORTED') bar.append(node('p', t('wb.cs.sbx.support.repair'), 'cs-sbx-alert-why'), commandBox(support.repair));
     if (code === 'UNKNOWN' && support.stderr) bar.append(node('pre', support.stderr, 'cs-sbx-cmd cs-sbx-stderr'));
     return bar;
   }
