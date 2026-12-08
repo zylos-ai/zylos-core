@@ -29,6 +29,7 @@ function runSubprocess(spec, { signal }) {
 
 export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
   const budgets = new Map();
+  let readers = 0;
 
   function drain(component, budget) {
     while (budget.active < 8 && budget.waiting.length) {
@@ -52,7 +53,17 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
     const handler = routes.get(req.url);
     const controller = new AbortController();
     res.once('close', () => controller.abort());
-    const data = await readJson(req, maxBody).catch(() => { throw rpcError(400, 'INVALID_SANDBOX_RPC'); });
+    if (readers >= 32) throw rpcError(429, 'SANDBOX_RPC_LIMIT');
+    readers += 1;
+    let data;
+    try {
+      data = await readJson(req, maxBody);
+    } catch (error) {
+      if (error.status === 413) throw error;
+      throw rpcError(400, 'INVALID_SANDBOX_RPC');
+    } finally {
+      readers -= 1;
+    }
     if (!handler) throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE');
     const budget = budgets.get(component) ?? { active: 0, waiting: [] };
     if (budget.waiting.length >= 16) throw rpcError(429, 'SANDBOX_RPC_LIMIT');

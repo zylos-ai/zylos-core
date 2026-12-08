@@ -14,9 +14,9 @@ export function json(res, status, data) {
 export async function readJson(req, limit = bodyLimit) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > limit) throw new Error('Request body too large');
+    if (size > limit) throw rpcError(413, 'REQUEST_BODY_TOO_LARGE');
     chunks.push(chunk);
   }
   const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -28,7 +28,7 @@ export function rpcError(status, code) {
   return Object.assign(new Error(code), { status, code });
 }
 
-export function makeServer(handler, { admit = () => true, connect, upgrade } = {}) {
+export function makeServer(handler, { admit = () => true, connect } = {}) {
   const sockets = new Set();
   const server = http.createServer({
     headersTimeout: requestTimeout,
@@ -57,7 +57,7 @@ export function makeServer(handler, { admit = () => true, connect, upgrade } = {
     socket.gatewayReady = () => clearTimeout(deadline);
   });
   server.on('connect', (req, socket, head) => connect ? connect(req, socket, head) : socket.destroy());
-  server.on('upgrade', (req, socket, head) => upgrade ? upgrade(req, socket, head) : socket.destroy());
+  server.on('upgrade', (req, socket) => socket.destroy());
   return {
     server,
     async close() {
