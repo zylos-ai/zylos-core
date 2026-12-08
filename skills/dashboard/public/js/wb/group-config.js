@@ -375,8 +375,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   if (supportsModelOverride && !customSelected()) showThreshold();
 
   const custom = state.custom?.runtime === target ? state.custom : null;
-  const savedSelections = start?.custom?.selections;
-  const rawSelections = draft.selections ?? baselineSelections ?? ['', ''];
+  const rawSelections = followGlobal ? (defaultSelections ?? ['', '']) : (draft.selections ?? baselineSelections ?? ['', '']);
   const selections = custom?.roles ? custom.roles.map((_, index) => rawSelections[index] ?? '') : [...rawSelections];
   if (customSelected() && !custom && !locked) void controller.loadCustom(target);
   const validSelections = () => Boolean(custom?.roles?.length) && custom.roles.every(({ models }, index) =>
@@ -540,9 +539,10 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       const note = element(document, 'span', t('wb.config.' + key), 'wb-note');
       note.setAttribute('role', 'status');
       status.append(note);
-      if (savedSelections && start.custom.labels.some(Boolean)) {
-        const savedLabels = start.custom.labels.map(label => label ?? t('wb.config.roleDefault')).join(' · ');
-        if (!custom?.roles) status.append(element(document, 'span', savedLabels, 'wb-note'));
+      const previewLabels = followGlobal ? globalCustom?.labels : start?.custom?.labels;
+      if (previewLabels?.some(Boolean)) {
+        const labelText = previewLabels.map(label => label ?? t('wb.config.roleDefault')).join(' · ');
+        if (!custom?.roles) status.append(element(document, 'span', labelText, 'wb-note'));
       }
       if (custom?.error && !model.disabled) {
         const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');

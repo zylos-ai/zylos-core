@@ -296,6 +296,44 @@ test('engine switch waits for target model catalog, runtime-only override avoids
   assert.deepEqual(customEditor.saved, [[
     { kind: 'model', runtime: 'agy', model: { id: 'orchestrator-custom', selections: ['planner-1', ''] }, effort: 'not_applicable' },
   ]]);
+
+  // Checking Follow global default previews the global custom Orchestrator roles, not the saved session's roles.
+  const customReset = createFixture({
+    runtime: 'agy',
+    defaultRuntime: 'agy',
+    savedRuntimeMode: 'override',
+    savedRuntime: 'agy',
+    savedModel: 'orchestrator-custom',
+    savedEffort: 'not_applicable',
+    metaOverrides: {
+      current_model: 'raw-unstructured',
+      current_effort: 'not_applicable',
+      session_model: {
+        id: 'orchestrator-custom',
+        label: 'wb.config.customOrchestrator',
+        effort: 'not_applicable',
+        current: { id: 'orchestrator-custom', selections: ['planner-global', ''] },
+      },
+    },
+  });
+  customReset.state.value.model.data.desired.custom = {
+    id: 'orchestrator-custom',
+    selections: ['planner-session', ''],
+    labels: ['Session Planner', null],
+  };
+  customReset.state.custom = {
+    runtime: 'agy',
+    roles: [
+      { label: 'Planner', models: [{ variants: [{ id: 'planner-global', label: 'Global Planner' }, { id: 'planner-session', label: 'Session Planner' }] }] },
+      { label: 'Executor', models: [{ variants: [{ id: 'exec-1', label: 'Exec 1' }] }] },
+    ],
+  };
+  customReset.render();
+  assert.equal(customReset.findSelect('Planner').value, 'planner-session');
+  const resetCb = customReset.findCheckbox();
+  resetCb.checked = true;
+  resetCb.dispatch('change');
+  assert.equal(customReset.findSelect('Planner').value, 'planner-global');
 });
 
 test('createGroupConfig.save refreshes canonical detail on model save, unified reset, and partial save', async () => {
