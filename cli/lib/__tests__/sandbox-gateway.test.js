@@ -112,8 +112,8 @@ test('reload distinguishes confirmed process exit from an unconfirmed transport 
   assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => false })).reason, 'GATEWAY_RELOAD_TIMEOUT');
 });
 
-async function runFixture(t) {
-  const root = await fixture(t);
+async function runFixture(t, root) {
+  root ??= await fixture(t);
   const sockets = prepareSandboxSocketDir(root, 'run-1');
   const profileDir = path.join(root, 'sandbox/profiles/components');
   await mkdir(profileDir, { mode: 0o700, recursive: true });
@@ -510,29 +510,41 @@ test('reload preserves allowed in-flight work, suspends on invalid policy, and r
 });
 
 test('run sockets reject foreign identity, unapproved control and mixed group lists', { timeout: 5000 }, async t => {
-  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  const root = await mkdtemp('/tmp/zg-');
   const ownsGroup = async (component, group) => component === 'test' && group === 'mapped:own';
   const commands = [];
-  const gateway = await startSandboxGateway({
-    root, ownsGroup, hostRoutes: c4HostRoutes(root, { ownsGroup }),
-    verify: async () => ({ status: 'live', runner: 'verified' }),
-    runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
-    dashboard: ({ res }) => res.end('ok'),
-  });
+  let fixtureData;
+  try {
+    fixtureData = await runFixture(t, root);
+    const gateway = await startSandboxGateway({
+      root, ownsGroup, hostRoutes: c4HostRoutes(root, { ownsGroup }),
+      verify: async () => ({ status: 'live', runner: 'verified' }),
+      runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
+      dashboard: ({ res }) => res.end('ok'),
+    });
+    t.after(() => gateway.close());
+  } finally {
+    t.after(() => rm(root, { recursive: true, force: true }));
+  }
+  const { sockets, save, profile, record, running, admin } = fixtureData;
 
   assert.equal((await admin('register', { id: record.id })).status, 200);
   running();
   const rpc = (action, data) => unixHttp(path.join(sockets, 'host.sock'), '/c4/' + action,
     { method: 'POST', chunks: [JSON.stringify(data)] });
   const control = (group, content) => rpc('control', { action: 'enqueue', group, content });
-  assert.equal((await rpc('receive', { args: ['--channel', 'other', '--content', 'hello'] })).status, 403);
-  assert.equal((await rpc('send', { args: ['other', '--stdin'], content: 'hello' })).status, 403);
   assert.equal((await control('mapped:own', 'hello')).status, 403);
   await save({
     ...profile, control: { allowActions: ['enqueue'] }, messaging: { outboundChannels: ['test'] },
     dashboardApi: [{ action: 'groups.read', scope: { channel: 'test' } }],
   });
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  const foreignReceive = await rpc('receive', { args: ['--channel', 'other', '--content', 'hello'] });
+  assert.equal(foreignReceive.status, 403);
+  assert.equal(JSON.parse(foreignReceive.body).code, 'CROSS_CHANNEL_FORBIDDEN');
+  const foreignSend = await rpc('send', { args: ['other', '--stdin'], content: 'hello' });
+  assert.equal(foreignSend.status, 403);
+  assert.equal(JSON.parse(foreignSend.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   assert.equal((await control('mapped:own', '[KEYSTROKE]Enter')).status, 403);
   assert.equal((await control('mapped:unknown', 'hello')).status, 403);
   assert.equal((await control('mapped:own', 'hello')).status, 200);
@@ -549,5 +561,4 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     assert.equal(response.status, 403);
     assert.equal(JSON.parse(response.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   }
-  await gateway.close();
 });
