@@ -8,9 +8,10 @@ import {
 import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
 
-// The component sandbox control plane. Only the owner's password session may use it: every API key, admin included,
-// is refused here (and custom keys already at the API key gate), because a key that could change sandbox profiles
-// could let a sandboxed component grant itself a way out.
+// The component sandbox control plane. The owner's password session and admin API keys may use it (an admin key
+// already holds every other host-management route, and is how one Dashboard manages other agents through the Fleet
+// proxy); read and custom keys are refused. A sandboxed component never reaches it: its Dashboard socket refuses
+// /api/sandbox/* and it is never given an admin key.
 
 const NAME = '[^/]+';
 const ROUTES = [
@@ -27,12 +28,17 @@ const ROUTES = [
 
 export const isSandboxPath = pathname => pathname === '/api/sandbox' || String(pathname).startsWith('/api/sandbox/');
 
-/** Owner password session only; writes must also come from this Dashboard's own page. */
+/**
+ * Owner password session or admin API key. A browser session's writes must also come from this Dashboard's own page;
+ * an admin key's writes carry no browser Origin and need none.
+ */
 export function sandboxRouteAccess(req, auth) {
   const context = auth.resolveAuthContext(req);
   if (!context) return { status: 401, error: 'authentication_required' };
-  if (context.kind !== 'cookie') return { status: 403, error: 'insufficient_scope', required: 'owner_session' };
-  if (!['GET', 'HEAD'].includes(req.method) && !isSameOriginRequest(req)) return { status: 403, error: 'same_origin_required' };
+  if (context.kind !== 'cookie' && context.scope !== 'admin') return { status: 403, error: 'insufficient_scope', required: 'admin' };
+  if (context.kind === 'cookie' && !['GET', 'HEAD'].includes(req.method) && !isSameOriginRequest(req)) {
+    return { status: 403, error: 'same_origin_required' };
+  }
   return null;
 }
 

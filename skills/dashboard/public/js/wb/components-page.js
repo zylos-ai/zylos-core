@@ -4,8 +4,9 @@ import { formatDuration } from './conversation-activity.js';
 import { createSandboxUi } from './components-sandbox.js';
 
 // 「组件与技能」: installed components and skill directories of the machine being viewed (password session or admin key).
-// Reading is all the page does itself; a confirmed upgrade or uninstall is handed to the agent in Origin. On this
-// machine's own Dashboard the page also carries the component sandbox controls (components-sandbox.js).
+// Reading is all the page does itself; a confirmed upgrade or uninstall is handed to the agent in Origin. The page also
+// carries the component sandbox controls (components-sandbox.js): always on this machine's own Dashboard, and for
+// another machine once that machine's /api/sandbox/components answers through the Fleet proxy.
 
 export const SKILL_GROUPS = ['core', 'component', 'custom', 'invalid'];
 const ERROR_KEYS = {
@@ -59,11 +60,11 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     catch { return { ok: false, body: { error: { code: 'network', message: t('wb.cs.err.network') } } }; }
     let body = null;
     try { body = await response.json(); } catch { body = null; }
-    return { ok: response.ok && body?.ok !== false, body };
+    return { ok: response.ok && body?.ok !== false, status: response.status, body };
   }
   const post = (path, body) => call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
   const put = (path, body) => call(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
-  // The sandbox controls exist only for this machine's own Dashboard; another machine's page never reaches /api/sandbox.
+  // sandbox() is 'local' for this machine, 'remote' for another machine whose key may manage it, or false.
   let sandboxOn = false;
   const encoded = name => encodeURIComponent(name);
 
@@ -567,7 +568,19 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   }
 
   const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog,
-    rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); } });
+    rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); },
+    unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); } });
+
+  // Another machine shows the sandbox controls only after its list answers; an older Dashboard (404) or a non-admin
+  // registered key (403) leaves the page exactly as it was without them.
+  async function probeSandbox(at) {
+    const available = await sandboxUi.loadStates();
+    if (!available || !active || at !== generation) return;
+    sandboxOn = true;
+    render();
+    sandboxUi.loadSupport(); sandboxUi.loadDenied();
+    if (selected) sandboxUi.openComponent(selected);
+  }
 
   const keydown = event => {
     if (event.key === 'Escape' && selected && !dialog && active) { event.preventDefault(); closeDetail(); }
@@ -580,12 +593,14 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     open() {
       if (active) return;
       active = true;
-      sandboxOn = sandbox() === true;
+      const mode = sandbox();
+      sandboxOn = mode === 'local';
       render();
       loadList();
       loadSkills();
       // Checked once per visit: the owner presses 「重新检测」 after a repair instead of the page polling.
       if (sandboxOn) { sandboxUi.loadSupport(); sandboxUi.loadStates(); sandboxUi.loadDenied(); }
+      else if (mode === 'remote') probeSandbox(generation);
     },
     close() {
       if (!active) return;

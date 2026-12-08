@@ -92,10 +92,18 @@ test('SKILL.md sandbox requests keep known tier 2 grants and map own_channel to 
   assert.deepEqual(requestedGrants(null, 'pages'), { env: [], domains: [], dashboardApi: [], publicWeb: false });
 });
 
-test('read keys are refused the sandbox control plane at the API key gate as well', () => {
-  for (const pathname of ['/api/sandbox/support', '/api/sandbox/components/pages', '/api/sandbox/denied']) {
-    assert.deepEqual(apiKeyRequestDecision('read', 'GET', pathname), { allowed: false, required: 'admin' });
-    assert.equal(apiKeyRequestDecision('instance.read,groups.read,usage.read', 'GET', pathname).allowed, false);
+test('read and custom keys are refused the sandbox control plane at the API key gate, here and through the Fleet proxy', () => {
+  const custom = 'instance.read,groups.read,usage.read';
+  for (const local of ['/api/sandbox/support', '/api/sandbox/components/pages', '/api/sandbox/denied']) {
+    for (const pathname of [local, `/fleet/Remote${local}`]) {
+      assert.deepEqual(apiKeyRequestDecision('read', 'GET', pathname), { allowed: false, required: 'admin' }, pathname);
+      assert.deepEqual(apiKeyRequestDecision(custom, 'GET', pathname), { allowed: false, required: 'admin' }, pathname);
+      assert.deepEqual(apiKeyRequestDecision('admin', 'GET', pathname), { allowed: true }, pathname);
+    }
+  }
+  for (const [method, pathname] of [['PUT', '/api/sandbox/components/pages'], ['POST', '/fleet/Remote/api/sandbox/reload']]) {
+    assert.deepEqual(apiKeyRequestDecision(custom, method, pathname), { allowed: false, required: 'admin' }, pathname);
+    assert.deepEqual(apiKeyRequestDecision('admin', method, pathname), { allowed: true }, pathname);
   }
 });
 

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { AuthGate } from '../../auth.js';
 import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
 import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
-import { createSandboxRoutes } from '../routes.js';
+import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
 
@@ -108,27 +108,69 @@ test('the owner password session reaches every sandbox route', async t => {
   }
 });
 
-test('every API key, admin included, is refused on every sandbox route before any work', async t => {
+test('an admin API key reaches every sandbox route, writes included, without any browser Origin', async t => {
+  const { serve, writeDenied, readSaved, calls } = harness(t);
+  writeDenied([{ id: 'd1', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+    reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 }]);
+  const saved = await serve(request('PUT', '/api/sandbox/components/pages', bearer('admin'), enabled()));
+  assert.equal(saved.status, 200);
+  assert.equal(readSaved('pages').enabled, true);
+  for (const [method, pathname] of ROUTES) {
+    const res = await serve(request(method, pathname, bearer('admin')));
+    assert.ok(![401, 403].includes(res.status), `${method} ${pathname} answered ${res.status}`);
+  }
+  assert.deepEqual(readSaved('pages').network.allowDomains, ['api.example.com']);
+  assert.ok(calls.reload.length > 0 && calls.restarts.includes('zylos-pages') && calls.gatewayRestarts === 1);
+});
+
+test('read and custom API keys are refused on every sandbox route before any work', async t => {
   const { serve, work, profileFile } = harness(t);
-  for (const scope of ['read', 'admin', 'custom']) {
+  for (const scope of ['read', 'custom']) {
     for (const [method, pathname] of [...ROUTES, ['GET', '/api/sandbox/unknown'], ['DELETE', '/api/sandbox/components/pages']]) {
       const res = await serve(request(method, pathname, bearer(scope)));
       assert.equal(res.status, 403, `${scope} ${method} ${pathname}`);
-      assert.equal(res.body.error.code, 'insufficient_scope');
+      assert.equal(res.body.error.code, 'insufficient_scope', `${scope} ${method} ${pathname}`);
+      assert.equal(res.body.required, 'admin', `${scope} ${method} ${pathname}`);
     }
   }
   assert.equal(work(), 0);
   assert.equal(fs.existsSync(profileFile('pages')), false);
 });
 
-test('no session is 401, and owner writes from another site are refused', async t => {
+test('the route check itself, apart from the API key gate: cookie or admin only, and only cookie writes need the same origin', () => {
+  const access = (context, method, headers = {}) => sandboxRouteAccess({ method, headers: { host: 'dash.test', ...headers } },
+    { resolveAuthContext: () => context });
+  for (const method of ['GET', 'PUT', 'POST']) {
+    assert.deepEqual(access(null, method), { status: 401, error: 'authentication_required' });
+    for (const scope of ['read', 'instance.read,groups.read']) {
+      assert.deepEqual(access({ kind: 'api', scope }, method), { status: 403, error: 'insufficient_scope', required: 'admin' });
+    }
+    assert.equal(access({ kind: 'api', scope: 'admin' }, method), null);
+    assert.equal(access({ kind: 'api', scope: 'admin' }, method, { 'sec-fetch-site': 'cross-site' }), null);
+    assert.equal(access({ kind: 'cookie', scope: 'admin' }, method, { 'sec-fetch-site': 'same-origin' }), null);
+  }
+  assert.equal(access({ kind: 'cookie', scope: 'admin' }, 'GET'), null);
+  for (const method of ['PUT', 'POST']) {
+    assert.deepEqual(access({ kind: 'cookie', scope: 'admin' }, method), { status: 403, error: 'same_origin_required' });
+  }
+});
+
+test('no session is 401, and owner password-session writes must come from this Dashboard\'s own page', async t => {
   const { serve, work } = harness(t);
   assert.equal((await serve(request('GET', '/api/sandbox/support', {}))).status, 401);
-  const crossSite = await serve(request('PUT', '/api/sandbox/components/pages',
-    { ...owner, 'sec-fetch-site': 'cross-site' }, enabled()));
-  assert.equal(crossSite.status, 403);
-  assert.equal(crossSite.body.error.code, 'same_origin_required');
+  const session = { cookie: owner.cookie };
+  for (const [method, pathname] of ROUTES.filter(([method]) => method !== 'GET')) {
+    for (const headers of [{ ...session, 'sec-fetch-site': 'cross-site' }, { ...session, origin: 'https://other.test' }, session]) {
+      const res = await serve(request(method, pathname, headers));
+      assert.equal(res.status, 403, `${method} ${pathname} ${JSON.stringify(headers)}`);
+      assert.equal(res.body.error.code, 'same_origin_required');
+    }
+  }
+  // Reads need no Origin, and a same-origin write by Origin header (no Sec-Fetch-Site) is accepted.
+  assert.equal((await serve(request('GET', '/api/sandbox/components', session))).status, 200);
   assert.equal(work(), 0);
+  const byOrigin = await serve(request('PUT', '/api/sandbox/components/pages', { ...session, origin: 'http://dash.test' }, enabled()));
+  assert.equal(byOrigin.status, 200);
 });
 
 test('a valid profile is written and reloaded for its component', async t => {

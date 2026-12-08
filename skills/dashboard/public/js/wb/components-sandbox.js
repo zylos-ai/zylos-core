@@ -7,8 +7,9 @@ import {
 } from './sandbox-profile.js';
 
 // The component sandbox parts of 「组件与技能」: the support bar, the isolation column, the profile section of the
-// component drawer and the denied request view. Only the owner's password session on this machine reaches
-// /api/sandbox/*, so the page shows none of this for another machine.
+// component drawer and the denied request view. The owner's password session and admin keys reach /api/sandbox/*, on
+// this machine or another one through the Fleet proxy. When the machine answers 404 (its Dashboard has no sandbox
+// control plane) or 403 (its registered key is not admin), `unavailable()` hides all of this without an error.
 
 export const ISOLATION_STATES = ['unisolated', 'sandboxed', 'pending_restart', 'blocked'];
 export const RELOAD_REASONS = ['GATEWAY_APPLY_FAILED', 'GATEWAY_UNREACHABLE', 'GATEWAY_RELOAD_TIMEOUT'];
@@ -23,7 +24,7 @@ export function reloadFailure(body) {
 
 const componentOf = source => (typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : source ?? '');
 
-export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide }) {
+export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {} }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
   const status = (text, cls = 'cs-status') => { const el = node('p', text, cls); el.setAttribute('role', 'status'); return el; };
@@ -42,13 +43,19 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   let states = new Map();
   let denied = null, deniedError = null;
   let current = null; // { name, detail, error, draft, failure, notice, busy }
+  // Bumped by reset(), so an answer from the machine viewed before a switch is dropped.
+  let epoch = 0;
+  const absent = answer => answer.status === 404 || answer.status === 403;
 
   // ─── Support bar ───
   async function loadSupport() {
     if (supportLoading) return;
     supportLoading = true; supportError = false; rerender();
+    const at = epoch;
     const answer = await call('/api/sandbox/support');
+    if (at !== epoch) return;
     supportLoading = false;
+    if (absent(answer)) { unavailable(); return; }
     if (answer.ok) support = answer.body; else { support = null; supportError = true; }
     rerender();
   }
@@ -93,10 +100,15 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
 
   // ─── Isolation column ───
+  /** Resolves true when the machine answered, which is also how another machine's page finds out it has the sandbox. */
   async function loadStates() {
+    const at = epoch;
     const answer = await call('/api/sandbox/components');
+    if (at !== epoch) return false;
+    if (absent(answer)) { unavailable(); return false; }
     if (answer.ok) states = new Map((answer.body.items ?? []).map(item => [item.name, item]));
     rerender();
+    return answer.ok;
   }
   function isolationPill(state) {
     const known = ISOLATION_STATES.includes(state) ? state : 'unknown';
@@ -113,7 +125,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   // ─── Denied requests ───
   async function loadDenied() {
+    const at = epoch;
     const answer = await call('/api/sandbox/denied');
+    if (at !== epoch) return;
+    if (absent(answer)) { unavailable(); return; }
     if (answer.ok) { denied = answer.body; deniedError = null; } else deniedError = errorText(answer.body);
     rerender();
   }
@@ -246,8 +261,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const failure = current?.name === name ? current.failure : null;
     current = { name, detail: null, error: null, draft: null, failure, notice, busy: false };
     renderSide();
+    const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
-    if (current?.name !== name) return;
+    if (at !== epoch || current?.name !== name) return;
     if (answer.ok) { current.detail = answer.body; current.draft = answer.body.profile ? structuredClone(answer.body.profile) : null; }
     else current.error = errorText(answer.body);
     renderSide();
@@ -270,9 +286,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const restart = button(t('wb.cs.sbx.banner.restartGateway'), 'wb-btn wb-btn-danger');
     retry.addEventListener('click', async () => {
       retry.disabled = true; retry.setAttribute('aria-busy', 'true');
-      const name = current.name;
+      const name = current.name, at = epoch;
       const answer = await post('/api/sandbox/reload', { source: `component:${name}` });
-      if (current?.name !== name) return;
+      if (at !== epoch || current?.name !== name) return;
       if (answer.ok) { current.failure = null; current.notice = 'reloaded'; } else current.failure = reloadFailure(answer.body) ?? current.failure;
       renderSide(); loadStates(); loadDenied();
     });
@@ -309,10 +325,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   // Save a profile and report what happened: in force now, waiting for a restart, or not confirmed by the gateway.
   async function saveProfile(profile) {
-    const name = current.name;
+    const name = current.name, at = epoch;
     current.busy = true; renderSide();
     const answer = await put(`/api/sandbox/components/${encoded(name)}`, profile);
-    if (current?.name !== name) return answer;
+    if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
@@ -326,10 +342,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
 
   async function restartComponent() {
-    const name = current.name;
+    const name = current.name, at = epoch;
     current.busy = true; renderSide();
     const answer = await post(`/api/sandbox/components/${encoded(name)}/restart`, {});
-    if (current?.name !== name) return answer;
+    if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
     if (answer.ok) { current.detail = { ...current.detail, isolation: answer.body.isolation ?? current.detail.isolation }; current.notice = 'restarted'; }
     else current.notice = { error: errorText(answer.body) };
@@ -652,6 +668,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   return {
     loadSupport, supportBar, loadStates, isolationCell, isolationPill, loadDenied, deniedCount, renderDenied,
     openComponent, closeComponent, drawerSection, drawerBanner,
-    reset() { support = null; supportError = false; states = new Map(); denied = null; deniedError = null; current = null; },
+    reset() {
+      epoch += 1;
+      support = null; supportLoading = false; supportError = false; states = new Map(); denied = null; deniedError = null; current = null;
+    },
   };
 }

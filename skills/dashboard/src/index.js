@@ -411,7 +411,7 @@ const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
   readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
   sendToOrigin });
 
-// Component sandbox control plane: owner password session only (see lib/sandbox/routes.js).
+// Component sandbox control plane: owner password session or admin API key (see lib/sandbox/routes.js).
 const sandboxExecute = promisify(execFile);
 const sandboxPm2 = createPm2Control({ execute: sandboxExecute });
 const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sandboxExecute,

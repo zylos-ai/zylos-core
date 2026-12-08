@@ -68,7 +68,7 @@ export function routePermission(method, pathname, searchParams = null) {
   return null;
 }
 
-/** The read scope's fixed boundary: every write, conversations, terminal history, key and Fleet management, memory files, the sandbox control plane. */
+/** The read scope's fixed boundary: every write, conversations, terminal history, key and Fleet management, memory files, the sandbox control plane, here or behind /fleet/<name>/. */
 function readScopeRefuses(pathname, method) {
   pathname = normalizePath(pathname);
   if (!READ_METHODS.has(method)) return true;
@@ -82,7 +82,8 @@ function readScopeRefuses(pathname, method) {
   if (!proxied) return false;
   const remotePath = proxied[1];
   return remotePath === '/api/memory/file' || remotePath === '/api/memory/git' ||
-    isConversationApiPath(remotePath) || remotePath.startsWith('/api/observer/history/');
+    isConversationApiPath(remotePath) || remotePath.startsWith('/api/observer/history/') ||
+    remotePath === '/api/sandbox' || remotePath.startsWith('/api/sandbox/');
 }
 
 export function isCustomScope(scope) {

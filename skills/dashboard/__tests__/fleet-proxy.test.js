@@ -347,6 +347,69 @@ test('fleet proxies hosting, key settings and components only for local administ
   }
 });
 
+test('fleet proxies the sandbox control plane only for local administrators, writes by the write allowlist', async () => {
+  const remoteOrigin = 'https://producer.invalid';
+  const forwarded = [];
+  const proxy = new FleetProxy({
+    config: { fleet: { agents: [{ name: 'Remote', base_url: remoteOrigin }] } },
+    rootDir: publicDir(),
+    poller: { getSessionToken: async () => 'upstream-token' },
+    fetch: async (url, init) => {
+      forwarded.push([init.method, String(url), init.headers.authorization]);
+      return Response.json({ upstream: true });
+    },
+  });
+  const send = async (method, endpoint, context, headers = {}) => {
+    const req = Object.assign(Readable.from([]), { method, headers, _authContext: context });
+    const res = { status: null, writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
+    assert.equal(await proxy.handle(req, res, new URL(`/fleet/Remote${endpoint}`, 'https://hub.invalid')), true);
+    return res;
+  };
+  const routes = [
+    ['GET', '/api/sandbox/support'],
+    ['GET', '/api/sandbox/components'],
+    ['GET', '/api/sandbox/components/pages'],
+    ['GET', '/api/sandbox/denied'],
+    ['PUT', '/api/sandbox/components/pages'],
+    ['POST', '/api/sandbox/components/pages/restart'],
+    ['POST', '/api/sandbox/reload'],
+    ['POST', '/api/sandbox/gateway/restart'],
+    ['POST', '/api/sandbox/denied/d1/grant'],
+  ];
+  const custom = 'instance.read,instance.settings,groups.read';
+  for (const [method, endpoint] of routes) {
+    const read = await send(method, endpoint, { kind: 'api', scope: 'read' });
+    assert.equal(read.status, 403, `read ${method} ${endpoint}`);
+    assert.equal(read.body.error.code, 'admin_required');
+    const customKey = await send(method, endpoint, { kind: 'api', scope: custom });
+    assert.equal(customKey.status, 403, `custom ${method} ${endpoint}`);
+    assert.equal(customKey.body.error.code, 'insufficient_scope');
+    assert.equal(forwarded.length, 0);
+
+    // An admin key writes with no browser Origin; a browser session writes only from this Dashboard's own page.
+    const admin = await send(method, endpoint, { kind: 'api', scope: 'admin' });
+    assert.equal(admin.status, 200, `admin ${method} ${endpoint}`);
+    assert.equal(admin.body.upstream, true);
+    assert.deepEqual(forwarded.splice(0), [[method, remoteOrigin + endpoint, 'Bearer upstream-token']]);
+    if (method === 'GET') continue;
+    const crossSite = await send(method, endpoint, { kind: 'cookie', scope: 'admin' }, { 'sec-fetch-site': 'cross-site' });
+    assert.equal(crossSite.status, 403, `cross-site ${method} ${endpoint}`);
+    assert.equal(crossSite.body.error.code, 'same_origin_required');
+    assert.equal(forwarded.length, 0);
+    const sameSite = await send(method, endpoint, { kind: 'cookie', scope: 'admin' }, { 'sec-fetch-site': 'same-origin' });
+    assert.equal(sameSite.status, 200, `same-origin ${method} ${endpoint}`);
+    assert.deepEqual(forwarded.splice(0), [[method, remoteOrigin + endpoint, 'Bearer upstream-token']]);
+  }
+  // A sandbox write outside the five routes stays closed through the Fleet, even for an admin.
+  for (const [method, endpoint] of [['DELETE', '/api/sandbox/components/pages'], ['PUT', '/api/sandbox/denied'],
+    ['POST', '/api/sandbox/components/pages/stop']]) {
+    const res = await send(method, endpoint, { kind: 'api', scope: 'admin' });
+    assert.equal(res.status, 403, `${method} ${endpoint}`);
+    assert.equal(res.body.error.code, 'not_allowed_via_fleet');
+  }
+  assert.equal(forwarded.length, 0);
+});
+
 test('fleet relays only a one-time API key in successful create and rotation responses', async () => {
   const upstreamToken = 'private-upstream-token';
   const plaintextKey = 'zylos_ak_newly_generated';
