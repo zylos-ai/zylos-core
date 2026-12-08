@@ -1,6 +1,7 @@
 import { lstat, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { dashboardRouteGrant } from './dashboard-policy.js';
 import { validateComponentProfile, validateSandboxName } from './profile.js';
 
 export function componentProfilePath(root, name) {
@@ -25,27 +26,18 @@ export async function loadPolicy(root, name) {
   }
 }
 
-export function deniedGrant({ action, target }) {
-  switch (action) {
-    case 'network.connect': return { source: 'network', key: target };
-    case 'component.upgrade': return { source: 'autoUpgrade', key: 'upgrade' };
-    default: {
-      const index = action.indexOf(':');
-      const source = action.slice(0, index);
-      const key = action.slice(index + 1);
-      return { source, key, ...(source === 'dashboardApi' && target ? { scope: { channel: target } } : {}) };
-    }
+export function deniedGrant({ action, target, source }) {
+  if (action === 'network.connect') return { source: 'network', key: target };
+  if (action === 'dashboard.api') {
+    const [method, pathname] = target.split(' ', 2);
+    return dashboardRouteGrant(method, pathname, source.slice('component:'.length));
   }
+  return null;
 }
 
-export function denialFor({ source, key, scope }) {
-  if (source === 'network') return { action: 'network.connect', target: key };
-  if (source === 'autoUpgrade') return { action: 'component.upgrade', target: '' };
-  return { action: source + ':' + key, target: scope?.channel ?? '' };
-}
-
-export function allows(profile, { source, key, scope }) {
-  if (!profile?.enabled) return false;
+export function allows(profile, grant) {
+  if (!profile?.enabled || !grant) return false;
+  const { source, key, scope } = grant;
   switch (source) {
     case 'network':
       return profile.network.allowDomains.some(value => {
@@ -53,7 +45,7 @@ export function allows(profile, { source, key, scope }) {
         return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
       });
     case 'dashboardApi':
-      return profile.dashboardApi.some(grant => grant.action === key && (grant.scope === undefined || grant.scope.channel === scope?.channel));
+      return profile.dashboardApi.some(grant => grant.action === key && (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
     case 'messaging':
       return profile.messaging.outboundChannels.includes(key);
     case 'control':
