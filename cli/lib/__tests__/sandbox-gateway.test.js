@@ -245,6 +245,56 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
 });
 
+for (const revoked of ['stream.read', 'instance.read', 'groups.read']) {
+  test(`Dashboard SSE forwards only authoritative headers and closes when ${revoked} is revoked`, { timeout: 5000 }, async t => {
+    const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+    const grants = [
+      { action: 'stream.read' }, { action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'test' } },
+    ];
+    await save({ ...profile, dashboardApi: grants });
+    const upstreamClosed = deferred();
+    const upstreamRequest = deferred();
+    const upstream = http.createServer((req, res) => {
+      upstreamRequest.resolve(req.headers);
+      res.once('close', upstreamClosed.resolve);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: instance\ndata: {}\n\n');
+    });
+    upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+    await once(upstream, 'listening');
+    const gateway = await startSandboxGateway({
+      root, verify: async () => ({ status: 'live', runner: 'verified' }),
+      dashboard: dashboardBackend(root),
+    });
+    t.after(async () => { await gateway.close(); upstream.close(); });
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+
+    const request = http.get({ socketPath: path.join(sockets, 'dashboard.sock'), path: '/api/stream', headers: {
+      Authorization: 'Bearer forged', Cookie: 'zylos_session=forged',
+      'X-Zylos-Sandbox-Source': 'component:other', 'X-Zylos-Sandbox-Channel': 'other',
+      'X-Zylos-Sandbox-Actions': 'instance.read,groups.read,stream.read,usage.read,schedules.read',
+      'X-Zylos-Forwarded-User': 'owner',
+    } });
+    const [stream] = await once(request, 'response');
+    stream.on('error', () => {});
+    await once(stream, 'data');
+    const headers = await upstreamRequest.promise;
+    assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
+    assert.equal(headers['x-zylos-sandbox-channel'], 'test');
+    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.read,instance.read,stream.read');
+    assert.equal(headers.authorization, undefined);
+    assert.equal(headers.cookie, undefined);
+    assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
+      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-source']);
+
+    const closed = new Promise(resolve => stream.once('close', resolve));
+    const kept = grants.filter(grant => grant.action !== revoked);
+    assert.equal((await updateSandboxProfile(root, 'test', { dashboardApi: kept })).status, 200);
+    await Promise.all([closed, upstreamClosed.promise]);
+  });
+}
+
 test('an established CONNECT tunnel closes at both ends after live permission revocation', { timeout: 5000 }, async t => {
   const { root, sockets, profile, record, running, admin } = await runFixture(t);
   const upstreamClosed = deferred();

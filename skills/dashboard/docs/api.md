@@ -724,7 +724,7 @@ A child command that fails answers with a fixed code and sentence; its own outpu
 
 ## Component Sandbox
 
-**Access (every route here):** Admin — the local password session or an admin API key, reads and writes alike. Read keys get 403 `insufficient_scope` at the read boundary and custom keys at the key gate (these routes are not in the custom-key permission table), both `required:"admin"`; this gate gives the same answer. Without a login: 401 `authentication_required`. Writes from the password session also require a same-origin browser request (403 `same_origin_required`); admin API keys need no browser origin. Sandboxed components never reach these routes: their Dashboard socket refuses `/api/sandbox/*` and they are never given an admin key. Through the Fleet proxy (`/fleet/:name/api/sandbox/...`), reads and writes alike are relayed only for administrators of this machine (403 `admin_required` otherwise; writes from its password session also need the same origin). Writes are relayed for the five write routes below; any other write returns 403 `not_allowed_via_fleet`. The other machine then applies this rule to the key saved at registration, so a machine registered with a read key answers its own 403, and a machine whose Dashboard has no sandbox control plane answers 404; the Components page hides its sandbox parts in both cases. An unknown path under `/api/sandbox/` returns 404 `not_found`; a known path with another method returns 405 `method_not_allowed`.
+**Access (every route here):** Admin — the local password session or an admin API key, reads and writes alike. Read keys get 403 `insufficient_scope` at the read boundary and custom keys at the key gate (these routes are not in the custom-key permission table), both `required:"admin"`; this gate gives the same answer. Without a login: 401 `authentication_required`. Writes from the password session also require a same-origin browser request (403 `same_origin_required`); admin API keys need no browser origin. Sandboxed components never reach these routes: their Dashboard socket refuses `/api/sandbox/*` (see [Sandbox internal channel](#sandbox-internal-channel)) and they are never given an admin key. Through the Fleet proxy (`/fleet/:name/api/sandbox/...`), reads and writes alike are relayed only for administrators of this machine (403 `admin_required` otherwise; writes from its password session also need the same origin). Writes are relayed for the five write routes below; any other write returns 403 `not_allowed_via_fleet`. The other machine then applies this rule to the key saved at registration, so a machine registered with a read key answers its own 403, and a machine whose Dashboard has no sandbox control plane answers 404; the Components page hides its sandbox parts in both cases. An unknown path under `/api/sandbox/` returns 404 `not_found`; a known path with another method returns 405 `method_not_allowed`.
 
 The Dashboard reads and writes files under `~/zylos/sandbox/` in the format of Core's component sandbox contract: it writes only component profiles (`profiles/components/<name>.json`, atomically, mode 0600, directories 0700), and only reads run records (`run/*.json`, written by Core's runner) and `denied.json` (written by `sandbox-gateway`). It never writes or clears `denied.json`: after a profile change the gateway drops the entries it no longer refuses. Profiles are checked twice, by the contract checks shared with the page (`public/js/wb/sandbox-profile.js`) and by Core's own `validateComponentProfile`; when the installed Core has no sandbox module, every profile write returns 503 `sandbox_core_unavailable`. `:name` must be a component registered in `components.json` (404 `unknown_component` otherwise).
 
@@ -772,6 +772,40 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
 | `dashboard.api` | Any other method or path (group messages, writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
 | `messaging.*`, `control.*` | — | None yet: 400 `grant_unsupported`. |
+
+### Sandbox internal channel
+
+A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed reads to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
+
+**Trusted context.** Only requests on this socket carry trusted context, in three headers the gateway sets after dropping the component's own `Authorization`, `Cookie` and every `X-Zylos-*` header:
+
+| Header | Value |
+|---|---|
+| `X-Zylos-Sandbox-Source` | `component:<name>` |
+| `X-Zylos-Sandbox-Channel` | The component's own name; must equal `<name>` when present. |
+| `X-Zylos-Sandbox-Actions` | Comma-separated granted actions, for example `instance.read,stream.read`. A well-formed action this Dashboard does not know grants nothing. |
+
+The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sandbox-*` header before anything reads it, so such headers there change nothing: the request still needs a session or API key. The internal socket ignores `Authorization` and `Cookie`.
+
+**Routes and refusals.** Only `GET` routes listed here are served, each bound to its handler; every other path, including `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`, group messages, conversations, component lifecycle, Observer, Fleet and all writes, is refused whatever the profile says. Refusals are 403 `{ok:false,error:{code,message}}`, checked in this order:
+
+| Code | When |
+|---|---|
+| `SANDBOX_CONTEXT_INVALID` | Source or actions missing or malformed, or a channel other than the source component. |
+| `API_NOT_REGISTERED` | Not a `GET`, or a path not in the table below. |
+| `API_NOT_ALLOWED` | The route's action is not granted; `GET /api/stream` without `instance.read` or a channel-scoped `groups.read`, or with `?chat=`; `GET /api/groups/:id?include=raw`. |
+| `SANDBOX_CHANNEL_REQUIRED` | A channel-scoped route without `X-Zylos-Sandbox-Channel`. |
+| `CROSS_CHANNEL_FORBIDDEN` | A named group or task outside the channel (below). |
+
+| Action | Routes | What the component sees |
+|---|---|---|
+| `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
+| `groups.read` (channel) | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only; counts cover this channel and report no instance slot pool; activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
+| `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |
+| `schedules.read` (channel) | `GET /api/schedules`, `/api/schedules/:id` | Only tasks whose delivery target resolves to a complete session group that the C4 catalog lists under this channel. Origin tasks, other channels, an unresolved component and a named group the catalog no longer lists are excluded from the list, paging, totals, status counts, the next-24-hours lane and the 7-day history; `:id` of such a task, or of a missing one, returns `CROSS_CHANNEL_FORBIDDEN`. A visible task whose reply goes to another channel shows `reply:null`. |
+| `stream.read` | `GET /api/stream` (no `?chat=`) | With `instance.read`: `instance` events in the view above, first event and every push. With channel `groups.read`: `groups` events counted over this channel. With both: both. No other event is sent. |
+
+The gateway disconnects an open stream as soon as `stream.read`, `instance.read` or `groups.read` is withdrawn from the profile.
 
 ## Memory
 
@@ -1042,7 +1076,7 @@ Example: `GET /api/stream` with `Accept: text/event-stream`.
 - Group config/actions/runs/backlog/deletion: adjacent Workbench modules.
 - Usage windows, attribution and pricing: [usage-api.js](../src/lib/workbench/usage-api.js), [cost-query.js](../src/lib/workbench/cost-query.js), [usage-series.js](../src/lib/workbench/usage-series.js).
 - Components and skills: [components-skills/routes.js](../src/lib/components-skills/routes.js), [catalog.js](../src/lib/components-skills/catalog.js), [instructions.js](../src/lib/components-skills/instructions.js).
-- Component sandbox: [sandbox/routes.js](../src/lib/sandbox/routes.js), [gateway.js](../src/lib/sandbox/gateway.js), [files.js](../src/lib/sandbox/files.js), [state.js](../src/lib/sandbox/state.js), shared profile rules [sandbox-profile.js](../public/js/wb/sandbox-profile.js).
+- Component sandbox: [sandbox/routes.js](../src/lib/sandbox/routes.js), internal channel [internal-channel.js](../src/lib/sandbox/internal-channel.js), [gateway.js](../src/lib/sandbox/gateway.js), [files.js](../src/lib/sandbox/files.js), [state.js](../src/lib/sandbox/state.js), shared profile rules [sandbox-profile.js](../public/js/wb/sandbox-profile.js).
 - Readiness and push: [readiness.js](../src/lib/readiness.js), [sse.js](../src/lib/sse.js), [chat/stream.js](../src/lib/chat/stream.js).
 
 Retired state/system/metric/Workbench group and usage paths are absent from the public API and return 404; callers must use the object APIs above. Fleet mixed-version reads do not fall back to retired state paths.

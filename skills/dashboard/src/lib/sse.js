@@ -18,14 +18,18 @@ export class SseHub {
     return total < this.maxChatClients && (this.chatClients.get(principal) || 0) < this.maxChatClientsPerPrincipal;
   }
 
-  addClient(res, validator, { onClose, chatPrincipal } = {}) {
+  /**
+   * `project(eventType, data, source)`, when given, decides every event this client receives: it returns the data to
+   * send, or undefined to send nothing. `source` is whatever the publisher passed along with the event.
+   */
+  addClient(res, validator, { onClose, chatPrincipal, project } = {}) {
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
       connection: 'keep-alive',
       'x-accel-buffering': 'no'
     });
-    const client = { res, validator: validator || null, onClose, chatPrincipal };
+    const client = { res, validator: validator || null, onClose, chatPrincipal, project };
     if (chatPrincipal !== undefined) this.chatClients.set(chatPrincipal, (this.chatClients.get(chatPrincipal) || 0) + 1);
     this.clients.add(client);
     this.onClientCountChange(this.clients.size);
@@ -76,18 +80,33 @@ export class SseHub {
     }
   }
 
-  sendTo(client, eventType, data) {
-    if (!this.clients.has(client) || this._evictIfInvalid(client)) return false;
-    const payload = `id: ${++this.sequence}\nevent: ${eventType}\ndata: ${JSON.stringify(projectEventTimestamps(eventType, data))}\n\n`;
-    return this._write(client, payload);
+  _payload(id, eventType, data) {
+    return `id: ${id}\nevent: ${eventType}\ndata: ${JSON.stringify(projectEventTimestamps(eventType, data))}\n\n`;
   }
 
-  broadcast(eventType, data) {
+  _projected(client, id, eventType, data, source) {
+    if (!client.project) return this._payload(id, eventType, data);
+    let value;
+    try { value = client.project(eventType, data, source); } catch { value = undefined; }
+    return value === undefined ? null : this._payload(id, eventType, value);
+  }
+
+  sendTo(client, eventType, data, source) {
+    if (!this.clients.has(client) || this._evictIfInvalid(client)) return false;
+    const payload = this._projected(client, ++this.sequence, eventType, data, source);
+    return payload === null ? false : this._write(client, payload);
+  }
+
+  broadcast(eventType, data, source) {
     // Chat activity is opt-in and may only be sent to its authorized subscriber.
     if (eventType.startsWith('chat_')) return;
-    const payload = `id: ${++this.sequence}\nevent: ${eventType}\ndata: ${JSON.stringify(projectEventTimestamps(eventType, data))}\n\n`;
+    const id = ++this.sequence;
+    let shared = null;
     for (const client of [...this.clients]) {
-      if (!this._evictIfInvalid(client)) this._write(client, payload);
+      if (this._evictIfInvalid(client)) continue;
+      const payload = client.project ? this._projected(client, id, eventType, data, source)
+        : shared ??= this._payload(id, eventType, data);
+      if (payload !== null) this._write(client, payload);
     }
   }
 
