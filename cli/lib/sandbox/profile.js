@@ -1,0 +1,132 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { parseSkillMd } from '../skill.js';
+
+const identifier = /^[a-z0-9][a-z0-9._-]{0,95}$/;
+const action = /^[a-z][a-zA-Z0-9]*(?:[._-][a-zA-Z0-9]+)*$/;
+const boolean = value => typeof value === 'boolean';
+const text = value => typeof value === 'string' && value.length > 0 && !/[\x00-\x1f\x7f]/.test(value);
+const matches = pattern => value => text(value) && pattern.test(value);
+const normalized = value => text(value) && value.startsWith('/') && !value.includes('//') &&
+  !value.split('/').some(part => part === '.' || part === '..') && !value.endsWith('/');
+const list = check => (value, field) => {
+  if (!Array.isArray(value)) invalid(field);
+  return value.map((entry, index) => validate(check, entry, field + '[' + index + ']'));
+};
+const optional = check => ({ check, optional: true });
+const instanceRead = { action: 'instance.read' };
+
+function invalid(field) {
+  throw Object.assign(new Error('Invalid component sandbox field ' + field), { code: 'INVALID_SANDBOX_PROFILE' });
+}
+
+function validate(check, value, field) {
+  if (check(value, field) === false) invalid(field);
+  return value;
+}
+
+function object(schema) {
+  return (value, field) => {
+    if (!value || Object.getPrototypeOf(value) !== Object.prototype) invalid(field);
+    for (const key of Object.keys(value)) {
+      if (!Object.hasOwn(schema, key)) invalid(field + '.' + key);
+    }
+    for (const [key, rule] of Object.entries(schema)) {
+      if (rule.optional && !Object.hasOwn(value, key)) continue;
+      validate(rule.check ?? rule, value[key], field + '.' + key);
+    }
+    return true;
+  };
+}
+
+export function validateSandboxName(name) {
+  return validate(matches(identifier), name, 'name');
+}
+
+const dashboardGrant = object({ action: matches(action), scope: optional(text) });
+const profileShape = object({
+  schemaVersion: value => value === 1,
+  kind: value => value === 'component',
+  name: matches(identifier),
+  enabled: boolean,
+  autoUpgrade: optional(boolean),
+  mount: object({
+    extraReadOnly: list(normalized),
+    extraReadWrite: list(normalized),
+    persistentHome: boolean,
+  }),
+  env: object({ allowNames: list(matches(/^[A-Za-z_][A-Za-z0-9_]*$/)) }),
+  network: object({ allowDomains: list(matches(/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i)) }),
+  dashboardApi: list(dashboardGrant),
+  messaging: object({ outboundChannels: list(matches(identifier)) }),
+  control: object({ allowActions: list(matches(action)) }),
+  publicWeb: object({ enabled: boolean, routes: list(value => value === '/' || normalized(value)) }),
+  hooks: object({ approved: list(matches(action)) }),
+});
+
+const covers = (parent, child) => child === parent || child.startsWith(parent + '/');
+const overlaps = (a, b) => covers(a, b) || covers(b, a);
+
+export function validateMountPath(file, { root, home = os.homedir() }) {
+  const reserved = [
+    root, '/zylos', '/tmp', '/proc', '/sys', '/dev', '/run', '/var/run',
+    '/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/boot', '/root',
+    path.join(home, '.ssh'), path.join(home, '.npm'), path.join(home, '.env'),
+  ];
+  if (!normalized(file) || reserved.some(entry => entry && overlaps(entry, file)) ||
+      file.split('/').some(part => ['.ssh', '.npm', '.env', 'admin.sock', 'dashboard-internal.sock'].includes(part))) {
+    invalid('mount path ' + file);
+  }
+}
+
+export function validateComponentProfile(profile, { root, name = profile?.name, home } = {}) {
+  validate(profileShape, profile, 'profile');
+  if (profile.name !== name) invalid('profile.name');
+  const mounts = [...profile.mount.extraReadOnly, ...profile.mount.extraReadWrite];
+  for (const [index, mount] of mounts.entries()) {
+    validateMountPath(mount, { root, home });
+    if (mounts.slice(0, index).some(previous => overlaps(previous, mount))) invalid('overlapping mounts');
+  }
+  return { ...profile, autoUpgrade: profile.autoUpgrade ?? false };
+}
+
+export function readComponentProfile(root, name) {
+  const file = path.join(root, 'sandbox/profiles/components', validateSandboxName(name) + '.json');
+  return validateComponentProfile(JSON.parse(fs.readFileSync(file, 'utf8')), { root, name });
+}
+
+export function hashComponentProfile(profile) {
+  function encode(value) {
+    if (Array.isArray(value)) return '[' + value.map(encode).join(',') + ']';
+    if (value !== null && typeof value === 'object') {
+      return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + encode(value[key])).join(',') + '}';
+    }
+    return JSON.stringify(value);
+  }
+  return createHash('sha256').update(encode(profile)).digest('hex');
+}
+
+export function previewComponentProfile(root, name, componentDir) {
+  const profile = validateComponentProfile({
+    schemaVersion: 1, kind: 'component', name, enabled: false,
+    mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
+    env: { allowNames: [] }, network: { allowDomains: [] },
+    dashboardApi: [{ ...instanceRead }], messaging: { outboundChannels: [] },
+    control: { allowActions: [] }, publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
+  }, { root });
+  const sandbox = parseSkillMd(componentDir)?.frontmatter?.sandbox;
+  const claimed = sandbox?.dashboardApi;
+  const dashboardApi = [{ ...instanceRead, selected: true, requested: false }];
+  if (Array.isArray(claimed)) {
+    for (const grant of claimed) {
+      const entry = typeof grant === 'string' ? { action: grant } : grant;
+      try { validate(dashboardGrant, entry, 'sandbox.dashboardApi'); } catch { continue; }
+      if (!dashboardApi.some(item => item.action === entry.action && item.scope === entry.scope)) {
+        dashboardApi.push({ ...entry, selected: false, requested: true });
+      }
+    }
+  }
+  return { profile, dashboardApi };
+}
