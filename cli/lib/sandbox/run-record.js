@@ -99,10 +99,14 @@ export function removeSandboxRun(root, record) {
   for (const name of socketNames) {
     const file = path.join(record.socketDir, name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat?.isSocket()) fs.unlinkSync(file);
+    if (stat?.isSocket()) fs.rmSync(file, { force: true });
   }
-  fs.rmdirSync(record.socketDir);
-  fs.unlinkSync(runFile(root, record.id));
+  try {
+    fs.rmdirSync(record.socketDir);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  fs.rmSync(runFile(root, record.id), { force: true });
 }
 
 function gone(error) {

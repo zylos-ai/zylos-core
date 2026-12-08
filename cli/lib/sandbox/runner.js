@@ -95,6 +95,23 @@ function feed(stream, text) {
   });
 }
 
+export function waitForSandboxChild(child) {
+  return new Promise(resolve => {
+    const onClose = (code, signal) => {
+      child.off('error', onError);
+      resolve({ code, signal });
+    };
+    const onError = error => {
+      // After a successful spawn, an error does not prove the child exited.
+      if (child.pid !== undefined) return;
+      child.off('close', onClose);
+      resolve({ error });
+    };
+    child.once('close', onClose);
+    child.on('error', onError);
+  });
+}
+
 export async function runComponentSandbox({ root, name, id, staging, command, args = [] }, {
   alert = message => notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
@@ -156,8 +173,7 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
         '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['ignore', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe'] });
-      child.on('error', () => {});
-      closed = new Promise(resolve => child.once('close', (...result) => resolve(result)));
+      closed = waitForSandboxChild(child);
     } finally {
       fs.closeSync(ready.writer);
     }
@@ -186,7 +202,9 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
         Promise.all([readiness, identified, supplied]).then(([ready]) => {
           if (ready !== 'R') throw new Error('Invalid sandbox readiness signal');
         }),
-        closed.then(([code, signal]) => { throw new Error('bwrap exited during startup (' + (code ?? signal) + ')'); }),
+        closed.then(({ code, signal, error }) => {
+          throw error ?? new Error('bwrap exited during startup (' + (code ?? signal) + ')');
+        }),
         stopped,
         once(timeout, 'abort').then(() => { throw new Error('Timed out waiting for sandbox readiness'); }),
       ]);
@@ -197,7 +215,7 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
     } finally {
       ready.stream.destroy();
     }
-    const [code] = await closed;
+    const { code } = await closed;
     if (code !== 0 && !stop.signal.aborted) throw new Error('Sandbox exited with status ' + code);
     completed = code === 0 || stop.signal.aborted;
     return code ?? 1;

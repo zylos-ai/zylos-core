@@ -122,7 +122,7 @@ export function previewComponentProfile(root, name, componentDir) {
     schemaVersion: 1, kind: 'component', name, enabled: false,
     mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
     env: { allowNames: [] }, network: { allowDomains: [] },
-    dashboardApi: [{ ...instanceRead }], messaging: { outboundChannels: [] },
+    dashboardApi: [{ ...instanceRead }], messaging: { outboundChannels: [name] },
     control: { allowActions: [] }, publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
   }, { root });
   const sandbox = parseSkillMd(componentDir)?.frontmatter?.sandbox;
