@@ -70,7 +70,9 @@ export function createPm2Helpers({
       exec(`pm2 start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env });
       if (replace) {
         const list = readPm2List();
-        if (!list.some(process => process.name === name)) throw new Error('PM2 did not create ' + name);
+        if (!list.some(process => process.name === name)) {
+          throw new Error(`PM2 did not create ${name} from ${path.basename(ecosystemPath)}`);
+        }
       }
     }
 
