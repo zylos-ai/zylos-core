@@ -223,6 +223,9 @@ test('core restart starts ecosystem and saved custom services before strict veri
   assert.ok(!f.calls().some(args=>args[0]==='delete'));
 });
 
+// Run for Core self-upgrade service selection, startup, verification or PM2
+// persistence changes. Unrelated UI changes can skip it. The fixture uses an
+// isolated PM2 command stand-in and runs no service daemon.
 test('Core self-upgrade starts, verifies and saves a newly introduced sandbox gateway', async t => {
   const gateway = 'sandbox-gateway';
   for (const scenario of ['new', 'resumed', 'stopped', 'no running services', 'dashboard only', 'no gateway in ecosystem']) {
