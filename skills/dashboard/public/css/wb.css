@@ -1473,6 +1473,8 @@ main:has(> #tab-settings.active) { padding: 0; }
 .wb-model-field:nth-child(3) { grid-column: 3; }
 .wb-model-field .wb-select-wrap, .wb-model-field .wb-input { width: 100%; min-width: 0; max-width: 100%; }
 .wb-model-field .wb-input-num { width: 72px; }
+.wb-default-model-roles { width: 100%; min-width: 0; border: 0; margin: 0; padding: 0; }
+.wb-default-model-roles:not([hidden]) { display: grid; gap: 8px; }
 .wb-model-fields > .wb-dirty { grid-column: 1 / -1; }
 .wb-cfg-threshold { overflow-wrap: anywhere; }
 

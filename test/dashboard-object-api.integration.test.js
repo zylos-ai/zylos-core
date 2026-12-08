@@ -567,6 +567,14 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
             assert.deepEqual(options.efforts_by_model[id], []);
           }
         }
+        const customModel = 'orchestrator-custom:gemini-4-carbon-medium:';
+        fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(saved), agy_session_model: customModel }));
+        const defaults = (await request('/api/instance')).defaults.agy;
+        const options = await request('/api/instance/runtime-options?runtime=agy');
+        assert.equal(defaults.model, customModel);
+        assert.equal(options.current_model, customModel);
+        assert.deepEqual(defaults.session_model.current.selections, ['gemini-4-carbon-medium', '']);
+        assert.deepEqual(options.session_model, defaults.session_model);
         assert.equal(catalogCalls(), before);
       } finally {
         fs.writeFileSync(configFile, saved);

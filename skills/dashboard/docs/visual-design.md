@@ -346,6 +346,8 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Current] Group configuration for Origin uses the same confirmation and result as other groups. A stopped Origin shows the next normal start notice after saving. Default settings show configured model and effort. A default model save uses the settings confirmation to count and name the running sessions on that engine that inherit the model. A model-only save with a known empty list skips the dialog. A confirmation lists immediate restarts only for affected model changes. The card shows unsuccessful or uncertain immediate restarts with their reason. The saved message mentions next-start effort and next-rotation thresholds only when those settings were saved. Pool displays contain only used and capacity values, without source or capacity-calculation explanations.
 
+[Current] Runtimes offering a custom default model show its role model and effort controls under the Default Model selector. These use the group editor's role rows, with two columns on desktop and stacked fields on mobile. Saved role selections are shown when reopening settings. While the account options load, the role area shows a status. If customization is unavailable or its options fail to load, show the corresponding message and allow choosing a standard model. A failed load offers Retry.
+
 [Current] Runtime, connection, login, and delivery use distinct business copy; preserve the distinctions above.
 
 [Approved → decision 22] Standardize Chinese loading copy on “…”; retain “...” in English. Errors state the outcome before the action. Migrate only in PRs authorized to change copy, preserving interpolation and action conditions.

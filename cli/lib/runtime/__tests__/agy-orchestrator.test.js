@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { modelConfig } from '../agy/models.js';
 import { buildArgs } from '../agy/launch.js';
 import { encodeOrchestrator, loadOrchestratorChoices, validateSessionOverride } from '../agy/orchestrator.js';
 
@@ -30,7 +34,11 @@ test('account choices and session writes share the same positive signal and vari
   assert.equal(validate({ model: 'gemini-pro-orchestrator', effort: 'not_applicable' }, carbonPreset), true);
 });
 
-test('session launch maps stored variant IDs to native labels and merges one settings argument', () => {
+test('session launches map role variants to native labels in one settings argument for either config source', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-orchestrator-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '.zylos'));
+  const launch = config => buildArgs(config, { root, env: { GEMINI_API_KEY: 'fixture' } });
   const roleSettings = [
     [planner, executor, { planner: 'Gemini 4 Carbon (Medium)', executor: 'Gemini 4 Neon (XHigh)' }],
     [planner, '', { planner: 'Gemini 4 Carbon (Medium)' }],
@@ -38,12 +46,19 @@ test('session launch maps stored variant IDs to native labels and merges one set
     ['', '', {}],
   ];
   for (const [planningId, executionId, orchestrator] of roleSettings) {
-    const args = buildArgs({ mode: 'override', ...pair(planningId, executionId) },
-      { root: settings.root, env: { GEMINI_API_KEY: 'fixture' } });
-    assert.equal(args[args.indexOf('--model') + 1], 'gemini-pro-orchestrator-neon');
-    assert.equal(args.filter(arg => arg === '--settings').length, 1);
-    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
-      trustedWorkspaces: [settings.root], modelProvider: 'gemini', orchestrator,
-    });
+    const selection = pair(planningId, executionId);
+    modelConfig.write(root, 'model', selection.model, { effort: selection.effort });
+    assert.equal(modelConfig.read(root).model, selection.model);
+    for (const args of [launch({ mode: 'override', ...selection }), launch({ mode: 'default' })]) {
+      assert.equal(args[args.indexOf('--model') + 1], 'gemini-pro-orchestrator-neon');
+      assert.equal(args.filter(arg => arg === '--settings').length, 1);
+      assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
+        trustedWorkspaces: [root], modelProvider: 'gemini', orchestrator,
+      });
+    }
   }
+  modelConfig.write(root, 'model', 'gemini-4-neon', { effort: 'high' });
+  const args = launch({ mode: 'default' });
+  assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-neon-high');
+  assert.equal(Object.hasOwn(JSON.parse(args[args.indexOf('--settings') + 1]), 'orchestrator'), false);
 });

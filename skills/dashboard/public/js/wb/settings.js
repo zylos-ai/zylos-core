@@ -236,7 +236,7 @@ export function createSettingsLoader({ read, onLoad }) {
           const current = (await instance.catch(() => null))?.defaults?.[id];
           if (current?.combined_model_effort) return { runtime: id, current_model: current.model,
             current_effort: current.effort, combined_model_effort: true, catalog_strict: true, models: [], catalogPending: true,
-            model_thresholds: current.model_thresholds };
+            model_thresholds: current.model_thresholds, session_model: current.session_model };
           return read('/api/instance/runtime-options?' + new URLSearchParams({ runtime: id }));
         }),
         count(runtimeFollowerFilter), count(runtimeOverrideFilter),

@@ -120,3 +120,48 @@ test('hot TTL actions save integer minutes as seconds and preserve unrelated con
 
 // Covers native single's Dashboard write and effective metadata, with a fixture
 // config only. Run for reclaim configuration/actions; skip unrelated settings.
+
+test('custom default saves validate against the live account and describe stored choices', async t => {
+  const zylosDir = makeZylosDir();
+  const previousBin = process.env.AGY_BIN;
+  t.after(() => {
+    if (previousBin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = previousBin;
+    fs.rmSync(zylosDir, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(zylosDir, '.zylos'));
+  const bin = path.join(zylosDir, 'model-catalog');
+  process.env.AGY_BIN = bin;
+  const rows = {
+    preset: 'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+    planner: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+    regular: 'gemini-4-neon-high\tGemini 4 Neon (High)',
+  };
+  const catalog = (...lines) => fs.writeFileSync(bin, lines.length
+    ? '#!/bin/sh\n[ "$3" = models ] || exit 1\ncat <<\'MODELS\'\n' + lines.join('\n') + '\nMODELS\n'
+    : '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  const config = { runtime: 'agy', zylosDir };
+  const save = (model, effort) => handleAction('switch-model', { model, effort }, config);
+  const custom = { id: 'orchestrator-custom', selections: ['gemini-4-carbon-medium', ''] };
+  const encoded = 'orchestrator-custom:gemini-4-carbon-medium:';
+
+  catalog(rows.preset, rows.regular);
+  assert.equal((await save(custom)).status, 400);
+  catalog(rows.planner, rows.regular);
+  assert.equal((await save(encoded)).status, 400);
+  catalog();
+  assert.equal((await save({ ...custom, selections: ['', ''] })).status, 503);
+  assert.equal(getActionsMeta(config).session_model.current, null);
+
+  catalog(rows.preset, rows.planner, rows.regular);
+  const result = await save(custom, 'not_applicable');
+  assert.equal(result.ok, true);
+  assert.equal(result.model, encoded);
+  assert.deepEqual(getActionsMeta(config).session_model.current, {
+    ...custom, label: 'wb.config.customOrchestrator', labels: ['Gemini 4 Carbon (Medium)', null],
+  });
+  assert.equal((await save('orchestrator-custom::')).ok, true);
+  assert.equal((await save('gemini-4-neon', 'high')).ok, true);
+  assert.equal(getActionsMeta(config).session_model.current, null);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(zylosDir, '.zylos/config.json'))).agy_session_model, 'gemini-4-neon-high');
+});

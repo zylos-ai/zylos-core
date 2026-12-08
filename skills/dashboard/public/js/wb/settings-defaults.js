@@ -6,6 +6,7 @@ import { element, fallbackName, icon, runtimeName } from './plain-text.js';
 import { annotateStatus } from './board.js';
 import { knownGroupTotal, modelFollowerFilter, readSettingsGroups, runtimeFollowerFilter, runtimeOverrideFilter, settingsCard } from './settings.js';
 import { mountPagedList } from './paged-list.js';
+import { renderModelRole } from './group-model-role.js';
 import { renderDream } from './settings-dream.js';
 
 export function runtimeNotFound(snapshot, runtime) {
@@ -31,13 +32,27 @@ function interruptFollowers(page, t, label = 'wb.settings.interruptFollowers') {
     ...(count > 5 ? [t('wb.settings.moreGroups', { count })] : [])].join('\n');
 }
 
+function savedModelDraft(meta) {
+  const current = meta.session_model?.current;
+  return { model: current?.id ?? meta.current_model ?? '', effort: meta.current_effort ?? '',
+    ...(current && { selections: [...current.selections] }) };
+}
+
 /** Drafted model/effort pairs that differ from what each engine's metadata reports. */
 export function modelDraftChanges(metadata = {}, drafts = {}) {
   const changes = [];
   for (const runtime of runtimesWith('modelOverride')) {
     const meta = metadata[runtime], draft = drafts[runtime];
     if (!meta || !draft) continue;
-    const modelChanged = draft.model && draft.model !== (meta.current_model ?? '');
+    const saved = savedModelDraft(meta);
+    if (meta.session_model && draft.model === meta.session_model.id) {
+      if (draft.model !== saved.model || draft.selections?.some((id, index) => id !== saved.selections?.[index])) {
+        changes.push({ runtime, action: 'switch-model', key: 'model',
+          value: { id: draft.model, selections: draft.selections } });
+      }
+      continue;
+    }
+    const modelChanged = draft.model && draft.model !== saved.model;
     if (modelChanged) changes.push({ runtime, action: 'switch-model', key: 'model', value: draft.model,
       ...(meta.combined_model_effort && { effort: draft.effort || null }) });
     if (!(modelChanged && meta.combined_model_effort) && draft.effort && draft.effort !== (meta.current_effort ?? '')) {
@@ -61,7 +76,8 @@ const effortText = (value, t) => { const key = 'effort.' + value, label = t(key)
 /** One line per drafted change, as the confirmation and the result name it. */
 export function modelChangeLabel(change, t = key => key, metadata = {}) {
   if (change.action === 'set-threshold') return t('wb.settings.changeThreshold', { runtime: runtimeName(change.runtime), model: change.model, value: change.value });
-  const model = () => metadata[change.runtime]?.models?.find(item => item.id === change.value)?.display_name ?? change.value;
+  const model = () => typeof change.value === 'object' ? t(metadata[change.runtime].session_model.label)
+    : metadata[change.runtime]?.models?.find(item => item.id === change.value)?.display_name ?? change.value;
   return t(change.key === 'model' ? 'wb.settings.changeModel' : 'wb.settings.changeEffort',
     { runtime: runtimeName(change.runtime), value: change.key === 'effort' ? effortText(change.value, t) : model() });
 }
@@ -401,7 +417,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     boxes[runtime] = box;
     modelSettings.append(box);
     if (!meta) { box.append(element(document, 'span', t('wb.unknown'), 'wb-note')); continue; }
-    drafts[runtime] = { model: meta.current_model ?? '', effort: meta.current_effort ?? '' };
+    drafts[runtime] = savedModelDraft(meta);
     const fields = element(document, 'div', undefined, 'wb-model-fields');
     const model = element(document, 'select', undefined, 'wb-input wb-select'); model.id = 'settings-model-' + runtime; model.setAttribute('aria-label', t('actions.model'));
     const custom = element(document, 'input'); custom.id = 'settings-model-custom-' + runtime; custom.placeholder = t('actions.model_placeholder'); custom.className = 'wb-input';
@@ -413,18 +429,25 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     let thresholdSequence = 0;
     const dirty = element(document, 'span', t('wb.settings.unsavedOne'), 'wb-dirty');
     const renderModel = () => {
-      const options = modelOptionState(meta);
+      const editor = meta.session_model;
+      const saved = savedModelDraft(meta);
+      const options = modelOptionState(editor?.current
+        ? { ...meta, models: [...meta.models, { id: editor.id, display_name: t(editor.label) }], current_model: editor.id }
+        : meta);
+      if (editor && !editor.current) options.options.push({ value: editor.id, labelKey: editor.label });
       model.replaceChildren();
       for (const item of options.options) {
         const option = element(document, 'option', item.labelKey ? t(item.labelKey) : item.label);
         option.value = item.value; option.disabled = Boolean(item.disabled); model.append(option);
       }
-      model.value = options.custom ? '__custom__' : meta.current_model ?? '';
+      model.value = options.custom ? '__custom__' : saved.model;
       custom.value = options.customValue; custom.hidden = !options.custom;
     };
     renderModel();
     const modelValue = () => model.value === '__custom__' ? custom.value.trim() : model.value;
+    const customSelected = () => Boolean(meta.session_model && modelValue() === meta.session_model.id);
     const renderEffort = () => {
+      if (customSelected()) { effortField.hidden = true; return; }
       const selectedEffort = meta.combined_model_effort ? drafts[runtime].effort : drafts[runtime].effort || meta.current_effort;
       const state = effortOptionState(meta, modelValue(), selectedEffort, value => effortText(value, t));
       effort.replaceChildren();
@@ -436,6 +459,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     };
     const renderThreshold = () => {
       const selected = modelValue();
+      thresholdField.hidden = customSelected();
       const value = thresholdEdits.has(selected) ? thresholdEdits.get(selected) : modelThresholdValue(rows[runtime]?.meta ?? meta, selected);
       threshold.value = value == null ? '' : String(value);
       threshold.max = String((rows[runtime]?.meta ?? meta).model_threshold_max?.[selected] ?? 95);
@@ -445,7 +469,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const loadThreshold = async () => {
       const selected = modelValue(), sequence = ++thresholdSequence;
       renderThreshold();
-      if (!selected || meta.combined_model_effort || modelThresholdValue(rows[runtime]?.meta ?? meta, selected) != null || !read) return;
+      if (!selected || customSelected() || meta.combined_model_effort || modelThresholdValue(rows[runtime]?.meta ?? meta, selected) != null || !read) return;
       try {
         const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime, model: selected }));
         if (destroyed || sequence !== thresholdSequence || selected !== modelValue()) return;
@@ -464,7 +488,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         const saved = selected === meta.current_model ? meta.current_effort : '';
         drafts[runtime].effort = effortAfterModelChange(modelEfforts(meta, selected) ?? [], drafts[runtime].effort, saved);
       }
-      renderEffort(); void loadThreshold(); redrawModels();
+      renderEffort(); showCustom(); void loadThreshold(); redrawModels();
     };
     model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); changed(); });
     custom.addEventListener('input', changed);
@@ -477,8 +501,74 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const field = (label, ...children) => { const box = element(document, 'label', undefined, 'wb-model-field'); box.append(element(document, 'span', label, 'wb-fld-l'), ...children); return box; };
     const thresholdBox = element(document, 'span', undefined, 'wb-set-inline'); thresholdBox.append(threshold, element(document, 'span', '%'));
     effortField.append(element(document, 'span', t('actions.effort'), 'wb-fld-l'), wrapSelect(document, effort));
-    fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, field(t('actions.threshold'), thresholdBox), dirty);
-    box.append(fields);
+    const thresholdField = field(t('actions.threshold'), thresholdBox);
+    fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, thresholdField, dirty);
+    const roles = element(document, 'fieldset', undefined, 'wb-default-model-roles');
+    let choices;
+    const renderCustom = () => {
+      roles.hidden = !customSelected();
+      roles.replaceChildren();
+      if (roles.hidden) return;
+      const draft = drafts[runtime];
+      if (Array.isArray(choices?.roles)) {
+        draft.selections ??= choices.roles.map(() => '');
+        choices.roles.forEach(({ label, models }, index) => {
+          roles.append(renderModelRole({ document, t, label, models, variantId: draft.selections[index],
+            disabled: false,
+            select(label, items, value) {
+              const node = element(document, 'select', undefined, 'wb-input wb-select');
+              node.setAttribute('aria-label', label);
+              node.append(...items.map(item => {
+                const option = element(document, 'option', item.label);
+                option.value = item.value;
+                return option;
+              }));
+              node.value = value;
+              return node;
+            },
+            field(label, control) {
+              const wrapper = element(document, 'label', undefined, 'wb-cfg-field');
+              wrapper.append(element(document, 'span', label, 'wb-cfg-label'), wrapSelect(document, control));
+              return wrapper;
+            },
+            onChange(id) { draft.selections[index] = id; redrawModels(); },
+          }));
+        });
+        return;
+      }
+      const status = element(document, 'div', undefined, 'wb-action-row');
+      const key = choices?.error ? 'customFailed' : choices?.roles === null ? 'customUnavailable' : 'customLoading';
+      const note = element(document, 'span', t('wb.config.' + key), 'wb-note');
+      note.setAttribute('role', 'status');
+      status.append(note);
+      const saved = meta.session_model.current;
+      if (saved?.labels.some(Boolean)) {
+        status.append(element(document, 'span', saved.labels.map(label => label ?? t('wb.config.roleDefault')).join(' · '), 'wb-note'));
+      }
+      if (choices?.error) {
+        const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+        retry.type = 'button';
+        retry.addEventListener('click', loadCustom);
+        status.append(retry);
+      }
+      roles.append(status);
+    };
+    async function loadCustom() {
+      choices = {};
+      renderCustom(); refreshLocks();
+      try {
+        const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime, session_model_choices: '1' }));
+        choices = next.session_model ?? { error: true };
+      } catch { choices = { error: true }; }
+      if (destroyed) return;
+      renderCustom(); redrawModels();
+    }
+    function showCustom() {
+      if (runtime === view && customSelected() && !choices && read) void loadCustom();
+      else renderCustom();
+    }
+    box.append(fields, roles);
+    lock(roles, () => savingModels || savingRuntime || !writable());
     appendModelFollowers(box, runtime);
     const catalogStatus = element(document, 'span', '', 'wb-note');
     catalogStatus.setAttribute('role', 'status');
@@ -506,18 +596,30 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         meta = { ...meta, catalogPending: false, catalog_error: { code: 'command_failed' } };
       } finally { loadingCatalog = false; }
       metadata[runtime] = rows[runtime].meta = meta;
-      drafts[runtime] = { model: meta.current_model ?? '', effort: meta.current_effort ?? '' };
+      drafts[runtime] = savedModelDraft(meta);
       renderModel(); renderEffort(); drafts[runtime].effort = meta.current_effort ?? '';
-      renderThreshold(); renderCatalogStatus(); redrawModels();
+      renderThreshold(); renderCatalogStatus(); showCustom(); redrawModels();
     };
     retryCatalog.addEventListener('click', loadCatalog);
     renderCatalogStatus();
     if (meta.combined_model_effort) box.append(catalogRow);
-    rows[runtime] = { model, custom, effort, threshold, thresholdEdits, dirty, meta, renderEffort, renderThreshold, loadCatalog,
-      pairInvalid: () => meta.combined_model_effort && (loadingCatalog || meta.catalogPending || meta.catalog_error ||
+    function resetDraft() {
+      drafts[runtime] = savedModelDraft(meta);
+      renderModel(); renderEffort();
+      drafts[runtime].effort = meta.current_effort ?? '';
+      effort.value = drafts[runtime].effort;
+      thresholdEdits.clear(); renderThreshold(); showCustom();
+    }
+    rows[runtime] = { dirty, meta, resetDraft, renderThreshold, loadCatalog, showCustom,
+      pairInvalid: () => customSelected()
+        ? !Array.isArray(choices?.roles) || choices.roles.some(({ models }, index) => {
+          const id = drafts[runtime].selections?.[index];
+          return id && !models.some(model => model.variants.some(variant => variant.id === id));
+        })
+        : meta.combined_model_effort && (loadingCatalog || meta.catalogPending || meta.catalog_error ||
         (modelValue() !== meta.current_model && !modelEfforts(meta, modelValue())) ||
         (modelEfforts(meta, modelValue())?.length > 0 && !drafts[runtime].effort)),
-      thresholdInvalid: () => modelValue() && (modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null
+      thresholdInvalid: () => !customSelected() && modelValue() && (modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null
         ? Boolean((rows[runtime]?.meta ?? meta).model_thresholds)
         : drafts[runtime].threshold !== modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) &&
           (!Number.isInteger(drafts[runtime].threshold) || drafts[runtime].threshold < 10 || drafts[runtime].threshold > Number(threshold.max))) };
@@ -541,6 +643,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     if (select.disabled) return;
     view = select.value;
     redrawEngine();
+    rows[view]?.showCustom();
     redrawModels();
   });
   function redrawModels() {
@@ -562,10 +665,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   undo.addEventListener('click', () => {
     const runtime = view, row = rows[runtime];
     if (undo.disabled || !row) return;
-    drafts[runtime] = { model: row.meta.current_model ?? '', effort: row.meta.current_effort ?? '' };
-    const initial = modelOptionState(row.meta); row.model.value = initial.custom ? '__custom__' : row.meta.current_model ?? ''; row.custom.value = initial.customValue; row.custom.hidden = !initial.custom; row.renderEffort(); drafts[runtime].effort = row.meta.current_effort ?? '';
-    row.effort.value = drafts[runtime].effort;
-    row.thresholdEdits.clear(); row.renderThreshold();
+    row.resetDraft();
     redrawModels();
   });
   save.addEventListener('click', async () => {
@@ -610,10 +710,18 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         if (change.action === 'switch-model') failures.push(...await restartFailures(accepted?.data, resultName, t));
         if (rows[change.runtime]) {
           const row = rows[change.runtime];
-          Object.assign(row.meta, change.action === 'set-threshold'
-            ? { model_thresholds: { ...row.meta.model_thresholds, [change.model]: change.value } }
-            : { ['current_' + change.key]: change.value,
-              ...(Object.hasOwn(change, 'effort') && { current_effort: change.effort }) });
+          if (change.action === 'switch-model' && row.meta.session_model) {
+            const editor = row.meta.session_model;
+            const custom = typeof change.value === 'object';
+            editor.current = custom ? accepted.session_model : null;
+            row.meta.current_model = custom ? accepted.model : change.value;
+            row.meta.current_effort = change.effort ?? null;
+          } else {
+            Object.assign(row.meta, change.action === 'set-threshold'
+              ? { model_thresholds: { ...row.meta.model_thresholds, [change.model]: change.value } }
+              : { ['current_' + change.key]: change.value,
+                ...(Object.hasOwn(change, 'effort') && { current_effort: change.effort }) });
+          }
         }
       }
       feedback.show([report(), ...failures].join('\n'), applied.length === pending.length && failures.length === 0);
@@ -651,7 +759,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   // ─── Nightly dreaming model and effort of the current engine ───
   dream = renderDream(root, { instance, metadata, document, t, execute, confirm, technical,
     writable: () => !destroyed && writable() });
-  redrawEngine(); redrawModels();
+  redrawEngine(); rows[view]?.showCustom(); redrawModels();
   return {
     destroy() { destroyed = true; engineFeedback.reset(); modelFeedback.reset(); },
     refreshLocks, selectedRuntime, refreshVersion: drawVersion, applyInstance,

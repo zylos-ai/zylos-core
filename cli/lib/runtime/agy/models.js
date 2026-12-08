@@ -14,6 +14,7 @@ export const env = Object.freeze({
   fromDotenvOrProcess: Object.freeze(['GEMINI_API_KEY', 'HTTPS_PROXY']),
   fixed: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }),
 });
+export const customModel = 'orchestrator-custom';
 const suffix = new RegExp(`^(.+)-(${efforts.join('|')})$`);
 const key = 'agy_session_model';
 const configFile = root => path.join(root, '.zylos/config.json');
@@ -32,11 +33,13 @@ export function observedModelId(label) {
 
 export function splitModel(id) {
   if (typeof id !== 'string' || !id) return { model: null, effort: null };
+  if (id.startsWith(customModel + ':')) return { model: id, effort: null };
   const match = suffix.exec(id);
   return { model: match?.[1] ?? id, effort: match?.[2] ?? null };
 }
 
 export function modelId(model, effort) {
+  if (model?.startsWith(customModel + ':')) return model;
   return effort && effort !== noEffort ? `${model}-${effort}` : model;
 }
 
