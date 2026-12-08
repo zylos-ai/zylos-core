@@ -10,6 +10,8 @@ import { createStore } from '../c4-v2-store.js';
 import { guardDatabase } from '../sqlite-schema.js';
 import * as schema from '../c4-schema.js';
 import { sendExternal } from '../c4-send-external.js';
+import { readComponentHook } from '../../../../cli/lib/component-hook-declarations.js';
+import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const packageRoot = path.resolve(scripts, '../../..');
@@ -34,11 +36,10 @@ function fixture(t, { installed = false } = {}) {
     const component = path.join(skillsDir, name);
     fs.mkdirSync(path.join(component, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(component, 'package.json'), '{"type":"module"}');
-    fs.writeFileSync(path.join(component, 'scripts', 'before-send.js'),
-      "import fs from 'node:fs'; let body=''; for await(const chunk of process.stdin) body+=chunk;\n" +
-      'fs.appendFileSync(' + JSON.stringify(hookMarker) + ", body+'\\n');\n" +
-      'process.stdout.write(\'{"version":1,"decision":"continue"}\');');
-    fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nc4:\n  before_send:\n    hook_id: outbound-check\n    entry: scripts/before-send.js\n    timeout_ms: 1000\n---\n');
+    if (name === 'chat') {
+      fs.writeFileSync(path.join(component, 'scripts', 'before-send.js'), '');
+      fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nc4:\n  before_send:\n    hook_id: outbound-check\n    entry: scripts/before-send.js\n    timeout_ms: 1000\n---\n');
+    }
     fs.writeFileSync(path.join(component, 'scripts', 'send.js'), "import fs from 'node:fs';\n" +
       'fs.appendFileSync(' + JSON.stringify(deliveryMarker) + ", JSON.stringify(process.argv.slice(2))+'\\n');");
     fs.writeFileSync(path.join(component, 'scripts', 'session-group.js'), "import fs from 'node:fs';\n" +
@@ -47,13 +48,18 @@ function fixture(t, { installed = false } = {}) {
     return component;
   }
   const component = installComponent('chat');
+  const declaration = readComponentHook('chat', 'before_send', skillsDir);
+  approveComponentHook(zylos, declaration, describeComponentHook(declaration).digest, ['chat:a', 'chat:b', 'origin']);
   const databasePath = path.join(zylos, 'comm-bridge', 'c4.db');
   const db = new Database(databasePath);
   guardDatabase(db, schema); db.pragma('journal_mode=WAL');
   const store = createStore(db, { readSessionMode: () => ({ mode: 'multi' }), validateComponent: name => ['chat', 'dashboard'].includes(name) && fs.existsSync(path.join(skillsDir, name)) });
   const api = { ...store, getDb: () => db };
   t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const options = { api, skillsDir, env };
+  const options = { api, skillsDir, env, runHook: async ({ input }) => {
+    fs.appendFileSync(hookMarker, input + '\n');
+    return { exitCode: 0, stdout: '{"version":1,"decision":"continue"}' };
+  } };
   const seed = (endpoint, groupName) => store.insertConversation('in', 'chat', endpoint, 'incoming', { groupName });
   const count = table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n;
   const snapshot = ({ bindings = true } = {}) => JSON.stringify(Object.fromEntries(

@@ -82,6 +82,11 @@ try {
 const CORE_SERVICE_NAMES = new Set([
   'scheduler', 'web-console', 'c4-dispatcher', 'activity-monitor', 'sandbox-gateway', 'caddy', 'zylos-dashboard',
 ]);
+// PM2 filters inherited environment before applying the app's explicit env.
+const SENSITIVE_COMPONENT_ENV = [
+  'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+  'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+];
 
 // Parse SKILL.md YAML frontmatter service block.
 // Returns { name, entry } or null if no service declared.
@@ -171,7 +176,11 @@ function loadComponentServices() {
                 continue;
               }
               // Copy app to avoid mutating the require() cached object
-              const safeApp = { ...app, env: { ...app.env, PATH: ENHANCED_PATH } };
+              const safeApp = {
+                ...app,
+                filter_env: [...new Set([...[app.filter_env].flat().filter(key => typeof key === 'string'), ...SENSITIVE_COMPONENT_ENV])],
+                env: { ...app.env, PATH: ENHANCED_PATH },
+              };
               usedNames.add(safeApp.name);
               apps.push(safeApp);
             }
@@ -208,7 +217,7 @@ function loadComponentServices() {
             })],
             cwd: ZYLOS_DIR,
             kill_timeout: 15000,
-          } : { script: service.entry, cwd: skillDir }),
+          } : { script: service.entry, cwd: skillDir, filter_env: SENSITIVE_COMPONENT_ENV }),
           env: {
             PATH: ENHANCED_PATH,
             NODE_ENV: 'production',

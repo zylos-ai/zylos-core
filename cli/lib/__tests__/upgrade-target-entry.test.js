@@ -64,6 +64,30 @@ test('source inspection checks snapshot safety in both modes and preflights live
   assert.equal(preflights, 1);
 });
 
+test('source inspection applies the migration space requirement from the version probe', t => {
+  const input = fixture(t);
+  const database = path.join(input.zylosDir, 'comm-bridge', 'c4.db');
+  fs.mkdirSync(path.dirname(database));
+  fs.writeFileSync(database, Buffer.alloc(16));
+  const reserve = 64n * 1024n * 1024n;
+  const available = reserve + 22n;
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: available, bsize: 1n }));
+
+  let needsMigration = false;
+  const deps = {
+    maintenance: {validateSupportedGlobalLayout() {}},
+    probe: () => ({databases: [{}, {}], needsMigration}),
+    preflight: () => assert.fail('Insufficient space must stop inspection before the migration preflight'),
+  };
+
+  assert.equal(inspectUpgradeSource(input, deps).databaseMode, 'unchanged');
+  needsMigration = true;
+  assert.throws(
+    () => inspectUpgradeSource(input, deps),
+    new RegExp(`Insufficient database snapshot space: required ${reserve + 24n} bytes, available ${available} bytes`),
+  );
+});
+
 test('protected entry saves original package before code, stops, snapshot and installation', async t => {
   const input = fixture(t), f = pipeline(input);
   const result = await runUpgradeEntry(input, f.deps);

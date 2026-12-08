@@ -779,6 +779,8 @@ export function validateHookInput(value) {
 export function validateHookOutput(value) {
   if (!object(value) || value.version !== 1) return false;
   if (value.decision === 'continue') return keys(value, ['version', 'decision']);
+  if (value.decision === 'rewrite') return keys(value, ['version', 'decision', 'content']) &&
+    typeof value.content === 'string' && value.content.length > 0;
   return value.decision === 'abort' && keys(value, ['version', 'decision', 'message']) && typeof value.message === 'string';
 }
 function sqliteId(value) {

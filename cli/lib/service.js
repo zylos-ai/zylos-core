@@ -4,9 +4,8 @@
 
 import { ZYLOS_DIR } from './config.js';
 import { componentSandboxSelected } from './sandbox/component-command.js';
-import { getCoreEcosystemPath, restartFromEcosystem } from './pm2.js';
+import { componentPm2Environment, deletePm2Process, getCoreEcosystemPath, restartFromEcosystem } from './pm2.js';
 import { savePm2ProcessList } from './pm2-save.js';
-import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -39,12 +38,7 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
       restartFromEcosystem([serviceName], { ecosystemPath: getCoreEcosystemPath(), replace: true, save: true });
       return { success: true };
     }
-    // Stop existing service if running (ignore errors)
-    try {
-      execSync(`pm2 delete "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
-    } catch {
-      // Not running — fine
-    }
+    deletePm2Process(serviceName);
 
     // Start service — prefer ecosystem.config.cjs if available
     const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
@@ -52,13 +46,13 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
       execSync(`pm2 start "${ecosystemPath}"`, {
         stdio: 'pipe',
         timeout: 30000,
-        env: systemSendEnvironment(),
+        env: componentPm2Environment(),
       });
     } else {
       execSync(`pm2 start "${scriptPath}" --name "${serviceName}"`, {
         stdio: 'pipe',
         timeout: 30000,
-        env: systemSendEnvironment(),
+        env: componentPm2Environment(),
       });
     }
 

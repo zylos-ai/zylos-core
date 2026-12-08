@@ -11,7 +11,7 @@ import path from 'node:path';
 import { ZYLOS_DIR, SKILLS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { commandExists } from '../lib/shell-utils.js';
-import { getCoreEcosystemPath, restartFromEcosystem, restartManagedProcess } from '../lib/pm2.js';
+import { deletePm2Process, filteredComponentServices, getCoreEcosystemPath, restartFromEcosystem, restartManagedProcess } from '../lib/pm2.js';
 import { alertTargetNotice, formatAlertTargetNotice } from '../lib/alert-target-notice.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 
@@ -195,6 +195,8 @@ export function startServices() {
   const ecosystemPath = getCoreEcosystemPath();
   if (fs.existsSync(ecosystemPath)) {
     try {
+      // PM2 merges the old environment when an ecosystem app already exists.
+      for (const name of filteredComponentServices(ecosystemPath)) deletePm2Process(name);
       execSync(`pm2 start "${ecosystemPath}"`, { stdio: 'pipe', env: systemSendEnvironment() });
       savePm2ProcessList({save: () => execSync('pm2 save 2>/dev/null', { stdio: 'pipe' })});
       console.log(`  ${success('Started services from ecosystem.config.cjs')}`);

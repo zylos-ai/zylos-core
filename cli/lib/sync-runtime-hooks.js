@@ -74,8 +74,8 @@ export function commandHook(relativePath, options = {}, zylosDir = ZYLOS_DIR) {
  * One SessionStart hook command per injection shard (plus the two
  * side-effect steps), all running the orchestrator script with distinct
  * `--shard` args. Chain membership and order come from the shard registry:
- * Five core shards followed by any component shards declared under
- * ~/zylos/.zylos/shards.d/.
+ * Core shards, any legacy shards declared under ~/zylos/.zylos/shards.d/,
+ * then the shard for hooks declared in component manifests.
  */
 export function desiredSessionStartHooks({
   zylosDir = ZYLOS_DIR,

@@ -6,7 +6,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
  */
 
 import { componentNodeCommand, componentSandboxSelected } from './sandbox/component-command.js';
-import { getCoreEcosystemPath } from './pm2.js';
+import { componentPm2Environment, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath } from './pm2.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -26,7 +26,6 @@ import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
-import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { resolvePm2Home } from './pm2-logrotate.js';
 
@@ -441,18 +440,33 @@ function runPm2Save(args = ['save']) {
 // process is deleted and started again: `pm2 start --only` keeps an existing
 // process's old script and cwd. PM2 exits 0 when --only matches no app, so the
 // process list is checked afterwards. Saving is left to the caller.
-function startComponentService(serviceName, ecosystemPath, deps = {}) {
+function startComponentService(ctx, service, deps = {}) {
+  const serviceName = service?.name || `zylos-${ctx.component}`;
+  const sandboxed = componentSandboxSelected(ZYLOS_DIR, ctx.component);
+  const componentEcosystem = path.join(ctx.skillDir, 'ecosystem.config.cjs');
+  const coreEcosystem = getCoreEcosystemPath();
   const exec = deps.execSync ?? execSync;
   const exists = deps.existsSync ?? fs.existsSync;
-  if (!exists(ecosystemPath)) {
+  const { deletePm2Process, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  if (sandboxed) {
+    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+  } else if (exists(componentEcosystem)) {
+    restartFromEcosystem([serviceName], {
+      ecosystemPath: componentEcosystem, replace: true, env: componentPm2Environment(),
+    });
+  } else if (filteredComponentServices(coreEcosystem).includes(serviceName)) {
+    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+  } else if (service?.entry) {
+    const script = path.resolve(ctx.skillDir, service.entry);
+    if (!exists(script)) throw new Error('Component service entry not found');
+    deletePm2Process(serviceName);
+    const execFile = deps.execFileSync ?? execFileSync;
+    execFile('pm2', ['start', script, '--name', serviceName], {
+      stdio: 'pipe', env: componentPm2Environment(), cwd: ctx.skillDir,
+    });
+  } else {
+    // Older service declarations lack an entry and rely on a saved PM2 definition.
     exec(`pm2 restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
-    return;
-  }
-  try { exec(`pm2 delete "${serviceName}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
-  exec(`pm2 start "${ecosystemPath}" --only "${serviceName}" --update-env 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
-  const processes = JSON.parse(exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' }));
-  if (!processes.some(service => service.name === serviceName)) {
-    throw new Error(`PM2 did not create ${serviceName} from ${path.basename(ecosystemPath)}`);
   }
 }
 
@@ -844,12 +858,12 @@ export function step8_startService(ctx, deps = {}) {
   }
 
   const parsed = parseSkillMd(ctx.skillDir);
-  const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
+  const service = parsed?.frontmatter?.lifecycle?.service;
+  const serviceName = service?.name || `zylos-${ctx.component}`;
   ctx.serviceRestartAttempt = serviceName;
 
   try {
-    startComponentService(serviceName, componentSandboxSelected(ZYLOS_DIR, ctx.component)
-        ? getCoreEcosystemPath() : path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+    startComponentService(ctx, service, deps);
     ctx.serviceStarted = serviceName;
     return { step: 8, name: 'start_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
   } catch (err) {
@@ -932,12 +946,10 @@ export function rollback(ctx, deps = {}) {
   // Restart service if it was running
   if (ctx.serviceWasRunning) {
     const parsed = parseSkillMd(ctx.skillDir);
-    const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
     try {
       // Recreating the process drops the definition step 8 loaded from the new
       // version. Saving keeps the recreated process across `pm2 resurrect`.
-      startComponentService(serviceName, componentSandboxSelected(ZYLOS_DIR, ctx.component)
-        ? getCoreEcosystemPath() : path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+      startComponentService(ctx, parsed?.frontmatter?.lifecycle?.service, deps);
       savePm2ProcessList({ save: () => runPm2Save() });
       results.push({ action: 'restart_service', success: true });
     } catch (err) {

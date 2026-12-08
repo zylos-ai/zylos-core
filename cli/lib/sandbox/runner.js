@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,18 +19,44 @@ import { prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, so
 
 const runner = fileURLToPath(import.meta.url);
 
+export function componentHookProcess(root, { component, directory, entry, sourceTreeSha256, legacy }) {
+  assertComponentAdmission(root, component);
+  let profile;
+  try {
+    profile = readComponentProfile(root, component);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!profile?.enabled) {
+    const args = [fileURLToPath(new URL('./hook-entry.mjs', import.meta.url)), sourceTreeSha256, entry];
+    if (legacy) args.push('legacy');
+    return {
+      command: process.execPath,
+      args,
+      cwd: directory,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: os.homedir(), ZYLOS_DIR: root },
+    };
+  }
+  return {
+    command: process.execPath,
+    args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, sourceTreeSha256, legacy: Boolean(legacy) } })],
+    env: { ZYLOS_DIR: root },
+    sandboxed: true,
+  };
+}
+
 function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, opId, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
-function projectedEnvironment(root, profile, staging) {
+function projectedEnvironment(root, profile, { staging, hook }) {
   const env = Object.create(null);
-  if (!staging && profile.env.allowNames.length) {
+  if (!staging && !hook && profile.env.allowNames.length) {
     const file = readEnvFile(path.join(root, '.env'));
     for (const key of profile.env.allowNames) {
       const value = file.get(key) ?? process.env[key];
@@ -117,7 +144,7 @@ export function waitForSandboxChild(child) {
   });
 }
 
-export async function runComponentSandbox({ root, name, id, staging, opId, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -142,6 +169,11 @@ export async function runComponentSandbox({ root, name, id, staging, opId, comma
     if (!staging) assertComponentAdmission(root, name, opId, { id });
     const support = probe();
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
+    if (hook) {
+      command = '/zylos/runtime/bin/node';
+      args = ['/zylos/hook-entry.mjs', hook.sourceTreeSha256, hook.entry];
+      if (hook.legacy) args.push('legacy');
+    }
     if (staging && command === undefined) {
       command = 'npm';
       args = ['install'];
@@ -164,8 +196,8 @@ export async function runComponentSandbox({ root, name, id, staging, opId, comma
       if (!staging && !profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
       const socketDir = prepareSandboxSocketDir(root, id);
       try {
-        const mounts = componentMountArgs(root, profile, socketDir, { staging });
-        const env = projectedEnvironment(root, profile, staging);
+        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook });
+        const env = projectedEnvironment(root, profile, { staging, hook });
         const admitted = {
           id, state: 'admitted', kind: 'component', target: 'component:' + name,
           bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
@@ -258,7 +290,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, comma
       try { writeSandboxRun(root, record); }
       catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
     }
-    try { await alert(message); }
+    try { if (!hook) await alert(message); }
     catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
     throw error;
   } finally {

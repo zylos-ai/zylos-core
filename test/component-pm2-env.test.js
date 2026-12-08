@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+test('Core filters host component apps and preserves explicitly configured environment', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-pm2-env-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const generated = path.join(root, 'generated');
+  const custom = path.join(root, 'custom');
+  for (const dir of [generated, custom, path.join(root, '.zylos')]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(root, '.zylos', 'components.json'), JSON.stringify({
+    generated: { skillDir: generated }, custom: { skillDir: custom },
+  }));
+  fs.writeFileSync(path.join(generated, 'SKILL.md'),
+    '---\nlifecycle:\n  service:\n    name: generated\n    entry: service.js\n---\n');
+  fs.writeFileSync(path.join(custom, 'ecosystem.config.cjs'), `
+    module.exports = { apps: [{
+      name: 'custom', script: 'service.js',
+      env: { ANTHROPIC_BASE_URL: 'configured', GH_TOKEN: 'configured', COMPONENT_SETTING: 'enabled' },
+      filter_env: ['COMPONENT_PRIVATE_'],
+    }] };
+  `);
+
+  const patterns = [
+    'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+    'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+  ];
+  const keys = [
+    'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_SESSION_ID',
+    'CLAUDECODE', 'ANTIGRAVITY_CSRF_TOKEN', 'GH_TOKEN', 'SSH_AUTH_SOCK',
+  ];
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { createRequire } from 'node:module';
+    import { filteredComponentServices } from './cli/lib/pm2.js';
+    const require = createRequire(import.meta.url);
+    const config = require.resolve('./templates/pm2/ecosystem.config.cjs');
+    const filtered = filteredComponentServices(config);
+    const apps = require(config).apps.filter(app => app.name === 'custom' || app.name === 'generated');
+    process.stdout.write(JSON.stringify({ filtered, apps }));
+  `], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, ZYLOS_DIR: root, ...Object.fromEntries(keys.map(key => [key, 'inherited'])) },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const { filtered, apps } = JSON.parse(output);
+  assert.deepEqual(filtered.sort(), ['custom', 'generated']);
+  const generatedApp = apps.find(app => app.name === 'generated');
+  const customApp = apps.find(app => app.name === 'custom');
+  assert.deepEqual(generatedApp.filter_env, patterns);
+  assert.deepEqual(customApp.filter_env, ['COMPONENT_PRIVATE_', ...patterns]);
+  for (const key of keys) assert.equal(Object.hasOwn(generatedApp.env, key), false);
+  assert.equal(customApp.env.ANTHROPIC_BASE_URL, 'configured');
+  assert.equal(customApp.env.GH_TOKEN, 'configured');
+  assert.equal(customApp.env.COMPONENT_SETTING, 'enabled');
+});

@@ -64,7 +64,7 @@ function fakeResolver(chain) {
 }
 
 describe('shard-registry chain', () => {
-  it('builds the five core shards in the agreed order', () => {
+  it('places component hook context after the core shards', () => {
     const { chain } = buildChain({ zylosDir: makeTmpdir() });
     assert.deepEqual(
       chain.map(s => [s.name, s.chainIndex]),
@@ -74,6 +74,7 @@ describe('shard-registry chain', () => {
         ['references', 2],
         ['c4-conversations', 3],
         ['onboarding', 4],
+        ['component-hooks', 5],
       ]
     );
     assert.ok(chain.every(s => s.budget.maxChars === DEFAULT_SHARD_BUDGET.maxChars));
@@ -91,7 +92,7 @@ describe('shard-registry chain', () => {
     assert.deepEqual(declarations, []);
     assert.equal(warnings.length, 4);
     const { chain } = buildChain({ zylosDir });
-    assert.equal(chain.length, CORE_SHARDS.length);
+    assert.equal(chain.length, CORE_SHARDS.length + 1);
   });
 
 });

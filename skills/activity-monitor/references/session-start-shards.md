@@ -1,4 +1,10 @@
-# Session-start context for components (shards.d)
+# Session-start context for components
+
+Declare new session-start hooks in SKILL.md using the
+[component hook contract](../../../docs/component-hooks.md). Core still reads
+existing `shards.d` declarations as described below. The owner must approve
+each legacy emitter before it runs. The execution environment follows the
+component's sandbox profile.
 
 Keep startup context fast and local:
 
@@ -46,13 +52,12 @@ Install the emitter with your component under
 | `budget` | Optional output limits; defaults are 10,000 characters and 2,200 estimated tokens. Choose positive integer values at or below both defaults. Larger values are clamped, not a way to increase the caps. This field controls output size, not time. |
 
 The emitter module must export `emit(payload)` or a default function. It receives
-that runtime hook's JSON payload and returns text (or a promise of text); null or
+the normalized SessionStart context and returns text (or a promise of text). Null or
 undefined means an empty body. Return context rather than printing it yourself:
 Core adds the numbered header, applies the output budget, and writes stdout.
 Use stderr for diagnostics.
 
-Path validation checks resolved path strings, not symlink targets; do not use
-symlinks to place emitter code outside `.claude`.
+Place the emitter in the component's canonical skill source directory.
 Invalid or duplicate declarations are skipped. After successful synchronization,
 check that the generated runtime hooks (`.claude/settings.json` for Claude,
 `.codex/hooks.json` for Codex, beneath `ZYLOS_DIR`) contain `--shard <name>`;
@@ -70,8 +75,8 @@ the caps; the budget is not a target size.
 The component owns its declaration. Create or update only its file from an
 idempotent `post-install`/`post-upgrade` hook; remove that file in `pre-uninstall`
 while the component code is still available. After each change, run the installed
-Core's hook synchronizer. `zylos add` and component uninstall do not automatically
-register or remove a component's shard declaration for it.
+Core's hook synchronizer. Core also removes the component's shard declarations
+and approvals during uninstall.
 
 When switching from a legacy SessionStart hook to a shard, the component must
 remove its own legacy command in `post-upgrade` from **both** runtime files:

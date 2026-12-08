@@ -102,7 +102,7 @@ describe('Codex core hook installer', () => {
     // one contiguous group in chain order.
     assert.deepEqual(
       coreGroup.hooks.map(h => h.command.match(/--shard (\S+)$/)?.[1]),
-      ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'fg', 'start-prompt']
+      ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'component-hooks', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
       assert.equal(hook.timeout, 25);

@@ -13,7 +13,7 @@ function localDirectory(root, ...parts) {
   return dir;
 }
 
-export function componentMountArgs(root, profile, socketDir, { staging, node = process.execPath } = {}) {
+export function componentMountArgs(root, profile, socketDir, { staging, hook, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
@@ -56,6 +56,11 @@ export function componentMountArgs(root, profile, socketDir, { staging, node = p
     '--symlink', '/zylos/component', '/zylos/.claude/skills/' + profile.name,
     '--symlink', '/zylos/data', '/zylos/components/' + profile.name,
     '--chdir', '/zylos/component', '--setenv', 'HOME', '/home/component');
+  if (hook) {
+    for (const file of ['hook-entry.mjs', 'source-tree.mjs']) {
+      args.push('--ro-bind', fileURLToPath(new URL(file, import.meta.url)), '/zylos/' + file);
+    }
+  }
   if (profile.mount.persistentHome) {
     const home = path.join(data, 'sandbox-home');
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -71,6 +76,9 @@ export function componentMountArgs(root, profile, socketDir, { staging, node = p
       const canonical = fs.realpathSync(mount);
       validateMountPath(canonical, { root: fs.realpathSync(root) });
       if (canonical !== mount) throw new Error('Sandbox mount must be canonical: ' + mount);
+      if (hook && flag === '--bind' && (mount === code || code.startsWith(mount + '/') || mount.startsWith(code + '/'))) {
+        throw new Error('Writable hook mount overlaps component source: ' + mount);
+      }
       // Preserve the runner's mounts and keep host kernel filesystems outside
       // the sandbox. Profile validation itself only reserves the control plane.
       const runtimePaths = ['/zylos', '/proc', '/sys', '/dev', '/tmp', '/home/component',

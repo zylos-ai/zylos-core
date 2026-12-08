@@ -242,6 +242,8 @@ test('protected upgrade journals database steps and retires old snapshots after 
   const f = fixture(t, {prepareAtEntry:true});
   const old = createCoreDbSnapshot({zylosDir:f.root,transactionId:'old'});
   const damaged = createCoreDbSnapshot({zylosDir:f.root,transactionId:'damaged'});
+  const unrelated = path.join(f.root, '.backup/db/unrelated');
+  fs.mkdirSync(unrelated);
   const journal = f.m.read(path.join(f.dir,'journal.json'));
   let time=0;
   const now = () => time += 10;
@@ -265,8 +267,7 @@ test('protected upgrade journals database steps and retires old snapshots after 
     assert.ok(f.calls.includes('start'));
     assert.equal(fs.existsSync(backupFile(old)),true);
     assert.equal(fs.existsSync(backupFile(damaged)),true);
-    // Damage a same-size file only after the services have started. An earlier
-    // verification would have accepted it and made it eligible for deletion.
+    // Change one byte after the services start so the old snapshot no longer matches its digest.
     const file=backupFile(damaged);
     const fd=fs.openSync(file,'r+');
     try { fs.writeSync(fd,Buffer.from([0]),0,1,0); }
@@ -275,9 +276,11 @@ test('protected upgrade journals database steps and retires old snapshots after 
   }});
   assert.equal(result.success,true,JSON.stringify(result));
   assert.equal(fs.existsSync(old.dbBackupDir),false);
-  assert.equal(fs.existsSync(backupFile(damaged)),true);
-  assert.ok(result.warnings.some(warning=>/Retained .*damaged.*hash mismatch/.test(warning)));
+  assert.equal(fs.existsSync(damaged.dbBackupDir),false);
+  assert.equal(fs.existsSync(unrelated),true);
   const saved=f.load();
+  const currentManifest=JSON.parse(fs.readFileSync(path.join(saved.dbBackupDir,'manifest.json'),'utf8'));
+  assert.equal(currentManifest.id,saved.transactionId);
   assert.deepEqual(saved.runtimeWarnings,result.warnings);
   const timings = saved.stepTimings;
   const ordered = ['rehearsal','backup','verify_new_backup','original_database_check','installation','migration','post_migration_check','verify_old_backups'];
@@ -285,7 +288,7 @@ test('protected upgrade journals database steps and retires old snapshots after 
     const timing=timings[name];
     assert.equal(Date.parse(timing.startedAt),(2*index+1)*10,name);
     assert.equal(Date.parse(timing.finishedAt),(2*index+2)*10,name);
-    if(name==='installation') continue;
+    if(name==='installation' || name==='verify_old_backups') continue;
     assert.ok(timing.databases.length>0,name);
     for(const database of timing.databases) {
       assert.equal(typeof database.source,'string',name);
@@ -294,8 +297,8 @@ test('protected upgrade journals database steps and retires old snapshots after 
     }
   }
   assert.deepEqual(timings.rehearsal.databases.map(({source,durationMs})=>[source,durationMs]),[[c4,7],['scheduler/scheduler.db',7]]);
-  assert.equal(timings.verify_new_backup.databases.find(row=>row.source===c4).bytes,fs.statSync(backupFile(damaged)).size);
-  assert.ok(timings.verify_old_backups.databases.some(row=>row.snapshotId==='damaged' && row.source===c4));
+  assert.equal(timings.verify_new_backup.databases.find(row=>row.source===c4).bytes,fs.statSync(backupFile({dbBackupDir:saved.dbBackupDir,manifest:currentManifest})).size);
+  assert.equal(timings.verify_old_backups.databases.length,0);
 });
 
 // Same-version upgrade: the installed package is its own target and the only

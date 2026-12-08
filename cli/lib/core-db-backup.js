@@ -79,7 +79,7 @@ export function probeCoreDbSnapshotSync(zylosDir) {
   }
 }
 // Check snapshot safety before stopping any service in either upgrade mode.
-export function checkCoreDbSnapshotDestination(zylosDir) {
+export function checkCoreDbSnapshotDestination(zylosDir, {needsMigration, statfs = fs.statfsSync} = {}) {
   let destination = zylosDir;
   for (const relative of ['.backup', '.backup/db']) {
     const file = path.join(zylosDir, relative);
@@ -89,6 +89,32 @@ export function checkCoreDbSnapshotDestination(zylosDir) {
       destination = file;
     }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  let sourceBytes = 0n;
+  for (const {source} of CORE_DATABASES) {
+    for (const relative of [source, source + '-wal']) {
+      try {
+        sourceBytes += fs.statSync(path.join(zylosDir, relative), {bigint:true}).size;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+  // Use integer quarters to round the 1.25x or 1.5x requirement up to a byte.
+  const quarters = needsMigration ? 6n : 5n;
+  const required = (sourceBytes * quarters + 3n) / 4n + 64n * 1024n * 1024n;
+  let available;
+  try {
+    const {bavail, bsize} = statfs(destination, {bigint:true});
+    if (typeof bavail !== 'bigint' || bavail < 0n || typeof bsize !== 'bigint' || bsize <= 0n) {
+      throw Error('Invalid filesystem space statistics');
+    }
+    available = bavail * bsize;
+  } catch (error) {
+    throw new Error(`Cannot check database snapshot space: required ${required} bytes, available unknown (${error?.message ?? String(error)}); installation was not started.`, {cause:error});
+  }
+  if (available < required) {
+    throw new Error(`Insufficient database snapshot space: required ${required} bytes, available ${available} bytes; installation was not started.`);
   }
   probeCoreDbSnapshotSync(zylosDir);
   if (destination !== zylosDir) probeCoreDbSnapshotSync(destination);
@@ -213,25 +239,21 @@ export function createCoreDbSnapshot({zylosDir,transactionId,fromVersion,toVersi
 export function retirePreviousCoreDbSnapshots({zylosDir,manifest}) {
   const root=path.join(fs.realpathSync(zylosDir),'.backup','db');
   if(fs.realpathSync(root)!==root) throw Error(`Unsafe database snapshot cleanup directory: ${root}`);
-  const warnings=[], databaseTimings=[];
+  const warnings=[];
+  const currentCreatedAt=Date.parse(manifest.createdAt);
   for(const entry of fs.readdirSync(root,{withFileTypes:true})) {
     if(!entry.isDirectory()||entry.name===manifest.id||entry.name.startsWith('.')) continue;
     const oldDir=path.join(root,entry.name);
     if(!fs.existsSync(path.join(oldDir,'manifest.json'))) continue;
-    const recordTimings=result=>{
-      for(const timing of result?.databaseTimings || []) databaseTimings.push({...timing,snapshotId:entry.name});
-    };
     try {
       const old=JSON.parse(fs.readFileSync(path.join(oldDir,'manifest.json'),'utf8'));
-      if(!validComplete(old)||old.id!==entry.name||!Number.isFinite(Date.parse(old.createdAt))||Date.parse(old.createdAt)>Date.parse(manifest.createdAt)) continue;
-      recordTimings(runCoreDbWorker({action:'verify',zylosDir,dbBackupDir:oldDir,manifest:old,reportTimings:true}));
+      if(!validComplete(old)||old.id!==entry.name||!(Date.parse(old.createdAt)<=currentCreatedAt)) continue;
       removeOwnedTree(root,oldDir);syncDir(root);
     }catch(error){
-      recordTimings(error);
       warnings.push(`Retained ${oldDir}: ${error.message}`);
     }
   }
-  return {warnings,databaseTimings};
+  return {warnings,databaseTimings:[]};
 }
 // Freeze the native driver and its runtime dependency closure before npm changes.
 export function prepareRecoveryDependencies(transactionDir,zylosDir) {

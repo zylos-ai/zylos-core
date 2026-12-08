@@ -10,6 +10,7 @@ import { safeEntryId } from './c4-entry-id.js';
 import { queryComponentSessionGroup, fixedAddressSessionGroup } from './c4-component-session-group.js';
 import { assertOutboundSession, isNativeSingle, originReplyAllowed, readConfiguredSessionMode } from './c4-outbound-session.js';
 import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.js';
+import { composeSessionGroup } from './c4-session-group.js';
 
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
@@ -55,7 +56,8 @@ export function assertEndpointPassable(endpoint, id) {
   }
 }
 
-export async function sendExternal(request, message, { api, skillsDir, env = process.env, readSessionMode = readConfiguredSessionMode, spawnSender = spawn } = {}) {
+export async function sendExternal(request, message, { api, skillsDir, env = process.env,
+  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn } = {}) {
   const { channel, endpoint } = request;
   if (typeof channel !== 'string' || !channel || channel.includes('..') || /[/\\\0]/.test(channel)) {
     throw sendError('INVALID_ARGS', 'Invalid channel');
@@ -109,8 +111,18 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
   }
   checkAdmission();
   const stdinDelivery = readChannelHookMetadata(channel, { skillsDir })?.delivery === 'stdin';
-  try { await runBeforeSendHook({ ...request, ...route }, message, { skillsDir, env }); }
-  catch (error) { if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked(); throw error; }
+  const hookGroup = senderGroup ?? (single ? 'origin' : fixed || composeSessionGroup(channel, groupName));
+  let hook;
+  try {
+    hook = await runBeforeSendHook({ ...request, ...route }, message, {
+      skillsDir, env, group: hookGroup, bundledDashboard: channel === 'dashboard', run: runHook,
+    });
+  } catch (error) {
+    if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked();
+    throw error;
+  }
+  checkAdmission();
+  message = hook?.content ?? message;
   const record = api.insertConversation('out', channel, endpoint, message,
     { status: 'delivered', ...route, ...(recordGroup ? { recordGroup } : {}), sessionId: senderSessionId(env),
       ...(env.ZYLOS_SYSTEM_SEND === '1' ? { deliveryAction: 'system_notice' } : {}) });
