@@ -35,6 +35,7 @@ const CORE_SHARD_SEQUENCE = [
   'references',
   'c4-conversations',
   'onboarding',
+  'component-hooks',
   'fg',
   'start-prompt',
 ];
