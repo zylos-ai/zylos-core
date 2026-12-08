@@ -3,7 +3,7 @@ import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owne
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parse as parseDotenv } from 'dotenv';
 import { buildCleanEnv, buildCompatEnv, loadRuntimeEnvManifest } from './tmux-env.js';
@@ -87,15 +87,23 @@ export function writeSessionLaunchScript({command,args,env,root,multi}) {
   }};
 }
 export function runtimeHelp(command, env = process.env) {
-  try { return execFileSync(command,['--help'],{env,encoding:'utf8',timeout:10000,killSignal:'SIGKILL',stdio:'pipe'}); }
-  catch (e) { throw adapterError('LAUNCH_FAILED', 'Runtime capability query failed', e.code === 'ETIMEDOUT' ? 'timeout':'error'); }
+  try {
+    const { stdout, stderr, status, error } = spawnSync(command, ['--help'], {
+      env, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL', stdio: 'pipe',
+    });
+    if (error) throw error;
+    if (status !== 0) throw new Error('Runtime capability query exited unsuccessfully');
+    return [stdout, stderr].filter(Boolean).join('\n');
+  } catch (error) {
+    throw adapterError('LAUNCH_FAILED', 'Runtime capability query failed', error.code === 'ETIMEDOUT' ? 'timeout' : 'error');
+  }
 }
 export async function runtimeHelpAsync(command, env = process.env, { timeoutMs = 10000 } = {}) {
   try {
-    const { stdout } = await promisify(execFile)(command, ['--help'], {
+    const { stdout, stderr } = await promisify(execFile)(command, ['--help'], {
       env, encoding:'utf8', timeout:timeoutMs, killSignal:'SIGKILL',
     });
-    return stdout;
+    return [stdout, stderr].filter(Boolean).join('\n');
   } catch (error) {
     throw adapterError('LAUNCH_FAILED', 'Runtime capability query failed', error.killed ? 'timeout' : 'error');
   }
