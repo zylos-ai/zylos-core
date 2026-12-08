@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const repair = {
+  NODE_VERSION_UNSUPPORTED: 'Upgrade Node.js to 22.21.0 or later in the 22.x series, or to 24.5.0 or later.',
   BWRAP_NOT_FOUND: 'sudo apt-get update && sudo apt-get install -y bubblewrap',
   APPARMOR_BLOCKED: [
     "sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'",
@@ -44,10 +45,19 @@ export const systemMountArgs = [
 ];
 
 export function probeSandboxSupport({
-  platform = process.platform, find = findBwrap, read = readSetting, spawn = spawnSync,
+  platform = process.platform, nodeVersion = process.versions.node, find = findBwrap, read = readSetting, spawn = spawnSync,
 } = {}) {
   const failure = (code, detail = {}) => ({ ok: false, code, repair: repair[code] ?? null, ...detail });
   if (platform !== 'linux') return failure('UNKNOWN', { stderr: 'Component sandboxing requires Linux.', exitCode: null });
+  const version = /^v?(\d+)\.(\d+)\.\d+$/.exec(nodeVersion);
+  const major = Number(version?.[1]);
+  const minor = Number(version?.[2]);
+  if (!(major === 22 && minor >= 21 || major === 24 && minor >= 5 || major >= 25)) {
+    return failure('NODE_VERSION_UNSUPPORTED', {
+      stderr: 'Component sandbox networking requires a Node.js version with native proxy support. ' + repair.NODE_VERSION_UNSUPPORTED,
+      exitCode: null,
+    });
+  }
   const executable = find();
   if (!executable) return failure('BWRAP_NOT_FOUND');
   if (read('/proc/sys/kernel/unprivileged_userns_clone') === '0' ||

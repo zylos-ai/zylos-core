@@ -57,7 +57,8 @@ export function isNormalizedPath(value) {
     !value.split('/').some(part => part === '.' || part === '..');
 }
 
-export const validDomain = value => isText(value) && DOMAIN.test(value);
+const isDomainPattern = value => isText(value) && DOMAIN.test(value);
+export const validDomain = value => value === '*' || isDomainPattern(value);
 export const validEnvName = value => isText(value) && ENV_NAME.test(value);
 export const validIdentifier = value => isText(value) && IDENTIFIER.test(value);
 export const validAction = value => isText(value) && ACTION.test(value);
@@ -199,7 +200,7 @@ export function requestedGrants(sandbox, name) {
   if (!isPlain(sandbox)) return out;
   const strings = (value, check) => (Array.isArray(value) ? [...new Set(value.filter(check))] : []);
   out.env = strings(sandbox.env, validEnvName);
-  out.domains = strings(sandbox.domains, validDomain).map(domain => domain.toLowerCase());
+  out.domains = strings(sandbox.domains, isDomainPattern).map(domain => domain.toLowerCase());
   out.publicWeb = sandbox.public_web === true;
   for (const entry of Array.isArray(sandbox.dashboard_api) ? sandbox.dashboard_api : []) {
     const raw = typeof entry === 'string' ? { action: entry } : entry;
@@ -252,7 +253,7 @@ export function deniedGrant(entry, name) {
   const target = String(entry?.target ?? '').trim();
   if (entry?.action === 'network.connect') {
     const host = target.toLowerCase();
-    return validDomain(host) && !host.startsWith('*.') ? { field: 'network.allowDomains', value: host } : null;
+    return isDomainPattern(host) && !host.startsWith('*.') ? { field: 'network.allowDomains', value: host } : null;
   }
   if (entry?.action === 'dashboard.api') {
     const action = dashboardApiRoute(target);

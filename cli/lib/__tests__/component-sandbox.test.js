@@ -8,7 +8,8 @@ import test from 'node:test';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
-import { waitForSandboxChild } from '../sandbox/runner.js';
+import { allows, deniedGrant } from '../sandbox/policy.js';
+import { projectedEnvironment, waitForSandboxChild } from '../sandbox/runner.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
@@ -29,6 +30,39 @@ test('sandbox probe returns actionable codes and preserves unknown diagnostics',
   assert.doesNotMatch(apparmor.repair, /sysctl/);
   assert.deepEqual(probeSandboxSupport({ platform: 'linux', find, read: () => null, spawn: blocked }),
     { ok: false, code: 'UNKNOWN', repair: null, exitCode: 1, stderr: blocked().stderr });
+});
+
+test('sandbox probe accepts only Node release lines with native proxy support', () => {
+  const probe = (nodeVersion, find) => probeSandboxSupport({
+    platform: 'linux', nodeVersion, find, read: () => null, spawn: () => ({ status: 0 }),
+  });
+  for (const version of ['20.20.0', '22.20.9', '23.11.0', '24.4.0']) {
+    const result = probe(version, assert.fail);
+    assert.equal(result.ok, false, version);
+    assert.equal(result.code, 'NODE_VERSION_UNSUPPORTED', version);
+    assert.ok(result.repair, version);
+  }
+  for (const version of ['22.21.0', '22.23.5', '24.5.0', '24.23.0', '25.0.0']) {
+    assert.equal(probe(version, () => '/usr/bin/bwrap').ok, true, version);
+  }
+});
+
+test('sandbox environment turns on native Node proxy handling for the child', () => {
+  const env = projectedEnvironment('/unused', { name: 'sample', env: { allowNames: [] } }, {});
+  assert.equal(JSON.parse(env.json).NODE_USE_ENV_PROXY, '1');
+  assert.match(env.dotenv, /^NODE_USE_ENV_PROXY=1$/m);
+});
+
+test('public egress wildcard is a saved profile rule and cannot be derived from a denial', t => {
+  const root = fixture(t);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  profile.enabled = true;
+  profile.network.allowDomains = ['*'];
+  const validated = validateComponentProfile(profile, { root });
+  assert.equal(allows(validated, { source: 'network', key: 'any-public.example' }), true);
+  for (const target of ['*', '*.example.com']) {
+    assert.equal(deniedGrant({ action: 'network.connect', target }), null);
+  }
 });
 
 test('component claims are previewed without granting requested Dashboard or control permissions', t => {

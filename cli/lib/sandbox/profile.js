@@ -58,7 +58,7 @@ const profileShape = object({
     persistentHome: boolean,
   }),
   env: object({ allowNames: list(matches(/^[A-Za-z_][A-Za-z0-9_]*$/)) }),
-  network: object({ allowDomains: list(isDomain) }),
+  network: object({ allowDomains: list(value => value === '*' || isDomain(value)) }),
   dashboardApi: list(dashboardGrant),
   messaging: object({ outboundChannels: list(matches(identifier)) }),
   control: object({ allowActions: list(matches(action)) }),

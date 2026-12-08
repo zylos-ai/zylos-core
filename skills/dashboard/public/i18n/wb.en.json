@@ -1639,6 +1639,7 @@
   "wb.cs.sbx.probe.BWRAP_NOT_FOUND": "bubblewrap (bwrap) is not installed.",
   "wb.cs.sbx.probe.APPARMOR_BLOCKED": "AppArmor stops bwrap from creating user namespaces.",
   "wb.cs.sbx.probe.USERNS_DISABLED": "Unprivileged user namespaces are turned off in the kernel.",
+  "wb.cs.sbx.probe.NODE_VERSION_UNSUPPORTED": "Upgrade Node.js to 22.21.0 or later in the 22.x series, or to 24.5.0 or later, to enable sandbox networking.",
   "wb.cs.sbx.probe.UNKNOWN": "bwrap could not start a test sandbox (exit code {code}).",
   "wb.cs.sbx.copy": "Copy",
   "wb.cs.sbx.copied": "Copied",
