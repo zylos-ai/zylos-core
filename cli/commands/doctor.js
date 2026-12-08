@@ -35,6 +35,7 @@ import { readPoolCapacity } from '../lib/session-pool-config.js';
 import { dashboardAccessAddress } from '../lib/dashboard-access.js';
 import { readSessionModeStatus } from '../lib/session-mode-status.js';
 import { childRuntimeEnv } from '../lib/child-runtime-env.js';
+import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 
 const LOG_DIR = path.join(ZYLOS_DIR, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'doctor.log');
@@ -213,7 +214,8 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
     }
   },
 }),
-  pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus } = {}) {
+  pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus,
+  sandboxCheck = probeSandboxSupport } = {}) {
   const selected = await resolve();
   const runtime = selected.runtime;
   const known = isRegistered(runtime);
@@ -264,7 +266,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
     origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
-    system: { tmux, pm2, ps, envFile },
+    system: { tmux, pm2, ps, envFile, sandbox: sandboxCheck() },
     ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
     services: { ...services, session },
   };
@@ -354,6 +356,7 @@ export function buildDiagnosticJson(diag, coreVersion) {
         passed: diag.system.tmux.installed && diag.system.pm2.installed &&
           diag.system.envFile?.ok !== false,
         checks: {
+          sandbox: diag.system.sandbox ?? null,
           tmux: { ok: diag.system.tmux.installed, version: diag.system.tmux.version || null,
             sendKeysClientFlag: diag.system.tmux.useClientFlag ?? false,
             versionReason: diag.system.tmux.reason ?? null },
@@ -404,6 +407,15 @@ function displaySystemGroup(diag, jsonGroup) {
     checks.push(`PM2 ${dim(`v${pm2Info.version}`)}`);
   } else {
     checks.push(red('PM2 not installed'));
+  }
+
+  const sandbox = jsonGroup.checks.sandbox;
+  if (sandbox?.ok) checks.push('Component sandbox available');
+  else if (sandbox) {
+    const exit = sandbox.exitCode == null ? '' : ' (exit ' + sandbox.exitCode + ')';
+    checks.push(yellow('Component sandbox unavailable: ' + sandbox.code + exit));
+    if (sandbox.stderr) checks.push(sandbox.stderr);
+    if (sandbox.repair) checks.push(sandbox.repair);
   }
 
   const ps = jsonGroup.checks.ps;
