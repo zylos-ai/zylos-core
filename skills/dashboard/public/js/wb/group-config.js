@@ -263,8 +263,12 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
   const editor = meta?.session_model;
   const modelValue = draft.model ?? start?.model ?? '';
-  const choicesList = modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue);
   const defaultModel = typeof meta?.current_model === 'string' && meta.current_model.trim() ? meta.current_model.trim() : '';
+  const allowCustomDefault = Boolean(defaultModel && meta && !meta.catalog_error && !meta.catalog_strict && !meta.combined_model_effort);
+  const choicesList = modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue);
+  if (supportsModelOverride && !manualModel && allowCustomDefault && !choicesList.some(item => item.value === defaultModel)) {
+    choicesList.unshift({ value: defaultModel, label: defaultModel });
+  }
   const defaultModelLabel = choicesList.find(item => item.value === defaultModel)?.label ?? defaultModel;
   const followLabel = start == null
     ? t('wb.unknown')
@@ -288,13 +292,15 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const effort = select(effortLabel, [], '');
   const effortField = field(effortLabel, effort);
   const noEffort = () => Boolean(meta?.combined_model_effort && effectiveModel() && modelEfforts(meta, effectiveModel())?.length === 0);
+  const inheritNoEffort = () => Boolean(!modelId() && effectiveModel() && modelEfforts(meta, effectiveModel())?.length === 0);
   const customSelected = () => Boolean(editor && modelId() === editor.id);
   const effortValue = () => customSelected() ? editor.effort : modelId() && noEffort() ? NO_MODEL_EFFORT : modelId() ? effort.value : '';
   const setEffort = value => {
     const selected = modelId();
     const effModel = effectiveModel();
+    const noInheritedEffort = inheritNoEffort();
     const displayValue = visibleEffort(selected ? value : (defaultEffort || value)) ?? '';
-    const choices = effModel ? effortChoices(meta, effModel, selected ? displayValue : '') : [];
+    const choices = effModel && !noInheritedEffort ? effortChoices(meta, effModel, selected ? displayValue : '') : [];
     const current = choices.includes(displayValue) ? displayValue : '';
     const options = [
       ...(selected || !current ? [option('', t('wb.config.pickEffort'))] : []),
@@ -302,8 +308,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     ];
     effort.replaceChildren(...options);
     effort.value = current;
-    effortField.hidden = Boolean(customSelected() || noEffort() || value === NO_MODEL_EFFORT);
-    effort.disabled = model.disabled || !effModel;
+    effortField.hidden = Boolean(customSelected() || noEffort() || noInheritedEffort || value === NO_MODEL_EFFORT);
+    effort.disabled = model.disabled || !effModel || noInheritedEffort;
   };
   setEffort(draft.effort ?? start?.effort ?? '');
   if (ready && supportsModelOverride) void controller.loadMeta(target);
