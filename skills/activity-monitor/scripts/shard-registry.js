@@ -212,8 +212,13 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir(), i
 async function emitComponentShard(declaration, payload, root) {
   const hook = legacyComponentHook(declaration, root);
   if (!hook || !fs.existsSync(hook.directory)) return '';
-  const { emitComponentHook } = await import('./component-session-start.js');
-  return emitComponentHook(root, hook, payload);
+  try {
+    const { emitComponentHook } = await import('./component-session-start.js');
+    return await emitComponentHook(root, hook, payload);
+  } catch (error) {
+    console.error(`[session-start] ${hook.component}: ${error.code ?? 'HOOK_EXEC_FAILED'} ${error.message}`);
+    return '';
+  }
 }
 
 /**

@@ -49,7 +49,7 @@ test('fresh init marks onboarding pending and every group receives the fifth sha
     const result = f.inspect(group);
     assert.equal(result.pending,true); assert.equal(result.body,template); assert.equal(result.position,5);
     assert.equal(result.scopeRead,false); assert.equal(result.prompt.reason,'onboarding_pending');
-    assert.deepEqual(result.names,['identity','custom','references','c4-conversations','onboarding']);
+    assert.deepEqual(result.names,['identity','custom','references','c4-conversations','onboarding','component-hooks']);
     assert.equal(f.child('shard',group),`=== ZYLOS STARTUP CONTEXT [5/6] onboarding ===\n${template.trimEnd()}\n`);
   }
 });
