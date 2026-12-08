@@ -5,11 +5,13 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
  * Git is required only for Git repository sources.
  */
 
+import { componentNodeCommand, componentSandboxSelected } from './sandbox/component-command.js';
+import { getCoreEcosystemPath } from './pm2.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
-import { SKILLS_DIR, COMPONENTS_DIR } from './config.js';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR } from './config.js';
 import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
 import { parseSkillMd } from './skill.js';
@@ -615,7 +617,11 @@ function step4_npmInstall(ctx) {
   }
 
   try {
-    execSync('npm install --omit=dev', {
+    // Dependency staging is separate. The legacy host install must not run
+    // npm lifecycle scripts for an assigned component.
+    const args = ['install', '--omit=dev'];
+    if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
+    execFileSync('npm', args, {
       cwd: ctx.skillDir,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -752,7 +758,11 @@ function runLifecycleHook(ctx, hookName, deps = {}) {
     return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
 
-  const child = spawn(process.execPath, [hookPath], {
+  let command;
+  try { command = componentNodeCommand(ZYLOS_DIR, ctx.component, ctx.skillDir, hookPath); }
+  catch (error) { return { hookRel, ran: false, error: error.message }; }
+  const child = spawn(command.file, command.args, {
+    detached: command.args[0] !== hookPath,
     cwd: ctx.skillDir,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -838,7 +848,8 @@ export function step8_startService(ctx, deps = {}) {
   ctx.serviceRestartAttempt = serviceName;
 
   try {
-    startComponentService(serviceName, path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+    startComponentService(serviceName, componentSandboxSelected(ZYLOS_DIR, ctx.component)
+        ? getCoreEcosystemPath() : path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
     ctx.serviceStarted = serviceName;
     return { step: 8, name: 'start_service', status: 'done', message: serviceName, duration: Date.now() - startTime };
   } catch (err) {
@@ -888,7 +899,9 @@ export function rollback(ctx, deps = {}) {
     const packageJson = path.join(ctx.skillDir, 'package.json');
     if (fs.existsSync(packageJson)) {
       try {
-        execSync('npm install --omit=dev', {
+        const args = ['install', '--omit=dev'];
+        if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
+        execFileSync('npm', args, {
           cwd: ctx.skillDir,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
@@ -923,7 +936,8 @@ export function rollback(ctx, deps = {}) {
     try {
       // Recreating the process drops the definition step 8 loaded from the new
       // version. Saving keeps the recreated process across `pm2 resurrect`.
-      startComponentService(serviceName, path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
+      startComponentService(serviceName, componentSandboxSelected(ZYLOS_DIR, ctx.component)
+        ? getCoreEcosystemPath() : path.join(ctx.skillDir, 'ecosystem.config.cjs'), deps);
       savePm2ProcessList({ save: () => runPm2Save() });
       results.push({ action: 'restart_service', success: true });
     } catch (err) {

@@ -1,0 +1,32 @@
+import * as database from '../../../skills/comm-bridge/scripts/c4-db.js';
+import { SKILLS_DIR } from '../../../skills/comm-bridge/scripts/c4-config.js';
+import { main as receive } from '../../../skills/comm-bridge/scripts/c4-receive.js';
+import { sendExternal } from '../../../skills/comm-bridge/scripts/c4-send-external.js';
+import { queryComponentSessionGroup } from '../../../skills/comm-bridge/scripts/c4-component-session-group.js';
+import { componentOwnsGroup } from './c4-group-scope.js';
+
+const [action, component] = process.argv.slice(2);
+try {
+  process.stdin.setEncoding('utf8');
+  let body = '';
+  for await (const chunk of process.stdin) body += chunk;
+  const input = JSON.parse(body);
+  if (action === 'receive') {
+    // Use the component's routing script as the authority for its endpoint.
+    if (input.endpoint !== null) {
+      const { groupName } = queryComponentSessionGroup({ component, endpoint: input.endpoint });
+      if (groupName !== null) input.args.push('--session-group', groupName);
+    }
+    await receive(input.args);
+  } else if (action === 'send') {
+    await sendExternal({ channel: component, endpoint: input.endpoint }, input.message, { api: database, skillsDir: SKILLS_DIR });
+    console.log('[C4] Message sent via ' + component);
+  } else if (action === 'control') {
+    if (!await componentOwnsGroup(component, input.group)) throw new Error('Control group is unavailable');
+    const record = database.insertControl(input.content, { sessionGroup: input.group, priority: 3 });
+    console.log(JSON.stringify({ ok: true, id: record.id }));
+  }
+} catch (error) {
+  console.error('[C4] ' + (error.code ?? 'SANDBOX_RPC_FAILED'));
+  process.exitCode = 1;
+} finally { database.close(); }

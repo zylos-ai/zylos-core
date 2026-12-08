@@ -39,7 +39,7 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   return { validateCoreProfile, probe };
 }
 
-export function createPm2Control({ execute }) {
+export function createPm2Control({ execute, zylosDir, coreDirectory }) {
   return {
     async gatewayStatus() {
       const { stdout } = await execute('pm2', ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
@@ -48,6 +48,11 @@ export function createPm2Control({ execute }) {
       return processes.find(item => item?.name === GATEWAY_SERVICE)?.pm2_env?.status ?? null;
     },
     restartGateway: () => execute('pm2', ['restart', GATEWAY_SERVICE], { timeout: 30000 }),
-    restartService: name => execute('pm2', ['restart', name], { timeout: 30000 }),
+    restartService: name => execute(process.execPath, ['--input-type=module', '-e', `
+      import { pathToFileURL } from 'node:url';
+      const { restartFromEcosystem } = await import(pathToFileURL(process.argv[1]).href);
+      restartFromEcosystem([process.argv[3]], { ecosystemPath: process.argv[2], replace: true, save: true });
+    `, path.join(coreDirectory(), 'pm2.js'), path.join(zylosDir, 'pm2/ecosystem.config.cjs'), name],
+    { timeout: 45000, env: { ...process.env, ZYLOS_DIR: zylosDir } }),
   };
 }

@@ -6,6 +6,9 @@ import { parseUpstreamProxy } from './egress.js';
 import { startSandboxGateway } from './host-gateway.js';
 import { dashboardBackend } from './gateway-backends.js';
 
+import { c4HostRoutes } from './c4-host-routes.js';
+import { componentOwnsGroup } from './c4-group-scope.js';
+
 try {
   const settings = await readFile(path.join(ZYLOS_DIR, '.env'), 'utf8').then(parse).catch(error => {
     if (error.code === 'ENOENT') return {};
@@ -15,6 +18,8 @@ try {
     root: ZYLOS_DIR,
     proxy: parseUpstreamProxy(settings.PROXY ?? process.env.PROXY),
     dashboard: dashboardBackend(ZYLOS_DIR),
+    hostRoutes: c4HostRoutes(ZYLOS_DIR),
+    ownsGroup: componentOwnsGroup,
   });
   const stop = async () => {
     try { await gateway.close(); }

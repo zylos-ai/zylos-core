@@ -14,11 +14,18 @@ function localDirectory(root, ...parts) {
 
 export function componentMountArgs(root, profile, socketDir, { staging, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
+  const scripts = '/zylos/.claude/skills/comm-bridge/scripts';
+  const clientFile = name => fileURLToPath(new URL('./c4-client/' + name, import.meta.url));
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind-try', '/etc/ssl/certs', '/etc/ssl/certs',
     '--ro-bind', runtime, '/zylos/runtime/bin/node',
     '--ro-bind', fileURLToPath(new URL('./entry.mjs', import.meta.url)), '/zylos/entry.mjs',
+    '--ro-bind', clientFile('package.json'), scripts + '/package.json',
+    '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
+    ...['c4-send', 'c4-receive'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
+    scripts + '/c4-receive-options.json',
     '--ro-bind', socketDir, '/zylos/sock',
     '--setenv', 'PATH', '/zylos/runtime/bin:/usr/bin:/bin',
     '--setenv', 'ZYLOS_DIR', '/zylos',
@@ -42,6 +49,8 @@ export function componentMountArgs(root, profile, socketDir, { staging, node = p
   const code = localDirectory(root, '.claude/skills', profile.name);
   const data = localDirectory(root, 'components', profile.name);
   args.push('--ro-bind', code, '/zylos/component', '--bind', data, '/zylos/data',
+    '--symlink', '/zylos/component', '/zylos/.claude/skills/' + profile.name,
+    '--symlink', '/zylos/data', '/zylos/components/' + profile.name,
     '--chdir', '/zylos/component', '--setenv', 'HOME', '/home/component');
   if (profile.mount.persistentHome) {
     const home = path.join(data, 'sandbox-home');

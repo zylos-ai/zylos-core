@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 
-const [script, endpoint] = process.argv.slice(2);
+const [script, endpoint, ...sandbox] = process.argv.slice(2);
 let child;
 let reason;
 let stdout = Buffer.alloc(0);
@@ -9,12 +9,14 @@ let timer;
 const report = () => process.stdout.write(JSON.stringify({ reason: reason || null,
   output: stdout.toString('utf8'), stderr: [...stderr.toString('utf8')].slice(0, 200).join('') }));
 try {
-  child = spawn(process.execPath, [script, endpoint], { cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  child = spawn(process.execPath, sandbox.length ? sandbox : [script, endpoint], { detached: sandbox.length > 0, cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
 } catch (error) {
   reason = `could not start: ${error.code || 'UNKNOWN'}`;
   report();
 }
 if (child) {
+  const killSandbox = () => { if (sandbox.length) child.kill('SIGKILL'); };
+  process.on('exit', killSandbox);
   const stop = failure => {
     reason ??= failure;
     child.kill('SIGKILL');
@@ -37,6 +39,7 @@ if (child) {
   child.once('error', error => { reason ??= `could not start: ${error.code || 'UNKNOWN'}`; });
   child.once('close', code => {
     clearTimeout(timer);
+    process.off('exit', killSandbox);
     if (code !== 0) reason ??= `exit code ${code}`;
     report();
   });

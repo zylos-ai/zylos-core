@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { loadCoreModule } from './router/core-modules.js';
 import { SKILLS_DIR } from './c4-config.js';
 import { validateGroupName } from './c4-session-group.js';
+
+const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
 
 export { fixedAddressSessionGroup } from './c4-fixed-address.js';
 
@@ -32,7 +35,8 @@ export function queryComponentSessionGroup({ component, endpoint }, { skillsDir 
   const runner = fileURLToPath(new URL('./c4-component-session-group-process.js', import.meta.url));
   let result;
   try {
-    result = spawnSync(process.execPath, [runner, script, endpoint], {
+    const sandbox = componentSandboxCommand(path.resolve(skillsDir, '../..'), component, componentDir, script, [endpoint]);
+    result = spawnSync(process.execPath, [runner, script, endpoint, ...(sandbox?.args ?? [])], {
       cwd: componentDir, env, input: '', encoding: 'utf8', maxBuffer: 32768, timeout: 6500, killSignal: 'SIGKILL',
     });
   } catch (error) { throw queryFailure(component, `could not start: ${error.code || 'UNKNOWN'}`); }

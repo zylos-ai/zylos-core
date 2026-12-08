@@ -8,6 +8,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { ZYLOS_DIR } from './config.js';
+import { componentNodeCommand } from './sandbox/component-command.js';
 import { spawnSync } from 'node:child_process';
 
 export const CONFIGURE_HOOK_TIMEOUT_MS = 30_000;
@@ -38,7 +40,11 @@ export function runConfigureHook({
     };
   }
 
-  const child = spawnSync(process.execPath, [hookPath], {
+  let command;
+  try { command = componentNodeCommand(ZYLOS_DIR, componentName, skillDir, hookPath); }
+  catch (error) { return { success: false, error: error.message, hookPath }; }
+  const child = spawnSync(command.file, command.args, {
+    detached: command.args[0] !== hookPath,
     cwd: skillDir,
     input: JSON.stringify(configValues || {}) + '\n',
     encoding: 'utf8',

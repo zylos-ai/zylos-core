@@ -17,13 +17,22 @@ export function createPm2Helpers({
     ecosystemPath = getCoreEcosystemPath(),
     stdio = 'pipe',
     save = false,
+    replace = false,
   } = {}) {
     if (!ecosystemPath || !exists(ecosystemPath)) {
       throw new Error(`ecosystem config not found: ${ecosystemPath}`);
     }
 
     for (const name of names) {
+      if (replace) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new Error('Invalid service name');
+        try { exec(`pm2 delete "${name}" 2>/dev/null`, { stdio }); } catch {}
+      }
       exec(`pm2 start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env: systemSendEnvironment() });
+      if (replace) {
+        const list = JSON.parse(exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' }));
+        if (!list.some(process => process.name === name)) throw new Error('PM2 did not create ' + name);
+      }
     }
 
     // Persist only after every restart succeeded so callers don't save a

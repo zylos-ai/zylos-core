@@ -34,11 +34,13 @@ export function dashboardRequestDecision(method, url, component) {
   if (!grant) return { target, reasonCode: 'API_NOT_REGISTERED' };
   const params = new URLSearchParams(query);
   const group = groups.exec(pathname);
-  const channel = group && decodeURIComponent(group[1]).split(':')[0];
   if ((grant.key === 'stream.read' && params.has('chat')) ||
-      params.getAll('channel').some(value => value !== component) ||
-      (group && !exact.has(pathname) && channel !== component)) {
+      params.getAll('channel').some(value => value !== component)) {
     return { target, reasonCode: 'CROSS_CHANNEL_FORBIDDEN' };
   }
-  return { target, grant };
+  if (grant.key !== 'groups.read') return { target, grant };
+  const requested = [...params.getAll('ids'), ...params.getAll('groups')]
+    .flatMap(value => value.split(',').map(item => item.trim()));
+  if (group && !exact.has(pathname)) requested.push(decodeURIComponent(group[1]));
+  return { target, grant, groups: [...new Set(requested)] };
 }
