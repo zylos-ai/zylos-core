@@ -39,6 +39,7 @@ export async function gatewayRequest(root, method, route, body, { timeoutMs = 50
           try {
             const result = JSON.parse(content);
             if (response.statusCode === 200 && result?.ok === true) resolve({ ...result, status: 200 });
+            else if (response.statusCode === 400) resolve({ status: 400, error: result.error });
             else if (result?.reason === 'GATEWAY_APPLY_FAILED') resolve(unavailable(result.reason));
             else resolve(unavailable('GATEWAY_RELOAD_TIMEOUT'));
           } catch (error) { reject(error); }
@@ -60,9 +61,9 @@ export function reloadSandboxGateway(root, source, options) {
   return gatewayRequest(root, 'POST', '/admin/reload', source === undefined ? {} : { source }, options);
 }
 
-export async function restartSandboxGateway(root) {
+export async function restartSandboxGateway(root, { runPm2 = exec } = {}) {
   try {
-    await exec('pm2', ['startOrRestart', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
+    await runPm2('pm2', ['startOrRestart', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
       { timeout: 15_000, env: { ...process.env, ZYLOS_DIR: root } });
     const deadline = Date.now() + 10_000;
     do {

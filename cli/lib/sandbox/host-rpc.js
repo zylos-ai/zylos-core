@@ -59,7 +59,7 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
     try {
       data = await readJson(req, maxBody);
     } catch (error) {
-      if (error.status === 413) throw error;
+      if (error.status === 413) throw rpcError(413, 'SANDBOX_RPC_BODY_TOO_LARGE');
       throw rpcError(400, 'INVALID_SANDBOX_RPC');
     } finally {
       readers -= 1;

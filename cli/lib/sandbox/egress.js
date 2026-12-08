@@ -1,5 +1,7 @@
 import { resolve4, resolve6 } from 'node:dns/promises';
 import { BlockList, createConnection, isIP } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -16,9 +18,17 @@ for (const [address, bits] of [
   ['2002::', 16], ['3fff::', 20],
 ]) excluded.addSubnet(address, bits, isIP(address) === 6 ? 'ipv6' : 'ipv4');
 
-export function isPublicAddress(address) {
+export function isPublicAddress(address, interfaces = networkInterfaces) {
   if (address.includes('%')) return false;
   const family = isIP(address);
+  const local = new BlockList();
+  for (const addresses of Object.values(interfaces())) {
+    for (const row of addresses ?? []) {
+      const localFamily = isIP(row.address);
+      if (localFamily) local.addAddress(row.address.split('%')[0], localFamily === 6 ? 'ipv6' : 'ipv4');
+    }
+  }
+  if (family && local.check(address, family === 6 ? 'ipv6' : 'ipv4')) return false;
   if (family === 4) return !excluded.check(address);
   return family === 6 && globalV6.check(address, 'ipv6') && !excluded.check(address, 'ipv6');
 }
@@ -35,7 +45,7 @@ export function parseAuthority(authority) {
   return { domain, port };
 }
 
-export async function resolvePublicAddresses(domain, { v4 = resolve4, v6 = resolve6 } = {}) {
+export async function resolvePublicAddresses(domain, { v4 = resolve4, v6 = resolve6, interfaces = networkInterfaces } = {}) {
   const lookup = async resolve => {
     try {
       // Query an absolute name and require success (or an explicit negative)
@@ -47,7 +57,7 @@ export async function resolvePublicAddresses(domain, { v4 = resolve4, v6 = resol
     }
   };
   const answers = isIP(domain) ? [domain] : (await Promise.all([lookup(v4), lookup(v6)])).flat();
-  if (!answers.length || answers.some(address => !isPublicAddress(address))) {
+  if (!answers.length || answers.some(address => !isPublicAddress(address, interfaces))) {
     throw Object.assign(new Error('Destination does not resolve exclusively to public addresses'), {
       code: answers.length ? 'NON_PUBLIC_ADDRESS' : 'DNS_RESOLUTION_FAILED',
     });
@@ -105,4 +115,41 @@ export function dialPinnedAddress(address, port, { proxy, signal, connect = crea
     });
     request.end();
   });
+}
+
+export function parseHttpTarget(target) {
+  const authority = /^http:\/\/([^/?#]+)/i.exec(target)?.[1];
+  if (!authority || /[@\\#\x00- \x7f]/.test(target)) throw new Error('Expected an absolute HTTP request target');
+  const url = new URL(target);
+  const endpoint = parseAuthority(authority + (url.port || /:\d+$/.test(authority) ? '' : ':80'));
+  return { ...endpoint, host: authority, path: url.pathname + url.search };
+}
+
+function forwardHeaders(headers) {
+  const excluded = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'expect']);
+  for (const token of (headers.connection ?? '').split(',')) excluded.add(token.trim().toLowerCase());
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !excluded.has(name)));
+}
+
+export async function forwardPinnedHttp(req, res, target, upstream, signal, ready) {
+  const agent = new http.Agent({ keepAlive: false });
+  agent.createConnection = () => upstream;
+  try {
+    const response = await new Promise((resolve, reject) => {
+      const request = http.request({
+        agent, signal, method: req.method, host: target.domain, port: target.port, path: target.path,
+        headers: { ...forwardHeaders(req.headers), host: target.host, connection: 'close' },
+      }, resolve);
+      request.once('error', reject);
+      req.once('error', error => request.destroy(error));
+      req.pipe(request);
+    });
+    ready();
+    res.writeHead(response.statusCode, { ...forwardHeaders(response.headers), connection: 'close' });
+    await pipeline(response, res);
+  } finally {
+    agent.destroy();
+    upstream.destroy();
+  }
 }

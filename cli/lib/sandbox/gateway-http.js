@@ -37,6 +37,7 @@ export function makeServer(handler, { admit = () => true, connect } = {}) {
     maxHeaderSize: 8192,
     keepAliveTimeout: 1000,
   }, (req, res) => {
+    if (!req.socket.gatewayReady) return;
     Promise.resolve().then(() => handler(req, res)).catch(error => {
       json(res, error.status ?? 500, { code: error.status ? error.code : 'GATEWAY_ERROR' });
     });
@@ -44,7 +45,8 @@ export function makeServer(handler, { admit = () => true, connect } = {}) {
   server.maxRequestsPerSocket = 1;
   server.on('connection', socket => {
     if (!admit(socket)) {
-      socket.destroy();
+      socket.setTimeout(250, () => socket.destroy());
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
     sockets.add(socket);
@@ -56,7 +58,7 @@ export function makeServer(handler, { admit = () => true, connect } = {}) {
     // Handlers clear the setup deadline only once an authorized stream is ready.
     socket.gatewayReady = () => clearTimeout(deadline);
   });
-  server.on('connect', (req, socket, head) => connect ? connect(req, socket, head) : socket.destroy());
+  server.on('connect', (req, socket, head) => socket.gatewayReady && connect ? connect(req, socket, head) : socket.end());
   server.on('upgrade', (req, socket) => socket.destroy());
   return {
     server,
