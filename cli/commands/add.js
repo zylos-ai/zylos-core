@@ -531,7 +531,11 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
         fs.writeFileSync(temporary, JSON.stringify(preview.profile, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
         fs.linkSync(temporary, profileFile);
       } finally {
-        fs.rmSync(temporary, { force: true });
+        try {
+          fs.unlinkSync(temporary);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
       }
     });
 

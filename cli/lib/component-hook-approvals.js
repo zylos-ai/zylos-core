@@ -69,7 +69,11 @@ export function approveComponentHook(root, declaration, digest, scope = 'own_cha
     fs.writeFileSync(temporary, JSON.stringify(approval) + '\n', { flag: 'wx', mode: 0o600 });
     fs.renameSync(temporary, file);
   } finally {
-    fs.rmSync(temporary, { force: true });
+    try {
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   return approval;
 }
@@ -107,7 +111,11 @@ export function removeComponentHookApprovals(root, component) {
       return file === prefix + '.json' ||
         (file.startsWith(prefix + '.') && /^[0-9a-f]{64}\.json$/.test(file.slice(prefix.length + 1)));
     })) {
-      fs.rmSync(path.join(directory, file), { force: true });
+      try {
+        fs.unlinkSync(path.join(directory, file));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
     }
   }
 }

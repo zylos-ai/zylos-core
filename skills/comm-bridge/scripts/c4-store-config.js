@@ -97,9 +97,11 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
         const modelChanged = old.mode !== 'override' || old.model !== model || old.effort !== effort;
         const changed = modelChanged || pinRuntime;
         if (changed) {
-          const activeRuntime = effectiveRuntime(c, sessionGroup);
-          const affectsRunning = (pinRuntime && activeRuntime !== rt) || (modelChanged && (pinRuntime || activeRuntime === rt));
-          if (beforeRestartingChange && affectsRunning) beforeRestartingChange();
+          if (beforeRestartingChange) {
+            const activeRuntime = effectiveRuntime(c, sessionGroup);
+            const affectsRunning = (pinRuntime && activeRuntime !== rt) || (modelChanged && (pinRuntime || activeRuntime === rt));
+            if (affectsRunning) beforeRestartingChange();
+          }
           if (pinRuntime) writeRuntime(c, sessionGroup, rt);
           if (modelChanged) writeModel(c, sessionGroup, rt, model, effort);
         }
