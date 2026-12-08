@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { agentColor } from '../../public/js/agent-color.js';
 import { sanitizeFleetGroupSummary, fleetGroupSummary } from './workbench/fleet-summary.js';
 import { compareVersions } from './version-utils.js';
@@ -34,6 +35,7 @@ const DEFAULT_LATENCY_PROBE_INTERVAL_MS = 30_000;
 const LATENCY_SAMPLE_LIMIT = 20;
 const DEGRADED_PROBE_FAILURES = 2;
 const CONNECTION_LOG_WINDOW_MS = 60_000;
+const REQUEST_LOG_THRESHOLD_MS = 1_000;
 const CONNECTION_ERROR_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH']);
 const FAILURE_REASONS = new Set(['timeout', 'conn_refused', 'bad_payload', 'auth_failed', 'version_unsupported', 'unreachable']);
 const LINK_QUALITIES = new Set(['ok', 'slow', 'degraded', 'stale', 'down']);
@@ -119,17 +121,6 @@ export class SseEventParser {
     this.event = 'message';
     this.data = [];
     this.id = null;
-  }
-}
-
-async function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
-  try {
-    return await fetchImpl(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -399,6 +390,8 @@ export class FleetPoller {
     // One fixed-size summary per configured agent, shared by failures and
     // fallback transitions. Never retain a growing set of failure reasons.
     this.connectionLogs = new Map();
+    this.requestLogs = new Map();
+    this.requestLogGeneration = 0;
     // Start of each agent's current run of failed reads; cleared by a success.
     this.failingSince = new Map();
     this.records = new Map();
@@ -450,6 +443,8 @@ export class FleetPoller {
 
   stop() {
     this.running = false;
+    this.requestLogGeneration++;
+    for (const entry of this.requestLogs.values()) this._flushRequestLog(entry);
     if (this.timer) this.clearTimeout(this.timer);
     this.timer = null;
     if (this.watchdogTimer) this.clearTimeout(this.watchdogTimer);
@@ -509,6 +504,9 @@ export class FleetPoller {
 
   removeAgent(name) {
     this._flushConnectionLog(name, true);
+    for (const entry of this.requestLogs.values()) {
+      if (entry.name === name) this._flushRequestLog(entry);
+    }
     this.agents = this.agents.filter(a => a.name !== name);
     this.agentGenerations.set(name, (this.agentGenerations.get(name) || 0) + 1);
     const stream = this.streams.get(name);
@@ -756,6 +754,70 @@ export class FleetPoller {
     return base;
   }
 
+  _flushRequestLog(entry) {
+    this.clearTimeout(entry.timer);
+    this.requestLogs.delete(entry.key);
+    if (entry.repeats) {
+      this.log('warn', `[fleet] repeated requests agent=${entry.name} path=${entry.path} ${entry.outcome} repeats=${entry.repeats} window_ms=${Math.min(CONNECTION_LOG_WINDOW_MS, Math.max(0, this.now() - entry.started))}`);
+    }
+  }
+
+  _logRequest(name, path, reason, outcome, line) {
+    const key = JSON.stringify([name, path, reason]);
+    const now = this.now();
+    const existing = this.requestLogs.get(key);
+    if (existing && now - existing.started < CONNECTION_LOG_WINDOW_MS) {
+      existing.repeats++;
+      return;
+    }
+    if (existing) this._flushRequestLog(existing);
+    const entry = { key, name, path, outcome, started: now, repeats: 0 };
+    entry.timer = this.setTimeout(() => this._flushRequestLog(entry), CONNECTION_LOG_WINDOW_MS);
+    entry.timer?.unref?.();
+    this.requestLogs.set(key, entry);
+    this.log('warn', line);
+  }
+
+  async _fetchRequest(agent, apiPath, options, { consume, cancelSignal } = {}) {
+    const reqId = randomBytes(6).toString('hex');
+    const started = this.now();
+    const generation = this.requestLogGeneration;
+    let response, reason;
+    try {
+      response = await this.fetch(joinUrl(agent.base_url, apiPath), {
+        ...options,
+        headers: { ...options.headers, 'X-Request-Id': reqId },
+      });
+      if (!response.ok) reason = `http_${response.status}`;
+      return consume ? await consume(response) : response;
+    } catch (error) {
+      if (!reason && (!response || options.signal?.aborted || !(error instanceof SyntaxError))) {
+        reason = options.signal?.aborted ? 'timeout' : classifyError(error);
+      }
+      throw error;
+    } finally {
+      const duration = this.now() - started;
+      if (generation === this.requestLogGeneration && this._isCurrentAgent(agent) &&
+          !cancelSignal?.aborted && (reason || duration >= REQUEST_LOG_THRESHOLD_MS)) {
+        const path = apiPath.split('?', 1)[0];
+        const outcome = reason && !reason.startsWith('http_') ? `reason=${reason}` : `status=${response.status}`;
+        this._logRequest(agent.name, path, reason || 'slow', outcome,
+          `[fleet] request ${reason ? 'failed' : 'slow'} agent=${agent.name} path=${path} ${outcome} duration_ms=${duration} req_id=${reqId}`);
+      }
+    }
+  }
+
+  async _fetchTimedRequest(agent, apiPath, options) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    try {
+      return await this._fetchRequest(agent, apiPath, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async _ensureToken(agent, { force = false } = {}) {
     const generation = this._agentGeneration(agent);
     const cached = this.tokens.get(agent.name);
@@ -766,10 +828,10 @@ export class FleetPoller {
 
     let resp;
     try {
-      resp = await fetchWithTimeout(this.fetch, joinUrl(agent.base_url, '/api/auth/token'), {
+      resp = await this._fetchTimedRequest(agent, '/api/auth/token', {
         method: 'POST',
         headers: { Authorization: `Bearer ${agent.read_api_key}` }
-      }, this.timeoutMs);
+      });
     } catch (err) {
       err.reason = classifyError(err);
       throw err;
@@ -841,16 +903,20 @@ export class FleetPoller {
     const timer = this.setTimeout(() => deadline.abort(), this.timeoutMs);
     timer.unref?.();
     try {
-      const response = await this.fetch(joinUrl(agent.base_url, CHAT_LIST), {
+      return await this._fetchRequest(agent, CHAT_LIST, {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
         signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal,
+      }, {
+        cancelSignal: signal,
+        consume: async response => {
+          if (!response.ok) {
+            await response.body?.cancel();
+            return null;
+          }
+          return sanitizeChat((await response.json())?.summary);
+        },
       });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return null;
-      }
-      return sanitizeChat((await response.json())?.summary);
     } catch {
       return null;
     } finally {
@@ -901,9 +967,9 @@ export class FleetPoller {
   }
 
   _fetchObject(agent, token, apiPath) {
-    return fetchWithTimeout(this.fetch, joinUrl(agent.base_url, apiPath), {
+    return this._fetchTimedRequest(agent, apiPath, {
       method: 'GET', headers: { Authorization: `Bearer ${token}` }
-    }, this.timeoutMs);
+    });
   }
 
   // Only a 404 or an explicitly older version is unsupported. A missing, empty,
@@ -982,10 +1048,10 @@ export class FleetPoller {
   }
 
   _fetchHealth(agent, authorization) {
-    return fetchWithTimeout(this.fetch, joinUrl(agent.base_url, '/api/health'), {
+    return this._fetchTimedRequest(agent, '/api/health', {
       method: 'GET',
       headers: { Authorization: authorization }
-    }, this.timeoutMs);
+    });
   }
 
   _startLatencyProbe(agent) {
@@ -1060,11 +1126,11 @@ export class FleetPoller {
     timer.unref?.();
     const signals = signal ? [signal, deadline.signal] : [deadline.signal];
     const combinedSignal = AbortSignal.any(signals);
-    return this.fetch(joinUrl(agent.base_url, path), {
+    return this._fetchRequest(agent, path, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
       signal: combinedSignal
-    }).catch((err) => {
+    }, { cancelSignal: signal }).catch((err) => {
       if (deadlineHit && !signal?.aborted) throw reasonError('timeout');
       throw err;
     }).finally(() => {

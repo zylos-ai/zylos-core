@@ -1348,24 +1348,52 @@ export function createServer() {
   }
 
   const server = http.createServer(async (req, res) => {
+    const started = performance.now();
+    const header = req.headers['x-request-id'];
+    const requestId = typeof header === 'string' && /^[\w.-]{1,64}$/.test(header) ? header : null;
+    let pathname = '-';
+    let streamEstablished = false;
+    function logSlowResponse(status, aborted) {
+      const duration = performance.now() - started;
+      if (duration >= 1_000) {
+        console.error(`[http] slow method=${req.method} path=${pathname} status=${status} aborted=${aborted} duration_ms=${Math.floor(duration)} req_id=${requestId ?? '-'}`);
+      }
+    }
+    res.once('close', () => {
+      if (streamEstablished) return;
+      const aborted = !res.writableEnded;
+      logSlowResponse(aborted ? 0 : res.statusCode, aborted);
+    });
     try {
-    // Enforce at header emission so upstream Fleet headers cannot override it.
+    // Enforce at header emission so upstream Fleet headers cannot override them.
     const writeHead = res.writeHead;
     res.writeHead = function (statusCode, ...args) {
       const index = typeof args[0] === 'string' ? 1 : 0;
       const headers = args[index];
-      if (headers && !Array.isArray(headers)) {
-        args[index] = Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'x-robots-tag'));
+      if (Array.isArray(headers)) {
+        args[index] = headers.filter((entry, i) =>
+          String(headers[i - (i % 2)]).toLowerCase() !== 'x-request-id');
+      } else if (headers) {
+        args[index] = Object.fromEntries(Object.entries(headers).filter(([name]) =>
+          !['x-robots-tag', 'x-request-id'].includes(name.toLowerCase())));
       }
       this.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      return writeHead.call(this, statusCode, ...args);
+      if (requestId) this.setHeader('X-Request-Id', requestId);
+      else this.removeHeader('X-Request-Id');
+      const result = writeHead.call(this, statusCode, ...args);
+      if (pathname === '/api/stream' && statusCode === 200) {
+        // A stream may close much later. Record a slow handshake at header emission.
+        streamEstablished = true;
+        logSlowResponse(statusCode, false);
+      }
+      return result;
     };
     let url;
     try { url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); } catch {
       sendJson(res, 400, { error: 'invalid_request' });
       return;
     }
-    let pathname = url.pathname;
+    pathname = url.pathname;
     res.apiPath = pathname;
     res.apiWrite = pathname.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
 
