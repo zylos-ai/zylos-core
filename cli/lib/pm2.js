@@ -1,9 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { ZYLOS_DIR } from './config.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
+
+const require = createRequire(import.meta.url);
+const SENSITIVE_COMPONENT_ENV = ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'SSH_AUTH_SOCK'];
+
+export function componentPm2Environment(env = process.env) {
+  const childEnv = systemSendEnvironment(env);
+  for (const key of SENSITIVE_COMPONENT_ENV) delete childEnv[key];
+  return childEnv;
+}
+
+export function filteredComponentServices(ecosystemPath) {
+  if (!fs.existsSync(ecosystemPath)) return [];
+  delete require.cache[require.resolve(ecosystemPath)];
+  return require(ecosystemPath).apps
+    .filter(app => Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key)))
+    .map(app => app.name);
+}
 
 export function getCoreEcosystemPath() {
   return path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');
@@ -13,11 +31,33 @@ export function createPm2Helpers({
   exec = execSync,
   exists = fs.existsSync,
 } = {}) {
+  function deletePm2Process(name, { stdio = 'pipe' } = {}) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new Error('Invalid service name');
+    try {
+      exec(`pm2 delete "${name}" 2>/dev/null`, { stdio });
+    } catch (error) {
+      const list = readPm2List();
+      if (list.some(process => process.name === name)) throw error;
+    }
+  }
+
+  function readPm2List() {
+    try {
+      const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+      const arrayStart = output.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
+      if (arrayStart >= 0) return JSON.parse(output.slice(arrayStart));
+    } catch {
+      // PM2 output can contain credentials, so keep it out of errors.
+    }
+    throw new Error('Could not read PM2 process list');
+  }
+
   function restartFromEcosystem(names, {
     ecosystemPath = getCoreEcosystemPath(),
     stdio = 'pipe',
     save = false,
     replace = false,
+    env = systemSendEnvironment(),
   } = {}) {
     if (!ecosystemPath || !exists(ecosystemPath)) {
       throw new Error(`ecosystem config not found: ${ecosystemPath}`);
@@ -25,12 +65,11 @@ export function createPm2Helpers({
 
     for (const name of names) {
       if (replace) {
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new Error('Invalid service name');
-        try { exec(`pm2 delete "${name}" 2>/dev/null`, { stdio }); } catch {}
+        deletePm2Process(name, { stdio });
       }
-      exec(`pm2 start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env: systemSendEnvironment() });
+      exec(`pm2 start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env });
       if (replace) {
-        const list = JSON.parse(exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' }));
+        const list = readPm2List();
         if (!list.some(process => process.name === name)) throw new Error('PM2 did not create ' + name);
       }
     }
@@ -48,13 +87,14 @@ export function createPm2Helpers({
     save = false,
     fallbackToPlainRestartOnError = false,
     killTimeoutMs,
+    replace = false,
   } = {}) {
     if (killTimeoutMs !== undefined && (!Number.isSafeInteger(killTimeoutMs) || killTimeoutMs <= 0)) {
       throw new TypeError('Invalid PM2 kill timeout');
     }
     if (ecosystemPath && exists(ecosystemPath)) {
       try {
-        restartFromEcosystem([name], { ecosystemPath, stdio, save });
+        restartFromEcosystem([name], { ecosystemPath, stdio, save, replace });
         return;
       } catch (err) {
         if (!fallbackToPlainRestartOnError) {
@@ -73,10 +113,11 @@ export function createPm2Helpers({
     }
   }
 
-  return { restartFromEcosystem, restartManagedProcess };
+  return { deletePm2Process, restartFromEcosystem, restartManagedProcess };
 }
 
 export const {
+  deletePm2Process,
   restartFromEcosystem,
   restartManagedProcess,
 } = createPm2Helpers();
