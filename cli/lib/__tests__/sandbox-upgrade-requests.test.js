@@ -43,6 +43,7 @@ function fixture(t, { before = '', after = before, install, now, notify, transac
         acquire: async (_source, directory) => {
           fs.writeFileSync(path.join(directory, 'SKILL.md'), manifest(after).replace('1.0.0', '1.0.1'));
           fs.writeFileSync(path.join(directory, 'upgrade.js'), 'console.log("upgraded");');
+          fs.writeFileSync(path.join(directory, 'before.js'), 'console.log("preparing");');
           return { success: true };
         },
       });
@@ -56,7 +57,7 @@ function fixture(t, { before = '', after = before, install, now, notify, transac
       if (transaction) return commitComponentUpgrade(root, name, args, transaction);
       withComponentAdmission(root, name, args.checkEligibility);
       effects.commits += 1;
-      effects.postUpgrade = args.postUpgrade;
+      effects.hooks = [args.preUpgrade, args.postUpgrade, args.rollback];
       effects.targetProfile = args.targetProfile;
     },
   });
@@ -82,7 +83,21 @@ test('automatic upgrades require opt-in and reject a duplicate preparation', asy
   await status('upgraded');
   assert.equal(effects.installs, 1);
   assert.equal(effects.commits, 1);
-  assert.equal(effects.postUpgrade, 'upgrade.js');
+  assert.deepEqual(effects.hooks, [undefined, 'upgrade.js', undefined]);
+});
+
+test('upgrade plan uses lifecycle entries from the staged manifest', async t => {
+  const before = hook + '    pre-upgrade: upgrade.js\n';
+  const after = hook + '    pre-upgrade: before.js\n    rollback: upgrade.js\n';
+  const { jobs, status, effects } = fixture(t, { before, after });
+  jobs.request(name);
+  const { opId, approval } = await status('awaiting_approval');
+  assert.ok(approval.reasons.includes('declarations_changed'));
+  assert.equal(approval.preUpgrade, 'before.js');
+  assert.equal(approval.rollback, 'upgrade.js');
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(effects.hooks, ['before.js', 'upgrade.js', 'upgrade.js']);
 });
 
 for (const [reason, install] of [

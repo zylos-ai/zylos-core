@@ -21,7 +21,7 @@ import { drainComponentRuns } from './upgrade-drain.js';
 
 const exec = promisify(execFile);
 const active = new Set();
-const phases = ['draining', 'switching', 'post_upgrade', 'probing', 'publishing', 'restoring'];
+const phases = ['draining', 'pre_upgrade', 'switching', 'post_upgrade', 'probing', 'rollback', 'publishing', 'restoring'];
 const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
 const missing = error => error.code === 'ENOENT';
 const exists = file => !!fs.lstatSync(file, { throwIfNoEntry: false });
@@ -158,7 +158,8 @@ async function startService(root, service, name) {
 }
 
 function spawnUpgradeRun(root, txn, id, script) {
-  const command = componentSandboxCommand(root, txn.name, txn.liveDir, script, [], { opId: txn.opId, id });
+  const code = txn.phase === 'pre_upgrade' ? txn.stagingDir : txn.liveDir;
+  const command = componentSandboxCommand(root, txn.name, code, script, [], { opId: txn.opId, id });
   if (!command) throw new Error('Component sandbox is unavailable during upgrade');
   const child = spawn(command.file, command.args, { detached: true, cwd: root, stdio: 'inherit' });
   const closed = new Promise(resolve => {
@@ -170,16 +171,16 @@ function spawnUpgradeRun(root, txn, id, script) {
   return result;
 }
 
-async function waitForHook(run, timeoutMs) {
+async function waitForHook(run, label, { hookTimeoutMs, hookWait }) {
   const controller = new AbortController();
   try {
     const outcome = await Promise.race([
       run.closed,
-      sleep(timeoutMs, null, { signal: controller.signal }).then(() => {
-        throw new Error('Component post-upgrade hook timed out');
+      hookWait(hookTimeoutMs, null, { signal: controller.signal }).then(() => {
+        throw new Error('Component ' + label + ' hook timed out');
       }),
     ]);
-    if (outcome.code !== 0) throw outcome.error ?? new Error('Component post-upgrade hook failed');
+    if (outcome.code !== 0) throw outcome.error ?? new Error('Component ' + label + ' hook failed');
   } finally { controller.abort(); }
 }
 
@@ -217,7 +218,7 @@ function dependencies(overrides) {
       removeSandboxRun(root, record);
     } }),
     findService, stopService, startService, reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
-    probe: waitForUpgradeProbe, hookTimeoutMs: 60_000,
+    probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     alert: message => {
       console.error(message);
       notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }).catch(console.error);
@@ -231,6 +232,12 @@ function advance(root, paths, txn, deps, phase, runId = null) {
     publishJson(paths.file, { ...txn, phase, runId });
     Object.assign(txn, { phase, runId });
   });
+}
+
+async function runHook(root, paths, txn, deps, phase, script) {
+  const id = randomUUID();
+  advance(root, paths, txn, deps, phase, id);
+  await waitForHook(deps.spawnRun(root, txn, id, script), phase.replace('_', '-'), deps);
 }
 
 async function reloadProfile(root, txn, deps) {
@@ -314,7 +321,7 @@ function closeTransaction(root, paths, txn, restartService, restartProfileHash, 
 }
 
 export async function commitComponentUpgrade(root, name, {
-  opId, stagingDir, targetProfile, checkEligibility, postUpgrade,
+  opId, stagingDir, targetProfile, checkEligibility, preUpgrade, postUpgrade, rollback,
   serviceScript, serviceName = serviceScript ? 'zylos-' + name : null, previousServiceName = serviceName,
   version, source, downloadResult,
 }, overrides) {
@@ -361,6 +368,13 @@ export async function commitComponentUpgrade(root, name, {
       await deps.stopService(root, previousServiceName, name);
       await deps.drain(root, name);
       await captureBackups(root, paths, txn, deps);
+      if (preUpgrade) {
+        // The component data mount must also exist for a previously empty component.
+        if (!exists(paths.dataDir)) fs.mkdirSync(paths.dataDir, { mode: 0o700 });
+        await runHook(root, paths, txn, deps, 'pre_upgrade', preUpgrade);
+        advance(root, paths, txn, deps, 'switching');
+        await deps.drain(root, name);
+      }
       rename(paths.liveDir, paths.previousDir);
       rename(paths.stagingDir, paths.liveDir);
       if (txn.oldProfileHash !== txn.newProfileHash) {
@@ -368,9 +382,7 @@ export async function commitComponentUpgrade(root, name, {
         await reloadProfile(root, txn, deps);
       }
       if (postUpgrade) {
-        const id = randomUUID();
-        advance(root, paths, txn, deps, 'post_upgrade', id);
-        await waitForHook(deps.spawnRun(root, txn, id, postUpgrade), deps.hookTimeoutMs);
+        await runHook(root, paths, txn, deps, 'post_upgrade', postUpgrade);
       }
       if (serviceScript) {
         const id = randomUUID();
@@ -386,6 +398,16 @@ export async function commitComponentUpgrade(root, name, {
         deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
       }
     } catch (error) {
+      if (rollback && ['post_upgrade', 'probing'].includes(txn.phase)) {
+        try {
+          // Revoke the failed run's admission before draining it and admitting rollback.
+          advance(root, paths, txn, deps, 'rollback');
+          await deps.drain(root, name);
+          await runHook(root, paths, txn, deps, 'rollback', rollback);
+        } catch (failure) {
+          deps.alert('Component rollback hook failed for ' + name + ': ' + failure.message);
+        }
+      }
       try {
         await restore(root, paths, txn, deps);
         closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);

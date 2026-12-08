@@ -410,8 +410,8 @@ function stopPm2Service(serviceName, execFile = execFileSync) {
   } catch {
     const output = execFile('pm2', ['jlist'], { encoding: 'utf8' });
     const services = JSON.parse(output);
-    if (services.some(service => service.name === serviceName && service.pm2_env?.status === 'online')) {
-      throw new Error(`PM2 service is still online: ${serviceName}`);
+    if (services.some(service => service.name === serviceName && service.pm2_env?.status !== 'stopped')) {
+      throw new Error(`Could not verify PM2 service is stopped: ${serviceName}`);
     }
   }
 }
@@ -544,7 +544,7 @@ export function step1_stopService(ctx, deps = {}) {
     }
 
   } catch (err) {
-    const hooks = parsed?.frontmatter?.lifecycle?.hooks;
+    const hooks = ctx.tempDir && parseSkillMd(ctx.tempDir)?.frontmatter?.lifecycle?.hooks;
     if (hooks?.['pre-upgrade'] || hooks?.rollback) {
       return { step: 1, name: 'stop_service', status: 'failed', error: `Could not check PM2 service status: ${err.message}`, duration: Date.now() - startTime };
     }
@@ -739,25 +739,26 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
 }
 
 /**
- * Run a lifecycle hook declared in the installed SKILL.md as a node child
+ * Run a lifecycle hook declared in the selected tree's SKILL.md as a node child
  * process in the skill directory. Each caller decides whether a problem is fatal.
  *
  * Returns null when the hook is not declared. Otherwise returns
  * { hookRel, ran, error, output }: `error` is null on exit 0; `ran` tells
  * whether a child process was attempted (path problems are reported before).
  */
-function runLifecycleHook(ctx, hookName, deps = {}) {
+function runLifecycleHook(ctx, hookName, deps = {}, directory = ctx.skillDir) {
+  if (!directory) return null;
   const spawn = deps.spawnSync ?? spawnSync;
   const exists = deps.existsSync ?? fs.existsSync;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
-  const parsed = parseSkillMd(ctx.skillDir);
+  const parsed = parseSkillMd(directory);
   const hookRel = parsed?.frontmatter?.lifecycle?.hooks?.[hookName];
   if (!hookRel) return null;
 
-  const hookPath = path.resolve(ctx.skillDir, hookRel);
-  const hookRelativePath = path.relative(ctx.skillDir, hookPath);
+  const hookPath = path.resolve(directory, hookRel);
+  const hookRelativePath = path.relative(directory, hookPath);
   if (hookRelativePath.startsWith('..') || path.isAbsolute(hookRelativePath)) {
     return { hookRel, ran: false, error: `hook path escapes skill directory: ${hookRel}` };
   }
@@ -765,7 +766,7 @@ function runLifecycleHook(ctx, hookName, deps = {}) {
     return { hookRel, ran: false, error: `hook not found: ${hookRel}` };
   }
 
-  const realSkillDir = fs.realpathSync(ctx.skillDir);
+  const realSkillDir = fs.realpathSync(directory);
   const realHookPath = fs.realpathSync(hookPath);
   const realHookRelativePath = path.relative(realSkillDir, realHookPath);
   if (realHookRelativePath.startsWith('..') || path.isAbsolute(realHookRelativePath)) {
@@ -773,11 +774,11 @@ function runLifecycleHook(ctx, hookName, deps = {}) {
   }
 
   let command;
-  try { command = componentNodeCommand(ZYLOS_DIR, ctx.component, ctx.skillDir, hookPath); }
+  try { command = componentNodeCommand(ZYLOS_DIR, ctx.component, directory, hookPath); }
   catch (error) { return { hookRel, ran: false, error: error.message }; }
   const child = spawn(command.file, command.args, {
     detached: command.args[0] !== hookPath,
-    cwd: ctx.skillDir,
+    cwd: directory,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -805,14 +806,14 @@ function runLifecycleHook(ctx, hookName, deps = {}) {
 }
 
 /**
- * Step 0: run the installed version's pre-upgrade hook (fatal).
+ * Step 0: run the staged version's pre-upgrade hook (fatal).
  *
  * Runs after step 1 stops the service and before the filesystem backup.
  * Returns null when no hook is declared.
  */
 function step0_runPreUpgradeHook(ctx, deps = {}) {
   const startTime = Date.now();
-  const hook = runLifecycleHook(ctx, 'pre-upgrade', deps);
+  const hook = runLifecycleHook(ctx, 'pre-upgrade', deps, ctx.tempDir ?? null);
   if (!hook) return null;
   if (hook.error) {
     return { step: 0, name: 'pre_upgrade_hook', status: 'failed', message: hook.hookRel, error: `pre-upgrade hook failed: ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
@@ -887,21 +888,29 @@ export function step8_startService(ctx, deps = {}) {
 export function rollback(ctx, deps = {}) {
   const results = [];
 
-  // Restore files from backup (--delete removes files added by the failed upgrade)
   if (ctx.backupDir && fs.existsSync(ctx.backupDir)) {
     const oldLifecycle = parseSkillMd(ctx.backupDir)?.frontmatter?.lifecycle;
-    const hasRollbackHook = oldLifecycle?.hooks?.rollback;
-    let hookError;
-    if (hasRollbackHook) {
+    const oldService = oldLifecycle?.service?.name || `zylos-${ctx.component}`;
+    const serviceNames = [...new Set([oldService, ctx.serviceRestartAttempt].filter(Boolean))];
+    if (ctx.serviceRestartAttempt) {
       try {
-        if (ctx.serviceRestartAttempt) {
-          stopPm2Service(ctx.serviceRestartAttempt);
-        }
+        stopPm2Service(ctx.serviceRestartAttempt, deps.execFileSync);
       } catch (err) {
-        hookError = `Could not stop the upgraded service: ${err.message}`;
+        results.push({ action: 'stop_upgraded_service', success: false, error: `Recovery blocked: ${err.message}` });
+        results.push(keepServicesStopped(serviceNames));
+        return results;
       }
     }
 
+    try {
+      const hook = runLifecycleHook(ctx, 'rollback', deps, ctx.tempDir ?? null);
+      if (hook?.error) throw new Error(hook.error);
+      if (hook) results.push({ action: 'rollback_hook', success: true });
+    } catch (err) {
+      results.push({ action: 'rollback_hook', success: false, error: err.message });
+    }
+
+    // Restore files from backup, including removing files added by the failed upgrade.
     try {
       syncTree(ctx.backupDir, ctx.skillDir, { excludes: ['node_modules', '.backup', '.zylos'] });
       results.push({ action: 'restore_files', success: true });
@@ -925,21 +934,9 @@ export function rollback(ctx, deps = {}) {
       }
     }
 
-    if (hasRollbackHook) {
-      try {
-        const failedRestore = results.find(result => !result.success);
-        if (hookError) throw new Error(hookError);
-        if (failedRestore) throw new Error(`Could not run rollback hook after ${failedRestore.action} failed`);
-        const hook = runLifecycleHook(ctx, 'rollback', deps);
-        if (!hook) throw new Error('Rollback hook declaration missing after file restoration');
-        if (hook.error) throw new Error(hook.error);
-        results.push({ action: 'rollback_hook', success: true });
-      } catch (err) {
-        results.push({ action: 'rollback_hook', success: false, error: err.message });
-        const oldService = oldLifecycle?.service?.name || `zylos-${ctx.component}`;
-        results.push(keepServicesStopped([...new Set([oldService, ctx.serviceRestartAttempt].filter(Boolean))]));
-        return results;
-      }
+    if (results.some(result => !result.success)) {
+      results.push(keepServicesStopped(serviceNames));
+      return results;
     }
   }
 

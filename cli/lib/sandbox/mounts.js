@@ -13,7 +13,7 @@ function localDirectory(root, ...parts) {
   return dir;
 }
 
-export function componentMountArgs(root, profile, socketDir, { staging, hook, node = process.execPath } = {}) {
+export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
@@ -50,7 +50,9 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, no
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
     scripts + '/c4-receive-options.json');
 
-  const code = localDirectory(root, '.claude/skills', profile.name);
+  const code = stagedCode
+    ? localDirectory(root, path.relative(root, componentStagingPath(root, profile.name, stagedCode)))
+    : localDirectory(root, '.claude/skills', profile.name);
   const data = localDirectory(root, 'components', profile.name);
   args.push('--ro-bind', code, '/zylos/component', '--bind', data, '/zylos/data',
     '--symlink', '/zylos/component', '/zylos/.claude/skills/' + profile.name,
@@ -76,7 +78,8 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, no
       const canonical = fs.realpathSync(mount);
       validateMountPath(canonical, { root: fs.realpathSync(root) });
       if (canonical !== mount) throw new Error('Sandbox mount must be canonical: ' + mount);
-      if (hook && flag === '--bind' && (mount === code || code.startsWith(mount + '/') || mount.startsWith(code + '/'))) {
+      if ((hook || stagedCode) && flag === '--bind' &&
+          (mount === code || code.startsWith(mount + '/') || mount.startsWith(code + '/'))) {
         throw new Error('Writable hook mount overlaps component source: ' + mount);
       }
       // Preserve the runner's mounts and keep host kernel filesystems outside

@@ -121,7 +121,9 @@ function upgradePlan(root, name, installed, staged, current) {
   if (service?.entry) scriptPath(staged, service.entry);
   return {
     targetProfile: profile, grants, reasons,
+    preUpgrade: afterLifecycle.hooks?.['pre-upgrade'],
     postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
+    rollback: afterLifecycle.hooks?.rollback,
     serviceScript: service?.entry, serviceName: service?.name,
     previousServiceName: beforeLifecycle.service?.entry ?
       (beforeLifecycle.service.name || 'zylos-' + name) : null,
@@ -190,7 +192,8 @@ export function createComponentUpgrades(root, {
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt,
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants,
-        service: plan.serviceScript, postUpgrade: plan.postUpgrade } : undefined,
+        service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
+        rollback: plan.rollback } : undefined,
     };
   }
 
@@ -199,8 +202,13 @@ export function createComponentUpgrades(root, {
     job.failure = failure;
     job.expiresAt = now() + approvalLifetime;
     if (!job.staged) return;
-    try { removeComponentStaging(root, job.name, job.staged.staging); }
-    catch { log('Component staging cleanup failed for ' + job.name); }
+    try {
+      // A pending transaction may still need to drain a staged pre-upgrade run.
+      assertComponentAdmission(root, job.name);
+      removeComponentStaging(root, job.name, job.staged.staging);
+    } catch (error) {
+      if (error.code !== 'UPGRADE_IN_PROGRESS') log('Component staging cleanup failed for ' + job.name);
+    }
     job.staged = undefined;
   }
 
@@ -247,7 +255,8 @@ export function createComponentUpgrades(root, {
       const result = await commit(root, job.name, {
         opId: job.opId, stagingDir: job.staged.directory,
         targetProfile: job.plan.targetProfile, checkEligibility: () => checkEligibility(job),
-        postUpgrade: job.plan.postUpgrade, serviceScript: job.plan.serviceScript,
+        preUpgrade: job.plan.preUpgrade, postUpgrade: job.plan.postUpgrade, rollback: job.plan.rollback,
+        serviceScript: job.plan.serviceScript,
         serviceName: job.plan.serviceName, previousServiceName: job.plan.previousServiceName,
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
