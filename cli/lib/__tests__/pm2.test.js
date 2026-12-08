@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { createPm2Helpers } from '../pm2.js';
+import { componentPm2Environment, createPm2Helpers } from '../pm2.js';
 
 function recordCall(calls, cmd, opts) {
   if (cmd.startsWith('pm2 start ')) {
@@ -13,6 +13,61 @@ function recordCall(calls, cmd, opts) {
 }
 
 describe('PM2 ecosystem restart helpers', () => {
+  it('matches PM2 environment filter patterns without changing the parent or ordinary component environment', () => {
+    const hostEnv = {
+      ANTHROPIC_AUTH_TOKEN: 'synthetic',
+      ANTHROPIC_BASE_URL: 'synthetic',
+      CLAUDE_CODE_SESSION_ID: 'synthetic',
+      CLAUDECODE: 'synthetic',
+      OPENAI_API_KEY: 'synthetic',
+      CODEX_THREAD_ID: 'synthetic',
+      GEMINI_API_KEY: 'synthetic',
+      ANTIGRAVITY_CSRF_TOKEN: 'synthetic',
+      AGY_SESSION_ID: 'synthetic',
+      GH_TOKEN: 'synthetic',
+      PARENT_GITHUB_TOKEN: 'synthetic',
+      GITLAB_TOKEN: 'synthetic',
+      SSH_AUTH_SOCK: 'synthetic',
+      ZYLOS_SESSION_GROUP: 'test',
+      ZYLOS_DIR: '/isolated/zylos',
+      COMPONENT_SETTING: 'enabled',
+      TELEGRAM_BOT_TOKEN: 'synthetic',
+    };
+    const originalEnv = { ...hostEnv };
+    assert.deepEqual(componentPm2Environment(hostEnv), {
+      ZYLOS_DIR: '/isolated/zylos',
+      COMPONENT_SETTING: 'enabled',
+      TELEGRAM_BOT_TOKEN: 'synthetic',
+    });
+    assert.deepEqual(hostEnv, originalEnv);
+  });
+
+  it('recreates a filtered service before starting from its ecosystem', () => {
+    const commands = [];
+    const { restartManagedProcess } = createPm2Helpers({
+      exists: () => true,
+      exec: command => {
+        commands.push(command.split(' ')[1]);
+        if (command.startsWith('pm2 jlist')) return '[{"name":"sample"}]';
+      },
+    });
+    restartManagedProcess('sample', { ecosystemPath: '/isolated/ecosystem.config.cjs', replace: true });
+    assert.deepEqual(commands, ['delete', 'start', 'jlist']);
+  });
+
+  it('blocks a replacement start when the old PM2 record could not be deleted', () => {
+    const failure = new Error('delete failed');
+    const { restartFromEcosystem } = createPm2Helpers({
+      exists: () => true,
+      exec: command => {
+        if (command.startsWith('pm2 delete')) throw failure;
+        if (command.startsWith('pm2 jlist')) return '[{"name":"sample"}]';
+        assert.fail('A stale record must never be restarted');
+      },
+    });
+    assert.throws(() => restartFromEcosystem(['sample'], { replace: true }), failure);
+  });
+
   it('restarts all named services through ecosystem config', () => {
     const calls = [];
     const { restartFromEcosystem } = createPm2Helpers({

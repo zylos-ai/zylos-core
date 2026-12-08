@@ -19,7 +19,7 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, filteredComponentServices } from './pm2.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
 import { recovery, protectedDataReady, protectedSuccess, maintenance, maintenanceFor } from './upgrade-protection.js';
@@ -632,11 +632,12 @@ export function step11_startCoreServices(ctx, deps = {}) {
 
   const started = [];
   const failed = [];
-  let ecosystemNames, externalNames = new Set();
+  let ecosystemNames, filteredNames, externalNames = new Set();
   try {
     // Forward startup has already admitted/published its configuration above.
     // Preserve its routing and concise loading errors independently of recovery.
     ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
+    filteredNames = new Set(filteredComponentServices(ecosystemPath));
     const saved = ctx.journal?.originalServices;
     const selected = ctx.servicesWereRunning.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
@@ -669,11 +670,16 @@ export function step11_startCoreServices(ctx, deps = {}) {
         ecosystemPath,
         stdio: 'pipe',
         fallbackToPlainRestartOnError: false,
+        ...(filteredNames.has(name) ? { replace: true } : {}),
       });
       started.push(name);
     } catch {
       if (!ecosystemNames.has(name)) {
         if (!externalNames.has(name)) failed.push(name);
+        continue;
+      }
+      if (filteredNames.has(name)) {
+        failed.push(name);
         continue;
       }
       // A timed-out PM2 command may have committed its start before it died.
