@@ -1,9 +1,12 @@
 import { element, icon } from './plain-text.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
 import { formatDuration } from './conversation-activity.js';
+import { createSandboxUi } from './components-sandbox.js';
 
 // 「组件与技能」: installed components and skill directories of the machine being viewed (password session or admin key).
-// Reading is all the page does itself; a confirmed upgrade or uninstall is handed to the agent in Origin.
+// Reading is all the page does itself; a confirmed upgrade or uninstall is handed to the agent in Origin. The page also
+// carries the component sandbox controls (components-sandbox.js): always on this machine's own Dashboard, and for
+// another machine once that machine's /api/sandbox/components answers through the Fleet proxy.
 
 export const SKILL_GROUPS = ['core', 'component', 'custom', 'invalid'];
 const ERROR_KEYS = {
@@ -42,7 +45,7 @@ export function filterSkills(items = [], query = '') {
 export const purgeConfirmed = (name, typed) => typeof typed === 'string' && typed.trim() === name;
 
 export function createComponentsPage({ root, t = key => key, request, markdown = null, document = root.ownerDocument,
-  now = () => Date.now() }) {
+  now = () => Date.now(), sandbox = () => false }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
   let active = false, generation = 0, view = 'components', componentTab = 'owned', skillTab = 'core', query = '';
@@ -57,9 +60,12 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     catch { return { ok: false, body: { error: { code: 'network', message: t('wb.cs.err.network') } } }; }
     let body = null;
     try { body = await response.json(); } catch { body = null; }
-    return { ok: response.ok && body?.ok !== false, body };
+    return { ok: response.ok && body?.ok !== false, status: response.status, body };
   }
   const post = (path, body) => call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+  const put = (path, body) => call(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+  // sandbox() is 'local' for this machine, 'remote' for another machine whose key may manage it, or false.
+  let sandboxOn = false;
   const encoded = name => encodeURIComponent(name);
 
   // ─── Layout ───
@@ -68,7 +74,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   const head = node('div', undefined, 'wb-page-h cs-page-h');
   const title = node('h1');
   const seg = node('div', undefined, 'wb-seg cs-view-seg'); seg.setAttribute('role', 'group');
-  const segButtons = ['components', 'skills'].map(name => {
+  const segButtons = ['components', 'denied', 'skills'].map(name => {
     const el = button(undefined, ''); el.dataset.csView = name;
     el.append(node('span'), node('span', '', 'wb-n'));
     el.addEventListener('click', () => { if (view !== name) { view = name; render(); if (name === 'skills' && !skills) loadSkills(); } });
@@ -78,7 +84,9 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
 
   const componentsSection = node('section', undefined, 'cs-sec'); componentsSection.dataset.csSection = 'components';
   const skillsSection = node('section', undefined, 'cs-sec'); skillsSection.dataset.csSection = 'skills';
-  page.append(head, componentsSection, skillsSection);
+  const deniedSection = node('section', undefined, 'cs-sec'); deniedSection.dataset.csSection = 'denied';
+  const supportHost = node('div', undefined, 'cs-sbx-host'); supportHost.hidden = true;
+  page.append(head, supportHost, componentsSection, deniedSection, skillsSection);
 
   const side = node('aside', undefined, 'cs-side'); side.hidden = true;
   side.setAttribute('role', 'dialog'); side.setAttribute('aria-modal', 'false');
@@ -160,13 +168,15 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
 
   function renderComponentList(items) {
     const box = node('div', undefined, 'cs-list cs-scroll'); box.setAttribute('role', 'tabpanel');
-    const lh = node('div', undefined, 'cs-lh cs-grid');
-    for (const key of ['name', 'version', 'source', 'service', 'changes']) lh.append(node('span', t(`wb.cs.col.${key}`)));
+    const grid = sandboxOn ? 'cs-grid cs-grid-sbx' : 'cs-grid';
+    const lh = node('div', undefined, `cs-lh ${grid}`);
+    const columns = sandboxOn ? ['name', 'version', 'source', 'service', 'isolation', 'changes'] : ['name', 'version', 'source', 'service', 'changes'];
+    for (const key of columns) lh.append(node('span', t(key === 'isolation' ? 'wb.cs.sbx.col' : `wb.cs.col.${key}`), `cs-lh-${key}`));
     lh.append(node('span'));
     box.append(lh);
     if (!items.length) box.append(node('p', t('wb.cs.components.empty'), 'cs-empty'));
     for (const item of items) {
-      const row = button(undefined, 'cs-row cs-grid'); row.dataset.component = item.name;
+      const row = button(undefined, `cs-row ${grid}`); row.dataset.component = item.name;
       row.classList.toggle('is-sel', selected === item.name);
       const name = node('span', undefined, 'cs-name');
       name.append(node('span', item.name, 'cs-nm'), node('span', item.summary || '', 'cs-desc'));
@@ -179,7 +189,9 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
       meta.append(version, src, changes);
       const svc = node('span', undefined, 'cs-svc'); svc.append(servicePill(item.service?.status));
       const chev = icon(document, 'chev'); chev.classList.add('cs-chev');
-      row.append(name, meta, svc, chev);
+      row.append(name, meta, svc);
+      if (sandboxOn) row.append(sandboxUi.isolationCell(item.name));
+      row.append(chev);
       row.addEventListener('click', () => openDetail(item.name));
       box.append(row);
     }
@@ -290,6 +302,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (source) meta.append(sourceNode(source));
     header.append(top, meta);
     const body = node('div', undefined, 'wb-detail-body');
+    const banner = sandboxOn ? sandboxUi.drawerBanner() : null;
+    if (banner) body.append(banner);
     if (detailError) body.append(status(detailError, 'cs-status cs-error cs-side-status'));
     else if (!detail) body.append(status(t('wb.cs.loading'), 'cs-status cs-side-status'));
     else {
@@ -313,6 +327,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
           ['wb.cs.detail.uptime', uptime ?? (detail.service?.status === 'stopped' ? t('wb.cs.service.stopped') : null)]]),
         section('wb.cs.detail.dirs', [['wb.cs.detail.skillDir', detail.skillDir, 'wb-mono'], ['wb.cs.detail.dataDir', detail.dataDir, 'wb-mono'],
           ['wb.cs.detail.changes', changeText]]));
+      const sandboxSection = sandboxOn ? sandboxUi.drawerSection(selected, detail.dataDir ?? null) : null;
+      if (sandboxSection) body.append(sandboxSection);
       const about = node('section', undefined, 'wb-detail-section');
       about.append(node('h3', t('wb.cs.detail.description')), node('p', detail.description || t('wb.cs.none'), 'cs-full'));
       body.append(about);
@@ -331,6 +347,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   async function openDetail(name) {
     selected = name; detail = null; detailError = null;
     const current = ++detailGeneration;
+    if (sandboxOn) sandboxUi.openComponent(name);
     render();
     side.querySelector('.cs-side-close, .cs-side-back')?.focus?.();
     const answer = await call(`/api/components/${encoded(name)}`);
@@ -341,6 +358,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   function closeDetail() {
     const name = selected;
     selected = null; detail = null; detailError = null; detailGeneration += 1;
+    sandboxUi.closeComponent();
     render();
     root.querySelector(`.cs-row[data-component="${CSS.escape(name ?? '')}"]`)?.focus?.();
   }
@@ -529,18 +547,39 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   function render() {
     title.textContent = t('wb.nav.components');
     seg.setAttribute('aria-label', t('wb.cs.view'));
-    const counts = { components: list?.items?.length, skills: skills?.items?.length };
+    if (!sandboxOn && view === 'denied') view = 'components';
+    const counts = { components: list?.items?.length, denied: sandboxOn ? sandboxUi.deniedCount() : null, skills: skills?.items?.length };
     for (const el of segButtons) {
       const name = el.dataset.csView;
+      el.hidden = name === 'denied' && !sandboxOn;
       el.setAttribute('aria-pressed', String(view === name));
-      el.firstChild.textContent = t(`wb.cs.view.${name}`);
+      el.firstChild.textContent = t(name === 'denied' ? 'wb.cs.sbx.view.denied' : `wb.cs.view.${name}`);
       el.lastChild.textContent = counts[name] == null ? '' : String(counts[name]);
     }
+    supportHost.hidden = !sandboxOn || view === 'skills';
+    supportHost.replaceChildren(...(supportHost.hidden ? [] : [sandboxUi.supportBar()]));
     componentsSection.hidden = view !== 'components';
+    deniedSection.hidden = view !== 'denied';
     skillsSection.hidden = view !== 'skills';
     if (view === 'components') renderComponents();
+    else if (view === 'denied') sandboxUi.renderDenied(deniedSection);
     else renderSkills();
     renderSide();
+  }
+
+  const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog,
+    rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); },
+    unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); } });
+
+  // Another machine shows the sandbox controls only after its list answers; an older Dashboard (404) or a non-admin
+  // registered key (403) leaves the page exactly as it was without them.
+  async function probeSandbox(at) {
+    const available = await sandboxUi.loadStates();
+    if (!available || !active || at !== generation) return;
+    sandboxOn = true;
+    render();
+    sandboxUi.loadSupport(); sandboxUi.loadDenied();
+    if (selected) sandboxUi.openComponent(selected);
   }
 
   const keydown = event => {
@@ -554,15 +593,21 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     open() {
       if (active) return;
       active = true;
+      const mode = sandbox();
+      sandboxOn = mode === 'local';
       render();
       loadList();
       loadSkills();
+      // Checked once per visit: the owner presses 「重新检测」 after a repair instead of the page polling.
+      if (sandboxOn) { sandboxUi.loadSupport(); sandboxUi.loadStates(); sandboxUi.loadDenied(); }
+      else if (mode === 'remote') probeSandbox(generation);
     },
     close() {
       if (!active) return;
       active = false; generation += 1; detailGeneration += 1;
       selected = null; detail = null; detailError = null;
       closeDialog();
+      sandboxUi.reset();
       side.hidden = true;
     },
     destroy() {

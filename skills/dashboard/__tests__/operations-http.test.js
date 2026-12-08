@@ -81,7 +81,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   t.mock.module('node:child_process', { namedExports: { ...childProcess,
     execFileSync: (_file, args) => { assert.deepEqual(args, ['--version']); return '1.0.0'; }, execFile,
   } });
-  t.mock.module('../src/lib/core-modules.js', { namedExports: { loadCoreModule: async name => {
+  t.mock.module('../src/lib/core-modules.js', { namedExports: { resolveCoreDirectory: () => `${root}/no-core`, loadCoreModule: async name => {
     if ([
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js', 'runtime/agy/usage.js', 'dream-settings.js',

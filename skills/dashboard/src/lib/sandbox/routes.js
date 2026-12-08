@@ -1,0 +1,324 @@
+import os from 'node:os';
+import { readJsonBody, sendJson } from '../http.js';
+import { isSameOriginRequest } from '../request-origin.js';
+import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
+import {
+  ProfileError, defaultProfile, deniedGrant, grantKey, profileChanges, requestedGrants, validIdentifier, validateProfile,
+} from '../../../public/js/wb/sandbox-profile.js';
+import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
+import { isolationState } from './state.js';
+
+// The component sandbox control plane. The owner's password session and admin API keys may use it (an admin key
+// already holds every other host-management route, and is how one Dashboard manages other agents through the Fleet
+// proxy); read and custom keys are refused. A sandboxed component never reaches it: its Dashboard socket refuses
+// /api/sandbox/* and it is never given an admin key.
+
+const NAME = '[^/]+';
+const ROUTES = [
+  ['GET', /^\/api\/sandbox\/support$/, 'support'],
+  ['GET', /^\/api\/sandbox\/components$/, 'list'],
+  ['GET', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'detail'],
+  ['PUT', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'save'],
+  ['POST', new RegExp(`^/api/sandbox/components/(${NAME})/restart$`), 'restart'],
+  ['POST', /^\/api\/sandbox\/reload$/, 'reload'],
+  ['POST', /^\/api\/sandbox\/gateway\/restart$/, 'gateway-restart'],
+  ['GET', /^\/api\/sandbox\/denied$/, 'denied'],
+  ['POST', new RegExp(`^/api/sandbox/denied/(${NAME})/grant$`), 'grant'],
+];
+
+export const isSandboxPath = pathname => pathname === '/api/sandbox' || String(pathname).startsWith('/api/sandbox/');
+
+/**
+ * Owner password session or admin API key. A browser session's writes must also come from this Dashboard's own page;
+ * an admin key's writes carry no browser Origin and need none.
+ */
+export function sandboxRouteAccess(req, auth) {
+  const context = auth.resolveAuthContext(req);
+  if (!context) return { status: 401, error: 'authentication_required' };
+  if (context.kind !== 'cookie' && context.scope !== 'admin') return { status: 403, error: 'insufficient_scope', required: 'admin' };
+  if (context.kind === 'cookie' && !['GET', 'HEAD'].includes(req.method) && !isSameOriginRequest(req)) {
+    return { status: 403, error: 'same_origin_required' };
+  }
+  return null;
+}
+
+function matchRoute(method, pathname) {
+  let pathMatched = false;
+  for (const [routeMethod, pattern, route] of ROUTES) {
+    const match = pathname.match(pattern);
+    if (!match) continue;
+    pathMatched = true;
+    if (routeMethod !== method) continue;
+    let param = null;
+    if (match[1] !== undefined) { try { param = decodeURIComponent(match[1]); } catch { param = null; } }
+    return { route, param };
+  }
+  return { route: null, pathMatched };
+}
+
+const FAILURES = {
+  sandbox_core_unavailable: 'This Core version does not include the component sandbox.',
+  components_unreadable: 'Could not read the installed components.',
+  profile_unreadable: 'The saved sandbox profile could not be read.',
+  denied_unreadable: 'The denied request list could not be read.',
+  restart_failed: 'The restart did not finish.',
+  probe_failed: 'The sandbox support check did not finish.',
+};
+const RELOAD_MESSAGE = {
+  GATEWAY_APPLY_FAILED: 'The sandbox gateway did not apply the change.',
+  GATEWAY_UNREACHABLE: 'The sandbox gateway is not running, so the change is not in force.',
+  GATEWAY_RELOAD_TIMEOUT: 'The sandbox gateway did not confirm the change; old grants and connections may still be in force.',
+};
+
+function fail(res, status, code, extra = {}) {
+  sendJson(res, status, { error: { code, message: FAILURES[code] ?? code, ...extra } });
+}
+
+/**
+ * Dependencies of the sandbox routes. `validateCoreProfile(profile, name)` is Core's validateComponentProfile and
+ * throws { code: 'sandbox_core_unavailable' } when this Core has none; `probe()` runs Core's support probe the same way;
+ * `gateway` is createGatewayClient(); `restartService(name)` restarts one PM2 service. All are replaceable in tests.
+ */
+export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
+  home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
+  let parseSkillMd = null;
+  async function skillParser() {
+    if (!parseSkillMd) ({ parseSkillMd } = await loadCore());
+    return parseSkillMd;
+  }
+
+  // One profile write at a time, so a grant and a save cannot overwrite each other.
+  let writing = Promise.resolve();
+  const serialize = task => {
+    const run = writing.then(task, task);
+    writing = run.catch(() => {});
+    return run;
+  };
+
+  function components(res) {
+    try { return readComponents(zylosDir); }
+    catch (error) { log(`[sandbox] components_unreadable: ${error.message}`); fail(res, 503, 'components_unreadable'); return null; }
+  }
+  function registered(res, registry, name) {
+    if (typeof name === 'string' && validIdentifier(name) && Object.hasOwn(registry, name)) return name;
+    sendJson(res, 404, { error: { code: 'unknown_component', message: 'This component is not installed.' } });
+    return null;
+  }
+  function savedProfile(res, name) {
+    try { return { profile: readProfile(zylosDir, name) }; }
+    catch (error) { log(`[sandbox] profile_unreadable ${name}: ${error.message}`); fail(res, 503, 'profile_unreadable'); return null; }
+  }
+  const isolation = (name, profile) => {
+    try { return isolationState(profile, readRuns(zylosDir, name), liveRun); }
+    catch (error) { log(`[sandbox] run records unreadable for ${name}: ${error.message}`); return { state: 'unknown', lastError: null, run: null }; }
+  };
+
+  async function frontmatter(name, record) {
+    try { return (await skillParser())(componentSkillDir(zylosDir, name, record))?.frontmatter ?? null; }
+    catch { return null; }
+  }
+
+  // Contract checks here, then Core's own checks; Core without the sandbox refuses every write.
+  async function checkedProfile(res, body, name) {
+    let profile;
+    try { profile = validateProfile(body, { name }); }
+    catch (error) {
+      if (!(error instanceof ProfileError)) throw error;
+      sendJson(res, 400, { error: { code: 'invalid_profile', message: error.message, field: error.field, reason: error.code } });
+      return null;
+    }
+    try { await validateCoreProfile(profile, name); }
+    catch (error) {
+      if (error?.code === 'sandbox_core_unavailable') { fail(res, 503, 'sandbox_core_unavailable'); return null; }
+      sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null } });
+      return null;
+    }
+    return profile;
+  }
+
+  // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
+  async function saveAndReload(res, name, before, profile, extra = {}) {
+    writeProfile(zylosDir, profile);
+    const changes = profileChanges(before ?? defaultProfile(name), profile);
+    const effect = changes.boundary.length ? 'restart_required' : 'immediate';
+    const reloaded = await gateway.reload(`component:${name}`);
+    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...extra };
+    if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
+    sendJson(res, 503, { ...payload, error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason],
+      reason: reloaded.reason, saved: true, ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
+  }
+
+  function withGrant(profile, grant) {
+    const next = structuredClone(profile);
+    if (grant.field === 'dashboardApi') {
+      if (!next.dashboardApi.some(item => grantKey(item) === grantKey(grant.value))) next.dashboardApi.push(grant.value);
+      return next;
+    }
+    const [group, key] = grant.field.split('.');
+    if (!next[group][key].includes(grant.value)) next[group][key].push(grant.value);
+    return next;
+  }
+
+  async function body(req, res, { allowEmpty = false } = {}) {
+    try {
+      const value = await readJsonBody(req, 64 * 1024, { allowEmpty });
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    } catch (error) {
+      if (error.status === 413) { sendJson(res, 413, { error: 'payload_too_large' }); return null; }
+    }
+    sendJson(res, 400, { error: 'invalid_request' });
+    return null;
+  }
+
+  async function support(res) {
+    let result;
+    try { result = await probe(); }
+    catch (error) {
+      if (error?.code === 'sandbox_core_unavailable') {
+        sendJson(res, 200, { status: 'unavailable', code: 'CORE_UNAVAILABLE', repair: null, checkedAt: now().toISOString() });
+        return;
+      }
+      log(`[sandbox] probe_failed: ${error?.message ?? error}`);
+      fail(res, 502, 'probe_failed');
+      return;
+    }
+    const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : null);
+    sendJson(res, 200, result?.ok === true
+      ? { status: 'supported', code: null, executable: text(result.executable, 256), repair: null, checkedAt: now().toISOString() }
+      : { status: 'unsupported', code: text(result?.code, 64) ?? 'UNKNOWN', repair: text(result?.repair, 4000),
+        exitCode: Number.isInteger(result?.exitCode) ? result.exitCode : null, stderr: text(result?.stderr, 4000),
+        checkedAt: now().toISOString() });
+  }
+
+  return async function handleSandboxRoutes(req, res, url) {
+    if (!isSandboxPath(url.pathname)) return false;
+    const denied = sandboxRouteAccess(req, auth);
+    if (denied) { const { status, ...rest } = denied; sendJson(res, status, rest); return true; }
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const { route, param, pathMatched } = matchRoute(method, url.pathname);
+    if (!route) { sendJson(res, pathMatched ? 405 : 404, { error: pathMatched ? 'method_not_allowed' : 'not_found' }); return true; }
+
+    if (route === 'support') { await support(res); return true; }
+
+    if (route === 'denied') {
+      let entries;
+      try { entries = readDenied(zylosDir); }
+      catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
+      sendJson(res, 200, { items: entries, count: entries.length });
+      return true;
+    }
+
+    if (route === 'reload') {
+      const input = await body(req, res, { allowEmpty: true });
+      if (!input) return true;
+      const keys = Object.keys(input);
+      if (keys.some(key => key !== 'source')) { sendJson(res, 400, { error: 'invalid_request' }); return true; }
+      let source = null;
+      if (input.source !== undefined && input.source !== null) {
+        const registry = components(res);
+        if (!registry) return true;
+        const name = typeof input.source === 'string' && input.source.startsWith('component:') ? input.source.slice(10) : null;
+        if (!name || !validIdentifier(name) || !Object.hasOwn(registry, name)) { sendJson(res, 400, { error: 'invalid_request' }); return true; }
+        source = input.source;
+      }
+      const reloaded = await gateway.reload(source);
+      if (reloaded.ok) sendJson(res, 200, { ok: true });
+      else sendJson(res, 503, { error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason], reason: reloaded.reason,
+        ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
+      return true;
+    }
+
+    if (route === 'gateway-restart') {
+      let restarted;
+      try { restarted = await gateway.restart(); }
+      catch (error) { log(`[sandbox] gateway restart failed: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
+      if (restarted.ok) sendJson(res, 200, { ok: true, ready: true });
+      else sendJson(res, 503, { error: { code: 'gateway_not_ready', message: 'The sandbox gateway restarted but its admin socket is not answering yet.' } });
+      return true;
+    }
+
+    const registry = components(res);
+    if (!registry) return true;
+
+    if (route === 'list') {
+      const items = Object.keys(registry).filter(validIdentifier).sort().map(name => {
+        let profile = null, unreadable = false;
+        try { profile = readProfile(zylosDir, name); } catch { unreadable = true; }
+        if (unreadable) return { name, enabled: null, state: 'unknown', lastError: null };
+        const state = isolation(name, profile);
+        return { name, enabled: profile?.enabled ?? false, state: state.state, lastError: state.lastError };
+      });
+      sendJson(res, 200, { items });
+      return true;
+    }
+
+    if (route === 'grant') {
+      return serialize(async () => {
+        let entries;
+        try { entries = readDenied(zylosDir); }
+        catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
+        const entry = entries.find(item => item.id === param);
+        if (!entry) { sendJson(res, 404, { error: { code: 'denied_entry_not_found', message: 'This denied request is no longer listed.' } }); return true; }
+        if (!entry.grantable) {
+          sendJson(res, 403, { error: { code: 'not_grantable', message: 'This request crosses a fixed sandbox boundary and cannot be granted.' } });
+          return true;
+        }
+        const name = entry.source.startsWith('component:') ? entry.source.slice(10) : null;
+        if (!registered(res, registry, name)) return true;
+        const found = deniedGrant(entry, name);
+        const grant = found && { field: found.field, value: found.value };
+        if (!grant) { sendJson(res, 400, { error: { code: 'grant_unsupported', message: 'This kind of request cannot be granted from here.' } }); return true; }
+        const saved = savedProfile(res, name);
+        if (!saved) return true;
+        if (!saved.profile) { sendJson(res, 409, { error: { code: 'no_profile', message: 'This component has no sandbox profile.' } }); return true; }
+        const profile = await checkedProfile(res, withGrant(saved.profile, grant), name);
+        if (!profile) return true;
+        await saveAndReload(res, name, saved.profile, profile, { granted: { id: entry.id, ...grant } });
+        return true;
+      });
+    }
+
+    const name = registered(res, registry, param);
+    if (!name) return true;
+
+    if (route === 'detail') {
+      const saved = savedProfile(res, name);
+      if (!saved) return true;
+      const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
+      sendJson(res, 200, {
+        name,
+        profile: saved.profile,
+        preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
+        isolation: isolation(name, saved.profile),
+        paths: { root: zylosDir, home },
+      });
+      return true;
+    }
+
+    if (route === 'save') {
+      const input = await body(req, res);
+      if (!input) return true;
+      return serialize(async () => {
+        const saved = savedProfile(res, name);
+        if (!saved) return true;
+        const profile = await checkedProfile(res, input, name);
+        if (!profile) return true;
+        await saveAndReload(res, name, saved.profile, profile);
+        return true;
+      });
+    }
+
+    // restart
+    const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
+    if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
+      sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
+      return true;
+    }
+    try { await restartService(service); }
+    catch (error) { log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
+    const saved = savedProfile(res, name);
+    if (!saved) return true;
+    sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
+    return true;
+  };
+}

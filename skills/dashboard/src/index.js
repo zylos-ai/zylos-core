@@ -6,7 +6,9 @@ import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
 import { createSessionObservations } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
-import { loadCoreModule } from './lib/core-modules.js';
+import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
 import { createReadinessCheck } from './lib/readiness.js';
@@ -97,6 +99,10 @@ import { hostSeries } from './lib/workbench/host-series.js';
 import { createNamingRequest } from './lib/workbench/naming-request.js';
 import { createOriginControl } from './lib/workbench/origin-control.js';
 import { createComponentRoutes } from './lib/components-skills/routes.js';
+import { createSandboxRoutes } from './lib/sandbox/routes.js';
+import { createGatewayClient } from './lib/sandbox/gateway.js';
+import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
+import { sandboxPaths } from './lib/sandbox/files.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
@@ -404,6 +410,19 @@ const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
   },
   readProcesses: async () => pm2Collector.getLatestPM2Data()?.processes ?? JSON.parse(await pm2Collector._execPm2Jlist()),
   sendToOrigin });
+
+// Component sandbox control plane: owner password session or admin API key (see lib/sandbox/routes.js).
+const sandboxExecute = promisify(execFile);
+const sandboxPm2 = createPm2Control({ execute: sandboxExecute });
+const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sandboxExecute,
+  coreDirectory: resolveCoreDirectory });
+const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,
+  loadCore: async () => loadCoreModule('skill.js'),
+  validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe,
+  gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
+    processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
+    log: message => console.error(message) }),
+  restartService: sandboxPm2.restartService });
 
 function installedVersions() {
   return { ...installed };
@@ -1449,6 +1468,7 @@ export function createServer() {
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (await handleChatHistory(req, res, url, { auth, config, history, activity: chatActivity, instanceTz: scheduleTz })) return;
     if (await componentRoutes(req, res, url)) return;
+    if (await sandboxRoutes(req, res, url)) return;
 
     if (await observerService.handle(req, res, url)) {
       return;

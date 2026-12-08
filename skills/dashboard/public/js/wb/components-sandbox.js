@@ -1,0 +1,676 @@
+import { copyText, element, icon } from './plain-text.js';
+import { formatZoned } from './instance-zone.js';
+import {
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, STREAM_CARRIERS, dashboardApiAction, deniedGrant, grantKey,
+  isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validAction, validDomain, validEnvName,
+  validIdentifier,
+} from './sandbox-profile.js';
+
+// The component sandbox parts of 「组件与技能」: the support bar, the isolation column, the profile section of the
+// component drawer and the denied request view. The owner's password session and admin keys reach /api/sandbox/*, on
+// this machine or another one through the Fleet proxy. When the machine answers 404 (its Dashboard has no sandbox
+// control plane) or 403 (its registered key is not admin), `unavailable()` hides all of this without an error.
+
+export const ISOLATION_STATES = ['unisolated', 'sandboxed', 'pending_restart', 'blocked'];
+export const RELOAD_REASONS = ['GATEWAY_APPLY_FAILED', 'GATEWAY_UNREACHABLE', 'GATEWAY_RELOAD_TIMEOUT'];
+const PROBE_CODES = ['BWRAP_NOT_FOUND', 'APPARMOR_BLOCKED', 'USERNS_DISABLED', 'UNKNOWN'];
+
+/** The reload failure in a 503 answer, or null. */
+export function reloadFailure(body) {
+  const error = body?.error;
+  if (error?.code !== 'GATEWAY_RELOAD_FAILED') return null;
+  return { reason: RELOAD_REASONS.includes(error.reason) ? error.reason : 'GATEWAY_RELOAD_TIMEOUT', message: error.gateway?.message ?? null };
+}
+
+const componentOf = source => (typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : source ?? '');
+
+export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {} }) {
+  const node = (tag, text, cls) => element(document, tag, text, cls);
+  const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
+  const status = (text, cls = 'cs-status') => { const el = node('p', text, cls); el.setAttribute('role', 'status'); return el; };
+  const encoded = name => encodeURIComponent(name);
+  const errorText = body => {
+    const failure = reloadFailure(body);
+    if (failure) return t(`wb.cs.sbx.reload.${failure.reason}`);
+    const error = body?.error;
+    const code = typeof error === 'object' ? error?.code : error;
+    if (code === 'invalid_profile') return t('wb.cs.sbx.err.invalid', { field: error.field ?? '', detail: error.message ?? '' });
+    if (code && t(`wb.cs.sbx.err.${code}`) !== `wb.cs.sbx.err.${code}`) return t(`wb.cs.sbx.err.${code}`);
+    return (typeof error === 'object' && error?.message) || t('wb.cs.err.generic');
+  };
+
+  let support = null, supportLoading = false, supportError = false;
+  let states = new Map();
+  let denied = null, deniedError = null;
+  let current = null; // { name, detail, error, draft, failure, notice, busy }
+  // Bumped by reset(), so an answer from the machine viewed before a switch is dropped.
+  let epoch = 0;
+  const absent = answer => answer.status === 404 || answer.status === 403;
+
+  // ─── Support bar ───
+  async function loadSupport() {
+    if (supportLoading) return;
+    supportLoading = true; supportError = false; rerender();
+    const at = epoch;
+    const answer = await call('/api/sandbox/support');
+    if (at !== epoch) return;
+    supportLoading = false;
+    if (absent(answer)) { unavailable(); return; }
+    if (answer.ok) support = answer.body; else { support = null; supportError = true; }
+    rerender();
+  }
+
+  function supportBar() {
+    const bar = node('div', undefined, 'cs-sbx-bar'); bar.dataset.sbxSupport = supportLoading ? 'loading' : supportError ? 'error' : support?.status ?? 'loading';
+    const recheck = button(t('wb.cs.sbx.support.recheck'), 'wb-btn wb-btn-ghost cs-sbx-recheck');
+    recheck.disabled = supportLoading; recheck.addEventListener('click', loadSupport);
+    const line = (iconName, text, cls) => {
+      const row = node('div', undefined, `cs-sbx-line ${cls}`);
+      row.append(icon(document, iconName, 'xs'), node('span', text), node('span', undefined, 'wb-grow'), recheck);
+      return row;
+    };
+    if (supportLoading || (!support && !supportError)) { bar.append(line('loader', t('wb.cs.sbx.support.checking'), 'cs-sbx-quiet')); return bar; }
+    if (supportError) { bar.append(line('alert', t('wb.cs.sbx.support.failed'), 'cs-sbx-quiet cs-error')); return bar; }
+    if (support.status === 'supported') {
+      bar.append(line('check', t('wb.cs.sbx.support.ok', { path: support.executable ?? 'bwrap' }), 'cs-sbx-quiet cs-sbx-ok'));
+      return bar;
+    }
+    if (support.status === 'unavailable') { bar.append(line('info', t('wb.cs.sbx.support.unavailable'), 'cs-sbx-quiet')); return bar; }
+    const code = PROBE_CODES.includes(support.code) ? support.code : 'UNKNOWN';
+    bar.classList.add('cs-sbx-alert'); bar.setAttribute('role', 'alert');
+    const head = node('div', undefined, 'cs-sbx-alert-h');
+    head.append(icon(document, 'alert', 'xs'), node('b', t('wb.cs.sbx.support.blocked')), node('span', undefined, 'wb-grow'), recheck);
+    bar.append(head, node('p', t(`wb.cs.sbx.probe.${code}`, { code: support.exitCode ?? '—' }), 'cs-sbx-alert-why'));
+    if (support.repair) bar.append(node('p', t('wb.cs.sbx.support.repair'), 'cs-sbx-alert-why'), commandBox(support.repair));
+    if (code === 'UNKNOWN' && support.stderr) bar.append(node('pre', support.stderr, 'cs-sbx-cmd cs-sbx-stderr'));
+    return bar;
+  }
+
+  function commandBox(text) {
+    const box = node('div', undefined, 'cs-sbx-cmdbox');
+    const pre = node('pre', text, 'cs-sbx-cmd');
+    const copy = button(undefined, 'wb-btn cs-sbx-copy');
+    copy.append(icon(document, 'copy', 'xs'), node('span', t('wb.cs.sbx.copy')));
+    copy.addEventListener('click', async () => {
+      const done = await copyText(text, document.defaultView);
+      copy.lastChild.textContent = t(done ? 'wb.cs.sbx.copied' : 'wb.cs.sbx.copyFailed');
+    });
+    box.append(pre, copy);
+    return box;
+  }
+
+  // ─── Isolation column ───
+  /** Resolves true when the machine answered, which is also how another machine's page finds out it has the sandbox. */
+  async function loadStates() {
+    const at = epoch;
+    const answer = await call('/api/sandbox/components');
+    if (at !== epoch) return false;
+    if (absent(answer)) { unavailable(); return false; }
+    if (answer.ok) states = new Map((answer.body.items ?? []).map(item => [item.name, item]));
+    rerender();
+    return answer.ok;
+  }
+  function isolationPill(state) {
+    const known = ISOLATION_STATES.includes(state) ? state : 'unknown';
+    const pill = node('span', undefined, `wb-pill cs-iso cs-iso-${known}`); pill.dataset.isolation = known;
+    pill.append(node('span', undefined, 'wb-dot'), node('span', t(`wb.cs.sbx.state.${known}`)));
+    return pill;
+  }
+  const isolationCell = name => {
+    const cell = node('span', undefined, 'cs-isoc');
+    const item = states.get(name);
+    cell.append(item ? isolationPill(item.state) : node('span', '—', 'cs-none'));
+    return cell;
+  };
+
+  // ─── Denied requests ───
+  async function loadDenied() {
+    const at = epoch;
+    const answer = await call('/api/sandbox/denied');
+    if (at !== epoch) return;
+    if (absent(answer)) { unavailable(); return; }
+    if (answer.ok) { denied = answer.body; deniedError = null; } else deniedError = errorText(answer.body);
+    rerender();
+  }
+  const deniedCount = () => (denied ? denied.items?.length ?? 0 : null);
+  const clock = value => {
+    const at = new Date(value);
+    return Number.isFinite(at.getTime()) ? formatZoned(at, undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '—';
+  };
+  const actionText = action => {
+    const key = `wb.cs.sbx.deniedAction.${action}`;
+    const text = t(key);
+    return text === key ? action : text;
+  };
+
+  function renderDenied(section) {
+    const header = node('div', undefined, 'cs-sec-h');
+    const text = node('div');
+    text.append(node('h2', t('wb.cs.sbx.denied.title')));
+    const summary = node('p', undefined, 'cs-sum');
+    if (denied) summary.textContent = t('wb.cs.sbx.denied.summary', { n: denied.items?.length ?? 0 });
+    text.append(summary);
+    const refresh = button(undefined, 'wb-btn cs-check-btn');
+    refresh.append(icon(document, 'restart', 'xs'), node('span', t('wb.cs.sbx.denied.refresh')));
+    refresh.addEventListener('click', loadDenied);
+    header.append(text, node('span', undefined, 'wb-grow'), refresh);
+    const parts = [header];
+    if (deniedError) parts.push(status(deniedError, 'cs-status cs-error'));
+    else if (!denied) parts.push(status(t('wb.cs.loading')));
+    else {
+      const box = node('div', undefined, 'cs-list cs-scroll cs-denied');
+      const items = denied.items ?? [];
+      if (!items.length) box.append(node('p', t('wb.cs.sbx.denied.empty'), 'cs-empty'));
+      for (const entry of items) box.append(deniedRow(entry));
+      parts.push(box);
+    }
+    section.replaceChildren(...parts);
+  }
+
+  function deniedRow(entry) {
+    const row = node('div', undefined, 'cs-denied-row'); row.dataset.denied = entry.id;
+    const main = node('div', undefined, 'cs-denied-main');
+    const top = node('div', undefined, 'cs-denied-top');
+    top.append(node('span', componentOf(entry.source), 'wb-tag'), node('span', actionText(entry.action), 'cs-denied-act'),
+      node('span', entry.target, 'wb-mono cs-denied-target'));
+    const why = node('div', undefined, 'cs-denied-why');
+    why.append(node('span', t('wb.cs.sbx.denied.reason')), node('span', entry.reasonCode ?? '—', 'wb-mono'));
+    if (!entry.grantable) why.append(node('span', t('wb.cs.sbx.denied.fixed'), 'cs-denied-fixed'));
+    main.append(top, why);
+    const side = node('div', undefined, 'cs-denied-side');
+    side.append(node('span', t('wb.cs.sbx.denied.seen', { time: clock(entry.lastSeen), n: entry.count }), 'cs-denied-seen'));
+    if (entry.grantable) {
+      const review = button(t('wb.cs.sbx.denied.review'));
+      review.disabled = !deniedGrant(entry, componentOf(entry.source));
+      if (review.disabled) review.title = t('wb.cs.sbx.denied.noRule');
+      review.addEventListener('click', () => openGrant(entry));
+      side.append(review);
+    }
+    row.append(main, side);
+    return row;
+  }
+
+  function grantDescription(entry, grant) {
+    const name = componentOf(entry.source);
+    if (grant.field === 'network.allowDomains') return t('wb.cs.sbx.grant.domain', { name, value: grant.value });
+    return t('wb.cs.sbx.grant.api', { name, value: apiLabel(grant.value) });
+  }
+
+  function openGrant(entry) {
+    const grant = deniedGrant(entry, componentOf(entry.source));
+    if (!grant) return;
+    modal({ titleText: t('wb.cs.sbx.grant.title'), build: parts => {
+      const { content, ok, result } = parts;
+      ok.textContent = t('wb.cs.sbx.grant.confirm');
+      const nodes = [node('p', grantDescription(entry, grant), 'cs-dlg-lead'), node('p', t('wb.cs.sbx.grant.effect'), 'cs-dlg-lead')];
+      let ack = null;
+      if (grant.sensitive) { const warn = sensitiveWarning(t('wb.cs.sbx.sensitive.api')); ack = warn.ack; nodes.push(warn.box); }
+      content.replaceChildren(...nodes);
+      const sync = () => { ok.disabled = Boolean(ack) && !ack.checked; };
+      ack?.addEventListener('change', sync); sync();
+      ok.addEventListener('click', async () => {
+        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        const answer = await post(`/api/sandbox/denied/${encoded(entry.id)}/grant`, {});
+        ok.removeAttribute('aria-busy');
+        if (answer.ok) { closeDialog(); await Promise.all([loadDenied(), loadStates()]); if (current?.name === componentOf(entry.source)) openComponent(current.name, { keepNotice: true }); return; }
+        result.hidden = false; result.className = 'cs-dlg-result cs-error';
+        result.replaceChildren(node('span', errorText(answer.body)));
+        const failure = reloadFailure(answer.body);
+        if (failure && current?.name === componentOf(entry.source)) { current.failure = failure; renderSide(); }
+        ok.disabled = Boolean(failure);
+        if (failure) loadDenied();
+      });
+    } });
+  }
+
+  function sensitiveWarning(text) {
+    const box = node('div', undefined, 'cs-purge cs-sbx-warn');
+    const line = node('div', undefined, 'cs-purge-warn');
+    line.append(icon(document, 'alert', 'xs'), node('span', text));
+    const label = node('label', undefined, 'cs-check');
+    const ack = node('input'); ack.type = 'checkbox';
+    label.append(ack, node('span', t('wb.cs.sbx.sensitive.ack')));
+    box.append(line, label);
+    return { box, ack };
+  }
+
+  function confirmSensitive(title, text) {
+    return new Promise(resolve => {
+      let answered = false;
+      const done = value => { if (!answered) { answered = true; resolve(value); } };
+      const dlg = modal({ titleText: title, danger: true, build: ({ content, ok }) => {
+        ok.textContent = t('wb.cs.sbx.sensitive.confirm');
+        const warn = sensitiveWarning(text);
+        content.replaceChildren(warn.box);
+        warn.ack.addEventListener('change', () => { ok.disabled = !warn.ack.checked; });
+        ok.addEventListener('click', () => { done(true); closeDialog(); });
+      } });
+      const close = dlg.close;
+      dlg.close = () => { close(); done(false); };
+    });
+  }
+
+  // ─── Drawer profile section ───
+  const apiLabel = grant => {
+    const base = t(`wb.cs.sbx.api.${grant.action}`);
+    return grant.scope?.channel ? `${base} · ${grant.scope.channel}` : base;
+  };
+
+  async function openComponent(name, { keepNotice = false } = {}) {
+    const notice = keepNotice && current?.name === name ? current.notice : null;
+    const failure = current?.name === name ? current.failure : null;
+    current = { name, detail: null, error: null, draft: null, failure, notice, busy: false };
+    renderSide();
+    const at = epoch;
+    const answer = await call(`/api/sandbox/components/${encoded(name)}`);
+    if (at !== epoch || current?.name !== name) return;
+    if (answer.ok) { current.detail = answer.body; current.draft = answer.body.profile ? structuredClone(answer.body.profile) : null; }
+    else current.error = errorText(answer.body);
+    renderSide();
+  }
+  function closeComponent() { current = null; }
+
+  const dirty = () => Boolean(current?.draft && current.detail?.profile) &&
+    Object.values(profileChanges(current.detail.profile, current.draft)).some(list => list.length);
+
+  function drawerBanner() {
+    if (!current?.failure) return null;
+    const banner = node('div', undefined, 'cs-sbx-banner'); banner.setAttribute('role', 'alert');
+    banner.dataset.reason = current.failure.reason;
+    const head = node('div', undefined, 'cs-sbx-banner-h');
+    head.append(icon(document, 'alert', 'xs'), node('b', t(`wb.cs.sbx.banner.${current.failure.reason}`)));
+    banner.append(head, node('p', t(`wb.cs.sbx.bannerWhy.${current.failure.reason}`), 'cs-sbx-banner-why'));
+    if (current.failure.message) banner.append(node('p', current.failure.message, 'wb-mono cs-sbx-banner-why'));
+    const acts = node('div', undefined, 'cs-sbx-banner-acts');
+    const retry = button(t('wb.cs.sbx.banner.retry'));
+    const restart = button(t('wb.cs.sbx.banner.restartGateway'), 'wb-btn wb-btn-danger');
+    retry.addEventListener('click', async () => {
+      retry.disabled = true; retry.setAttribute('aria-busy', 'true');
+      const name = current.name, at = epoch;
+      const answer = await post('/api/sandbox/reload', { source: `component:${name}` });
+      if (at !== epoch || current?.name !== name) return;
+      if (answer.ok) { current.failure = null; current.notice = 'reloaded'; } else current.failure = reloadFailure(answer.body) ?? current.failure;
+      renderSide(); loadStates(); loadDenied();
+    });
+    restart.addEventListener('click', openGatewayRestart);
+    acts.append(retry, restart);
+    banner.append(acts);
+    return banner;
+  }
+
+  function openGatewayRestart() {
+    modal({ titleText: t('wb.cs.sbx.gateway.title'), danger: true, build: ({ content, ok, result }) => {
+      ok.textContent = t('wb.cs.sbx.gateway.confirm'); ok.disabled = false;
+      const warn = node('div', undefined, 'cs-purge');
+      const line = node('div', undefined, 'cs-purge-warn');
+      line.append(icon(document, 'alert', 'xs'), node('span', t('wb.cs.sbx.gateway.warn')));
+      warn.append(line);
+      content.replaceChildren(node('p', t('wb.cs.sbx.gateway.lead'), 'cs-dlg-lead'), warn);
+      ok.addEventListener('click', async () => {
+        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        const answer = await post('/api/sandbox/gateway/restart', {});
+        ok.removeAttribute('aria-busy');
+        if (answer.ok) {
+          closeDialog();
+          if (current) { current.failure = null; current.notice = 'gatewayRestarted'; renderSide(); }
+          loadStates(); loadDenied();
+          return;
+        }
+        result.hidden = false; result.className = 'cs-dlg-result cs-error';
+        result.replaceChildren(node('span', errorText(answer.body)));
+        ok.disabled = false;
+      });
+    } });
+  }
+
+  // Save a profile and report what happened: in force now, waiting for a restart, or not confirmed by the gateway.
+  async function saveProfile(profile) {
+    const name = current.name, at = epoch;
+    current.busy = true; renderSide();
+    const answer = await put(`/api/sandbox/components/${encoded(name)}`, profile);
+    if (at !== epoch || current?.name !== name) return answer;
+    current.busy = false;
+    const failure = reloadFailure(answer.body);
+    if (answer.ok || failure) {
+      current.detail = { ...current.detail, profile: answer.body.profile, isolation: answer.body.isolation ?? current.detail.isolation };
+      current.draft = structuredClone(answer.body.profile);
+      current.failure = failure;
+      current.notice = failure ? null : answer.body.effect === 'restart_required' ? 'savedRestart' : 'savedNow';
+    } else current.notice = { error: errorText(answer.body) };
+    renderSide(); loadStates();
+    return { ...answer, failure };
+  }
+
+  async function restartComponent() {
+    const name = current.name, at = epoch;
+    current.busy = true; renderSide();
+    const answer = await post(`/api/sandbox/components/${encoded(name)}/restart`, {});
+    if (at !== epoch || current?.name !== name) return answer;
+    current.busy = false;
+    if (answer.ok) { current.detail = { ...current.detail, isolation: answer.body.isolation ?? current.detail.isolation }; current.notice = 'restarted'; }
+    else current.notice = { error: errorText(answer.body) };
+    renderSide(); loadStates();
+    return answer;
+  }
+
+  function openAssign() {
+    const { name, detail } = current;
+    const requested = detail.preview?.requested ?? { env: [], domains: [], dashboardApi: [], publicWeb: false };
+    const base = structuredClone(detail.profile ?? detail.preview.profile);
+    modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
+      ok.textContent = t('wb.cs.sbx.assign.confirm'); ok.disabled = false;
+      const nodes = [node('p', t('wb.cs.sbx.assign.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
+      const defaults = node('ul', undefined, 'cs-will');
+      const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
+      allowed(apiLabel({ action: 'instance.read' }));
+      for (const channel of base.messaging.outboundChannels) allowed(t('wb.cs.sbx.assign.send', { value: channel }));
+      nodes.push(defaults);
+      const picks = [];
+      const pick = (label, apply, sensitive = false) => {
+        const row = node('label', undefined, 'cs-check cs-sbx-pick');
+        const box = node('input'); box.type = 'checkbox';
+        row.append(box, node('span', label));
+        if (sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
+        picks.push({ box, apply, sensitive });
+        return row;
+      };
+      const any = requested.env.length || requested.domains.length || requested.dashboardApi.length || requested.publicWeb;
+      nodes.push(node('h4', t('wb.cs.sbx.assign.requested')));
+      if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
+      else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
+      for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
+      for (const domain of requested.domains) nodes.push(pick(t('wb.cs.sbx.assign.domain', { value: domain }), p => { if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain); }));
+      for (const grant of requested.dashboardApi) nodes.push(pick(apiLabel(grant), p => {
+        if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
+      }, isSensitiveGrant(grant)));
+      if (requested.publicWeb) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb'), p => { p.publicWeb.enabled = true; if (!p.publicWeb.routes.length) p.publicWeb.routes.push('/'); }));
+      const warn = sensitiveWarning(t('wb.cs.sbx.sensitive.api')); warn.box.hidden = true;
+      nodes.push(warn.box);
+      content.replaceChildren(...nodes);
+      const sync = () => {
+        const hot = picks.some(item => item.sensitive && item.box.checked);
+        warn.box.hidden = !hot;
+        ok.disabled = hot && !warn.ack.checked;
+      };
+      for (const item of picks) item.box.addEventListener('change', sync);
+      warn.ack.addEventListener('change', sync);
+      ok.addEventListener('click', async () => {
+        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        const profile = structuredClone(base);
+        profile.enabled = true;
+        for (const item of picks) if (item.box.checked) item.apply(profile);
+        if (profile.dashboardApi.some(grant => grant.action === 'stream.read') && !profile.dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
+          profile.dashboardApi.unshift({ action: 'instance.read' });
+        }
+        const saved = await saveProfile(profile);
+        ok.removeAttribute('aria-busy');
+        if (!saved.ok) {
+          result.hidden = false; result.className = 'cs-dlg-result cs-error';
+          result.replaceChildren(node('span', errorText(saved.body)));
+          ok.disabled = Boolean(saved.failure);
+          return;
+        }
+        closeDialog();
+        await restartComponent();
+      });
+    } });
+  }
+
+  function openUnassign() {
+    const { name } = current;
+    const dataDir = current.dataDir ?? null;
+    modal({ titleText: t('wb.cs.sbx.unassign.title', { name }), danger: true, build: ({ content, ok, result }) => {
+      ok.textContent = t('wb.cs.sbx.unassign.confirm'); ok.disabled = false;
+      const keep = node('div', undefined, 'cs-keep');
+      const keepText = node('span', t('wb.cs.sbx.unassign.keep') + ' ');
+      if (dataDir) keepText.append(node('span', dataDir, 'wb-mono'));
+      keepText.append(t('wb.cs.sbx.unassign.keepAfter'));
+      keep.append(icon(document, 'check', 'xs'), keepText);
+      content.replaceChildren(node('p', t('wb.cs.sbx.unassign.lead', { name }), 'cs-dlg-lead'), keep,
+        node('p', t('wb.cs.sbx.unassign.denied'), 'cs-dlg-lead'));
+      ok.addEventListener('click', async () => {
+        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        const profile = structuredClone(current.detail.profile);
+        profile.enabled = false;
+        const saved = await saveProfile(profile);
+        ok.removeAttribute('aria-busy');
+        if (!saved.ok) {
+          result.hidden = false; result.className = 'cs-dlg-result cs-error';
+          result.replaceChildren(node('span', errorText(saved.body)));
+          ok.disabled = Boolean(saved.failure);
+          return;
+        }
+        closeDialog();
+        await restartComponent();
+        loadDenied();
+      });
+    } });
+  }
+
+  // Editable list of strings with add and remove.
+  function chipList({ label, values, placeholder, valid, onAdd, onRemove, mono = true, readOnly = false, invalidKey = 'wb.cs.sbx.invalid' }) {
+    const wrap = node('div', undefined, 'cs-sbx-field');
+    wrap.append(node('div', label, 'cs-sbx-label'));
+    const chips = node('div', undefined, 'cs-sbx-chips');
+    if (!values.length) chips.append(node('span', t('wb.cs.none'), 'cs-none'));
+    for (const value of values) {
+      const chip = node('span', undefined, 'cs-sbx-chip');
+      chip.append(node('span', value, mono ? 'wb-mono' : ''));
+      if (!readOnly) {
+        const x = button(undefined, 'wb-icon-btn cs-sbx-chip-x'); x.append(icon(document, 'x', 'xs'));
+        x.setAttribute('aria-label', t('wb.cs.sbx.remove', { value }));
+        x.disabled = current.busy;
+        x.addEventListener('click', () => onRemove(value));
+        chip.append(x);
+      }
+      chips.append(chip);
+    }
+    wrap.append(chips);
+    if (readOnly) return wrap;
+    const row = node('div', undefined, 'cs-sbx-add');
+    const input = node('input', undefined, 'wb-input cs-input'); input.placeholder = placeholder;
+    input.autocomplete = 'off'; input.spellcheck = false; input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('aria-label', `${label} · ${placeholder}`);
+    const add = button(undefined, 'wb-btn'); add.append(icon(document, 'plus', 'xs'), node('span', t('wb.cs.sbx.add')));
+    const error = node('p', '', 'cs-status cs-error cs-sbx-inline'); error.hidden = true;
+    const submit = async () => {
+      const value = input.value.trim();
+      if (!value) return;
+      if (!valid(value)) { error.textContent = t(invalidKey); error.hidden = false; return; }
+      if (values.includes(value)) { input.value = ''; return; }
+      if (await onAdd(value) !== false) input.value = '';
+    };
+    add.addEventListener('click', submit);
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); submit(); } });
+    input.addEventListener('input', () => { error.hidden = true; });
+    row.append(input, add);
+    wrap.append(row, error);
+    return wrap;
+  }
+
+  function toggle(label, checked, onChange, note = null) {
+    const wrap = node('label', undefined, 'cs-check cs-sbx-toggle');
+    const box = node('input'); box.type = 'checkbox'; box.checked = checked; box.disabled = current.busy;
+    box.addEventListener('change', () => onChange(box.checked));
+    wrap.append(box, node('span', label));
+    if (!note) return wrap;
+    const field = node('div', undefined, 'cs-sbx-field');
+    field.append(wrap, note);
+    return field;
+  }
+
+  function apiTiers(draft) {
+    const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
+    wrap.append(node('div', t('wb.cs.sbx.field.dashboardApi'), 'cs-sbx-label'));
+    const has = action => draft.dashboardApi.find(grant => grant.action === action) ?? null;
+    for (const tier of [1, 2]) {
+      const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
+      block.append(node('div', t(`wb.cs.sbx.tier.${tier}`), 'cs-sbx-tier-h'));
+      for (const entry of DASHBOARD_API_TIERS[tier]) {
+        const grant = has(entry.action);
+        const row = node('div', undefined, 'cs-sbx-api-row');
+        const label = node('label', undefined, 'cs-check');
+        const box = node('input'); box.type = 'checkbox'; box.checked = Boolean(grant); box.disabled = current.busy;
+        label.append(box, node('span', t(`wb.cs.sbx.api.${entry.action}`)));
+        row.append(label);
+        if (entry.sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
+        let channel = null;
+        if (entry.scoped) {
+          channel = node('input', undefined, 'wb-input cs-input cs-sbx-channel');
+          channel.value = grant?.scope?.channel ?? current.name;
+          channel.placeholder = t('wb.cs.sbx.channel'); channel.setAttribute('aria-label', t('wb.cs.sbx.channel'));
+          channel.disabled = current.busy;
+          channel.addEventListener('change', () => {
+            const value = channel.value.trim();
+            const existing = has(entry.action);
+            if (existing && validIdentifier(value)) { existing.scope = { channel: value }; renderSide(); }
+          });
+          row.append(channel);
+        }
+        row.append(node('p', t(`wb.cs.sbx.apiNote.${entry.action}`), 'cs-sbx-note'));
+        box.addEventListener('change', async () => {
+          if (box.checked) {
+            if (entry.scoped && !validIdentifier(channel.value.trim())) { box.checked = false; return; }
+            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), t('wb.cs.sbx.sensitive.api')))) {
+              box.checked = false; return;
+            }
+            draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: channel.value.trim() } } : { action: entry.action });
+          } else {
+            draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
+            if (!draft.dashboardApi.some(item => STREAM_CARRIERS.includes(item.action))) {
+              draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== 'stream.read');
+            }
+          }
+          renderSide();
+        });
+        if (entry.action === 'stream.read' && !draft.dashboardApi.some(item => STREAM_CARRIERS.includes(item.action))) box.disabled = true;
+        block.append(row);
+      }
+      wrap.append(block);
+    }
+    const forbidden = node('div', undefined, 'cs-sbx-tier cs-sbx-tier3');
+    forbidden.append(node('div', t('wb.cs.sbx.tier.3'), 'cs-sbx-tier-h'));
+    const list = node('div', undefined, 'cs-sbx-chips');
+    for (const pathText of DASHBOARD_API_FORBIDDEN) {
+      const chip = node('span', undefined, 'cs-sbx-chip cs-sbx-chip-off');
+      chip.append(icon(document, 'lock', 'xs'), node('span', pathText, 'wb-mono'));
+      list.append(chip);
+    }
+    forbidden.append(list, node('p', t('wb.cs.sbx.tier.3note'), 'cs-sbx-note'));
+    wrap.append(forbidden);
+    return wrap;
+  }
+
+  function stringList(draft, pathKeys, options) {
+    const [group, key] = pathKeys;
+    return chipList({
+      ...options,
+      values: draft[group][key],
+      onAdd: async value => {
+        if (options.confirm && !(await options.confirm(value))) return false;
+        draft[group][key] = [...draft[group][key], value]; renderSide(); return true;
+      },
+      onRemove: value => { draft[group][key] = draft[group][key].filter(item => item !== value); renderSide(); },
+    });
+  }
+
+  function profileEditor(draft, paths) {
+    const confirmMount = async value => (!isSensitiveMount(value, paths) ||
+      confirmSensitive(t('wb.cs.sbx.sensitive.mountTitle'), t('wb.cs.sbx.sensitive.mount', { path: value })));
+    const channel = node('div', undefined, 'cs-sbx-group'); channel.dataset.sbxGroup = 'channel';
+    const channelHead = node('div', undefined, 'cs-sbx-group-h');
+    channelHead.append(node('b', t('wb.cs.sbx.group.channel')), node('span', t('wb.cs.sbx.group.channelNote'), 'cs-sbx-group-note'));
+    channel.append(channelHead,
+      stringList(draft, ['network', 'allowDomains'], { label: t('wb.cs.sbx.field.domains'), placeholder: 'api.example.com', valid: validDomain }),
+      apiTiers(draft),
+      stringList(draft, ['messaging', 'outboundChannels'], { label: t('wb.cs.sbx.field.channels'), placeholder: 'telegram', valid: validIdentifier }),
+      stringList(draft, ['control', 'allowActions'], { label: t('wb.cs.sbx.field.control'), placeholder: 'groups.restart', valid: validAction }),
+      toggle(t('wb.cs.sbx.field.autoUpgrade'), draft.autoUpgrade === true, value => { draft.autoUpgrade = value; renderSide(); },
+        autoUpgradeNote()));
+    const boundary = node('div', undefined, 'cs-sbx-group'); boundary.dataset.sbxGroup = 'boundary';
+    const boundaryHead = node('div', undefined, 'cs-sbx-group-h');
+    boundaryHead.append(node('b', t('wb.cs.sbx.group.boundary')), node('span', t('wb.cs.sbx.group.boundaryNote'), 'cs-sbx-group-note'));
+    boundary.append(boundaryHead,
+      stringList(draft, ['mount', 'extraReadOnly'], { label: t('wb.cs.sbx.field.readOnly'), placeholder: '/srv/data', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
+      stringList(draft, ['mount', 'extraReadWrite'], { label: t('wb.cs.sbx.field.readWrite'), placeholder: '/srv/cache', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
+      toggle(t('wb.cs.sbx.field.persistentHome'), draft.mount.persistentHome, value => { draft.mount.persistentHome = value; renderSide(); }),
+      stringList(draft, ['env', 'allowNames'], { label: t('wb.cs.sbx.field.env'), placeholder: 'API_TOKEN', valid: validEnvName }),
+      toggle(t('wb.cs.sbx.field.publicWeb'), draft.publicWeb.enabled, value => { draft.publicWeb.enabled = value; renderSide(); }),
+      ...(draft.publicWeb.enabled ? [stringList(draft, ['publicWeb', 'routes'], { label: t('wb.cs.sbx.field.routes'), placeholder: '/', valid: value => value === '/' || isNormalizedPath(value), invalidKey: 'wb.cs.sbx.invalidPath' })] : []),
+      chipList({ label: t('wb.cs.sbx.field.hooks'), values: draft.hooks.approved, readOnly: true, valid: () => false }));
+    return [channel, boundary];
+  }
+
+  function autoUpgradeNote() {
+    const note = node('div', undefined, 'cs-sbx-note cs-sbx-auto');
+    note.append(node('p', t('wb.cs.sbx.autoUpgrade.rule')), node('p', t('wb.cs.sbx.autoUpgrade.risk'), 'cs-sbx-risk'));
+    return note;
+  }
+
+  /** The 「沙箱档案」 section for the drawer body, or null while no component is open. */
+  function drawerSection(name, dataDir) {
+    if (!current || current.name !== name) return null;
+    current.dataDir = dataDir;
+    const section = node('section', undefined, 'wb-detail-section cs-sbx-section'); section.dataset.sbxSection = name;
+    const head = node('div', undefined, 'cs-sbx-section-h');
+    head.append(node('h3', t('wb.cs.sbx.title')));
+    if (current.error) { section.append(head, status(current.error, 'cs-status cs-error')); return section; }
+    if (!current.detail) { section.append(head, status(t('wb.cs.loading'))); return section; }
+    const { detail } = current;
+    const state = detail.isolation?.state ?? 'unknown';
+    head.append(isolationPill(state));
+    section.append(head);
+    if (state === 'blocked' && detail.isolation.lastError) {
+      const err = node('div', undefined, 'cs-sbx-lasterr');
+      err.append(node('b', t('wb.cs.sbx.lastError')), node('pre', detail.isolation.lastError, 'cs-sbx-cmd'));
+      section.append(err);
+    }
+    if (current.notice) {
+      const text = typeof current.notice === 'object' ? current.notice.error : t(`wb.cs.sbx.notice.${current.notice}`);
+      section.append(status(text, typeof current.notice === 'object' ? 'cs-status cs-error' : 'cs-status cs-sbx-notice'));
+    }
+    const acts = node('div', undefined, 'cs-sbx-acts');
+    const enabled = detail.profile?.enabled === true;
+    if (!enabled) {
+      const assign = button(undefined, 'wb-btn wb-btn-primary'); assign.append(icon(document, 'lock', 'xs'), node('span', t('wb.cs.sbx.action.assign')));
+      assign.disabled = current.busy; assign.addEventListener('click', openAssign); acts.append(assign);
+    }
+    if (state === 'pending_restart' || state === 'blocked') {
+      const restart = button(undefined, 'wb-btn wb-btn-primary');
+      restart.append(icon(document, 'restart', 'xs'), node('span', t(state === 'blocked' ? 'wb.cs.sbx.action.repair' : 'wb.cs.sbx.action.restart')));
+      restart.disabled = current.busy; restart.addEventListener('click', restartComponent); acts.append(restart);
+    }
+    if (enabled) {
+      const cancel = button(t('wb.cs.sbx.action.unassign'));
+      cancel.disabled = current.busy; cancel.addEventListener('click', openUnassign); acts.append(cancel);
+    }
+    section.append(acts);
+    if (!detail.profile) {
+      section.append(node('p', t('wb.cs.sbx.noProfile'), 'cs-sbx-note'));
+      return section;
+    }
+    section.append(...profileEditor(current.draft, detail.paths ?? {}));
+    const save = node('div', undefined, 'cs-sbx-save');
+    const changes = dirty() ? profileChanges(detail.profile, current.draft) : { channel: [], boundary: [] };
+    const hint = changes.boundary.length ? t('wb.cs.sbx.save.restartHint') : changes.channel.length ? t('wb.cs.sbx.save.nowHint') : '';
+    const undo = button(t('wb.cs.sbx.save.undo'));
+    undo.disabled = !dirty() || current.busy;
+    undo.addEventListener('click', () => { current.draft = structuredClone(detail.profile); renderSide(); });
+    const ok = button(t('wb.cs.sbx.save.save'), 'wb-btn wb-btn-primary');
+    ok.disabled = !dirty() || current.busy;
+    if (current.busy) ok.setAttribute('aria-busy', 'true');
+    ok.addEventListener('click', () => saveProfile(current.draft));
+    save.append(node('span', hint, 'cs-sbx-note'), node('span', undefined, 'wb-grow'), undo, ok);
+    section.append(save);
+    return section;
+  }
+
+  return {
+    loadSupport, supportBar, loadStates, isolationCell, isolationPill, loadDenied, deniedCount, renderDenied,
+    openComponent, closeComponent, drawerSection, drawerBanner,
+    reset() {
+      epoch += 1;
+      support = null; supportLoading = false; supportError = false; states = new Map(); denied = null; deniedError = null; current = null;
+    },
+  };
+}

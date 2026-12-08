@@ -1,4 +1,5 @@
 import { isCustomScope } from './api-key-scope.js';
+import { isSandboxPath } from './sandbox/routes.js';
 import { isConversationApiPath, isRetiredConversationApiPath } from './api-routes.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { SESSION_HOST_CHANNELS_PATH, SESSION_HOST_PATH } from './session-host-routes.js';
@@ -88,7 +89,7 @@ function isAdminSettingsEndpoint(suffix) {
 }
 
 // The components page: its reads show another machine's installed code and its writes hand upgrades and uninstalls
-// to that machine's agent, so both need a local administrator.
+// to that machine's agent, so both need a local administrator. The sandbox control plane (isSandboxPath) is the same.
 function isComponentEndpoint(suffix) {
   return suffix === '/api/skills' || suffix === '/api/components' || suffix.startsWith('/api/components/');
 }
@@ -99,6 +100,9 @@ function isAllowedProxyWrite(method, suffix) {
     ['PATCH', 'DELETE'].includes(method) && API_KEY_ITEM.test(suffix) ||
     method === 'POST' && suffix === '/api/groups/naming-prompt' ||
     method === 'POST' && (suffix === '/api/components/updates/check' || /^\/api\/components\/[^/]+\/(?:upgrade|uninstall)$/.test(suffix)) ||
+    method === 'PUT' && /^\/api\/sandbox\/components\/[^/]+$/.test(suffix) ||
+    method === 'POST' && (/^\/api\/sandbox\/components\/[^/]+\/restart$/.test(suffix) || suffix === '/api/sandbox/reload' ||
+      suffix === '/api/sandbox/gateway/restart' || /^\/api\/sandbox\/denied\/[^/]+\/grant$/.test(suffix)) ||
     method === 'POST' && suffix === '/api/settings/timezone/actions/restart-services' || method === 'PATCH' && /^\/api\/conversations\/[^/]+$/.test(suffix) ||
     method === 'PUT' && (suffix === '/api/conversations/pins' || /^\/api\/conversations\/[^/]+\/read$/.test(suffix)) ||
     method === 'POST' && (suffix === '/api/conversations/drafts' || /^\/api\/conversations\/[^/]+\/(?:send|answers|uploads)$/.test(suffix)) ||
@@ -409,7 +413,8 @@ export class FleetProxy {
 
   async proxyApi(req, res, agent, suffix, search, normalizedSuffix = suffix) {
     // The registered upstream credential may have more access than the caller.
-    if ((isGroupDeletionRoute(suffix) || isAdminSettingsEndpoint(normalizedSuffix) || isComponentEndpoint(normalizedSuffix)) &&
+    if ((isGroupDeletionRoute(suffix) || isAdminSettingsEndpoint(normalizedSuffix) || isComponentEndpoint(normalizedSuffix) ||
+        isSandboxPath(normalizedSuffix)) &&
         req._authContext?.scope !== 'admin') {
       sendJson(res, 403, { error: 'admin_required' }); return;
     }
