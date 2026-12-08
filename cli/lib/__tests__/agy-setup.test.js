@@ -28,9 +28,12 @@ test('Antigravity setup merges user settings, hooks, MCP servers and onboarding 
   assert.equal(syncAgyConfig(f).files.length, 4);
   assert.equal(hasAgyZylosHooks(f.home), true);
   assert.equal(read(files.settings).theme, 'dark');
+  assert.equal(read(files.settings).queuedMessages, 'send-immediately');
   assert.equal(read(files.settings).modelProvider, 'gemini');
   assert.equal(read(files.settings).userDataCollectionForceDisabled, true);
   assert.equal(read(files.settings).statusLine.stack_with_default, true);
+  assert.equal(read(files.settings).statusLine.type, 'command');
+  assert.match(read(files.settings).statusLine.command, /context-monitor\.js'$/);
   const hooks = read(files.hooks);
   assert.equal(hooks.custom.Stop[0].command, './keep.sh');
   assert.equal(hooks.zylos.PreToolUse[0].matcher, '^ask_question$');
@@ -50,7 +53,19 @@ test('Antigravity setup merges user settings, hooks, MCP servers and onboarding 
   assert.equal(Object.hasOwn(read(files.mcp).mcpServers, 'zylos-memory'), false);
   assert.deepEqual(read(files.onboarding), { enterpriseOnboardingComplete: false, custom: true, consumerOnboardingComplete: true, onboardingComplete: true });
   assert.equal(syncAgyConfig(f).changed, false);
+  assert.deepEqual(syncAgyConfig({ ...f, dryRun: true }), { changed: false, files: [] });
   assert.equal(isAgyConfigReady(f), true);
+});
+
+test('Antigravity setup preserves an explicit queued message mode', t => {
+  const options = fixture(t);
+  const { settings } = agyConfigurationPaths(options.home);
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, JSON.stringify({ theme: 'dark', queuedMessages: 'queue' }));
+
+  assert.equal(syncAgyConfig(options).changed, true);
+  assert.equal(read(settings).queuedMessages, 'queue');
+  assert.equal(isAgyConfigReady(options), true);
 });
 
 test('Antigravity switches the provider in launch arguments and home settings while preserving user settings', t => {
@@ -76,6 +91,7 @@ test('Antigravity setup accepts the empty MCP configuration created by the nativ
   fs.writeFileSync(mcp, '');
 
   assert.equal(syncAgyConfig(options).changed, true);
+  assert.equal(read(settings).queuedMessages, 'send-immediately');
   assert.equal(read(settings).modelProvider, 'gemini');
   assert.equal(hasAgyZylosHooks(options.home), true);
   assert.equal(isAgyConfigReady(options), true);
