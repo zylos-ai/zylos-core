@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { readChannelHookMetadata, readBeforeSendHook, runBeforeSendHook } from '../c4-channel-hooks.js';
+import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-hooks-'));
@@ -38,17 +39,19 @@ test('absolute, escaping, symlink-escaping and non-file entries never execute', 
 test('approved wire contains only the original request and Core-generated correlation IDs', async t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, 'x', 'check.js'), '');
-  declaration(f, { hook_id: 'check', entry: 'check.js', timeout_ms: 250 })();
-  const env = { ZYLOS_SESSION_GROUP: 'x:group', ZYLOS_RUN_ID: 'existing-run',
+  const hook = declaration(f, { hook_id: 'check', entry: 'check.js', timeout_ms: 250 })();
+  const approved = describeComponentHook(hook);
+  approveComponentHook(f.root, hook, approved.digest);
+  const env = { ZYLOS_DIR: f.root, ZYLOS_SESSION_GROUP: 'x:group', ZYLOS_RUN_ID: 'existing-run',
     ZYLOS_MODEL_CONFIG: '{"runtime":"codex"}', CODEX_SESSION_ID: 'existing-session', CLAUDE_SESSION_ID: 'other-runtime-session' };
   const request = { channel: 'x', endpoint: 'room', groupName: 'group', wholeGroup: false,
     request_id: 'caller', invocation_id: 'caller', context: { component: 'y' }, request: { channel: 'y' } };
   const inputs = [];
   const run = async options => {
-    assert.equal(options.command, 'node');
-    assert.deepEqual(options.args, [path.join(f.root, 'x', 'check.js')]);
-    assert.equal(options.cwd, path.join(f.root, 'x'));
-    assert.equal(options.env, env);
+    assert.equal(options.command, process.execPath);
+    assert.match(options.args[0], /sandbox\/hook-entry\.mjs$/);
+    assert.equal(options.args[1], approved.sourceTreeSha256);
+    assert.equal(options.args[2], 'check.js');
     assert.equal(options.timeoutMs, 250);
     const input = JSON.parse(options.input); inputs.push(input);
     assert.deepEqual(Object.keys(input).sort(), ['context','hook_event_name','hook_id','invocation_id','request','request_id','version']);

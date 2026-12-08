@@ -13,6 +13,8 @@ import { observeSessionTarget } from '../cli/lib/runtime/session-target.js';
 import { parseTmuxEnvironment } from '../cli/lib/runtime/tmux-protocol.js';
 import { runBeforeSendHook } from '../skills/comm-bridge/scripts/c4-channel-hooks.js';
 import { handleHookActivity } from '../skills/activity-monitor/scripts/hook-activity.js';
+import { readComponentHook } from '../cli/lib/component-hook-declarations.js';
+import { approveComponentHook, describeComponentHook } from '../cli/lib/component-hook-approvals.js';
 
 const keys = ['ZYLOS_RUN_ID', 'ZYLOS_MODEL_CONFIG', 'ZYLOS_SESSION_GROUP'];
 const config = { runtime: 'claude', mode: 'default' };
@@ -109,6 +111,8 @@ test('managed launch keeps identity session-local and avoids collision rereads',
       fs.mkdirSync(channelDir, { recursive: true });
       fs.writeFileSync(path.join(channelDir, 'SKILL.md'), '---\nc4:\n  before_send:\n    hook_id: local\n    entry: hook.js\n    timeout_ms: 1000\n---\n');
       fs.writeFileSync(path.join(channelDir, 'hook.js'), '');
+      const declaration = readComponentHook('local', 'before_send', skillsDir);
+      approveComponentHook(f.dir, declaration, describeComponentHook(declaration).digest, [group]);
       await runBeforeSendHook({ channel: 'local', endpoint: 'fixture' }, 'local-only', {
         skillsDir, env: hookEnv, run: async ({ input }) => {
           const { context } = JSON.parse(input);

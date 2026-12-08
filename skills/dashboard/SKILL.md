@@ -5,10 +5,6 @@ type: communication
 
 c4:
   delivery: stdin
-  before_send:
-    hook_id: dashboard.content
-    entry: scripts/send-hook.js
-    timeout_ms: 1500
 
 lifecycle:
   npm: true

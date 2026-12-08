@@ -18,10 +18,10 @@ export { isLocalPathSpecifier };
 /**
  * Load installed components from components.json
  */
-export function loadComponents() {
-  if (fs.existsSync(COMPONENTS_FILE)) {
+export function loadComponents(file = COMPONENTS_FILE) {
+  if (fs.existsSync(file)) {
     try {
-      return JSON.parse(fs.readFileSync(COMPONENTS_FILE, 'utf8'));
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
       return {};
     }
