@@ -18,9 +18,9 @@ function finalizationFixture(t) {
   fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
   fs.writeFileSync(path.join(root, '.zylos/config.json'), '{}');
   const ctx = { zylosDir: root, from: 'old', to: 'new', tempDir: null, servicesWereRunning: ['scheduler'], steps: [],
-    mergeConflicts: [], mergedFiles: [], journal: { phase: 'compensation_closed' }, transactionDir: path.join(root, 'transaction') };
+    mergeConflicts: [], mergedFiles: [], journal: { phase: 'compensation_closed', webConsolePm2SavePending: true }, transactionDir: path.join(root, 'transaction') };
   ctx.maintenance = { transaction: () => ctx.journal, classifyCutoff: () => 'closed', update(_dir, journal, changes) { Object.assign(journal, changes); },
-    stop() {}, canRecognizeProcesses: () => true };
+    read: () => ctx.journal, stop() {}, canRecognizeProcesses: () => true };
   const calls = [];
   const deps = {
     updateConfig() {}, ensureMemoryMigration() {}, rotateSession() {}, verifyPublicationForServices() {},
@@ -29,8 +29,13 @@ function finalizationFixture(t) {
     finalizeWebConsoleRemoval: () => ({ warnings: [], pm2Changed: false }),
     dashboardOwner: { verifyDashboard: () => ({ state: 'ready', errors: [] }) },
     readModeStatus: () => ({ sessionMode: 'multi', transition: null }),
-    restart: () => { calls.push('restart'); return { ok: true, data: { result: 'accepted' } }; },
+    savePm2ProcessList: () => { calls.push('save'); },
     protectedSuccess: () => { calls.push('terminal'); },
+    restart: options => {
+      assert.deepEqual(options, { afterServiceRestart: true });
+      calls.push('restart');
+      return { ok: true, data: { result: 'accepted' } };
+    },
   };
   return { ctx, deps, calls };
 }
@@ -45,7 +50,11 @@ test('upgrade completes with a warning and install command when the module canno
   assert.match(result.warnings[0], /PM2 log rotation is not installed \(pm2 install exited with 1/);
   assert.deepEqual(result.steps.find(step => step.name === 'pm2_log_rotation'),
     { step: 7, name: 'pm2_log_rotation', status: 'skipped', message: 'pm2-logrotate not installed; see the upgrade warning' });
-  assert.deepEqual(u.calls, ['start', 'restart', 'terminal']);
+  assert.deepEqual(u.calls, ['start', 'save', 'terminal', 'restart']);
+  assert.equal(u.ctx.journal.webConsolePm2SavePending, false);
+  assert.deepEqual(u.ctx.restart, { ok: true, data: { result: 'accepted' } });
+  assert.equal(result.sessionRestart, u.ctx.restart);
+  assert.equal(result.completion.sessionRestart, 'accepted');
   const printed = formatSelfUpgradeCompletion(result).split('\n').filter(line => line.startsWith('Upgrade warning: PM2 log rotation'));
   assert.equal(printed.length, 1);
   assert.ok(printed[0].endsWith(logRotateInstallCommand()));

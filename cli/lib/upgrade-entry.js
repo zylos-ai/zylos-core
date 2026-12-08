@@ -100,7 +100,7 @@ export function inspectUpgradeSource(input, deps = {}) {
   const options = {driverRoot:skillsDir, schemaRoot:path.join(tempDir,'skills'), dashboardOwnerManaged};
   const versions = (deps.probe ?? probeCoreDbVersions)(zylosDir, tempDir, options);
   if (!versions || !Array.isArray(versions.databases) || versions.databases.length !== (dashboardOwnerManaged ? 3 : 2) || typeof versions.needsMigration !== 'boolean') throw new Error('Invalid database version probe result');
-  checkCoreDbSnapshotDestination(zylosDir);
+  checkCoreDbSnapshotDestination(zylosDir, {needsMigration:versions.needsMigration});
   if (versions.needsMigration) {
     (deps.preflight ?? preflightCoreDbUpgrade)(zylosDir, options);
   }
