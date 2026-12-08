@@ -36,7 +36,7 @@ export function restartServicesWithDeps({
   logSuccess = console.log,
   logError = console.error,
 } = {}) {
-  const services = ['activity-monitor', 'scheduler', 'c4-dispatcher'];
+  const services = ['sandbox-gateway', 'activity-monitor', 'scheduler', 'c4-dispatcher'];
   const ecosystemPath = getCoreEcosystemPathFn();
   const fallbackServices = [];
   let saveNeeded = false;
@@ -207,6 +207,7 @@ export function startServices() {
 
   // Fallback: start core services individually (no ecosystem.config.cjs available)
   const services = [
+    { name: 'sandbox-gateway', script: path.join(import.meta.dirname, '../lib/sandbox/gateway-service.js') },
     { name: 'activity-monitor', script: path.join(SKILLS_DIR, 'self-maintenance', 'activity-monitor.js') },
     { name: 'scheduler', script: path.join(SKILLS_DIR, 'scheduler', 'scheduler.js'), env: `NODE_ENV=production ZYLOS_DIR=${ZYLOS_DIR}` },
     { name: 'c4-dispatcher', script: path.join(SKILLS_DIR, 'comm-bridge', 'scripts', 'c4-dispatcher.js') },
@@ -246,7 +247,7 @@ export function startServices() {
 
 export function stopServices() {
   console.log(heading('Stopping Zylos services...'));
-  const services = ['activity-monitor', 'scheduler', 'c4-dispatcher'];
+  const services = ['sandbox-gateway', 'activity-monitor', 'scheduler', 'c4-dispatcher'];
   try {
     execSync(`pm2 stop ${services.join(' ')} 2>/dev/null || true`, { stdio: 'inherit' });
     console.log(success('Services stopped.'));

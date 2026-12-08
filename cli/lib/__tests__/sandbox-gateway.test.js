@@ -1,0 +1,509 @@
+import assert from 'node:assert/strict';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { createConnection, createServer } from 'node:net';
+import path from 'node:path';
+import { EventEmitter, once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
+import { openDeniedStore } from '../sandbox/denied-store.js';
+import { sandboxCommand } from '../../commands/sandbox.js';
+import { gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
+import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
+import { dashboardBackend } from '../sandbox/gateway-backends.js';
+import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
+import { guardHostRpc } from '../sandbox/host-rpc.js';
+import { makeServer, listen } from '../sandbox/gateway-http.js';
+import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import { startSandboxGateway } from '../sandbox/host-gateway.js';
+import { hashComponentProfile } from '../sandbox/profile.js';
+import { prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function fixture(t) {
+  const root = await mkdtemp('/tmp/zg-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('mixed DNS answers and non-public address classes fail closed', async () => {
+  assert.equal(isPublicAddress('9.9.9.9'), true);
+  assert.equal(isPublicAddress('2606:4700::1111'), true);
+  for (const address of ['10.0.0.1', '100.64.0.1', '169.254.169.254', '224.0.0.1',
+    '::ffff:9.9.9.9', '64:ff9b::a00:1', '2002:a00:1::', 'fe80::1%eth0']) {
+    assert.equal(isPublicAddress(address), false, address);
+  }
+  const v4 = async name => {
+    assert.equal(name, 'example.org.');
+    return ['9.9.9.9'];
+  };
+  await assert.rejects(resolvePublicAddresses('example.org', { v4, v6: async () => ['fc00::1'] }), /exclusively/);
+  const v6 = async () => { throw Object.assign(new Error('No IPv6'), { code: 'ENODATA' }); };
+  assert.deepEqual(await resolvePublicAddresses('example.org', { v4, v6 }), ['9.9.9.9']);
+});
+
+test('upstream sees an IP CONNECT and rejection never falls back to a hostname', async t => {
+  const seen = [];
+  const proxy = http.createServer();
+  proxy.on('connect', (request, socket) => {
+    seen.push([request.url, request.headers.host]);
+    socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => proxy.close());
+  await assert.rejects(dialPinnedAddress('2606:4700::1111', 443, {
+    proxy: parseUpstreamProxy('http://127.0.0.1:' + proxy.address().port),
+  }), /rejected IP CONNECT/);
+  assert.deepEqual(seen, [['[2606:4700::1111]:443', '[2606:4700::1111]:443']]);
+});
+
+test('deny store evicts within each source, deduplicates and awaits persisted pruning', async t => {
+  const root = await fixture(t);
+  const file = path.join(root, 'denied.json');
+  let clock = 0;
+  const store = await openDeniedStore(file, { now: () => clock });
+  const detail = target => ({ action: 'network.connect', target });
+  for (let n = 0; n <= 100; n += 1) {
+    clock += 1;
+    store.record('foo', detail('host-' + n));
+  }
+  store.record('bar', detail('host-0'));
+  for (let n = 0; n < 1000; n += 1) store.record('foo', detail('host-1'));
+  await store.prune(() => false);
+  const read = async () => JSON.parse(await readFile(file, 'utf8')).entries;
+  const rows = await read();
+  assert.equal(rows.length, 101);
+  assert.equal(rows.find(row => row.source === 'component:foo' && row.target === 'host-0'), undefined);
+  const kept = rows.find(row => row.source === 'component:foo' && row.target === 'host-1');
+  assert.match(kept.id, /^[a-f0-9]{16}$/);
+  assert.equal(kept.count, 1001);
+  store.record('foo', detail('host-1'));
+  await store.prune(row => row.source === 'component:bar');
+  assert.equal((await read()).find(row => row.id === kept.id).count, 1001);
+  assert.equal((await read()).some(row => row.source === 'component:bar'), false);
+  await store.close();
+});
+
+test('direct dialing receives the already verified address and its family', async () => {
+  const connected = new EventEmitter();
+  const socket = await dialPinnedAddress('9.9.9.9', 443, {
+    connect(options) {
+      assert.equal(options.host, '9.9.9.9');
+      assert.equal(options.family, 4);
+      assert.equal(options.port, 443);
+      queueMicrotask(() => connected.emit('connect'));
+      return connected;
+    },
+  });
+  assert.equal(socket, connected);
+});
+
+test('reload distinguishes confirmed process exit from an unconfirmed transport failure', async t => {
+  const root = await fixture(t);
+  assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => true })).reason, 'GATEWAY_UNREACHABLE');
+  assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => false })).reason, 'GATEWAY_RELOAD_TIMEOUT');
+});
+
+async function runFixture(t) {
+  const root = await fixture(t);
+  const sockets = prepareSandboxSocketDir(root, 'run-1');
+  const profileDir = path.join(root, 'sandbox/profiles/components');
+  await mkdir(profileDir, { mode: 0o700, recursive: true });
+  const save = async profile => writeFile(path.join(profileDir, 'test.json'), JSON.stringify(profile), { mode: 0o600 });
+  const profile = {
+    schemaVersion: 1, kind: 'component', name: 'test', enabled: true, autoUpgrade: false,
+    mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
+    env: { allowNames: [] }, network: { allowDomains: ['example.org'] },
+    dashboardApi: [], messaging: { outboundChannels: [] }, control: { allowActions: [] },
+    publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
+  };
+  await save(profile);
+  const record = {
+    id: 'run-1', kind: 'component', target: 'component:test', state: 'admitted',
+    runnerPid: 1, runnerPidStartTime: '1', pgid: 1, bootId: 'test',
+    childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
+    socketDir: sockets, profileHash: hashComponentProfile(profile), startedAt: new Date().toISOString(), lastError: null,
+  };
+  writeSandboxRun(root, record, { create: true });
+  const running = () => writeSandboxRun(root, {
+    ...record, state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3, innerPidStartTime: '1',
+  });
+  const admin = (action, data) => gatewayRequest(root, 'POST', '/admin/' + action, data);
+  return { root, sockets, save, profile, record, running, admin };
+}
+
+
+test('register publishes private sockets, reload blocks an in-flight dial, and disable prunes denied rows', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  const starting = deferred();
+  const dns = deferred();
+  let dialCount = 0;
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => { starting.resolve(); return await dns.promise; },
+    dial: async () => { dialCount += 1; throw new Error('Unexpected dial'); },
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  for (const name of ['egress.sock', 'dashboard.sock', 'host.sock']) {
+    assert.equal((await lstat(path.join(sockets, name))).mode & 0o777, 0o600);
+  }
+  running();
+  function connect(target) {
+    const socket = createConnection(path.join(sockets, 'egress.sock'));
+    socket.setEncoding('utf8');
+    let data = '';
+    socket.on('data', chunk => { data += chunk; });
+    socket.on('connect', () => socket.write('CONNECT ' + target + ':443 HTTP/1.1\r\nHost: ' + target + '\r\n\r\n'));
+    return once(socket, 'close').then(() => data);
+  }
+  assert.match(await connect('denied.example'), /403/);
+  const connection = connect('example.org');
+  await starting.promise;
+  await save({ ...profile, network: { allowDomains: [] } });
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).status, 200);
+  dns.resolve(['9.9.9.9']);
+  assert.doesNotMatch(await connection, /200/);
+  await delay(5);
+  assert.equal(dialCount, 0);
+  await save({ ...profile, enabled: false });
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).status, 200);
+  assert.equal((await admin('unregister', { id: record.id })).status, 200);
+  const entries = await readFile(path.join(root, 'sandbox/denied.json'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '{"entries":[]}';
+  });
+  assert.deepEqual(JSON.parse(entries).entries, []);
+});
+
+test('Dashboard routes derive a source scope and exclude chat, messages, and encoded separators', () => {
+  const decision = (url, method = 'GET') => dashboardRequestDecision(method, url, 'openmax');
+  assert.deepEqual(decision('/api/groups/openmax%3Agroup/usage').grant, {
+    source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' },
+  });
+  assert.equal(decision('/api/groups/telegram%3Agroup/usage').reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
+  const streamWithChat = decision('/api/stream?chat=private');
+  assert.equal(streamWithChat.target, 'GET /api/stream');
+  assert.equal(streamWithChat.grant, undefined);
+  assert.equal(streamWithChat.reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
+  for (const route of ['/api/groups/openmax:group/messages', '/api/keys', '/api/groups/openmax%2Fprivate']) {
+    assert.equal(decision(route).grant, undefined);
+  }
+  assert.equal(decision('/api/health', 'POST').grant, undefined);
+});
+
+test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  const grant = { action: 'stream.read' };
+  const instance = { action: 'instance.read' };
+  const groups = { action: 'groups.read', scope: { channel: 'test' } };
+  await save({ ...profile, dashboardApi: [grant, instance, groups] });
+  const upstreamClosed = deferred();
+  const upstreamRequest = deferred();
+  const upstream = http.createServer((req, res) => {
+    upstreamRequest.resolve(req.headers);
+    res.once('close', upstreamClosed.resolve);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('event: instance\ndata: {}\n\n');
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    dashboard: dashboardBackend(root),
+  });
+  t.after(async () => { await gateway.close(); upstream.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+
+  const request = http.get({ socketPath: path.join(sockets, 'dashboard.sock'), path: '/api/stream',
+    headers: { 'X-Zylos-Sandbox-Channel': 'forged', Authorization: 'ignored' } });
+  const [stream] = await once(request, 'response');
+  const [body] = await once(stream, 'data');
+  assert.match(String(body), /event: instance/);
+  const headers = await upstreamRequest.promise;
+  assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
+  assert.equal(headers['x-zylos-sandbox-channel'], 'test');
+  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.read,instance.read,stream.read');
+  assert.equal(headers.authorization, undefined);
+
+  const closed = new Promise(resolve => stream.once('close', resolve));
+  stream.on('error', () => {});
+  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [grant, instance] });
+  assert.equal(result.status, 200);
+  await Promise.all([closed, upstreamClosed.promise]);
+
+  await writeFile(path.join(root, 'sandbox/profiles/components/test.json'), '{');
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
+});
+
+test('an established CONNECT tunnel closes at both ends after live permission revocation', { timeout: 5000 }, async t => {
+  const { root, sockets, profile, record, running, admin } = await runFixture(t);
+  const upstreamClosed = deferred();
+  const upstream = createServer(socket => {
+    socket.once('close', upstreamClosed.resolve);
+    socket.on('data', chunk => socket.write(chunk));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => ['9.9.9.9'],
+    dial: async () => {
+      const socket = createConnection(upstream.address().port, '127.0.0.1');
+      await once(socket, 'connect');
+      return socket;
+    },
+  });
+  t.after(async () => { await gateway.close(); upstream.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const socket = createConnection(path.join(sockets, 'egress.sock'));
+  const closed = once(socket, 'close');
+  await once(socket, 'connect');
+  socket.write('CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n');
+  assert.match(String((await once(socket, 'data'))[0]), /200 Connection Established/);
+  socket.write('hello');
+  assert.equal(String((await once(socket, 'data'))[0]), 'hello');
+
+  assert.equal((await updateSandboxProfile(root, 'test', {
+    network: { ...profile.network, allowDomains: [] },
+  })).status, 200);
+  await Promise.all([closed, upstreamClosed.promise]);
+});
+
+async function unixHttp(socketPath, target, { method = 'GET', headers, chunks = [] } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, path: target, method, headers, agent: false }, async response => {
+      try {
+        const body = [];
+        for await (const chunk of response) body.push(chunk);
+        resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(body).toString() });
+      } catch (error) { reject(error); }
+    });
+    req.on('error', reject);
+    for (const chunk of chunks) req.write(chunk);
+    req.end();
+  });
+}
+
+test('public addresses configured on a host interface are rejected in both families', async () => {
+  const interfaces = () => ({ eth0: [{ address: '9.9.9.9' }, { address: '2606:4700:0:0::1111' }] });
+  assert.equal(isPublicAddress('2606:4700::1111', interfaces), false);
+  const v6 = async () => { throw Object.assign(new Error('No IPv6'), { code: 'ENODATA' }); };
+  await assert.rejects(resolvePublicAddresses('example.org', { v4: async () => ['9.9.9.9'], v6, interfaces }),
+    { code: 'NON_PUBLIC_ADDRESS' });
+});
+
+test('plain HTTP uses the same pinned IP and returns redirects without following them', { timeout: 5000 }, async t => {
+  const { root, sockets, record, admin, running } = await runFixture(t);
+  const seen = [];
+  const destination = http.createServer((req, res) => {
+    seen.push([req.url, req.headers.host, req.headers['proxy-authorization']]);
+    res.writeHead(302, { Location: 'http://other.example/redirect' });
+    res.end('redirect');
+  });
+  destination.listen(0, '127.0.0.1');
+  await once(destination, 'listening');
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async domain => { assert.equal(domain, 'example.org'); return ['9.9.9.9']; },
+    dial: async (address, port) => {
+      assert.equal(address, '9.9.9.9');
+      assert.equal(port, 80);
+      const socket = createConnection(destination.address().port, '127.0.0.1');
+      await once(socket, 'connect');
+      return socket;
+    },
+  });
+  t.after(async () => { await gateway.close(); destination.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const res = await unixHttp(path.join(sockets, 'egress.sock'), 'http://example.org/path?q=1',
+    { headers: { 'Proxy-Authorization': 'local credentials' } });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.location, 'http://other.example/redirect');
+  assert.deepEqual(seen, [['/path?q=1', 'example.org', undefined]]);
+});
+
+test('recovery retains uncertain records and active upgrades and removes verified leftovers', async t => {
+  const { root, record } = await runFixture(t);
+  const upgrades = path.join(root, 'sandbox/upgrades');
+  await mkdir(upgrades);
+  const protectedFile = path.join(upgrades, 'protected.json');
+  await writeFile(protectedFile, 'unchanged');
+  const admitted = id => ({ ...record, id, socketDir: prepareSandboxSocketDir(root, id) });
+  const running = id => ({
+    ...admitted(id), state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3, innerPidStartTime: '1',
+  });
+  const records = [
+    { ...running('live'), state: 'running' },
+    admitted('live-admitted'), admitted('dead-admitted'),
+    { ...admitted('failed'), state: 'failed' }, { ...admitted('old-boot'), bootId: 'old' },
+    running('dead'), running('bound'), { ...running('upgrade'), target: 'component:protected' },
+  ];
+  for (const row of records) writeSandboxRun(root, row, { create: true });
+  const recovered = [];
+  await recoverSandboxRuns({
+    root,
+    boot: async () => 'test',
+    bindings: async directory => directory.endsWith('/bound'),
+    verify: async ({ id, state, bootId }) => ({
+      status: id.startsWith('live') ? 'live' : state === 'admitted' && bootId === 'test' ? 'unverifiable' : 'exited',
+      runner: id.startsWith('live') ? 'verified' : 'exited',
+    }),
+    register: async id => recovered.push(id),
+  });
+  assert.deepEqual(recovered.sort(), ['live', 'live-admitted']);
+  for (const row of records) {
+    const file = path.join(root, 'sandbox/run', row.id + '.json');
+    if (['dead', 'old-boot'].includes(row.id)) {
+      await assert.rejects(lstat(file), { code: 'ENOENT' });
+      await assert.rejects(lstat(row.socketDir), { code: 'ENOENT' });
+    } else assert.equal((await lstat(file)).isFile(), true, row.id);
+  }
+  assert.equal(await readFile(protectedFile, 'utf8'), 'unchanged');
+});
+
+test('chunked host RPC above one MiB returns a 413', { timeout: 5000 }, async t => {
+  const root = await fixture(t);
+  const file = path.join(root, 'host.sock');
+  const host = guardHostRpc();
+  const listener = makeServer((req, res) => host('test', req, res));
+  await listen(listener.server, file);
+  t.after(listener.close);
+  const response = await unixHttp(file, '/c4/send', { method: 'POST',
+    chunks: [Buffer.alloc(512 * 1024), Buffer.alloc(512 * 1024 + 1)] });
+  assert.equal(response.status, 413);
+  assert.equal(JSON.parse(response.body).code, 'SANDBOX_RPC_BODY_TOO_LARGE');
+});
+
+test('per-source connection budget rejects connection 257 with an HTTP 429', { timeout: 5000 }, async t => {
+  const { root, sockets, record, admin, running } = await runFixture(t);
+  const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+  const clients = [];
+  t.after(async () => {
+    for (const socket of clients) socket.destroy();
+    await gateway.close();
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const file = path.join(sockets, 'egress.sock');
+  for (let n = 0; n < 256; n += 1) {
+    const socket = createConnection(file);
+    clients.push(socket);
+    await once(socket, 'connect');
+  }
+  assert.equal((await unixHttp(file, 'http://example.org/')).status, 429);
+});
+
+test('host RPC permits eight active jobs and sixteen queued jobs per source', { timeout: 5000 }, async t => {
+  const root = await fixture(t);
+  const file = path.join(root, 'host.sock');
+  const gate = deferred();
+  const limited = deferred();
+  let started = 0;
+  const routes = new Map([['/c4/send', () => ({})]]);
+  const host = guardHostRpc({ routes, run: async () => { started += 1; await gate.promise; } });
+  const listener = makeServer((req, res) => host('test', req, res));
+  await listen(listener.server, file);
+  t.after(() => { gate.resolve(); return listener.close(); });
+  const requests = Array.from({ length: 25 }, () =>
+    unixHttp(file, '/c4/send', { method: 'POST', chunks: ['{}'] }).then(reply => {
+      if (reply.status === 429) limited.resolve();
+      return reply;
+    }));
+  await limited.promise;
+  assert.equal(started, 8);
+  gate.resolve();
+  const replies = await Promise.all(requests);
+  assert.equal(replies.filter(reply => reply.status === 429).length, 1);
+  assert.equal(replies.filter(reply => reply.status === 200).length, 24);
+});
+
+test('sandbox CLI reads status, profiles and denials and applies profile and gateway operations', async t => {
+  const { root } = await runFixture(t);
+  const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+  t.after(gateway.close);
+  const log = t.mock.method(console, 'log', () => {});
+  const restart = path => restartSandboxGateway(path, { runPm2: async (command, args) => {
+    assert.equal(command, 'pm2');
+    assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
+  } });
+  const run = async (...args) => {
+    await sandboxCommand(args, { root, restart });
+    return JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  };
+  assert.equal((await run('status')).gateway.status, 200);
+  assert.equal((await run('profile', 'test')).enabled, true);
+  assert.deepEqual((await run('denied')).entries, []);
+  assert.equal((await run('disable', 'test')).profile.enabled, false);
+  assert.equal((await run('enable', 'test')).profile.enabled, true);
+  assert.equal((await run('reload', 'test')).sources[0].source, 'component:test');
+  assert.equal((await run('reload')).status, 200);
+  assert.equal((await run('gateway', 'restart')).status, 200);
+  assert.deepEqual(await reloadSandboxGateway(root, 'invalid'), { status: 400, error: 'INVALID_SANDBOX_SOURCE' });
+});
+
+test('reload preserves allowed in-flight work, suspends on invalid policy, and recovers on retry', { timeout: 5000 }, async t => {
+  const { root, sockets, profile, record, admin, running, save } = await runFixture(t);
+  const destination = createServer();
+  destination.on('connection', socket => socket.on('data', chunk => socket.write(chunk)));
+  destination.listen(0, '127.0.0.1');
+  await once(destination, 'listening');
+  const pending = deferred();
+  const dns = deferred();
+  const blocked = deferred();
+  const secondDns = deferred();
+  let queries = 0;
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => {
+      if (++queries === 1) { pending.resolve(); return dns.promise; }
+      if (queries === 2) { blocked.resolve(); return secondDns.promise; }
+      return ['9.9.9.9'];
+    },
+    dial: async () => {
+      const socket = createConnection(destination.address().port, '127.0.0.1');
+      await once(socket, 'connect');
+      return socket;
+    },
+  });
+  t.after(async () => { dns.resolve([]); secondDns.resolve([]); await gateway.close(); destination.close(); });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  async function connect() {
+    const socket = createConnection(path.join(sockets, 'egress.sock'));
+    await once(socket, 'connect');
+    socket.write('CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n');
+    return socket;
+  }
+  const active = await connect();
+  const activeHeaders = once(active, 'data');
+  await pending.promise;
+  await save({ ...profile, network: { allowDomains: ['example.org', 'new.example.org'] } });
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).status, 200);
+  dns.resolve(['9.9.9.9']);
+  assert.match(String((await activeHeaders)[0]), /200 Connection Established/);
+
+  const inFlight = await connect();
+  const closed = [once(active, 'close'), once(inFlight, 'close')];
+  await blocked.promise;
+  await writeFile(path.join(root, 'sandbox/profiles/components/test.json'), '{');
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
+  secondDns.resolve(['9.9.9.9']);
+  await Promise.all(closed);
+  assert.equal((await unixHttp(path.join(sockets, 'egress.sock'), 'http://example.org/')).status, 403);
+  await save(profile);
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).sources[0].suspended, false);
+  const repaired = await connect();
+  assert.match(String((await once(repaired, 'data'))[0]), /200 Connection Established/);
+  repaired.destroy();
+});

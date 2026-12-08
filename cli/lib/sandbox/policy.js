@@ -1,0 +1,58 @@
+import { lstat, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { dashboardRouteGrant } from './dashboard-policy.js';
+import { validateComponentProfile, validateSandboxName } from './profile.js';
+
+export function componentProfilePath(root, name) {
+  return path.join(root, 'sandbox/profiles/components', validateSandboxName(name) + '.json');
+}
+
+export async function loadPolicy(root, name) {
+  const file = componentProfilePath(root, name);
+  const dir = await lstat(path.dirname(file));
+  if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o777) !== 0o700) {
+    throw new Error('Expected a private component profile directory');
+  }
+  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await fd.stat();
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) || info.size > 1024 * 1024) {
+      throw new Error('Invalid component profile file');
+    }
+    return validateComponentProfile(JSON.parse(await fd.readFile('utf8')), { root, name });
+  } finally {
+    await fd.close();
+  }
+}
+
+export function deniedGrant({ action, target, source }) {
+  if (action === 'network.connect') return { source: 'network', key: target };
+  if (action === 'dashboard.api') {
+    const [method, pathname] = target.split(' ', 2);
+    return dashboardRouteGrant(method, pathname, source.slice('component:'.length));
+  }
+  return null;
+}
+
+export function allows(profile, grant) {
+  if (!profile?.enabled || !grant) return false;
+  const { source, key, scope } = grant;
+  switch (source) {
+    case 'network':
+      return profile.network.allowDomains.some(value => {
+        const rule = value.toLowerCase();
+        return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
+      });
+    case 'dashboardApi':
+      return profile.dashboardApi.some(grant => grant.action === key && (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
+    case 'messaging':
+      return profile.messaging.outboundChannels.includes(key);
+    case 'control':
+      return profile.control.allowActions.includes(key);
+    case 'autoUpgrade':
+      return profile.autoUpgrade === true && key === 'upgrade';
+    default:
+      return false;
+  }
+}

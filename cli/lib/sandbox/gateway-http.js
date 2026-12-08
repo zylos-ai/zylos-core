@@ -1,0 +1,109 @@
+import http from 'node:http';
+import { chmod, lstat, unlink } from 'node:fs/promises';
+import { createConnection } from 'node:net';
+
+export const bodyLimit = 32 * 1024;
+export const requestTimeout = 5_000;
+
+export function json(res, status, data) {
+  if (res.destroyed || res.headersSent) return;
+  res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' });
+  res.end(JSON.stringify(data));
+}
+
+export async function readJson(req, limit = bodyLimit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) throw rpcError(413, 'REQUEST_BODY_TOO_LARGE');
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Expected a JSON object');
+  return value;
+}
+
+export function rpcError(status, code) {
+  return Object.assign(new Error(code), { status, code });
+}
+
+export function makeServer(handler, { admit = () => true, connect } = {}) {
+  const sockets = new Set();
+  const server = http.createServer({
+    headersTimeout: requestTimeout,
+    requestTimeout,
+    connectionsCheckingInterval: 1000,
+    maxHeaderSize: 8192,
+    keepAliveTimeout: 1000,
+  }, (req, res) => {
+    if (!req.socket.gatewayReady) return;
+    Promise.resolve().then(() => handler(req, res)).catch(error => {
+      json(res, error.status ?? 500, { code: error.status ? error.code : 'GATEWAY_ERROR' });
+    });
+  });
+  server.maxRequestsPerSocket = 1;
+  server.on('connection', socket => {
+    if (!admit(socket)) {
+      socket.setTimeout(250, () => socket.destroy());
+      socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    sockets.add(socket);
+    const deadline = setTimeout(() => socket.destroy(), requestTimeout);
+    socket.once('close', () => {
+      clearTimeout(deadline);
+      sockets.delete(socket);
+    });
+    // Handlers clear the setup deadline only once an authorized stream is ready.
+    socket.gatewayReady = () => clearTimeout(deadline);
+  });
+  server.on('connect', (req, socket, head) => socket.gatewayReady && connect ? connect(req, socket, head) : socket.end());
+  server.on('upgrade', (req, socket) => socket.destroy());
+  return {
+    server,
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+    },
+  };
+}
+
+export async function listen(server, file) {
+  if (Buffer.byteLength(file) > 107) throw new Error('Sandbox gateway socket path is too long');
+  const existing = await lstat(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (existing) {
+    if (!existing.isSocket() || existing.uid !== process.getuid()) throw new Error('Unsafe gateway socket path');
+    await new Promise((resolve, reject) => {
+      const probe = createConnection(file);
+      probe.setTimeout(500, () => probe.destroy(new Error('Gateway socket probe timed out')));
+      probe.once('connect', () => {
+        probe.destroy();
+        reject(new Error('Gateway socket already active'));
+      });
+      probe.once('error', error => error.code === 'ECONNREFUSED' ? resolve() : reject(error));
+    });
+    await unlink(file);
+  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(file, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  await chmod(file, 0o600);
+}
+
+export function tunnel(client, upstream, head, response) {
+  client.once('error', () => upstream.destroy());
+  upstream.once('error', () => client.destroy());
+  client.once('close', () => upstream.destroy());
+  upstream.once('close', () => client.destroy());
+  client.gatewayReady();
+  client.write(response);
+  if (head.length) upstream.write(head);
+  client.pipe(upstream).pipe(client);
+}
