@@ -3,26 +3,44 @@ import { json, readJson, rpcError } from './gateway-http.js';
 
 const reserved = new Set(['/c4/receive', '/c4/send', '/c4/control', '/component/upgrade-request']);
 const maxBody = 1024 * 1024;
-const subprocessTimeout = 4000;
+const subprocessTimeout = 35000;
 
 function runSubprocess(spec, { signal }) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = spawn(spec.file, spec.args, { detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
-    function stop() {
+    const child = spawn(spec.file, spec.args, {
+      detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: spec.env,
+    });
+    let stopped = false;
+    let watchdog;
+    function kill(signal) {
       if (!child.pid) return;
-      try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
-        if (error.code !== 'ESRCH') child.kill('SIGKILL');
+      try { process.kill(-child.pid, signal); } catch (error) {
+        if (error.code !== 'ESRCH') child.kill(signal);
       }
     }
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      kill('SIGTERM');
+      watchdog = setTimeout(() => kill('SIGKILL'), 1000);
+    }
     const deadline = setTimeout(stop, subprocessTimeout);
+    const buffers = { stdout: '', stderr: '' };
+    for (const stream of ['stdout', 'stderr']) {
+      child[stream].setEncoding('utf8');
+      child[stream].on('data', chunk => { buffers[stream] = (buffers[stream] + chunk).slice(0, 8192); });
+    }
+    child.stdin.on('error', () => {});
+    child.stdin.end(spec.input);
     signal.addEventListener('abort', stop, { once: true });
     child.once('error', reject);
     child.once('close', code => {
       clearTimeout(deadline);
+      clearTimeout(watchdog);
       signal.removeEventListener('abort', stop);
-      if (code === 0) resolve();
-      else reject(rpcError(502, 'SANDBOX_RPC_CHILD_FAILED'));
+      if (stopped || code === null) reject(rpcError(502, 'SANDBOX_RPC_CHILD_FAILED'));
+      else resolve({ ...buffers, exitCode: code });
     });
   });
 }
@@ -47,7 +65,7 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
     if (!budget.active && !budget.waiting.length) budgets.delete(component);
   }
 
-  return async (component, req, res) => {
+  return async (component, req, res, policy = {}) => {
     if (req.method !== 'POST' || !reserved.has(req.url)) throw rpcError(404, 'ROUTE_NOT_FOUND');
     if (Number(req.headers['content-length']) > maxBody) throw rpcError(413, 'SANDBOX_RPC_BODY_TOO_LARGE');
     const handler = routes.get(req.url);
@@ -68,13 +86,18 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
     const budget = budgets.get(component) ?? { active: 0, waiting: [] };
     if (budget.waiting.length >= 16) throw rpcError(429, 'SANDBOX_RPC_LIMIT');
     budgets.set(component, budget);
-    await new Promise((resolve, reject) => {
+    const output = await new Promise((resolve, reject) => {
       budget.waiting.push({
-        start: () => run(handler({ component, data }), controller),
+        start: async () => {
+          const spec = await handler({ component, data, ...policy });
+          controller.signal.throwIfAborted();
+          req.socket.gatewayReady?.();
+          return run(spec, controller);
+        },
         signal: controller.signal, resolve, reject,
       });
       drain(component, budget);
     });
-    json(res, 200, { ok: true });
+    json(res, 200, { ok: true, ...output });
   };
 }

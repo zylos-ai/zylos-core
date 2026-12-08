@@ -413,7 +413,7 @@ const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
 
 // Component sandbox control plane: owner password session or admin API key (see lib/sandbox/routes.js).
 const sandboxExecute = promisify(execFile);
-const sandboxPm2 = createPm2Control({ execute: sandboxExecute });
+const sandboxPm2 = createPm2Control({ execute: sandboxExecute, zylosDir: config.zylosDir, coreDirectory: resolveCoreDirectory });
 const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sandboxExecute,
   coreDirectory: resolveCoreDirectory });
 const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,

@@ -2,6 +2,9 @@
  * PM2 service management for components
  */
 
+import { ZYLOS_DIR } from './config.js';
+import { componentSandboxSelected } from './sandbox/component-command.js';
+import { getCoreEcosystemPath, restartFromEcosystem } from './pm2.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import fs from 'node:fs';
@@ -18,12 +21,13 @@ import { execSync } from 'node:child_process';
  * @param {'pm2'} opts.type - Service type (only pm2 supported for now)
  * @returns {{ success: boolean, error?: string }}
  */
-export function registerService({ name, entry, skillDir, type }) {
+export function registerService({ name, entry, skillDir, type, declaredServiceName }) {
   if (type !== 'pm2') {
     return { success: false, error: `Unsupported service type: ${type}. Only "pm2" is supported.` };
   }
 
-  const serviceName = `zylos-${name}`;
+  const sandboxed = componentSandboxSelected(ZYLOS_DIR, name);
+  const serviceName = sandboxed && declaredServiceName ? declaredServiceName : `zylos-${name}`;
   const scriptPath = path.resolve(skillDir, entry);
 
   if (!fs.existsSync(scriptPath)) {
@@ -31,6 +35,10 @@ export function registerService({ name, entry, skillDir, type }) {
   }
 
   try {
+    if (sandboxed) {
+      restartFromEcosystem([serviceName], { ecosystemPath: getCoreEcosystemPath(), replace: true, save: true });
+      return { success: true };
+    }
     // Stop existing service if running (ignore errors)
     try {
       execSync(`pm2 delete "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });

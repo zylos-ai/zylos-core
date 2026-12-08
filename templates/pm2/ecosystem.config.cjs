@@ -142,9 +142,26 @@ function loadComponentServices() {
 
         const skillDir = (meta && meta.skillDir) || path.join(SKILLS_DIR, name);
 
+        // Invalid profiles also select the wrapper, which reports admission failure.
+        let sandboxed = false;
+        try {
+          const profile = path.join(ZYLOS_DIR, 'sandbox', 'profiles', 'components', name + '.json');
+          fs.lstatSync(profile);
+          const { execFileSync } = require('child_process');
+          const decision = execFileSync(process.execPath, ['--input-type=module', '-e', `
+            import { pathToFileURL } from 'node:url';
+            const { componentSandboxSelected } = await import(pathToFileURL(process.argv[1]).href);
+            process.stdout.write(String(componentSandboxSelected(process.argv[2], process.argv[3])));
+          `, path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/component-command.js'), ZYLOS_DIR, name],
+          { encoding: 'utf8', timeout: 5000 });
+          sandboxed = decision !== 'false';
+        } catch (error) {
+          if (error.code !== 'ENOENT') sandboxed = true;
+        }
+
         // Try loading the component's own ecosystem.config.cjs
         const ecoPath = path.join(skillDir, 'ecosystem.config.cjs');
-        if (fs.existsSync(ecoPath)) {
+        if (!sandboxed && fs.existsSync(ecoPath)) {
           try {
             const componentConfig = require(ecoPath);
             const componentApps = componentConfig.apps || [];
@@ -169,6 +186,11 @@ function loadComponentServices() {
         if (!fs.existsSync(skillMd)) continue;
         const service = parseSkillService(skillMd);
         if (!service) continue;
+        const relativeEntry = path.relative(skillDir, path.resolve(skillDir, service.entry));
+        if (sandboxed && (!relativeEntry || relativeEntry === '..' || relativeEntry.startsWith('../'))) {
+          console.error(`[ecosystem] Invalid service entry for sandboxed component "${name}"`);
+          continue;
+        }
         if (usedNames.has(service.name)) {
           console.warn(`[ecosystem] Skipping component "${name}" service "${service.name}": conflicts with existing service`);
           continue;
@@ -177,8 +199,16 @@ function loadComponentServices() {
         usedNames.add(service.name);
         apps.push({
           name: service.name,
-          script: service.entry,
-          cwd: skillDir,
+          ...(sandboxed ? {
+            script: process.execPath,
+            interpreter: 'none',
+            args: [path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/runner.js'), JSON.stringify({
+              root: ZYLOS_DIR, name, command: '/zylos/runtime/bin/node',
+              args: ['/zylos/component/' + relativeEntry],
+            })],
+            cwd: ZYLOS_DIR,
+            kill_timeout: 15000,
+          } : { script: service.entry, cwd: skillDir }),
           env: {
             PATH: ENHANCED_PATH,
             NODE_ENV: 'production',

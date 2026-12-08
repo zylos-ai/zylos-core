@@ -20,8 +20,9 @@
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
-import { SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
+import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
+import { execFileSync } from 'node:child_process';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
 import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { isGitSourceSpecifier } from '../lib/git-source.js';
@@ -494,7 +495,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     if (fs.existsSync(pkgJson)) {
       if (!jsonOutput) console.log(`  ${cyan('Installing npm dependencies...')}`);
       try {
-        execSync('npm install --omit=dev', {
+        const args = ['install', '--omit=dev'];
+        if (componentSandboxSelected(ZYLOS_DIR, resolved.name)) args.push('--ignore-scripts');
+        execFileSync('npm', args, {
           cwd: skillDir,
           stdio: jsonOutput ? 'pipe' : 'inherit',
           timeout: 300000,
@@ -681,7 +684,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     if (fs.existsSync(hookPath)) {
       console.log(`  ${cyan('Running post-install hook...')}`);
       try {
-        execSync(`node "${hookPath}"`, {
+        const command = componentNodeCommand(ZYLOS_DIR, resolved.name, skillDir, hookPath);
+        execFileSync(command.file, command.args, {
+          detached: command.args[0] !== hookPath,
           cwd: skillDir,
           stdio: 'inherit',
         });
@@ -699,6 +704,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     const svcResult = registerService({
       name: resolved.name,
       entry: service.entry,
+      declaredServiceName: service.name,
       skillDir,
       type: service.type || 'pm2',
     });

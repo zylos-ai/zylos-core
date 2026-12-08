@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { loadCoreModule } from './router/core-modules.js';
 import { resolveCoreConfigModule } from './core-config-loader.js';
 import { sendError } from './c4-send-args.js';
 import { replyEndpoint } from './dashboard-endpoint.js';
@@ -12,6 +13,8 @@ import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.j
 
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
+
+const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
 
 export const ARG_PAYLOAD_MAX = 131071;
 
@@ -117,10 +120,27 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
     const spawnFailed = error => fail('spawn_failed', sendError('COMPONENT_SPAWN_FAILED',
       `Component did not start (${error.code || 'UNKNOWN'}); audit retained; not sent`));
     const args = stdinDelivery ? [script] : [script, ...(endpoint === null ? [] : [endpoint]), message];
-    try { child = spawn(process.execPath, args, { env, stdio: stdinDelivery ? ['pipe', 'inherit', 'inherit'] : 'inherit' }); }
+    let sandbox;
+    try {
+      sandbox = componentSandboxCommand(path.resolve(skillsDir, '../..'), channel, path.dirname(path.dirname(script)), script, args.slice(1));
+      child = spawn(process.execPath, sandbox?.args ?? args, {
+        detached: !!sandbox, env, stdio: stdinDelivery ? ['pipe', 'inherit', 'inherit'] : 'inherit',
+      });
+    }
     catch (error) { spawnFailed(error); return; }
+    const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+    const stop = () => child.kill('SIGKILL');
+    const forward = () => child.kill('SIGTERM');
+    if (sandbox) {
+      process.on('exit', stop);
+      for (const signal of signals) process.on(signal, forward);
+    }
     child.once('error', spawnFailed);
     child.once('close', (code, signal) => {
+      if (sandbox) {
+        process.off('exit', stop);
+        for (const signal of signals) process.off(signal, forward);
+      }
       if (settled) return;
       if (code === 0 && !inputError) { settled = true; resolve(record); }
       else fail('send_failed', Object.assign(sendError('SEND_FAILED', `Failed to send: ${inputError ? 'component stdin failed' : `component exit ${code ?? signal}`}; audit retained; delivery unconfirmed`), { exitCode: inputError && code === 0 ? 1 : code }));

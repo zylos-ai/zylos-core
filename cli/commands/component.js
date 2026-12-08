@@ -2,6 +2,7 @@
  * Component management commands
  */
 
+import { componentNodeCommand } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
@@ -1579,7 +1580,9 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     if (fs.existsSync(hookPath)) {
       if (!jsonOutput) console.log(`  ${cyan('Running pre-uninstall hook...')}`);
       try {
-        execFileSync('node', [hookPath], {
+        const command = componentNodeCommand(ZYLOS_DIR, target, skillDir, hookPath);
+        execFileSync(command.file, command.args, {
+          detached: command.args[0] !== hookPath,
           cwd: skillDir,
           stdio: jsonOutput ? 'pipe' : 'inherit',
           env: { ...process.env, ZYLOS_COMPONENT: target, ZYLOS_SKILL_DIR: skillDir, ZYLOS_DATA_DIR: dataDir },

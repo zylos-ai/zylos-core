@@ -95,7 +95,7 @@ export function readComponentProfile(root, name) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) !== 0) invalid('profile file');
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) !== 0 || info.size > 1024 * 1024) invalid('profile file');
     let profile;
     try { profile = JSON.parse(fs.readFileSync(fd, 'utf8')); }
     catch (error) { throw Object.assign(new Error('Could not parse component sandbox profile'), { code: 'INVALID_SANDBOX_PROFILE', cause: error }); }

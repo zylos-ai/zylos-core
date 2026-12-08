@@ -9,6 +9,7 @@ import { runHookProcess } from './c4-hook-process.js';
 import { normalizeHookMessage, validateHookOutput } from './c4-content-schema.js';
 
 // Resolve Core's declared YAML dependency in both repository and installed layouts.
+const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
 const yaml = createRequire(resolveCoreConfigModule())('js-yaml');
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -142,7 +143,8 @@ export async function runBeforeSendHook(request, content, { skillsDir, env = pro
   };
   let result;
   try {
-    result = await run({ command: 'node', args: [declaration.entry], input: JSON.stringify(input),
+    const sandbox = componentSandboxCommand(path.resolve(skillsDir, '../..'), request.channel, declaration.directory, declaration.entry);
+    result = await run({ command: sandbox?.file ?? 'node', args: sandbox?.args ?? [declaration.entry], input: JSON.stringify(input),
       timeoutMs: declaration.timeoutMs, cwd: declaration.directory, env });
   } catch { throw sendError('HOOK_EXEC_FAILED', 'BeforeSend hook execution failed'); }
   assertHookProcessSucceeded(result);

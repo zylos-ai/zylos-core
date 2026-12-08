@@ -27,6 +27,8 @@ export async function loadPolicy(root, name) {
 }
 
 export function deniedGrant({ action, target, source }) {
+  if (action === 'c4.control') return { source: 'control', key: target };
+  if (action === 'c4.send') return { source: 'messaging', key: target };
   if (action === 'network.connect') return { source: 'network', key: target };
   if (action === 'dashboard.api') {
     const [method, pathname] = target.split(' ', 2);
@@ -46,6 +48,8 @@ export function allows(profile, grant) {
       });
     case 'dashboardApi':
       return profile.dashboardApi.some(grant => grant.action === key && (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
+    case 'inbound':
+      return key === 'receive';
     case 'messaging':
       return profile.messaging.outboundChannels.includes(key);
     case 'control':

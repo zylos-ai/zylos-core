@@ -39,7 +39,7 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
-  dashboard = unsupported, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
+  dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
 }) {
   const directory = path.join(root, 'sandbox');
   await privateDirectory(directory, true);
@@ -59,7 +59,7 @@ export async function startSandboxGateway({
       else operationCounts.delete(id);
     };
   }
-  const host = guardHostRpc();
+  const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
   const denied = await openDeniedStore(path.join(directory, 'denied.json'));
   let sockets = 0;
   let adminSockets = 0;
@@ -175,7 +175,7 @@ export async function startSandboxGateway({
   }
 
   async function dashboardOperation(run, req, socket, handler, signal) {
-    const { grant, target, reasonCode } = dashboardRequestDecision(req.method, req.url, run.component);
+    const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component);
     const rejection = { action: 'dashboard.api', target };
     if (!grant) {
       if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
@@ -183,6 +183,13 @@ export async function startSandboxGateway({
     }
     const release = acquire(run.component, 'dashboard', limits.rpc);
     try {
+      for (const group of groups ?? []) {
+        if (!ownsGroup || !await ownsGroup(run.component, group)) {
+          if (current(run).profile?.enabled) denied.record(run.component,
+            { ...rejection, grantable: false, reasonCode: 'CROSS_CHANNEL_FORBIDDEN' });
+          throw rpcError(403, 'CROSS_CHANNEL_FORBIDDEN');
+        }
+      }
       track(run, socket, grant);
       const version = await admitOperation(run, socket, grant, { ...rejection, reasonCode: 'API_NOT_ALLOWED' });
       const check = () => assertCurrent(run, socket, grant, version);
@@ -260,7 +267,19 @@ export async function startSandboxGateway({
     const servers = [
       ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
       ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
-      ['host.sock', makeServer((req, res) => host(run.component, req, res), { admit })],
+      ['host.sock', makeServer((req, res) => host(run.component, req, res, {
+        async admit(grant, action) {
+          track(run, req.socket, grant);
+          const version = await admitOperation(run, req.socket, grant,
+            { action, target: grant.key, reasonCode: 'RPC_NOT_ALLOWED', grantable: false });
+          assertCurrent(run, req.socket, grant, version);
+        },
+        deny(action, code) {
+          if (current(run).profile?.enabled) denied.record(run.component,
+            { action, target: action, reasonCode: code, grantable: false });
+          throw rpcError(403, code);
+        },
+      }), { admit })],
     ];
     if (!cached) profiles.set(component, { profile, version: 1, suspended: !profile });
     runs.set(id, run);

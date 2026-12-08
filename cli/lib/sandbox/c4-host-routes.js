@@ -1,0 +1,64 @@
+import { fileURLToPath } from 'node:url';
+import { rpcError } from './gateway-http.js';
+import { componentOwnsGroup } from './c4-group-scope.js';
+import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
+import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
+
+const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
+
+function requireArgs(data) {
+  if (!Array.isArray(data.args) || data.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) {
+    throw rpcError(400, 'INVALID_SANDBOX_RPC');
+  }
+}
+
+function command(root, action, component, input) {
+  return { file: process.execPath, args: [worker, action, component], input: JSON.stringify(input),
+    env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
+}
+
+export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup } = {}) {
+  return new Map([
+    ['/c4/receive', async ({ component, data, admit, deny }) => {
+      requireArgs(data);
+      const { parseReceiveArgs } = await import('../../../skills/comm-bridge/scripts/c4-receive.js');
+      let input;
+      try { input = parseReceiveArgs(data.args, { diagnostic: () => {} }); }
+      catch { throw rpcError(400, 'INVALID_ARGS'); }
+      if ((input.channel && input.channel !== component) || input.coreSource) {
+        deny('c4.receive', 'CROSS_CHANNEL_FORBIDDEN');
+      }
+      // A caller may omit its own channel in no-reply mode. Core still records its identity.
+      await admit({ source: 'inbound', key: 'receive' }, 'c4.receive');
+      const { endpoint, content, priority, noReply, requireIdle, json } = input;
+      const args = ['--channel', component, '--content', content, '--priority', String(priority)];
+      if (endpoint !== null) args.push('--endpoint', endpoint);
+      if (noReply) args.push('--no-reply');
+      if (requireIdle) args.push('--require-idle');
+      if (json) args.push('--json');
+      return command(root, 'receive', component, { args, endpoint });
+    }],
+    ['/c4/send', async ({ component, data, admit, deny }) => {
+      requireArgs(data);
+      let request;
+      try { request = parseSendArgs(data.args, { isTTY: data.isTTY === true }); }
+      catch { throw rpcError(400, 'INVALID_ARGS'); }
+      if (request.kind !== 'external' || request.channel !== component) deny('c4.send', 'CROSS_CHANNEL_FORBIDDEN');
+      const rawMessage = request.stdin ? data.content : request.message;
+      const message = typeof rawMessage === 'string' ? rawMessage.trimEnd() : '';
+      if (typeof message !== 'string' || !message) throw rpcError(400, 'EMPTY_CONTENT');
+      await admit({ source: 'messaging', key: component }, 'c4.send');
+      return command(root, 'send', component, { endpoint: request.endpoint, message });
+    }],
+    ['/c4/control', async ({ component, data, admit, deny }) => {
+      if (data.action !== 'enqueue' || typeof data.content !== 'string' || !data.content.trim() ||
+          data.content.trimStart().startsWith('[KEYSTROKE]') ||
+          Object.keys(data).some(key => !['action', 'group', 'content'].includes(key))) {
+        deny('c4.control', 'CONTROL_ACTION_FORBIDDEN');
+      }
+      if (!await ownsGroup(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
+      await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
+      return command(root, 'control', component, { group: data.group, content: data.content });
+    }],
+  ]);
+}

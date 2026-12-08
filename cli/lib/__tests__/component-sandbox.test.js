@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -166,4 +167,37 @@ test('a child with a PID must close before its wait settles', async () => {
   assert.equal(settled, false);
   child.emit('close', null, 'SIGKILL');
   assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });
+});
+
+test('PM2 builds a Core runner service for an assigned component without evaluating its ecosystem', t => {
+  const root = fixture(t);
+  const component = path.join(root, '.claude/skills/sample');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(component, { recursive: true });
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: {} }));
+  fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nlifecycle:\n  service:\n    name: zylos-sample\n    entry: service.js\n---\n');
+  fs.writeFileSync(path.join(component, 'ecosystem.config.cjs'),
+    "module.exports = { apps: [{ name: 'zylos-sample', script: 'legacy.js' }] };");
+  const load = () => {
+    const result = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `
+      const config = require('./templates/pm2/ecosystem.config.cjs');
+      console.log(JSON.stringify(config.apps.find(app => app.name === 'zylos-sample')));
+    `], { cwd: new URL('../../../', import.meta.url), env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(load().script, 'legacy.js');
+  const { profile } = previewComponentProfile(root, 'sample', component);
+  const file = path.join(profiles, 'sample.json');
+  fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const assigned = load();
+  assert.equal(assigned.script, process.execPath);
+  assert.match(assigned.args[0], /sandbox\/runner\.js$/);
+  assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
+  fs.writeFileSync(file, '{"enabled":false}');
+  assert.match(load().args[0], /sandbox\/runner\.js$/);
+  fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: false }));
+  assert.equal(load().script, 'legacy.js');
 });

@@ -38,6 +38,9 @@ function projectedEnvironment(root, profile, staging) {
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
     env[name] = env[name.toLowerCase()] = proxy;
   }
+  if (!staging) Object.assign(env, {
+    ZYLOS_COMPONENT: profile.name, ZYLOS_SKILL_DIR: '/zylos/component', ZYLOS_DATA_DIR: '/zylos/data',
+  });
   env.NO_PROXY = env.no_proxy = 'localhost,127.0.0.1';
   const dotenv = Object.entries(env).map(([key, value]) => {
     for (const quote of ['', "'", '"', '\x60']) {
@@ -113,13 +116,14 @@ export function waitForSandboxChild(child) {
 }
 
 export async function runComponentSandbox({ root, name, id, staging, command, args = [] }, {
-  alert = message => notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
+  alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
   let record, child, closed;
   let admissionAttempted = false;
   let completed = false;
   let startupCancelled = false;
+  let parentWatch;
   const stop = new AbortController();
   const stopRunner = () => {
     stop.abort(new Error('Sandbox runner stopped'));
@@ -145,6 +149,13 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
       throw new Error('Expected a sandbox command and string arguments');
     }
     const runnerStat = readProcStat(process.pid);
+    if (runnerStat.ppid <= 1) throw new Error('Sandbox launcher has exited');
+    parentWatch = setInterval(() => {
+      try { if (readProcStat(process.pid).ppid === runnerStat.ppid) return; }
+      catch { /* Stop if the process identity can no longer be verified. */ }
+      stopRunner();
+    }, 500);
+    parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
     const socketDir = prepareSandboxSocketDir(root, id);
     const mounts = componentMountArgs(root, profile, socketDir, { staging });
@@ -172,7 +183,7 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
         ...namespaceArgs, ...mounts, '--info-fd', '3',
         '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
-      ], { env: { LC_ALL: 'C' }, stdio: ['ignore', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe'] });
+      ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe'] });
       closed = waitForSandboxChild(child);
     } finally {
       fs.closeSync(ready.writer);
@@ -241,13 +252,26 @@ export async function runComponentSandbox({ root, name, id, staging, command, ar
       }
       catch (error) { console.error('Could not release sandbox gateway admission:', error.message); }
     }
+    clearInterval(parentWatch);
     process.off('SIGTERM', stopRunner);
     process.off('SIGINT', stopRunner);
   }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try { process.exitCode = await runComponentSandbox(JSON.parse(process.argv[2])); }
+  try {
+    const options = JSON.parse(process.argv[2]);
+    options.id ??= randomUUID();
+    // Direct forked callers need a separate process group, including PM2.
+    if (process.platform === 'linux' && readProcStat(process.pid).pgid !== process.pid) {
+      const child = spawnComponentSandbox(options);
+      const forward = () => child.kill('SIGTERM');
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, forward);
+      const { code, error } = await waitForSandboxChild(child);
+      if (error) throw error;
+      process.exitCode = code ?? 1;
+    } else process.exitCode = await runComponentSandbox(options);
+  }
   catch (error) {
     console.error(error.message);
     process.exitCode = 1;
