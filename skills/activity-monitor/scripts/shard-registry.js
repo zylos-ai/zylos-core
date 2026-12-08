@@ -162,7 +162,11 @@ export function removeLegacyComponentShards(root, component) {
   const { declarations } = loadComponentShardDeclarations({ zylosDir: root, includeDuplicates: true });
   for (const shard of declarations) {
     if (legacyComponentHook(shard, root)?.component === component) {
-      fs.rmSync(path.join(shardsDeclarationDir(root), shard.file), { force: true });
+      try {
+        fs.unlinkSync(path.join(shardsDeclarationDir(root), shard.file));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
     }
   }
 }

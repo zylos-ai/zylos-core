@@ -97,7 +97,11 @@ export function writeSandboxRun(root, record, { create = false } = {}) {
     if (create) fs.linkSync(temporary, dest);
     else fs.renameSync(temporary, dest);
   } finally {
-    fs.rmSync(temporary, { force: true });
+    try {
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
 }
 
@@ -105,14 +109,24 @@ export function removeSandboxRun(root, record) {
   for (const name of socketNames) {
     const file = path.join(record.socketDir, name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat?.isSocket()) fs.rmSync(file, { force: true });
+    if (stat?.isSocket()) {
+      try {
+        fs.unlinkSync(file);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
   }
   try {
     fs.rmdirSync(record.socketDir);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  fs.rmSync(runFile(root, record.id), { force: true });
+  try {
+    fs.unlinkSync(runFile(root, record.id));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
 }
 
 function gone(error) {

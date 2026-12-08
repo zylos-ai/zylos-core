@@ -46,7 +46,14 @@ test('PM2 template keeps all Core services in the selected instance and has no d
   assert.equal(result.status, 0, result.stderr);
   const apps = JSON.parse(result.stdout);
   assert.equal(apps.some(app => app.name === 'web-console'), false);
-  for (const app of apps) assert.ok(app.script.startsWith(path.join(root, '.claude/skills/')), app.name);
+  const gateway = apps.find(app => app.name === 'sandbox-gateway');
+  assert.ok(gateway);
+  assert.equal(gateway.script, path.join(packageRoot, 'cli/lib/sandbox/gateway-service.js'));
+  assert.equal(gateway.cwd, root);
+  assert.equal(gateway.env.ZYLOS_DIR, root);
+  for (const app of apps) {
+    if (app !== gateway) assert.ok(app.script.startsWith(path.join(root, '.claude/skills/')), app.name);
+  }
   const dashboard = apps.find(app => app.name === 'zylos-dashboard');
   assert.equal(dashboard.env.ZYLOS_DIR, root);
   assert.equal(Object.hasOwn(dashboard.env, 'ZYLOS_DASHBOARD_DATA_DIR'), false);

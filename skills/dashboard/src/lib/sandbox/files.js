@@ -52,7 +52,13 @@ export function writeProfile(zylosDir, profile) {
     fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
   try { fs.renameSync(temporary, file); }
-  finally { fs.rmSync(temporary, { force: true }); }
+  finally {
+    try {
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
 }
 
 // Core's hash encoding (cli/lib/sandbox/profile.js hashComponentProfile): sorted keys, JSON scalars, sha256.

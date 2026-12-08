@@ -9,6 +9,7 @@ import {
   assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission,
 } from './admission.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigStrict } from '../config.js';
 import { recordedSource } from '../components.js';
 import { componentSandboxCommand } from './component-command.js';
@@ -41,7 +42,13 @@ function publish(file, bytes) {
     } finally { fs.closeSync(fd); }
     fs.renameSync(temporary, file);
     syncDir(path.dirname(file));
-  } finally { fs.rmSync(temporary, { force: true }); }
+  } finally {
+    try {
+      fs.unlinkSync(temporary);
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+  }
 }
 
 function publishJson(file, value) {
@@ -275,12 +282,12 @@ async function restore(root, paths, txn, deps) {
   // Each rename and copy can be replayed after a crash. The original
   // snapshot is kept intact until the gateway confirms the old profile.
   if (exists(paths.previousDir)) {
-    await fs.promises.rm(paths.liveDir, { recursive: true, force: true });
+    removeOwnedTree(root, paths.liveDir);
     rename(paths.previousDir, paths.liveDir);
   }
-  await fs.promises.rm(paths.restoring, { recursive: true, force: true });
+  removeOwnedTree(root, paths.restoring);
   await fs.promises.cp(paths.dataSnapshot, paths.restoring, copyOptions);
-  await fs.promises.rm(paths.discarded, { recursive: true, force: true });
+  removeOwnedTree(root, paths.discarded);
   if (exists(paths.dataDir)) rename(paths.dataDir, paths.discarded);
   rename(paths.restoring, paths.dataDir);
   const backup = fs.readFileSync(paths.profileBackup);
@@ -303,10 +310,15 @@ async function finishReceipt(root, paths, txn, deps) {
     }
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
-    await fs.promises.rm(directory, { recursive: true, force: true });
+    removeOwnedTree(root, directory);
   }
-  fs.rmSync(paths.profileBackup, { force: true });
-  fs.rmSync(paths.receipt, { force: true });
+  for (const file of [paths.profileBackup, paths.receipt]) {
+    try {
+      fs.unlinkSync(file);
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+  }
   syncDir(path.dirname(paths.receipt));
 }
 
