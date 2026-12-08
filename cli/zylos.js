@@ -49,6 +49,7 @@ const commands = {
   stop: stopServices,
   restart: restartServices,
   // Component management
+  sandbox: async (...args) => (await import('./commands/sandbox.js')).sandboxCommand(...args),
   add: addComponent,
   info: infoComponent,
   upgrade: upgradeComponent,
@@ -161,6 +162,7 @@ Setup:
   config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
   attach              Attach to the Claude tmux session
   doctor              Diagnose and repair Zylos installation
+  sandbox             Inspect and reload component sandbox policy
                       --check   Diagnose only, no repair run
                                 (an own .env is still set to 0600)
   shell               Interactive CLI mode (REPL)
@@ -180,8 +182,8 @@ Service Management:
   status              Show system status
   logs [type]         Show logs (activity|scheduler|caddy|pm2)
   start               Start all services
-  stop                Stop core services (activity-monitor, scheduler, c4-dispatcher)
-  restart             Restart core services (activity-monitor, scheduler, c4-dispatcher)
+  stop                Stop core services (activity-monitor, scheduler, c4-dispatcher, sandbox-gateway)
+  restart             Restart core services (activity-monitor, scheduler, c4-dispatcher, sandbox-gateway)
 
 Component Management:
   add <target>        Add a component
