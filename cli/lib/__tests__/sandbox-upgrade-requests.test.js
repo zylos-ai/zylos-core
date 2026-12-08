@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { withComponentAdmission } from '../sandbox/admission.js';
+import { createComponentUpgrades } from '../sandbox/component-upgrades.js';
+import { prepareComponentStaging } from '../sandbox/staging.js';
+import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
+
+const name = 'channel';
+const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
+const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
+
+function fixture(t, { before = '', after = before, install, now, notify, transaction } = {}) {
+  const root = fs.mkdtempSync('/tmp/zu-');
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const live = path.join(root, '.claude/skills', name);
+  const profileDirectory = path.join(root, 'sandbox/profiles/components');
+  const registry = path.join(root, '.zylos/components.json');
+  fs.mkdirSync(live, { recursive: true });
+  fs.mkdirSync(profileDirectory, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(registry));
+  fs.writeFileSync(registry, JSON.stringify({ [name]: { version: '1.0.0' } }));
+  fs.writeFileSync(path.join(live, 'SKILL.md'), manifest(before));
+  fs.writeFileSync(path.join(live, 'upgrade.js'), 'console.log("upgraded");');
+  const profile = {
+    schemaVersion: 1, kind: 'component', name, enabled: true, autoUpgrade: true,
+    mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
+    env: { allowNames: [] }, network: { allowDomains: [] }, dashboardApi: [],
+    messaging: { outboundChannels: [] }, control: { allowActions: [] },
+    publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
+  };
+  function saveProfile(changes) {
+    fs.writeFileSync(path.join(profileDirectory, name + '.json'), JSON.stringify({ ...profile, ...changes }), { mode: 0o600 });
+  }
+  saveProfile();
+  const effects = { installs: 0, commits: 0 };
+  const jobs = createComponentUpgrades(root, {
+    now, notify, log() {},
+    prepare: async (root, name, opId) => {
+      const staged = await prepareComponentStaging({ root, name, opId }, {
+        acquire: async (_source, directory) => {
+          fs.writeFileSync(path.join(directory, 'SKILL.md'), manifest(after).replace('1.0.0', '1.0.1'));
+          fs.writeFileSync(path.join(directory, 'upgrade.js'), 'console.log("upgraded");');
+          return { success: true };
+        },
+      });
+      return { staged, current: '1.0.0', latest: '1.0.1' };
+    },
+    install: input => {
+      effects.installs += 1;
+      return install?.({ ...input, saveProfile, registry });
+    },
+    commit: async (root, name, args) => {
+      if (transaction) return commitComponentUpgrade(root, name, args, transaction);
+      withComponentAdmission(root, name, args.checkEligibility);
+      effects.commits += 1;
+      effects.postUpgrade = args.postUpgrade;
+      effects.targetProfile = args.targetProfile;
+    },
+  });
+  const status = async phase => {
+    const deadline = performance.now() + 2000;
+    while (performance.now() < deadline) {
+      const state = jobs.status(name);
+      if (state.phase === phase) return state;
+      await delay(5);
+    }
+    assert.fail(JSON.stringify(jobs.status(name)));
+  };
+  return { root, live, jobs, status, effects, saveProfile };
+}
+
+test('automatic upgrades require opt-in and reject a duplicate preparation', async t => {
+  const { jobs, status, saveProfile, effects } = fixture(t, { before: hook });
+  saveProfile({ autoUpgrade: false });
+  assert.throws(() => jobs.request(name, { automatic: true }), { status: 403 });
+  saveProfile({ autoUpgrade: true });
+  jobs.request(name, { automatic: true });
+  assert.throws(() => jobs.request(name, { automatic: true }), { status: 409, code: 'UPGRADE_IN_PROGRESS' });
+  await status('upgraded');
+  assert.equal(effects.installs, 1);
+  assert.equal(effects.commits, 1);
+  assert.equal(effects.postUpgrade, 'upgrade.js');
+});
+
+for (const [reason, install] of [
+  ['AUTO_UPGRADE_DISABLED', ({ saveProfile }) => saveProfile({ autoUpgrade: false })],
+  ['SANDBOX_DISABLED', ({ saveProfile }) => saveProfile({ enabled: false })],
+  ['COMPONENT_NOT_INSTALLED', ({ registry }) => fs.writeFileSync(registry, '{}')],
+  ['UPGRADE_DIGEST_CHANGED', ({ root, staging }) =>
+    fs.appendFileSync(path.join(root, '.zylos/staging', staging, 'SKILL.md'), 'changed')],
+]) {
+  test('gate two aborts an upgrade after ' + reason, async t => {
+    const { jobs, status, effects, live, root } = fixture(t, { install });
+    const { opId } = jobs.request(name, { automatic: true });
+    assert.equal((await status('failed')).failure, reason);
+    assert.deepEqual(effects, { installs: 1, commits: 0 });
+    assert.equal(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8'), manifest());
+    assert.equal(fs.existsSync(path.join(root, '.zylos/staging', name + '-' + opId)), false);
+  });
+}
+
+for (const [reason, after] of [
+  ['permissions_added', 'sandbox:\n  domains: [example.org]\n'],
+  ['script_hooks', 'hooks:\n  Stop:\n    - type: command\n      command: node upgrade.js\n'],
+  ['declarations_changed', hook],
+]) {
+  test('owner approval precedes npm install for ' + reason, async t => {
+    const notifications = [];
+    const { jobs, status, effects } = fixture(t, { after, notify: message => notifications.push(message) });
+    jobs.request(name, { automatic: true });
+    const pending = await status('awaiting_approval');
+    assert.ok(pending.approval.reasons.includes(reason));
+    assert.deepEqual(Object.keys(pending.binding), ['artifactSha256', 'sourceTreeSha256', 'targetProfileHash']);
+    assert.match(notifications[0], new RegExp(pending.opId));
+    assert.equal(effects.installs, 0);
+    assert.throws(() => jobs.approve(name, 'another-operation'), { status: 409 });
+    jobs.approve(name, pending.opId);
+    await status('upgraded');
+    assert.equal(effects.commits, 1);
+    if (reason === 'permissions_added') assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
+  });
+}
+
+test('gate one blocks a staged artifact that drifted before approval', async t => {
+  const { jobs, status, effects, root } = fixture(t, { after: hook });
+  jobs.request(name, { automatic: true });
+  const { opId } = await status('awaiting_approval');
+  fs.appendFileSync(path.join(root, '.zylos/staging', name + '-' + opId, 'SKILL.md'), 'changed');
+  jobs.approve(name, opId);
+  assert.equal((await status('failed')).failure, 'UPGRADE_DIGEST_CHANGED');
+  assert.equal(effects.installs, 0);
+});
+
+test('an expired owner approval cannot start npm install', async t => {
+  let time = 0;
+  const { jobs, status, effects } = fixture(t, { after: hook, now: () => time });
+  jobs.request(name, { automatic: true });
+  const { opId, expiresAt } = await status('awaiting_approval');
+  time = expiresAt;
+  assert.throws(() => jobs.approve(name, opId), { status: 409 });
+  assert.equal(jobs.status(name).phase, 'expired');
+  assert.equal(effects.installs, 0);
+});
+
+test('an approved upgrade starts a newly declared service on a component that had none', async t => {
+  const events = [];
+  const { jobs, status } = fixture(t, {
+    after: 'lifecycle:\n  service:\n    name: zylos-channel\n    entry: upgrade.js\n',
+    transaction: {
+      findService: async () => null,
+      stopService: async (_root, previous) => assert.equal(previous, null),
+      drain: async () => {},
+      spawnRun: (_root, transaction, _id, entry) => {
+        assert.equal(transaction.phase, 'probing');
+        assert.equal(entry, 'upgrade.js');
+        return {};
+      },
+      probe: async () => { events.push('probed'); },
+      startService: async (_root, service) => { events.push(service); },
+    },
+  });
+  jobs.request(name, { automatic: true });
+  const { opId } = await status('awaiting_approval');
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(events, ['probed', 'zylos-channel']);
+});
+
+const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';
+
+for (const [description, before, after, reasons] of [
+  ['unchanged', beforeSend, beforeSend, ['script_hooks']],
+  ['added', '', beforeSend, ['declarations_changed', 'script_hooks']],
+  ['changed', beforeSend, beforeSend.replace('1000', '2000'), ['declarations_changed', 'script_hooks']],
+  ['removed', beforeSend, '', ['declarations_changed']],
+]) {
+  test('owner approval precedes npm install when a BeforeSend hook is ' + description, async t => {
+    const { jobs, status, effects } = fixture(t, { before, after });
+    jobs.request(name, { automatic: true });
+    const pending = await status('awaiting_approval');
+    assert.deepEqual(pending.approval.reasons, reasons);
+    assert.equal(effects.installs, 0);
+  });
+}

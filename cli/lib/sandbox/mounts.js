@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateMountPath } from './profile.js';
 import { systemMountArgs } from './probe.js';
+import { componentStagingPath, stagingRegistry } from './staging.js';
 
 function localDirectory(root, ...parts) {
   const dir = path.join(fs.realpathSync(root), ...parts);
@@ -14,37 +15,40 @@ function localDirectory(root, ...parts) {
 
 export function componentMountArgs(root, profile, socketDir, { staging, hook, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
-  const scripts = '/zylos/.claude/skills/comm-bridge/scripts';
-  const clientFile = name => fileURLToPath(new URL('./c4-client/' + name, import.meta.url));
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--ro-bind-try', '/etc/ssl/certs', '/etc/ssl/certs',
     '--ro-bind', runtime, '/zylos/runtime/bin/node',
     '--ro-bind', fileURLToPath(new URL('./entry.mjs', import.meta.url)), '/zylos/entry.mjs',
-    '--ro-bind', clientFile('package.json'), scripts + '/package.json',
-    '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
-    ...['c4-send', 'c4-receive'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
-    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
-    scripts + '/c4-receive-options.json',
     '--ro-bind', socketDir, '/zylos/sock',
     '--setenv', 'PATH', '/zylos/runtime/bin:/usr/bin:/bin',
     '--setenv', 'ZYLOS_DIR', '/zylos',
   ];
   if (staging) {
-    const prefix = profile.name + '-';
-    if (typeof staging !== 'string' || !staging.startsWith(prefix) ||
-        !/^[a-z0-9][a-z0-9._-]*$/.test(staging) || staging.length <= prefix.length) {
-      throw new Error('Invalid component staging directory name');
-    }
-    const candidate = localDirectory(root, '.zylos/staging', staging);
-    const npm = path.resolve(path.dirname(runtime), '../lib/node_modules/npm');
-    if (fs.existsSync(path.join(npm, 'bin/npm-cli.js'))) {
-      args.push('--ro-bind', npm, '/zylos/runtime/npm',
-        '--symlink', '../npm/bin/npm-cli.js', '/zylos/runtime/bin/npm');
-    }
-    return [...args, '--bind', candidate, '/zylos/staging', '--chdir', '/zylos/staging',
-      '--setenv', 'HOME', '/tmp', '--setenv', 'npm_config_cache', '/tmp/npm-cache'];
+    const target = componentStagingPath(root, profile.name, staging);
+    const candidate = localDirectory(root, path.relative(root, target));
+    const npm = [
+      path.resolve(path.dirname(runtime), '../lib/node_modules/npm'),
+      '/usr/share/nodejs/npm',
+    ].find(dir => fs.existsSync(path.join(dir, 'bin/npm-cli.js')));
+    if (!npm) throw new Error('Could not find npm for the sandbox Node runtime');
+    const npmDir = npm.startsWith('/usr/') ? npm : '/zylos/runtime/npm';
+    if (npmDir !== npm) args.push('--ro-bind', npm, npmDir);
+    return [...args, '--symlink', npmDir + '/bin/npm-cli.js', '/zylos/runtime/bin/npm',
+      '--bind', candidate, '/zylos/staging', '--chdir', '/zylos/staging',
+      '--setenv', 'HOME', '/tmp', '--setenv', 'npm_config_cache', '/tmp/npm-cache',
+      '--setenv', 'npm_config_registry', stagingRegistry(root).href,
+      '--setenv', 'npm_config_userconfig', '/dev/null',
+      '--setenv', 'npm_config_globalconfig', '/dev/null'];
   }
+
+  const scripts = '/zylos/.claude/skills/comm-bridge/scripts';
+  const clientFile = name => fileURLToPath(new URL('./c4-client/' + name, import.meta.url));
+  args.push('--ro-bind', clientFile('package.json'), scripts + '/package.json',
+    '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
+    ...['c4-send', 'c4-receive'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
+    scripts + '/c4-receive-options.json');
 
   const code = localDirectory(root, '.claude/skills', profile.name);
   const data = localDirectory(root, 'components', profile.name);

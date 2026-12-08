@@ -8,6 +8,7 @@ import { normalizeHookMessage, validateHookOutput } from './c4-content-schema.js
 
 const { readHookMetadata, readComponentHook } = await loadCoreModule('component-hook-declarations.js');
 const { authorizeComponentHook } = await loadCoreModule('component-hook-approvals.js');
+const { assertComponentAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT } = await loadCoreModule('sandbox/admission.js');
 const { zylosRoot } = await loadCoreModule('session-group-paths.js');
 
 export function readChannelHookMetadata(channel, { skillsDir } = {}) {
@@ -22,13 +23,15 @@ export async function runApprovedScript(root, approval, input, {
   run = runHookProcess, timeoutMs = approval.timeoutMs,
 } = {}) {
   const { componentHookProcess } = await loadCoreModule('sandbox/runner.js');
-  const result = await run({ ...componentHookProcess(root, approval), input: JSON.stringify(input), timeoutMs });
-  return readHookOutput(result);
+  const { sandboxed, ...processOptions } = componentHookProcess(root, approval);
+  const result = await run({ ...processOptions, input: JSON.stringify(input), timeoutMs });
+  return readHookOutput(result, sandboxed);
 }
 
-function readHookOutput(result) {
+function readHookOutput(result, sandboxed = false) {
   if (result.timedOut) throw sendError('HOOK_TIMEOUT', 'Component hook timed out');
   if (result.outputTooLarge) throw sendError('HOOK_INVALID_OUTPUT', 'Component hook output exceeds 1 MiB');
+  if (sandboxed && result.exitCode === UPGRADE_BLOCKED_EXIT) throw upgradeInProgress();
   if (result.error || result.exitCode !== 0 || result.signal) {
     throw sendError('HOOK_EXEC_FAILED', 'Component hook execution failed');
   }
@@ -70,6 +73,7 @@ async function existingContext(channel, env, group) {
 export async function runBeforeSendHook(request, content, { skillsDir, env = process.env, run = runHookProcess,
   group = env.ZYLOS_SESSION_GROUP, bundledDashboard = false } = {}) {
   const root = zylosRoot(env);
+  assertComponentAdmission(root, request.channel);
   const declaration = readBeforeSendHook(request.channel, { skillsDir });
   const approval = declaration && authorizeComponentHook(root, declaration, group);
   if (!approval && !bundledDashboard) return null;

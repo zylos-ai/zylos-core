@@ -274,6 +274,7 @@ zylos doctor                  # Diagnose and auto-repair installation
 zylos status                  # Check running services
 zylos logs [service]          # View service logs
 zylos add <component>         # Install a channel or capability
+zylos add <component> --sandbox # Review the component profile and install in a sandbox
 zylos upgrade <component>     # Upgrade a component
 zylos upgrade --all --yes     # Upgrade every component (--json for one result)
 zylos upgrade --self          # Upgrade zylos-core itself
@@ -287,6 +288,14 @@ zylos upstream refresh       # Refresh the selected remote profile now
 ```
 
 </details>
+
+For a noninteractive sandbox installation, run
+`zylos add <component> --sandbox --check --json` to obtain the preview.
+After reviewing it, repeat the add command with
+`--sandbox --approve-sandbox <approvalDigest>`. Approval covers the downloaded
+artifact, its source tree, and the resulting component profile. The npm stage
+uses `https://registry.npmjs.org/` by default. Set `npm_registry` with
+`zylos config set npm_registry <https-url>` to use a different registry.
 
 ### More for operators
 

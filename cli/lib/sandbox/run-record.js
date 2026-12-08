@@ -63,6 +63,12 @@ function validateRecord(root, id, record) {
     throw new Error('Invalid sandbox run record for ' + id);
   }
   validateSandboxName(record.target.slice('component:'.length));
+  if (record.opId !== undefined) validateSandboxName(record.opId);
+  if (record.staging !== undefined &&
+      (typeof record.staging !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(record.staging) ||
+       !record.staging.startsWith(record.target.slice('component:'.length) + '-') || record.opId !== undefined)) {
+    throw new Error('Invalid sandbox staging record for ' + id);
+  }
   for (const role of ['child', 'inner']) {
     const pid = record[role + 'Pid'];
     const start = record[role + 'PidStartTime'];

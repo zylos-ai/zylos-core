@@ -59,6 +59,7 @@ function matchRoute(method, pathname) {
 const FAILURES = {
   sandbox_core_unavailable: 'This Core version does not include the component sandbox.',
   components_unreadable: 'Could not read the installed components.',
+  UPGRADE_IN_PROGRESS: 'The component is being upgraded.',
   profile_unreadable: 'The saved sandbox profile could not be read.',
   denied_unreadable: 'The denied request list could not be read.',
   restart_failed: 'The restart did not finish.',
@@ -80,7 +81,7 @@ function fail(res, status, code, extra = {}) {
  * `gateway` is createGatewayClient(); `restartService(name)` restarts one PM2 service. All are replaceable in tests.
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
-  home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
+  withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
     if (!parseSkillMd) ({ parseSkillMd } = await loadCore());
@@ -138,12 +139,21 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
 
   // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
   async function saveAndReload(res, name, before, profile, extra = {}) {
-    writeProfile(zylosDir, profile);
+    try { await withAdmission(name, () => writeProfile(zylosDir, profile)); }
+    catch (error) {
+      if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+      fail(res, 409, error.code);
+      return;
+    }
     const changes = profileChanges(before ?? defaultProfile(name), profile);
     const effect = changes.boundary.length ? 'restart_required' : 'immediate';
     const reloaded = await gateway.reload(`component:${name}`);
     const payload = { profile, changes, effect, isolation: isolation(name, profile), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
+    if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
+      sendJson(res, 409, { ...payload, error: { code: 'UPGRADE_IN_PROGRESS', message: FAILURES.UPGRADE_IN_PROGRESS, saved: true } });
+      return;
+    }
     sendJson(res, 503, { ...payload, error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason],
       reason: reloaded.reason, saved: true, ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
   }
@@ -223,6 +233,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       }
       const reloaded = await gateway.reload(source);
       if (reloaded.ok) sendJson(res, 200, { ok: true });
+      else if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') fail(res, 409, 'UPGRADE_IN_PROGRESS');
       else sendJson(res, 503, { error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason], reason: reloaded.reason,
         ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
       return true;
@@ -309,13 +320,24 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
 
     // restart
+    try { await withAdmission(name); }
+    catch (error) {
+      if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+      fail(res, 409, error.code);
+      return true;
+    }
     const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
     if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
       sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
       return true;
     }
-    try { await restartService(service); }
-    catch (error) { log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
+    try {
+      await withAdmission(name);
+      await restartService(service);
+    }
+    catch (error) {
+      if (error.code === 'UPGRADE_IN_PROGRESS') { fail(res, 409, error.code); return true; }
+      log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
     const saved = savedProfile(res, name);
     if (!saved) return true;
     sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });

@@ -12,6 +12,8 @@ import * as schema from '../c4-schema.js';
 import { sendExternal } from '../c4-send-external.js';
 import { readComponentHook } from '../../../../cli/lib/component-hook-declarations.js';
 import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
+import { UPGRADE_BLOCKED_EXIT } from '../../../../cli/lib/sandbox/admission.js';
+import { previewComponentProfile } from '../../../../cli/lib/sandbox/profile.js';
 
 const scripts = fileURLToPath(new URL('../', import.meta.url));
 const packageRoot = path.resolve(scripts, '../../..');
@@ -98,6 +100,27 @@ function approve(f) {
   const declaration = readComponentHook('x', 'before_send', f.skillsDir);
   approveComponentHook(f.env.ZYLOS_DIR, declaration, describeComponentHook(declaration).digest);
 }
+
+test('sandbox admission refusal from an approved BeforeSend leaves no outbound audit', async t => {
+  const f = setup(t);
+  hook(f, 'process.stdout.write(JSON.stringify({ version: 1, decision: "continue" }));');
+  const { profile } = previewComponentProfile(f.env.ZYLOS_DIR, 'x', f.x);
+  const profiles = path.join(f.env.ZYLOS_DIR, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(profiles, 'x.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+
+  let ran = false;
+  await assert.rejects(sendExternal({ channel: 'x', endpoint: 'private-endpoint' }, message, {
+    ...f.options,
+    runHook: async ({ args }) => {
+      ran = true;
+      assert.equal(JSON.parse(args[1]).hook.entry, validHook.entry);
+      return { exitCode: UPGRADE_BLOCKED_EXIT, stdout: '' };
+    },
+  }), { code: 'UPGRADE_IN_PROGRESS', message: /Message not sent/ });
+  assert.equal(ran, true);
+  empty(f);
+});
 
 const output = value => `process.stdout.write(${JSON.stringify(JSON.stringify(value))});`;
 

@@ -1,0 +1,158 @@
+import fs from 'node:fs';
+import { isIP } from 'node:net';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
+import { readConfigStrict } from '../config-store.js';
+import { sha256File } from '../checksum.js';
+import { acquireSource } from '../download.js';
+import { parseSkillMd } from '../skill.js';
+import { validateSandboxName } from './profile.js';
+
+const hashText = value => createHash('sha256').update(value).digest('hex');
+
+export function stagingRegistry(root) {
+  const config = readConfigStrict(path.join(root, '.zylos/config.json'));
+  if (config.state === 'error') throw config.error;
+  const registry = new URL(config.config?.npm_registry ?? 'https://registry.npmjs.org/');
+  if (registry.protocol !== 'https:' || !registry.hostname || isIP(registry.hostname) ||
+      registry.hostname.startsWith('[') || registry.username || registry.password || registry.search || registry.hash) {
+    throw new Error('Expected npm_registry to be an HTTPS URL with a domain and no credentials');
+  }
+  return registry;
+}
+
+export function stagingProfileHash(root, staging, registry = stagingRegistry(root)) {
+  return hashText(JSON.stringify([staging, registry.href]));
+}
+
+export function componentStagingPath(root, name, staging) {
+  validateSandboxName(name);
+  const prefix = name + '-';
+  if (typeof staging !== 'string' || !staging.startsWith(prefix)) {
+    throw new Error('Invalid component staging directory name');
+  }
+  validateSandboxName(staging.slice(prefix.length));
+  return path.join(root, '.zylos/staging', staging);
+}
+
+export function removeComponentStaging(root, name, staging) {
+  const directory = componentStagingPath(fs.realpathSync(root), name, staging);
+  const parent = path.dirname(directory);
+  if (fs.realpathSync(parent) !== parent) throw new Error('Invalid component staging directory');
+  if (!fs.lstatSync(directory, { throwIfNoEntry: false })) return;
+  // Lifecycle scripts can remove our access to nested directories.
+  function restoreOwnerAccess(file) {
+    const stat = fs.lstatSync(file);
+    if (!stat.isDirectory()) return;
+    fs.chmodSync(file, stat.mode | 0o700);
+    for (const item of fs.readdirSync(file)) restoreOwnerAccess(path.join(file, item));
+  }
+  restoreOwnerAccess(directory);
+  removeOwnedTree(parent, directory);
+}
+
+export function hashComponentSourceTree(directory, { includeDependencies = false } = {}) {
+  const hash = createHash('sha256');
+  if (fs.realpathSync(directory) !== path.resolve(directory) || !fs.lstatSync(directory).isDirectory()) {
+    throw new Error('Invalid staged component directory');
+  }
+  function visit(relative) {
+    const file = path.join(directory, relative);
+    const stat = fs.lstatSync(file);
+    const executable = stat.mode & 0o7777;
+    if (stat.isDirectory()) {
+      hash.update(JSON.stringify([relative, 'directory', executable]) + '\n');
+      for (const name of fs.readdirSync(file).sort()) {
+        if (!includeDependencies && name === 'node_modules' && fs.lstatSync(path.join(file, name)).isDirectory()) continue;
+        visit(path.join(relative, name));
+      }
+    } else if (stat.isFile()) {
+      hash.update(JSON.stringify([relative, 'file', executable, sha256File(file)]) + '\n');
+    } else if (stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(file);
+      const resolved = path.resolve(path.dirname(file), target);
+      if (path.isAbsolute(target) || !resolved.startsWith(path.resolve(directory) + path.sep)) {
+        throw new Error('Staged component symlink leaves source tree: ' + relative);
+      }
+      hash.update(JSON.stringify([relative, 'link', target]) + '\n');
+    } else {
+      throw new Error('Unsupported staged component entry: ' + relative);
+    }
+  }
+  visit('');
+  return hash.digest('hex');
+}
+
+export function assertStagedSourceHash(directory, expected) {
+  if (hashComponentSourceTree(directory) !== expected) {
+    throw Object.assign(new Error('Staged source tree changed after review'), { code: 'SANDBOX_SOURCE_CHANGED' });
+  }
+}
+
+export function readStagedSkill(directory) {
+  const skillFile = path.join(directory, 'SKILL.md');
+  if (!fs.lstatSync(skillFile, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('A sandboxed component must have a regular SKILL.md file');
+  }
+  return parseSkillMd(directory, { strict: true });
+}
+
+export async function prepareComponentStaging({ root, name, opId, source }, { acquire = acquireSource } = {}) {
+  root = fs.realpathSync(root);
+  const staging = name + '-' + validateSandboxName(opId);
+  const directory = componentStagingPath(root, name, staging);
+  const parent = path.dirname(directory);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const info = fs.lstatSync(parent);
+  if (fs.realpathSync(parent) !== path.join(fs.realpathSync(root), '.zylos/staging') ||
+      !info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) {
+    throw new Error('Expected an owner-only component staging directory');
+  }
+  fs.mkdirSync(directory, { mode: 0o700 });
+  try {
+    const downloadResult = await acquire(source, directory);
+    if (!downloadResult.success) {
+      throw Object.assign(new Error(downloadResult.error || 'Could not acquire staged component'), {
+        code: downloadResult.errorCode || 'download_failed',
+      });
+    }
+    // Allow archive layout to supply the contents, while retaining a private mount root.
+    fs.chmodSync(directory, 0o700);
+    const sourceTreeSha256 = hashComponentSourceTree(directory);
+    const artifactSha256 = downloadResult.artifactSha256 ?? hashComponentSourceTree(directory, { includeDependencies: true });
+    const skill = readStagedSkill(directory);
+    return { directory, staging, skill, artifactSha256, sourceTreeSha256, downloadResult };
+  } catch (error) {
+    removeComponentStaging(root, name, staging);
+    throw error;
+  }
+}
+
+export async function installStagedDependencies({ root, name, staging }, {
+  run, stdio = ['ignore', 'ignore', 'ignore'], timeout = 300000,
+} = {}) {
+  const directory = componentStagingPath(root, name, staging);
+  if (!fs.existsSync(path.join(directory, 'package.json'))) return;
+  const lockfile = ['npm-shrinkwrap.json', 'package-lock.json'].some(file => fs.existsSync(path.join(directory, file)));
+  const args = lockfile ? ['ci'] : ['install', '--no-package-lock'];
+  args.push('--omit=dev', '--no-audit', '--no-fund');
+  const { spawnComponentSandbox, waitForSandboxChild } = await import('./runner.js');
+  const spawn = run ?? spawnComponentSandbox;
+  const child = spawn({ root, name, staging, command: '/zylos/runtime/bin/npm', args }, { stdio });
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    child.kill('SIGTERM');
+  }, timeout);
+  try {
+    const { code, signal, error } = await waitForSandboxChild(child);
+    if (error) throw error;
+    if (expired || code !== 0) {
+      throw Object.assign(new Error(expired ? 'Staged npm install timed out' : 'Staged npm install failed (' + (code ?? signal) + ')'),
+        { code: 'npm_install_failed' });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}

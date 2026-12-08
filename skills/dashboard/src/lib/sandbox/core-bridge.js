@@ -36,7 +36,22 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     return JSON.parse(String(stdout));
   }
 
-  return { validateCoreProfile, probe };
+  async function withAdmission(name, operation) {
+    const file = module('admission.js');
+    if (!fs.existsSync(file)) {
+      // Older Core versions had no transaction coordinator.
+      return operation?.();
+    }
+    const { assertComponentAdmission, withComponentAdmission } = await import(pathToFileURL(file).href);
+    assertComponentAdmission(zylosDir, name);
+    if (!operation) return;
+    return withComponentAdmission(zylosDir, name, () => {
+      assertComponentAdmission(zylosDir, name);
+      return operation();
+    });
+  }
+
+  return { validateCoreProfile, probe, withAdmission };
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {

@@ -10,6 +10,8 @@ import { ZYLOS_DIR, readZylosConfigStrict } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
+import { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
+import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
 import { componentMountArgs } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
@@ -18,6 +20,7 @@ import { prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, so
 const runner = fileURLToPath(import.meta.url);
 
 export function componentHookProcess(root, { component, directory, entry, sourceTreeSha256, legacy }) {
+  assertComponentAdmission(root, component);
   let profile;
   try {
     profile = readComponentProfile(root, component);
@@ -38,6 +41,7 @@ export function componentHookProcess(root, { component, directory, entry, source
     command: process.execPath,
     args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, sourceTreeSha256, legacy: Boolean(legacy) } })],
     env: { ZYLOS_DIR: root },
+    sandboxed: true,
   };
 }
 
@@ -45,9 +49,9 @@ function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, command, args = [] }) {
-  const options = JSON.stringify({ root, name, id, staging, command, args });
-  return spawn(process.execPath, [runner, options], { detached: true, stdio: 'inherit' });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
+  return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
 function projectedEnvironment(root, profile, { staging, hook }) {
@@ -107,8 +111,8 @@ async function readStartup(stream) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function verifyGatewaySockets(socketDir) {
-  for (const name of socketNames) {
+function verifyGatewaySockets(socketDir, staging) {
+  for (const name of staging ? ['egress.sock'] : socketNames) {
     const stat = fs.lstatSync(path.join(socketDir, name));
     if (!stat.isSocket() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600) {
       throw fail('SANDBOX_GATEWAY_UNAVAILABLE', 'Expected a private gateway socket: ' + name);
@@ -140,7 +144,7 @@ export function waitForSandboxChild(child) {
   });
 }
 
-export async function runComponentSandbox({ root, name, id, staging, hook, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -162,10 +166,9 @@ export async function runComponentSandbox({ root, name, id, staging, hook, comma
     root = path.resolve(root);
     validateSandboxName(name);
     validateSandboxName(id);
+    if (!staging) assertComponentAdmission(root, name, opId, { id });
     const support = probe();
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
-    const profile = readComponentProfile(root, name);
-    if (!profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
     if (hook) {
       command = '/zylos/runtime/bin/node';
       args = ['/zylos/hook-entry.mjs', hook.sourceTreeSha256, hook.entry];
@@ -187,21 +190,35 @@ export async function runComponentSandbox({ root, name, id, staging, hook, comma
     }, 500);
     parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
-    const socketDir = prepareSandboxSocketDir(root, id);
-    const mounts = componentMountArgs(root, profile, socketDir, { staging, hook });
-    const env = projectedEnvironment(root, profile, { staging, hook });
-    const admitted = {
-      id, state: 'admitted', kind: 'component', target: 'component:' + name,
-      bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
-      childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
-      socketDir, profileHash: hashComponentProfile(profile), startedAt: new Date().toISOString(), lastError: null,
+    const admit = () => {
+      if (!staging) assertComponentAdmission(root, name, opId, { id });
+      const profile = staging ? { name } : readComponentProfile(root, name);
+      if (!staging && !profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
+      const socketDir = prepareSandboxSocketDir(root, id);
+      try {
+        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook });
+        const env = projectedEnvironment(root, profile, { staging, hook });
+        const admitted = {
+          id, state: 'admitted', kind: 'component', target: 'component:' + name,
+          bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
+          childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
+          socketDir, profileHash: staging ? stagingProfileHash(root, staging) : hashComponentProfile(profile),
+          startedAt: new Date().toISOString(), lastError: null,
+          ...(opId ? { opId } : {}), ...(staging ? { staging } : {}),
+        };
+        writeSandboxRun(root, admitted, { create: true });
+        return { socketDir, mounts, env, admitted };
+      } catch (error) {
+        try { fs.rmdirSync(socketDir); } catch { /* An existing admission owns this directory. */ }
+        throw error;
+      }
     };
-    writeSandboxRun(root, admitted, { create: true });
+    const { socketDir, mounts, env, admitted } = staging ? admit() : withComponentAdmission(root, name, admit);
     record = admitted;
     admissionAttempted = true;
     try {
       await gateway(root, 'register', id);
-      verifyGatewaySockets(socketDir);
+      verifyGatewaySockets(socketDir, staging);
     } catch (error) {
       throw fail('SANDBOX_GATEWAY_UNAVAILABLE', error.message);
     }
@@ -211,6 +228,7 @@ export async function runComponentSandbox({ root, name, id, staging, hook, comma
       stop.signal.throwIfAborted();
       child = spawn(support.executable, [
         ...namespaceArgs, ...mounts, '--info-fd', '3',
+        ...(staging ? ['--setenv', 'ZYLOS_NPM_STAGING', '1'] : []),
         '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe'] });
@@ -261,6 +279,7 @@ export async function runComponentSandbox({ root, name, id, staging, hook, comma
     completed = code === 0 || stop.signal.aborted;
     return code ?? 1;
   } catch (error) {
+    if (error.code === UPGRADE_IN_PROGRESS) throw error;
     startupCancelled = true;
     child?.kill('SIGKILL');
     await closed;
@@ -278,7 +297,7 @@ export async function runComponentSandbox({ root, name, id, staging, hook, comma
     if (admissionAttempted) {
       try {
         await gateway(root, 'unregister', id);
-        if (completed) removeSandboxRun(root, record);
+        if (completed || staging) removeSandboxRun(root, record);
       }
       catch (error) { console.error('Could not release sandbox gateway admission:', error.message); }
     }
@@ -304,6 +323,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   catch (error) {
     console.error(error.message);
-    process.exitCode = 1;
+    process.exitCode = error.code === UPGRADE_IN_PROGRESS ? UPGRADE_BLOCKED_EXIT : 1;
   }
 }

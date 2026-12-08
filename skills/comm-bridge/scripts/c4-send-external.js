@@ -15,7 +15,10 @@ import { composeSessionGroup } from './c4-session-group.js';
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
 
+const { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
+
+const upgradeBlocked = () => sendError(UPGRADE_IN_PROGRESS, 'Component upgrade in progress. Message not sent (UPGRADE_IN_PROGRESS)');
 
 export const ARG_PAYLOAD_MAX = 131071;
 
@@ -54,11 +57,17 @@ export function assertEndpointPassable(endpoint, id) {
 }
 
 export async function sendExternal(request, message, { api, skillsDir, env = process.env,
-  readSessionMode = readConfiguredSessionMode, runHook } = {}) {
+  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn } = {}) {
   const { channel, endpoint } = request;
   if (typeof channel !== 'string' || !channel || channel.includes('..') || /[/\\\0]/.test(channel)) {
     throw sendError('INVALID_ARGS', 'Invalid channel');
   }
+  const root = path.resolve(skillsDir, '../..');
+  const checkAdmission = () => {
+    try { assertComponentAdmission(root, channel); }
+    catch (error) { if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked(); throw error; }
+  };
+  checkAdmission();
   const script = path.join(skillsDir, channel, 'scripts', 'send.js');
   try {
     if (!fs.statSync(script, { throwIfNoEntry: false })?.isFile()) throw new Error('Channel script not found');
@@ -78,6 +87,7 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
     try {
       groupName = queryComponentSessionGroup({ component: channel, endpoint }, { skillsDir, env }).groupName ?? undefined;
     } catch (error) {
+      if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked();
       if (error.code !== 'SESSION_GROUP_QUERY_FAILED') throw error;
       throw Object.assign(sendError(error.code,
         `${error.message}. Nothing was sent or recorded. This is a component bug or an environment problem: tell your user the message was not sent and report the error. Do not retry through another thread.`),
@@ -99,11 +109,19 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
       if (host === senderGroup) recordGroup = senderGroup;
     }
   }
+  checkAdmission();
   const stdinDelivery = readChannelHookMetadata(channel, { skillsDir })?.delivery === 'stdin';
   const hookGroup = senderGroup ?? (single ? 'origin' : fixed || composeSessionGroup(channel, groupName));
-  const hook = await runBeforeSendHook({ ...request, ...route }, message, {
-    skillsDir, env, group: hookGroup, bundledDashboard: channel === 'dashboard', run: runHook,
-  });
+  let hook;
+  try {
+    hook = await runBeforeSendHook({ ...request, ...route }, message, {
+      skillsDir, env, group: hookGroup, bundledDashboard: channel === 'dashboard', run: runHook,
+    });
+  } catch (error) {
+    if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked();
+    throw error;
+  }
+  checkAdmission();
   message = hook?.content ?? message;
   const record = api.insertConversation('out', channel, endpoint, message,
     { status: 'delivered', ...route, ...(recordGroup ? { recordGroup } : {}), sessionId: senderSessionId(env),
@@ -128,12 +146,16 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
     const args = stdinDelivery ? [script] : [script, ...(endpoint === null ? [] : [endpoint]), message];
     let sandbox;
     try {
-      sandbox = componentSandboxCommand(path.resolve(skillsDir, '../..'), channel, path.dirname(path.dirname(script)), script, args.slice(1));
-      child = spawn(process.execPath, sandbox?.args ?? args, {
+      sandbox = componentSandboxCommand(root, channel, path.dirname(path.dirname(script)), script, args.slice(1));
+      child = spawnSender(process.execPath, sandbox?.args ?? args, {
         detached: !!sandbox, env, stdio: stdinDelivery ? ['pipe', 'inherit', 'inherit'] : 'inherit',
       });
     }
-    catch (error) { spawnFailed(error); return; }
+    catch (error) {
+      if (error.code === UPGRADE_IN_PROGRESS) fail('spawn_failed', upgradeBlocked());
+      else spawnFailed(error);
+      return;
+    }
     const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
     const stop = () => child.kill('SIGKILL');
     const forward = () => child.kill('SIGTERM');
@@ -148,6 +170,12 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
         for (const signal of signals) process.off(signal, forward);
       }
       if (settled) return;
+      if (sandbox && code === UPGRADE_BLOCKED_EXIT) { fail('spawn_failed', upgradeBlocked()); return; }
+      if (sandbox && signal === 'SIGKILL') {
+        fail('send_failed', Object.assign(sendError('SEND_FAILED',
+          'Delivery unconfirmed. The component sender was interrupted.'), { exitCode: 1 }));
+        return;
+      }
       if (code === 0 && !inputError) { settled = true; resolve(record); }
       else fail('send_failed', Object.assign(sendError('SEND_FAILED', `Failed to send: ${inputError ? 'component stdin failed' : `component exit ${code ?? signal}`}; audit retained; delivery unconfirmed`), { exitCode: inputError && code === 0 ? 1 : code }));
     });

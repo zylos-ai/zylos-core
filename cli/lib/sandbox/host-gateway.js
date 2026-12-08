@@ -1,3 +1,4 @@
+import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
 import { isIP } from 'node:net';
 import { lstat, mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { openDeniedStore } from './denied-store.js';
 import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
 import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
+import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision } from './dashboard-policy.js';
 import { guardHostRpc } from './host-rpc.js';
@@ -39,7 +41,7 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
-  dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
+  dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
 }) {
   const directory = path.join(root, 'sandbox');
   await privateDirectory(directory, true);
@@ -73,7 +75,7 @@ export async function startSandboxGateway({
   }
 
   function current(run) {
-    return profiles.get(run.component);
+    return run.staging ?? profiles.get(run.component);
   }
 
   async function admitOperation(run, socket, grant, rejection) {
@@ -82,13 +84,13 @@ export async function startSandboxGateway({
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
     if (!isAllowed(state.profile, grant, run.component)) {
-      if (state.profile?.enabled) denied.record(run.component, rejection);
+      if (!run.staging && state.profile?.enabled) denied.record(run.component, rejection);
       throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
     }
     const record = await readSandboxRun(root, run.record.id);
     const identity = await verify(record);
     if (record.state !== 'running' || record.profileHash !== run.record.profileHash ||
-        record.runnerPid !== run.record.runnerPid || record.runnerPidStartTime !== run.record.runnerPidStartTime ||
+        record.staging !== run.record.staging || record.runnerPid !== run.record.runnerPid || record.runnerPidStartTime !== run.record.runnerPidStartTime ||
         identity.status !== 'live' || identity.runner !== 'verified') {
       throw rpcError(403, 'SANDBOX_RUN_UNVERIFIED');
     }
@@ -118,11 +120,15 @@ export async function startSandboxGateway({
     const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
+      if (run.staging && (domain !== run.staging.registry.hostname ||
+          port !== Number(run.staging.registry.port || 443))) {
+        throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
+      }
       const grant = { source: 'network', key: domain };
       track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
       if (isIP(domain) && !isPublicAddress(domain)) {
-        if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, reasonCode: 'NON_PUBLIC_ADDRESS' });
+        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, reasonCode: 'NON_PUBLIC_ADDRESS' });
         throw rpcError(403, 'NON_PUBLIC_ADDRESS');
       }
       const version = await admitOperation(run, socket, grant, rejection);
@@ -132,7 +138,7 @@ export async function startSandboxGateway({
       try { addresses = await resolve(domain); }
       catch (error) {
         const reasonCode = error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED';
-        if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
+        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
         throw rpcError(reasonCode === 'NON_PUBLIC_ADDRESS' ? 403 : 502, reasonCode);
       }
       check();
@@ -178,14 +184,14 @@ export async function startSandboxGateway({
     const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component);
     const rejection = { action: 'dashboard.api', target };
     if (!grant) {
-      if (current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
+      if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
       throw rpcError(403, reasonCode);
     }
     const release = acquire(run.component, 'dashboard', limits.rpc);
     try {
       for (const group of groups ?? []) {
         if (!ownsGroup || !await ownsGroup(run.component, group)) {
-          if (current(run).profile?.enabled) denied.record(run.component,
+          if (!run.staging && current(run).profile?.enabled) denied.record(run.component,
             { ...rejection, grantable: false, reasonCode: 'CROSS_CHANNEL_FORBIDDEN' });
           throw rpcError(403, 'CROSS_CHANNEL_FORBIDDEN');
         }
@@ -250,22 +256,32 @@ export async function startSandboxGateway({
     if (runs.has(id)) return;
     if (runs.size >= limits.runs) throw rpcError(429, 'SANDBOX_RUN_LIMIT');
     const component = componentOf(record);
-    let profile;
-    try { profile = await loadPolicy(root, component); }
-    catch (error) { if (!recovering) throw error; }
+    let profile, staging;
     const cached = profiles.get(component);
-    if (!recovering && (!profile.enabled ||
-        (record.state === 'admitted' && hashComponentProfile(profile) !== record.profileHash) ||
-        (cached && (cached.suspended || JSON.stringify(cached.profile) !== JSON.stringify(profile))))) {
-      throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
+    if (record.staging) {
+      const registry = stagingRegistry(root);
+      if (stagingProfileHash(root, record.staging, registry) !== record.profileHash) {
+        throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
+      }
+      staging = { registry, version: 1, profile: { enabled: true, network: { allowDomains: [registry.hostname] } } };
+    } else {
+      try { profile = await loadPolicy(root, component); }
+      catch (error) { if (!recovering) throw error; }
+      if (!recovering && (!profile.enabled ||
+          (record.state === 'admitted' && hashComponentProfile(profile) !== record.profileHash) ||
+          (cached && (cached.suspended || JSON.stringify(cached.profile) !== JSON.stringify(profile))))) {
+        throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
+      }
     }
     const dir = sandboxSocketDir(root, id);
     await privateDirectory(path.dirname(dir));
     await privateDirectory(dir);
-    const run = { component, record, operations: new Map(), listeners: [] };
+    const run = { component, record, staging, operations: new Map(), listeners: [] };
     const admit = socket => accept(run, socket);
     const servers = [
       ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
+    ];
+    if (!staging) servers.push(
       ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
       ['host.sock', makeServer((req, res) => host(run.component, req, res, {
         async admit(grant, action) {
@@ -275,13 +291,13 @@ export async function startSandboxGateway({
           assertCurrent(run, req.socket, grant, version);
         },
         deny(action, code) {
-          if (current(run).profile?.enabled) denied.record(run.component,
+          if (!run.staging && current(run).profile?.enabled) denied.record(run.component,
             { action, target: action, reasonCode: code, grantable: false });
           throw rpcError(403, code);
         },
       }), { admit })],
-    ];
-    if (!cached) profiles.set(component, { profile, version: 1, suspended: !profile });
+    );
+    if (!staging && !cached) profiles.set(component, { profile, version: 1, suspended: !profile });
     runs.set(id, run);
     try {
       for (const [name, listener] of servers) {
@@ -299,7 +315,7 @@ export async function startSandboxGateway({
     const state = { profile, version: (old?.version ?? 0) + 1, suspended };
     profiles.set(component, state);
     for (const run of runs.values()) {
-      if (run.component !== component) continue;
+      if (run.staging || run.component !== component) continue;
       for (const [socket, { grant, dependencies, streaming }] of run.operations) {
         if (!isAllowed(profile, grant, component) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
@@ -315,7 +331,7 @@ export async function startSandboxGateway({
     return { component, state: applyState(component, profile, Boolean(failure)), failure };
   }
 
-  async function reload(source) {
+  async function reload(source, opId) {
     let names;
     if (source !== undefined) {
       if (typeof source !== 'string' || !source.startsWith('component:')) {
@@ -334,6 +350,7 @@ export async function startSandboxGateway({
       names = [...new Set([...profiles.keys(), ...denied.components(), ...files.filter(file => /^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file))
         .map(file => file.slice(0, -5))])];
     }
+    for (const component of names) assertProfileReloadAdmission(root, component, opId);
     const applied = new Map();
     for (const component of names) {
       const result = await apply(component);
@@ -360,6 +377,11 @@ export async function startSandboxGateway({
     if (req.method === 'GET' && req.url === '/admin/health') {
       return json(res, initialized && !stopping ? 200 : 503, { ok: initialized && !stopping });
     }
+    if (upgradeAdmin && req.method === 'POST' && req.url.startsWith('/admin/upgrade/')) {
+      const body = await readJson(req).catch(() => { throw rpcError(400, 'INVALID_GATEWAY_REQUEST'); });
+      const { status, ...result } = upgradeAdmin(req.url, body);
+      return json(res, status, { ok: true, ...result });
+    }
     if (req.method !== 'POST' || !['/admin/register', '/admin/unregister', '/admin/reload'].includes(req.url)) {
       throw rpcError(404, 'ROUTE_NOT_FOUND');
     }
@@ -373,9 +395,10 @@ export async function startSandboxGateway({
         await dropRun(validateSandboxName(body.id));
         json(res, 200, { ok: true });
       } else {
-        try { json(res, 200, { ok: true, ...await reload(body.source) }); }
+        try { json(res, 200, { ok: true, ...await reload(body.source, body.opId) }); }
         catch (error) {
-          if (error.status === 400) json(res, 400, { error: error.code });
+          if (error.code === UPGRADE_IN_PROGRESS) json(res, 409, { error: error.code });
+          else if (error.status === 400) json(res, 400, { error: error.code });
           else json(res, 503, { error: 'GATEWAY_RELOAD_FAILED', reason: 'GATEWAY_APPLY_FAILED' });
         }
       }

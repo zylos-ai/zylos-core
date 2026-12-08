@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { assertComponentAdmission } from '../sandbox/admission.js';
+import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
+import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
+import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
+import { commitComponentUpgrade, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const name = 'demo';
+  const opId = 'test-operation';
+  const live = path.join(root, '.claude/skills', name);
+  const staged = path.join(root, '.zylos/staging', name + '-' + opId);
+  const data = path.join(root, 'components', name);
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  const marker = path.join(root, 'sandbox/upgrades', name + '.json');
+  for (const directory of [live, staged, data, profiles]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(live, 'version'), 'old');
+  fs.writeFileSync(path.join(staged, 'version'), 'new');
+  fs.writeFileSync(path.join(data, 'value'), 'original data');
+  const profile = { ...previewComponentProfile(root, name, live).profile, enabled: true, autoUpgrade: true };
+  fs.writeFileSync(path.join(profiles, name + '.json'), JSON.stringify(profile), { mode: 0o600 });
+  const options = { opId, stagingDir: staged, targetProfile: profile, checkEligibility() {} };
+  const events = [];
+  const deps = {
+    findService: async () => ({ pid: 20 }),
+    stopService: async () => { events.push('stop'); },
+    startService: async () => { events.push('start'); },
+    drain: async () => { events.push('drain'); },
+    reload: async () => { events.push('reload'); return { status: 200 }; },
+    alert: message => events.push(message),
+  };
+  return { root, name, live, staged, data, marker, profile, options, events, deps };
+}
+
+const read = (directory, file) => fs.readFileSync(path.join(directory, file), 'utf8');
+
+test('eligibility failure leaves the installed tree and processes alone', async t => {
+  const f = fixture(t);
+  f.options.checkEligibility = () => { throw new Error('autoUpgrade disabled'); };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /autoUpgrade disabled/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.deepEqual(f.events, []);
+});
+
+test('backup failure clears the upgrade marker and starts the old service', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  fs.renameSync(f.data, f.data + '.old');
+  fs.symlinkSync(f.data + '.old', f.data);
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /data directory is invalid/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.deepEqual(f.events, ['stop', 'drain', 'stop', 'drain', 'start']);
+});
+
+test('failed new-profile reload rolls back before starting any new code', async t => {
+  const f = fixture(t);
+  f.options.postUpgrade = 'hook.js';
+  f.options.serviceScript = 'service.js';
+  f.options.targetProfile = { ...f.profile, network: { allowDomains: ['example.com'] } };
+  const statuses = [503, 200];
+  f.deps.reload = async () => { f.events.push('reload'); return { status: statuses.shift() }; };
+  f.deps.spawnRun = () => assert.fail('must not launch');
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /gateway could not load/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.deepEqual(readComponentProfile(f.root, f.name), f.profile);
+  assert.deepEqual(f.events, ['stop', 'drain', 'reload', 'stop', 'drain', 'reload', 'start']);
+});
+
+test('failed post-upgrade hook restores code and data before the probe', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { postUpgrade: 'hook.js', serviceScript: 'service.js' });
+  f.deps.spawnRun = (_root, txn, id, script) => {
+    assert.equal(txn.phase, 'post_upgrade');
+    assert.equal(txn.runId, id);
+    assert.equal(script, 'hook.js');
+    fs.writeFileSync(path.join(f.data, 'value'), 'hook modified data');
+    return { closed: Promise.resolve({ code: 1 }) };
+  };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /hook failed/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(read(f.data, 'value'), 'original data');
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('failed probe without a lifecycle hook restores data and holds the marker until the gateway confirms', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.deps.spawnRun = () => ({});
+  f.deps.probe = () => {
+    assert.equal(read(f.live, 'version'), 'new');
+    fs.writeFileSync(path.join(f.data, 'value'), 'probe modified data');
+    throw new Error('probe failed');
+  };
+  f.deps.reload = async () => ({ status: 503 });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(read(f.data, 'value'), 'original data');
+  assert.throws(() => assertComponentAdmission(f.root, f.name), { code: 'UPGRADE_IN_PROGRESS' });
+  f.deps.reload = async () => ({ status: 200 });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(f.events.at(-1), 'start');
+});
+
+test('a dead coordinator during probing drains before restoring old code and retries failed reload', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  let orphan;
+  f.deps.spawnRun = (_root, txn) => {
+    orphan = { ...txn, bootId: 'obsolete', ownerPid: 55 };
+    return {};
+  };
+  f.deps.probe = () => {
+    fs.writeFileSync(path.join(f.data, 'value'), 'orphan modified data');
+    throw new Error('probe failed');
+  };
+  f.deps.drain = async () => {
+    if (orphan) throw new Error('unverifiable writer');
+  };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  fs.writeFileSync(f.marker, JSON.stringify(orphan));
+  f.deps.drain = async () => assert.equal(read(f.live, 'version'), 'new');
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(read(f.data, 'value'), 'original data');
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { postUpgrade: 'hook.js', serviceScript: 'service.js' });
+  f.deps.spawnRun = (_root, txn, id) => {
+    assert.equal(txn.runId, id);
+    f.events.push(txn.phase);
+    assert.throws(() => assertComponentAdmission(f.root, f.name), { code: 'UPGRADE_IN_PROGRESS' });
+    return { closed: Promise.resolve({ code: 0 }) };
+  };
+  f.deps.probe = async () => { assert.equal(read(f.live, 'version'), 'new'); };
+  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), { opId: f.options.opId, status: 'upgraded' });
+  assert.deepEqual(f.events, ['stop', 'drain', 'post_upgrade', 'probing', 'drain', 'start']);
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('probe grace starts only after the ready-fd record transitions to running', async () => {
+  let time = 0;
+  const txn = { name: 'demo', opId: 'op' };
+  const run = { child: { pid: 40 } };
+  await waitForUpgradeProbe('/ignored', txn, 'id', run, {
+    probeGraceMs: 400, probeTimeoutMs: 2000, now: () => time, wait: async milliseconds => { time += milliseconds; },
+    readRun: async () => ({
+      target: 'component:demo', opId: 'op', runnerPid: 40, state: time < 500 ? 'admitted' : 'running',
+    }),
+    verify: async () => ({ runner: 'verified' }),
+  });
+  assert.equal(time, 900);
+});
+
+function recordFixture(t, state, bootId = 'boot') {
+  const f = fixture(t);
+  const id = 'older-run';
+  const record = {
+    id, kind: 'component', target: 'component:' + f.name, state, bootId,
+    runnerPid: 300, pgid: 300, runnerPidStartTime: '111',
+    childPid: state === 'running' ? 301 : null, childPidStartTime: state === 'running' ? '112' : null,
+    innerPid: state === 'running' ? 302 : null, innerPidStartTime: state === 'running' ? '113' : null,
+    socketDir: sandboxSocketDir(f.root, id), profileHash: 'a'.repeat(64), startedAt: new Date().toISOString(), lastError: null,
+  };
+  writeSandboxRun(f.root, record, { create: true });
+  return { ...f, record };
+}
+
+const exited = { pgid: null, runner: 'exited', child: 'exited', inner: 'exited' };
+
+test('admitted wrapper with exited runner blocks draining even without known bindings', async t => {
+  const f = recordFixture(t, 'admitted');
+  await assert.rejects(drainComponentRuns(f.root, f.name, {
+    boot: () => 'boot', verify: async () => exited, bindings: async () => false,
+    kill: () => assert.fail('unverified group'), release: () => assert.fail('must retain record'),
+  }), { code: 'UPGRADE_DRAIN_UNVERIFIABLE' });
+});
+
+test('running record whose runner exited only signals verified individual processes', async t => {
+  const f = recordFixture(t, 'running');
+  let time = 0;
+  const signals = [];
+  const released = [];
+  await drainComponentRuns(f.root, f.name, {
+    boot: () => 'boot', now: () => time, wait: async ms => { time += ms; }, graceMs: 0,
+    verify: async () => ({ ...exited, child: signals.length ? 'exited' : 'verified' }),
+    bindings: async () => false,
+    kill: (pid, signal) => signals.push([pid, signal]), release: record => released.push(record.id),
+  });
+  assert.deepEqual(signals, [[301, 'SIGKILL']]);
+  assert.deepEqual(released, [f.record.id]);
+});
+
+test('previous-boot records are removed without consulting process IDs', async t => {
+  const f = recordFixture(t, 'admitted', 'old-boot');
+  const released = [];
+  await drainComponentRuns(f.root, f.name, {
+    boot: () => 'boot', verify: () => assert.fail('stale process IDs'), kill: () => assert.fail('stale process IDs'),
+    release: record => released.push(record.id),
+  });
+  assert.deepEqual(released, [f.record.id]);
+});
+
+test('service restart failure retains a receipt and recovery retries the committed version', async t => {
+  const f = fixture(t);
+  const registry = path.join(f.root, '.zylos/components.json');
+  const registration = { version: '1.0.0', enabled: true, repo: 'example/demo' };
+  fs.writeFileSync(registry, JSON.stringify({ demo: registration, other: { version: '9' } }));
+  Object.assign(f.options, {
+    version: '1.1.0',
+    source: { type: 'github-release', repo: 'example/demo', ref: '1.1.0', refType: 'tag' },
+    downloadResult: { ref: 'v1.1.0', commit: 'abc123' },
+    serviceScript: 'service.js',
+  });
+  f.deps.spawnRun = () => ({});
+  f.deps.probe = async () => {
+    await recoverComponentUpgrades(f.root, f.deps);
+    assert.equal(read(f.live, 'version'), 'new');
+    assert.equal(fs.existsSync(f.marker), true);
+  };
+  f.deps.startService = async () => { throw new Error('PM2 unavailable'); };
+  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  assert.equal(fs.existsSync(f.marker), false);
+  const receipt = path.join(path.dirname(f.marker), 'demo.restart');
+  assert.equal(fs.existsSync(receipt), true);
+  f.deps.startService = async () => { f.events.push('start'); };
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(receipt), false);
+  assert.equal(f.events.at(-1), 'start');
+  const installed = JSON.parse(fs.readFileSync(registry, 'utf8'));
+  assert.deepEqual(installed, {
+    demo: {
+      ...registration, version: '1.1.0',
+      source: { type: 'github-release', repo: 'example/demo', ref: 'v1.1.0', refType: 'tag', commit: 'abc123' },
+    },
+    other: { version: '9' },
+  });
+});

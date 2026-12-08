@@ -17,8 +17,8 @@ function command(root, action, component, input) {
     env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
 }
 
-export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup } = {}) {
-  return new Map([
+export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgrade } = {}) {
+  const routes = new Map([
     ['/c4/receive', async ({ component, data, admit, deny }) => {
       requireArgs(data);
       const { parseReceiveArgs } = await import('../../../skills/comm-bridge/scripts/c4-receive.js');
@@ -61,4 +61,12 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup } = {}) {
       return command(root, 'control', component, { group: data.group, content: data.content });
     }],
   ]);
+  if (requestUpgrade) {
+    routes.set('/component/upgrade-request', async ({ component, data, admit }) => {
+      if (Object.keys(data).length !== 0) throw rpcError(400, 'INVALID_ARGS');
+      await admit({ source: 'autoUpgrade', key: 'upgrade' }, 'component.upgrade');
+      return () => requestUpgrade(component, { automatic: true });
+    });
+  }
+  return routes;
 }

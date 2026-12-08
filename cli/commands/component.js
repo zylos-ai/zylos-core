@@ -1,8 +1,10 @@
+import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
  */
 
-import { componentNodeCommand } from '../lib/sandbox/component-command.js';
+import { requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
@@ -152,10 +154,10 @@ export function formatC4Reply(type, data) {
     case 'check-all': {
       const { total, updatable, components } = data;
       const sections = [];
-      for (const [status, label] of [['failed', 'failed'], ['skipped', 'skipped'], ['upgraded', 'upgraded']]) {
+      for (const [status, label] of [['failed', 'failed'], ['skipped', 'skipped'], ['upgraded', 'upgraded'], ['pending', 'requested']]) {
         const entries = components.filter(c => c.status === status);
         if (entries.length === 0) continue;
-        const details = entries.map(c => `  ${c.component}: ${c.message || c.error || `${c.from ?? c.current} -> ${c.to ?? c.latest}`}${(c.warnings || []).map(w => `\n    Warning: ${w}`).join('')}`);
+        const details = entries.map(c => `  ${c.component}: ${c.message || c.error || (status === 'pending' ? 'zylos sandbox upgrade-status ' + c.component : `${c.from ?? c.current} -> ${c.to ?? c.latest}`)}${(c.warnings || []).map(w => `\n    Warning: ${w}`).join('')}`);
         sections.push(`${entries.length} of ${total} component(s) ${label}:\n${details.join('\n')}`);
       }
       const available = components.filter(c => c.status === 'available');
@@ -692,6 +694,22 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
     return { ...failure('confirmation_required', message), requiresConfirmation: true };
   }
+  try { assertComponentAdmission(ZYLOS_DIR, component); }
+  catch (error) { return failure(error.code, error.message); }
+
+  if (componentSandboxSelected(ZYLOS_DIR, component)) {
+    if (!skipConfirm && !await promptYesNo('Proceed with sandbox upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout)) {
+      if (!jsonOutput) console.log('Upgrade cancelled.');
+      return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
+    }
+    const options = Object.fromEntries(Object.entries({ beta, branch, localPath, gitUrl }).filter(([, value]) => value != null));
+    const result = await requestSandboxUpgrade(ZYLOS_DIR, component, options);
+    if (result.status !== 202) return failure(result.code ?? result.error, result.code ?? result.error);
+    const reply = 'Sandbox upgrade requested for ' + component + '. Check progress with zylos sandbox upgrade-status ' + component + '.';
+    if (!jsonOutput) console.log(reply);
+    return { ...result, action: 'upgrade', component, success: true, pending: true, reply };
+  }
+
   const skillDir = path.join(SKILLS_DIR, component);
   let tempDir = null;
 
@@ -808,6 +826,17 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     } else if (!jsonOutput) {
       console.log(`Upgrading ${bold(component)}...`);
     }
+
+    try {
+      const checkAdmission = () => {
+        assertComponentAdmission(ZYLOS_DIR, component);
+        if (componentSandboxSelected(ZYLOS_DIR, component)) {
+          throw Object.assign(new Error('Sandbox profile changed. Retry the upgrade.'), { code: 'SANDBOX_PROFILE_CHANGED' });
+        }
+      };
+      if (process.platform === 'linux' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(component)) withComponentAdmission(ZYLOS_DIR, component, checkAdmission);
+      else checkAdmission();
+    } catch (error) { return failure(error.code, error.message); }
 
     // Execute the shared upgrade pipeline and show progress in real time.
     const result = runUpgrade(component, {
@@ -978,7 +1007,7 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
         result = reportComponentFailure('upgrade', component, { error: err.message }, jsonOutput);
       }
       Object.assign(entry, result, {
-        status: result.skipped ? 'skipped' : !result.success ? 'failed' : result.action === 'check' ? 'current' : 'upgraded',
+        status: result.skipped ? 'skipped' : !result.success ? 'failed' : result.pending ? 'pending' : result.action === 'check' ? 'current' : 'upgraded',
       });
     }
   }
@@ -1393,8 +1422,15 @@ export async function uninstallComponent(args, deps = {}) {
     return handleUninstallCheck(target, { jsonOutput });
   }
 
-  const ok = await handleRemoveFlow(target, { purge: explicitPurge, skipConfirm: skipConfirm || explicitConfirm, force, jsonOutput });
-  if (!ok) process.exit(1);
+  try {
+    assertComponentAdmission(ZYLOS_DIR, target);
+    const ok = await handleRemoveFlow(target, { purge: explicitPurge, skipConfirm: skipConfirm || explicitConfirm, force, jsonOutput });
+    if (!ok) process.exitCode = 1;
+  } catch (error) {
+    if (error.code !== UPGRADE_IN_PROGRESS) throw error;
+    reportComponentFailure('uninstall', target, { error: error.code, message: error.message }, jsonOutput);
+    process.exitCode = 1;
+  }
 }
 
 /**
@@ -1596,80 +1632,90 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     }
   }
 
-  // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
-  try {
-    try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
-    execFileSync('pm2', ['delete', serviceName], { stdio: 'pipe' });
-    steps.push({ action: 'PM2 service removed', success: true });
-    if (!jsonOutput) console.log(`  ${success(`PM2 service "${serviceName}" removed`)}`);
-  } catch {
-    steps.push({ action: 'PM2 service not found', success: false });
-    if (!jsonOutput) console.log(`  ${dim('○')} ${dim(`PM2 service "${serviceName}" not found (skipped)`)}`);
-  }
-
-  // 2. Remove bin symlinks
-  const comp = components[target];
-  if (comp.bin) {
-    unlinkBins(comp.bin);
-    steps.push({ action: 'Bin symlinks removed', success: true });
-    if (!jsonOutput) console.log(`  ${success('Bin symlinks removed')}`);
-  }
-
-  // 2.5. Remove Caddy routes
-  let caddyResult;
-  try {
-    caddyResult = removeCaddyRoutes(target);
-  } catch (err) {
-    caddyResult = { success: false, action: 'skipped', error: `Caddy route removal skipped: ${err.message}` };
-  }
-  if (caddyResult.success && caddyResult.action === 'removed') {
-    steps.push({ action: 'Caddy routes removed', success: true, notice: caddyResult.notice });
-    if (!jsonOutput) console.log(`  ${success('Caddy routes removed')}`);
-    if (!jsonOutput && caddyResult.notice) console.log(`  ${warn(caddyResult.notice)}`);
-  } else if (caddyResult.action === 'not_found') {
-    // No routes to remove — skip silently
-  } else if (!caddyResult.success) {
-    steps.push({ action: 'Caddy route removal failed', success: false, error: caddyResult.error });
-    if (!jsonOutput) console.log(`  ${error(`Caddy route removal failed: ${caddyResult.error}`)}`);
-  }
-
-  // Clear executable approvals before removing the code. Reinstall must ask again.
   const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
   const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
-  removeComponentHookApprovals(ZYLOS_DIR, target);
-  removeLegacyComponentShards(ZYLOS_DIR, target);
-
-  // 3. Remove skill directory
-  if (fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
-    const root = fs.realpathSync(SKILLS_DIR);
-    removeOwnedTree(root, path.join(root, path.relative(SKILLS_DIR, skillDir)));
-    steps.push({ action: 'Skill directory removed', success: true });
-    if (!jsonOutput) console.log(`  ${success('Skill directory removed')}`);
-  } else {
-    steps.push({ action: 'Skill directory not found', success: false });
-    if (!jsonOutput) console.log(`  ${dim('○')} ${dim('Skill directory not found (skipped)')}`);
-  }
-
-  // 4. Remove data directory if --purge
-  if (purge) {
-    if (fs.lstatSync(dataDir, { throwIfNoEntry: false })) {
-      const root = fs.realpathSync(COMPONENTS_DIR);
-      removeOwnedTree(root, path.join(root, path.relative(COMPONENTS_DIR, dataDir)));
-      steps.push({ action: 'Data directory removed', success: true });
-      if (!jsonOutput) console.log(`  ${success('Data directory removed')}`);
-    } else {
-      steps.push({ action: 'Data directory not found', success: false });
-      if (!jsonOutput) console.log(`  ${dim('○')} ${dim('Data directory not found (skipped)')}`);
+  const remove = () => {
+    assertComponentAdmission(ZYLOS_DIR, target);
+    const current = loadComponents();
+    const comp = current[target];
+    if (!comp) return;
+    // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
+    try {
+      try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
+      execFileSync('pm2', ['delete', serviceName], { stdio: 'pipe' });
+      steps.push({ action: 'PM2 service removed', success: true });
+      if (!jsonOutput) console.log(`  ${success(`PM2 service "${serviceName}" removed`)}`);
+    } catch {
+      steps.push({ action: 'PM2 service not found', success: false });
+      if (!jsonOutput) console.log(`  ${dim('○')} ${dim(`PM2 service "${serviceName}" not found (skipped)`)}`);
     }
-  } else {
-    steps.push({ action: 'Data directory kept', success: true });
-  }
 
-  // 5. Update components.json
-  delete components[target];
-  saveComponents(components);
-  steps.push({ action: 'Removed from components.json', success: true });
-  if (!jsonOutput) console.log(`  ${success('Removed from components.json')}`);
+    // 2. Remove bin symlinks
+    if (comp.bin) {
+      unlinkBins(comp.bin);
+      steps.push({ action: 'Bin symlinks removed', success: true });
+      if (!jsonOutput) console.log(`  ${success('Bin symlinks removed')}`);
+    }
+
+    // 2.5. Remove Caddy routes
+    let caddyResult;
+    try {
+      caddyResult = removeCaddyRoutes(target);
+    } catch (err) {
+      caddyResult = { success: false, action: 'skipped', error: `Caddy route removal skipped: ${err.message}` };
+    }
+    if (caddyResult.success && caddyResult.action === 'removed') {
+      steps.push({ action: 'Caddy routes removed', success: true, notice: caddyResult.notice });
+      if (!jsonOutput) console.log(`  ${success('Caddy routes removed')}`);
+      if (!jsonOutput && caddyResult.notice) console.log(`  ${warn(caddyResult.notice)}`);
+    } else if (caddyResult.action === 'not_found') {
+      // No routes to remove — skip silently
+    } else if (!caddyResult.success) {
+      steps.push({ action: 'Caddy route removal failed', success: false, error: caddyResult.error });
+      if (!jsonOutput) console.log(`  ${error(`Caddy route removal failed: ${caddyResult.error}`)}`);
+    }
+
+    // Clear executable approvals before removing the code. Reinstall must ask again.
+    removeComponentHookApprovals(ZYLOS_DIR, target);
+    removeLegacyComponentShards(ZYLOS_DIR, target);
+
+    // 3. Remove skill directory
+    if (fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
+      const root = fs.realpathSync(SKILLS_DIR);
+      removeOwnedTree(root, path.join(root, path.relative(SKILLS_DIR, skillDir)));
+      steps.push({ action: 'Skill directory removed', success: true });
+      if (!jsonOutput) console.log(`  ${success('Skill directory removed')}`);
+    } else {
+      steps.push({ action: 'Skill directory not found', success: false });
+      if (!jsonOutput) console.log(`  ${dim('○')} ${dim('Skill directory not found (skipped)')}`);
+    }
+
+    // 4. Remove data directory if --purge
+    if (purge) {
+      if (fs.lstatSync(dataDir, { throwIfNoEntry: false })) {
+        const root = fs.realpathSync(COMPONENTS_DIR);
+        removeOwnedTree(root, path.join(root, path.relative(COMPONENTS_DIR, dataDir)));
+        steps.push({ action: 'Data directory removed', success: true });
+        if (!jsonOutput) console.log(`  ${success('Data directory removed')}`);
+      } else {
+        steps.push({ action: 'Data directory not found', success: false });
+        if (!jsonOutput) console.log(`  ${dim('○')} ${dim('Data directory not found (skipped)')}`);
+      }
+    } else {
+      steps.push({ action: 'Data directory kept', success: true });
+    }
+
+    // 5. Update components.json
+    delete current[target];
+    saveComponents(current);
+    steps.push({ action: 'Removed from components.json', success: true });
+    if (!jsonOutput) console.log(`  ${success('Removed from components.json')}`);
+  };
+  if (process.platform === 'linux' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(target)) {
+    withComponentAdmission(ZYLOS_DIR, target, remove);
+  } else {
+    remove();
+  }
 
   if (jsonOutput) {
     const output = { action: 'uninstall', component: target, success: true, steps };
