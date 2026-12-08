@@ -52,12 +52,15 @@ test('write error remains an error and preserves existing config', async t => {
   await assert.rejects(() => handler('runtime', { action: 'set', sessionGroup: 'chat:A', runtime: 'codex' }), { code: 'CONFIG_STORE_FAILED' });
   assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: 'chat:A' }), { mode: 'inherit' });
 });
-test('model wrapper reads and writes exact pairs, rejects partial replacement', async t => {
+test('model wrapper reads and writes exact pairs, pins runtime from inherit, and rejects partial replacement', async t => {
   const { handler, store } = fixture(t);
   const request = { action: 'set', sessionGroup: 'chat:A', runtime: 'codex', model: 'm', effort: 'high' };
-  assert.equal((await handler('model', request)).data.changed, true);
+  const first = await handler('model', request);
+  assert.equal(first.data.changed, true);
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: 'chat:A' }), { mode: 'override', runtime: 'codex' });
+  assert.equal(first.data.running.status, 'not_running');
   assert.equal((await handler('model', request)).data.changed, false);
-  assert.equal((await handler('model', request)).data.running, null);
+  assert.equal((await handler('model', { ...request, runtime: 'claude' })).data.running, null);
   await assert.rejects(() => handler('model', { ...request, effort: null }), { code: 'MODEL_PAIR_REQUIRED' });
   assert.equal(store.getSessionModelConfig({ sessionGroup: 'chat:A', runtime: 'codex' }).effort, 'high');
 });

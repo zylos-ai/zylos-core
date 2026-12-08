@@ -44,3 +44,32 @@ test('single uses one F1 read and ignores stored runtime/model overrides; unread
     assert.throws(() => bad.resolveSessionLaunchConfig({ sessionMode: 'single' }), { code: 'CONFIG_UNREADABLE' });
   }
 });
+
+test('setSessionModelConfig pins runtime atomically from inherit and resetSessionRuntimeConfig clears both tables', t => {
+  const { store, db } = peerFixture(t, { readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }) });
+  let restartChecks = 0;
+  const check = () => { restartChecks++; };
+
+  // Writing model on an inherit group pins runtime atomically and triggers restart check when switching active runtime.
+  const pinned = store.setSessionModelConfig({ ...pair('codex', 'm1', 'high'), beforeRestartingChange: check });
+  assert.equal(pinned.changed, true);
+  assert.equal(restartChecks, 1);
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'override', runtime: 'codex' });
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'codex' }), { runtime: 'codex', mode: 'override', model: 'm1', effort: 'high' });
+
+  // Resetting runtime clears both runtime and model overrides atomically.
+  const reset = store.resetSessionRuntimeConfig({ sessionGroup: group, beforeRestartingChange: check });
+  assert.equal(reset.changed, true);
+  assert.equal(restartChecks, 2);
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'inherit' });
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'codex' }), { runtime: 'codex', mode: 'default' });
+  assert.equal(store.resetSessionRuntimeConfig({ sessionGroup: group, beforeRestartingChange: check }).changed, false);
+  assert.equal(restartChecks, 2);
+
+  // Legacy mixed row (no runtime override, model override on baseline runtime) still triggers restart check and clears cleanly.
+  db.prepare('INSERT INTO group_model_overrides(session_group,runtime,model,effort) VALUES(?,?,?,?)').run(group, 'claude', 'sonnet', 'medium');
+  const legacyReset = store.resetSessionRuntimeConfig({ sessionGroup: group, beforeRestartingChange: check });
+  assert.equal(legacyReset.changed, true);
+  assert.equal(restartChecks, 3);
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'claude' }), { runtime: 'claude', mode: 'default' });
+});

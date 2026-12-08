@@ -160,6 +160,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
           if (data.restart && change !== changes.at(-1)) return;
         }
 
+        state.draft = {};
         const followsGlobal = changes.some(change => change.kind === 'runtime' && change.value === 'inherit');
         const saved = t(followsGlobal ? 'wb.config.followGlobalSaved' : 'wb.config.saved');
         state.result = saved;
@@ -174,14 +175,35 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
 // Keep each successful write as the editor's baseline, including when the next write fails.
 function rememberWrite(state, change, result) {
   const desired = result.data?.desired ?? (change.kind === 'runtime'
-    ? { runtime: change.value }
+    ? (change.value === 'inherit' ? { mode: 'inherit' } : { mode: 'override', runtime: change.value })
     : { runtime: change.runtime, mode: change.reset ? 'default' : 'override', model: change.model, effort: change.effort });
   const envelope = { ...result, data: { ...result.data, desired } };
   state.value = { ...state.value, [change.kind]: envelope };
-  if (change.kind === 'model' && Array.isArray(state.value.modelOverrides)) {
-    const overrides = state.value.modelOverrides.filter(item => item.runtime !== change.runtime);
-    if (desired.mode === 'override') overrides.push(desired);
-    state.value.modelOverrides = overrides;
+  if (change.kind === 'runtime' && change.value === 'inherit') {
+    const resolvedRuntime = result.data?.resolved?.runtime ?? state.value?.model?.data?.runtime;
+    if (state.value?.model?.data) {
+      state.value.model = {
+        ...state.value.model,
+        data: { ...state.value.model.data, runtime: resolvedRuntime, desired: { runtime: resolvedRuntime, mode: 'default' } },
+      };
+    }
+    if (Array.isArray(state.value.modelOverrides)) state.value.modelOverrides = [];
+  } else if (change.kind === 'model') {
+    if (!change.reset && state.value?.runtime?.data && state.value.runtime.data.desired?.mode !== 'override') {
+      state.value.runtime = {
+        ...state.value.runtime,
+        data: {
+          ...state.value.runtime.data,
+          desired: { mode: 'override', runtime: change.runtime },
+          ...(result.data?.resolved ? { resolved: result.data.resolved } : {}),
+        },
+      };
+    }
+    if (Array.isArray(state.value.modelOverrides)) {
+      const overrides = state.value.modelOverrides.filter(item => item.runtime !== change.runtime);
+      if (desired.mode === 'override') overrides.push(desired);
+      state.value.modelOverrides = overrides;
+    }
   }
 }
 
@@ -243,15 +265,26 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     }
     return wrapper;
   };
-  const savedRuntime = engine?.data?.desired?.runtime ?? 'inherit';
-  const runtimeLabel = t('wb.term.runtime');
-  const runtime = select(runtimeLabel, ['inherit', ...SUPPORTED_RUNTIMES].map(value => ({
-    value, label: value === 'inherit' ? t('wb.config.followGlobal') : runtimeName(value),
-  })), state.draft.runtime ?? savedRuntime);
-  const blocked = notFound.includes(runtime.value) && runtime.value !== savedRuntime;
-  runtime.disabled = locked;
+  const savedRuntimeOverride = engine?.data?.desired?.mode === 'override' ? engine.data.desired.runtime : null;
+  const savedHasModelOverride = state.value?.model?.data?.desired?.mode === 'override' || Boolean(state.value?.modelOverrides?.length);
+  const savedFollowGlobal = !savedRuntimeOverride && !savedHasModelOverride;
   const resolved = engine?.data?.resolved?.runtime;
-  const target = runtime.value === 'inherit' ? defaultRuntime ?? (savedRuntime === 'inherit' ? resolved : null) : runtime.value;
+  const globalRuntime = defaultRuntime ?? (!savedRuntimeOverride ? resolved : null) ?? resolved ?? SUPPORTED_RUNTIMES[0];
+  let followGlobal = state.draft.followGlobal ?? savedFollowGlobal;
+  const followCheckbox = element(document, 'input');
+  followCheckbox.type = 'checkbox';
+  followCheckbox.checked = followGlobal;
+  followCheckbox.disabled = locked;
+  const followLabelEl = element(document, 'label', undefined, 'wb-cfg-follow');
+  followLabelEl.append(followCheckbox, element(document, 'span', t('wb.config.followGlobal')));
+  const runtimeLabel = t('wb.term.runtime');
+  const runtimeValue = followGlobal ? globalRuntime : (state.draft.runtime ?? savedRuntimeOverride ?? resolved ?? globalRuntime);
+  const runtime = select(runtimeLabel, SUPPORTED_RUNTIMES.map(value => ({
+    value, label: runtimeName(value),
+  })), runtimeValue);
+  const blocked = !followGlobal && notFound.includes(runtime.value) && runtime.value !== savedRuntimeOverride;
+  runtime.disabled = locked;
+  const target = runtime.value;
   const supportsModelOverride = !runtimesWith('modelOverride', 'unsupported').includes(target);
   const start = savedPair(state.value, target);
   const meta = state.meta[target];
@@ -262,12 +295,20 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const manualModel = start != null && supportsModelOverride && meta != null &&
     !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
   const editor = meta?.session_model;
-  const modelValue = draft.model ?? start?.model ?? '';
-  const model = manualModel ? element(document, 'input') : select(modelLabel, [
-    { value: '', label: t(start == null ? 'wb.unknown' : 'wb.config.followGlobal') },
-    ...modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue),
+  const defaultModel = typeof meta?.current_model === 'string' && meta.current_model.trim() ? meta.current_model.trim() : '';
+  const defaultEffort = visibleEffort(meta?.current_effort) ?? '';
+  const allowCustomDefault = Boolean(defaultModel && meta && !meta.catalog_error && !meta.catalog_strict && !meta.combined_model_effort);
+  const modelValue = followGlobal ? defaultModel : (draft.model ?? (start?.model || defaultModel));
+  const choicesList = modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue);
+  if (supportsModelOverride && !manualModel && allowCustomDefault && !choicesList.some(item => item.value === defaultModel)) {
+    choicesList.unshift({ value: defaultModel, label: defaultModel });
+  }
+  const modelOptions = [
+    ...(!choicesList.length && !editor ? [{ value: '', label: t('wb.unknown') }] : []),
+    ...choicesList,
     ...(editor ? [{ value: editor.id, label: t(editor.label) }] : []),
-  ], modelValue);
+  ];
+  const model = manualModel ? element(document, 'input') : select(modelLabel, modelOptions, modelValue);
   if (manualModel) {
     model.type = 'text';
     model.value = modelValue;
@@ -276,23 +317,27 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   }
   model.disabled = pairLocked || meta === undefined || Boolean(meta?.catalog_error);
   const modelId = () => model.value.trim() ? model.value : '';
-  const effortOptions = (modelId, current) => [
-    option('', t('wb.config.pickEffort')),
-    ...(modelId ? effortChoices(meta, modelId, current).map(value => option(value)) : []),
-  ];
   const effort = select(effortLabel, [], '');
   const effortField = field(effortLabel, effort);
-  const noEffort = () => meta?.combined_model_effort && modelEfforts(meta, modelId())?.length === 0;
+  const noEffort = () => Boolean(modelId() && modelEfforts(meta, modelId())?.length === 0);
   const customSelected = () => Boolean(editor && modelId() === editor.id);
   const effortValue = () => customSelected() ? editor.effort : modelId() && noEffort() ? NO_MODEL_EFFORT : effort.value;
   const setEffort = value => {
+    const selected = modelId();
+    const hiddenNoEffort = noEffort();
     const displayValue = visibleEffort(value) ?? '';
-    effort.replaceChildren(...effortOptions(modelId(), displayValue));
-    effort.value = displayValue;
-    effortField.hidden = Boolean(customSelected() || noEffort() || value === NO_MODEL_EFFORT);
-    effort.disabled = model.disabled || !modelId();
+    const choices = selected && !hiddenNoEffort ? effortChoices(meta, selected, displayValue) : [];
+    const current = choices.includes(displayValue) ? displayValue : (choices.includes(defaultEffort) ? defaultEffort : '');
+    const options = [
+      ...(!current ? [option('', t('wb.config.pickEffort'))] : []),
+      ...choices.map(item => option(item)),
+    ];
+    effort.replaceChildren(...options);
+    effort.value = current;
+    effortField.hidden = Boolean(customSelected() || hiddenNoEffort || value === NO_MODEL_EFFORT);
+    effort.disabled = model.disabled || !selected || hiddenNoEffort;
   };
-  setEffort(draft.effort ?? start?.effort ?? '');
+  setEffort(followGlobal ? defaultEffort : (draft.effort ?? (start?.model ? start.effort : defaultEffort)));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
@@ -314,16 +359,29 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const customChanged = () => validSelections() && (!savedSelections || selections.some((id, index) => id !== savedSelections[index]));
 
   const changes = () => {
+    if (followGlobal) {
+      return savedFollowGlobal ? [] : [{ kind: 'runtime', value: 'inherit' }];
+    }
     const edits = [];
     const selected = modelId();
-    if (runtime.value !== savedRuntime) edits.push({ kind: 'runtime', value: runtime.value });
+    const savedDisplayRuntime = savedRuntimeOverride ?? resolved;
+    const runtimeChanged = target !== savedDisplayRuntime;
+    let modelEdit = null;
     if (!model.disabled && customSelected()) {
-      if (customChanged()) edits.push({ kind: 'model', runtime: target,
-        model: { id: editor.id, selections: [...selections] }, effort: editor.effort });
-    } else if (!model.disabled && (selected !== start.model || (selected && effortValue() !== start.effort))) {
-      edits.push(selected ? { kind: 'model', runtime: target, model: selected, effort: effortValue() }
-        : { kind: 'model', runtime: target, reset: true });
+      if (savedFollowGlobal || runtimeChanged || customChanged()) {
+        modelEdit = { kind: 'model', runtime: target,
+          model: { id: editor.id, selections: [...selections] }, effort: editor.effort };
+      }
+    } else if (!model.disabled && selected) {
+      if (savedFollowGlobal || runtimeChanged || selected !== start?.model || effortValue() !== start?.effort) {
+        modelEdit = { kind: 'model', runtime: target, model: selected, effort: effortValue() };
+      }
     }
+    // When no runtime override exists yet, setSessionModelConfig pins the runtime
+    // atomically in the same transaction; emit a separate runtime edit only when
+    // switching from an existing runtime override or when no model edit applies.
+    if ((savedFollowGlobal || runtimeChanged) && (savedRuntimeOverride || !modelEdit)) edits.push({ kind: 'runtime', value: target });
+    if (modelEdit) edits.push(modelEdit);
     // Save the setting that can restart the group last. A model for an inactive
     // engine is staged first, while an engine preference with the same effective
     // engine can be saved before updating that engine's model.
@@ -335,13 +393,32 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const edits = changes();
     save.disabled = locked || blocked || edits.length === 0 || !edits.every(validConfigChange);
   };
-  const rememberPair = () => { Object.assign(state.draft, { modelRuntime: target, model: modelId(), effort: effortValue() }); };
+  const rememberPair = () => {
+    Object.assign(state.draft, { followGlobal, runtime: target, modelRuntime: target, model: modelId(), effort: effortValue() });
+  };
+  const leaveFollowGlobal = () => {
+    if (!followGlobal) return;
+    followGlobal = false;
+    followCheckbox.checked = false;
+  };
+  followCheckbox.addEventListener('change', () => {
+    if (followCheckbox.checked) {
+      controller.closeCustom();
+      state.draft = { followGlobal: true };
+      controller.redraw();
+      return;
+    }
+    followGlobal = false;
+    rememberPair();
+    syncSave();
+  });
   runtime.addEventListener('change', () => {
     controller.closeCustom();
-    state.draft = { runtime: runtime.value };
+    state.draft = { followGlobal: false, runtime: runtime.value };
     controller.redraw();
   });
   model.addEventListener(manualModel ? 'input' : 'change', () => {
+    leaveFollowGlobal();
     const selected = modelId();
     const saved = selected === start?.model ? visibleEffort(start.effort) ?? '' : '';
     setEffort(effortAfterModelChange(selected ? effortChoices(meta, selected) : [], effort.value, saved));
@@ -354,7 +431,11 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       syncSave();
     }
   });
-  effort.addEventListener('change', () => { rememberPair(); syncSave(); });
+  effort.addEventListener('change', () => {
+    leaveFollowGlobal();
+    rememberPair();
+    syncSave();
+  });
   syncSave();
   save.addEventListener('click', () => { if (!save.disabled) void onSave(changes()); });
   const cancel = element(document, 'button', t('wb.cancel'), 'wb-btn wb-btn-sm');
@@ -369,7 +450,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   modelRow.append(field(modelLabel, model), effortField);
   const actions = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-actions');
   actions.append(save, cancel);
-  form.append(engineRow);
+  form.append(followLabelEl, engineRow);
   if (blocked) {
     const prefix = ['zylos', 'group', 'runtime', 'set', '--group'];
     const command = [...prefix, controller.key, '--runtime', runtime.value];
@@ -416,7 +497,9 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       custom.roles.forEach(({ label, models }, index) => {
         form.append(renderModelRole({ document, t, select, field, label, models, variantId: selections[index],
           disabled: model.disabled, onChange(id) {
+            leaveFollowGlobal();
             selections[index] = id;
+            state.draft.followGlobal = false;
             state.draft.selections = [...selections];
             syncSave();
           } }));
