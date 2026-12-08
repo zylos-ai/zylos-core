@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 
 const maxPerSource = 100;
@@ -9,7 +9,11 @@ export async function atomicJson(file, value) {
     await writeFile(temporary, JSON.stringify(value) + '\n', { mode: 0o600, flag: 'wx' });
     await rename(temporary, file);
   } finally {
-    await rm(temporary, { force: true });
+    try {
+      await unlink(temporary);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
 }
 
