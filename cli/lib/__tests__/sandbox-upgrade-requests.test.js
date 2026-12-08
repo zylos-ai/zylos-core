@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
 import { createComponentUpgrades } from '../sandbox/component-upgrades.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
+import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 
 const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
-function fixture(t, { before = '', after = before, install, now, notify } = {}) {
+function fixture(t, { before = '', after = before, install, now, notify, transaction } = {}) {
   const root = fs.mkdtempSync('/tmp/zu-');
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -31,7 +32,7 @@ function fixture(t, { before = '', after = before, install, now, notify } = {}) 
     publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
   };
   function saveProfile(changes) {
-    fs.writeFileSync(path.join(profileDirectory, name + '.json'), JSON.stringify({ ...profile, ...changes }));
+    fs.writeFileSync(path.join(profileDirectory, name + '.json'), JSON.stringify({ ...profile, ...changes }), { mode: 0o600 });
   }
   saveProfile();
   const effects = { installs: 0, commits: 0 };
@@ -52,6 +53,7 @@ function fixture(t, { before = '', after = before, install, now, notify } = {}) 
       return install?.({ ...input, saveProfile, registry });
     },
     commit: async (root, name, args) => {
+      if (transaction) return commitComponentUpgrade(root, name, args, transaction);
       withComponentAdmission(root, name, args.checkEligibility);
       effects.commits += 1;
       effects.postUpgrade = args.postUpgrade;
@@ -59,10 +61,11 @@ function fixture(t, { before = '', after = before, install, now, notify } = {}) 
     },
   });
   const status = async phase => {
-    for (let i = 0; i < 100; i += 1) {
+    const deadline = performance.now() + 2000;
+    while (performance.now() < deadline) {
       const state = jobs.status(name);
       if (state.phase === phase) return state;
-      await setImmediate();
+      await delay(5);
     }
     assert.fail(JSON.stringify(jobs.status(name)));
   };
@@ -141,3 +144,44 @@ test('an expired owner approval cannot start npm install', async t => {
   assert.equal(jobs.status(name).phase, 'expired');
   assert.equal(effects.installs, 0);
 });
+
+test('an approved upgrade starts a newly declared service on a component that had none', async t => {
+  const events = [];
+  const { jobs, status } = fixture(t, {
+    after: 'lifecycle:\n  service:\n    name: zylos-channel\n    entry: upgrade.js\n',
+    transaction: {
+      findService: async () => null,
+      stopService: async (_root, previous) => assert.equal(previous, null),
+      drain: async () => {},
+      spawnRun: (_root, transaction, _id, entry) => {
+        assert.equal(transaction.phase, 'probing');
+        assert.equal(entry, 'upgrade.js');
+        return {};
+      },
+      probe: async () => { events.push('probed'); },
+      startService: async (_root, service) => { events.push(service); },
+    },
+  });
+  jobs.request(name, { automatic: true });
+  const { opId } = await status('awaiting_approval');
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(events, ['probed', 'zylos-channel']);
+});
+
+const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';
+
+for (const [description, before, after, reasons] of [
+  ['unchanged', beforeSend, beforeSend, ['script_hooks']],
+  ['added', '', beforeSend, ['declarations_changed', 'script_hooks']],
+  ['changed', beforeSend, beforeSend.replace('1000', '2000'), ['declarations_changed', 'script_hooks']],
+  ['removed', beforeSend, '', ['declarations_changed']],
+]) {
+  test('owner approval precedes npm install when a BeforeSend hook is ' + description, async t => {
+    const { jobs, status, effects } = fixture(t, { before, after });
+    jobs.request(name, { automatic: true });
+    const pending = await status('awaiting_approval');
+    assert.deepEqual(pending.approval.reasons, reasons);
+    assert.equal(effects.installs, 0);
+  });
+}

@@ -109,12 +109,14 @@ function upgradePlan(root, name, installed, staged, current) {
   const next = scriptHashes(staged, afterLifecycle.hooks ?? {});
   const declarationChanged = !isDeepStrictEqual(beforeLifecycle, afterLifecycle) ||
     !isDeepStrictEqual(before.hooks, after.hooks) || !isDeepStrictEqual(before.sandbox?.hooks, after.sandbox?.hooks) ||
+    !isDeepStrictEqual(before.c4, after.c4) ||
     !isDeepStrictEqual(before.http_routes, after.http_routes) || !isDeepStrictEqual(before.bin, after.bin);
   const { profile, grants } = targetPermissions(root, name, installed, staged, beforeSkill, afterSkill, current);
   const reasons = [];
   if (Object.values(grants).some(values => values.length)) reasons.push('permissions_added');
   if (declarationChanged || !isDeepStrictEqual(previous, next)) reasons.push('declarations_changed');
-  if (hasScriptHook(after.hooks) || hasScriptHook(after.sandbox?.hooks)) reasons.push('script_hooks');
+  if (hasScriptHook(after.hooks) || hasScriptHook(after.sandbox?.hooks) ||
+      Object.hasOwn(after.c4 ?? {}, 'before_send')) reasons.push('script_hooks');
   const service = afterLifecycle.service;
   if (service?.entry) scriptPath(staged, service.entry);
   return {
@@ -122,7 +124,7 @@ function upgradePlan(root, name, installed, staged, current) {
     postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
     serviceScript: service?.entry, serviceName: service?.name,
     previousServiceName: beforeLifecycle.service?.entry ?
-      (beforeLifecycle.service.name || 'zylos-' + name) : undefined,
+      (beforeLifecycle.service.name || 'zylos-' + name) : null,
   };
 }
 

@@ -24,7 +24,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(staged, 'version'), 'new');
   fs.writeFileSync(path.join(data, 'value'), 'original data');
   const profile = { ...previewComponentProfile(root, name, live).profile, enabled: true, autoUpgrade: true };
-  fs.writeFileSync(path.join(profiles, name + '.json'), JSON.stringify(profile));
+  fs.writeFileSync(path.join(profiles, name + '.json'), JSON.stringify(profile), { mode: 0o600 });
   const options = { opId, stagingDir: staged, targetProfile: profile, checkEligibility() {} };
   const events = [];
   const deps = {
