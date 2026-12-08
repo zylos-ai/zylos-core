@@ -73,3 +73,31 @@ test('setSessionModelConfig pins runtime atomically from inherit and resetSessio
   assert.equal(restartChecks, 3);
   assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'claude' }), { runtime: 'claude', mode: 'default' });
 });
+
+test('markGroupStart model-only config pins runtime and dual-table writes roll back on second-statement failure', t => {
+  const { store, db } = peerFixture(t, { readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }) });
+
+  // applyStart via markGroupStart with model-only config pins runtime atomically.
+  const marked = store.markGroupStart(group, {
+    requestId: 'req-pin-1',
+    config: { requestedRuntime: undefined, selectedRuntime: 'claude', model: 'opus', effort: 'high' },
+  });
+  assert.equal(marked.marked, true);
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'override', runtime: 'claude' });
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'claude' }), { runtime: 'claude', mode: 'override', model: 'opus', effort: 'high' });
+
+  // Inject failure on second SQL statement in resetSessionRuntimeConfig -> both tables roll back.
+  db.exec("CREATE TEMP TRIGGER fail_model_delete BEFORE DELETE ON group_model_overrides BEGIN SELECT RAISE(ABORT, 'injected_delete_fail'); END;");
+  assert.throws(() => store.resetSessionRuntimeConfig({ sessionGroup: group }), { code: 'CONFIG_STORE_FAILED' });
+  db.exec('DROP TRIGGER temp.fail_model_delete;');
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'override', runtime: 'claude' });
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'claude' }), { runtime: 'claude', mode: 'override', model: 'opus', effort: 'high' });
+
+  // Clear cleanly, then inject failure on second SQL statement in setSessionModelConfig -> both tables roll back.
+  store.resetSessionRuntimeConfig({ sessionGroup: group });
+  db.exec("CREATE TEMP TRIGGER fail_model_insert BEFORE INSERT ON group_model_overrides BEGIN SELECT RAISE(ABORT, 'injected_insert_fail'); END;");
+  assert.throws(() => store.setSessionModelConfig(pair('codex', 'm1', 'high')), { code: 'CONFIG_STORE_FAILED' });
+  db.exec('DROP TRIGGER temp.fail_model_insert;');
+  assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'inherit' });
+  assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'codex' }), { runtime: 'codex', mode: 'default' });
+});

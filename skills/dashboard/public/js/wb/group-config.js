@@ -101,6 +101,12 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     }
     return value;
   }
+  async function refreshDetail() {
+    try {
+      const detail = await request(groupDetailPath(key, 'config'));
+      if (active() && detail?.config) state.value = detail.config;
+    } catch { /* Keep rememberWrite baseline if canonical readback fails. */ }
+  }
   return {
     key, state, load, loadMeta, loadThreshold, loadCustom, redraw: publish,
     closeCustom() { state.custom = null; },
@@ -122,6 +128,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
       state.result = '';
       state.restartResult = '';
       publish();
+      let needsRefresh = false;
       try {
         let last;
         for (const change of changes) {
@@ -140,6 +147,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
           const unknown = result?.unknown === true || typeof result?.ok !== 'boolean';
           if (unknown) {
             // Check the saved settings once after a lost reply, with no second write.
+            needsRefresh = false;
             try { await load(); } catch { /* Keep the previously confirmed settings visible. */ }
             if (active()) state.error = t('wb.config.saveUncertain', { setting });
             return;
@@ -153,6 +161,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
           if (data.restart) state.restartResult = restartText(data.restart, t);
           last = { data, kind: change.kind };
           rememberWrite(state, change, result);
+          needsRefresh = true;
           state.result = t(change.kind === 'model' ? 'wb.config.modelSaved'
             : change.value === 'inherit' ? 'wb.config.followGlobalSaved' : 'wb.config.runtimeSaved');
           // If the effective engine changed elsewhere, Core may report a
@@ -166,6 +175,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
         state.result = saved;
         if (!state.restartResult) state.result += ' · ' + runningText(last.data, last.kind, t);
       } finally {
+        if (needsRefresh && active()) await refreshDetail();
         if (active()) { state.busy = false; publish(); }
       }
     },
@@ -184,7 +194,14 @@ function rememberWrite(state, change, result) {
     if (state.value?.model?.data) {
       state.value.model = {
         ...state.value.model,
-        data: { ...state.value.model.data, runtime: resolvedRuntime, desired: { runtime: resolvedRuntime, mode: 'default' } },
+        data: {
+          runtime: resolvedRuntime,
+          desired: { runtime: resolvedRuntime, mode: 'default' },
+          ...(result.data?.resolved ? { resolved: result.data.resolved } : {}),
+          ...(result.data?.running !== undefined ? { running: result.data.running } : {}),
+          ...(result.data?.sessionMode !== undefined ? { sessionMode: result.data.sessionMode } : {}),
+          ...(result.data?.sessionGroup !== undefined ? { sessionGroup: result.data.sessionGroup } : {}),
+        },
       };
     }
     if (Array.isArray(state.value.modelOverrides)) state.value.modelOverrides = [];
@@ -295,10 +312,17 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const manualModel = start != null && supportsModelOverride && meta != null &&
     !meta.combined_model_effort && !meta.catalog_error && !meta.models?.length;
   const editor = meta?.session_model;
-  const defaultModel = typeof meta?.current_model === 'string' && meta.current_model.trim() ? meta.current_model.trim() : '';
-  const defaultEffort = visibleEffort(meta?.current_effort) ?? '';
-  const allowCustomDefault = Boolean(defaultModel && meta && !meta.catalog_error && !meta.catalog_strict && !meta.combined_model_effort);
-  const modelValue = followGlobal ? defaultModel : (draft.model ?? (start?.model || defaultModel));
+  const globalCustom = editor?.current?.id ? editor.current : null;
+  const defaultModel = globalCustom?.id ?? (typeof meta?.current_model === 'string' && meta.current_model.trim() ? meta.current_model.trim() : '');
+  const defaultEffort = globalCustom ? editor.effort
+    : defaultModel && modelEfforts(meta, defaultModel)?.length === 0 ? NO_MODEL_EFFORT
+    : (visibleEffort(meta?.current_effort) ?? '');
+  const defaultSelections = globalCustom ? [...globalCustom.selections] : null;
+  const baselineModel = start?.model || defaultModel;
+  const baselineEffort = start?.model ? (start.effort ?? '') : defaultEffort;
+  const baselineSelections = start?.custom?.selections ?? (start?.model ? null : defaultSelections);
+  const allowCustomDefault = Boolean(defaultModel && defaultModel !== editor?.id && meta && !meta.catalog_error && !meta.catalog_strict && !meta.combined_model_effort);
+  const modelValue = followGlobal ? defaultModel : (draft.model ?? baselineModel);
   const choicesList = modelChoices(!supportsModelOverride ? null : meta, modelValue === editor?.id ? null : modelValue);
   if (supportsModelOverride && !manualModel && allowCustomDefault && !choicesList.some(item => item.value === defaultModel)) {
     choicesList.unshift({ value: defaultModel, label: defaultModel });
@@ -337,7 +361,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     effortField.hidden = Boolean(customSelected() || hiddenNoEffort || value === NO_MODEL_EFFORT);
     effort.disabled = model.disabled || !selected || hiddenNoEffort;
   };
-  setEffort(followGlobal ? defaultEffort : (draft.effort ?? (start?.model ? start.effort : defaultEffort)));
+  setEffort(followGlobal ? defaultEffort : (draft.effort ?? baselineEffort));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
@@ -352,11 +376,12 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
 
   const custom = state.custom?.runtime === target ? state.custom : null;
   const savedSelections = start?.custom?.selections;
-  const selections = [...(draft.selections ?? savedSelections ?? ['', ''])];
+  const rawSelections = draft.selections ?? baselineSelections ?? ['', ''];
+  const selections = custom?.roles ? custom.roles.map((_, index) => rawSelections[index] ?? '') : [...rawSelections];
   if (customSelected() && !custom && !locked) void controller.loadCustom(target);
-  const validSelections = () => custom?.roles?.every(({ models }, index) =>
+  const validSelections = () => Boolean(custom?.roles?.length) && custom.roles.every(({ models }, index) =>
     !selections[index] || models.some(({ variants }) => variants.some(({ id }) => id === selections[index])));
-  const customChanged = () => validSelections() && (!savedSelections || selections.some((id, index) => id !== savedSelections[index]));
+  const customChanged = () => validSelections() && (!baselineSelections || selections.some((id, index) => id !== (baselineSelections[index] ?? '')));
 
   const changes = () => {
     if (followGlobal) {
@@ -366,16 +391,21 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const selected = modelId();
     const savedDisplayRuntime = savedRuntimeOverride ?? resolved;
     const runtimeChanged = target !== savedDisplayRuntime;
+    const mustPinModel = supportsModelOverride && (savedFollowGlobal || (runtimeChanged && !start?.model));
     let modelEdit = null;
-    if (!model.disabled && customSelected()) {
-      if (savedFollowGlobal || runtimeChanged || customChanged()) {
-        modelEdit = { kind: 'model', runtime: target,
-          model: { id: editor.id, selections: [...selections] }, effort: editor.effort };
-      }
-    } else if (!model.disabled && selected) {
-      if (savedFollowGlobal || runtimeChanged || selected !== start?.model || effortValue() !== start?.effort) {
+    if (supportsModelOverride) {
+      if (model.disabled) return [];
+      if (customSelected()) {
+        if (!validSelections()) return [];
+        if (mustPinModel || customChanged()) {
+          modelEdit = { kind: 'model', runtime: target,
+            model: { id: editor.id, selections: [...selections] }, effort: editor.effort };
+        }
+      } else if (mustPinModel || selected !== baselineModel || effortValue() !== baselineEffort) {
+        if (!selected || !effortValue()) return [];
         modelEdit = { kind: 'model', runtime: target, model: selected, effort: effortValue() };
       }
+      if (mustPinModel && !modelEdit) return [];
     }
     // When no runtime override exists yet, setSessionModelConfig pins the runtime
     // atomically in the same transaction; emit a separate runtime edit only when
@@ -499,7 +529,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
           disabled: model.disabled, onChange(id) {
             leaveFollowGlobal();
             selections[index] = id;
-            state.draft.followGlobal = false;
+            rememberPair();
             state.draft.selections = [...selections];
             syncSave();
           } }));

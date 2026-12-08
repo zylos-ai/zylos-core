@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 
-const { renderGroupConfig } = await import('../public/js/wb/group-config.js');
+const { createGroupConfig, renderGroupConfig } = await import('../public/js/wb/group-config.js');
 
 function createFixture({
   runtime = 'agy',
@@ -221,4 +221,139 @@ test('non-strict custom default model is selectable and explicit empty-effort mo
   const haikuEffort = haiku.findSelect('wb.term.effort');
   assert.equal(haikuEffort.disabled, true);
   assert.equal(haikuEffort.parentNode.parentNode.hidden, true);
+});
+
+test('engine switch waits for target model catalog, runtime-only override avoids unsolicited save, and custom editor enforces validSelections', () => {
+  // 1. Switching from Follow global default to another supported engine while its meta is loading or failed keeps Save disabled.
+  const loading = createFixture({ runtime: 'claude', defaultRuntime: 'claude', savedRuntimeMode: 'inherit' });
+  const rtSelect = loading.findSelect('wb.term.runtime');
+  rtSelect.value = 'codex';
+  rtSelect.dispatch('change');
+  assert.equal(loading.findCheckbox().checked, false);
+  assert.equal(loading.findButton('wb.config.save').disabled, true);
+
+  loading.state.meta.codex = { models: [], catalog_error: { code: 'command_failed' } };
+  loading.render();
+  assert.equal(loading.findButton('wb.config.save').disabled, true);
+
+  // 2. Opening a saved runtime-only override after meta loads does not enable Save without a user edit.
+  const legacyRtOnly = createFixture({
+    runtime: 'claude',
+    defaultRuntime: 'claude',
+    savedRuntimeMode: 'override',
+    savedRuntime: 'claude',
+    savedModel: '',
+    savedEffort: '',
+    metaOverrides: {
+      combined_model_effort: false,
+      current_model: 'sonnet',
+      current_effort: 'medium',
+      models: [{ id: 'sonnet', display_name: 'Sonnet' }],
+      efforts_by_model: { sonnet: ['low', 'medium', 'high'] },
+    },
+  });
+  assert.equal(legacyRtOnly.findCheckbox().checked, false);
+  assert.equal(legacyRtOnly.findButton('wb.config.save').disabled, true);
+  const legacyEffort = legacyRtOnly.findSelect('wb.term.effort');
+  legacyEffort.value = 'high';
+  legacyEffort.dispatch('change');
+  assert.equal(legacyRtOnly.findButton('wb.config.save').disabled, false);
+
+  // 3. Global custom Orchestrator uses session_model.current and gates Save on validSelections().
+  const customEditor = createFixture({
+    runtime: 'agy',
+    defaultRuntime: 'agy',
+    savedRuntimeMode: 'inherit',
+    metaOverrides: {
+      current_model: 'raw-unstructured',
+      current_effort: 'not_applicable',
+      session_model: {
+        id: 'orchestrator-custom',
+        label: 'wb.config.customOrchestrator',
+        effort: 'not_applicable',
+        current: { id: 'orchestrator-custom', selections: ['planner-1', ''] },
+      },
+    },
+  });
+  assert.equal(customEditor.findSelect('wb.config.model').value, 'orchestrator-custom');
+  // Unchecking Follow global while custom roles are still loading keeps Save disabled.
+  const cb = customEditor.findCheckbox();
+  cb.checked = false;
+  cb.dispatch('change');
+  assert.equal(customEditor.findButton('wb.config.save').disabled, true);
+
+  // Once custom roles load and validate, Save enables and submits the nonempty global selections.
+  customEditor.state.custom = {
+    runtime: 'agy',
+    roles: [
+      { label: 'Planner', models: [{ variants: [{ id: 'planner-1', label: 'Planner 1' }] }] },
+      { label: 'Executor', models: [{ variants: [{ id: 'exec-1', label: 'Exec 1' }] }] },
+    ],
+  };
+  customEditor.render();
+  assert.equal(customEditor.findButton('wb.config.save').disabled, false);
+  customEditor.findButton('wb.config.save').dispatch('click');
+  assert.deepEqual(customEditor.saved, [[
+    { kind: 'model', runtime: 'agy', model: { id: 'orchestrator-custom', selections: ['planner-1', ''] }, effort: 'not_applicable' },
+  ]]);
+});
+
+test('createGroupConfig.save refreshes canonical detail on model save, unified reset, and partial save', async () => {
+  const calls = [];
+  let serverConfig = {
+    runtime: { ok: true, data: { desired: { mode: 'inherit' }, resolved: { runtime: 'claude' }, running: { status: 'applied' } } },
+    model: { ok: true, data: { runtime: 'claude', desired: { runtime: 'claude', mode: 'default' }, resolved: { runtime: 'claude', model: 'sonnet', effort: 'medium' }, running: { status: 'applied' } } },
+    modelOverrides: [],
+  };
+  const request = async (path, options = {}) => {
+    calls.push({ path, method: options.method ?? 'GET', body: options.body ? JSON.parse(options.body) : null });
+    if ((options.method ?? 'GET') === 'GET') return { config: structuredClone(serverConfig) };
+    const body = JSON.parse(options.body);
+    if (body.kind === 'model' && body.model === 'fail-second') {
+      return { ok: false, error: { code: 'MODEL_CONFIG_INVALID', message: 'bad model' } };
+    }
+    if (body.kind === 'model') {
+      serverConfig = {
+        runtime: { ok: true, data: { desired: { mode: 'override', runtime: body.runtime }, resolved: { runtime: body.runtime, model: body.model, effort: body.effort }, running: { status: 'pending' } } },
+        model: { ok: true, data: { runtime: body.runtime, desired: { runtime: body.runtime, mode: 'override', model: body.model, effort: body.effort }, resolved: { runtime: body.runtime, model: body.model, effort: body.effort }, running: { status: 'pending' } } },
+        modelOverrides: [{ runtime: body.runtime, model: body.model, effort: body.effort }],
+      };
+      return { ok: true, data: serverConfig.model.data };
+    }
+    if (body.kind === 'runtime' && body.value === 'inherit') {
+      serverConfig = {
+        runtime: { ok: true, data: { desired: { mode: 'inherit' }, resolved: { runtime: 'claude', model: 'sonnet', effort: 'medium' }, running: { status: 'pending' } } },
+        model: { ok: true, data: { runtime: 'claude', desired: { runtime: 'claude', mode: 'default' }, resolved: { runtime: 'claude', model: 'sonnet', effort: 'medium' }, running: { status: 'pending' } } },
+        modelOverrides: [],
+      };
+      return { ok: true, data: serverConfig.runtime.data };
+    }
+    serverConfig.runtime = { ok: true, data: { desired: { mode: 'override', runtime: body.value }, resolved: { runtime: body.value }, running: { status: 'pending' } } };
+    return { ok: true, data: serverConfig.runtime.data };
+  };
+
+  const controller = createGroupConfig({ key: 'chat:1', request });
+  await controller.load();
+
+  // Model save from follow-global pins runtime and refreshes canonical detail.
+  await controller.save([{ kind: 'model', runtime: 'codex', model: 'gpt-5', effort: 'high' }]);
+  assert.equal(controller.state.error, null);
+  assert.deepEqual(controller.state.value.runtime.data.desired, { mode: 'override', runtime: 'codex' });
+  assert.deepEqual(controller.state.value.modelOverrides, [{ runtime: 'codex', model: 'gpt-5', effort: 'high' }]);
+
+  // Unified reset clears both tables and updates model resolved/running from canonical detail.
+  await controller.save([{ kind: 'runtime', value: 'inherit' }]);
+  assert.equal(controller.state.error, null);
+  assert.deepEqual(controller.state.value.runtime.data.desired, { mode: 'inherit' });
+  assert.deepEqual(controller.state.value.model.data.desired, { runtime: 'claude', mode: 'default' });
+  assert.deepEqual(controller.state.value.model.data.resolved, { runtime: 'claude', model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(controller.state.value.modelOverrides, []);
+
+  // Partial save (1st write succeeds, 2nd fails) keeps error and refreshes canonical detail for 1st write.
+  await controller.save([
+    { kind: 'runtime', value: 'codex' },
+    { kind: 'model', runtime: 'codex', model: 'fail-second', effort: 'high' },
+  ]);
+  assert.ok(controller.state.error);
+  assert.deepEqual(controller.state.value.runtime.data.desired, { mode: 'override', runtime: 'codex' });
 });
