@@ -189,7 +189,10 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
     source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' },
   });
   assert.equal(decision('/api/groups/telegram%3Agroup/usage').reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
-  assert.equal(decision('/api/stream?chat=private').target, 'GET /api/stream');
+  const streamWithChat = decision('/api/stream?chat=private');
+  assert.equal(streamWithChat.target, 'GET /api/stream');
+  assert.equal(streamWithChat.grant, undefined);
+  assert.equal(streamWithChat.reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
   for (const route of ['/api/groups/openmax:group/messages', '/api/keys', '/api/groups/openmax%2Fprivate']) {
     assert.equal(decision(route).grant, undefined);
   }
