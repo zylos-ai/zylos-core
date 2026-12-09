@@ -57,7 +57,6 @@ function matchRoute(method, pathname) {
 }
 
 const FAILURES = {
-  sandbox_core_unavailable: 'This Core version does not include the component sandbox.',
   components_unreadable: 'Could not read the installed components.',
   UPGRADE_IN_PROGRESS: 'The component is being upgraded.',
   profile_unreadable: 'The saved sandbox profile could not be read.',
@@ -76,11 +75,11 @@ function fail(res, status, code, extra = {}) {
 }
 
 /**
- * Dependencies of the sandbox routes. `validateCoreProfile(profile, name)` is Core's validateComponentProfile and
- * throws { code: 'sandbox_core_unavailable' } when this Core has none; `probe()` runs Core's support probe the same way;
- * `gateway` is createGatewayClient(); `restartService(name)` restarts one PM2 service. All are replaceable in tests.
+ * Dependencies of the sandbox routes. Core provides profile validation, the support probe, and gateway lifecycle
+ * operations. The gateway client manages socket requests, and `restartService(name)` restarts one PM2 service.
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
+  gatewayNeeded, ensureGateway, stopGatewayIfIdle,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -130,11 +129,25 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
     try { await validateCoreProfile(profile, name); }
     catch (error) {
-      if (error?.code === 'sandbox_core_unavailable') { fail(res, 503, 'sandbox_core_unavailable'); return null; }
       sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null } });
       return null;
     }
     return profile;
+  }
+
+  async function reloadGateway(source, enabled) {
+    try {
+      const needed = await gatewayNeeded();
+      if (enabled === true || (enabled === undefined && needed)) {
+        await ensureGateway();
+      } else if (!needed && !await gateway.healthy()) {
+        return { ok: true };
+      }
+      return await gateway.reload(source);
+    } catch {
+      log('[sandbox] could not prepare or reload the sandbox gateway');
+      return { ok: false, reason: 'GATEWAY_RELOAD_TIMEOUT' };
+    }
   }
 
   // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
@@ -147,7 +160,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
     const changes = profileChanges(before ?? defaultProfile(name), profile);
     const effect = changes.boundary.length ? 'restart_required' : 'immediate';
-    const reloaded = await gateway.reload(`component:${name}`);
+    const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
     const payload = { profile, changes, effect, isolation: isolation(name, profile), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
@@ -184,10 +197,6 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     let result;
     try { result = await probe(); }
     catch (error) {
-      if (error?.code === 'sandbox_core_unavailable') {
-        sendJson(res, 200, { status: 'unavailable', code: 'CORE_UNAVAILABLE', repair: null, checkedAt: now().toISOString() });
-        return;
-      }
       log(`[sandbox] probe_failed: ${error?.message ?? error}`);
       fail(res, 502, 'probe_failed');
       return;
@@ -231,7 +240,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         if (!name || !validIdentifier(name) || !Object.hasOwn(registry, name)) { sendJson(res, 400, { error: 'invalid_request' }); return true; }
         source = input.source;
       }
-      const reloaded = await gateway.reload(source);
+      const reloaded = await reloadGateway(source);
       if (reloaded.ok) sendJson(res, 200, { ok: true });
       else if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') fail(res, 409, 'UPGRADE_IN_PROGRESS');
       else sendJson(res, 503, { error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason], reason: reloaded.reason,
@@ -340,6 +349,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
     const saved = savedProfile(res, name);
     if (!saved) return true;
+    if (!saved.profile?.enabled) {
+      try { await stopGatewayIfIdle(); }
+      catch { log('[sandbox] could not reclaim the idle sandbox gateway'); }
+    }
     sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
     return true;
   };

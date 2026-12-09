@@ -1,12 +1,8 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GATEWAY_SERVICE } from './gateway.js';
 
-// Core's sandbox modules (cli/lib/sandbox/) and PM2, as the sandbox routes use them. A Core without the sandbox
-// modules answers { code: 'sandbox_core_unavailable' } instead of failing at startup.
-
-const unavailable = () => Object.assign(new Error('This Core has no component sandbox'), { code: 'sandbox_core_unavailable' });
+// Load sandbox modules from the Core package that ships this Dashboard.
 
 // The probe runs bwrap synchronously for up to 5 seconds, so it runs in a child process, not in the server.
 const PROBE_SCRIPT = `
@@ -17,20 +13,13 @@ process.stdout.write(JSON.stringify(probeSandboxSupport()));
 
 export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   const module = name => path.join(coreDirectory(), 'sandbox', name);
-  let profileModule = null;
-
   async function validateCoreProfile(profile, name) {
-    const file = module('profile.js');
-    if (!fs.existsSync(file)) throw unavailable();
-    profileModule ??= import(pathToFileURL(file).href).catch(error => { profileModule = null; throw error; });
-    const { validateComponentProfile } = await profileModule;
-    if (typeof validateComponentProfile !== 'function') throw unavailable();
+    const { validateComponentProfile } = await import(pathToFileURL(module('profile.js')).href);
     validateComponentProfile(profile, { root: zylosDir, name });
   }
 
   async function probe() {
     const file = module('probe.js');
-    if (!fs.existsSync(file)) throw unavailable();
     const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', PROBE_SCRIPT, file],
       { timeout: 15000, maxBuffer: 256 * 1024 });
     return JSON.parse(String(stdout));
@@ -38,10 +27,6 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
 
   async function withAdmission(name, operation) {
     const file = module('admission.js');
-    if (!fs.existsSync(file)) {
-      // Older Core versions had no transaction coordinator.
-      return operation?.();
-    }
     const { assertComponentAdmission, withComponentAdmission } = await import(pathToFileURL(file).href);
     assertComponentAdmission(zylosDir, name);
     if (!operation) return;
@@ -55,6 +40,8 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {
+  const gatewayLifecycle = () => import(pathToFileURL(path.join(coreDirectory(), 'sandbox', 'gateway-lifecycle.js')).href);
+
   return {
     async gatewayStatus() {
       const { stdout } = await execute('pm2', ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
@@ -62,7 +49,22 @@ export function createPm2Control({ execute, zylosDir, coreDirectory }) {
       if (!Array.isArray(processes)) throw new Error('pm2 jlist did not return a list');
       return processes.find(item => item?.name === GATEWAY_SERVICE)?.pm2_env?.status ?? null;
     },
-    restartGateway: () => execute('pm2', ['restart', GATEWAY_SERVICE], { timeout: 30000 }),
+    async gatewayNeeded() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle.sandboxGatewayNeeded(zylosDir);
+    },
+    async ensureGateway() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle.ensureSandboxGateway(zylosDir);
+    },
+    async stopGatewayIfIdle() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle.stopSandboxGatewayIfIdle(zylosDir);
+    },
+    async restartGateway() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle.ensureSandboxGateway(zylosDir, { restart: true });
+    },
     restartService: name => execute(process.execPath, ['--input-type=module', '-e', `
       import { pathToFileURL } from 'node:url';
       const { restartFromEcosystem } = await import(pathToFileURL(process.argv[1]).href);
