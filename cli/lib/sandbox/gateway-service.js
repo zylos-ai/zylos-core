@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse } from 'dotenv';
@@ -10,17 +11,23 @@ import { dashboardBackend } from './gateway-backends.js';
 
 import { c4HostRoutes } from './c4-host-routes.js';
 import { componentOwnsGroup } from './c4-group-scope.js';
-import { createComponentUpgrades, componentUpgradeAdmin } from './component-upgrades.js';
+import { createComponentUpgrades, componentUpgradeAdmin, notifyComponentUpgradeApproval } from './component-upgrades.js';
 import { sandboxGatewayNeeded } from './gateway-lifecycle.js';
 import { recoverComponentUpgrades } from './upgrade-transaction.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
+
+const execute = promisify(execFile);
 
 try {
   const settings = await readFile(path.join(ZYLOS_DIR, '.env'), 'utf8').then(parse).catch(error => {
     if (error.code === 'ENOENT') return {};
     throw error;
   });
-  const notify = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error });
+  const notify = preview => notifyComponentUpgradeApproval(preview, {
+    execute: (file, args) => execute(file, args, { env: systemSendEnvironment(), timeout: 30000 }),
+    notifyOwner: message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
+  });
   const upgrades = createComponentUpgrades(ZYLOS_DIR, { notify });
   const gateway = await startSandboxGateway({
     root: ZYLOS_DIR,
