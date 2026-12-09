@@ -9,6 +9,7 @@ import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { hashPassword } from '../src/lib/auth.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
+import { SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
 
@@ -26,7 +27,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   const previousRoot = process.env.ZYLOS_DIR;
   const timers = [], originalInterval = globalThis.setInterval;
   const streams = [];
-  let server, internal, engine;
+  let server, internal, engine, hub;
   t.after(async () => {
     if (previousRoot === undefined) delete process.env.ZYLOS_DIR;
     else process.env.ZYLOS_DIR = previousRoot;
@@ -50,6 +51,9 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     execFileSync: () => '1.0.0', execFile: () => assert.fail('CLI child forbidden') } });
   t.mock.module('../src/lib/state-engine.js', { namedExports: {
     StateEngine: class extends StateEngine { constructor(...args) { super(...args); engine = this; } },
+  } });
+  t.mock.module('../src/lib/sse.js', { namedExports: {
+    SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
   } });
   const snapshot = {
     readAt: Date.now(), listKnown: true, instance: { pool: { used: 2, capacity: 4 } },
@@ -93,15 +97,16 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(status, 403, route);
     assert.equal(body.error.code, code, route);
   };
-  // Collects SSE events until `count` arrived, plus any that follow within a short settle window.
-  const streamEvents = async (route, headers, count) => {
+  const streamEvents = async (route, headers, initialCount, onInitial) => {
     const res = await open(route, headers);
     streams.push(res);
     assert.equal(res.statusCode, 200, route);
     const events = [];
     let buffer = '';
-    let reached;
-    const enough = new Promise(resolve => { reached = resolve; });
+    let reached, reject;
+    const published = new Promise((resolve, fail) => { reached = resolve; reject = fail; });
+    const timeout = setTimeout(() => reject(new Error('stream publication timed out')), 3000);
+    res.once('error', reject);
     res.setEncoding('utf8');
     res.on('data', chunk => {
       buffer += chunk;
@@ -110,14 +115,20 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         const name = /^event: (.+)$/m.exec(frame)?.[1];
-        if (name) events.push({ name, data: JSON.parse(/^data: (.*)$/m.exec(frame)[1]) });
+        if (!name) continue;
+        const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1]);
+        events.push({ name, data });
+        if (events.length === initialCount) onInitial();
+        if (name === 'instance' && data.agent?.name === 'Updated fixture') reached();
       }
-      if (events.length >= count) reached();
     });
-    await enough;
-    await new Promise(resolve => setTimeout(resolve, 300));
-    res.destroy();
-    return events;
+    try {
+      await published;
+      return events;
+    } finally {
+      clearTimeout(timeout);
+      res.destroy();
+    }
   };
   const names = events => [...new Set(events.map(event => event.name))].sort();
   const assertInstanceView = data => {
@@ -152,16 +163,24 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(body.running.states.working, 1);
     assert.equal(body.running.states.idle, 1);
     assert.deepEqual(body.pool, { used: 2, capacity: 4 });
+    let initialClients = 0;
+    const onInitial = () => {
+      if (++initialClients !== 2) return;
+      const updated = { ...snapshot, rows: [snapshot.rows[0], { ...snapshot.rows[1], working: { on: false } }] };
+      hub.broadcast('groups', null, updated);
+      hub.broadcast('instance', { agent: { name: 'Updated fixture' } });
+    };
     const [instanceOnly, both] = await Promise.all([
-      streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 1),
-      streamEvents('/api/stream', trusted('instance.read,groups.counts,stream.read'), 2),
+      streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 1, onInitial),
+      streamEvents('/api/stream', trusted('instance.read,groups.counts,stream.read'), 2, onInitial),
     ]);
     assert.deepEqual(names(instanceOnly), ['instance']);
     assert.deepEqual(names(both), ['groups', 'instance']);
-    for (const event of [...instanceOnly, ...both]) {
-      if (event.name === 'instance') assertInstanceView(event.data);
-      else assert.deepEqual(event.data, body);
-    }
+    for (const event of [...instanceOnly, ...both].filter(event => event.name === 'instance')) assertInstanceView(event.data);
+    const groupEvents = both.filter(event => event.name === 'groups').map(event => event.data);
+    assert.deepEqual(groupEvents[0], body);
+    assert.deepEqual(groupEvents.at(-1), { ...body, running: { ...body.running,
+      states: { ...body.running.states, idle: 2, working: 0 } } });
   });
 
   await t.test('scheduled task history uses the same channel boundary as task detail', async () => {
