@@ -171,6 +171,8 @@ test('a queued upgrade approval sends the agent a summary and skips the owner fa
     assert.ok(prompt.includes(detail));
   }
   assert.match(prompt, /30 minutes/);
+  assert.match(prompt, /start the owner-facing message with the component name/i);
+  assert.match(prompt, /omit sandbox terminology/i);
   assert.ok(prompt.includes('zylos sandbox upgrade-status channel'));
   assert.ok(prompt.includes('zylos sandbox upgrade-approve channel upgrade-operation'));
   assert.doesNotMatch(prompt, /[a-f0-9]{64}|"binding"|"approval":/i);
@@ -186,9 +188,9 @@ for (const [outcome, execute] of [
     await notifyComponentUpgradeApproval(approvalPreview, { execute, notifyOwner });
     assert.equal(notifyOwner.mock.callCount(), 1);
     const [message] = notifyOwner.mock.calls[0].arguments;
-    assert.match(message, /沙箱组件 channel.*1\.0\.0 → 1\.0\.1.*额外权限/);
-    assert.match(message, /Sandbox component channel.*1\.0\.0 → 1\.0\.1.*additional permissions/);
-    assert.doesNotMatch(message, /zylos sandbox|upgrade-operation|[a-f0-9]{64}|[{}]/i);
+    assert.match(message, /^channel\b.*1\.0\.0 → 1\.0\.1.*额外权限/m);
+    assert.match(message, /^channel\b.*1\.0\.0 → 1\.0\.1.*additional permissions/m);
+    assert.doesNotMatch(message, /沙箱|sandbox|upgrade-operation|[a-f0-9]{64}|[{}]/i);
   });
 }
 
