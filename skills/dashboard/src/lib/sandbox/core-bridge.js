@@ -55,6 +55,16 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {
+  async function gatewayLifecycle() {
+    const file = path.join(coreDirectory(), 'sandbox', 'gateway-lifecycle.js');
+    if (!fs.existsSync(file)) return null;
+    const lifecycle = await import(pathToFileURL(file).href);
+    if (typeof lifecycle.sandboxGatewayNeeded !== 'function' ||
+        typeof lifecycle.ensureSandboxGateway !== 'function' ||
+        typeof lifecycle.stopSandboxGatewayIfIdle !== 'function') return null;
+    return lifecycle;
+  }
+
   return {
     async gatewayStatus() {
       const { stdout } = await execute('pm2', ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
@@ -62,7 +72,23 @@ export function createPm2Control({ execute, zylosDir, coreDirectory }) {
       if (!Array.isArray(processes)) throw new Error('pm2 jlist did not return a list');
       return processes.find(item => item?.name === GATEWAY_SERVICE)?.pm2_env?.status ?? null;
     },
-    restartGateway: () => execute('pm2', ['restart', GATEWAY_SERVICE], { timeout: 30000 }),
+    async gatewayNeeded() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle ? lifecycle.sandboxGatewayNeeded(zylosDir) : null;
+    },
+    async ensureGateway() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle?.ensureSandboxGateway(zylosDir);
+    },
+    async stopGatewayIfIdle() {
+      const lifecycle = await gatewayLifecycle();
+      return lifecycle?.stopSandboxGatewayIfIdle(zylosDir);
+    },
+    async restartGateway() {
+      const lifecycle = await gatewayLifecycle();
+      if (lifecycle) return lifecycle.ensureSandboxGateway(zylosDir, { restart: true });
+      return execute('pm2', ['restart', GATEWAY_SERVICE], { timeout: 30000 });
+    },
     restartService: name => execute(process.execPath, ['--input-type=module', '-e', `
       import { pathToFileURL } from 'node:url';
       const { restartFromEcosystem } = await import(pathToFileURL(process.argv[1]).href);

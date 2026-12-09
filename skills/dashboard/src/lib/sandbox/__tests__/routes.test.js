@@ -41,7 +41,7 @@ function response() {
  * real one with its socket request and PM2 status replaced; Core's validator, the probe and PM2 restarts are stubs.
  */
 function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { ok: true } }, pm2Status = async () => 'online',
-  coreValidate = () => {}, skill = { lifecycle: { service: { name: 'zylos-pages' } } } } = {}) {
+  coreValidate = () => {}, lifecycle = {}, gatewayHealthy = true, events = [], skill = { lifecycle: { service: { name: 'zylos-pages' } } } } = {}) {
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-routes-'));
   t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(zylosDir, '.zylos'));
@@ -65,7 +65,8 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   const gateway = createGatewayClient({
     socketPath: sandboxPaths(zylosDir).adminSocket,
     request: async (socketPath, { path: route, body }) => {
-      if (route === '/admin/health') return { kind: 'response', status: 200, body: { ok: true } };
+      if (route === '/admin/health') return { kind: 'response', status: gatewayHealthy ? 200 : 503 };
+      events.push('reload');
       calls.reload.push(body);
       return typeof gatewayAnswer === 'function' ? gatewayAnswer(body) : gatewayAnswer;
     },
@@ -77,7 +78,8 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     loadCore: async () => ({ parseSkillMd: () => ({ frontmatter: skill }) }),
     validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
-    restartService: async name => { calls.restarts.push(name); },
+    restartService: async name => { calls.restarts.push(name); events.push('restart'); },
+    ...lifecycle,
     liveRun: () => false,
   });
   const serve = async req => {
@@ -96,6 +98,52 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
 }
 
 const enabled = (changes = {}) => ({ ...defaultProfile('pages'), enabled: true, ...changes });
+
+test('an enabled save or grant starts the idle gateway before applying the profile', async t => {
+  const events = [];
+  const { serve, readSaved, writeDenied } = harness(t, { gatewayHealthy: false, events, lifecycle: {
+    gatewayNeeded: async () => false,
+    ensureGateway: async () => { assert.equal(readSaved('pages').enabled, true); events.push('ensure'); },
+  } });
+  const saved = await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  assert.equal(saved.status, 200);
+  writeDenied([{ id: 'd1', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+    reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true }]);
+  const granted = await serve(request('POST', '/api/sandbox/denied/d1/grant', owner));
+  assert.equal(granted.status, 200);
+  assert.deepEqual(events, ['ensure', 'reload', 'ensure', 'reload']);
+});
+
+test('a disabled save can skip the idle gateway and a later restart tolerates reclamation failure', async t => {
+  const events = [];
+  const { serve } = harness(t, { gatewayHealthy: false, events, lifecycle: {
+    gatewayNeeded: async () => false,
+    stopGatewayIfIdle: async () => { events.push('stop'); throw new Error('cleanup failed'); },
+  } });
+  const saved = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.profile.enabled, false);
+  const restarted = await serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+  assert.equal(restarted.status, 200);
+  assert.deepEqual(events, ['restart', 'stop']);
+});
+
+test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
+  const events = [];
+  let needed = false;
+  const { serve } = harness(t, { gatewayHealthy: false, events, lifecycle: {
+    gatewayNeeded: async () => needed,
+    ensureGateway: async () => { events.push('ensure'); },
+  } });
+  const reload = () => serve(request('POST', '/api/sandbox/reload', owner));
+  const idle = await reload();
+  assert.equal(idle.status, 200);
+  assert.deepEqual(idle.body, { ok: true });
+  assert.deepEqual(events, []);
+  needed = true;
+  assert.equal((await reload()).status, 200);
+  assert.deepEqual(events, ['ensure', 'reload']);
+});
 
 test('the owner password session reaches every sandbox route', async t => {
   const { serve, writeDenied } = harness(t);

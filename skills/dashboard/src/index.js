@@ -425,7 +425,8 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),
-  restartService: sandboxPm2.restartService });
+  gatewayNeeded: sandboxPm2.gatewayNeeded, ensureGateway: sandboxPm2.ensureGateway,
+  stopGatewayIfIdle: sandboxPm2.stopGatewayIfIdle, restartService: sandboxPm2.restartService });
 
 function installedVersions() {
   return { ...installed };
