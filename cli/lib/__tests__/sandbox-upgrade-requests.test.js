@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
-import { createComponentUpgrades } from '../sandbox/component-upgrades.js';
+import { createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 
@@ -124,18 +124,73 @@ for (const [reason, after] of [
 ]) {
   test('owner approval precedes npm install for ' + reason, async t => {
     const notifications = [];
-    const { jobs, status, effects } = fixture(t, { after, notify: message => notifications.push(message) });
+    const { jobs, status, effects } = fixture(t, { after, notify: preview => notifications.push(preview) });
     jobs.request(name, { automatic: true });
     const pending = await status('awaiting_approval');
     assert.ok(pending.approval.reasons.includes(reason));
     assert.deepEqual(Object.keys(pending.binding), ['artifactSha256', 'sourceTreeSha256', 'targetProfileHash']);
-    assert.match(notifications[0], new RegExp(pending.opId));
+    assert.deepEqual(notifications, [pending]);
     assert.equal(effects.installs, 0);
     assert.throws(() => jobs.approve(name, 'another-operation'), { status: 409 });
     jobs.approve(name, pending.opId);
     await status('upgraded');
     assert.equal(effects.commits, 1);
     if (reason === 'permissions_added') assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
+  });
+}
+
+const approvalPreview = {
+  name, current: '1.0.0', latest: '1.0.1', opId: 'upgrade-operation',
+  binding: { artifactSha256: 'a'.repeat(64) },
+  approval: {
+    reasons: ['permissions_added', 'declarations_changed', 'script_hooks'],
+    grants: {
+      env: ['API_TOKEN'], domains: ['example.org'], publicWeb: ['/channel'],
+      dashboardApi: [{ action: 'messages.read', scope: { channel: name } }],
+    },
+  },
+};
+
+test('a queued upgrade approval sends the agent a summary and skips the owner fallback', async t => {
+  const execute = t.mock.fn(async () => ({ stdout: JSON.stringify({ ok: true, action: 'queued' }) }));
+  const notifyOwner = t.mock.fn();
+  await notifyComponentUpgradeApproval(approvalPreview, { execute, notifyOwner });
+
+  assert.equal(execute.mock.callCount(), 1);
+  assert.equal(notifyOwner.mock.callCount(), 0);
+  const [file, [script, ...args]] = execute.mock.calls[0].arguments;
+  assert.equal(file, process.execPath);
+  assert.equal(path.basename(script), 'c4-receive.js');
+  assert.deepEqual(args.slice(0, -1), ['--no-reply', '--priority', '2', '--json', '--content']);
+  const prompt = args.at(-1);
+  assert.match(prompt, /Sandbox component channel.*1\.0\.0 → 1\.0\.1/);
+  assert.match(prompt, /additional permissions/i);
+  assert.match(prompt, /declarations.*changed/i);
+  assert.match(prompt, /hooks.*run code/i);
+  for (const detail of ['API_TOKEN', 'example.org', '/channel', 'messages.read (channel channel)']) {
+    assert.ok(prompt.includes(detail));
+  }
+  assert.match(prompt, /30 minutes/);
+  assert.match(prompt, /start the owner-facing message with the component name/i);
+  assert.match(prompt, /omit sandbox terminology/i);
+  assert.ok(prompt.includes('zylos sandbox upgrade-status channel'));
+  assert.ok(prompt.includes('zylos sandbox upgrade-approve channel upgrade-operation'));
+  assert.doesNotMatch(prompt, /[a-f0-9]{64}|"binding"|"approval":/i);
+});
+
+for (const [outcome, execute] of [
+  ['the receipt is not queued', async () => ({ stdout: JSON.stringify({ ok: true, action: 'auth_rejected' }) })],
+  ['the receipt is unreadable', async () => ({ stdout: 'invalid receipt' })],
+  ['the receiver fails', async () => { throw new Error('Receiver exited unsuccessfully'); }],
+]) {
+  test('upgrade approval falls back to a localized owner notice when ' + outcome, async t => {
+    const notifyOwner = t.mock.fn();
+    await notifyComponentUpgradeApproval(approvalPreview, { execute, notifyOwner });
+    assert.equal(notifyOwner.mock.callCount(), 1);
+    const [message] = notifyOwner.mock.calls[0].arguments;
+    assert.match(message, /^channel\b.*1\.0\.0 → 1\.0\.1.*额外权限/m);
+    assert.match(message, /^channel\b.*1\.0\.0 → 1\.0\.1.*additional permissions/m);
+    assert.doesNotMatch(message, /沙箱|sandbox|upgrade-operation|[a-f0-9]{64}|[{}]/i);
   });
 }
 
