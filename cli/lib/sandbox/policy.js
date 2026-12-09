@@ -53,6 +53,8 @@ export function allows(profile, grant) {
       return profile.dashboardApi.some(grant => grant.action === key && (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
     case 'inbound':
       return key === 'receive';
+    case 'ownerNotice':
+      return key === 'owner-notice';
     case 'messaging':
       return profile.messaging.outboundChannels.includes(key);
     case 'control':

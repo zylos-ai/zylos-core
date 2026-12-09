@@ -3,6 +3,8 @@ import { rpcError } from './gateway-http.js';
 import { componentOwnsGroup } from './c4-group-scope.js';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
+import { readC4Envelope } from '../../../skills/comm-bridge/scripts/c4-content-schema.js';
+import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
 
@@ -17,7 +19,7 @@ function command(root, action, component, input) {
     env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
 }
 
-export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgrade } = {}) {
+export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgrade, notifyOwner } = {}) {
   const routes = new Map([
     ['/c4/receive', async ({ component, data, admit, deny }) => {
       requireArgs(data);
@@ -61,6 +63,24 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
       return command(root, 'control', component, { group: data.group, content: data.content });
     }],
   ]);
+  if (notifyOwner) {
+    routes.set('/c4/owner-notice', async ({ component, data, admit }) => {
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text || Object.keys(data).length !== 1 || text.includes('\0') || readC4Envelope(text).kind !== 'text') {
+        throw rpcError(400, 'INVALID_ARGS');
+      }
+      await admit({ source: 'ownerNotice', key: 'owner-notice' }, 'c4.owner-notice');
+      const source = renderProgramNotice({
+        zh: `组件通知（来源：${component}）`,
+        en: `Component notice from ${component}`,
+      }, { legacy: ['en'] });
+      return async ({ signal }) => {
+        if (!await notifyOwner(`${source}\n${text}`, { signal, timeout: 15000 })) {
+          throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
+        }
+      };
+    });
+  }
   if (requestUpgrade) {
     routes.set('/component/upgrade-request', async ({ component, data, admit }) => {
       if (Object.keys(data).length !== 0) throw rpcError(400, 'INVALID_ARGS');

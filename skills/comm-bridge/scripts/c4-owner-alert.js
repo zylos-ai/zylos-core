@@ -4,10 +4,11 @@ import { systemSendEnvironment } from './c4-system-send-env.js';
 
 const sendScript = fileURLToPath(new URL('./c4-send.js', import.meta.url));
 
-export function sendOwnerAlert(target, message, { env = process.env, signal } = {}) {
+export function sendOwnerAlert(target, message, { env = process.env, signal, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const child = execFile(process.execPath, [sendScript, target.channel, target.endpoint], {
-      env: systemSendEnvironment(env, { notice: true }), signal, timeout: 30000, maxBuffer: 1024 * 1024,
+      env: systemSendEnvironment(env, { notice: true }), signal, timeout, maxBuffer: 1024 * 1024,
     }, error => error ? reject(error) : resolve(true));
     child.stdin.on('error', reject);
     child.stdin.end(message + '\n');
@@ -24,5 +25,5 @@ export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAl
     sendAlert,
     log,
   });
-  await guard.notify(message);
+  return guard.notify(message);
 }

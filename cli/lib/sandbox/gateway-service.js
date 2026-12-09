@@ -14,7 +14,7 @@ import { componentOwnsGroup } from './c4-group-scope.js';
 import { createComponentUpgrades, componentUpgradeAdmin, notifyComponentUpgradeApproval } from './component-upgrades.js';
 import { sandboxGatewayNeeded } from './gateway-lifecycle.js';
 import { recoverComponentUpgrades } from './upgrade-transaction.js';
-import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, sendOwnerAlert } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 
 const execute = promisify(execFile);
@@ -33,7 +33,14 @@ try {
     root: ZYLOS_DIR,
     proxy: parseUpstreamProxy(settings.PROXY ?? process.env.PROXY),
     dashboard: dashboardBackend(ZYLOS_DIR),
-    hostRoutes: c4HostRoutes(ZYLOS_DIR, { requestUpgrade: upgrades.request }),
+    hostRoutes: c4HostRoutes(ZYLOS_DIR, {
+      requestUpgrade: upgrades.request,
+      notifyOwner: (message, options) => notifyOwner(message, {
+        readConfig: readZylosConfigOrThrow,
+        sendAlert: (target, text) => sendOwnerAlert(target, text, options),
+        log: () => console.error('Sandbox owner notice delivery attempt failed'),
+      }),
+    }),
     upgradeAdmin: componentUpgradeAdmin(upgrades),
     ownsGroup: componentOwnsGroup,
   });

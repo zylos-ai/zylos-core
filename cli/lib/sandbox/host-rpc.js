@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { json, readJson, rpcError } from './gateway-http.js';
 
-const reserved = new Set(['/c4/receive', '/c4/send', '/c4/control', '/component/upgrade-request']);
+const reserved = new Set(['/c4/receive', '/c4/send', '/c4/control', '/c4/owner-notice', '/component/upgrade-request']);
 const maxBody = 1024 * 1024;
 const subprocessTimeout = 35000;
 
@@ -92,13 +92,14 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
           const spec = await handler({ component, data, ...policy });
           controller.signal.throwIfAborted();
           req.socket.gatewayReady?.();
-          if (req.url === '/component/upgrade-request') return spec();
+          if (typeof spec === 'function') return spec(controller);
           return run(spec, controller);
         },
         signal: controller.signal, resolve, reject,
       });
       drain(component, budget);
     });
-    json(res, req.url === '/component/upgrade-request' ? 202 : 200, { ok: true, ...output });
+    if (req.url === '/c4/owner-notice') json(res, 200, { ok: true });
+    else json(res, req.url === '/component/upgrade-request' ? 202 : 200, { ok: true, ...output });
   };
 }
