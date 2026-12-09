@@ -240,9 +240,25 @@ function loadComponentServices() {
   }
 }
 
+function sandboxGatewayNeeded() {
+  if (process.env.ZYLOS_SANDBOX_GATEWAY === '1') return true;
+  if (process.platform !== 'linux') return false;
+  try {
+    const { execFileSync } = require('child_process');
+    return execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { pathToFileURL } from 'node:url';
+      const { sandboxGatewayNeeded } = await import(pathToFileURL(process.argv[1]).href);
+      process.stdout.write(String(await sandboxGatewayNeeded(process.argv[2])));
+    `, path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/gateway-lifecycle.js'), ZYLOS_DIR],
+    { encoding: 'utf8', timeout: 5000 }) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 module.exports = {
   apps: [
-    {
+    ...(sandboxGatewayNeeded() ? [{
       name: 'sandbox-gateway',
       script: path.join(ZYLOS_PACKAGE_ROOT, 'cli', 'lib', 'sandbox', 'gateway-service.js'),
       cwd: ZYLOS_DIR,
@@ -251,7 +267,9 @@ module.exports = {
       max_restarts: 10,
       min_uptime: '10s',
       kill_timeout: 7000,
-    },
+      // The idle worker must survive gateway shutdown to save the process list.
+      treekill: false,
+    }] : []),
     {
       name: 'zylos-dashboard',
       script: path.join(SKILLS_DIR, 'dashboard', 'src', 'index.js'),

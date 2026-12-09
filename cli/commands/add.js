@@ -1,3 +1,4 @@
+import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 /**
  * zylos add - Install a component
  *
@@ -479,7 +480,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
   const name = resolved.name;
   const skillDir = path.join(SKILLS_DIR, name);
   const profileFile = componentProfilePath(ZYLOS_DIR, name);
-  let staged, failure;
+  let staged, failure, releaseGateway;
   try {
     staged = await prepareComponentStaging({
       root: ZYLOS_DIR, name, opId: randomUUID(), source: resolved.acquisition || resolved.source,
@@ -511,6 +512,8 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     const markers = checkCaddyRouteMarkers(name);
     if (!markers.success) throw new Error(markers.error);
     assertStagedSourceHash(staged.directory, sourceTreeSha256);
+    releaseGateway = await acquireSandboxGatewayUse(ZYLOS_DIR);
+    await ensureSandboxGateway(ZYLOS_DIR);
     await installStagedDependencies({
       root: ZYLOS_DIR, name, staging: staged.staging,
     }, { stdio: jsonOutput ? ['ignore', 'ignore', 'ignore'] : 'inherit' });
@@ -567,16 +570,24 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       if (removed) await reloadSandboxGateway(ZYLOS_DIR, 'component:' + name);
       throw cause;
     }
+    removeComponentStaging(ZYLOS_DIR, name, staged.staging);
+    const acquired = staged.downloadResult;
+    staged = undefined;
+    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired, { staged: true });
   } catch (cause) {
     failure = cause;
   } finally {
-    if (staged) removeComponentStaging(ZYLOS_DIR, name, staged.staging);
+    try {
+      if (staged) removeComponentStaging(ZYLOS_DIR, name, staged.staging);
+    } finally {
+      if (releaseGateway) {
+        releaseGateway();
+        try { await stopSandboxGatewayIfIdle(ZYLOS_DIR); }
+        catch { console.error('Could not reclaim the idle sandbox gateway'); }
+      }
+    }
   }
-  if (failure) {
-    fileFlagError(failure.code || 'sandbox_install_failed', failure.message);
-    return;
-  }
-  await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, staged.downloadResult, { staged: true });
+  if (failure) fileFlagError(failure.code || 'sandbox_install_failed', failure.message);
 }
 
 /**

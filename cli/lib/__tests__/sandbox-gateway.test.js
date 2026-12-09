@@ -20,7 +20,7 @@ import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
-import { prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
+import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
 
 function deferred() {
   let resolve;
@@ -509,13 +509,16 @@ test('host RPC permits eight active jobs and sixteen queued jobs per source', { 
 });
 
 test('sandbox CLI reads status, profiles and denials and applies profile and gateway operations', async t => {
-  const { root } = await runFixture(t);
+  const { root, record } = await runFixture(t);
+  writeSandboxRun(root, { ...record, bootId: readBootId() });
   const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   t.after(gateway.close);
   const log = t.mock.method(console, 'log', () => {});
-  const restart = path => restartSandboxGateway(path, { runPm2: async (command, args) => {
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), '{"test":{}}');
+  const restart = root => restartSandboxGateway(root, { runPm2: async (command, args) => {
     assert.equal(command, 'pm2');
-    assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
+    if (args[0] !== 'save') assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
   } });
   const run = async (...args) => {
     await sandboxCommand(args, { root, restart });
@@ -567,6 +570,9 @@ test('sandbox toggles replace and save only online component services after relo
     });
     const result = await updateSandboxProfile(root, 'test', changes, {
       pm2,
+      ensure: async () => {},
+      health: async () => ({ status: 200 }),
+      stopIfIdle: async () => false,
       async reload(target, source) {
         assert.equal(target, root);
         assert.equal(source, 'component:test');
@@ -591,6 +597,26 @@ test('sandbox toggles replace and save only online component services after relo
     assert.equal(result.status, reloadStatus);
     assert.deepEqual(calls, expected, JSON.stringify(changes));
   }
+});
+
+test('disabling a sandbox retains the gateway when the online component cannot restart', async t => {
+  const { root } = await runFixture(t);
+  const skillDir = path.join(root, 'test-skill');
+  await mkdir(skillDir);
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: test\nlifecycle:\n  service:\n    entry: service.js\n---\n');
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), JSON.stringify({ test: { skillDir } }));
+  const calls = [];
+  await assert.rejects(updateSandboxProfile(root, 'test', { enabled: false }, {
+    health: async () => ({ status: 200 }),
+    reload: async () => { calls.push('reload'); return { status: 200 }; },
+    pm2: {
+      readPm2List: () => [{ name: 'zylos-test', pm2_env: { status: 'online' } }],
+      restartFromEcosystem() { calls.push('restart'); throw new Error('PM2 restart failed'); },
+    },
+    stopIfIdle: async () => { calls.push('stop'); },
+  }), /PM2 restart failed/);
+  assert.deepEqual(calls, ['reload', 'restart']);
 });
 
 test('reload preserves allowed in-flight work, suspends on invalid policy, and recovers on retry', { timeout: 5000 }, async t => {

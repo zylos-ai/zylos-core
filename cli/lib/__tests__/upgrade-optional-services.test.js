@@ -35,13 +35,13 @@ for (const ecosystem of [true, false]) test(`ecosystem members and unknown ecosy
     assert.equal(f.j.originalServices.length, 2);
 });
 
-for (const fails of [false, true]) test(`upgrade keeps Core available and returns service warning only when needed (${fails ? 'unavailable' : 'online'})`, t => {
+for (const fails of [false, true]) test(`upgrade keeps Core available and returns service warning only when needed (${fails ? 'unavailable' : 'online'})`, async t => {
   const f = fixture(t); if (fails) f.fail('custom-service');
   const ctx = context(f);
-  const started = step11_startCoreServices(ctx, {zylosDir:f.env.ZYLOS_DIR, ecosystemPath:f.file});
+  const started = await step11_startCoreServices(ctx, {zylosDir:f.env.ZYLOS_DIR, ecosystemPath:f.file});
   assert.equal(started.status, 'done', JSON.stringify(started));
   assert.equal(f.records().find(item => item.name === 'scheduler').pm2_env.status, 'online');
-  assert.equal(step12_verifyServices(ctx, {execSync:poll(f)}).status, 'done');
+  assert.equal((await step12_verifyServices(ctx, {execSync:poll(f)})).status, 'done');
   assert.deepEqual(ctx.serviceWarnings, fails ? [warning] : []);
   assert.equal(ctx.servicesWereRunning.length, 2);
 });

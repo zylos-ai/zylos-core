@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse } from 'dotenv';
@@ -9,6 +11,7 @@ import { dashboardBackend } from './gateway-backends.js';
 import { c4HostRoutes } from './c4-host-routes.js';
 import { componentOwnsGroup } from './c4-group-scope.js';
 import { createComponentUpgrades, componentUpgradeAdmin } from './component-upgrades.js';
+import { sandboxGatewayNeeded } from './gateway-lifecycle.js';
 import { recoverComponentUpgrades } from './upgrade-transaction.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
@@ -28,6 +31,27 @@ try {
     ownsGroup: componentOwnsGroup,
   });
   let recovering = false;
+  let stopping = false;
+  let cleanup;
+  async function checkIdle() {
+    if (cleanup || stopping || await sandboxGatewayNeeded(ZYLOS_DIR) || stopping) return;
+    // PM2 terminates this service before delete returns. A separate process
+    // must hold the lock and finish saving the startup list after that.
+    const worker = spawn(process.execPath, [
+      fileURLToPath(new URL('./gateway-idle.js', import.meta.url)), ZYLOS_DIR,
+    ], { detached: true, stdio: 'ignore' });
+    cleanup = worker;
+    worker.once('error', () => {
+      cleanup = undefined;
+      console.error('Sandbox gateway idle check failed');
+    });
+    worker.once('close', code => {
+      if (cleanup !== worker) return;
+      cleanup = undefined;
+      if (code !== 0) console.error('Sandbox gateway idle check failed');
+    });
+    worker.unref();
+  }
   async function recover() {
     if (recovering) return;
     recovering = true;
@@ -35,7 +59,11 @@ try {
       await recoverComponentUpgrades(ZYLOS_DIR);
       await upgrades.reapAbandonedStaging();
     } catch { console.error('Sandbox upgrade recovery failed'); }
-    finally { recovering = false; }
+    finally {
+      try { await checkIdle(); }
+      catch { console.error('Sandbox gateway idle check failed'); }
+      recovering = false;
+    }
   }
   void recover();
   const timer = setInterval(() => {
@@ -44,10 +72,15 @@ try {
   }, 5000);
   timer.unref();
   const stop = async () => {
+    stopping = true;
     clearInterval(timer);
     upgrades.stop();
     try { await gateway.close(); }
     catch { process.exitCode = 1; }
+    finally {
+      // PM2's IPC channel can otherwise keep the service alive after close.
+      if (process.connected) process.disconnect();
+    }
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);

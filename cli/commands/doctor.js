@@ -1,3 +1,4 @@
+import { sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { prepareUpstreams, withUpstreamSnapshot } from '../lib/upstreams.js';
 /**
  * zylos doctor — diagnose installation health and auto-fix via Claude.
@@ -265,9 +266,12 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   }
 
   const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
+  const needed = await sandboxGatewayNeeded(ZYLOS_DIR);
   const gatewayProcess = services.procs.find(proc => proc.name === 'sandbox-gateway');
-  const gatewayHealth = gatewayProcess?.pm2_env?.status === 'online' ? await sandboxGatewayCheck() : null;
-  const sandboxGateway = { status: gatewayProcess?.pm2_env?.status ?? 'missing', ready: gatewayHealth?.status === 200 };
+  const gatewayHealth = needed && gatewayProcess?.pm2_env?.status === 'online' ? await sandboxGatewayCheck() : null;
+  const sandboxGateway = needed
+    ? { status: gatewayProcess?.pm2_env?.status ?? 'missing', ready: gatewayHealth?.status === 200 }
+    : { status: 'idle', ready: false };
 
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
@@ -330,7 +334,7 @@ export function buildDiagnosticJson(diag, coreVersion) {
       issues.push({ id: 'services_down', label: 'PM2 services not started', hint: 'Run: pm2 start ~/zylos/pm2/ecosystem.config.cjs && pm2 save' });
     } else {
       for (const p of diag.services.procs) {
-        if (p.pm2_env?.status !== 'online') {
+        if (p.pm2_env?.status !== 'online' && !(p.name === 'sandbox-gateway' && diag.services.sandboxGateway?.status === 'idle')) {
           issues.push({ id: `svc_${p.name}`, label: `${p.name} offline`, hint: `Check: pm2 logs ${p.name}` });
         }
       }
@@ -338,7 +342,7 @@ export function buildDiagnosticJson(diag, coreVersion) {
   }
 
   if (diag.system.pm2.installed && diag.services.sandboxGateway && !diag.services.sandboxGateway.ready &&
-      ['online', 'missing'].includes(diag.services.sandboxGateway.status)) {
+      diag.services.sandboxGateway.status !== 'idle') {
     issues.push({ id: 'sandbox_gateway_unavailable', label: 'Sandbox gateway is unavailable',
       hint: 'Run: zylos start; inspect pm2 logs sandbox-gateway' });
   }
@@ -392,8 +396,9 @@ export function buildDiagnosticJson(diag, coreVersion) {
       },
       services: {
         passed: diag.services.running && diag.services.total > 0 &&
-          diag.services.procs.every(p => p.pm2_env?.status === 'online') && !diag.origin?.failure &&
-          diag.services.sandboxGateway?.ready !== false &&
+          diag.services.procs.every(p => p.pm2_env?.status === 'online' ||
+            (p.name === 'sandbox-gateway' && diag.services.sandboxGateway?.status === 'idle')) && !diag.origin?.failure &&
+          (diag.services.sandboxGateway?.status === 'idle' || diag.services.sandboxGateway?.ready !== false) &&
           !(modeStatus?.error && !modeStatus.skipped) && !modeStatus?.status?.blocked,
         procs: diag.services.procs.map(p => ({ name: p.name, status: p.pm2_env?.status || 'unknown' })),
         sandboxGateway: diag.services.sandboxGateway ?? null,
@@ -503,6 +508,7 @@ function displayServiceGroup(diag, jsonGroup) {
     checks.push(red('no services running'));
   } else {
     for (const proc of procs) {
+      if (proc.name === 'sandbox-gateway' && diag.services.sandboxGateway?.status === 'idle') continue;
       const status = proc.pm2_env?.status;
       if (status === 'online') {
         checks.push(`${proc.name}: ${green('online')}`);
@@ -512,7 +518,9 @@ function displayServiceGroup(diag, jsonGroup) {
     }
   }
 
-  if (diag.services.sandboxGateway && !diag.services.sandboxGateway.ready) {
+  if (diag.services.sandboxGateway?.status === 'idle') {
+    checks.push(dim('Sandbox gateway: idle'));
+  } else if (diag.services.sandboxGateway && !diag.services.sandboxGateway.ready) {
     checks.push(red('Sandbox gateway administration socket unavailable'));
   }
   const originMessage = diag.origin && formatOriginDescription(diag.origin, diag.targetRuntime, diag.originNeed);

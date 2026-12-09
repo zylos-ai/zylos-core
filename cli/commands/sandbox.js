@@ -1,3 +1,4 @@
+import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { ZYLOS_DIR } from '../lib/config.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
@@ -47,13 +48,17 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
     else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {
-      result = await reloadSandboxGateway(root, name === undefined ? undefined : 'component:' + name);
+      if (await sandboxGatewayNeeded(root)) await ensureSandboxGateway(root);
+      if ((await sandboxGatewayHealth(root)).status === 200 || await sandboxGatewayNeeded(root)) {
+        result = await reloadSandboxGateway(root, name === undefined ? undefined : 'component:' + name);
+      } else result = { status: 200, ok: true };
     } else if (args.length === 2 && component.test(name) && action === 'profile') result = await loadPolicy(root, name);
     else if (args.length === 2 && component.test(name) && ['enable', 'disable'].includes(action)) {
       result = await updateSandboxProfile(root, name, { enabled: action === 'enable' });
     } else if (args.length === 3 && component.test(name) && action === 'auto-upgrade' && ['on', 'off'].includes(value)) {
       result = await updateSandboxProfile(root, name, { autoUpgrade: value === 'on' });
     } else if (args.length === 2 && component.test(name) && action === 'upgrade') {
+      if (await sandboxGatewayNeeded(root)) await ensureSandboxGateway(root);
       result = await requestSandboxUpgrade(root, name);
     } else if (args.length === 2 && component.test(name) && action === 'upgrade-status') {
       result = await sandboxUpgradeStatus(root, name);
@@ -61,7 +66,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       result = await approveSandboxUpgrade(root, name, value);
     } else throw new Error(usage);
     console.log(JSON.stringify(result, null, 2));
-    if (![200, 202].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
+    if (![200, 202, 'idle'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

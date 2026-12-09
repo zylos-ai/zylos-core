@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { setTimeout } from 'node:timers/promises';
 
 const exec = promisify(execFile);
 const service = 'sandbox-gateway';
@@ -65,14 +64,8 @@ export function reloadSandboxGateway(root, source, { opId, ...options } = {}) {
 
 export async function restartSandboxGateway(root, { runPm2 = exec } = {}) {
   try {
-    await runPm2('pm2', ['startOrRestart', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
-      { timeout: 15_000, env: { ...process.env, ZYLOS_DIR: root } });
-    const deadline = Date.now() + 10_000;
-    do {
-      const result = await gatewayRequest(root, 'GET', '/admin/health', undefined, { timeoutMs: 500, exited: () => false });
-      if (result.status === 200) return result;
-      await setTimeout(250);
-    } while (Date.now() < deadline);
+    const { ensureSandboxGateway } = await import('./gateway-lifecycle.js');
+    return await ensureSandboxGateway(root, { restart: true, runPm2 });
   } catch { /* A failed PM2 operation leaves readiness unconfirmed. */ }
   return unavailable('GATEWAY_RELOAD_TIMEOUT');
 }

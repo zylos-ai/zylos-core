@@ -45,6 +45,7 @@ if(args[0]==='jlist'){
  if(fs.existsSync(${JSON.stringify(listLimit)})&&fs.readFileSync(${JSON.stringify(calls)},'utf8').trim().split('\\n').map(JSON.parse).filter(args=>args[0]==='jlist').length>Number(fs.readFileSync(${JSON.stringify(listLimit)}))){console.error('list unavailable');process.exit(1);}
  console.log(JSON.stringify(records));process.exit(0);}
 if(args[0]==='save')process.exit(0);
+if(args[0]==='delete'){fs.writeFileSync(state,JSON.stringify(records.filter(item=>item.name!==args[1])));process.exit(0);}
 if(args[0]==='stop'){const record=records.find(item=>item.name===args[1]);if(!record)process.exit(3);record.pid=0;record.pm2_env.status='stopped';fs.writeFileSync(state,JSON.stringify(records));process.exit(0);}
 if(fs.existsSync(${JSON.stringify(failure)})){const selected=fs.readFileSync(${JSON.stringify(failure)},'utf8');if(selected==='fail'||args.includes(selected)){console.error('restart failed');process.exit(1);}}
 let names=[],apps=[];

@@ -1,3 +1,4 @@
+import { sandboxGatewayNeeded, sandboxGatewayHealth, stopSandboxGatewayIfIdle } from './sandbox/gateway-lifecycle.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { writeCorePackageLocation } from './core-package-location.js';
 import { migrateModelThresholds } from './model-rotation-thresholds.js';
@@ -544,7 +545,7 @@ export function step6_installSkillDeps(ctx, deps = {}) {
 /**
  * Step 11: start core services
  */
-export function step11_startCoreServices(ctx, deps = {}) {
+export async function step11_startCoreServices(ctx, deps = {}) {
   const startTime = Date.now();
   const maintenance = maintenanceFor(ctx);
   const fsApi = deps.fs ?? fs;
@@ -628,13 +629,12 @@ export function step11_startCoreServices(ctx, deps = {}) {
   }
   ecosystemPath = ecosystemPath ?? ecosystemDest;
 
-  if (ctx.servicesWereRunning.length === 0 && !ctx.dashboardWasRunning) {
-    return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
-  }
-
   const started = [];
   const failed = [];
-  const namesToStart = [...ctx.servicesWereRunning];
+  const needsGateway = await sandboxGatewayNeeded(zylosDir);
+  const namesToStart = ctx.servicesWereRunning.filter(name => name !== SANDBOX_GATEWAY);
+  ctx.gatewayNeeded = needsGateway;
+  ctx.serviceNamesToVerify = namesToStart.slice();
   let ecosystemNames, filteredNames, externalNames = new Set();
   try {
     // Forward startup has already admitted/published its configuration above.
@@ -642,7 +642,7 @@ export function step11_startCoreServices(ctx, deps = {}) {
     ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
     filteredNames = new Set(filteredComponentServices(ecosystemPath));
     const saved = ctx.journal?.originalServices;
-    const selected = ctx.servicesWereRunning.map(name => {
+    const selected = ctx.serviceNamesToVerify.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
       const records = saved.filter(service => service.name === name);
       if (records.length !== 1) throw Error('original PM2 service record missing or changed: ' + name);
@@ -662,26 +662,16 @@ export function step11_startCoreServices(ctx, deps = {}) {
       externalNames = new Set(requirements.external.map(service => service.name));
     }
     ctx.serviceEcosystemPath = ecosystemPath;
-    if (ecosystemNames.has(SANDBOX_GATEWAY) && !namesToStart.includes(SANDBOX_GATEWAY) &&
-        !saved?.some(service => service.name === SANDBOX_GATEWAY)) {
-      const shouldStart = ctx.journal?.startNewSandboxGateway ??
-        !collectPm2Snapshot().services.some(service => service.name === SANDBOX_GATEWAY);
-      // Persist the decision before starting PM2 so a resumed finalizer can
-      // distinguish its own registration from a previously stopped gateway.
+    if (needsGateway) {
+      if (!ecosystemNames.has(SANDBOX_GATEWAY)) throw Error('Required sandbox gateway is missing from the ecosystem');
       if (ctx.transactionDir && ctx.journal && ctx.journal.startNewSandboxGateway === undefined) {
-        maintenance.update(ctx.transactionDir, ctx.journal, {startNewSandboxGateway: shouldStart});
+        const newlyRegistered = !collectPm2Snapshot().services.some(service => service.name === SANDBOX_GATEWAY);
+        maintenance.update(ctx.transactionDir, ctx.journal, {startNewSandboxGateway: newlyRegistered});
       }
-      if (shouldStart) {
-        ctx.startNewSandboxGateway = true;
-        namesToStart.push(SANDBOX_GATEWAY);
-      }
+      namesToStart.unshift(SANDBOX_GATEWAY);
     }
   } catch (error) {
     return {step:11,name:'start_core_services',status:'failed',error:error.message,duration:Date.now()-startTime};
-  }
-
-  if (namesToStart.length === 0) {
-    return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
   }
 
   for (const name of namesToStart) {
@@ -738,8 +728,18 @@ export function step11_startCoreServices(ctx, deps = {}) {
   }
 
   try {
-    // Keep an unverified new gateway out of PM2's saved startup list.
-    if (!ctx.startNewSandboxGateway) exec('pm2 save 2>/dev/null', { stdio: 'pipe' });
+    if (!needsGateway) {
+      const stopIfIdle = deps.stopSandboxGatewayIfIdle ?? stopSandboxGatewayIfIdle;
+      const removed = await stopIfIdle(zylosDir, {
+        persist: false,
+        duringCoreUpgrade: true,
+        runPm2: (_command, args) => ({ stdout: exec('pm2 ' + args.join(' ') + ' 2>/dev/null', { encoding: 'utf8', stdio: 'pipe' }) }),
+      });
+      if (!started.length && !removed) {
+        return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
+      }
+      exec(removed ? 'pm2 save --force 2>/dev/null' : 'pm2 save 2>/dev/null', { stdio: 'pipe' });
+    }
   } catch {
     return { step: 11, name: 'start_core_services', status: 'failed', error: 'failed to save PM2 process list after core restart', duration: Date.now() - startTime };
   }
@@ -754,18 +754,19 @@ export function step11_startCoreServices(ctx, deps = {}) {
  * Some services (e.g. component bots) take longer than 2 s to start after
  * PM2 restarts them — a one-shot check caused spurious rollbacks.
  */
-export function step12_verifyServices(ctx, deps = {}) {
+export async function step12_verifyServices(ctx, deps = {}) {
   const startTime = Date.now();
 
-  if (ctx.servicesWereRunning.length === 0 && !ctx.startNewSandboxGateway) {
+  const names = ctx.serviceNamesToVerify ?? ctx.servicesWereRunning;
+  if (names.length === 0 && !ctx.gatewayNeeded) {
     return { step: 12, name: 'verify_services', status: 'skipped', message: 'no services to verify', duration: Date.now() - startTime };
   }
 
   const maintenance = maintenanceFor(ctx);
-  let required = ctx.servicesWereRunning, external = [];
+  let required = names, external = [];
   try {
     if (ctx.journal?.initialIdentity?.ecosystemHash !== undefined) {
-      const selected = ctx.servicesWereRunning.map(name => {
+      const selected = names.map(name => {
         return ctx.journal.originalServices.find(service => service.name === name) || {name};
       });
       const requirements = maintenance.serviceRequirements({...ctx.journal, originalServices:selected}, {
@@ -776,7 +777,7 @@ export function step12_verifyServices(ctx, deps = {}) {
       if (external.length) maintenance.validateSavedServices(ctx.journal, external);
     }
   } catch (error) { return {step:12,name:'verify_services',status:'failed',error:error.message,duration:Date.now()-startTime}; }
-  if (ctx.startNewSandboxGateway) required = [...required, SANDBOX_GATEWAY];
+  if (ctx.gatewayNeeded) required = [...required, SANDBOX_GATEWAY];
   const POLL_INTERVAL_MS = 2000;
   const execute = deps.execSync ?? execSync;
   const TIMEOUT_MS = 30000;
@@ -796,6 +797,11 @@ export function step12_verifyServices(ctx, deps = {}) {
         return !proc || proc.pm2_env?.status !== 'online';
       });
 
+      if (ctx.gatewayNeeded && !notOnline.includes(SANDBOX_GATEWAY) &&
+          (await (deps.gatewayHealth ?? sandboxGatewayHealth)(ctx.zylosDir ?? ZYLOS_DIR)).status !== 200) {
+        notOnline.push(SANDBOX_GATEWAY);
+      }
+
       if (notOnline.length === 0) {
         const warnings = [...new Set(external.filter(service => !processes.some(item => item.name === service.name && item.pm2_env?.status === 'online' && item.pid > 0)).map(service => service.name))]
           .map(name => `Service ${name} is not online; restart it manually.`);
@@ -804,7 +810,7 @@ export function step12_verifyServices(ctx, deps = {}) {
           ctx.journal.serviceWarnings = warnings;
           if (ctx.transactionDir) maintenance.update(ctx.transactionDir, ctx.journal, {serviceWarnings:warnings});
         }
-        if (ctx.startNewSandboxGateway) execute('pm2 save 2>/dev/null', { stdio: 'pipe', timeout: 30000 });
+        if (ctx.gatewayNeeded) execute('pm2 save 2>/dev/null', { stdio: 'pipe', timeout: 30000 });
         return { step: 12, name: 'verify_services', status: 'done', duration: Date.now() - startTime };
       }
 

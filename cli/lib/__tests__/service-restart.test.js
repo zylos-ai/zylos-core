@@ -5,11 +5,12 @@ const { restartServicesWithDeps } = await import('../../commands/service.js');
 
 describe('restartServicesWithDeps', () => {
 
-  it('persists already-restarted services before returning false on a later failure', () => {
+  it('persists already-restarted services before returning false on a later failure', async () => {
     const execCalls = [];
     const messages = [];
 
-    const ok = restartServicesWithDeps({
+    const ok = await restartServicesWithDeps({
+      stopIfIdle: async () => false,
       restartFromEcosystemFn: (names) => {
         if (names[0] === 'c4-dispatcher') {
           throw new Error('ecosystem failed');
