@@ -39,7 +39,7 @@ test('the gateway keeps installed sandbox selections and ignores orphaned profil
 test('pending upgrade journals protect the gateway through recovery', linux, async t => {
   const { root, calls, stop } = await fixture(t);
   const upgrades = path.join(root, 'sandbox/upgrades');
-  await mkdir(upgrades, { recursive: true });
+  await mkdir(upgrades, { recursive: true, mode: 0o700 });
   const journal = path.join(upgrades, 'example.restart');
   await writeFile(journal, '{}');
   await writeFile(path.join(upgrades, 'example.prev-profile.json'), '{}');

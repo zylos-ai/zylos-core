@@ -267,6 +267,8 @@ module.exports = {
       max_restarts: 10,
       min_uptime: '10s',
       kill_timeout: 7000,
+      // The idle worker must survive gateway shutdown to save the process list.
+      treekill: false,
     }] : []),
     {
       name: 'zylos-dashboard',

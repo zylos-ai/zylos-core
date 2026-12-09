@@ -232,14 +232,16 @@ export async function startServices() {
     }
     try {
       const envOpts = buildPm2EnvFlags(svc.env);
-      execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
+      const processOpts = svc.name === 'sandbox-gateway' ? '--no-treekill' : '';
+      execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
       console.log(`  ${success(bold(svc.name))}`);
       started++;
     } catch (e) {
       try {
         try { execSync(`pm2 delete "${svc.name}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
         const envOpts = buildPm2EnvFlags(svc.env);
-        execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
+        const processOpts = svc.name === 'sandbox-gateway' ? '--no-treekill' : '';
+        execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
         console.log(`  ${success(`${bold(svc.name)} ${dim('(started after cleanup)')}`)}`);
         started++;
       } catch (e2) {

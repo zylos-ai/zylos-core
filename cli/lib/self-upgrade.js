@@ -629,10 +629,6 @@ export async function step11_startCoreServices(ctx, deps = {}) {
   }
   ecosystemPath = ecosystemPath ?? ecosystemDest;
 
-  if (ctx.servicesWereRunning.length === 0 && !ctx.dashboardWasRunning) {
-    return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
-  }
-
   const started = [];
   const failed = [];
   const needsGateway = await sandboxGatewayNeeded(zylosDir);
