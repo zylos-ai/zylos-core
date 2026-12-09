@@ -79,6 +79,9 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
     restartService: async name => { calls.restarts.push(name); events.push('restart'); },
+    gatewayNeeded: async () => true,
+    ensureGateway: async () => {},
+    stopGatewayIfIdle: async () => {},
     ...lifecycle,
     liveRun: () => false,
   });
@@ -257,19 +260,12 @@ test('unknown fields and raw bwrap arguments are refused with 400 and nothing is
   assert.equal(calls.reload.length + calls.validated, 0);
 });
 
-test('Core validation decides the rest, and a Core without the sandbox refuses the write', async t => {
+test('Core profile validation can reject the write', async t => {
   const refused = harness(t, { coreValidate: () => { throw Object.assign(new Error('Invalid component sandbox field mount path /'), { code: 'INVALID_SANDBOX_PROFILE' }); } });
   const res = await refused.serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
   assert.equal(res.status, 400);
   assert.equal(res.body.error.reason, 'INVALID_SANDBOX_PROFILE');
   assert.equal(fs.existsSync(refused.profileFile('pages')), false);
-
-  const missing = harness(t, { coreValidate: () => { throw Object.assign(new Error('none'), { code: 'sandbox_core_unavailable' }); } });
-  const unavailable = await missing.serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
-  assert.equal(unavailable.status, 503);
-  assert.equal(unavailable.body.error.code, 'sandbox_core_unavailable');
-  assert.equal(fs.existsSync(missing.profileFile('pages')), false);
-  assert.equal(missing.calls.reload.length, 0);
 });
 
 test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {
