@@ -19,7 +19,8 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers, filteredComponentServices } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, filteredComponentServices } from './pm2.js';
+import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
 import { recovery, protectedDataReady, protectedSuccess, maintenance, maintenanceFor } from './upgrade-protection.js';
@@ -39,6 +40,7 @@ import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
 
 const REPO = 'zylos-ai/zylos-core';
+const SANDBOX_GATEWAY = 'sandbox-gateway';
 
 // ---------------------------------------------------------------------------
 // Version helpers
@@ -626,12 +628,13 @@ export function step11_startCoreServices(ctx, deps = {}) {
   }
   ecosystemPath = ecosystemPath ?? ecosystemDest;
 
-  if (ctx.servicesWereRunning.length === 0) {
+  if (ctx.servicesWereRunning.length === 0 && !ctx.dashboardWasRunning) {
     return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
   }
 
   const started = [];
   const failed = [];
+  const namesToStart = [...ctx.servicesWereRunning];
   let ecosystemNames, filteredNames, externalNames = new Set();
   try {
     // Forward startup has already admitted/published its configuration above.
@@ -659,11 +662,29 @@ export function step11_startCoreServices(ctx, deps = {}) {
       externalNames = new Set(requirements.external.map(service => service.name));
     }
     ctx.serviceEcosystemPath = ecosystemPath;
+    if (ecosystemNames.has(SANDBOX_GATEWAY) && !namesToStart.includes(SANDBOX_GATEWAY) &&
+        !saved?.some(service => service.name === SANDBOX_GATEWAY)) {
+      const shouldStart = ctx.journal?.startNewSandboxGateway ??
+        !collectPm2Snapshot().services.some(service => service.name === SANDBOX_GATEWAY);
+      // Persist the decision before starting PM2 so a resumed finalizer can
+      // distinguish its own registration from a previously stopped gateway.
+      if (ctx.transactionDir && ctx.journal && ctx.journal.startNewSandboxGateway === undefined) {
+        maintenance.update(ctx.transactionDir, ctx.journal, {startNewSandboxGateway: shouldStart});
+      }
+      if (shouldStart) {
+        ctx.startNewSandboxGateway = true;
+        namesToStart.push(SANDBOX_GATEWAY);
+      }
+    }
   } catch (error) {
     return {step:11,name:'start_core_services',status:'failed',error:error.message,duration:Date.now()-startTime};
   }
 
-  for (const name of ctx.servicesWereRunning) {
+  if (namesToStart.length === 0) {
+    return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
+  }
+
+  for (const name of namesToStart) {
     try {
       if (!ecosystemNames.has(name)) maintenance.restartService(name);
       else restartFn(name, {
@@ -717,7 +738,8 @@ export function step11_startCoreServices(ctx, deps = {}) {
   }
 
   try {
-    exec('pm2 save 2>/dev/null', { stdio: 'pipe' });
+    // Keep an unverified new gateway out of PM2's saved startup list.
+    if (!ctx.startNewSandboxGateway) exec('pm2 save 2>/dev/null', { stdio: 'pipe' });
   } catch {
     return { step: 11, name: 'start_core_services', status: 'failed', error: 'failed to save PM2 process list after core restart', duration: Date.now() - startTime };
   }
@@ -735,7 +757,7 @@ export function step11_startCoreServices(ctx, deps = {}) {
 export function step12_verifyServices(ctx, deps = {}) {
   const startTime = Date.now();
 
-  if (ctx.servicesWereRunning.length === 0) {
+  if (ctx.servicesWereRunning.length === 0 && !ctx.startNewSandboxGateway) {
     return { step: 12, name: 'verify_services', status: 'skipped', message: 'no services to verify', duration: Date.now() - startTime };
   }
 
@@ -754,6 +776,7 @@ export function step12_verifyServices(ctx, deps = {}) {
       if (external.length) maintenance.validateSavedServices(ctx.journal, external);
     }
   } catch (error) { return {step:12,name:'verify_services',status:'failed',error:error.message,duration:Date.now()-startTime}; }
+  if (ctx.startNewSandboxGateway) required = [...required, SANDBOX_GATEWAY];
   const POLL_INTERVAL_MS = 2000;
   const execute = deps.execSync ?? execSync;
   const TIMEOUT_MS = 30000;
@@ -781,6 +804,7 @@ export function step12_verifyServices(ctx, deps = {}) {
           ctx.journal.serviceWarnings = warnings;
           if (ctx.transactionDir) maintenance.update(ctx.transactionDir, ctx.journal, {serviceWarnings:warnings});
         }
+        if (ctx.startNewSandboxGateway) execute('pm2 save 2>/dev/null', { stdio: 'pipe', timeout: 30000 });
         return { step: 12, name: 'verify_services', status: 'done', duration: Date.now() - startTime };
       }
 
@@ -1031,7 +1055,8 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     });
     await run(7,'verify_publication_for_services',()=> (deps.verifyPublicationForServices || verifyPublicationForServices)(ctx));
     // Dashboard availability is independent of Core publication.
-    const coreCtx={...ctx,servicesWereRunning:(ctx.servicesWereRunning || []).filter(name=>!['zylos-dashboard','web-console'].includes(name))};
+    const coreCtx={...ctx,servicesWereRunning:(ctx.servicesWereRunning || []).filter(name=>!['zylos-dashboard','web-console'].includes(name)),
+      dashboardWasRunning:ctx.servicesWereRunning?.includes('zylos-dashboard')};
     try {
       await run(7,'start_core_services',()=> (deps.startServices || (c=>step11_startCoreServices(c,{zylosDir:root})))(coreCtx));
       await run(7,'verify_core_services',()=> (deps.verifyServices || step12_verifyServices)(coreCtx));
@@ -1182,8 +1207,16 @@ function recordClosedFinalizationFailure(ctx, error, {stopServices, requireClose
   if (requireClosed && !closed) throw error;
   if (closed) {
     if (requireClosed) {
+      if (journal.startNewSandboxGateway === true) {
+        // This package-backed process is outside the recovery runner's skill
+        // paths. Its registration belongs to this forward upgrade attempt.
+        try { deletePm2Process(SANDBOX_GATEWAY); }
+        catch (isolationError) { ctx.isolationError = isolationError.message; }
+      }
       try { (stopServices || m.stop)(journal); }
-      catch (isolationError) { ctx.isolationError = isolationError.message; }
+      catch (isolationError) {
+        ctx.isolationError = [ctx.isolationError, isolationError.message].filter(Boolean).join('; ');
+      }
     }
     m.update(ctx.transactionDir, journal, {phase:'recovery_required', resumePhase:'compensation_closed', lastError:error.message});
   }

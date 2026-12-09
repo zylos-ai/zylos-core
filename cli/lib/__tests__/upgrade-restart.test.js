@@ -223,6 +223,61 @@ test('core restart starts ecosystem and saved custom services before strict veri
   assert.ok(!f.calls().some(args=>args[0]==='delete'));
 });
 
+// Run for Core self-upgrade service selection, startup, verification or PM2
+// persistence changes. Unrelated UI changes can skip it. The fixture uses an
+// isolated PM2 command stand-in and runs no service daemon.
+test('Core self-upgrade starts, verifies and saves a newly introduced sandbox gateway', async t => {
+  const gateway = 'sandbox-gateway';
+  for (const scenario of ['new', 'resumed', 'stopped', 'no running services', 'dashboard only', 'no gateway in ecosystem']) {
+    await t.test(scenario, t => {
+      const f = serviceRestartFixture(t, {
+        names: scenario === 'no gateway in ecosystem' ? ['scheduler'] : ['scheduler', gateway],
+      });
+      const servicesWereRunning = ['no running services', 'dashboard only'].includes(scenario) ? [] : ['scheduler'];
+      f.j.originalServices = f.j.originalServices.filter(service => servicesWereRunning.includes(service.name));
+      if (scenario === 'resumed') f.j.startNewSandboxGateway = true;
+      if (['stopped', 'resumed'].includes(scenario)) f.records([...f.records(), f.record(gateway)]);
+      const ctx = { journal: f.j, servicesWereRunning, dashboardWasRunning: scenario === 'dashboard only' };
+      const starts = [];
+      const saves = [];
+      const execSync = command => {
+        assert.equal(command, 'pm2 save 2>/dev/null');
+        saves.push(command);
+      };
+      const started = step11_startCoreServices(ctx, {
+        zylosDir: f.env.ZYLOS_DIR, ecosystemPath: f.file, execSync,
+        restartManagedProcess(name, options) {
+          assert.equal(options.ecosystemPath, f.file);
+          starts.push(name);
+        },
+      });
+      const startsGateway = ['new', 'resumed', 'dashboard only'].includes(scenario);
+      assert.equal(started.status, scenario === 'no running services' ? 'skipped' : 'done', JSON.stringify(started));
+      assert.deepEqual(starts, startsGateway ? [...servicesWereRunning, gateway] : servicesWereRunning);
+      assert.equal(saves.length, !startsGateway && servicesWereRunning.length ? 1 : 0);
+
+      let statusReads = 0;
+      const verified = step12_verifyServices(ctx, {
+        execSync(command) {
+          if (command.startsWith('sleep ')) return '';
+          if (command === 'pm2 jlist 2>/dev/null') {
+            statusReads++;
+            const records = servicesWereRunning.map(name => f.record(name, 'online'));
+            // A successful launch call alone does not prove the gateway is online.
+            if (startsGateway && statusReads === 2) records.push(f.record(gateway, 'online'));
+            if (scenario === 'stopped') records.push(f.record(gateway));
+            return JSON.stringify(records);
+          }
+          return execSync(command);
+        },
+      });
+      assert.equal(verified.status, scenario === 'no running services' ? 'skipped' : 'done', JSON.stringify(verified));
+      assert.equal(statusReads, startsGateway ? 2 : servicesWereRunning.length);
+      assert.equal(saves.length, scenario === 'no running services' ? 0 : 1);
+    });
+  }
+});
+
 describe('step8_startService', () => {
 
   it('restarts a component service that was errored before the upgrade', () => {
