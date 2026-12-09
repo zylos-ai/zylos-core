@@ -21,6 +21,7 @@ import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
+import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 function deferred() {
   let resolve;
@@ -729,6 +730,88 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     assert.equal(response.status, 403);
     assert.equal(JSON.parse(response.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   }
+});
+
+test('owner notices validate text and deliver to the current host-configured destination', { timeout: 5000 }, async t => {
+  const { root, sockets, save, profile, record, admin, running } = await runFixture(t);
+  const calls = [];
+  const origin = { channel: 'dashboard', endpoint: 'origin' };
+  const custom = { channel: 'test-channel', endpoint: 'private-recipient' };
+  let alertTarget;
+  let responses = [];
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    runHostChild: t.mock.fn(() => { throw new Error('An owner notice must not run a host RPC worker'); }),
+    hostRoutes: c4HostRoutes(root, {
+      notifyOwner: (message, { timeout }) => notifyOwner(message, {
+        readConfig: () => ({ alert_target: alertTarget }),
+        sendAlert: (target, text) => {
+          calls.push({ target, text });
+          const outcome = responses.shift();
+          if (outcome === 'timeout') {
+            t.mock.timers.tick(timeout);
+            throw new Error('Unconfirmed delivery to ' + target.endpoint);
+          }
+          return outcome !== false;
+        },
+      }),
+    }),
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const request = data => unixHttp(path.join(sockets, 'host.sock'), '/c4/owner-notice', {
+    method: 'POST', headers: { 'X-Zylos-Sandbox-Channel': 'other' }, chunks: [JSON.stringify(data)],
+  });
+  const notice = () => request({ text: '  quota exceeded  ' });
+  async function checkDelivery(targets, outcomes, expectedStatus = 200) {
+    calls.length = 0;
+    responses = [...outcomes];
+    const response = await notice();
+    assert.equal(response.status, expectedStatus);
+    assert.deepEqual(JSON.parse(response.body), expectedStatus === 200
+      ? { ok: true } : { code: 'OWNER_NOTICE_SEND_FAILED' });
+    assert.deepEqual(calls, targets.map(target => ({
+      target, text: 'Component notice from test\nquota exceeded',
+    })));
+    assert.deepEqual(responses, []);
+  }
+  for (const setting of [undefined, 'default', 'invalid']) {
+    alertTarget = setting;
+    await checkDelivery([origin], [true]);
+  }
+  alertTarget = 'test-channel:private-recipient';
+  await checkDelivery([custom], [true]);
+  await checkDelivery([custom, origin], [false, true]);
+  await checkDelivery([custom, origin], ['timeout', true]);
+  await checkDelivery([custom, origin], [false, false], 502);
+  const started = Date.now();
+  await checkDelivery([custom, origin], ['timeout', 'timeout'], 502);
+  assert.equal(Date.now() - started, 30000);
+  alertTarget = 'dashboard:origin';
+  await checkDelivery([origin], [false], 502);
+
+  calls.length = 0;
+  for (const payload of [{}, { text: 1 }, { text: '  \n' }, { text: 'has\0NUL' },
+    { text: 'hello', endpoint: 'other' }, { text: '  [C4-JSON]\n{}' },
+    { text: '[C4-JSON]\nbroken' }]) {
+    assert.equal((await request(payload)).status, 400);
+  }
+  assert.equal((await request({ text: 'x'.repeat(1024 * 1024) })).status, 413);
+  assert.deepEqual(calls, []);
+
+  await save({ ...profile, enabled: false });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  const denied = await notice();
+  assert.equal(denied.status, 403);
+  assert.deepEqual(calls, []);
+  await gateway.close();
+  const entries = await readFile(path.join(root, 'sandbox/denied.json'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '{"entries":[]}';
+  });
+  assert.deepEqual(JSON.parse(entries).entries, []);
 });
 
 test('host upgrade requests honor opt-in, component identity, and duplicate admission', { timeout: 5000 }, async t => {

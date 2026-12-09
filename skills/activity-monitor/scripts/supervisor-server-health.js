@@ -28,10 +28,11 @@ export class SupervisorServerHealth {
     try { target = await this.readAlertTarget(); } catch { target = null; }
     const valid = target && typeof target.channel === 'string' && target.channel && typeof target.endpoint === 'string' && target.endpoint;
     if (valid) {
-      try { if (await this.sendAlert(target, message) !== false) return; } catch (error) { this.log(error); }
-      if (target.channel === DEFAULT_ALERT_DESTINATION.channel && target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint) return;
+      try { if (await this.sendAlert(target, message) !== false) return true; } catch (error) { this.log(error); }
+      if (target.channel === DEFAULT_ALERT_DESTINATION.channel && target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint) return false;
     }
-    try { await this.sendAlert({ ...DEFAULT_ALERT_DESTINATION }, message); } catch (error) { this.log(error); }
+    try { return await this.sendAlert({ ...DEFAULT_ALERT_DESTINATION }, message) !== false; }
+    catch (error) { this.log(error); return false; }
   }
   async advance({ socketKey = 'default' } = {}) {
     const episode = this.episodes.get(socketKey);

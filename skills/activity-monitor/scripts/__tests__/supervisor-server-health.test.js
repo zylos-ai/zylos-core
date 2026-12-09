@@ -21,3 +21,16 @@ test('unavailable alerts at 60 seconds then every thirty minutes, and remains un
   f.advance(24*60*60000); assert.deepEqual(await f.guard.advance(),{status:'unavailable'}); assert.equal(f.alerts.length,3);
   for (const alert of f.alerts) assert.match(alert.message,/Sessions remain unconfirmed/);
 });
+
+test('notify returns false without throwing when both sends fail', async () => {
+  const attempts = [];
+  const guard = new SupervisorServerHealth({
+    readAlertTarget: () => ({ channel: 'fake', endpoint: 'owner' }),
+    sendAlert: async target => {
+      attempts.push(target.channel);
+      throw new Error('Delivery failed');
+    },
+  });
+  assert.equal(await guard.notify('test notification'), false);
+  assert.deepEqual(attempts, ['fake', 'dashboard']);
+});
