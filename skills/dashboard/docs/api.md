@@ -768,8 +768,9 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 |---|---|---|
 | `network.connect` | A bare host, lowercased | `network.allowDomains` gets the host. A target with a port or any wildcard has no grant. |
 | `dashboard.api` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | `dashboardApi` `{action:"instance.read"}` |
-| `dashboard.api` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | `{action:"groups.read",scope:{channel:<name>}}` — the component's own channel only; sensitive, the page asks for a second confirmation. |
-| `dashboard.api` | `GET /api/schedules`, `/api/schedules/:id` | `{action:"schedules.read",scope:{channel:<name>}}` — sensitive, as above. |
+| `dashboard.api` | `GET /api/groups/counts` | `{action:"groups.counts"}`, an optional instance-wide grant. |
+| `dashboard.api` | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | `{action:"groups.read",scope:{channel:<name>}}` — the component's own channel only; sensitive, the page asks for a second confirmation. |
+| `dashboard.api` | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | `{action:"schedules.read",scope:{channel:<name>}}` — sensitive, as above. |
 | `dashboard.api` | `GET /api/usage/summary`, `/api/usage/series` | `{action:"usage.read"}` |
 | `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
 | `dashboard.api` | Any other method or path (group messages, writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
@@ -795,19 +796,20 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 |---|---|
 | `SANDBOX_CONTEXT_INVALID` | Source or actions missing or malformed, or a channel other than the source component. |
 | `API_NOT_REGISTERED` | Not a `GET`, or a path not in the table below. |
-| `API_NOT_ALLOWED` | The route's action is not granted; `GET /api/stream` without `instance.read` or a channel-scoped `groups.read`, or with `?chat=`; `GET /api/groups/:id?include=raw`. |
+| `API_NOT_ALLOWED` | The route's action is not granted; `GET /api/stream` without either `instance.read` or `groups.counts`, or with `?chat=`; `GET /api/groups/:id?include=raw`. |
 | `SANDBOX_CHANNEL_REQUIRED` | A channel-scoped route without `X-Zylos-Sandbox-Channel`. |
 | `CROSS_CHANNEL_FORBIDDEN` | A named group or task outside the channel (below). |
 
 | Action | Routes | What the component sees |
 |---|---|---|
 | `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
-| `groups.read` (channel) | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only; counts cover this channel and report no instance slot pool; activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
+| `groups.counts` | `GET /api/groups/counts` | [Instance-wide aggregate counts](#get-apigroupscounts), including the slot pool when available. The response contains no group identifiers, names, channel labels or message text. Existing profiles need an explicit `groups.counts` grant. |
+| `groups.read` (channel) | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only. Activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |
-| `schedules.read` (channel) | `GET /api/schedules`, `/api/schedules/:id` | Only tasks whose delivery target resolves to a complete session group that the C4 catalog lists under this channel. Origin tasks, other channels, an unresolved component and a named group the catalog no longer lists are excluded from the list, paging, totals, status counts, the next-24-hours lane and the 7-day history; `:id` of such a task, or of a missing one, returns `CROSS_CHANNEL_FORBIDDEN`. A visible task whose reply goes to another channel shows `reply:null`. |
-| `stream.read` | `GET /api/stream` (no `?chat=`) | With `instance.read`: `instance` events in the view above, first event and every push. With channel `groups.read`: `groups` events counted over this channel. With both: both. No other event is sent. |
+| `schedules.read` (channel) | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | Only tasks whose delivery target resolves to a complete session group that the C4 catalog lists under this channel. Origin tasks, other channels, unresolved targets and missing tasks return `CROSS_CHANNEL_FORBIDDEN` on detail and history requests. A visible task whose reply goes to another channel shows `reply:null`. History uses the same [paging parameters and response](#schedules) as the regular Dashboard route, for example `GET /api/schedules/daily-report/history?limit=20`. |
+| `stream.read` | `GET /api/stream` (no `?chat=`) | With `instance.read`, emits `instance` events in the view above. With `groups.counts`, emits `groups` events with the same instance-wide counts as `GET /api/groups/counts`. Each granted event type is sent initially and on updates. |
 
-The gateway disconnects an open stream as soon as `stream.read`, `instance.read` or `groups.read` is withdrawn from the profile.
+The gateway disconnects an open stream when `stream.read` or a grant used by that stream (`instance.read` or `groups.counts`) is withdrawn from the profile.
 
 ## Memory
 

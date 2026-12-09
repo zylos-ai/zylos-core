@@ -4,7 +4,7 @@ const exact = new Map([
   ['/api/instance', 'instance.read'],
   ['/api/instance/resources', 'instance.read'],
   ['/api/groups', 'groups.read'],
-  ['/api/groups/counts', 'groups.read'],
+  ['/api/groups/counts', 'groups.counts'],
   ['/api/groups/activity', 'groups.read'],
   ['/api/usage/summary', 'usage.read'],
   ['/api/usage/series', 'usage.read'],
@@ -13,7 +13,7 @@ const exact = new Map([
 ]);
 
 const groups = /^\/api\/groups\/([^/]+)(?:\/(?:runs|events|backlog|usage))?$/;
-const schedules = /^\/api\/schedules\/([^/]+)$/;
+const schedules = /^\/api\/schedules\/([^/]+)(?:\/history)?$/;
 const scoped = new Set(['groups.read', 'schedules.read']);
 
 export function dashboardRouteGrant(method, pathname, component) {

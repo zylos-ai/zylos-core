@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as childProcess from 'node:child_process';
 import test from 'node:test';
+import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { hashPassword } from '../src/lib/auth.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
@@ -49,6 +50,18 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     execFileSync: () => '1.0.0', execFile: () => assert.fail('CLI child forbidden') } });
   t.mock.module('../src/lib/state-engine.js', { namedExports: {
     StateEngine: class extends StateEngine { constructor(...args) { super(...args); engine = this; } },
+  } });
+  const snapshot = {
+    readAt: Date.now(), listKnown: true, instance: { pool: { used: 2, capacity: 4 } },
+    rows: [
+      { sessionGroup: 'telegram:own', c4: { componentName: 'telegram' }, presence: 'running',
+        live: { status: { valid: true, state: 'idle' } } },
+      { sessionGroup: 'openmax:foreign', c4: { componentName: 'openmax' }, presence: 'running',
+        live: { status: { valid: true, state: 'busy' } }, working: { on: true } },
+    ],
+  };
+  t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
+    createGroupSnapshot: () => ({ getSnapshot: async () => snapshot, getCachedSnapshot: () => snapshot }),
   } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
@@ -133,14 +146,48 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assertInstanceView(body);
   });
 
-  await t.test('stream events follow the granted combination', async () => {
-    const instanceOnly = await streamEvents('/api/stream', trusted('instance.read,stream.read'), 1);
+  await t.test('only the counts grant reads or subscribes to instance-wide counts', async () => {
+    const { status, body } = await internalJson('/api/groups/counts', trusted('groups.counts', null));
+    assert.equal(status, 200);
+    assert.equal(body.running.states.working, 1);
+    assert.equal(body.running.states.idle, 1);
+    assert.deepEqual(body.pool, { used: 2, capacity: 4 });
+    const [instanceOnly, both] = await Promise.all([
+      streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 1),
+      streamEvents('/api/stream', trusted('instance.read,groups.counts,stream.read'), 2),
+    ]);
     assert.deepEqual(names(instanceOnly), ['instance']);
-    for (const event of instanceOnly) assertInstanceView(event.data);
-    const groupsOnly = await streamEvents('/api/stream', trusted('groups.read,stream.read'), 1);
-    assert.deepEqual(names(groupsOnly), ['groups']);
-    const both = await streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 2);
     assert.deepEqual(names(both), ['groups', 'instance']);
-    for (const event of both.filter(entry => entry.name === 'instance')) assertInstanceView(event.data);
+    for (const event of [...instanceOnly, ...both]) {
+      if (event.name === 'instance') assertInstanceView(event.data);
+      else assert.deepEqual(event.data, body);
+    }
+  });
+
+  await t.test('scheduled task history uses the same channel boundary as task detail', async () => {
+    const scheduler = path.join(fixtureRoot, 'scheduler');
+    fs.mkdirSync(scheduler);
+    const db = new Database(path.join(scheduler, 'scheduler.db'));
+    try {
+      db.exec(`
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, session_component TEXT, session_group_name TEXT, reply_channel TEXT);
+        CREATE TABLE task_history (id INTEGER PRIMARY KEY, task_id TEXT, status TEXT, executed_at INTEGER,
+          completed_at INTEGER, duration_ms INTEGER, error TEXT);
+        INSERT INTO tasks VALUES ('own', 'telegram', 'own', NULL), ('foreign', 'openmax', 'foreign', NULL);
+        INSERT INTO task_history VALUES (1, 'own', 'completed', 1, 2, 1000, NULL),
+          (2, 'foreign', 'failed', 1, 2, 1000, 'foreign history');
+      `);
+    } finally {
+      db.close();
+    }
+    const headers = trusted('schedules.read');
+    const history = await internalJson('/api/schedules/own/history', headers);
+    assert.equal(history.status, 200);
+    assert.deepEqual(history.body.items.map(item => item.id), [1]);
+    for (const route of ['/api/schedules/foreign', '/api/schedules/foreign/history']) {
+      const denied = await internalJson(route, headers);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error.code, 'CROSS_CHANNEL_FORBIDDEN');
+    }
   });
 });

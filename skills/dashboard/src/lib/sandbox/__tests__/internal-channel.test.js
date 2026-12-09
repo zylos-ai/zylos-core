@@ -11,7 +11,7 @@ import {
   sandboxInstanceView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
-const ALL = 'groups.read,instance.read,schedules.read,stream.read,usage.read';
+const ALL = 'groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
 const trusted = (actions = ALL, extra = {}) => ({
   'x-zylos-sandbox-source': 'component:telegram', 'x-zylos-sandbox-channel': 'telegram',
   'x-zylos-sandbox-actions': actions, ...extra,
@@ -82,7 +82,7 @@ test('only registered GET routes reach a handler; protected and unlisted paths s
     '/api/components', '/api/components/pages/upgrade', '/api/skills', '/api/observer/status', '/observer/stream',
     '/api/fleet', '/api/fleet/agents', '/fleet/other/api/instance', '/api/conversations', '/api/memory/file',
     '/api/groups/telegram%3Aa/messages', '/api/groups/telegram%3Aa/restarts/r1', '/api/usage/pricing',
-    '/api/schedules/t1/history', '/api/instance/runtime-options', '/api/instance/core-update',
+    '/api/schedules/t1/history/raw', '/api/instance/runtime-options', '/api/instance/core-update',
     '/api//instance', '/api/instance/', '/api/settings/pricing',
   ];
   for (const forbidden of DASHBOARD_API_FORBIDDEN) closed.push(forbidden.replace('/*', '/x'));
@@ -131,10 +131,11 @@ test('each route is served by its own handler only when its grant and channel ar
   const cases = [
     ['/api/health', 'health', 'instance.read'], ['/api/instance', 'instance', 'instance.read'],
     ['/api/instance/resources?range=1h', 'resources', 'instance.read'], ['/api/groups?limit=1', 'groupList', 'groups.read'],
-    ['/api/groups/counts', 'groupCounts', 'groups.read'], ['/api/groups/activity', 'groupActivity', 'groups.read'],
+    ['/api/groups/counts', 'groupCounts', 'groups.counts'], ['/api/groups/activity', 'groupActivity', 'groups.read'],
     ['/api/groups/telegram%3Aa', 'group', 'groups.read'], ['/api/groups/telegram%3Aa/events', 'groupPart', 'groups.read'],
     ['/api/usage/summary', 'usageSummary', 'usage.read'], ['/api/usage/series', 'usageSeries', 'usage.read'],
     ['/api/schedules', 'scheduleList', 'schedules.read'], ['/api/schedules/t1', 'schedule', 'schedules.read'],
+    ['/api/schedules/t1/history', 'scheduleHistory', 'schedules.read'],
     ['/api/stream', 'stream', 'stream.read,instance.read'],
   ];
   for (const [target, handler, action] of cases) {
@@ -148,23 +149,24 @@ test('each route is served by its own handler only when its grant and channel ar
   }
   calls.length = 0;
   const unscoped = trusted(ALL, { 'x-zylos-sandbox-channel': undefined });
-  for (const target of ['/api/groups', '/api/groups/counts', '/api/groups/activity', '/api/groups/telegram%3Aa',
-    '/api/groups/telegram%3Aa/usage', '/api/schedules', '/api/schedules/t1']) {
+  for (const target of ['/api/groups', '/api/groups/activity', '/api/groups/telegram%3Aa',
+    '/api/groups/telegram%3Aa/usage', '/api/schedules', '/api/schedules/t1', '/api/schedules/t1/history']) {
     const res = await send(target, unscoped);
     assert.equal(res.status, 403, target);
     assert.equal(res.body.error.code, 'SANDBOX_CHANNEL_REQUIRED', target);
   }
   assert.equal((await send('/api/instance', unscoped)).status, 200);
-  assert.deepEqual(calls.map(call => call.handler), ['instance']);
+  assert.equal((await send('/api/groups/counts', unscoped)).status, 200);
+  assert.deepEqual(calls.map(call => call.handler), ['instance', 'groupCounts']);
 });
 
-test('the stream needs an instance or a channel-scoped group grant beside stream.read', async () => {
+test('the stream needs instance reads or aggregate counts beside stream.read', async () => {
   const { calls, send } = harness();
   assert.equal((await send('/api/stream', trusted('stream.read'))).status, 403);
   assert.equal((await send('/api/stream', trusted('stream.read,usage.read,schedules.read'))).status, 403);
-  assert.equal((await send('/api/stream', trusted('stream.read,groups.read', { 'x-zylos-sandbox-channel': undefined }))).status, 403);
+  assert.equal((await send('/api/stream', trusted('stream.read,groups.read'))).status, 403);
   assert.equal(calls.length, 0);
-  assert.equal((await send('/api/stream', trusted('stream.read,groups.read'))).status, 200);
+  assert.equal((await send('/api/stream', trusted('stream.read,groups.counts', { 'x-zylos-sandbox-channel': undefined }))).status, 200);
   assert.equal(calls.length, 1);
 });
 

@@ -106,7 +106,7 @@ import { sandboxPaths } from './lib/sandbox/files.js';
 import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, streamEvents,
   stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
-import { createScheduleRead, scheduleListQuery, scheduleReadResponse } from './lib/workbench/schedule-read.js';
+import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
@@ -289,7 +289,7 @@ async function broadcastFleetState() {
     const instanceKey = publicationKey(instance), groupsKey = publicationKey({ counts, running });
     const instanceChanged = instanceKey !== lastInstancePublication, groupsChanged = groupsKey !== lastGroupsPublication;
     if (instanceChanged) { sse.broadcast('instance', instance); lastInstancePublication = instanceKey; }
-    // Channel-scoped subscribers count their own groups from the same snapshot.
+    // Sandbox subscribers with counts access use the same instance snapshot.
     if (groupsChanged) { sse.broadcast('groups', counts, snapshot); lastGroupsPublication = groupsKey; }
     if ((instanceChanged || groupsChanged) && fleetPollerReady) {
       void broadcastFleet();
@@ -953,13 +953,18 @@ function sandboxInternalHandlers() {
   const reuse = read(async ({ req, res, url }) => {
     if (!await handleApi(req, res, url.pathname, url, null)) sendJson(res, 404, { error: 'not_found' });
   });
+  const readScopedSchedule = async ({ res, url, context }) => {
+    try {
+      sendJson(res, 200, await scheduleReadResponse(scheduleReader, url.pathname, url.searchParams, { channel: context.channel }));
+    } catch (error) { scheduleFailure(res, error); }
+  };
   return {
     health: reuse,
     healthReady: reuse,
     instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
     resources: reuse,
     groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
-    groupCounts: read(async ({ res, context }) => sendJson(res, 200, await groupsApi.counts({ channel: context.channel }))),
+    groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),
     groupActivity: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.activity(url.searchParams, { channel: context.channel }))),
     group: read(async request => {
       await ownGroup(request.params[0], request.context.channel);
@@ -976,18 +981,9 @@ function sandboxInternalHandlers() {
     }),
     usageSummary: reuse,
     usageSeries: reuse,
-    scheduleList: async ({ res, url, context }) => {
-      try { sendJson(res, 200, await scheduleReader.read(undefined, scheduleListQuery(url.searchParams), { channel: context.channel })); }
-      catch (error) { scheduleFailure(res, error); }
-    },
-    schedule: async ({ res, params, context }) => {
-      try {
-        let id;
-        try { id = decodeURIComponent(params[0]); }
-        catch { throw Object.assign(new Error('invalid_task'), { statusCode: 400, code: 'invalid_task' }); }
-        sendJson(res, 200, await scheduleReader.detail(id, undefined, { channel: context.channel }));
-      } catch (error) { scheduleFailure(res, error); }
-    },
+    scheduleList: readScopedSchedule,
+    schedule: readScopedSchedule,
+    scheduleHistory: readScopedSchedule,
     stream: read(async ({ res, url, context }) => {
       if (url.searchParams.has('chat')) { refuse(res, 'API_NOT_ALLOWED'); return; }
       const events = streamEvents(context);
@@ -997,7 +993,7 @@ function sandboxInternalHandlers() {
       const project = (eventType, data, source) => {
         if (eventType === 'instance' && events.instance) return sandboxInstanceView(data);
         if (eventType === 'groups' && events.groups && source) {
-          return groupCounts(source, { allowUnreadable: true, channel: context.channel });
+          return groupCounts(source, { allowUnreadable: true });
         }
         return undefined;
       };

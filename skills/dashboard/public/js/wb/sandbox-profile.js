@@ -17,6 +17,7 @@ export const BOUNDARY_FIELDS = Object.freeze(['enabled', 'mount', 'env', 'public
 export const DASHBOARD_API_TIERS = Object.freeze({
   1: Object.freeze([{ action: 'instance.read', scoped: false, sensitive: false }]),
   2: Object.freeze([
+    { action: 'groups.counts', scoped: false, sensitive: false },
     { action: 'groups.read', scoped: true, sensitive: true },
     { action: 'schedules.read', scoped: true, sensitive: true },
     { action: 'usage.read', scoped: false, sensitive: false },
@@ -26,8 +27,8 @@ export const DASHBOARD_API_TIERS = Object.freeze({
 export const DASHBOARD_API_FORBIDDEN = Object.freeze(['/api/sandbox/*', '/api/keys/*', '/api/auth/token']);
 const API_ACTIONS = new Map(Object.values(DASHBOARD_API_TIERS).flat().map(entry => [entry.action, entry]));
 export const DASHBOARD_API_ACTIONS = Object.freeze([...API_ACTIONS.keys()]);
-/** stream.read only rides on an instance or group read grant. */
-export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.read']);
+/** stream.read requires an instance read or aggregate session counts grant. */
+export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.counts']);
 
 export function dashboardApiAction(action) {
   return API_ACTIONS.get(action) ?? null;
@@ -223,9 +224,10 @@ export function requestedGrants(sandbox, name) {
 const GROUP_PAGE = '/api/groups/[^/]+';
 const API_ROUTES = [
   [/^\/api\/(?:health(?:\/ready)?|instance|instance\/resources)$/, 'instance.read'],
-  [new RegExp(`^/api/groups(?:/counts|/activity)?$|^${GROUP_PAGE}(?:/runs|/events|/backlog|/usage)?$`), 'groups.read'],
+  [/^\/api\/groups\/counts$/, 'groups.counts'],
+  [new RegExp(`^/api/groups(?:/activity)?$|^${GROUP_PAGE}(?:/runs|/events|/backlog|/usage)?$`), 'groups.read'],
   [/^\/api\/usage\/(?:summary|series)$/, 'usage.read'],
-  [/^\/api\/schedules(?:\/[^/]+)?$/, 'schedules.read'],
+  [/^\/api\/schedules(?:\/[^/]+(?:\/history)?)?$/, 'schedules.read'],
   [/^\/api\/stream$/, 'stream.read'],
 ];
 const RESERVED_GROUP_PAGES = new Set(['counts', 'activity']);

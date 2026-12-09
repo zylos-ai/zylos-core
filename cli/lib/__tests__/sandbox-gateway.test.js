@@ -192,6 +192,10 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
     source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' },
   });
   assert.deepEqual(decision('/api/groups/telegram%3Agroup/usage').groups, ['telegram:group']);
+  assert.deepEqual(decision('/api/groups/counts').grant, { source: 'dashboardApi', key: 'groups.counts' });
+  assert.deepEqual(decision('/api/schedules/report/history').grant, {
+    source: 'dashboardApi', key: 'schedules.read', scope: { channel: 'openmax' },
+  });
   const streamWithChat = decision('/api/stream?chat=private');
   assert.equal(streamWithChat.target, 'GET /api/stream');
   assert.equal(streamWithChat.grant, undefined);
@@ -208,7 +212,7 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
   const grant = { action: 'stream.read' };
   const instance = { action: 'instance.read' };
-  const groups = { action: 'groups.read', scope: { channel: 'test' } };
+  const groups = { action: 'groups.counts' };
   await save({ ...profile, dashboardApi: [grant, instance, groups] });
   const upstreamClosed = deferred();
   const upstreamRequest = deferred();
@@ -236,7 +240,7 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   const headers = await upstreamRequest.promise;
   assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
   assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.read,instance.read,stream.read');
+  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
   assert.equal(headers.authorization, undefined);
 
   const closed = new Promise(resolve => stream.once('close', resolve));
@@ -249,11 +253,11 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
 });
 
-for (const revoked of ['stream.read', 'instance.read', 'groups.read']) {
+for (const revoked of ['stream.read', 'instance.read', 'groups.counts']) {
   test(`Dashboard SSE forwards only authoritative headers and closes when ${revoked} is revoked`, { timeout: 5000 }, async t => {
     const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
     const grants = [
-      { action: 'stream.read' }, { action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'test' } },
+      { action: 'stream.read' }, { action: 'instance.read' }, { action: 'groups.counts' },
     ];
     await save({ ...profile, dashboardApi: grants });
     const upstreamClosed = deferred();
@@ -286,7 +290,7 @@ for (const revoked of ['stream.read', 'instance.read', 'groups.read']) {
     const headers = await upstreamRequest.promise;
     assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
     assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.read,instance.read,stream.read');
+    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
@@ -691,7 +695,12 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
       runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
       dashboard: ({ res }) => res.end('ok'),
     });
-    t.after(() => gateway.close());
+    t.after(async () => {
+      await gateway.close();
+      const { entries } = JSON.parse(await readFile(path.join(root, 'sandbox/denied.json'), 'utf8'));
+      const denial = entries.find(row => row.target === 'GET /api/groups/counts');
+      assert.equal(denial?.grantable, true);
+    });
   } finally {
     t.after(() => rm(root, { recursive: true, force: true }));
   }
@@ -723,6 +732,9 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     ['control', 'test'], ['receive', 'test'], ['send', 'test'],
   ]);
   const dashboard = path.join(sockets, 'dashboard.sock');
+  const countsDenied = await unixHttp(dashboard, '/api/groups/counts');
+  assert.equal(countsDenied.status, 403);
+  assert.equal(JSON.parse(countsDenied.body).code, 'API_NOT_ALLOWED');
   assert.equal((await unixHttp(dashboard, '/api/groups/mapped%3Aown')).status, 200);
   for (const url of ['/api/groups/mapped%3Aunknown', '/api/groups/activity?ids=mapped:own,other:group',
     '/api/groups?groups=mapped:own&groups=other:group']) {

@@ -396,7 +396,9 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     return { task: serializeTask(task, recent.reverse().map(historyRow), preview, resolve, true) };
   }
 
-  function history(id, query) {
+  function history(id, query, { channel, snapshotRows } = {}) {
+    const refused = () => httpError(403, 'CROSS_CHANNEL_FORBIDDEN');
+    if (channel !== undefined && !fs.existsSync(dbFile)) throw refused();
     if (query.after !== null && !(Array.isArray(query.after) && query.after.length === 2 &&
       query.after.every(Number.isSafeInteger))) throw listFailure(400, 'invalid_cursor', 'The cursor is no longer valid; reload the first page');
     if (!fs.existsSync(dbFile)) throw listFailure(404, 'not_found', 'The task does not exist');
@@ -405,13 +407,16 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     try {
       db = openDb(dbFile);
       db.exec('BEGIN');
-      task = db.prepare('SELECT id FROM tasks WHERE id = ?').get(id);
+      task = db.prepare('SELECT id, session_component, session_group_name, reply_channel FROM tasks WHERE id = ?').get(id);
+      if (channel !== undefined && (!task || !taskInChannel(task, snapshotRows, channel))) throw refused();
       const after = query.after ? 'AND (executed_at < ? OR (executed_at = ? AND id < ?))' : '';
       const params = query.after ? [query.after[0], query.after[0], query.after[1]] : [];
       rows = task ? db.prepare(`SELECT id, status, executed_at, completed_at, duration_ms, error FROM task_history
         WHERE task_id = ? ${after} ORDER BY executed_at DESC, id DESC LIMIT ?`).all(id, ...params, query.limit + 1) : [];
       db.exec('COMMIT');
-    } catch {
+    } catch (error) {
+      if (error.code === 'CROSS_CHANNEL_FORBIDDEN') throw error;
+      if (channel !== undefined) throw httpError(503, 'scheduler_unreadable');
       throw listFailure(503, 'unavailable', 'The scheduler database cannot be read');
     } finally {
       db?.close();
@@ -449,13 +454,17 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
     throw httpError(400, 'invalid_preview');
   }
 
-  return { read, detail, history, preview };
+  const scopedHistory = async (id, query, channel) => {
+    if (!fs.existsSync(dbFile)) throw httpError(403, 'CROSS_CHANNEL_FORBIDDEN');
+    return history(id, query, { channel, snapshotRows: await channelRows() });
+  };
+  return { read, detail, history, scopedHistory, preview };
 }
 
 /** GET routes of the schedule page; authentication is owned by the API gate. */
-export async function scheduleReadResponse(reader, pathname, searchParams) {
-  if (pathname === '/api/schedules') return reader.read(undefined, scheduleListQuery(searchParams));
-  if (pathname === '/api/schedules/preview') {
+export async function scheduleReadResponse(reader, pathname, searchParams, { channel } = {}) {
+  if (pathname === '/api/schedules') return reader.read(undefined, scheduleListQuery(searchParams), { channel });
+  if (pathname === '/api/schedules/preview' && channel === undefined) {
     const preview = await reader.preview({
       kind: searchParams.get('kind'),
       value: searchParams.get('value') ?? '',
@@ -473,7 +482,8 @@ export async function scheduleReadResponse(reader, pathname, searchParams) {
   } catch {
     throw httpError(400, 'invalid_task');
   }
-  if (!route[2]) return reader.detail(id);
+  if (!route[2]) return reader.detail(id, undefined, { channel });
   // One collection per task: a cursor issued for another task's history is rejected.
-  return reader.history(id, parseListQuery(`schedules/${id}/history`, searchParams));
+  const query = parseListQuery(`schedules/${id}/history`, searchParams);
+  return channel === undefined ? reader.history(id, query) : reader.scopedHistory(id, query, channel);
 }

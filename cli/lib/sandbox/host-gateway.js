@@ -27,16 +27,16 @@ const componentOf = record => record.target.slice('component:'.length);
 const respond = (socket, status) => {
   if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 };
-function streamGrants(profile, grant, component) {
+function streamGrants(profile, grant) {
   if (grant?.key !== 'stream.read') return [];
   return [
     { source: 'dashboardApi', key: 'instance.read' },
-    { source: 'dashboardApi', key: 'groups.read', scope: { channel: component } },
+    { source: 'dashboardApi', key: 'groups.counts' },
   ].filter(dependency => allows(profile, dependency));
 }
 
-const isAllowed = (profile, grant, component) => allows(profile, grant) &&
-  (grant.key !== 'stream.read' || streamGrants(profile, grant, component).length > 0);
+const isAllowed = (profile, grant) => allows(profile, grant) &&
+  (grant.key !== 'stream.read' || streamGrants(profile, grant).length > 0);
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
@@ -83,7 +83,7 @@ export async function startSandboxGateway({
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended) {
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
-    if (!isAllowed(state.profile, grant, run.component)) {
+    if (!isAllowed(state.profile, grant)) {
       if (!run.staging && state.profile?.enabled) denied.record(run.component, rejection);
       throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
     }
@@ -100,18 +100,18 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        !isAllowed(state.profile, grant, run.component)) {
+        !isAllowed(state.profile, grant)) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
     if (state.version !== version) {
       const operation = run.operations.get(socket);
-      if (operation && !operation.streaming) operation.dependencies = streamGrants(state.profile, grant, run.component);
+      if (operation && !operation.streaming) operation.dependencies = streamGrants(state.profile, grant);
     }
     return state;
   }
 
   function track(run, socket, grant) {
-    const dependencies = streamGrants(current(run).profile, grant, run.component);
+    const dependencies = streamGrants(current(run).profile, grant);
     run.operations.set(socket, { grant, dependencies });
     socket.once('close', () => run.operations.delete(socket));
   }
@@ -207,7 +207,7 @@ export async function startSandboxGateway({
           const state = check();
           if (sentActions.join(',') !== actions().join(',')) return false;
           const op = run.operations.get(socket);
-          op.dependencies = streamGrants(state.profile, grant, run.component);
+          op.dependencies = streamGrants(state.profile, grant);
           op.streaming = true;
           socket.gatewayReady();
           return true;
@@ -317,7 +317,7 @@ export async function startSandboxGateway({
     for (const run of runs.values()) {
       if (run.staging || run.component !== component) continue;
       for (const [socket, { grant, dependencies, streaming }] of run.operations) {
-        if (!isAllowed(profile, grant, component) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
+        if (!isAllowed(profile, grant) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
     return state;
@@ -360,7 +360,7 @@ export async function startSandboxGateway({
       await denied.prune(row => {
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
-        return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row), result.component));
+        return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row)));
       });
     } catch (error) {
       for (const component of applied.keys()) applyState(component, undefined, true);
