@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.5] - 2026-12-09
+
+### Fixed
+- **Sandbox staging npm config mounts**: Use distinct npm user and global config paths to prevent npm from rejecting the duplicate config path during sandbox staging (#1867).
+
+### Changed
+- **Sandbox Dashboard readiness route**: Expose `GET /api/health/ready` through the sandbox gateway under the existing default `instance.read` grant, forwarding Dashboard's 200/503 readiness payload unchanged (#1868).
+
 ## [1.1.0-beta.4] - 2026-12-09
 
 ### Changed
