@@ -1,10 +1,11 @@
+import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
 import { previewComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
-import { gatewayRequest, reloadSandboxGateway } from './gateway-client.js';
+import { reloadSandboxGateway } from './gateway-client.js';
 import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
 
@@ -40,7 +41,8 @@ export async function sandboxStatus(root) {
       profiles.push({ name, enabled });
     } catch { profiles.push({ name, error: 'INVALID_SANDBOX_PROFILE' }); }
   }
-  return { gateway: await gatewayRequest(root, 'GET', '/admin/health'), profiles };
+  const gateway = await sandboxGatewayNeeded(root) ? await sandboxGatewayHealth(root) : { status: 'idle' };
+  return { gateway, profiles };
 }
 
 async function restartOnlineComponent(root, name, pm2) {
@@ -61,6 +63,10 @@ async function restartOnlineComponent(root, name, pm2) {
 
 export async function updateSandboxProfile(root, name, changes, {
   reload = reloadSandboxGateway,
+  ensure = ensureSandboxGateway,
+  needed = sandboxGatewayNeeded,
+  health = sandboxGatewayHealth,
+  stopIfIdle = stopSandboxGatewayIfIdle,
   pm2 = { readPm2List, restartFromEcosystem },
 } = {}) {
   validateSandboxName(name);
@@ -92,9 +98,18 @@ export async function updateSandboxProfile(root, name, changes, {
     }, { capability });
   });
   const saved = await loadPolicy(root, name);
-  const result = await reload(root, 'component:' + name);
+  let result;
+  if (saved.enabled) {
+    await ensure(root);
+    result = await reload(root, 'component:' + name);
+  } else if (await needed(root) || (await health(root)).status === 200) {
+    result = await reload(root, 'component:' + name);
+  } else {
+    result = { status: 200, ok: true };
+  }
   if (result.status === 200 && Object.hasOwn(changes, 'enabled')) {
     await restartOnlineComponent(root, name, pm2);
+    if (!saved.enabled) await stopIfIdle(root);
   }
   return { profile: saved, ...result };
 }

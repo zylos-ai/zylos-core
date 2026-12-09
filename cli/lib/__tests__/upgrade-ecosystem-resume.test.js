@@ -22,13 +22,13 @@ function fixture(t) {
   const calls = [];
   const run = (overrides = {}) => step11_startCoreServices(ctx, {
     zylosDir: root, ecosystemPath: destination,
-    restartManagedProcess: name => calls.push(name), execSync: () => {}, ...overrides,
+    restartManagedProcess: name => calls.push(name), execSync: () => {}, stopSandboxGatewayIfIdle: async () => false, ...overrides,
   });
   const intent = () => maintenance.read(path.join(transactionDir, 'journal.json')).ecosystemCreationIntent;
   return { root, transactionDir, template, destination, staging: path.join(transactionDir, 'new-ecosystem.cjs'), ctx, calls, run, intent };
 }
 
-for (const cutoff of ['intent', 'staging', 'link']) test(`ecosystem creation resumes after interruption at ${cutoff}`, t => {
+for (const cutoff of ['intent', 'staging', 'link']) test(`ecosystem creation resumes after interruption at ${cutoff}`, async t => {
   const f = fixture(t);
   const interruptedFs = { ...fs };
   const method = cutoff === 'intent' ? 'copyFileSync' : 'linkSync';
@@ -36,9 +36,9 @@ for (const cutoff of ['intent', 'staging', 'link']) test(`ecosystem creation res
     if (cutoff === 'link') fs.linkSync(...args);
     throw Error('simulated interruption');
   };
-  assert.equal(f.run({ fs: interruptedFs }).status, 'failed');
+  assert.equal((await f.run({ fs: interruptedFs })).status, 'failed');
   assert.ok(f.intent());
   assert.deepEqual(f.calls, []);
-  assert.equal(f.run().status, 'done');
+  assert.equal((await f.run()).status, 'done');
   assert.equal(fs.statSync(f.destination).ino, fs.statSync(f.staging).ino);
 });

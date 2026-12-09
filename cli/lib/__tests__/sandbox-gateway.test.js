@@ -20,7 +20,7 @@ import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
-import { prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
+import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
 
 function deferred() {
   let resolve;
@@ -509,13 +509,16 @@ test('host RPC permits eight active jobs and sixteen queued jobs per source', { 
 });
 
 test('sandbox CLI reads status, profiles and denials and applies profile and gateway operations', async t => {
-  const { root } = await runFixture(t);
+  const { root, record } = await runFixture(t);
+  writeSandboxRun(root, { ...record, bootId: readBootId() });
   const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   t.after(gateway.close);
   const log = t.mock.method(console, 'log', () => {});
-  const restart = path => restartSandboxGateway(path, { runPm2: async (command, args) => {
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), '{"test":{}}');
+  const restart = root => restartSandboxGateway(root, { runPm2: async (command, args) => {
     assert.equal(command, 'pm2');
-    assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
+    if (args[0] !== 'save') assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
   } });
   const run = async (...args) => {
     await sandboxCommand(args, { root, restart });
@@ -567,6 +570,9 @@ test('sandbox toggles replace and save only online component services after relo
     });
     const result = await updateSandboxProfile(root, 'test', changes, {
       pm2,
+      ensure: async () => {},
+      health: async () => ({ status: 200 }),
+      stopIfIdle: async () => false,
       async reload(target, source) {
         assert.equal(target, root);
         assert.equal(source, 'component:test');

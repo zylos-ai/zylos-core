@@ -1,3 +1,4 @@
+import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
@@ -703,6 +704,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
     }
     const options = Object.fromEntries(Object.entries({ beta, branch, localPath, gitUrl }).filter(([, value]) => value != null));
+    try { await ensureSandboxGateway(ZYLOS_DIR); }
+    catch (error) { return failure('gateway_unavailable', error.message); }
     const result = await requestSandboxUpgrade(ZYLOS_DIR, component, options);
     if (result.status !== 202) return failure(result.code ?? result.error, result.code ?? result.error);
     const reply = 'Sandbox upgrade requested for ' + component + '. Check progress with zylos sandbox upgrade-status ' + component + '.';
@@ -1716,6 +1719,9 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
   } else {
     remove();
   }
+
+  try { await stopSandboxGatewayIfIdle(ZYLOS_DIR); }
+  catch { console.error('Could not reclaim the idle sandbox gateway'); }
 
   if (jsonOutput) {
     const output = { action: 'uninstall', component: target, success: true, steps };

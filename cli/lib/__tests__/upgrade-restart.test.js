@@ -211,12 +211,12 @@ describe('pre-upgrade hook (step 0)', () => {
   });
 });
 
-test('core restart starts ecosystem and saved custom services before strict verification', t => {
+test('core restart starts ecosystem and saved custom services before strict verification', async t => {
   const f=serviceRestartFixture(t);f.custom();
   const ctx={journal:f.j,servicesWereRunning:f.j.originalServices.map(service=>service.name)};
-  const result=step11_startCoreServices(ctx,{zylosDir:f.env.ZYLOS_DIR,ecosystemPath:f.file});
+  const result=await step11_startCoreServices(ctx,{zylosDir:f.env.ZYLOS_DIR,ecosystemPath:f.file});
   assert.equal(result.status,'done',JSON.stringify(result));
-  assert.equal(step12_verifyServices(ctx,{execSync:command=>command.startsWith('sleep')?'':JSON.stringify(f.records())}).status,'done');
+  assert.equal((await step12_verifyServices(ctx,{execSync:command=>command.startsWith('sleep')?'':JSON.stringify(f.records())})).status,'done');
   assert.ok(f.calls().some(args=>args[0]==='start'&&args.includes('scheduler')));
   assert.ok(f.calls().some(args=>JSON.stringify(args)===JSON.stringify(['restart','custom-service','--update-env'])));
   assert.ok(f.records().every(record=>record.pm2_env.status==='online'));
@@ -226,56 +226,46 @@ test('core restart starts ecosystem and saved custom services before strict veri
 // Run for Core self-upgrade service selection, startup, verification or PM2
 // persistence changes. Unrelated UI changes can skip it. The fixture uses an
 // isolated PM2 command stand-in and runs no service daemon.
-test('Core self-upgrade starts, verifies and saves a newly introduced sandbox gateway', async t => {
+test('Core self-upgrade starts a required gateway and saves only after health succeeds', { skip: process.platform !== 'linux' }, async t => {
   const gateway = 'sandbox-gateway';
-  for (const scenario of ['new', 'resumed', 'stopped', 'no running services', 'dashboard only', 'no gateway in ecosystem']) {
-    await t.test(scenario, t => {
-      const f = serviceRestartFixture(t, {
-        names: scenario === 'no gateway in ecosystem' ? ['scheduler'] : ['scheduler', gateway],
-      });
-      const servicesWereRunning = ['no running services', 'dashboard only'].includes(scenario) ? [] : ['scheduler'];
-      f.j.originalServices = f.j.originalServices.filter(service => servicesWereRunning.includes(service.name));
-      if (scenario === 'resumed') f.j.startNewSandboxGateway = true;
-      if (['stopped', 'resumed'].includes(scenario)) f.records([...f.records(), f.record(gateway)]);
-      const ctx = { journal: f.j, servicesWereRunning, dashboardWasRunning: scenario === 'dashboard only' };
-      const starts = [];
-      const saves = [];
-      const execSync = command => {
-        assert.equal(command, 'pm2 save 2>/dev/null');
-        saves.push(command);
-      };
-      const started = step11_startCoreServices(ctx, {
-        zylosDir: f.env.ZYLOS_DIR, ecosystemPath: f.file, execSync,
-        restartManagedProcess(name, options) {
-          assert.equal(options.ecosystemPath, f.file);
-          starts.push(name);
-        },
-      });
-      const startsGateway = ['new', 'resumed', 'dashboard only'].includes(scenario);
-      assert.equal(started.status, scenario === 'no running services' ? 'skipped' : 'done', JSON.stringify(started));
-      assert.deepEqual(starts, startsGateway ? [...servicesWereRunning, gateway] : servicesWereRunning);
-      assert.equal(saves.length, !startsGateway && servicesWereRunning.length ? 1 : 0);
+  const f = serviceRestartFixture(t, { names: [gateway] });
+  const upgrades = path.join(f.env.ZYLOS_DIR, 'sandbox/upgrades');
+  fs.mkdirSync(upgrades, { recursive: true });
+  fs.writeFileSync(path.join(upgrades, 'example.json'), '{}');
+  const ctx = { journal: f.j, servicesWereRunning: [], zylosDir: f.env.ZYLOS_DIR };
+  const calls = [];
+  const started = await step11_startCoreServices(ctx, {
+    zylosDir: f.env.ZYLOS_DIR, ecosystemPath: f.file,
+    restartManagedProcess: name => calls.push(name),
+    execSync: () => assert.fail('PM2 must not save when readiness is unconfirmed'),
+  });
+  assert.equal(started.status, 'done', JSON.stringify(started));
+  assert.deepEqual(calls, [gateway]);
+  const verified = await step12_verifyServices(ctx, {
+    execSync(command) {
+      if (command.startsWith('sleep ')) return '';
+      if (command === 'pm2 jlist 2>/dev/null') return JSON.stringify([f.record(gateway, 'online')]);
+      calls.push(command);
+    },
+    gatewayHealth: async () => { calls.push('health'); return { status: 200 }; },
+  });
+  assert.equal(verified.status, 'done', JSON.stringify(verified));
+  assert.deepEqual(calls, [gateway, 'health', 'pm2 save 2>/dev/null']);
+});
 
-      let statusReads = 0;
-      const verified = step12_verifyServices(ctx, {
-        execSync(command) {
-          if (command.startsWith('sleep ')) return '';
-          if (command === 'pm2 jlist 2>/dev/null') {
-            statusReads++;
-            const records = servicesWereRunning.map(name => f.record(name, 'online'));
-            // A successful launch call alone does not prove the gateway is online.
-            if (startsGateway && statusReads === 2) records.push(f.record(gateway, 'online'));
-            if (scenario === 'stopped') records.push(f.record(gateway));
-            return JSON.stringify(records);
-          }
-          return execSync(command);
-        },
-      });
-      assert.equal(verified.status, scenario === 'no running services' ? 'skipped' : 'done', JSON.stringify(verified));
-      assert.equal(statusReads, startsGateway ? 2 : servicesWereRunning.length);
-      assert.equal(saves.length, scenario === 'no running services' ? 0 : 1);
-    });
-  }
+test('Core self-upgrade removes an idle gateway from PM2 and persists the result', async t => {
+  const gateway = 'sandbox-gateway';
+  const f = serviceRestartFixture(t);
+  f.records([f.record(gateway)]);
+  const ctx = { journal: f.j, servicesWereRunning: [gateway], zylosDir: f.env.ZYLOS_DIR };
+  const started = await step11_startCoreServices(ctx, {
+    zylosDir: f.env.ZYLOS_DIR, ecosystemPath: f.file,
+    restartManagedProcess: name => assert.fail('Unexpected gateway restart: ' + name),
+  });
+  assert.equal(started.status, 'done', JSON.stringify(started));
+  assert.deepEqual(f.records(), []);
+  assert.deepEqual(f.calls().filter(args => args[0] !== 'jlist'), [['delete', gateway], ['save', '--force']]);
+  assert.equal((await step12_verifyServices(ctx)).status, 'skipped');
 });
 
 describe('step8_startService', () => {
@@ -487,10 +477,10 @@ describe('component upgrade rollback', () => {
 
 describe('step11_startCoreServices', () => {
 
-  it('fails before saving when activity-monitor restarts without refreshed package-root env', t => {
+  it('fails before saving when activity-monitor restarts without refreshed package-root env', async t => {
     const f=serviceRestartFixture(t,{names:['activity-monitor']});
     const calls = [];
-    const result = step11_startCoreServices({
+    const result = await step11_startCoreServices({
       tempDir: null,
       servicesWereRunning: ['activity-monitor'],
     }, {

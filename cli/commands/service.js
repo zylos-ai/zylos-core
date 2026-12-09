@@ -1,3 +1,4 @@
+import { sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
 /**
  * Service management commands
@@ -28,15 +29,19 @@ function buildPm2EnvFlags(envString) {
     .join(' ');
 }
 
-export function restartServicesWithDeps({
+export async function restartServicesWithDeps({
   restartFromEcosystemFn = restartFromEcosystem,
   restartManagedProcessFn = restartManagedProcess,
   getCoreEcosystemPathFn = getCoreEcosystemPath,
   execSyncFn = execSync,
+  needed = sandboxGatewayNeeded,
+  stopIfIdle = stopSandboxGatewayIfIdle,
   logSuccess = console.log,
   logError = console.error,
 } = {}) {
-  const services = ['sandbox-gateway', 'activity-monitor', 'scheduler', 'c4-dispatcher'];
+  const services = ['activity-monitor', 'scheduler', 'c4-dispatcher'];
+  if (await needed(ZYLOS_DIR)) services.unshift('sandbox-gateway');
+  else await stopIfIdle(ZYLOS_DIR, { persist: false });
   const ecosystemPath = getCoreEcosystemPathFn();
   const fallbackServices = [];
   let saveNeeded = false;
@@ -187,7 +192,7 @@ export function showLogs(args) {
   tail.on('close', () => process.exit(0));
 }
 
-export function startServices() {
+export async function startServices() {
   readZylosConfigOrThrow();
   console.log(heading('Starting Zylos services...'));
 
@@ -198,6 +203,7 @@ export function startServices() {
       // PM2 merges the old environment when an ecosystem app already exists.
       for (const name of filteredComponentServices(ecosystemPath)) deletePm2Process(name);
       execSync(`pm2 start "${ecosystemPath}"`, { stdio: 'pipe', env: systemSendEnvironment() });
+      await stopSandboxGatewayIfIdle(ZYLOS_DIR, { persist: false });
       savePm2ProcessList({save: () => execSync('pm2 save 2>/dev/null', { stdio: 'pipe' })});
       console.log(`  ${success('Started services from ecosystem.config.cjs')}`);
       console.log(`\n${green('Services started.')} Run ${dim('"zylos status"')} to check.`);
@@ -209,12 +215,15 @@ export function startServices() {
 
   // Fallback: start core services individually (no ecosystem.config.cjs available)
   const services = [
-    { name: 'sandbox-gateway', script: path.join(import.meta.dirname, '../lib/sandbox/gateway-service.js') },
     { name: 'activity-monitor', script: path.join(SKILLS_DIR, 'self-maintenance', 'activity-monitor.js') },
     { name: 'scheduler', script: path.join(SKILLS_DIR, 'scheduler', 'scheduler.js'), env: `NODE_ENV=production ZYLOS_DIR=${ZYLOS_DIR}` },
     { name: 'c4-dispatcher', script: path.join(SKILLS_DIR, 'comm-bridge', 'scripts', 'c4-dispatcher.js') },
   ];
 
+  if (await sandboxGatewayNeeded(ZYLOS_DIR)) {
+    services.unshift({ name: 'sandbox-gateway', script: path.join(import.meta.dirname, '../lib/sandbox/gateway-service.js') });
+  }
+  const removedGateway = await stopSandboxGatewayIfIdle(ZYLOS_DIR, { persist: false });
   let started = 0;
   for (const svc of services) {
     if (!fs.existsSync(svc.script)) {
@@ -239,8 +248,10 @@ export function startServices() {
     }
   }
 
+  if (started > 0 || removedGateway) {
+    savePm2ProcessList({save: () => execSync('pm2 save --force 2>/dev/null', { stdio: 'pipe' })});
+  }
   if (started > 0) {
-    savePm2ProcessList({save: () => execSync('pm2 save 2>/dev/null', { stdio: 'pipe' })});
     console.log(`\n${green(started + ' services started.')} Run ${dim('"zylos status"')} to check.`);
   } else {
     console.log('\n' + warn('No services started.'));
@@ -258,8 +269,8 @@ export function stopServices() {
   }
 }
 
-export function restartServices() {
+export async function restartServices() {
   readZylosConfigOrThrow();
   console.log(heading('Restarting Zylos services...'));
-  restartServicesWithDeps();
+  if (!await restartServicesWithDeps()) process.exitCode = 1;
 }
