@@ -10,8 +10,10 @@ import { close, getDb, insertConversation, registerChannelNamespace } from '../s
 const worker = fileURLToPath(new URL('../cli/lib/sandbox/c4-host-worker.js', import.meta.url));
 
 // Run via scripts/run-node-tests.js when changing the sandbox control worker or C4 control insertion.
-// The runner supplies temporary HOME and ZYLOS_DIR for both the test and worker, isolating SQLite
-// from the live instance. The assertions cover authorization and queue insertion only.
+// Skip when neither area is affected. Coverage ends at authorization and queue insertion.
+// Run under a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME and a short TMPDIR.
+// Use a private tmux socket, a dedicated test database and TZ=Asia/Singapore. Verify the paths
+// and targets before running to keep the test and worker away from live resources.
 test('sandbox control worker queues a plain notice for its own group without acknowledgment', t => {
   t.after(close);
   for (const component of ['fixture', 'other']) {
