@@ -38,8 +38,8 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
       '--bind', candidate, '/zylos/staging', '--chdir', '/zylos/staging',
       '--setenv', 'HOME', '/tmp', '--setenv', 'npm_config_cache', '/tmp/npm-cache',
       '--setenv', 'npm_config_registry', stagingRegistry(root).href,
-      '--setenv', 'npm_config_userconfig', '/dev/null',
-      '--setenv', 'npm_config_globalconfig', '/dev/null'];
+      '--setenv', 'npm_config_userconfig', '/tmp/npm-userconfig',
+      '--setenv', 'npm_config_globalconfig', '/tmp/npm-globalconfig'];
   }
 
   const scripts = '/zylos/.claude/skills/comm-bridge/scripts';

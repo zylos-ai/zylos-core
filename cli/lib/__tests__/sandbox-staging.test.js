@@ -88,6 +88,11 @@ test('staging exposes only its candidate as a writable host mount and uses a dis
   assert.deepEqual(values('--bind'), [[staged.directory, '/zylos/staging']]);
   assert.ok(values('--setenv').some(pair => pair.join('=') === 'npm_config_cache=/tmp/npm-cache'));
   assert.ok(values('--setenv').some(pair => pair.join('=') === 'npm_config_registry=https://packages.example/'));
+  const userConfig = values('--setenv').find(pair => pair[0] === 'npm_config_userconfig')?.[1];
+  const globalConfig = values('--setenv').find(pair => pair[0] === 'npm_config_globalconfig')?.[1];
+  assert.equal(userConfig, '/tmp/npm-userconfig');
+  assert.equal(globalConfig, '/tmp/npm-globalconfig');
+  assert.notEqual(userConfig, globalConfig);
   assert.ok(values('--ro-bind').some(pair => pair[0] === socketDir && pair[1] === '/zylos/sock'));
   assert.ok(args.includes('/tmp'));
   assert.equal(args.some(arg => arg.includes('/.npm')), false);
