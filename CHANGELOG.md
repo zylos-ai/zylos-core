@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.2] - 2026-12-09
+
+### Fixed
+- **Core self-upgrade starts `sandbox-gateway`**: Start `sandbox-gateway` during `zylos upgrade --self` when it was not previously registered in PM2 (such as upgrading from `1.0.x`), while preserving an intentionally stopped `sandbox-gateway` state on subsequent upgrades (#1857).
+
 ## [1.1.0-beta.1] - 2026-12-09
 
 First beta of the component sandbox release. Core introduces the bubblewrap component sandbox
