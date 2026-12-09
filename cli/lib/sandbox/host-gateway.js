@@ -84,8 +84,7 @@ export async function startSandboxGateway({
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
     if (!isAllowed(state.profile, grant, run.component)) {
-      if (!run.staging && (state.profile?.enabled ||
-          (state.profile?.enabled === false && rejection.action === 'c4.owner-notice'))) {
+      if (!run.staging && state.profile?.enabled) {
         denied.record(run.component, rejection);
       }
       throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');

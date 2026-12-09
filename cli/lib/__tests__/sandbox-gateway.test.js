@@ -807,10 +807,11 @@ test('owner notices validate text and deliver to the current host-configured des
   assert.equal(denied.status, 403);
   assert.deepEqual(calls, []);
   await gateway.close();
-  const { entries } = JSON.parse(await readFile(path.join(root, 'sandbox/denied.json'), 'utf8'));
-  assert.deepEqual(entries.map(({ source, action, reasonCode }) => ({ source, action, reasonCode })), [
-    { source: 'component:test', action: 'c4.owner-notice', reasonCode: 'RPC_NOT_ALLOWED' },
-  ]);
+  const entries = await readFile(path.join(root, 'sandbox/denied.json'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '{"entries":[]}';
+  });
+  assert.deepEqual(JSON.parse(entries).entries, []);
 });
 
 test('host upgrade requests honor opt-in, component identity, and duplicate admission', { timeout: 5000 }, async t => {

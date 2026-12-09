@@ -99,7 +99,6 @@ export function guardHostRpc({ routes = new Map(), run = runSubprocess } = {}) {
       });
       drain(component, budget);
     });
-    if (req.url === '/c4/owner-notice') json(res, 200, { ok: true });
-    else json(res, req.url === '/component/upgrade-request' ? 202 : 200, { ok: true, ...output });
+    json(res, req.url === '/component/upgrade-request' ? 202 : 200, { ok: true, ...output });
   };
 }
