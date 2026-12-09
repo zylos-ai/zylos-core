@@ -5,6 +5,8 @@ import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock
 import { previewComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
 import { gatewayRequest, reloadSandboxGateway } from './gateway-client.js';
+import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
+import { parseSkillMd } from '../skill.js';
 
 async function ensurePrivateDirectory(dir) {
   await mkdir(dir, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -41,7 +43,26 @@ export async function sandboxStatus(root) {
   return { gateway: await gatewayRequest(root, 'GET', '/admin/health'), profiles };
 }
 
-export async function updateSandboxProfile(root, name, changes) {
+async function restartOnlineComponent(root, name, pm2) {
+  const installed = await readJson(path.join(root, '.zylos/components.json'), {});
+  if (!Object.hasOwn(installed, name) || installed[name]?.setupComplete === false) return;
+  const dir = installed[name]?.skillDir || path.join(root, '.claude/skills', name);
+  const service = parseSkillMd(dir)?.frontmatter.lifecycle?.service;
+  if (!service?.entry || (service.type && service.type !== 'pm2')) return;
+  const serviceName = service.name || 'zylos-' + name;
+  if (!pm2.readPm2List().some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  pm2.restartFromEcosystem([serviceName], {
+    ecosystemPath: path.join(root, 'pm2/ecosystem.config.cjs'),
+    replace: true,
+    save: true,
+    env: componentPm2Environment({ ...process.env, ZYLOS_DIR: root }),
+  });
+}
+
+export async function updateSandboxProfile(root, name, changes, {
+  reload = reloadSandboxGateway,
+  pm2 = { readPm2List, restartFromEcosystem },
+} = {}) {
   validateSandboxName(name);
   assertComponentAdmission(root, name);
   const file = componentProfilePath(root, name);
@@ -70,5 +91,10 @@ export async function updateSandboxProfile(root, name, changes) {
       configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
     }, { capability });
   });
-  return { profile: await loadPolicy(root, name), ...(await reloadSandboxGateway(root, 'component:' + name)) };
+  const saved = await loadPolicy(root, name);
+  const result = await reload(root, 'component:' + name);
+  if (result.status === 200 && Object.hasOwn(changes, 'enabled')) {
+    await restartOnlineComponent(root, name, pm2);
+  }
+  return { profile: saved, ...result };
 }

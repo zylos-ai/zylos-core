@@ -120,11 +120,12 @@ export function createPm2Helpers({
     }
   }
 
-  return { deletePm2Process, restartFromEcosystem, restartManagedProcess };
+  return { deletePm2Process, readPm2List, restartFromEcosystem, restartManagedProcess };
 }
 
 export const {
   deletePm2Process,
+  readPm2List,
   restartFromEcosystem,
   restartManagedProcess,
 } = createPm2Helpers();

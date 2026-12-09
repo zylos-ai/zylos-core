@@ -17,6 +17,7 @@ import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
 import { makeServer, listen } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
@@ -529,6 +530,67 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.equal((await run('reload')).status, 200);
   assert.equal((await run('gateway', 'restart')).status, 200);
   assert.deepEqual(await reloadSandboxGateway(root, 'invalid'), { status: 400, error: 'INVALID_SANDBOX_SOURCE' });
+});
+
+test('sandbox toggles replace and save only online component services after reload', async t => {
+  const { root, profile, save } = await runFixture(t);
+  await save({ ...profile, enabled: false });
+  const skillDir = path.join(root, 'test-skill');
+  const ecosystemPath = path.join(root, 'pm2/ecosystem.config.cjs');
+  const profilePath = path.join(root, 'sandbox/profiles/components/test.json');
+  await mkdir(skillDir);
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), JSON.stringify({ test: { skillDir } }));
+
+  const cases = [
+    { changes: { enabled: true }, status: 'online', named: true, replace: true },
+    { changes: { enabled: false }, status: 'online', replace: true },
+    { changes: { enabled: true }, status: 'stopped' },
+    { changes: { enabled: false } },
+    { changes: { enabled: true }, status: 'online', declaration: false },
+    { changes: { enabled: false }, status: 'online', reloadStatus: 503 },
+    { changes: { autoUpgrade: true }, status: 'online' },
+    { changes: { autoUpgrade: false }, status: 'online' },
+  ];
+  for (const { changes, status, named, replace, declaration = true, reloadStatus = 200 } of cases) {
+    const serviceName = named ? 'custom-service' : 'zylos-test';
+    const service = declaration ? 'lifecycle:\n  service:\n    entry: service.js\n' : '';
+    await writeFile(path.join(skillDir, 'SKILL.md'),
+      '---\nname: test\n' + service + (named ? '    name: custom-service\n' : '') + '---\n');
+    const calls = [];
+    const pm2 = createPm2Helpers({
+      exists: file => file === ecosystemPath,
+      exec(command) {
+        calls.push(command);
+        return JSON.stringify(status ? [{ name: serviceName, pm2_env: { status } }] : []);
+      },
+    });
+    const result = await updateSandboxProfile(root, 'test', changes, {
+      pm2,
+      async reload(target, source) {
+        assert.equal(target, root);
+        assert.equal(source, 'component:test');
+        const saved = JSON.parse(await readFile(profilePath, 'utf8'));
+        for (const [key, value] of Object.entries(changes)) assert.equal(saved[key], value);
+        calls.push('reload');
+        return { status: reloadStatus };
+      },
+    });
+    const expected = ['reload'];
+    if (declaration && reloadStatus === 200 && Object.hasOwn(changes, 'enabled')) {
+      expected.push('pm2 jlist 2>/dev/null');
+    }
+    if (replace) {
+      expected.push(
+        `pm2 delete "${serviceName}" 2>/dev/null`,
+        `pm2 start "${ecosystemPath}" --only "${serviceName}" --update-env 2>/dev/null`,
+        'pm2 jlist 2>/dev/null',
+        'pm2 save 2>/dev/null',
+      );
+    }
+    assert.equal(result.status, reloadStatus);
+    assert.deepEqual(calls, expected, JSON.stringify(changes));
+  }
 });
 
 test('reload preserves allowed in-flight work, suspends on invalid policy, and recovers on retry', { timeout: 5000 }, async t => {
