@@ -127,11 +127,11 @@ Example: `GET /api/health` → `{"ok":true,"service":"zylos-dashboard","bootId":
 
 ### GET /api/health/ready
 
-**Access:** Public. **Parameters:** none.
+**Access:** Public on the TCP listener. The sandbox gateway requires `instance.read`. **Parameters:** none.
 
 Returns `ready:boolean`, `reason:string|null`, `session_mode:"single"|"multi"|"unreadable"`, `session_running:boolean|null`, and `runtime_health:object` keyed by `claude`, `codex` and `agy`. Each runtime entry has `source:"record"|"missing"|"unreadable"` and `health:string|null`. A responsive supervisor establishes readiness in every mode, including instances without a `session_mode` key. `session_running` is reserved and always `null`. Runtime health is diagnostic.
 
-**Errors:** HTTP 503 with `{ok:false,error:{code,message},...readiness}` when `ready:false`; `reason` is `supervisor_unavailable`. Unavailable observations remain null.
+**Errors:** HTTP 503 with `{ok:false,error:{code,message},...readiness}` when `ready:false`; `reason` is `supervisor_unavailable`. Unavailable observations remain null. The sandbox gateway returns 403 with `API_NOT_ALLOWED` without the grant and `API_NOT_REGISTERED` for methods other than GET.
 
 Example: `GET /api/health/ready` → `{"ok":false,"error":{"code":"supervisor_unavailable","message":"supervisor_unavailable"},"ready":false,"reason":"supervisor_unavailable","session_mode":"multi","session_running":null,"runtime_health":{"claude":{"source":"missing","health":null},"codex":{"source":"missing","health":null},"agy":{"source":"missing","health":null}}}`.
 

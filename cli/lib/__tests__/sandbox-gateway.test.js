@@ -198,6 +198,8 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
   for (const route of ['/api/groups/openmax:group/messages', '/api/keys', '/api/groups/openmax%2Fprivate']) {
     assert.equal(decision(route).grant, undefined);
   }
+  assert.deepEqual(decision('/api/health/ready').grant, { source: 'dashboardApi', key: 'instance.read' });
+  assert.equal(decision('/api/health/ready', 'POST').reasonCode, 'API_NOT_REGISTERED');
   assert.equal(decision('/api/health', 'POST').grant, undefined);
 });
 

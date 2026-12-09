@@ -55,6 +55,7 @@ export function sandboxContext(headers) {
  */
 export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/health$/, action: 'instance.read', handler: 'health' },
+  { path: /^\/api\/health\/ready$/, action: 'instance.read', handler: 'healthReady' },
   { path: /^\/api\/instance$/, action: 'instance.read', handler: 'instance' },
   { path: /^\/api\/instance\/resources$/, action: 'instance.read', handler: 'resources' },
   { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },

@@ -222,7 +222,7 @@ export function requestedGrants(sandbox, name) {
 // has no grant here.
 const GROUP_PAGE = '/api/groups/[^/]+';
 const API_ROUTES = [
-  [/^\/api\/(?:health|instance|instance\/resources)$/, 'instance.read'],
+  [/^\/api\/(?:health(?:\/ready)?|instance|instance\/resources)$/, 'instance.read'],
   [new RegExp(`^/api/groups(?:/counts|/activity)?$|^${GROUP_PAGE}(?:/runs|/events|/backlog|/usage)?$`), 'groups.read'],
   [/^\/api\/usage\/(?:summary|series)$/, 'usage.read'],
   [/^\/api\/schedules(?:\/[^/]+)?$/, 'schedules.read'],
