@@ -64,8 +64,11 @@ On smaller screens, scroll horizontally or vertically inside the terminal to
 see the full display. Common terminal symbols use an embedded symbol font.
 In History, session choices include their start time in your browser’s local
 time zone, making sessions with identical titles easier to distinguish.
-Observer still displays terminal contents, so viewers must be trusted to see
-anything shown by the agent.
+
+Observer’s Live view displays the agent’s terminal screen as-is, both locally
+and through Fleet. The live stream has no redaction filter, so viewers can see
+any secrets shown on the screen. Allow only trusted people to watch the Live
+view.
 
 ### Setting the agent terminal size
 
