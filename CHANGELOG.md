@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.4] - 2026-12-09
+
+### Changed
+- **On-demand `sandbox-gateway` lifecycle**: Start `sandbox-gateway` only when sandboxed components or staged sandbox installs require it, protect staged installs with a kernel-held shared lock, and reclaim the idle gateway cleanly across PM2, service commands, and upgrades (#1861).
+- **Dashboard on-demand `sandbox-gateway` integration**: Load the bundled Core's sandbox gateway lifecycle lazily in Dashboard, start the gateway before applying enabled profiles or required reloads, accept idle disabled saves/reloads, and reclaim the gateway when disabling the last sandboxed component (#1862).
+
 ## [1.1.0-beta.3] - 2026-12-09
 
 ### Fixed
