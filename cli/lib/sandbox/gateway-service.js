@@ -37,15 +37,20 @@ try {
     if (cleanup || stopping || await sandboxGatewayNeeded(ZYLOS_DIR) || stopping) return;
     // PM2 terminates this service before delete returns. A separate process
     // must hold the lock and finish saving the startup list after that.
-    cleanup = spawn(process.execPath, [
+    const worker = spawn(process.execPath, [
       fileURLToPath(new URL('./gateway-idle.js', import.meta.url)), ZYLOS_DIR,
     ], { detached: true, stdio: 'ignore' });
-    cleanup.once('error', () => { console.error('Sandbox gateway idle check failed'); });
-    cleanup.once('close', code => {
+    cleanup = worker;
+    worker.once('error', () => {
+      cleanup = undefined;
+      console.error('Sandbox gateway idle check failed');
+    });
+    worker.once('close', code => {
+      if (cleanup !== worker) return;
       cleanup = undefined;
       if (code !== 0) console.error('Sandbox gateway idle check failed');
     });
-    cleanup.unref();
+    worker.unref();
   }
   async function recover() {
     if (recovering) return;

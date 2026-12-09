@@ -23,5 +23,5 @@ if (process.argv[2] === 'init') {
   await startCoreServices({ noCaddy: true });
 } else {
   const { startServices } = await import('../../cli/commands/service.js');
-  startServices();
+  await startServices();
 }

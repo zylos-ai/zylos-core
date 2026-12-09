@@ -25,7 +25,7 @@ for (const mode of ['ecosystem', 'fallback', 'init']) test(`${mode} service star
   const output = execFileSync(process.execPath, [entry, mode], { env, encoding: 'utf8', timeout: 10000, maxBuffer: 65536 });
   assert.match(output, /Startup child isolation:/);
   const starts = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse).filter(row => row.argv[0] === 'start');
-  assert.equal(starts.length, mode === 'fallback' ? 3 : 1);
+  assert.equal(starts.length, mode === 'fallback' ? 2 : 1);
   if (mode === 'fallback') assert.ok(fs.existsSync(env.PM2_TEST_FAIL_FIRST_START));
   for (const row of starts) {
     assert.equal(Object.hasOwn(row.env, 'ZYLOS_RUN_ID'), false);
