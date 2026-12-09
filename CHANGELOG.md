@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.3] - 2026-12-09
+
+### Fixed
+- **Sandbox toggle replaces online component PM2 service**: Automatically replace and save an online component's PM2 registration from the Core ecosystem after `zylos sandbox enable` or `disable` succeeds, while leaving stopped/unregistered services and `auto-upgrade` toggles unchanged (#1859).
+
 ## [1.1.0-beta.2] - 2026-12-09
 
 ### Fixed
