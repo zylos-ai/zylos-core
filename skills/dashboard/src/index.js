@@ -955,6 +955,7 @@ function sandboxInternalHandlers() {
   });
   return {
     health: reuse,
+    healthReady: reuse,
     instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
     resources: reuse,
     groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),

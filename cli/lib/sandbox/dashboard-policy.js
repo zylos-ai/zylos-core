@@ -1,5 +1,6 @@
 const exact = new Map([
   ['/api/health', 'instance.read'],
+  ['/api/health/ready', 'instance.read'],
   ['/api/instance', 'instance.read'],
   ['/api/instance/resources', 'instance.read'],
   ['/api/groups', 'groups.read'],

@@ -26,14 +26,14 @@ function response() {
 }
 
 // Every handler records which route reached it; none of them checks permissions itself.
-function harness() {
+function harness(overrides = {}) {
   const calls = [];
   const handlers = Object.fromEntries(SANDBOX_ROUTES.map(route => [route.handler, async request => {
     calls.push({ handler: route.handler, params: request.params, headers: { ...request.req.headers }, context: request.context });
     request.res.writeHead(200);
     request.res.end('{}');
   }]));
-  const handle = createSandboxInternalHandler(handlers);
+  const handle = createSandboxInternalHandler({ ...handlers, ...overrides });
   return {
     calls,
     async send(target, headers = trusted(), method = 'GET') {
@@ -82,7 +82,7 @@ test('only registered GET routes reach a handler; protected and unlisted paths s
     '/api/components', '/api/components/pages/upgrade', '/api/skills', '/api/observer/status', '/observer/stream',
     '/api/fleet', '/api/fleet/agents', '/fleet/other/api/instance', '/api/conversations', '/api/memory/file',
     '/api/groups/telegram%3Aa/messages', '/api/groups/telegram%3Aa/restarts/r1', '/api/usage/pricing',
-    '/api/schedules/t1/history', '/api/instance/runtime-options', '/api/instance/core-update', '/api/health/ready',
+    '/api/schedules/t1/history', '/api/instance/runtime-options', '/api/instance/core-update',
     '/api//instance', '/api/instance/', '/api/settings/pricing',
   ];
   for (const forbidden of DASHBOARD_API_FORBIDDEN) closed.push(forbidden.replace('/*', '/x'));
@@ -95,6 +95,35 @@ test('only registered GET routes reach a handler; protected and unlisted paths s
     assert.equal((await send('/api/instance', trusted(), method)).status, 403, method);
   }
   assert.equal(calls.length, 0);
+});
+
+test('sandbox readiness forwards the handler response only for GET with instance.read', async () => {
+  let ready = false;
+  let calls = 0;
+  const { send } = harness({
+    healthReady({ res }) {
+      calls++;
+      res.writeHead(ready ? 200 : 503);
+      res.end(JSON.stringify({ ready, reason: ready ? null : 'supervisor_unavailable' }));
+    },
+  });
+  const target = '/api/health/ready';
+  const noGrant = await send(target, trusted('groups.read'));
+  assert.equal(noGrant.status, 403);
+  assert.equal(noGrant.body.error.code, 'API_NOT_ALLOWED');
+  const wrongMethod = await send(target, trusted('instance.read'), 'POST');
+  assert.equal(wrongMethod.status, 403);
+  assert.equal(wrongMethod.body.error.code, 'API_NOT_REGISTERED');
+  assert.equal(calls, 0);
+
+  const unavailable = await send(target, trusted('instance.read'));
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(unavailable.body, { ready: false, reason: 'supervisor_unavailable' });
+  ready = true;
+  const available = await send(target, trusted('instance.read'));
+  assert.equal(available.status, 200);
+  assert.deepEqual(available.body, { ready: true, reason: null });
+  assert.equal(calls, 2);
 });
 
 test('each route is served by its own handler only when its grant and channel are present', async () => {
