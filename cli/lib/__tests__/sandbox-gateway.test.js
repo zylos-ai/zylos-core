@@ -599,6 +599,26 @@ test('sandbox toggles replace and save only online component services after relo
   }
 });
 
+test('disabling a sandbox retains the gateway when the online component cannot restart', async t => {
+  const { root } = await runFixture(t);
+  const skillDir = path.join(root, 'test-skill');
+  await mkdir(skillDir);
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: test\nlifecycle:\n  service:\n    entry: service.js\n---\n');
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), JSON.stringify({ test: { skillDir } }));
+  const calls = [];
+  await assert.rejects(updateSandboxProfile(root, 'test', { enabled: false }, {
+    health: async () => ({ status: 200 }),
+    reload: async () => { calls.push('reload'); return { status: 200 }; },
+    pm2: {
+      readPm2List: () => [{ name: 'zylos-test', pm2_env: { status: 'online' } }],
+      restartFromEcosystem() { calls.push('restart'); throw new Error('PM2 restart failed'); },
+    },
+    stopIfIdle: async () => { calls.push('stop'); },
+  }), /PM2 restart failed/);
+  assert.deepEqual(calls, ['reload', 'restart']);
+});
+
 test('reload preserves allowed in-flight work, suspends on invalid policy, and recovers on retry', { timeout: 5000 }, async t => {
   const { root, sockets, profile, record, admin, running, save } = await runFixture(t);
   const destination = createServer();

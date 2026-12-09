@@ -72,6 +72,10 @@ try {
     upgrades.stop();
     try { await gateway.close(); }
     catch { process.exitCode = 1; }
+    finally {
+      // PM2's IPC channel can otherwise keep the service alive after close.
+      if (process.connected) process.disconnect();
+    }
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
