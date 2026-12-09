@@ -4,11 +4,14 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { SKILLS_DIR } from '../../../skills/comm-bridge/scripts/c4-config.js';
-import { close, getDb, insertConversation, registerChannelNamespace } from '../../../skills/comm-bridge/scripts/c4-db.js';
+import { SKILLS_DIR } from '../skills/comm-bridge/scripts/c4-config.js';
+import { close, getDb, insertConversation, registerChannelNamespace } from '../skills/comm-bridge/scripts/c4-db.js';
 
-const worker = fileURLToPath(new URL('../sandbox/c4-host-worker.js', import.meta.url));
+const worker = fileURLToPath(new URL('../cli/lib/sandbox/c4-host-worker.js', import.meta.url));
 
+// Run via scripts/run-node-tests.js when changing the sandbox control worker or C4 control insertion.
+// The runner supplies temporary HOME and ZYLOS_DIR for both the test and worker, isolating SQLite
+// from the live instance. The assertions cover authorization and queue insertion only.
 test('sandbox control worker queues a plain notice for its own group without acknowledgment', t => {
   t.after(close);
   for (const component of ['fixture', 'other']) {
