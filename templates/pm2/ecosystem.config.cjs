@@ -90,7 +90,7 @@ const SENSITIVE_COMPONENT_ENV = [
 
 // Parse SKILL.md YAML frontmatter service block.
 // Returns { name, entry } or null if no service declared.
-function parseSkillService(skillMdPath) {
+function parseSkillService(skillMdPath, componentName) {
   const content = fs.readFileSync(skillMdPath, 'utf8');
   const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
   if (!fmMatch) return null;
@@ -126,8 +126,8 @@ function parseSkillService(skillMdPath) {
     if (kv) serviceProps[kv[1].trim()] = kv[2].trim().replace(/^["']|["']$/g, '');
   }
 
-  if (!serviceProps.name || !serviceProps.entry) return null;
-  return { name: serviceProps.name, entry: serviceProps.entry };
+  if (!serviceProps.entry || (serviceProps.type && serviceProps.type !== 'pm2')) return null;
+  return { name: serviceProps.name || 'zylos-' + componentName, entry: serviceProps.entry };
 }
 
 // Load PM2 configs for installed components that declare a service.
@@ -193,7 +193,7 @@ function loadComponentServices() {
         // Fallback: parse SKILL.md frontmatter for service declaration
         const skillMd = path.join(skillDir, 'SKILL.md');
         if (!fs.existsSync(skillMd)) continue;
-        const service = parseSkillService(skillMd);
+        const service = parseSkillService(skillMd, name);
         if (!service) continue;
         const relativeEntry = path.relative(skillDir, path.resolve(skillDir, service.entry));
         if (sandboxed && (!relativeEntry || relativeEntry === '..' || relativeEntry.startsWith('../'))) {

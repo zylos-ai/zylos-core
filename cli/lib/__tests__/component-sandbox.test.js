@@ -211,7 +211,7 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
   fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: {} }));
-  fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nlifecycle:\n  service:\n    name: zylos-sample\n    entry: service.js\n---\n');
+  fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nlifecycle:\n  service:\n    entry: service.js\n---\n');
   fs.writeFileSync(path.join(component, 'ecosystem.config.cjs'),
     "module.exports = { apps: [{ name: 'zylos-sample', script: 'legacy.js' }] };");
   const load = () => {
