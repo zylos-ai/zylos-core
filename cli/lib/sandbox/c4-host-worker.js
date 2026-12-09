@@ -23,7 +23,9 @@ try {
     console.log('[C4] Message sent via ' + component);
   } else if (action === 'control') {
     if (!await componentOwnsGroup(component, input.group)) throw new Error('Control group is unavailable');
-    const record = database.insertControl(input.content, { sessionGroup: input.group, priority: 3 });
+    const record = database.insertControl(input.content, {
+      sessionGroup: input.group, priority: 3, appendAckSuffix: false,
+    });
     console.log(JSON.stringify({ ok: true, id: record.id }));
   }
 } catch (error) {
