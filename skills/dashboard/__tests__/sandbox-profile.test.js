@@ -33,6 +33,18 @@ test('Dashboard accepts a public wildcard only as a profile rule', () => {
   }
 });
 
+test('aggregate counts can be the only carrier for a Dashboard stream', () => {
+  const profile = defaultProfile('pages');
+  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.counts' }];
+  assert.deepEqual(validateProfile(profile).dashboardApi, profile.dashboardApi);
+});
+
+test('channel-scoped group details cannot carry a Dashboard stream', () => {
+  const profile = defaultProfile('pages');
+  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.read', scope: { channel: 'pages' } }];
+  assert.throws(() => validateProfile(profile), { field: 'dashboardApi', code: 'stream_requires_read' });
+});
+
 test('denied entries turn into a profile rule only where a grant rule exists', () => {
   const entry = (action, target) => ({ action, target, grantable: true });
   assert.deepEqual(deniedGrant(entry('network.connect', 'API.Example.com'), 'pages'), { field: 'network.allowDomains', value: 'api.example.com' });

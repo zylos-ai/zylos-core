@@ -398,10 +398,9 @@ export function createScheduleRead({ zylosDir, scheduleTz, getSnapshot = async (
 
   function history(id, query, { channel, snapshotRows } = {}) {
     const refused = () => httpError(403, 'CROSS_CHANNEL_FORBIDDEN');
-    if (channel !== undefined && !fs.existsSync(dbFile)) throw refused();
     if (query.after !== null && !(Array.isArray(query.after) && query.after.length === 2 &&
       query.after.every(Number.isSafeInteger))) throw listFailure(400, 'invalid_cursor', 'The cursor is no longer valid; reload the first page');
-    if (!fs.existsSync(dbFile)) throw listFailure(404, 'not_found', 'The task does not exist');
+    if (channel === undefined && !fs.existsSync(dbFile)) throw listFailure(404, 'not_found', 'The task does not exist');
     let task, rows;
     let db;
     try {

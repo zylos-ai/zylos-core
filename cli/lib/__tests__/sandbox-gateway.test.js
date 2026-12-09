@@ -700,6 +700,7 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
       const { entries } = JSON.parse(await readFile(path.join(root, 'sandbox/denied.json'), 'utf8'));
       const denial = entries.find(row => row.target === 'GET /api/groups/counts');
       assert.equal(denial?.grantable, true);
+      assert.equal(denial.reasonCode, 'API_NOT_ALLOWED');
     });
   } finally {
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -734,7 +735,7 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   const dashboard = path.join(sockets, 'dashboard.sock');
   const countsDenied = await unixHttp(dashboard, '/api/groups/counts');
   assert.equal(countsDenied.status, 403);
-  assert.equal(JSON.parse(countsDenied.body).code, 'API_NOT_ALLOWED');
+  assert.equal(JSON.parse(countsDenied.body).code, 'SANDBOX_PERMISSION_DENIED');
   assert.equal((await unixHttp(dashboard, '/api/groups/mapped%3Aown')).status, 200);
   for (const url of ['/api/groups/mapped%3Aunknown', '/api/groups/activity?ids=mapped:own,other:group',
     '/api/groups?groups=mapped:own&groups=other:group']) {

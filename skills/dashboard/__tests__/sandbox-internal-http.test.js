@@ -203,7 +203,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     const history = await internalJson('/api/schedules/own/history', headers);
     assert.equal(history.status, 200);
     assert.deepEqual(history.body.items.map(item => item.id), [1]);
-    for (const route of ['/api/schedules/foreign', '/api/schedules/foreign/history']) {
+    for (const route of ['/api/schedules/foreign', '/api/schedules/foreign/history', '/api/schedules/missing/history']) {
       const denied = await internalJson(route, headers);
       assert.equal(denied.status, 403);
       assert.equal(denied.body.error.code, 'CROSS_CHANNEL_FORBIDDEN');

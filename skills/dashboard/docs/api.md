@@ -131,7 +131,7 @@ Example: `GET /api/health` → `{"ok":true,"service":"zylos-dashboard","bootId":
 
 Returns `ready:boolean`, `reason:string|null`, `session_mode:"single"|"multi"|"unreadable"`, `session_running:boolean|null`, and `runtime_health:object` keyed by `claude`, `codex` and `agy`. Each runtime entry has `source:"record"|"missing"|"unreadable"` and `health:string|null`. A responsive supervisor establishes readiness in every mode, including instances without a `session_mode` key. `session_running` is reserved and always `null`. Runtime health is diagnostic.
 
-**Errors:** HTTP 503 with `{ok:false,error:{code,message},...readiness}` when `ready:false`; `reason` is `supervisor_unavailable`. Unavailable observations remain null. The sandbox gateway returns 403 with `API_NOT_ALLOWED` without the grant and `API_NOT_REGISTERED` for methods other than GET.
+**Errors:** HTTP 503 with `{ok:false,error:{code,message},...readiness}` when `ready:false`; `reason` is `supervisor_unavailable`. Unavailable observations remain null. Without the grant, the sandbox gateway returns 403 with `SANDBOX_PERMISSION_DENIED` and records `API_NOT_ALLOWED` in the denial list. Methods other than GET return 403 with `API_NOT_REGISTERED`.
 
 Example: `GET /api/health/ready` → `{"ok":false,"error":{"code":"supervisor_unavailable","message":"supervisor_unavailable"},"ready":false,"reason":"supervisor_unavailable","session_mode":"multi","session_running":null,"runtime_health":{"claude":{"source":"missing","health":null},"codex":{"source":"missing","health":null},"agy":{"source":"missing","health":null}}}`.
 
@@ -775,6 +775,8 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
 | `dashboard.api` | Any other method or path (group messages, writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
 | `messaging.*`, `control.*` | — | None yet: 400 `grant_unsupported`. |
+
+**Gateway permission refusals.** When a registered Dashboard request lacks a grant, the component receives HTTP 403 with `code: "SANDBOX_PERMISSION_DENIED"`. The grantable denial list entry uses `reasonCode: "API_NOT_ALLOWED"`. For example, a profile with only `groups.read` sees this response and denial entry on `GET /api/groups/counts`.
 
 ### Sandbox internal channel
 
