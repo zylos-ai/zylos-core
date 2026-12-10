@@ -5,8 +5,8 @@ import { pipeline } from 'node:stream/promises';
 import { sendError } from './c4-send-args.js';
 import { openAllowedFile } from './allowed-path.js';
 
-// Outbound attachment protocol for external channels: the first non-blank
-// line of a message is `[MEDIA:<type>]<absolute path>`, one file per message.
+// Outbound attachment protocol for external channels: the whole message is one
+// line, `[MEDIA:<type>]<absolute path>`, so one file per message and no text.
 export const OUTBOUND_MEDIA_DIR = '.c4-outbound';
 export const OUTBOUND_MEDIA_TTL_MS = 60 * 60 * 1000;
 export const SANDBOX_DATA_DIR = '/zylos/data';
@@ -23,28 +23,32 @@ export const SENSITIVE_MEDIA_RULES = Object.freeze({
 });
 
 const STAGE_ID = /^[0-9a-f]{32}$/;
-// Channel parsers differ (leading spaces, CR, tag names), so any message whose
-// first non-blank text opens a MEDIA tag is checked; a malformed tag is text.
-const MEDIA_HEAD = /^\[MEDIA:([^\]\n]*)\]([^\n]*)/;
+// Channel parsers differ (leading spaces, CR, everything after the tag as the
+// path), so any message whose first non-blank text opens a MEDIA tag must be
+// exactly one line with no blanks around the path; a malformed tag is text.
+const MEDIA_HEAD = /^\[MEDIA:([^\]\n]*)\]/;
+const MEDIA_LINE = /^\[MEDIA:([^\]\n]*)\](\S(?:[^\r\n]*\S)?)$/;
 
 const forbidden = detail => sendError('MEDIA_SOURCE_FORBIDDEN',
   `Attachment source is not allowed (${detail}). Nothing was sent or recorded. ` +
   'Copy the file into ~/zylos/workspace or /tmp first; credential and key files are never sent.');
 const unreadable = detail => sendError('MEDIA_SOURCE_UNREADABLE',
   `Attachment source cannot be read (${detail}). Nothing was sent or recorded.`);
+const formatInvalid = () => sendError('MEDIA_FORMAT_INVALID',
+  'An attachment message must be exactly one line, [MEDIA:<type>]<absolute path>, with nothing before or after it ' +
+  'and no spaces around the path. Send any text as a separate message. Nothing was sent or recorded.');
 const stageFailed = detail => sendError('MEDIA_STAGE_FAILED',
   `Attachment could not be prepared for the sandboxed component (${detail}). Nothing was sent or recorded.`);
 
-/** Parse the first-line attachment, or return null for a message without one. */
+/** Parse a one-line attachment message, or return null for a message without one. */
 export function parseOutboundMedia(message) {
-  const lead = message.length - message.trimStart().length;
-  const match = MEDIA_HEAD.exec(message.slice(lead));
-  if (!match) return null;
-  const end = lead + match[0].length;
+  if (!MEDIA_HEAD.test(message.trimStart())) return null;
+  const match = MEDIA_LINE.exec(message);
+  if (!match) throw formatInvalid();
   return {
     tag: match[1],
-    path: match[2].trim(),
-    replacePath: replacement => `${message.slice(0, lead)}[MEDIA:${match[1]}]${replacement}${message.slice(end)}`,
+    path: match[2],
+    replacePath: replacement => `[MEDIA:${match[1]}]${replacement}`,
   };
 }
 

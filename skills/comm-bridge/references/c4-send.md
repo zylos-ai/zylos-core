@@ -147,8 +147,9 @@ one warning line.
 
 ## Attachments (`[MEDIA:]`)
 
-A message to an external channel carries one file when its first non-blank
-line is `[MEDIA:<type>]<absolute path>`. One file per message; several files or
+A message to an external channel carries one file when the whole message is
+one line, `[MEDIA:<type>]<absolute path>`. One file per message and no text in
+it: send text, captions and mentions as a separate message. Several files or
 text mixed with files will use a structured envelope later. Dashboard is not
 covered: it uses its own registered attachments, and plain `[MEDIA:]` text stays
 text there.
@@ -165,9 +166,15 @@ Before recording or starting the component, `c4-send.js` checks the source:
   `*.p12`, `*.pfx`, `credentials*` or `config.json` (any case); and hard-linked
   files.
 
-A refused source records and sends nothing: `MEDIA_SOURCE_FORBIDDEN` (outside
-the directories, or a credential), `MEDIA_SOURCE_UNREADABLE` (missing, not a
-regular file, or unreadable) or `MEDIA_STAGE_FAILED` (the copy below failed).
+A message whose first non-blank text opens a `[MEDIA:` tag but is not exactly
+that one line (blank lines or spaces before it, a space or tab before the path,
+or any later line) fails `MEDIA_FORMAT_INVALID`; `c4-send.js` has already
+removed trailing whitespace from the end of the message. Channels read such messages
+differently, some taking every later line as part of the path, so Core refuses
+them instead of guessing. A refused message records and sends nothing; the other
+codes are `MEDIA_SOURCE_FORBIDDEN` (outside the directories, or a credential),
+`MEDIA_SOURCE_UNREADABLE` (missing, not a regular file, or unreadable) and
+`MEDIA_STAGE_FAILED` (the copy below failed).
 
 A sandboxed component cannot see host paths. Core copies the file to
 `~/zylos/components/<component>/.c4-outbound/<id>/<file name>` and the
@@ -178,12 +185,6 @@ applies its own.
 
 Only this host command checks and copies attachments. A sandboxed component's
 own sends through its gateway pass unchanged.
-
-Lines after the attachment line: only OpenMax sends them as a caption (with an
-optional `[MENTIONS]` line). Lark, Feishu, Slack, DingTalk and WeChat send a
-multi-line message as plain text, and Telegram and WeCom read everything after
-the tag as the path. For every channel except OpenMax, send the attachment line
-alone.
 
 ## Failures
 

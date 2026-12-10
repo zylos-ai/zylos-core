@@ -61,12 +61,32 @@ function setup(t, { sandbox = false, stdin = false, channel = 'demo' } = {}) {
 const write = (file, content = 'payload') => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content); return file; };
 const refused = code => ({ code });
 
-test('only the first non-blank line is an attachment and the rest of the message is kept', () => {
-  const media = parseOutboundMedia('\n  \n[MEDIA:file]  /w/a.pdf \r\nsecond line\n[MENTIONS]["x"]');
-  assert.equal(media.path, '/w/a.pdf');
-  assert.equal(media.replacePath('/zylos/data/x/a.pdf'), '\n  \n[MEDIA:file]/zylos/data/x/a.pdf\nsecond line\n[MENTIONS]["x"]');
+test('an attachment message is exactly one line and anything else around it is refused', () => {
+  const media = parseOutboundMedia('[MEDIA:file]/w/a b.pdf');
+  assert.equal(media.path, '/w/a b.pdf');
+  assert.equal(media.replacePath('/zylos/data/x/a b.pdf'), '[MEDIA:file]/zylos/data/x/a b.pdf');
+  for (const message of [
+    '[MEDIA:file]/w/a.pdf\ncaption', '[MEDIA:file]/w/a.pdf\n[MENTIONS]["x"]', '[MEDIA:file]/w/a.pdf\n/w/.env',
+    '[MEDIA:file]/w/a.pdf\r', '[MEDIA:file]/w/a.pdf\r\n', '[MEDIA:file]/w/a.pdf ', '[MEDIA:file] /w/a.pdf',
+    '[MEDIA:file]/w/a.pdf\t', '\n[MEDIA:file]/w/a.pdf', '  [MEDIA:file]/w/a.pdf', '[MEDIA:file]',
+  ]) assert.throws(() => parseOutboundMedia(message), refused('MEDIA_FORMAT_INVALID'), JSON.stringify(message));
   assert.equal(parseOutboundMedia('caption first\n[MEDIA:file]/w/a.pdf'), null);
   assert.equal(parseOutboundMedia('[MEDIA file]/w/a.pdf'), null);
+});
+
+test('lines after an allowed attachment cannot carry a second path, sandboxed or not', async t => {
+  for (const sandbox of [true, false]) {
+    const f = setup(t, { sandbox });
+    const allowed = write(path.join(f.workspace, 'ok.txt'));
+    const secret = write(path.join(f.root, '.env'));
+    // Telegram and WeCom read everything after the tag as the path.
+    for (const message of [`[MEDIA:file]${allowed}\n${secret}`, `[MEDIA:file]${allowed}\ncaption`, `[MEDIA:file]${allowed} `]) {
+      await assert.rejects(f.send(message), refused('MEDIA_FORMAT_INVALID'));
+    }
+    assert.deepEqual(f.records(), []);
+    assert.equal(f.spawns.length, 0);
+    assert.equal(fs.existsSync(f.outbound), false);
+  }
 });
 
 test('a sandboxed target gets a private copy and its own path, while the record keeps the agent\'s path', async t => {
@@ -77,11 +97,11 @@ test('a sandboxed target gets a private copy and its own path, while the record 
     fs.mkdirSync(stale, { recursive: true });
     const past = (Date.now() - OUTBOUND_MEDIA_TTL_MS - 1000) / 1000;
     fs.utimesSync(stale, past, past);
-    const message = `[MEDIA:file]${source}\ncaption\n[MENTIONS]["m"]`;
+    const message = `[MEDIA:file]${source}`;
     await f.send(message);
     assert.deepEqual(f.records(), [message]);
     const sent = f.delivered(f.spawns[0]);
-    const match = /^\[MEDIA:file\]\/zylos\/data\/\.c4-outbound\/([0-9a-f]{32})\/report\.pdf\ncaption\n\[MENTIONS\]\["m"\]$/.exec(sent);
+    const match = /^\[MEDIA:file\]\/zylos\/data\/\.c4-outbound\/([0-9a-f]{32})\/report\.pdf$/.exec(sent);
     assert.ok(match, sent);
     const copy = path.join(f.outbound, match[1], 'report.pdf');
     assert.equal(fs.readFileSync(copy, 'utf8'), 'pdf bytes');
