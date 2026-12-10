@@ -66,6 +66,20 @@ test('an exactly reported session window decides the default over the model tabl
   assert.equal(modelThreshold({}, session), 20, 'before the first sample the table decides');
 });
 
+test('windows above 900K count as the 1M class', () => {
+  const session = { runtime: 'claude', context: contexts.claude, model: 'claude-opus-5-5',
+    defaultModel: 'opus', launchConfig: { runtime: 'claude', mode: 'default' } };
+  assert.equal(modelThreshold({}, { ...session, contextWindow: 900000 }), 75);
+  assert.equal(modelThreshold({}, { ...session, contextWindow: 900001 }), 20);
+  assert.equal(modelThreshold({}, { ...session, contextWindow: 950000 }), 20);
+  const codex = { runtime: 'codex', context: contexts.codex, model: 'model-x' };
+  assert.equal(modelThreshold({}, { ...codex, contextWindow: 950000 }), 20, 'a reported window alone');
+  assert.equal(modelThreshold({}, { ...codex, contextWindow: 475000 }), 75);
+  assert.equal(modelThreshold({}, { ...codex, modelWindows: { codex: [{ slug: 'model-x', context_window: 950000 }] } }), 20,
+    'a model table window');
+  assert.equal(modelThreshold({}, { ...codex, modelWindows: { codex: [{ slug: 'model-x', context_window: 900000 }] } }), 75);
+});
+
 test('a threshold the user set applies whatever window the session reports', () => {
   const session = { runtime: 'claude', context: contexts.claude, model: 'claude-opus-5-5',
     defaultModel: 'opus', launchConfig: { runtime: 'claude', mode: 'default' } };

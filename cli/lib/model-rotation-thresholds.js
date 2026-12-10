@@ -27,11 +27,14 @@ export function readModelWindows({ home = os.homedir(), env = process.env, conte
     .map(id => [id, contexts[id].readModelWindows({ home, env })]));
 }
 
-const knownLargeWindow = ({ runtime, context, modelWindows }, model) => Number(context.contextWindowFor(model, modelWindows?.[runtime])) >= 1_000_000;
+// Windows above 900K count as the 1M class, so a window reported slightly below 1M still gets the 1M default.
+const LARGE_WINDOW_ABOVE = 900_000;
+const largeWindow = value => Number(value) > LARGE_WINDOW_ABOVE;
+const knownLargeWindow = ({ runtime, context, modelWindows }, model) => largeWindow(context.contextWindowFor(model, modelWindows?.[runtime]));
 
 function isLargeWindow(options) {
   return cleanModel(options.model).toLowerCase().includes('[1m]')
-    || Number(options.contextWindow) >= 1_000_000
+    || largeWindow(options.contextWindow)
     || knownLargeWindow(options, options.model);
 }
 
@@ -39,7 +42,7 @@ function isLargeWindow(options) {
 // cannot give a smaller-window session the large-window default. Thresholds the user set are looked up as before.
 function largeWindowDefault(options) {
   const measured = Number(options.contextWindow);
-  return options.context.exactUsageWindow === true && measured > 0 ? measured >= 1_000_000 : isLargeWindow(options);
+  return options.context.exactUsageWindow === true && measured > 0 ? largeWindow(measured) : isLargeWindow(options);
 }
 
 function requireContext({ context, runtime }) {
