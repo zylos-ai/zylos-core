@@ -11,7 +11,12 @@ const template = fileURLToPath(new URL('../../../templates/pm2/ecosystem.config.
 const coreEcosystem = path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');
 
 // A host component "demo" whose own ecosystem declares two apps. coreEcosystem selects the deployed Core ecosystem:
-// 'current' copies the template, 'legacy' predates identity injection, null leaves it missing.
+// 'current' copies the template, 'legacy' predates identity injection, 'legacy-filtered' predates it and generated
+// demo's app from SKILL.md with filter_env, 'broken' throws when evaluated, null leaves it missing.
+const SENSITIVE_COMPONENT_ENV = [
+  'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+  'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+];
 function fixture(t, { coreEcosystem: core = 'current', componentEcosystem = true } = {}) {
   const skillDir = path.join(ZYLOS_DIR, '.claude/skills/demo');
   fs.mkdirSync(skillDir, { recursive: true });
@@ -29,6 +34,10 @@ function fixture(t, { coreEcosystem: core = 'current', componentEcosystem = true
   }
   if (core === 'current') fs.copyFileSync(template, coreEcosystem);
   if (core === 'legacy') fs.writeFileSync(coreEcosystem, "module.exports = { apps: [{ name: 'zylos-demo', env: {} }] };\n");
+  if (core === 'legacy-filtered') {
+    fs.writeFileSync(coreEcosystem, `module.exports = { apps: [{ name: 'zylos-demo', env: {}, filter_env: ${JSON.stringify(SENSITIVE_COMPONENT_ENV)} }] };\n`);
+  }
+  if (core === 'broken') fs.writeFileSync(coreEcosystem, "throw new Error('broken Core ecosystem');\n");
 
   // The caller itself may carry another component's name; host starts must not pass it on.
   const previous = process.env.ZYLOS_COMPONENT;
@@ -72,7 +81,7 @@ test('zylos add starts every app of a host component from the Core ecosystem', t
 });
 
 test('zylos add without a Core ecosystem that knows the component passes the identity to PM2 itself', async t => {
-  for (const core of [null, 'legacy']) {
+  for (const core of [null, 'legacy', 'broken']) {
     await t.test(`own ecosystem, Core ecosystem ${core ?? 'missing'}`, t => {
       const { skillDir, calls, deps } = fixture(t, { coreEcosystem: core });
       assert.deepEqual(registerService({ name: 'demo', entry: 'service.js', skillDir, type: 'pm2' }, deps), { success: true });
@@ -94,13 +103,21 @@ test('zylos upgrade restarts a host component service from the Core ecosystem', 
 });
 
 test('zylos upgrade without a Core ecosystem that knows the component passes the identity to PM2 itself', async t => {
-  await t.test('own ecosystem', t => {
-    const { skillDir, calls, deps } = fixture(t, { coreEcosystem: 'legacy' });
+  for (const core of ['legacy', 'broken']) {
+    await t.test(`own ecosystem, Core ecosystem ${core}`, t => {
+      const { skillDir, calls, deps } = fixture(t, { coreEcosystem: core });
+      const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
+      assert.equal(result.status, 'done', result.error);
+      assert.deepEqual(starts(calls), [{
+        command: `pm2 start "${path.join(skillDir, 'ecosystem.config.cjs')}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo',
+      }]);
+    });
+  }
+  await t.test('filtered app of a Core ecosystem that predates the injection', t => {
+    const { skillDir, calls, deps } = fixture(t, { coreEcosystem: 'legacy-filtered', componentEcosystem: false });
     const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
     assert.equal(result.status, 'done', result.error);
-    assert.deepEqual(starts(calls), [{
-      command: `pm2 start "${path.join(skillDir, 'ecosystem.config.cjs')}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo',
-    }]);
+    assert.deepEqual(starts(calls), [{ command: `pm2 start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo' }]);
   });
   await t.test('entry script only', t => {
     const { skillDir, calls, deps } = fixture(t, { coreEcosystem: null, componentEcosystem: false });

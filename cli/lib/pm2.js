@@ -30,12 +30,18 @@ export function filteredComponentServices(ecosystemPath) {
 
 /**
  * Names of the apps the ecosystem file starts for a host component, matched by the ZYLOS_COMPONENT value the Core
- * ecosystem injects. Empty when the file is missing or predates the injection.
+ * ecosystem injects. Empty when the file is missing, cannot be evaluated or predates the injection: the caller then
+ * starts the component as before, with the identity set explicitly, so a broken Core ecosystem never stops a
+ * component start (or the restart of the old version when an upgrade rolls back).
  */
 export function componentEcosystemServices(ecosystemPath, component) {
   if (!fs.existsSync(ecosystemPath)) return [];
-  delete require.cache[require.resolve(ecosystemPath)];
-  return require(ecosystemPath).apps.filter(app => app.env?.ZYLOS_COMPONENT === component).map(app => app.name);
+  try {
+    delete require.cache[require.resolve(ecosystemPath)];
+    return require(ecosystemPath).apps.filter(app => app.env?.ZYLOS_COMPONENT === component).map(app => app.name);
+  } catch {
+    return [];
+  }
 }
 
 /** PM2 environment for starting a host component outside the Core ecosystem. */

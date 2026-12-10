@@ -456,7 +456,10 @@ function startComponentService(ctx, service, deps = {}) {
       ecosystemPath: componentEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (filteredComponentServices(coreEcosystem).includes(serviceName)) {
-    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+    // A Core ecosystem that predates the injection: the app does not set the identity itself.
+    restartFromEcosystem([serviceName], {
+      ecosystemPath: coreEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+    });
   } else if (service?.entry) {
     const script = path.resolve(ctx.skillDir, service.entry);
     if (!exists(script)) throw new Error('Component service entry not found');
