@@ -26,7 +26,7 @@ export async function runMetricMaintenance(store, {
   configPath,
   now = new Date(), lastConversionDate = null,
   conversionMaxBytes = 2 * 1024 * 1024 * 1024,
-  vacuumChunkPages = 1000, vacuumMaxPages = 10000, signal,
+  vacuumChunkPages = 50, vacuumMaxPages = 10000, signal,
 } = {}) {
   if (!Number.isSafeInteger(vacuumChunkPages) || vacuumChunkPages < 1 ||
       !Number.isSafeInteger(vacuumMaxPages) || vacuumMaxPages < 1) {
