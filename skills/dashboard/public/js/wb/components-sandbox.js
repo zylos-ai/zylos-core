@@ -1,9 +1,8 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, STREAM_CARRIERS, dashboardApiAction, deniedGrant, grantKey,
-  isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validAction, validDomain, validEnvName,
-  validIdentifier,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, STREAM_CARRIERS, deniedGrant, grantKey,
+  isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
 // The component sandbox parts of 「组件与技能」: the support bar, the isolation column, the profile section of the
@@ -196,16 +195,35 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return t('wb.cs.sbx.grant.api', { name, value: apiLabel(grant.value) });
   }
 
+  function capabilityDetails(action, domain) {
+    const control = action === 'groups.control' || domain !== undefined;
+    const details = node('div', undefined, 'cs-sbx-capability cs-sbx-note');
+    const copy = domain === undefined ? `wb.cs.sbx.apiNote.${action}` : 'wb.cs.sbx.grant.network';
+    for (const key of ['allow', 'deny']) {
+      const row = node('p');
+      row.append(node('b', t(`wb.cs.sbx.capability.${control ? 'do' : 'see'}.${key}`)), ' ',
+        t(`${copy}.${key}`, { domain }));
+      details.append(row);
+    }
+    return details;
+  }
+
   function openGrant(entry) {
-    const grant = deniedGrant(entry, componentOf(entry.source));
-    if (!grant) return;
+    const name = componentOf(entry.source);
+    const grant = deniedGrant(entry, name);
+    if (!entry.grantable || !grant) return;
     modal({ titleText: t('wb.cs.sbx.grant.title'), build: parts => {
       const { content, ok, result } = parts;
       ok.textContent = t('wb.cs.sbx.grant.confirm');
-      const nodes = [node('p', grantDescription(entry, grant), 'cs-dlg-lead'), node('p', t('wb.cs.sbx.grant.effect'), 'cs-dlg-lead')];
+      const nodes = [
+        node('p', t('wb.cs.sbx.grant.trigger', { request: entry.target, name }), 'cs-dlg-lead cs-sbx-trigger'),
+        node('p', grantDescription(entry, grant), 'cs-dlg-lead'),
+        grant.field === 'network.allowDomains' ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action),
+        node('p', t('wb.cs.sbx.grant.effect'), 'cs-dlg-lead'),
+      ];
       let ack = null;
       if (grant.sensitive) {
-        const warn = sensitiveWarning(apiWarning(grant.value.action));
+        const warn = sensitiveWarning(apiWarning(grant.value.action, name));
         ack = warn.ack;
         nodes.push(warn.box);
       }
@@ -259,8 +277,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const base = t(`wb.cs.sbx.api.${grant.action}`);
     return grant.scope?.channel ? `${base} · ${grant.scope.channel}` : base;
   };
-  const apiWarning = action => t(action === 'groups.control'
-    ? 'wb.cs.sbx.sensitive.groups.control' : 'wb.cs.sbx.sensitive.api');
+  const apiWarning = (action, name) => t(`wb.cs.sbx.sensitive.${action}`, { name });
 
   async function openComponent(name, { keepNotice = false } = {}) {
     const notice = keepNotice && current?.name === name ? current.notice : null;
@@ -369,7 +386,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
       allowed(apiLabel({ action: 'instance.read' }));
-      for (const channel of base.messaging.outboundChannels) allowed(t('wb.cs.sbx.assign.send', { value: channel }));
+      if (base.messaging.outboundChannels.includes(name)) allowed(t('wb.cs.sbx.assign.send', { value: name }));
       nodes.push(defaults);
       const picks = [];
       const pick = (label, apply, warning = null, tag = null) => {
@@ -381,15 +398,16 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         picks.push({ box, apply, warning });
         return row;
       };
-      const any = requested.env.length || requested.domains.length || requested.dashboardApi.length || requested.publicWeb.length;
+      const apiRequests = requested.dashboardApi.filter(grant => !grant.scope || grant.scope.channel === name);
+      const any = requested.env.length || requested.domains.length || apiRequests.length || requested.publicWeb.length;
       nodes.push(node('h4', t('wb.cs.sbx.assign.requested')));
       if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
       else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
       for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
       for (const domain of requested.domains) nodes.push(pick(t('wb.cs.sbx.assign.domain', { value: domain }), p => { if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain); }));
-      for (const grant of requested.dashboardApi) nodes.push(pick(apiLabel(grant), p => {
+      for (const grant of apiRequests) nodes.push(pick(apiLabel(grant), p => {
         if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
-      }, isSensitiveGrant(grant) ? apiWarning(grant.action) : null));
+      }, isSensitiveGrant(grant) ? apiWarning(grant.action, name) : null));
       if (requested.publicWeb.length) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb', { value: requested.publicWeb.join(', ') }), p => {
         p.publicWeb.enabled = true;
         for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
@@ -517,50 +535,43 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
 
   function apiTiers(draft) {
+    const { name } = current;
     const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
     wrap.append(node('div', t('wb.cs.sbx.field.dashboardApi'), 'cs-sbx-label'));
-    const has = action => draft.dashboardApi.find(grant => grant.action === action) ?? null;
+    const carriesStream = () => draft.dashboardApi.some(grant => !grant.scope && STREAM_CARRIERS.includes(grant.action));
     for (const tier of [1, 2]) {
       const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
       block.append(node('div', t(`wb.cs.sbx.tier.${tier}`), 'cs-sbx-tier-h'));
       for (const entry of DASHBOARD_API_TIERS[tier]) {
-        const grant = has(entry.action);
+        const grant = draft.dashboardApi.find(item => item.action === entry.action &&
+          (entry.scoped ? item.scope?.channel === name : !item.scope));
         const row = node('div', undefined, 'cs-sbx-api-row');
         const label = node('label', undefined, 'cs-check');
         const box = node('input'); box.type = 'checkbox'; box.checked = Boolean(grant); box.disabled = current.busy;
         label.append(box, node('span', t(`wb.cs.sbx.api.${entry.action}`)));
         row.append(label);
         if (entry.sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        let channel = null;
         if (entry.scoped) {
-          channel = node('input', undefined, 'wb-input cs-input cs-sbx-channel');
-          channel.value = grant?.scope?.channel ?? current.name;
-          channel.placeholder = t('wb.cs.sbx.channel'); channel.setAttribute('aria-label', t('wb.cs.sbx.channel'));
-          channel.disabled = current.busy;
-          channel.addEventListener('change', () => {
-            const value = channel.value.trim();
-            const existing = has(entry.action);
-            if (existing && validIdentifier(value)) { existing.scope = { channel: value }; renderSide(); }
-          });
-          row.append(channel);
+          row.append(node('span', t('wb.cs.sbx.ownChannel', { name }), 'wb-tag cs-sbx-scope'));
         }
-        row.append(node('p', t(`wb.cs.sbx.apiNote.${entry.action}`), 'cs-sbx-note'));
+        row.append(capabilityDetails(entry.action));
         box.addEventListener('change', async () => {
           if (box.checked) {
-            if (entry.scoped && !validIdentifier(channel.value.trim())) { box.checked = false; return; }
-            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), apiWarning(entry.action)))) {
+            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), apiWarning(entry.action, name)))) {
               box.checked = false; return;
             }
-            draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: channel.value.trim() } } : { action: entry.action });
+            if (current?.draft !== draft) return;
+            draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
+            draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: name } } : { action: entry.action });
           } else {
             draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
-            if (!draft.dashboardApi.some(item => STREAM_CARRIERS.includes(item.action))) {
+            if (!carriesStream()) {
               draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== 'stream.read');
             }
           }
           renderSide();
         });
-        if (entry.action === 'stream.read' && !draft.dashboardApi.some(item => STREAM_CARRIERS.includes(item.action))) box.disabled = true;
+        if (entry.action === 'stream.read' && !carriesStream()) box.disabled = true;
         block.append(row);
       }
       wrap.append(block);
@@ -597,11 +608,21 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const channel = node('div', undefined, 'cs-sbx-group'); channel.dataset.sbxGroup = 'channel';
     const channelHead = node('div', undefined, 'cs-sbx-group-h');
     channelHead.append(node('b', t('wb.cs.sbx.group.channel')), node('span', t('wb.cs.sbx.group.channelNote'), 'cs-sbx-group-note'));
+    const messaging = node('div', undefined, 'cs-sbx-field');
+    messaging.append(node('div', t('wb.cs.sbx.field.channels'), 'cs-sbx-label'),
+      node('p', t(draft.messaging.outboundChannels.includes(current.name) ? 'wb.cs.sbx.messaging.allowed' :
+        'wb.cs.sbx.messaging.disabled', { name: current.name }), 'cs-sbx-note'));
+    const control = node('div', undefined, 'cs-sbx-field');
+    control.append(node('div', t('wb.cs.sbx.field.control'), 'cs-sbx-label'),
+      toggle(t('wb.cs.sbx.control.enqueue'), draft.control.allowActions.includes('enqueue'), checked => {
+        draft.control.allowActions = draft.control.allowActions.filter(action => action !== 'enqueue');
+        if (checked) draft.control.allowActions.push('enqueue');
+        renderSide();
+      }), node('p', t('wb.cs.sbx.control.enqueueNote'), 'cs-sbx-note'));
     channel.append(channelHead,
       stringList(draft, ['network', 'allowDomains'], { label: t('wb.cs.sbx.field.domains'), placeholder: 'api.example.com', valid: validDomain }),
       apiTiers(draft),
-      stringList(draft, ['messaging', 'outboundChannels'], { label: t('wb.cs.sbx.field.channels'), placeholder: 'telegram', valid: validIdentifier }),
-      stringList(draft, ['control', 'allowActions'], { label: t('wb.cs.sbx.field.control'), placeholder: 'groups.restart', valid: validAction }),
+      messaging, control,
       toggle(t('wb.cs.sbx.field.autoUpgrade'), draft.autoUpgrade === true, value => { draft.autoUpgrade = value; renderSide(); },
         autoUpgradeNote()));
     const boundary = node('div', undefined, 'cs-sbx-group'); boundary.dataset.sbxGroup = 'boundary';
