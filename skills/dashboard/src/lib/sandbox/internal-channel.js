@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { DASHBOARD_API_ACTIONS, SANDBOX_GROUP_CONTROL_ROUTE, STREAM_CARRIERS, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
+import {
+  DASHBOARD_API_ACTIONS, SANDBOX_GROUP_CONTROL_ROUTE, SANDBOX_ORIGIN_METRICS, STREAM_CARRIERS, validIdentifier,
+} from '../../../public/js/wb/sandbox-profile.js';
 import { sendJson } from '../http.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
@@ -47,9 +49,6 @@ export function sandboxContext(headers) {
   return { source, component, channel: channel ?? null, actions: new Set(names.filter(name => KNOWN_ACTIONS.has(name))) };
 }
 
-/** The grant that reads Origin's metrics view in single-session mode. */
-export const ORIGIN_METRICS_ACTION = 'groups.counts';
-
 /**
  * The only routes a sandboxed component can reach, each bound to the handler that serves it. A path matching no
  * row is refused, so API keys, the sandbox control plane, token exchange, conversations, group messages, component
@@ -65,7 +64,7 @@ export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },
   { path: /^\/api\/groups\/counts$/, action: 'groups.counts', handler: 'groupCounts' },
   { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
-  { path: /^\/api\/groups\/origin$/, action: ORIGIN_METRICS_ACTION, singleSession: true, handler: 'originMetrics' },
+  { path: /^\/api\/groups\/origin$/, action: SANDBOX_ORIGIN_METRICS.action, singleSession: true, handler: 'originMetrics' },
   { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
   { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
   { method: 'POST', path: SANDBOX_GROUP_CONTROL_ROUTE, action: 'groups.control', scoped: true, handler: 'groupControl' },
@@ -99,8 +98,9 @@ export function sandboxInstanceView(payload) {
 
 /**
  * The Origin fields a component may read in single-session mode: one projection of the Origin group detail. There
- * Origin takes every channel's messages, so its display name, message preview, current action, running tools, queue
- * head, raw message start, configuration and run identity are left out, including fields added to the detail later.
+ * Origin takes every channel's messages, so its display name, message preview, current action, running tools, queue,
+ * flags (queued counts and times aggregate every channel), last activity time, raw message start, configuration and
+ * run identity are left out, including fields added to the detail later.
  */
 export function sandboxOriginMetricsView(detail) {
   const state = detail?.state ?? {};
@@ -117,10 +117,8 @@ export function sandboxOriginMetricsView(detail) {
       ...(Object.hasOwn(state, 'lastState') ? { lastState: state.lastState } : {}),
     },
     duration: detail?.duration ?? null,
-    flags: detail?.flags ?? {},
     mainAgent: detail?.mainAgent ?? null,
     contextPct: detail?.contextPct ?? null,
-    lastActivityAt: detail?.lastActivityAt ?? null,
     readAt: detail?.readAt ?? null,
     runtimeInfo: {
       runtime: info.runtime ?? null, model: info.model ?? null, effort: info.effort ?? null,

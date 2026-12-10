@@ -12,6 +12,8 @@ test('registered Dashboard API requests map to their grant action', () => {
     'GET /api/usage/summary': 'usage.read', 'GET /api/usage/series': 'usage.read',
     'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read', 'GET /api/schedules/42/history': 'schedules.read',
     'GET /api/stream': 'stream.read',
+    // Grantable only in single-session mode, where the metrics view is the route; multi-session refusals are not grantable.
+    'GET /api/groups/origin': 'groups.counts', 'GET /api/groups/origin/usage': 'groups.read',
     'POST /api/groups/telegram%3Ateam/actions/restart': 'groups.control',
     'POST /api/groups/telegram%3Ateam/actions/chop-chop': 'groups.control',
     'POST /api/groups/telegram%3Ateam/actions/interrupt': 'groups.control',

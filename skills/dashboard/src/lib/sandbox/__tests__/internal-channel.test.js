@@ -4,10 +4,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { DASHBOARD_API_FORBIDDEN } from '../../../../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_FORBIDDEN, SANDBOX_ORIGIN_METRICS } from '../../../../public/js/wb/sandbox-profile.js';
 import { SseHub } from '../../sse.js';
 import {
-  INTERNAL_SOCKET, ORIGIN_METRICS_ACTION, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal,
+  INTERNAL_SOCKET, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal,
   sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
@@ -220,7 +220,7 @@ test('the instance view keeps only the listed fields', () => {
 });
 
 test('Origin metrics are a route only while single-session mode is explicitly confirmed', async () => {
-  assert.equal(ORIGIN_METRICS_ACTION, 'groups.counts');
+  assert.equal(SANDBOX_ORIGIN_METRICS.action, 'groups.counts');
   let single, reads = 0;
   const { calls, send } = harness({}, { singleSession: async () => { reads++; return single(); } });
   const unscoped = actions => trusted(actions, { 'x-zylos-sandbox-channel': undefined });
@@ -282,8 +282,7 @@ test('the Origin metrics view keeps only the listed fields', () => {
   assert.deepEqual(sandboxOriginMetricsView(detail), {
     id: 'origin', presence: 'running', side: 'running',
     state: { kind: 'idle', since: null, stale: true, sampledAt: 5, lastState: 'idle' },
-    duration: 12, flags: { queued: { count: 1, oldestAt: 't', waitSeconds: 3 } }, mainAgent: 'idle', contextPct: 42.5,
-    lastActivityAt: '2026-12-11T00:00:00.000Z', readAt: 9,
+    duration: 12, mainAgent: 'idle', contextPct: 42.5, readAt: 9,
     runtimeInfo: { runtime: 'claude', model: 'opus', effort: 'high', runningVersion: '1', installedVersion: '2',
       update: { latest: '3' }, pendingRestart: true, modelMatches: true },
     effective: { runtime: 'claude', model: 'opus', effort: 'high', runtimeOverridden: false, modelOverridden: null },
