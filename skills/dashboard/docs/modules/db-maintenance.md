@@ -4,7 +4,7 @@
 
 ## Automatic Maintenance
 
-The dashboard runs hourly retention cleanup, deleting up to 1,000 rows per batch and yielding to the event loop after each batch that removes rows.
+The dashboard runs hourly retention cleanup, deleting up to 10 rows per batch and yielding to the event loop after each batch that removes rows. Batches are small because deleting a row also updates every index on its table, and random-id indexes spread those updates across the file: with a cold page cache, a 1,000-row `runtime_events` batch reads about 3,000 pages, so on a saturated disk one batch can block the event loop for minutes. Small batches do the same total I/O in short steps.
 
 Set `usageRetentionDays` in `components/dashboard/config.json` to retain `usage_event`, `ttft`, `turn_duration`, and other legacy metrics (such as `statusline_summary`) for an integer number of days from 7 through 365. A missing or invalid value uses 90 days. Dashboard reads the file on each hourly cleanup, so changes take effect on the next run without a restart.
 
@@ -18,7 +18,7 @@ Lowering the setting deletes expired rows at the next cleanup. The database file
 - `usage_transcripts` (transcripts registered for usage collection): missing rows and finished session rows are removed 8 days after their last update. Finished child-runtime rows (`kind = 'child'`, schema version 28) stay while their transcript file exists, because they keep the child's session out of Observer history; once the file is gone they become missing rows and follow the same 8 days.
 - `runtime_events` (hook / rollout activity events): 7 days. The timeline reads the last 30 minutes and the state engine reads events after its last snapshot; for usage ranges longer than 7 days, the `runtime_events` tool-call weights used to attribute output tokens that carry no project cover only the stored 7 days (Codex rollout weights are read elsewhere and are unaffected).
 
-After each hourly cleanup, incremental reclamation runs in chunks of at most 1,000 pages, yielding to the event loop between chunks. Each run requests at most 10,000 pages (about 39 MiB at a 4 KiB page size); remaining free pages wait for later hourly runs. The page limit bounds work, not wall-clock latency, which depends on disk speed. WAL checkpointing makes the recovered space visible in the database file. Incremental vacuum frees completely empty pages; it does not repack partially empty pages.
+After each hourly cleanup, incremental reclamation runs in chunks of at most 50 pages, yielding to the event loop between chunks. Each run requests at most 10,000 pages (about 39 MiB at a 4 KiB page size); remaining free pages wait for later hourly runs. The page limit bounds work, not wall-clock latency, which depends on disk speed. WAL checkpointing makes the recovered space visible in the database file. Incremental vacuum frees completely empty pages; it does not repack partially empty pages.
 
 Existing databases are **not converted during startup**. During hourly maintenance on Sunday (UTC), an unconverted database is considered for a one-time switch:
 
