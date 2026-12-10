@@ -701,7 +701,7 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   running();
   const rpc = (action, data) => unixHttp(path.join(sockets, 'host.sock'), '/c4/' + action,
     { method: 'POST', chunks: [JSON.stringify(data)] });
-  const control = (group, content) => rpc('control', { action: 'enqueue', group, content });
+  const control = (group, content, extra = {}) => rpc('control', { action: 'enqueue', group, content, ...extra });
   assert.equal((await control('mapped:own', 'hello')).status, 403);
   await save({
     ...profile, control: { allowActions: ['enqueue'] }, messaging: { outboundChannels: ['test'] },
@@ -716,12 +716,29 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   assert.equal(JSON.parse(foreignSend.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   assert.equal((await control('mapped:own', '[KEYSTROKE]Enter')).status, 403);
   assert.equal((await control('mapped:unknown', 'hello')).status, 403);
+  for (const extra of [{ ackDeadline: 0 }, { ackDeadline: 3601 }, { ackDeadline: 1.5 }, { ackDeadline: '60' },
+    { ackDeadline: null }, { noAckSuffix: true, ackDeadline: null }, { noAckSuffix: 'true' }, { noAckSuffix: null }]) {
+    const invalid = await control('mapped:own', 'hello', extra);
+    assert.equal(invalid.status, 400, JSON.stringify(extra));
+    assert.equal(JSON.parse(invalid.body).code, 'INVALID_ARGS');
+  }
+  const extraKey = await control('mapped:own', 'hello', { priority: 1 });
+  assert.equal(extraKey.status, 403);
+  assert.equal(JSON.parse(extraKey.body).code, 'CONTROL_ACTION_FORBIDDEN');
+  assert.equal(commands.length, 0);
   assert.equal((await control('mapped:own', 'hello')).status, 200);
+  assert.equal((await control('mapped:own', 'hello', { noAckSuffix: true })).status, 200);
+  assert.equal((await control('mapped:own', 'hello', { ackDeadline: 1 })).status, 200);
+  assert.equal((await control('mapped:own', 'hello', { noAckSuffix: true, ackDeadline: 3600 })).status, 200);
+  assert.deepEqual(commands.splice(0).map(spec => [spec.args.slice(-2), JSON.parse(spec.input)]), [
+    [['control', 'test'], { group: 'mapped:own', content: 'hello', noAckSuffix: false, ackDeadline: null }],
+    [['control', 'test'], { group: 'mapped:own', content: 'hello', noAckSuffix: true, ackDeadline: null }],
+    [['control', 'test'], { group: 'mapped:own', content: 'hello', noAckSuffix: false, ackDeadline: 1 }],
+    [['control', 'test'], { group: 'mapped:own', content: 'hello', noAckSuffix: true, ackDeadline: 3600 }],
+  ]);
   assert.equal((await rpc('receive', { args: ['--channel', 'test', '--content', 'hello'] })).status, 200);
   assert.equal((await rpc('send', { args: ['test', '--stdin'], content: 'hello' })).status, 200);
-  assert.deepEqual(commands.map(spec => spec.args.slice(-2)), [
-    ['control', 'test'], ['receive', 'test'], ['send', 'test'],
-  ]);
+  assert.deepEqual(commands.map(spec => spec.args.slice(-2)), [['receive', 'test'], ['send', 'test']]);
   const dashboard = path.join(sockets, 'dashboard.sock');
   assert.equal((await unixHttp(dashboard, '/api/groups/mapped%3Aown')).status, 200);
   for (const url of ['/api/groups/mapped%3Aunknown', '/api/groups/activity?ids=mapped:own,other:group',
