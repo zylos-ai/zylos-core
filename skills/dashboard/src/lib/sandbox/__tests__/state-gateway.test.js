@@ -86,10 +86,10 @@ test('sensitive mounts need a second confirmation', () => {
 });
 
 test('SKILL.md sandbox requests keep known tier 2 grants and map own_channel to the component', () => {
-  assert.deepEqual(requestedGrants({ env: ['A', 'A', 'bad-name'], domains: ['Example.com', 'not a domain'], public_web: 'yes',
+  assert.deepEqual(requestedGrants({ env: ['A', 'A', 'bad-name'], domains: ['Example.com', 'not a domain'], public_web: { routes: ['/', '/a', '/a', 'relative', '/b/../c'] },
     dashboard_api: ['usage.read', { action: 'schedules.read', scope: 'own_channel' }, { action: 'groups.read' }, { action: 'keys.write' }] }, 'pages'),
-  { env: ['A'], domains: ['example.com'], publicWeb: false, dashboardApi: [{ action: 'usage.read' }, { action: 'schedules.read', scope: { channel: 'pages' } }] });
-  assert.deepEqual(requestedGrants(null, 'pages'), { env: [], domains: [], dashboardApi: [], publicWeb: false });
+  { env: ['A'], domains: ['example.com'], publicWeb: ['/', '/a'], dashboardApi: [{ action: 'usage.read' }, { action: 'schedules.read', scope: { channel: 'pages' } }] });
+  assert.deepEqual(requestedGrants(null, 'pages'), { env: [], domains: [], dashboardApi: [], publicWeb: [] });
 });
 
 test('read and custom keys are refused the sandbox control plane at the API key gate, here and through the Fleet proxy', () => {

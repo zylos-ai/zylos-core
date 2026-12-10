@@ -194,16 +194,17 @@ export function launchProjection(profile) {
 }
 
 /**
- * The grants a component asks for in its SKILL.md `sandbox:` block (env, domains, dashboard_api, public_web). Only
- * known tier-2 Dashboard API actions are kept; "own_channel" means the component's own channel, its name.
+ * The grants a component asks for in its SKILL.md `sandbox:` block (env, domains, dashboard_api, public_web.routes).
+ * Only known tier-2 Dashboard API actions are kept; "own_channel" means the component's own channel, its name. Public
+ * web routes are read the way Core reads them for upgrade requests: `public_web.routes`, keeping "/" and normalized paths.
  */
 export function requestedGrants(sandbox, name) {
-  const out = { env: [], domains: [], dashboardApi: [], publicWeb: false };
+  const out = { env: [], domains: [], dashboardApi: [], publicWeb: [] };
   if (!isPlain(sandbox)) return out;
   const strings = (value, check) => (Array.isArray(value) ? [...new Set(value.filter(check))] : []);
   out.env = strings(sandbox.env, validEnvName);
   out.domains = strings(sandbox.domains, isDomainPattern).map(domain => domain.toLowerCase());
-  out.publicWeb = sandbox.public_web === true;
+  out.publicWeb = strings(sandbox.public_web?.routes, route => route === '/' || isNormalizedPath(route));
   for (const entry of Array.isArray(sandbox.dashboard_api) ? sandbox.dashboard_api : []) {
     const raw = typeof entry === 'string' ? { action: entry } : entry;
     const known = dashboardApiAction(raw?.action);
