@@ -27,22 +27,26 @@ export function readModelWindows({ home = os.homedir(), env = process.env, conte
     .map(id => [id, contexts[id].readModelWindows({ home, env })]));
 }
 
-// Windows above 900K count as the 1M class, so a window reported slightly below 1M still gets the 1M default.
-const LARGE_WINDOW_ABOVE = 900_000;
-const largeWindow = value => Number(value) > LARGE_WINDOW_ABOVE;
-const knownLargeWindow = ({ runtime, context, modelWindows }, model) => largeWindow(context.contextWindowFor(model, modelWindows?.[runtime]));
+// Threshold keys keep their window class at 1M, so entries the user stored are found as before.
+const atLeast1M = value => Number(value) >= 1_000_000;
+// The default counts windows above 900K as 1M, so a window reported slightly below 1M still gets the 1M default.
+const above900K = value => Number(value) > 900_000;
+const tableWindow = ({ runtime, context, modelWindows }, model) => context.contextWindowFor(model, modelWindows?.[runtime]);
+const knownLargeWindow = (options, model) => atLeast1M(tableWindow(options, model));
 
-function isLargeWindow(options) {
+function largeWindow(options, isLarge) {
   return cleanModel(options.model).toLowerCase().includes('[1m]')
-    || largeWindow(options.contextWindow)
-    || knownLargeWindow(options, options.model);
+    || isLarge(options.contextWindow)
+    || isLarge(tableWindow(options, options.model));
 }
+
+const isLargeWindow = options => largeWindow(options, atLeast1M);
 
 // The default follows the session's own window when the runtime reports it exactly, so a model table entry
 // cannot give a smaller-window session the large-window default. Thresholds the user set are looked up as before.
 function largeWindowDefault(options) {
   const measured = Number(options.contextWindow);
-  return options.context.exactUsageWindow === true && measured > 0 ? largeWindow(measured) : isLargeWindow(options);
+  return options.context.exactUsageWindow === true && measured > 0 ? above900K(measured) : largeWindow(options, above900K);
 }
 
 function requireContext({ context, runtime }) {

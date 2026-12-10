@@ -78,6 +78,16 @@ test('windows above 900K count as the 1M class', () => {
   assert.equal(modelThreshold({}, { ...codex, modelWindows: { codex: [{ slug: 'model-x', context_window: 950000 }] } }), 20,
     'a model table window');
   assert.equal(modelThreshold({}, { ...codex, modelWindows: { codex: [{ slug: 'model-x', context_window: 900000 }] } }), 75);
+  assert.equal(modelThreshold({}, { runtime: 'agy', context: contexts.agy, model: 'model-x', contextWindow: 950000 }), 20);
+});
+
+test('the 900K default boundary does not change which stored threshold applies', () => {
+  const session = { runtime: 'claude', context: contexts.claude, model: 'claude-opus-4-6' };
+  const config = { model_rotation_thresholds: { claude: { 'claude-opus-4-6': 68 } } };
+  for (const contextWindow of [900000, 900001, 950000]) {
+    assert.equal(modelThreshold(config, { ...session, contextWindow }), 68, `at ${contextWindow}`);
+  }
+  assert.equal(modelThreshold(config, { ...session, contextWindow: 1000000 }), 20, 'a 1M session uses the [1m] entry');
 });
 
 test('a threshold the user set applies whatever window the session reports', () => {
