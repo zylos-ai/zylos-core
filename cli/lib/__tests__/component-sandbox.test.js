@@ -9,7 +9,9 @@ import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
 import { allows, deniedGrant } from '../sandbox/policy.js';
-import { projectedEnvironment, waitForSandboxChild } from '../sandbox/runner.js';
+import { classifySandboxExit, componentHookProcess, projectedEnvironment, spawnComponentSandbox, waitForSandboxChild } from '../sandbox/runner.js';
+import { UPGRADE_BLOCKED_EXIT } from '../sandbox/admission.js';
+import { componentSandboxCommand } from '../sandbox/component-command.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
@@ -206,6 +208,27 @@ test('a child with a PID must close before its wait settles', async () => {
   assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });
 });
 
+for (const [label, options, expected] of [
+  ['command exits with status 3', { code: 3 }, { exitCode: 3, stderr: 'Component sample exited with status 3' }],
+  ['command exits with the reserved upgrade code', { code: UPGRADE_BLOCKED_EXIT }, { exitCode: 1, stderr: 'Component sample exited with status 75' }],
+  ['command is killed by a signal', { code: null, signal: 'SIGKILL' }, { exitCode: 1, stderr: 'Component sample exited with status SIGKILL' }],
+  ['service exits with status 2', { code: 2, service: true }, { exitCode: 2, failure: 'Component sandbox service for sample exited [SANDBOX_SERVICE_EXITED]: status 2' }],
+  ['service is killed by a signal', { code: null, signal: 'SIGKILL', service: true }, { exitCode: 1, failure: 'Component sandbox service for sample exited [SANDBOX_SERVICE_EXITED]: status SIGKILL' }],
+  ['service exits with the reserved upgrade code', { code: UPGRADE_BLOCKED_EXIT, service: true }, { exitCode: 1, failure: 'Component sandbox service for sample exited [SANDBOX_SERVICE_EXITED]: status 75' }],
+  ['service exits successfully', { code: 0, service: true }, { exitCode: 0 }],
+  ['PM2 stops the service', { code: null, signal: 'SIGKILL', service: true, stopped: true }, { exitCode: 1 }],
+]) test(`running sandbox outcome when ${label}`, () => {
+  assert.deepEqual(classifySandboxExit('sample', options), expected);
+});
+
+test('the detached runner preserves the PM2 service flag', async t => {
+  const root = fixture(t);
+  const child = spawnComponentSandbox({ root, name: 'sample', service: true, command: 'unused' }, { stdio: 'ignore' });
+  const exited = waitForSandboxChild(child);
+  assert.equal(JSON.parse(child.spawnargs[2]).service, true);
+  await exited;
+});
+
 test('PM2 builds a Core runner service for an assigned component without evaluating its ecosystem', t => {
   const root = fixture(t);
   const component = path.join(root, '.claude/skills/sample');
@@ -232,7 +255,12 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   const assigned = load();
   assert.equal(assigned.script, process.execPath);
   assert.match(assigned.args[0], /sandbox\/runner\.js$/);
+  assert.equal(JSON.parse(assigned.args[1]).service, true);
   assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
+  const command = componentSandboxCommand(root, 'sample', component, 'service.js');
+  assert.equal(Object.hasOwn(JSON.parse(command.args[1]), 'service'), false);
+  const hook = componentHookProcess(root, { component: 'sample', directory: component, entry: 'hook.js' });
+  assert.equal(Object.hasOwn(JSON.parse(hook.args[1]), 'service'), false);
   fs.writeFileSync(file, '{"enabled":false}');
   assert.match(load().args[0], /sandbox\/runner\.js$/);
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: false }));

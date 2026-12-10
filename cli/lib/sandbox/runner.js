@@ -49,8 +49,8 @@ function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, service, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, opId, hook, service, command, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
@@ -145,7 +145,18 @@ export function waitForSandboxChild(child) {
   });
 }
 
-export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
+export function classifySandboxExit(name, { code, signal, stopped, service }) {
+  // Admission alone can return the reserved upgrade-blocked exit code.
+  const exitCode = code === UPGRADE_BLOCKED_EXIT ? 1 : (code ?? 1);
+  if (code === 0 || stopped) return { exitCode };
+  const status = code ?? signal;
+  if (service === true) {
+    return { exitCode, failure: `Component sandbox service for ${name} exited [SANDBOX_SERVICE_EXITED]: status ${status}` };
+  }
+  return { exitCode, stderr: `Component ${name} exited with status ${status}` };
+}
+
+export async function runComponentSandbox({ root, name, id, staging, opId, hook, service, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -154,6 +165,16 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
   let completed = false;
   let startupCancelled = false;
   let parentWatch;
+  const reportFailure = async message => {
+    if (record) {
+      record.state = 'failed';
+      record.lastError = message;
+      try { writeSandboxRun(root, record); }
+      catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
+    }
+    try { if (!hook) await alert(message); }
+    catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
+  };
   const stop = new AbortController();
   const stopRunner = () => {
     stop.abort(new Error('Sandbox runner stopped'));
@@ -276,24 +297,19 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     } finally {
       ready.stream.destroy();
     }
-    const { code } = await closed;
-    if (code !== 0 && !stop.signal.aborted) throw new Error('Sandbox exited with status ' + code);
-    completed = code === 0 || stop.signal.aborted;
-    return code ?? 1;
+    const { code, signal } = await closed;
+    const { exitCode, failure, stderr } = classifySandboxExit(name, { code, signal, stopped: stop.signal.aborted, service });
+    completed = !failure;
+    if (failure) await reportFailure(failure);
+    if (stderr) console.error(stderr);
+    return exitCode;
   } catch (error) {
     if (error.code === UPGRADE_IN_PROGRESS) throw error;
     startupCancelled = true;
     child?.kill('SIGKILL');
     await closed;
     const message = 'Component sandbox for ' + name + ' failed [' + (error.code ?? 'SANDBOX_START_FAILED') + ']: ' + error.message;
-    if (record) {
-      record.state = 'failed';
-      record.lastError = message;
-      try { writeSandboxRun(root, record); }
-      catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
-    }
-    try { if (!hook) await alert(message); }
-    catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
+    await reportFailure(message);
     throw error;
   } finally {
     if (admissionAttempted) {
