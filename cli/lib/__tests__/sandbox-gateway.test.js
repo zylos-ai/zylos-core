@@ -818,6 +818,30 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     { method: 'POST', chunks: [JSON.stringify(data)] });
   const control = (group, content, extra = {}) => rpc('control', { action: 'enqueue', group, content, ...extra });
   assert.equal((await control('mapped:own', 'hello')).status, 403);
+  // Own namespace lookups need no profile grant; the worker gets only the canonical host argv.
+  for (const [data, status, code] of [
+    [{ args: ['session-group', 'other'] }, 403, 'CROSS_CHANNEL_FORBIDDEN'],
+    [{ args: ['namespace', 'ensure', 'other', '--json'] }, 403, 'CROSS_CHANNEL_FORBIDDEN'],
+    [{ args: ['namespace', 'register', 'test', 'other'] }, 400, 'INVALID_ARGS'],
+    [{ args: ['groups', '--match', 'test'] }, 400, 'INVALID_ARGS'],
+    [{ args: ['session-group', 'test', '--group', 'dm-1'] }, 400, 'INVALID_ARGS'],
+    [{ args: ['namespace', 'get', 'test'], group: 'test:dm-1' }, 400, 'INVALID_ARGS'],
+    [{ args: 'session-group test' }, 400, 'INVALID_SANDBOX_RPC'],
+  ]) {
+    const response = await rpc('db', data);
+    assert.equal(response.status, status, JSON.stringify(data));
+    assert.equal(JSON.parse(response.body).code, code, JSON.stringify(data));
+  }
+  assert.equal(commands.length, 0);
+  for (const args of [['namespace', 'get', 'test'], ['namespace', 'ensure', '--json', 'test'],
+    ['session-group', '--json', 'test', '--session-group', 'dm-1']]) {
+    assert.equal((await rpc('db', { args })).status, 200, args.join(' '));
+  }
+  assert.deepEqual(commands.splice(0).map(spec => [spec.args.slice(-2), JSON.parse(spec.input)]), [
+    [['db', 'test'], { args: ['namespace', 'get', 'test'] }],
+    [['db', 'test'], { args: ['namespace', 'ensure', 'test', '--json'] }],
+    [['db', 'test'], { args: ['session-group', 'test', '--session-group', 'dm-1', '--json'] }],
+  ]);
   await save({
     ...profile, control: { allowActions: ['enqueue'] }, messaging: { outboundChannels: ['test'] },
     dashboardApi: [{ action: 'groups.read', scope: { channel: 'test' } }],

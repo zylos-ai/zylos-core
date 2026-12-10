@@ -97,7 +97,7 @@ Other independent commands:
 
 - `c4-control.js expire --id ID` expires only a pending/running control.
 - `c4-db.js namespace get|ensure COMPONENT`; `namespace register COMPONENT NAMESPACE`
-- `c4-db.js session-group COMPONENT [--session-group LOCAL_GROUP]`
+- `c4-db.js session-group COMPONENT [--session-group LOCAL_GROUP]`; a component sandbox offers `namespace get|ensure` and `session-group` for the component itself only (see `skills/comm-bridge/references/c4-db.md`).
 - `c4-db.js groups [--match TEXT | --active-since MS | --key-match TEXT] [--limit N] [--raw] [--json]`
 - `c4-db.js group-queues [--json]`
 - `c4-db.js mode-transition show [--run-id UUID] [--json]`
