@@ -717,7 +717,7 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   assert.equal((await control('mapped:own', '[KEYSTROKE]Enter')).status, 403);
   assert.equal((await control('mapped:unknown', 'hello')).status, 403);
   for (const extra of [{ ackDeadline: 0 }, { ackDeadline: 3601 }, { ackDeadline: 1.5 }, { ackDeadline: '60' },
-    { noAckSuffix: 'true' }, { noAckSuffix: null }]) {
+    { ackDeadline: null }, { noAckSuffix: true, ackDeadline: null }, { noAckSuffix: 'true' }, { noAckSuffix: null }]) {
     const invalid = await control('mapped:own', 'hello', extra);
     assert.equal(invalid.status, 400, JSON.stringify(extra));
     assert.equal(JSON.parse(invalid.body).code, 'INVALID_ARGS');

@@ -62,11 +62,13 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
         deny('c4.control', 'CONTROL_ACTION_FORBIDDEN');
       }
       // The caller decides whether the agent acknowledges, as on the host; the deadline is bounded.
-      const { noAckSuffix = false, ackDeadline = null } = data;
-      if (typeof noAckSuffix !== 'boolean' || (ackDeadline !== null &&
-          (!Number.isInteger(ackDeadline) || ackDeadline < 1 || ackDeadline > MAX_CONTROL_ACK_DEADLINE))) {
+      // Either field may be omitted; a value that is given (including null) must be valid.
+      if ((Object.hasOwn(data, 'noAckSuffix') && typeof data.noAckSuffix !== 'boolean') ||
+          (Object.hasOwn(data, 'ackDeadline') && (!Number.isInteger(data.ackDeadline) ||
+            data.ackDeadline < 1 || data.ackDeadline > MAX_CONTROL_ACK_DEADLINE))) {
         throw rpcError(400, 'INVALID_ARGS');
       }
+      const { noAckSuffix = false, ackDeadline = null } = data;
       if (!await ownsGroup(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
       await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
       return command(root, 'control', component, { group: data.group, content: data.content, noAckSuffix, ackDeadline });
