@@ -1,0 +1,102 @@
+name: Docker Image Check
+
+# Builds the product image for each published architecture before a change to
+# the image reaches main, and checks what users would get: current glibc, a
+# non-root runtime and a Dashboard that answers after first start. Nothing is
+# pushed. Release publishing stays in docker-publish.yml.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker/**
+      - scripts/install.sh
+      - .github/workflows/docker-image-check.yml
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: zylos-image-check
+  # Lowest acceptable libc6/libc-bin version: the bookworm security fix
+  # (DLA-4975-1). Raise it when a newer glibc security update is required.
+  GLIBC_MIN: 2.36-9+deb12u15
+
+jobs:
+  product-image:
+    name: product image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # No cache and a fresh base pull, so the packages are what a release
+      # build would install today.
+      - name: Build product image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: product
+          platforms: linux/${{ matrix.arch }}
+          pull: true
+          no-cache: true
+          load: true
+          tags: ${{ env.IMAGE }}
+
+      - name: Check glibc packages
+        run: |
+          set -euo pipefail
+          arch=$(docker run --rm --entrypoint dpkg "$IMAGE" --print-architecture)
+          libc6=$(docker run --rm --entrypoint dpkg-query "$IMAGE" -W -f='${Version}' libc6)
+          libcbin=$(docker run --rm --entrypoint dpkg-query "$IMAGE" -W -f='${Version}' libc-bin)
+          echo "arch=$arch libc6=$libc6 libc-bin=$libcbin minimum=$GLIBC_MIN" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$arch" = "${{ matrix.arch }}" ] || { echo "::error::image architecture is $arch"; exit 1; }
+          [ "$libc6" = "$libcbin" ] || { echo "::error::libc6 $libc6 and libc-bin $libcbin differ"; exit 1; }
+          dpkg --compare-versions "$libc6" ge "$GLIBC_MIN" || { echo "::error::libc6 $libc6 is older than $GLIBC_MIN"; exit 1; }
+
+      - name: Start with the default entrypoint
+        run: docker run -d --name zylos-check --init "$IMAGE"
+
+      # First start installs the latest stable Zylos into the empty home,
+      # then PM2 starts the Dashboard on port 3470.
+      - name: Wait for the Dashboard health endpoint
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 120); do
+            if [ "$(docker inspect -f '{{.State.Running}}' zylos-check)" != true ]; then
+              echo "::error::container stopped before the Dashboard answered"; exit 1
+            fi
+            if docker exec zylos-check curl -fsS --max-time 5 http://127.0.0.1:3470/api/health; then
+              echo; echo "Dashboard healthy after about $((i * 10))s" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Dashboard did not answer within 20 minutes"; exit 1
+
+      - name: Check that every process runs as zylos
+        run: |
+          set -euo pipefail
+          docker exec zylos-check ps -eo user:20,pid,args
+          users=$(docker exec zylos-check ps -eo user= | sort -u | tr '\n' ' ')
+          echo "process users: $users" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$users" = "zylos " ] || { echo "::error::processes run as: $users"; exit 1; }
+
+      - name: Container logs
+        if: always()
+        run: docker logs zylos-check 2>&1 | tail -n 200 || true
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f zylos-check || true
