@@ -55,15 +55,11 @@ test('a channel-scoped list pages and totals only that channel\'s groups', async
   assert.equal((await api.list(new URLSearchParams('include=total'))).total, ROWS.length);
 });
 
-test('channel-scoped counts cover only that channel and withhold the instance slot pool', async () => {
+test('counts cover the whole instance and include the slot pool', async () => {
   const wb = workbench();
   const api = createGroupsApi({ workbench: wb });
-  const scoped = await api.counts({ channel: 'telegram' });
-  assert.equal(scoped.offline.total, 3);
-  assert.equal(scoped.running.total, 0);
-  assert.equal(scoped.pool, null);
-  assert.deepEqual(groupCounts(wb.snapshot, { channel: 'telegram' }), scoped);
   const all = await api.counts();
+  assert.deepEqual(groupCounts(wb.snapshot), all);
   assert.equal(all.offline.total + all.running.total, ROWS.length);
   assert.deepEqual(all.pool, { used: 3, capacity: 4 });
 });

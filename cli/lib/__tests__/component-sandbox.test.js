@@ -69,7 +69,9 @@ test('component claims are previewed without granting requested Dashboard or con
   const root = fixture(t);
   fs.writeFileSync(path.join(root, 'SKILL.md'), [
     '---', 'sandbox:', '  autoUpgrade: true', '  control:', '    allowActions: [run]',
-    '  dashboard_api:', '    - instance.read', '    - action: groups.read', '      scope: own_channel', '---',
+    '  dashboard_api:', '    - instance.read', '    - future.read',
+    '    - action: groups.read', '      scope: own_channel',
+    '    - action: groups.control', '      scope: own_channel', '---',
   ].join('\n'));
   const preview = previewComponentProfile(root, 'sample', root);
   assert.equal(preview.profile.autoUpgrade, false);
@@ -79,6 +81,7 @@ test('component claims are previewed without granting requested Dashboard or con
   assert.deepEqual(preview.dashboardApi, [
     { action: 'instance.read', selected: true, requested: false },
     { action: 'groups.read', scope: { channel: 'sample' }, selected: false, requested: true },
+    { action: 'groups.control', scope: { channel: 'sample' }, selected: false, requested: true },
   ]);
 });
 

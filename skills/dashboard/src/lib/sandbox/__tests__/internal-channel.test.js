@@ -11,7 +11,7 @@ import {
   sandboxInstanceView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
-const ALL = 'groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
+const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
 const trusted = (actions = ALL, extra = {}) => ({
   'x-zylos-sandbox-source': 'component:telegram', 'x-zylos-sandbox-channel': 'telegram',
   'x-zylos-sandbox-actions': actions, ...extra,
@@ -75,7 +75,7 @@ test('missing or malformed context is refused before any route is matched', asyn
   assert.equal(calls.length, 0);
 });
 
-test('only registered GET routes reach a handler; protected and unlisted paths stay closed with every grant', async () => {
+test('protected and unlisted paths stay closed with every grant', async () => {
   const { calls, send } = harness();
   const closed = [
     '/api/sandbox/components', '/api/sandbox/denied', '/api/keys', '/api/keys/k1', '/api/auth/token',
@@ -95,6 +95,22 @@ test('only registered GET routes reach a handler; protected and unlisted paths s
     assert.equal((await send('/api/instance', trusted(), method)).status, 403, method);
   }
   assert.equal(calls.length, 0);
+});
+
+test('only the three registered group actions accept POST with the group control grant and channel', async () => {
+  const { calls, send } = harness();
+  const base = '/api/groups/telegram%3Aa/actions/';
+  for (const action of ['restart', 'chop-chop', 'interrupt']) {
+    const path = base + action;
+    assert.equal((await send(path, trusted('groups.read'), 'POST')).body.error.code, 'API_NOT_ALLOWED');
+    assert.equal((await send(path, trusted('groups.control', { 'x-zylos-sandbox-channel': undefined }), 'POST'))
+      .body.error.code, 'SANDBOX_CHANNEL_REQUIRED');
+    assert.equal((await send(path, trusted('groups.control'))).body.error.code, 'API_NOT_REGISTERED');
+    assert.equal((await send(path, trusted('groups.control'), 'POST')).apiWrite, true);
+  }
+  assert.equal((await send(base + 'start', trusted(), 'POST')).body.error.code, 'API_NOT_REGISTERED');
+  assert.deepEqual(calls.map(call => [call.handler, ...call.params]), ['restart', 'chop-chop', 'interrupt']
+    .map(action => ['groupControl', 'telegram%3Aa', action]));
 });
 
 test('sandbox readiness forwards the handler response only for GET with instance.read', async () => {

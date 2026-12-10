@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
+import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
@@ -15,7 +16,7 @@ import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
 import { dashboardBackend } from '../sandbox/gateway-backends.js';
 import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
-import { makeServer, listen } from '../sandbox/gateway-http.js';
+import { makeServer, listen, requestTimeout } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
@@ -206,6 +207,110 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
   assert.deepEqual(decision('/api/health/ready').grant, { source: 'dashboardApi', key: 'instance.read' });
   assert.equal(decision('/api/health/ready', 'POST').reasonCode, 'API_NOT_REGISTERED');
   assert.equal(decision('/api/health', 'POST').grant, undefined);
+});
+
+test('Dashboard group writes forward only authorized own-channel requests within the body limit', { timeout: 5000 }, async t => {
+  const root = await mkdtemp('/tmp/zg-');
+  const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
+  const grant = { action: 'groups.control', scope: { channel: 'test' } };
+  const requests = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ method: req.method, url: req.url, channel: req.headers['x-zylos-sandbox-channel'],
+      actions: req.headers['x-zylos-sandbox-actions'], body: Buffer.concat(chunks).toString() });
+    res.end('{"ok":true,"submission":"accepted"}');
+  });
+  let gateway;
+  t.after(async () => {
+    try {
+      await gateway?.close();
+      if (upstream.listening) await new Promise(resolve => upstream.close(resolve));
+      const { entries } = JSON.parse(await readFile(path.join(root, 'sandbox/denied.json'), 'utf8'));
+      const origin = entries.find(row => row.target === 'POST /api/groups/origin/actions/restart');
+      assert.equal(origin?.grantable, false);
+      assert.equal(origin?.reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
+      const missing = entries.find(row => row.target === 'POST /api/groups/test%3Aown/actions/restart');
+      assert.equal(missing?.grantable, true);
+      assert.equal(missing?.reasonCode, 'API_NOT_ALLOWED');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+    ownsGroup: async (_component, group) => group === 'test:own',
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const target = '/api/groups/test%3Aown/actions/restart';
+  const body = '{"runId":"current"}';
+  const post = (url, chunks = [body]) => unixHttp(path.join(sockets, 'dashboard.sock'), url,
+    { method: 'POST', chunks, headers: { 'X-Zylos-Sandbox-Channel': 'forged' } });
+  const denied = await post(target);
+  assert.equal(denied.status, 403);
+  assert.equal(JSON.parse(denied.body).code, 'SANDBOX_PERMISSION_DENIED');
+  assert.equal(requests.length, 0);
+  await save({ ...profile, dashboardApi: [grant] });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  for (const group of ['origin', 'other%3Aforeign']) {
+    const response = await post(`/api/groups/${group}/actions/restart`);
+    assert.equal(response.status, 403);
+    assert.equal(JSON.parse(response.body).code, 'CROSS_CHANNEL_FORBIDDEN');
+  }
+  assert.equal(JSON.parse((await post(target.replace('restart', 'start'))).body).code, 'API_NOT_REGISTERED');
+  assert.equal((await post(target, [' '.repeat(4096), ' '])).status, 413);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(JSON.parse((await post(target)).body), { ok: true, submission: 'accepted' });
+  assert.deepEqual(requests, [{ method: 'POST', url: target, channel: 'test', actions: 'groups.control', body }]);
+  await save(profile);
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal(JSON.parse((await post(target)).body).code, 'SANDBOX_PERMISSION_DENIED');
+  assert.equal(requests.length, 1);
+});
+
+test('an admitted Dashboard write receives its reply after the setup deadline', { timeout: 1000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), requestTimeout);
+  const forwarded = deferred();
+  t.mock.method(http, 'request', ({ signal }, respond) => {
+    const upstream = new EventEmitter();
+    upstream.end = () => {
+      signal.addEventListener('abort', () => upstream.emit('error', signal.reason), { once: true });
+      forwarded.resolve(() => {
+        if (signal.aborted) return;
+        const reply = Readable.from(['{"ok":true,"submission":"accepted"}']);
+        Object.assign(reply, { statusCode: 200, headers: {} });
+        respond(reply);
+      });
+      return upstream;
+    };
+    return upstream;
+  });
+  let payload = '';
+  let status;
+  const res = new Writable({
+    write(chunk, _encoding, done) { payload += chunk.toString(); done(); },
+  });
+  res.writeHead = code => { status = code; };
+  const req = Readable.from([Buffer.from('{"runId":"current"}')]);
+  Object.assign(req, {
+    method: 'POST', url: '/api/groups/test%3Aown/actions/restart',
+    socket: { gatewayReady: () => clearTimeout(deadline) },
+  });
+  const finished = dashboardBackend('/unused')({
+    req, res, key: 'groups.control', component: 'test', signal: controller.signal,
+    actions: () => ['groups.control'], check: () => {},
+  });
+  const reply = await forwarded.promise;
+  t.mock.timers.tick(requestTimeout + 1);
+  reply();
+  await finished;
+  assert.equal(status, 200);
+  assert.deepEqual(JSON.parse(payload), { ok: true, submission: 'accepted' });
 });
 
 test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {

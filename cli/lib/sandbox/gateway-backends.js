@@ -1,27 +1,35 @@
 import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { rpcError } from './gateway-http.js';
+import { SANDBOX_GROUP_CONTROL_LIMIT } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { readBody, rpcError } from './gateway-http.js';
 
-function upstreamDashboard(root, request, actions, ready) {
+function upstreamDashboard(root, request, actions, body, ready) {
+  const signal = body ? AbortSignal.any([request.signal, AbortSignal.timeout(40_000)]) : request.signal;
   return http.request({
     socketPath: path.join(root, 'sandbox/dashboard-internal.sock'), path: request.req.url,
-    agent: false, signal: request.signal, method: 'GET',
+    agent: false, signal, method: request.req.method,
     headers: {
       'X-Zylos-Sandbox-Source': 'component:' + request.component,
       'X-Zylos-Sandbox-Channel': request.component,
       'X-Zylos-Sandbox-Actions': actions.join(','),
+      ...(body && { 'Content-Type': 'application/json', 'Content-Length': body.length }),
     },
-  }, ready).end();
+  }, ready).end(body);
 }
 
 export function dashboardBackend(root) {
   return async request => {
     const { res, ready } = request;
+    const body = request.key === 'groups.control'
+      ? await readBody(request.req, SANDBOX_GROUP_CONTROL_LIMIT)
+      : undefined;
     for (;;) {
       const actions = request.actions();
+      // The setup deadline covers admission and upload. The existing group command bounds its own execution.
+      if (body) request.req.socket.gatewayReady();
       const response = await new Promise((resolve, reject) => {
-        upstreamDashboard(root, request, actions, resolve)
+        upstreamDashboard(root, request, actions, body, resolve)
           .once('error', () => reject(rpcError(502, 'DASHBOARD_RPC_UNAVAILABLE')));
       });
       try {

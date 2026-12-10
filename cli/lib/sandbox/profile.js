@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseSkillMd } from '../skill.js';
+import { dashboardApiAction } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const identifier = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 const action = /^[a-z][a-zA-Z0-9]*(?:[._-][a-zA-Z0-9]+)*$/;
@@ -138,6 +139,7 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
       let entry = typeof grant === 'string' ? { action: grant } : grant;
       if (entry?.scope === 'own_channel') entry = { ...entry, scope: { channel: name } };
       try { validate(dashboardGrant, entry, 'sandbox.dashboardApi'); } catch { continue; }
+      if (!dashboardApiAction(entry.action)) continue;
       if (!dashboardApi.some(item => item.action === entry.action && item.scope?.channel === entry.scope?.channel)) {
         dashboardApi.push({ ...entry, selected: false, requested: true });
       }

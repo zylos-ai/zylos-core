@@ -12,6 +12,10 @@ import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
 import { SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
+import { createGroupActions } from '../src/lib/workbench/group-actions.js';
+import { SupervisorAdmission } from '../../activity-monitor/scripts/supervisor-admission.js';
+import { createTargetBindingBuilder } from '../../comm-bridge/scripts/c4-target-binding.js';
+import { nudgeSession } from '../../../cli/lib/session-nudge.js';
 
 // HTTP integration of the sandbox internal channel: the real createServer handlers behind the internal socket, and
 // the TCP listener ignoring forged sandbox headers. Run for internal-channel, sandbox route table, instance view or
@@ -25,6 +29,29 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     auth: { enabled: true, password: hashPassword('sandbox-test-password') },
   }));
   const previousRoot = process.env.ZYLOS_DIR;
+  const group = 'telegram:own';
+  const controls = [];
+  let currentRunId = 'run-1', restartRequests = [], mode = 'multi';
+  const readMode = () => ({ mode });
+  const admission = new SupervisorAdmission({
+    store: { read: () => restartRequests, write: rows => { restartRequests = rows; } },
+    db: { getModeTransition: () => null, getDrainFence: () => null },
+    readMode,
+    readRun: async sessionGroup => {
+      assert.equal(sessionGroup, group);
+      return { runId: currentRunId, sessionId: 'session-1', ready: true };
+    },
+  });
+  admission.openEntry();
+  const bindTarget = createTargetBindingBuilder({
+    baseline: () => ({ sessionMode: mode, keyPresent: true }),
+    snapshot: callback => callback(), get: () => null, knownGroup: (_db, key) => assert.equal(key, group),
+    resolveTarget: async ({ sessionGroup }) => ({
+      sessionGroup, runId: currentRunId, runtime: 'claude',
+      currentSession: { runId: currentRunId, sessionId: 'session-1' },
+      tmuxTarget: { serverGeneration: 'fixture', sessionId: '$1', paneId: '%1' },
+    }),
+  });
   const timers = [], originalInterval = globalThis.setInterval;
   const streams = [];
   let server, internal, engine, hub;
@@ -67,6 +94,36 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
     createGroupSnapshot: () => ({ getSnapshot: async () => snapshot, getCachedSnapshot: () => snapshot }),
   } });
+  t.mock.module('../src/lib/workbench/group-actions.js', { namedExports: {
+    createGroupActions: options => createGroupActions({
+      ...options,
+      loadCoreModule: async name => {
+        if (name === 'config.js') return { ZYLOS_DIR: fixtureRoot, readSessionMode: readMode };
+        if (name === 'session-nudge.js') return { nudgeSession };
+        assert.equal(name, 'am-sock-client.js');
+        return { submit: async request => {
+          const reply = await admission.handle(request);
+          return { kind: reply.ok ? 'accepted' : 'rejected', reply };
+        } };
+      },
+      execute: async (file, [script, command, ...args]) => {
+        assert.equal(file, process.execPath);
+        assert.equal(path.basename(script), 'c4-control.js');
+        assert.equal(command, 'enqueue');
+        const argument = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+        const target = { sessionGroup: argument('--group'), expectedRunId: argument('--target-run'),
+          expectedSessionId: argument('--expected-session') };
+        let binding;
+        try { binding = await bindTarget(target); }
+        catch (error) {
+          return { stdout: JSON.stringify({ ok: false, error: { code: error.code, runId: error.runId } }) };
+        }
+        controls.push({ content: argument('--content'), target: JSON.parse(binding) });
+        return { stdout: JSON.stringify({ ok: true, data: { id: controls.length } }) };
+      },
+      onInterrupt: () => {},
+    }),
+  } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
   server = createServer();
@@ -81,13 +138,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     ...(channel ? { 'X-Zylos-Sandbox-Channel': channel } : {}),
     ...(actions === null ? {} : { 'X-Zylos-Sandbox-Actions': actions }),
   });
-  const open = (route, headers) => new Promise((resolve, reject) => {
-    const req = http.get({ socketPath, path: route, headers, timeout: 3000 }, resolve);
+  const open = (route, headers, body) => new Promise((resolve, reject) => {
+    const req = http.request({ socketPath, path: route, headers, timeout: 3000,
+      method: body === undefined ? 'GET' : 'POST' }, resolve);
     req.once('timeout', () => req.destroy(new Error('request timed out: ' + route)));
     req.once('error', reject);
+    req.end(body);
   });
-  const internalJson = async (route, headers) => {
-    const res = await open(route, headers);
+  const internalJson = async (route, headers, payload) => {
+    const res = await open(route, headers, payload);
     let body = '';
     for await (const chunk of res) body += chunk;
     return { status: res.statusCode, body: JSON.parse(body) };
@@ -155,6 +214,59 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     const { status, body } = await internalJson('/api/instance', trusted('instance.read'));
     assert.equal(status, 200);
     assertInstanceView(body);
+  });
+
+  await t.test('Dashboard checks group ownership and validates writes before submitting any action', async () => {
+    const headers = trusted('groups.control');
+    const suffix = '/actions/interrupt';
+    for (const id of ['origin', 'openmax%3Aforeign', 'telegram%3Aunknown']) {
+      const result = await internalJson('/api/groups/' + id + suffix, headers, '{"runId":"current"}');
+      assert.equal(result.status, 403, id);
+      assert.equal(result.body.error.code, 'CROSS_CHANNEL_FORBIDDEN', id);
+    }
+    const target = '/api/groups/telegram%3Aown' + suffix;
+    for (const payload of ['', '{', 'null', '[]', '{}', '{"runId":3}', '{"runId":" "}',
+      '{"runId":"current","sessionId":3}', '{"runId":"current","extra":true}']) {
+      const result = await internalJson(target, headers, payload);
+      assert.equal(result.status, 400, payload);
+      assert.equal(result.body.error.code, 'INVALID_ARGUMENT', payload);
+    }
+    assert.equal((await internalJson(target, headers, ' '.repeat(4097))).status, 413);
+    assert.deepEqual(controls, []);
+    assert.deepEqual(restartRequests, []);
+  });
+
+  await t.test('current runs accept group actions and newer runs reject stale requests', async () => {
+    const headers = trusted('groups.control');
+    const groupPath = '/api/groups/telegram%3Aown/actions/';
+    const payload = JSON.stringify({ runId: currentRunId, sessionId: 'session-1' });
+    const send = action => internalJson(groupPath + action, headers, payload);
+    for (const [action, submission] of [['restart', 'accepted'], ['interrupt', 'submitted'], ['chop-chop', 'submitted']]) {
+      const result = await send(action);
+      assert.equal(result.status, 200, action);
+      assert.equal(result.body.ok, true, action);
+      assert.equal(result.body.submission, submission, action);
+    }
+    assert.equal(restartRequests[0]?.expectedRunId, 'run-1');
+    assert.deepEqual(controls.map(control => control.content), ['[KEYSTROKE]Escape', '[KEYSTROKE]Escape', 'continue']);
+    assert.ok(controls.every(control => control.target.expectedRunId === 'run-1'));
+
+    restartRequests = [];
+    controls.length = 0;
+    currentRunId = 'run-2';
+    for (const [action, code] of [['restart', 'stale_target'], ['interrupt', 'TARGET_MISMATCH'], ['chop-chop', 'TARGET_MISMATCH']]) {
+      const result = await send(action);
+      assert.equal(result.body.ok, false, action);
+      assert.equal(result.body.submission, 'rejected', action);
+      assert.equal(result.body.error.code, code, action);
+    }
+    assert.deepEqual(controls, []);
+    assert.deepEqual(restartRequests, []);
+    mode = 'single';
+    const { status, body } = await send('restart');
+    assert.equal(status, 409);
+    assert.equal(body.error.code, 'not_multi');
+    mode = 'multi';
   });
 
   await t.test('only the counts grant reads or subscribes to instance-wide counts', async () => {

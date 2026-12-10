@@ -11,7 +11,7 @@ export function json(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export async function readJson(req, limit = bodyLimit) {
+export async function readBody(req, limit = bodyLimit) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -19,7 +19,11 @@ export async function readJson(req, limit = bodyLimit) {
     if (size > limit) throw rpcError(413, 'REQUEST_BODY_TOO_LARGE');
     chunks.push(chunk);
   }
-  const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return Buffer.concat(chunks);
+}
+
+export async function readJson(req, limit = bodyLimit) {
+  const value = JSON.parse((await readBody(req, limit)).toString('utf8'));
   if (!value || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Expected a JSON object');
   return value;
 }

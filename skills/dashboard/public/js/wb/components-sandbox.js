@@ -204,7 +204,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ok.textContent = t('wb.cs.sbx.grant.confirm');
       const nodes = [node('p', grantDescription(entry, grant), 'cs-dlg-lead'), node('p', t('wb.cs.sbx.grant.effect'), 'cs-dlg-lead')];
       let ack = null;
-      if (grant.sensitive) { const warn = sensitiveWarning(t('wb.cs.sbx.sensitive.api')); ack = warn.ack; nodes.push(warn.box); }
+      if (grant.sensitive) {
+        const warn = sensitiveWarning(apiWarning(grant.value.action));
+        ack = warn.ack;
+        nodes.push(warn.box);
+      }
       content.replaceChildren(...nodes);
       const sync = () => { ok.disabled = Boolean(ack) && !ack.checked; };
       ack?.addEventListener('change', sync); sync();
@@ -255,6 +259,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const base = t(`wb.cs.sbx.api.${grant.action}`);
     return grant.scope?.channel ? `${base} · ${grant.scope.channel}` : base;
   };
+  const apiWarning = action => t(action === 'groups.control'
+    ? 'wb.cs.sbx.sensitive.groups.control' : 'wb.cs.sbx.sensitive.api');
 
   async function openComponent(name, { keepNotice = false } = {}) {
     const notice = keepNotice && current?.name === name ? current.notice : null;
@@ -366,12 +372,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       for (const channel of base.messaging.outboundChannels) allowed(t('wb.cs.sbx.assign.send', { value: channel }));
       nodes.push(defaults);
       const picks = [];
-      const pick = (label, apply, sensitive = false) => {
+      const pick = (label, apply, warning = null) => {
         const row = node('label', undefined, 'cs-check cs-sbx-pick');
         const box = node('input'); box.type = 'checkbox';
         row.append(box, node('span', label));
-        if (sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        picks.push({ box, apply, sensitive });
+        if (warning) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
+        picks.push({ box, apply, warning });
         return row;
       };
       const any = requested.env.length || requested.domains.length || requested.dashboardApi.length || requested.publicWeb;
@@ -382,18 +388,25 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       for (const domain of requested.domains) nodes.push(pick(t('wb.cs.sbx.assign.domain', { value: domain }), p => { if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain); }));
       for (const grant of requested.dashboardApi) nodes.push(pick(apiLabel(grant), p => {
         if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
-      }, isSensitiveGrant(grant)));
+      }, isSensitiveGrant(grant) ? apiWarning(grant.action) : null));
       if (requested.publicWeb) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb'), p => { p.publicWeb.enabled = true; if (!p.publicWeb.routes.length) p.publicWeb.routes.push('/'); }));
-      const warn = sensitiveWarning(t('wb.cs.sbx.sensitive.api')); warn.box.hidden = true;
-      nodes.push(warn.box);
+      const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
+      for (const message of warnings.keys()) {
+        const warn = sensitiveWarning(message);
+        warn.box.hidden = true;
+        warnings.set(message, warn);
+        nodes.push(warn.box);
+        warn.ack.addEventListener('change', () => sync());
+      }
       content.replaceChildren(...nodes);
       const sync = () => {
-        const hot = picks.some(item => item.sensitive && item.box.checked);
-        warn.box.hidden = !hot;
-        ok.disabled = hot && !warn.ack.checked;
+        for (const [message, warn] of warnings) {
+          warn.box.hidden = !picks.some(item => item.warning === message && item.box.checked);
+          if (warn.box.hidden) warn.ack.checked = false;
+        }
+        ok.disabled = [...warnings.values()].some(warn => !warn.box.hidden && !warn.ack.checked);
       };
       for (const item of picks) item.box.addEventListener('change', sync);
-      warn.ack.addEventListener('change', sync);
       ok.addEventListener('click', async () => {
         ok.disabled = true; ok.setAttribute('aria-busy', 'true');
         const profile = structuredClone(base);
@@ -531,7 +544,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         box.addEventListener('change', async () => {
           if (box.checked) {
             if (entry.scoped && !validIdentifier(channel.value.trim())) { box.checked = false; return; }
-            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), t('wb.cs.sbx.sensitive.api')))) {
+            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), apiWarning(entry.action)))) {
               box.checked = false; return;
             }
             draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: channel.value.trim() } } : { action: entry.action });

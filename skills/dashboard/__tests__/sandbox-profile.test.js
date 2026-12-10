@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dashboardApiRoute, defaultProfile, deniedGrant, validateProfile } from '../public/js/wb/sandbox-profile.js';
 
-test('refused Dashboard API reads map to their grant action', () => {
+test('registered Dashboard API requests map to their grant action', () => {
   const cases = {
     'GET /api/health': 'instance.read', 'GET /api/instance': 'instance.read', 'GET /api/instance/resources': 'instance.read',
     'GET /api/groups': 'groups.read', 'GET /api/groups/counts': 'groups.counts', 'GET /api/groups/activity': 'groups.read',
@@ -12,12 +12,17 @@ test('refused Dashboard API reads map to their grant action', () => {
     'GET /api/usage/summary': 'usage.read', 'GET /api/usage/series': 'usage.read',
     'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read', 'GET /api/schedules/42/history': 'schedules.read',
     'GET /api/stream': 'stream.read',
+    'POST /api/groups/telegram%3Ateam/actions/restart': 'groups.control',
+    'POST /api/groups/telegram%3Ateam/actions/chop-chop': 'groups.control',
+    'POST /api/groups/telegram%3Ateam/actions/interrupt': 'groups.control',
   };
   for (const [target, action] of Object.entries(cases)) assert.equal(dashboardApiRoute(target), action, target);
 });
 
-test('messages, writes, credentials and the sandbox itself have no grant', () => {
+test('unlisted reads and writes have no grant', () => {
   for (const target of ['GET /api/groups/telegram/messages', 'GET /api/groups/counts/runs', 'POST /api/groups',
+    'POST /api/groups/telegram%3Ateam/actions/start', 'PUT /api/groups/telegram%3Ateam/config',
+    'GET /api/groups/telegram%3Ateam/actions/restart',
     'PUT /api/schedules/1', 'GET /api/sandbox/components', 'GET /api/keys', 'POST /api/auth/token', 'GET /api/usage',
     'GET /api/instance/', 'GET /api/groups/../keys', 'get /api/health', 'GET  /api/health', 'GET api/health', '', null]) {
     assert.equal(dashboardApiRoute(target), null, String(target));
