@@ -124,6 +124,20 @@ describe('c4-send attachment line endings', () => {
     }
   });
 
+  it('keeps trimming a MEDIA-looking message on void and dashboard, which treat it as text', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const line = attachment(tmpDir);
+      assert.equal(cli(['void', 'endpoint1'], { ...env, ZYLOS_SESSION_GROUP: 'origin' }, `${line} \n\n`).status, 0);
+      assert.deepEqual(dbRecent(env).map(row => row.content), [line]);
+    });
+    withTmpDir(({ tmpDir, env }) => {
+      const sentFile = setupMockChannel(tmpDir, 'dashboard');
+      const result = cli(['dashboard', 'endpoint1'], env, '[MEDIA:file]/not/checked/here \n\n');
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(sentFile, 'utf8')), ['endpoint1', '[MEDIA:file]/not/checked/here']);
+    });
+  });
+
   it('still trims trailing whitespace from a text message', () => {
     withTmpDir(({ tmpDir, env }) => {
       const sentFile = setupMockChannel(tmpDir, 'mock-channel');

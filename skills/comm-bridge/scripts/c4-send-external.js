@@ -13,6 +13,11 @@ import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.j
 import { composeSessionGroup } from './c4-session-group.js';
 import { prepareOutboundMedia } from './c4-outbound-media.js';
 
+/** Dashboard has its own registered attachment envelope; plain MEDIA text stays text there. */
+export function parsesOutboundMedia(channel) {
+  return channel !== 'dashboard';
+}
+
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
 
@@ -132,8 +137,7 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
   checkAdmission();
   message = hook?.content ?? message;
   let delivered = message;
-  // Dashboard has its own registered attachment envelope; plain MEDIA text stays text there.
-  if (stageMedia && !bundledDashboard) {
+  if (stageMedia && parsesOutboundMedia(channel)) {
     delivered = await prepareOutboundMedia(message, {
       root, component: channel, stage: componentSandboxSelected(root, channel), tmpRoot: mediaTmpRoot,
     });
