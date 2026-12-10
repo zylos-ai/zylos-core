@@ -96,7 +96,7 @@ A sandboxed component sees a thin `c4-control.js` at the same path. It forwards 
 c4-control.js enqueue --content "<text>" --group <own group> [--no-ack-suffix] [--ack-deadline <seconds>] [--priority <n>] [--json]
 ```
 
-- `--group` is required. Get the component's full group name with `c4-db.js session-group <component> --session-group <local group>` (see [c4-db](c4-db.md#in-a-component-sandbox)); do not assume the namespace equals the component name.
+- `--group` is required. Get the component's full group name with `c4-db.js namespace ensure <component>` once, then `c4-db.js session-group <component> --session-group <local group>` (see [c4-db](c4-db.md#in-a-component-sandbox)); do not assume the namespace equals the component name.
 - Acknowledgment follows the host rules: `--no-ack-suffix` queues a plain notice; otherwise the ack suffix is appended and `--ack-deadline` is required (`ACK_DEADLINE_REQUIRED` without it). Both may be given together.
 - `--ack-deadline` is limited to 1–3600 seconds in a sandbox; a notice that is still unacknowledged after an hour should expire rather than reach the agent late.
 - `--priority` is validated and ignored, so a component can pass the same argv on the host and in the sandbox.

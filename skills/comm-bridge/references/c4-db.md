@@ -141,6 +141,12 @@ characters replaced, a `c-` prefix when it does not start with a letter, at most
 32 characters, `-2`, `-3`, ... on a clash), so never assume the namespace equals
 the component name. A binding never changes once assigned.
 
+A component that needs its own namespace or group names calls `namespace ensure`
+first, never `get`. A newly installed component has no namespace until it first
+receives or sends a message, so `get` prints `null` and `session-group` fails
+until then; `ensure` assigns it when missing and otherwise returns the existing
+binding. `get` is for read-only checks that must not assign one.
+
 ### session-group
 
 Print a component's full session group name, for example for
@@ -152,7 +158,8 @@ c4-db.js session-group <component> [--session-group <local group>] [--json]
 
 Without `--session-group` it prints the component's overall group (the
 namespace). A component without a namespace yet fails with
-`SESSION_GROUP_NOT_FOUND`.
+`SESSION_GROUP_NOT_FOUND`, so a component runs `namespace ensure <component>` once
+before its first `session-group` lookup.
 
 ## In a Component Sandbox
 
