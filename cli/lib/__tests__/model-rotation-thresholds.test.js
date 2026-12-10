@@ -64,6 +64,9 @@ test('an exactly reported session window decides the default over the model tabl
   assert.equal(modelThreshold({}, { ...session, contextWindow: 200000 }), 75);
   assert.equal(modelThreshold({}, { ...session, contextWindow: 1000000 }), 20);
   assert.equal(modelThreshold({}, session), 20, 'before the first sample the table decides');
+  for (const contextWindow of [0, null]) {
+    assert.equal(modelThreshold({}, { ...session, contextWindow }), 20, `a window of ${contextWindow} is not a sample`);
+  }
 });
 
 test('windows above 900K count as the 1M class', () => {
@@ -104,6 +107,9 @@ test('a threshold the user set applies whatever window the session reports', () 
 test('a reduced window report keeps the model table default', () => {
   const modelWindows = { codex: [{ slug: 'model-large', context_window: 1000000 }] };
   assert.equal(modelThreshold({}, { runtime: 'codex', context: contexts.codex, model: 'model-large', contextWindow: 950000, modelWindows }), 20);
+  const tableAbove900K = { codex: [{ slug: 'model-large', context_window: 940000 }] };
+  assert.equal(modelThreshold({}, { runtime: 'codex', context: contexts.codex, model: 'model-large', contextWindow: 893000,
+    modelWindows: tableAbove900K }), 20, 'a report below 900K does not override a table window above it');
 });
 
 test('Antigravity settings and session samples use the same rotation policy', () => {
