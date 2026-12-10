@@ -2359,6 +2359,7 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-sbx-api-row > .cs-sbx-capability { flex: 1 1 100%; margin: 0 0 0 24px; }
 .cs-sbx-capability p { margin: 0; }
 .cs-sbx-capability p + p { margin-top: 2px; }
+.wb-modal .cs-sbx-capability p { font-size: var(--fs-body-sm); line-height: var(--lh-label); }
 .cs-sbx-scope { max-width: 100%; margin-left: auto; white-space: normal; overflow-wrap: anywhere; }
 .cs-sbx-trigger { overflow-wrap: anywhere; }
 .cs-sbx-hot { border-color: var(--c-danger-outline); color: var(--c-danger-ink); }
