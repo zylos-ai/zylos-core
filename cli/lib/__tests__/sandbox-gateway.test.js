@@ -18,6 +18,7 @@ import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
 import { makeServer, listen, requestTimeout } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import { deniedGrant } from '../sandbox/policy.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
@@ -230,6 +231,12 @@ test('Origin is the metrics grant only while single-session mode is explicitly c
   }
   assert.equal(decision('/api/groups/origin', counting, 'POST').reasonCode, 'API_NOT_REGISTERED');
   assert.equal(reads, 0);
+  // Reload prunes a grantable Origin refusal against the metrics grant; other group refusals keep the group read.
+  const refusal = target => deniedGrant({ action: 'dashboard.api', target, source: 'component:openmax' });
+  assert.deepEqual(refusal('GET /api/groups/origin'), metrics);
+  for (const target of ['GET /api/groups/origin/usage', 'GET /api/groups/openmax%3Aa']) {
+    assert.deepEqual(refusal(target), { source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' } }, target);
+  }
 
   const file = path.join(root, '.zylos/config.json');
   await mkdir(path.dirname(file), { recursive: true });

@@ -493,14 +493,27 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal((await component('/api/groups/telegram%3Aown')).status, 200);
     const missing = await component('/api/groups/origin');
     assert.deepEqual([missing.status, missing.code], [403, 'SANDBOX_PERMISSION_DENIED']);
-    await gateway.close();
-    closed = true;
-    const { entries } = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'));
-    const origin = entries.filter(row => row.target === 'GET /api/groups/origin');
+    const originRows = () => JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'))
+      .entries.filter(row => row.target === 'GET /api/groups/origin');
+    // Reload prunes the grantable refusal only once the grant it lacks is present: group reads do not satisfy it.
+    // New refusals reach the file at most once a second, so wait for this one before reloading.
+    for (let waited = 0; !originRows().some(row => row.grantable); waited += 50) {
+      assert.ok(waited < 5000, 'the refusal was not persisted');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await apply([reads]);
+    let origin = originRows();
     const grantable = origin.filter(row => row.grantable);
     assert.equal(grantable.length, 1);
     assert.deepEqual(deniedGrant(grantable[0], 'telegram'),
       { field: 'dashboardApi', value: { action: 'groups.counts' }, sensitive: false });
     assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
+    await apply([reads, counts]);
+    assert.equal((await component('/api/groups/origin')).status, 200);
+    origin = originRows();
+    assert.deepEqual(origin.filter(row => row.grantable), []);
+    assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
+    await gateway.close();
+    closed = true;
   });
 });
