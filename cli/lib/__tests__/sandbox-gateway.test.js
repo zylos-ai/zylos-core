@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
+import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
@@ -15,7 +16,7 @@ import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
 import { dashboardBackend } from '../sandbox/gateway-backends.js';
 import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
-import { makeServer, listen } from '../sandbox/gateway-http.js';
+import { makeServer, listen, requestTimeout } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
@@ -268,6 +269,48 @@ test('Dashboard group writes forward only authorized own-channel requests within
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
   assert.equal(JSON.parse((await post(target)).body).code, 'SANDBOX_PERMISSION_DENIED');
   assert.equal(requests.length, 1);
+});
+
+test('an admitted Dashboard write receives its reply after the setup deadline', { timeout: 1000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), requestTimeout);
+  const forwarded = deferred();
+  t.mock.method(http, 'request', ({ signal }, respond) => {
+    const upstream = new EventEmitter();
+    upstream.end = () => {
+      signal.addEventListener('abort', () => upstream.emit('error', signal.reason), { once: true });
+      forwarded.resolve(() => {
+        if (signal.aborted) return;
+        const reply = Readable.from(['{"ok":true,"submission":"accepted"}']);
+        Object.assign(reply, { statusCode: 200, headers: {} });
+        respond(reply);
+      });
+      return upstream;
+    };
+    return upstream;
+  });
+  let payload = '';
+  let status;
+  const res = new Writable({
+    write(chunk, _encoding, done) { payload += chunk.toString(); done(); },
+  });
+  res.writeHead = code => { status = code; };
+  const req = Readable.from([Buffer.from('{"runId":"current"}')]);
+  Object.assign(req, {
+    method: 'POST', url: '/api/groups/test%3Aown/actions/restart',
+    socket: { gatewayReady: () => clearTimeout(deadline) },
+  });
+  const finished = dashboardBackend('/unused')({
+    req, res, key: 'groups.control', component: 'test', signal: controller.signal,
+    actions: () => ['groups.control'], check: () => {},
+  });
+  const reply = await forwarded.promise;
+  t.mock.timers.tick(requestTimeout + 1);
+  reply();
+  await finished;
+  assert.equal(status, 200);
+  assert.deepEqual(JSON.parse(payload), { ok: true, submission: 'accepted' });
 });
 
 test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {
