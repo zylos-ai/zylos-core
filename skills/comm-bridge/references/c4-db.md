@@ -125,6 +125,55 @@ write gate is added.
 c4-db.js insert <direction> <channel> <endpoint_id> <content>
 ```
 
+### namespace
+
+Look up or assign a component's namespace, the prefix of its session group names.
+
+```bash
+c4-db.js namespace get|ensure <component> [--json]
+c4-db.js namespace register <component> <namespace> [--json]
+```
+
+`get` prints the binding (`{"componentName": ..., "namespace": ...}`) or `null`.
+`ensure` assigns one if missing, the same way Core does on the component's first
+inbound message. Core may change the name when assigning it (lower case, invalid
+characters replaced, a `c-` prefix when it does not start with a letter, at most
+32 characters, `-2`, `-3`, ... on a clash), so never assume the namespace equals
+the component name. A binding never changes once assigned.
+
+### session-group
+
+Print a component's full session group name, for example for
+`c4-control.js --group`.
+
+```bash
+c4-db.js session-group <component> [--session-group <local group>] [--json]
+```
+
+Without `--session-group` it prints the component's overall group (the
+namespace). A component without a namespace yet fails with
+`SESSION_GROUP_NOT_FOUND`.
+
+## In a Component Sandbox
+
+A sandboxed component sees a thin `c4-db.js` at the same path. It forwards only
+these lookups, for the component itself, to the host gateway, which runs the host
+CLI; output and exit codes are the host's:
+
+```bash
+c4-db.js namespace get|ensure <own component> [--json]
+c4-db.js session-group <own component> [--session-group <local group>] [--json]
+```
+
+- No profile permission is needed.
+- Naming another component fails with `CROSS_CHANNEL_FORBIDDEN`. `namespace register`
+  and every other command fail with `INVALID_ARGS` before any host request. The
+  database file is not mounted.
+- Gateway refusals print `Error [<code>]: sandbox host request failed (<status> <code>)`,
+  or the JSON error form with `--json`.
+- Lookups share the component's host request budget (8 running, 16 queued; more fail
+  with `SANDBOX_RPC_LIMIT`). The result does not change, so look it up once and keep it.
+
 ## Programmatic API
 
 When imported by other C4 scripts, `c4-db.js` exports:

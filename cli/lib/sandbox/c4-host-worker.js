@@ -29,6 +29,10 @@ try {
       ackDeadlineAt: input.ackDeadline ? createdAt + input.ackDeadline : null, createdAt,
     });
     console.log(JSON.stringify({ ok: true, id: record.id }));
+  } else if (action === 'db') {
+    // The gateway passes only an own-component lookup; the host CLI prints its usual output.
+    const { runCli } = await import('../../../skills/comm-bridge/scripts/c4-public-cli.js');
+    runCli('database', input.args);
   }
 } catch (error) {
   console.error('[C4] ' + (error.code ?? 'SANDBOX_RPC_FAILED'));

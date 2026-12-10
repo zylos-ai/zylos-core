@@ -55,6 +55,8 @@ export function allows(profile, grant) {
       return key === 'receive';
     case 'ownerNotice':
       return key === 'owner-notice';
+    case 'namespace':
+      return ['get', 'ensure', 'session-group'].includes(key);
     case 'messaging':
       return profile.messaging.outboundChannels.includes(key);
     case 'control':

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { json, readJson, rpcError } from './gateway-http.js';
 
-const reserved = new Set(['/c4/receive', '/c4/send', '/c4/control', '/c4/owner-notice', '/component/upgrade-request']);
+const reserved = new Set(['/c4/receive', '/c4/send', '/c4/control', '/c4/db', '/c4/owner-notice', '/component/upgrade-request']);
 const maxBody = 1024 * 1024;
 const subprocessTimeout = 35000;
 
