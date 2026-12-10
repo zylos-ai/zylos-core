@@ -5,6 +5,7 @@ import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission }
  */
 
 import { requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { authorizeHostUpgrade } from '../lib/sandbox/host-upgrade-request.js';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -689,16 +690,23 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
  *
  * Returns the result for single and batch callers to render or aggregate.
  */
-async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false }) {
+export function runAutomaticHostUpgrade(component) {
+  return handleUpgradeFlow(component, { jsonOutput: true, skipConfirm: true, skipEval: true, automaticHost: true });
+}
+
+async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false }) {
   const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
   if (!skipConfirm && !process.stdin.isTTY) {
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
     return { ...failure('confirmation_required', message), requiresConfirmation: true };
   }
-  try { assertComponentAdmission(ZYLOS_DIR, component); }
+  try {
+    if (automaticHost) authorizeHostUpgrade(component);
+    else assertComponentAdmission(ZYLOS_DIR, component);
+  }
   catch (error) { return failure(error.code, error.message); }
 
-  if (componentSandboxSelected(ZYLOS_DIR, component)) {
+  if (!automaticHost && componentSandboxSelected(ZYLOS_DIR, component)) {
     if (!skipConfirm && !await promptYesNo('Proceed with sandbox upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout)) {
       if (!jsonOutput) console.log('Upgrade cancelled.');
       return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
@@ -832,6 +840,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     try {
       const checkAdmission = () => {
+        if (automaticHost) {
+          authorizeHostUpgrade(component);
+          return;
+        }
         assertComponentAdmission(ZYLOS_DIR, component);
         if (componentSandboxSelected(ZYLOS_DIR, component)) {
           throw Object.assign(new Error('Sandbox profile changed. Retry the upgrade.'), { code: 'SANDBOX_PROFILE_CHANGED' });

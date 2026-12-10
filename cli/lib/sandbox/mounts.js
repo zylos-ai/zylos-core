@@ -48,7 +48,9 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
     '--ro-bind', clientFile('c4-control-client.mjs'), scripts + '/c4-control-client.mjs',
     '--ro-bind', clientFile('c4-db-client.mjs'), scripts + '/c4-db-client.mjs',
-    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db', 'upgrade-request'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request-cli.js', import.meta.url)),
+    scripts + '/upgrade-request-cli.js',
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
     scripts + '/c4-receive-options.json');
 
