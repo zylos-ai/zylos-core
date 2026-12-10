@@ -69,6 +69,9 @@ test('an attachment message is exactly one line and anything else around it is r
     '[MEDIA:file]/w/a.pdf\ncaption', '[MEDIA:file]/w/a.pdf\n[MENTIONS]["x"]', '[MEDIA:file]/w/a.pdf\n/w/.env',
     '[MEDIA:file]/w/a.pdf\r', '[MEDIA:file]/w/a.pdf\r\n', '[MEDIA:file]/w/a.pdf ', '[MEDIA:file] /w/a.pdf',
     '[MEDIA:file]/w/a.pdf\t', '\n[MEDIA:file]/w/a.pdf', '  [MEDIA:file]/w/a.pdf', '[MEDIA:file]',
+    // An opened tag is strict even when it never closes or its type is not one token.
+    '[MEDIA:file/w/a.pdf', '[MEDIA:', ' [MEDIA:file', '[MEDIA:fi\rle]/w/a.pdf', '[MEDIA:fi le]/w/a.pdf',
+    '[MEDIA:file\n]/w/a.pdf', '[MEDIA:]/w/a.pdf',
   ]) assert.throws(() => parseOutboundMedia(message), refused('MEDIA_FORMAT_INVALID'), JSON.stringify(message));
   assert.equal(parseOutboundMedia('caption first\n[MEDIA:file]/w/a.pdf'), null);
   assert.equal(parseOutboundMedia('[MEDIA file]/w/a.pdf'), null);
@@ -80,7 +83,8 @@ test('lines after an allowed attachment cannot carry a second path, sandboxed or
     const allowed = write(path.join(f.workspace, 'ok.txt'));
     const secret = write(path.join(f.root, '.env'));
     // Telegram and WeCom read everything after the tag as the path.
-    for (const message of [`[MEDIA:file]${allowed}\n${secret}`, `[MEDIA:file]${allowed}\ncaption`, `[MEDIA:file]${allowed} `]) {
+    for (const message of [`[MEDIA:file]${allowed}\n${secret}`, `[MEDIA:file]${allowed}\ncaption`, `[MEDIA:file]${allowed} `,
+      `[MEDIA:file${allowed}`, `[MEDIA:fi\rle]${allowed}`, `[MEDIA:]${allowed}`]) {
       await assert.rejects(f.send(message), refused('MEDIA_FORMAT_INVALID'));
     }
     assert.deepEqual(f.records(), []);

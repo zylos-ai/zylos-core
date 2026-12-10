@@ -24,10 +24,14 @@ export const SENSITIVE_MEDIA_RULES = Object.freeze({
 
 const STAGE_ID = /^[0-9a-f]{32}$/;
 // Channel parsers differ (leading spaces, CR, everything after the tag as the
-// path), so any message whose first non-blank text opens a MEDIA tag must be
-// exactly one line with no blanks around the path; a malformed tag is text.
-const MEDIA_HEAD = /^\[MEDIA:([^\]\n]*)\]/;
-const MEDIA_LINE = /^\[MEDIA:([^\]\n]*)\](\S(?:[^\r\n]*\S)?)$/;
+// path), so any message whose first non-blank text opens `[MEDIA:` must be
+// exactly one line: a one-token type and no blanks around the path.
+const MEDIA_LINE = /^\[MEDIA:([^\]\s]+)\](\S(?:[^\r\n]*\S)?)$/;
+
+/** True when the first non-blank text opens an attachment tag, closed or not. */
+export function opensOutboundMedia(message) {
+  return message.trimStart().startsWith('[MEDIA:');
+}
 
 const forbidden = detail => sendError('MEDIA_SOURCE_FORBIDDEN',
   `Attachment source is not allowed (${detail}). Nothing was sent or recorded. ` +
@@ -42,7 +46,7 @@ const stageFailed = detail => sendError('MEDIA_STAGE_FAILED',
 
 /** Parse a one-line attachment message, or return null for a message without one. */
 export function parseOutboundMedia(message) {
-  if (!MEDIA_HEAD.test(message.trimStart())) return null;
+  if (!opensOutboundMedia(message)) return null;
   const match = MEDIA_LINE.exec(message);
   if (!match) throw formatInvalid();
   return {

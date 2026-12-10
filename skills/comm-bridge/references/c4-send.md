@@ -166,10 +166,12 @@ Before recording or starting the component, `c4-send.js` checks the source:
   `*.p12`, `*.pfx`, `credentials*` or `config.json` (any case); and hard-linked
   files.
 
-A message whose first non-blank text opens a `[MEDIA:` tag but is not exactly
-that one line (blank lines or spaces before it, a space or tab before the path,
-or any later line) fails `MEDIA_FORMAT_INVALID`; `c4-send.js` has already
-removed trailing whitespace from the end of the message. Channels read such messages
+A message whose first non-blank text opens `[MEDIA:` but is not exactly that one
+line (blank lines or spaces before it, a tag that never closes, a type that is
+empty or holds spaces, a space or tab before the path, trailing spaces, or any
+later line) fails `MEDIA_FORMAT_INVALID`. `c4-send.js` removes only the one line
+ending, LF or CRLF, that a heredoc adds; any other trailing whitespace is refused.
+Text messages still have all trailing whitespace removed. Channels read such messages
 differently, some taking every later line as part of the path, so Core refuses
 them instead of guessing. A refused message records and sends nothing; the other
 codes are `MEDIA_SOURCE_FORBIDDEN` (outside the directories, or a credential),
