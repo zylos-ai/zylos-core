@@ -271,12 +271,6 @@ a prepared but not yet linked copy. Failures exit nonzero and return
 The browser cannot download a prepared attachment until a real message links it.
 Linked copies remain readable after login expiry, runtime expiry or 30 minutes.
 
-Image/file blocks require a Core schema and Dashboard BeforeSend validator
-that support `x-zylos.image` and `x-zylos.file`. Registration and resolution do
-not add that protocol support. A Core without it rejects the whole envelope,
-including when reading existing history; do not send these blocks until the
-compatible schema and validator are deployed on all readers.
-
 Use the returned ID and filename in the original message envelope:
 
 ```json
