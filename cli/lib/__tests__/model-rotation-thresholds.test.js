@@ -58,6 +58,30 @@ test('models in the runtime window table default to 1M and keep entries stored u
     'a model outside the table keeps its window variants apart');
 });
 
+test('an exactly reported session window decides the default over the model table', () => {
+  const session = { runtime: 'claude', context: contexts.claude, model: 'claude-opus-5-5',
+    defaultModel: 'opus', launchConfig: { runtime: 'claude', mode: 'default' } };
+  assert.equal(modelThreshold({}, { ...session, contextWindow: 200000 }), 75);
+  assert.equal(modelThreshold({}, { ...session, contextWindow: 1000000 }), 20);
+  assert.equal(modelThreshold({}, session), 20, 'before the first sample the table decides');
+});
+
+test('a threshold the user set applies whatever window the session reports', () => {
+  const session = { runtime: 'claude', context: contexts.claude, model: 'claude-opus-5-5',
+    defaultModel: 'opus', launchConfig: { runtime: 'claude', mode: 'default' } };
+  for (const key of ['opus', 'opus[1m]', 'claude-opus-5-5[1m]']) {
+    for (const contextWindow of [200000, 1000000]) {
+      assert.equal(modelThreshold({ model_rotation_thresholds: { claude: { [key]: 40 } } }, { ...session, contextWindow }), 40,
+        `${key} at ${contextWindow}`);
+    }
+  }
+});
+
+test('a reduced window report keeps the model table default', () => {
+  const modelWindows = { codex: [{ slug: 'model-large', context_window: 1000000 }] };
+  assert.equal(modelThreshold({}, { runtime: 'codex', context: contexts.codex, model: 'model-large', contextWindow: 950000, modelWindows }), 20);
+});
+
 test('Antigravity settings and session samples use the same rotation policy', () => {
   const context = contexts.agy;
   const settings = { runtime: 'agy', context, model: 'claude-opus-5-5' };

@@ -72,6 +72,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     readUsageSample: 'required',
     usageSampleExpires: 'required',
     usageFacts: 'required',
+    // true when usageFacts().contextWindow is the full window the session runs at (not a reduced ceiling).
+    exactUsageWindow: 'required',
     contextWindowFor: 'required',
     thresholdKeys: 'required',
     readModelWindows: 'optional',

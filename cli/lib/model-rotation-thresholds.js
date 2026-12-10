@@ -35,6 +35,13 @@ function isLargeWindow(options) {
     || knownLargeWindow(options, options.model);
 }
 
+// The default follows the session's own window when the runtime reports it exactly, so a model table entry
+// cannot give a smaller-window session the large-window default. Thresholds the user set are looked up as before.
+function largeWindowDefault(options) {
+  const measured = Number(options.contextWindow);
+  return options.context.exactUsageWindow === true && measured > 0 ? measured >= 1_000_000 : isLargeWindow(options);
+}
+
 function requireContext({ context, runtime }) {
   if (!context) throw Object.assign(new TypeError(`Unsupported runtime: ${runtime}`), { code: 'RUNTIME_UNSUPPORTED' });
 }
@@ -89,7 +96,7 @@ export function modelThreshold(config = {}, options = {}) {
     const value = legacyPercent(config[LEGACY_KEYS[options.runtime]]);
     if (value !== null) return value;
   }
-  return isLargeWindow(options) ? 20 : 75;
+  return largeWindowDefault(options) ? 20 : 75;
 }
 
 export function readDefaultModels({ zylosDir = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'), contexts }) {
