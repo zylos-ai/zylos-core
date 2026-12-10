@@ -21,9 +21,9 @@ export function authorizeHostUpgrade(value, root = ZYLOS_DIR) {
   return identity.name;
 }
 
-export async function requestHostUpgrade(value, { root = ZYLOS_DIR, launch = spawn } = {}) {
+export async function requestHostUpgrade(value, { root = ZYLOS_DIR, launch = spawn, checkLock = isLocked } = {}) {
   const name = authorizeHostUpgrade(value, root);
-  if (root === ZYLOS_DIR && isLocked(name).locked) throw rpcError(409, 'UPGRADE_IN_PROGRESS');
+  if (checkLock(name).locked) throw rpcError(409, 'UPGRADE_IN_PROGRESS');
   const opId = 'upgrade-' + randomUUID();
   const child = launch(process.execPath, [worker, name, opId], {
     cwd: root,

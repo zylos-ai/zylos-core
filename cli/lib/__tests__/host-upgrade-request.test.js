@@ -60,6 +60,7 @@ test('authorized request detaches a worker for the requesting component with Cor
   let opId;
   const result = await requestHostUpgrade('example', {
     root,
+    checkLock: () => ({ locked: false }),
     launch(executable, args, options) {
       assert.equal(executable, process.execPath);
       assert.match(args[0], /\/host-upgrade-worker\.js$/);
@@ -86,12 +87,28 @@ test('a worker spawn error does not return an accepted receipt', async t => {
   await writeProfile({ autoUpgrade: true });
   await assert.rejects(requestHostUpgrade('example', {
     root,
+    checkLock: () => ({ locked: false }),
     launch() {
       const child = new EventEmitter();
       queueMicrotask(() => child.emit('error', new Error('spawn failed')));
       return child;
     },
   }), { code: 'UPGRADE_REQUEST_FAILED' });
+});
+
+test('a host upgrade with an existing lock is rejected before starting a worker', async t => {
+  const { root, writeProfile } = await fixture(t);
+  await writeProfile({ autoUpgrade: true });
+  await assert.rejects(requestHostUpgrade('example', {
+    root,
+    checkLock(name) {
+      assert.equal(name, 'example');
+      return { locked: true };
+    },
+    launch() {
+      assert.fail('an upgrade is already in progress');
+    },
+  }), { code: 'UPGRADE_IN_PROGRESS' });
 });
 
 async function upgradeFixture(t, hook) {

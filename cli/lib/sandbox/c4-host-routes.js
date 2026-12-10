@@ -107,7 +107,12 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
   if (requestUpgrade) {
     routes.set('/component/upgrade-request', async ({ component, data, admit }) => {
       if (Object.keys(data).length !== 0) throw rpcError(400, 'INVALID_ARGS');
-      await admit({ source: 'autoUpgrade', key: 'upgrade' }, 'component.upgrade');
+      try {
+        await admit({ source: 'autoUpgrade', key: 'upgrade' }, 'component.upgrade');
+      } catch (error) {
+        if (error.code === 'SANDBOX_PERMISSION_DENIED') throw rpcError(403, 'AUTO_UPGRADE_DISABLED');
+        throw error;
+      }
       return () => requestUpgrade(component, { automatic: true });
     });
   }
