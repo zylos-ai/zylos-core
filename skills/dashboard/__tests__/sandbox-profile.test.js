@@ -5,12 +5,12 @@ import { dashboardApiRoute, defaultProfile, deniedGrant, validateProfile } from 
 test('refused Dashboard API reads map to their grant action', () => {
   const cases = {
     'GET /api/health': 'instance.read', 'GET /api/instance': 'instance.read', 'GET /api/instance/resources': 'instance.read',
-    'GET /api/groups': 'groups.read', 'GET /api/groups/counts': 'groups.read', 'GET /api/groups/activity': 'groups.read',
+    'GET /api/groups': 'groups.read', 'GET /api/groups/counts': 'groups.counts', 'GET /api/groups/activity': 'groups.read',
     'GET /api/groups/telegram': 'groups.read', 'GET /api/groups/telegram/runs': 'groups.read',
     'GET /api/groups/telegram/events': 'groups.read', 'GET /api/groups/telegram/backlog': 'groups.read',
     'GET /api/groups/telegram/usage': 'groups.read',
     'GET /api/usage/summary': 'usage.read', 'GET /api/usage/series': 'usage.read',
-    'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read',
+    'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read', 'GET /api/schedules/42/history': 'schedules.read',
     'GET /api/stream': 'stream.read',
   };
   for (const [target, action] of Object.entries(cases)) assert.equal(dashboardApiRoute(target), action, target);
@@ -33,13 +33,27 @@ test('Dashboard accepts a public wildcard only as a profile rule', () => {
   }
 });
 
+test('aggregate counts can be the only carrier for a Dashboard stream', () => {
+  const profile = defaultProfile('pages');
+  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.counts' }];
+  assert.deepEqual(validateProfile(profile).dashboardApi, profile.dashboardApi);
+});
+
+test('channel-scoped group details cannot carry a Dashboard stream', () => {
+  const profile = defaultProfile('pages');
+  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.read', scope: { channel: 'pages' } }];
+  assert.throws(() => validateProfile(profile), { field: 'dashboardApi', code: 'stream_requires_read' });
+});
+
 test('denied entries turn into a profile rule only where a grant rule exists', () => {
   const entry = (action, target) => ({ action, target, grantable: true });
   assert.deepEqual(deniedGrant(entry('network.connect', 'API.Example.com'), 'pages'), { field: 'network.allowDomains', value: 'api.example.com' });
   assert.equal(deniedGrant(entry('network.connect', 'api.example.com:443'), 'pages'), null);
   assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/health'), 'pages'),
     { field: 'dashboardApi', value: { action: 'instance.read' }, sensitive: false });
-  assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/schedules'), 'pages'),
+  assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/groups/counts'), 'pages'),
+    { field: 'dashboardApi', value: { action: 'groups.counts' }, sensitive: false });
+  assert.deepEqual(deniedGrant(entry('dashboard.api', 'GET /api/schedules/report/history'), 'pages'),
     { field: 'dashboardApi', value: { action: 'schedules.read', scope: { channel: 'pages' } }, sensitive: true });
   assert.equal(deniedGrant(entry('dashboard.api', 'GET /api/schedules'), 'Bad Name'), null);
   assert.equal(deniedGrant(entry('messaging.send', 'telegram'), 'pages'), null);

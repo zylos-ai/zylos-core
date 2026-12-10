@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import * as childProcess from 'node:child_process';
 import test from 'node:test';
+import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { hashPassword } from '../src/lib/auth.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
+import { SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
 
@@ -25,7 +27,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   const previousRoot = process.env.ZYLOS_DIR;
   const timers = [], originalInterval = globalThis.setInterval;
   const streams = [];
-  let server, internal, engine;
+  let server, internal, engine, hub;
   t.after(async () => {
     if (previousRoot === undefined) delete process.env.ZYLOS_DIR;
     else process.env.ZYLOS_DIR = previousRoot;
@@ -49,6 +51,21 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     execFileSync: () => '1.0.0', execFile: () => assert.fail('CLI child forbidden') } });
   t.mock.module('../src/lib/state-engine.js', { namedExports: {
     StateEngine: class extends StateEngine { constructor(...args) { super(...args); engine = this; } },
+  } });
+  t.mock.module('../src/lib/sse.js', { namedExports: {
+    SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
+  } });
+  const snapshot = {
+    readAt: Date.now(), listKnown: true, instance: { pool: { used: 2, capacity: 4 } },
+    rows: [
+      { sessionGroup: 'telegram:own', c4: { componentName: 'telegram' }, presence: 'running',
+        live: { status: { valid: true, state: 'idle' } } },
+      { sessionGroup: 'openmax:foreign', c4: { componentName: 'openmax' }, presence: 'running',
+        live: { status: { valid: true, state: 'busy' } }, working: { on: true } },
+    ],
+  };
+  t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
+    createGroupSnapshot: () => ({ getSnapshot: async () => snapshot, getCachedSnapshot: () => snapshot }),
   } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
@@ -80,15 +97,16 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(status, 403, route);
     assert.equal(body.error.code, code, route);
   };
-  // Collects SSE events until `count` arrived, plus any that follow within a short settle window.
-  const streamEvents = async (route, headers, count) => {
+  const streamEvents = async (route, headers, initialCount, onInitial) => {
     const res = await open(route, headers);
     streams.push(res);
     assert.equal(res.statusCode, 200, route);
     const events = [];
     let buffer = '';
-    let reached;
-    const enough = new Promise(resolve => { reached = resolve; });
+    let reached, reject;
+    const published = new Promise((resolve, fail) => { reached = resolve; reject = fail; });
+    const timeout = setTimeout(() => reject(new Error('stream publication timed out')), 3000);
+    res.once('error', reject);
     res.setEncoding('utf8');
     res.on('data', chunk => {
       buffer += chunk;
@@ -97,14 +115,20 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         const name = /^event: (.+)$/m.exec(frame)?.[1];
-        if (name) events.push({ name, data: JSON.parse(/^data: (.*)$/m.exec(frame)[1]) });
+        if (!name) continue;
+        const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1]);
+        events.push({ name, data });
+        if (events.length === initialCount) onInitial();
+        if (name === 'instance' && data.agent?.name === 'Updated fixture') reached();
       }
-      if (events.length >= count) reached();
     });
-    await enough;
-    await new Promise(resolve => setTimeout(resolve, 300));
-    res.destroy();
-    return events;
+    try {
+      await published;
+      return events;
+    } finally {
+      clearTimeout(timeout);
+      res.destroy();
+    }
   };
   const names = events => [...new Set(events.map(event => event.name))].sort();
   const assertInstanceView = data => {
@@ -133,14 +157,56 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assertInstanceView(body);
   });
 
-  await t.test('stream events follow the granted combination', async () => {
-    const instanceOnly = await streamEvents('/api/stream', trusted('instance.read,stream.read'), 1);
+  await t.test('only the counts grant reads or subscribes to instance-wide counts', async () => {
+    const { status, body } = await internalJson('/api/groups/counts', trusted('groups.counts', null));
+    assert.equal(status, 200);
+    assert.equal(body.running.states.working, 1);
+    assert.equal(body.running.states.idle, 1);
+    assert.deepEqual(body.pool, { used: 2, capacity: 4 });
+    let initialClients = 0;
+    const onInitial = () => {
+      if (++initialClients !== 2) return;
+      const updated = { ...snapshot, rows: [snapshot.rows[0], { ...snapshot.rows[1], working: { on: false } }] };
+      hub.broadcast('groups', null, updated);
+      hub.broadcast('instance', { agent: { name: 'Updated fixture' } });
+    };
+    const [instanceOnly, both] = await Promise.all([
+      streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 1, onInitial),
+      streamEvents('/api/stream', trusted('instance.read,groups.counts,stream.read'), 2, onInitial),
+    ]);
     assert.deepEqual(names(instanceOnly), ['instance']);
-    for (const event of instanceOnly) assertInstanceView(event.data);
-    const groupsOnly = await streamEvents('/api/stream', trusted('groups.read,stream.read'), 1);
-    assert.deepEqual(names(groupsOnly), ['groups']);
-    const both = await streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 2);
     assert.deepEqual(names(both), ['groups', 'instance']);
-    for (const event of both.filter(entry => entry.name === 'instance')) assertInstanceView(event.data);
+    for (const event of [...instanceOnly, ...both].filter(event => event.name === 'instance')) assertInstanceView(event.data);
+    const groupEvents = both.filter(event => event.name === 'groups').map(event => event.data);
+    assert.deepEqual(groupEvents[0], body);
+    assert.deepEqual(groupEvents.at(-1), { ...body, running: { ...body.running,
+      states: { ...body.running.states, idle: 2, working: 0 } } });
+  });
+
+  await t.test('scheduled task history uses the same channel boundary as task detail', async () => {
+    const scheduler = path.join(fixtureRoot, 'scheduler');
+    fs.mkdirSync(scheduler);
+    const db = new Database(path.join(scheduler, 'scheduler.db'));
+    try {
+      db.exec(`
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, session_component TEXT, session_group_name TEXT, reply_channel TEXT);
+        CREATE TABLE task_history (id INTEGER PRIMARY KEY, task_id TEXT, status TEXT, executed_at INTEGER,
+          completed_at INTEGER, duration_ms INTEGER, error TEXT);
+        INSERT INTO tasks VALUES ('own', 'telegram', 'own', NULL), ('foreign', 'openmax', 'foreign', NULL);
+        INSERT INTO task_history VALUES (1, 'own', 'completed', 1, 2, 1000, NULL),
+          (2, 'foreign', 'failed', 1, 2, 1000, 'foreign history');
+      `);
+    } finally {
+      db.close();
+    }
+    const headers = trusted('schedules.read');
+    const history = await internalJson('/api/schedules/own/history', headers);
+    assert.equal(history.status, 200);
+    assert.deepEqual(history.body.items.map(item => item.id), [1]);
+    for (const route of ['/api/schedules/foreign', '/api/schedules/foreign/history', '/api/schedules/missing/history']) {
+      const denied = await internalJson(route, headers);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error.code, 'CROSS_CHANNEL_FORBIDDEN');
+    }
   });
 });

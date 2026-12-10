@@ -59,7 +59,7 @@ export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/instance$/, action: 'instance.read', handler: 'instance' },
   { path: /^\/api\/instance\/resources$/, action: 'instance.read', handler: 'resources' },
   { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },
-  { path: /^\/api\/groups\/counts$/, action: 'groups.read', scoped: true, handler: 'groupCounts' },
+  { path: /^\/api\/groups\/counts$/, action: 'groups.counts', handler: 'groupCounts' },
   { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
   { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
   { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
@@ -67,6 +67,7 @@ export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/usage\/series$/, action: 'usage.read', handler: 'usageSeries' },
   { path: /^\/api\/schedules$/, action: 'schedules.read', scoped: true, handler: 'scheduleList' },
   { path: /^\/api\/schedules\/([^/]+)$/, action: 'schedules.read', scoped: true, handler: 'schedule' },
+  { path: /^\/api\/schedules\/([^/]+)\/history$/, action: 'schedules.read', scoped: true, handler: 'scheduleHistory' },
   { path: /^\/api\/stream$/, action: 'stream.read', carriers: STREAM_CARRIERS, handler: 'stream' },
 ].map(route => Object.freeze(route)));
 
@@ -94,11 +95,11 @@ export function refuse(res, code, message = 'The sandbox grant does not cover th
   sendJson(res, 403, { ok: false, error: { code, message } });
 }
 
-/** Which stream events a context receives: `instance` with instance.read, `groups` with a channel-scoped groups.read. */
+/** Which stream events a context receives: `instance` with instance.read, `groups` with groups.counts. */
 export function streamEvents(context) {
   return {
     instance: context.actions.has('instance.read'),
-    groups: context.actions.has('groups.read') && context.channel !== null,
+    groups: context.actions.has('groups.counts'),
   };
 }
 
