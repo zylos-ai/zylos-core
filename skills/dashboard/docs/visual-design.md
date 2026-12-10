@@ -397,6 +397,10 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Approved] Run only checks relevant to this revision's scope and proven to be isolated. Organize tests according to the repository AGENTS.md rules for locations, naming, and lifecycle; do not touch live resources. For documentation-only revisions, state that there are no product or responsive changes, and check links, rule statuses, and the complete PR diff.
 
+### Component sandbox permissions
+
+The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox.
+
 ### Session hosting in Settings
 
 Session hosting uses the existing settings card, button and input families, in
