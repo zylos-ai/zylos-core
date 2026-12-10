@@ -7,6 +7,9 @@ import { readC4Envelope } from '../../../skills/comm-bridge/scripts/c4-content-s
 import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
+// Sandboxed controls may ask for acknowledgment, with a deadline of at most one hour.
+export const MAX_CONTROL_ACK_DEADLINE = 3600;
+const CONTROL_KEYS = ['action', 'group', 'content', 'noAckSuffix', 'ackDeadline'];
 
 function requireArgs(data) {
   if (!Array.isArray(data.args) || data.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) {
@@ -55,12 +58,18 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
     ['/c4/control', async ({ component, data, admit, deny }) => {
       if (data.action !== 'enqueue' || typeof data.content !== 'string' || !data.content.trim() ||
           data.content.trimStart().startsWith('[KEYSTROKE]') ||
-          Object.keys(data).some(key => !['action', 'group', 'content'].includes(key))) {
+          Object.keys(data).some(key => !CONTROL_KEYS.includes(key))) {
         deny('c4.control', 'CONTROL_ACTION_FORBIDDEN');
+      }
+      // The caller decides whether the agent acknowledges, as on the host; the deadline is bounded.
+      const { noAckSuffix = false, ackDeadline = null } = data;
+      if (typeof noAckSuffix !== 'boolean' || (ackDeadline !== null &&
+          (!Number.isInteger(ackDeadline) || ackDeadline < 1 || ackDeadline > MAX_CONTROL_ACK_DEADLINE))) {
+        throw rpcError(400, 'INVALID_ARGS');
       }
       if (!await ownsGroup(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
       await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
-      return command(root, 'control', component, { group: data.group, content: data.content });
+      return command(root, 'control', component, { group: data.group, content: data.content, noAckSuffix, ackDeadline });
     }],
   ]);
   if (notifyOwner) {

@@ -88,6 +88,22 @@ If already in a final state:
 OK: control 42 already in final state (done)
 ```
 
+## In a Component Sandbox
+
+A sandboxed component sees a thin `c4-control.js` at the same path. It forwards to the host gateway, which only queues a notice for one of the component's own groups, at priority 3. As on the host, the caller decides whether the agent acknowledges it. The client accepts only the arguments that mean the same there as on the host:
+
+```bash
+c4-control.js enqueue --content "<text>" --group <own group> [--no-ack-suffix] [--ack-deadline <seconds>] [--priority <n>] [--json]
+```
+
+- `--group` is required.
+- Acknowledgment follows the host rules: `--no-ack-suffix` queues a plain notice; otherwise the ack suffix is appended and `--ack-deadline` is required (`ACK_DEADLINE_REQUIRED` without it). Both may be given together.
+- `--ack-deadline` is limited to 1–3600 seconds in a sandbox; a notice that is still unacknowledged after an hour should expire rather than reach the agent late.
+- `--priority` is validated and ignored, so a component can pass the same argv on the host and in the sandbox.
+- `get`, `ack`, `expire` and every other enqueue option fail with `INVALID_ARGS` before any host request.
+- Output and exit codes follow the host CLI. The gateway does not report superseded controls, so the `superseded` line and `supersededCount` are absent.
+- Gateway refusals keep their codes, e.g. `CROSS_CHANNEL_FORBIDDEN` (not an own group) and `CONTROL_ACTION_FORBIDDEN` (`[KEYSTROKE]` content).
+
 ## Priority Levels
 
 Control queue priorities mirror the conversation queue, with an additional level 0 for liveness-critical messages.
