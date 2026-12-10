@@ -105,6 +105,7 @@ import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.j
 import { sandboxPaths } from './lib/sandbox/files.js';
 import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, streamEvents,
   stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
@@ -943,7 +944,7 @@ function sandboxInternalHandlers() {
     { code: 'CROSS_CHANNEL_FORBIDDEN', statusCode: 403 });
   const ownGroup = async (encoded, channel) => {
     const key = workbenchGroupDetailKey(encoded);
-    if (await groupsApi.channel(key) !== channel) throw crossChannel();
+    if (key === 'origin' || await groupsApi.channel(key) !== channel) throw crossChannel();
     return key;
   };
   const read = run => async request => {
@@ -978,6 +979,24 @@ function sandboxInternalHandlers() {
     groupPart: read(async request => {
       await ownGroup(request.params[0], request.context.channel);
       await reuse(request);
+    }),
+    groupControl: read(async ({ req, res, params, context }) => {
+      const [encoded, action] = params;
+      const key = await ownGroup(encoded, context.channel);
+      const invalid = () => Object.assign(new Error('Expected a runId and an optional sessionId'),
+        { code: 'INVALID_ARGUMENT', statusCode: 400 });
+      const body = await readJsonBody(req, SANDBOX_GROUP_CONTROL_LIMIT).catch(error => {
+        throw error.status === 400 ? invalid() : error;
+      });
+      if (!body || typeof body !== 'object' || Array.isArray(body) ||
+          Object.keys(body).some(field => field !== 'runId' && field !== 'sessionId') ||
+          typeof body.runId !== 'string' || !body.runId.trim() ||
+          (Object.hasOwn(body, 'sessionId') && (typeof body.sessionId !== 'string' || !body.sessionId.trim()))) {
+        throw invalid();
+      }
+      const result = await groupAction(key, action, body);
+      sendCommandJson(res, 200, result);
+      if (result.ok) scheduleFleetStateBroadcast();
     }),
     usageSummary: reuse,
     usageSeries: reuse,

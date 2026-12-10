@@ -176,14 +176,12 @@ export function groupChannel(snapshot, id) {
   return projection(snapshot).byId.get(id)?.row.c4?.componentName ?? null;
 }
 
-/** With `channel`, only that channel's groups are counted and the instance-wide slot pool is withheld. */
-export function groupCounts(snapshot, { allowUnreadable = false, channel } = {}) {
+export function groupCounts(snapshot, { allowUnreadable = false } = {}) {
   if (!allowUnreadable) requireCatalog(snapshot);
   const states = Object.fromEntries(STATES.map(key => [key, 0]));
   const flags = Object.fromEntries(FLAGS.map(key => [key, 0]));
   const offline = { total: 0, waitingSlot: 0, startFailed: 0 };
   for (const row of projection(snapshot).rows) {
-    if (channel !== undefined && row.c4?.componentName !== channel) continue;
     if (row.side === 'offline') {
       offline.total++;
       if (row.flags.waitingSlot) offline.waitingSlot++;
@@ -195,7 +193,7 @@ export function groupCounts(snapshot, { allowUnreadable = false, channel } = {})
   }
   return { readAt: snapshot.readAt, listKnown: snapshot.listKnown === true && snapshot.sources?.c4?.ok !== false,
     running: { total: Object.values(states).reduce((sum, count) => sum + count, 0), states, flags }, offline,
-    pool: channel === undefined && snapshot.instance?.pool
+    pool: snapshot.instance?.pool
       ? { used: snapshot.instance.pool.used ?? null, capacity: snapshot.instance.pool.capacity ?? null } : null };
 }
 
@@ -207,7 +205,7 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       if (!requireGroupReadShape(id)) return id;
       return requireReadMembership(id, await workbench.getSnapshot());
     },
-    counts: async ({ channel } = {}) => groupCounts(await workbench.getSnapshot(), { channel }),
+    counts: async () => groupCounts(await workbench.getSnapshot()),
     channel: async id => groupChannel(await workbench.getSnapshot(), id),
     // `channel` keeps only groups the C4 catalog attributes to that channel, before paging and the total.
     async list(params = new URLSearchParams(), { channel } = {}) {

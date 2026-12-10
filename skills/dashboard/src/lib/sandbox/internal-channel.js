@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { DASHBOARD_API_ACTIONS, STREAM_CARRIERS, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_ACTIONS, SANDBOX_GROUP_CONTROL_ROUTE, STREAM_CARRIERS, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
 import { sendJson } from '../http.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
@@ -50,7 +50,7 @@ export function sandboxContext(headers) {
 /**
  * The only routes a sandboxed component can reach, each bound to the handler that serves it. A path matching no
  * row is refused, so API keys, the sandbox control plane, token exchange, conversations, group messages, component
- * lifecycle, Observer, Fleet and every write stay closed whatever a profile says. Order matters: fixed group paths
+ * lifecycle, Observer, Fleet and unlisted writes stay closed whatever a profile says. Order matters: fixed group paths
  * come before the group detail pattern.
  */
 export const SANDBOX_ROUTES = Object.freeze([
@@ -63,6 +63,7 @@ export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
   { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
   { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
+  { method: 'POST', path: SANDBOX_GROUP_CONTROL_ROUTE, action: 'groups.control', scoped: true, handler: 'groupControl' },
   { path: /^\/api\/usage\/summary$/, action: 'usage.read', handler: 'usageSummary' },
   { path: /^\/api\/usage\/series$/, action: 'usage.read', handler: 'usageSeries' },
   { path: /^\/api\/schedules$/, action: 'schedules.read', scoped: true, handler: 'scheduleList' },
@@ -122,10 +123,11 @@ export function createSandboxInternalHandler(handlers) {
     res.apiWrite = false;
     const context = sandboxContext(req.headers);
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
-    if (!url || req.method !== 'GET') { refuse(res, 'API_NOT_REGISTERED'); return; }
+    if (!url) { refuse(res, 'API_NOT_REGISTERED'); return; }
     let params = null;
-    const route = routes.find(entry => (params = entry.path.exec(url.pathname)));
+    const route = routes.find(entry => req.method === (entry.method ?? 'GET') && (params = entry.path.exec(url.pathname)));
     if (!route) { refuse(res, 'API_NOT_REGISTERED'); return; }
+    res.apiWrite = route.method === 'POST';
     if (!context.actions.has(route.action)) { refuse(res, 'API_NOT_ALLOWED'); return; }
     if (route.scoped && context.channel === null) { refuse(res, 'SANDBOX_CHANNEL_REQUIRED', 'This request needs a channel scope'); return; }
     if (route.carriers) {

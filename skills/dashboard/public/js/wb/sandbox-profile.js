@@ -19,6 +19,7 @@ export const DASHBOARD_API_TIERS = Object.freeze({
   2: Object.freeze([
     { action: 'groups.counts', scoped: false, sensitive: false },
     { action: 'groups.read', scoped: true, sensitive: true },
+    { action: 'groups.control', scoped: true, sensitive: true },
     { action: 'schedules.read', scoped: true, sensitive: true },
     { action: 'usage.read', scoped: false, sensitive: false },
     { action: 'stream.read', scoped: false, sensitive: false },
@@ -219,8 +220,9 @@ export function requestedGrants(sandbox, name) {
 }
 
 // Grant route table for refused Dashboard API calls: the gateway reports a refusal as "<METHOD> <pathname>" and only
-// these read routes map to a grant. Everything else (/api/sandbox, /api/keys, /api/auth/token, group messages, any write)
-// has no grant here.
+// only registered reads and group actions map to a grant.
+export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
+export const SANDBOX_GROUP_CONTROL_LIMIT = 4096;
 const GROUP_PAGE = '/api/groups/[^/]+';
 const API_ROUTES = [
   [/^\/api\/(?:health(?:\/ready)?|instance|instance\/resources)$/, 'instance.read'],
@@ -235,9 +237,11 @@ const RESERVED_GROUP_PAGES = new Set(['counts', 'activity']);
 /** The Dashboard API action a refused "<METHOD> <pathname>" target maps to, or null when it has no grant. */
 export function dashboardApiRoute(target) {
   const match = /^([A-Z]+) (\/\S*)$/.exec(String(target ?? '').trim());
-  if (!match || match[1] !== 'GET') return null;
+  if (!match) return null;
   const pathname = match[2];
   if (pathname.split('/').some(part => part === '.' || part === '..')) return null;
+  if (match[1] === 'POST') return SANDBOX_GROUP_CONTROL_ROUTE.test(pathname) ? 'groups.control' : null;
+  if (match[1] !== 'GET') return null;
   for (const [pattern, action] of API_ROUTES) {
     if (!pattern.test(pathname)) continue;
     if (action === 'groups.read' && RESERVED_GROUP_PAGES.has(pathname.split('/')[3]) && pathname.split('/').length > 4) return null;

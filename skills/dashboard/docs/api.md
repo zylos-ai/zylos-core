@@ -770,17 +770,18 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `dashboard.api` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | `dashboardApi` `{action:"instance.read"}` |
 | `dashboard.api` | `GET /api/groups/counts` | `{action:"groups.counts"}`, an optional instance-wide grant. |
 | `dashboard.api` | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | `{action:"groups.read",scope:{channel:<name>}}` — the component's own channel only; sensitive, the page asks for a second confirmation. |
+| `dashboard.api` | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | `{action:"groups.control",scope:{channel:<name>}}` — default off, own channel only, with a dedicated second confirmation. |
 | `dashboard.api` | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | `{action:"schedules.read",scope:{channel:<name>}}` — sensitive, as above. |
 | `dashboard.api` | `GET /api/usage/summary`, `/api/usage/series` | `{action:"usage.read"}` |
 | `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
-| `dashboard.api` | Any other method or path (group messages, writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
+| `dashboard.api` | Any other method or path (group messages, unlisted writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
 | `messaging.*`, `control.*` | — | None yet: 400 `grant_unsupported`. |
 
 **Gateway permission refusals.** When a registered Dashboard request lacks a grant, the component receives HTTP 403 with `code: "SANDBOX_PERMISSION_DENIED"`. The grantable denial list entry uses `reasonCode: "API_NOT_ALLOWED"`. For example, a profile with only `groups.read` sees this response and denial entry on `GET /api/groups/counts`.
 
 ### Sandbox internal channel
 
-A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed reads to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
+A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
 
 **Trusted context.** Only requests on this socket carry trusted context, in three headers the gateway sets after dropping the component's own `Authorization`, `Cookie` and every `X-Zylos-*` header:
 
@@ -792,12 +793,12 @@ A sandboxed component reaches Dashboard only through `sandbox-gateway`, which fo
 
 The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sandbox-*` header before anything reads it, so such headers there change nothing: the request still needs a session or API key. The internal socket ignores `Authorization` and `Cookie`.
 
-**Routes and refusals.** Only `GET` routes listed here are served, each bound to its handler; every other path, including `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`, group messages, conversations, component lifecycle, Observer, Fleet and all writes, is refused whatever the profile says. Refusals are 403 `{ok:false,error:{code,message}}`, checked in this order:
+**Routes and refusals.** Only the methods and paths in the table below are served. The internal channel returns 403 `{ok:false,error:{code,message}}` for route and grant refusals.
 
 | Code | When |
 |---|---|
 | `SANDBOX_CONTEXT_INVALID` | Source or actions missing or malformed, or a channel other than the source component. |
-| `API_NOT_REGISTERED` | Not a `GET`, or a path not in the table below. |
+| `API_NOT_REGISTERED` | The method and path combination is absent from the table below. |
 | `API_NOT_ALLOWED` | The route's action is not granted; `GET /api/stream` without either `instance.read` or `groups.counts`, or with `?chat=`; `GET /api/groups/:id?include=raw`. |
 | `SANDBOX_CHANNEL_REQUIRED` | A channel-scoped route without `X-Zylos-Sandbox-Channel`. |
 | `CROSS_CHANNEL_FORBIDDEN` | A named group or task outside the channel (below). |
@@ -806,6 +807,7 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 |---|---|---|
 | `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
 | `groups.counts` | `GET /api/groups/counts` | [Instance-wide aggregate counts](#get-apigroupscounts), including the slot pool when available. The response contains no group identifiers, names, channel labels or message text. Existing profiles need an explicit `groups.counts` grant. |
+| `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. JSON takes a current nonblank string `runId` and an optional nonblank string `sessionId`. Invalid JSON, extra keys and invalid fields return 400 `INVALID_ARGUMENT`; over 4096 bytes returns 413. The regular Dashboard command result includes `submission` and, when applicable, `unknown`. Single-session mode returns 409 `not_multi`. Example: `POST /api/groups/telegram%3Ateam/actions/interrupt` with `{"runId":"<current run ID>"}`. |
 | `groups.read` (channel) | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only. Activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |
 | `schedules.read` (channel) | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | Only tasks whose delivery target resolves to a complete session group that the C4 catalog lists under this channel. Origin tasks, other channels, unresolved targets and missing tasks return `CROSS_CHANNEL_FORBIDDEN` on detail and history requests. A visible task whose reply goes to another channel shows `reply:null`. History uses the same [paging parameters and response](#schedules) as the regular Dashboard route, for example `GET /api/schedules/daily-report/history?limit=20`. |
