@@ -163,4 +163,6 @@ deploy it. It is built from the `dev` stage of the same Dockerfile
 (`docker build --target dev .`) and published after each `latest` image, or
 on demand from `main` with the Docker Publish workflow's manual run. Each
 publish also carries a per-commit `dev-<commit>` tag; pin runners to the
-digest shown in the workflow run summary.
+digest shown in the workflow run summary. The release gate looks at the whole
+`Dockerfile`, so a change to the `dev` stage alone also makes the next stable
+tag that passes the gate republish `latest`.
