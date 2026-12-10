@@ -274,9 +274,11 @@ Linked copies remain readable after login expiry, runtime expiry or 30 minutes.
 Image/file blocks require Core 1.0.0 or later: its schema and Dashboard
 BeforeSend validator support `x-zylos.image` and `x-zylos.file`, and Core,
 the Dashboard backend and its frontend upgrade together. Registration and
-resolution do not add that protocol support. A Core without it rejects the
-whole envelope, including when reading existing history, so after a downgrade
-below 1.0.0, history that contains these blocks can no longer be read.
+resolution do not add that protocol support. A send path that validates
+structured envelopes but does not support these blocks rejects the whole
+envelope. After a downgrade below 1.0.0, Dashboard cannot parse or render these
+attachments in existing history; the stored message may still be readable as
+raw text.
 
 Use the returned ID and filename in the original message envelope:
 

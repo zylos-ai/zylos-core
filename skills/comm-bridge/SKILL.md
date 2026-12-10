@@ -76,8 +76,10 @@ register or copy files. Use Dashboard's same-conversation `resolve` command to
 read a previously registered private copy.
 These blocks require Core 1.0.0 or later, which ships the schema and the
 Dashboard BeforeSend validator together. Registration alone does not add protocol
-support, and an incompatible Core rejects the entire envelope: after a downgrade
-below 1.0.0, history that contains these blocks can no longer be read.
+support. A send path that validates structured envelopes but does not support
+these blocks rejects the entire envelope. After a downgrade below 1.0.0,
+Dashboard cannot parse or render these attachments in existing history; the
+stored message may still be readable as raw text.
 
 ## Short Replies to Owner Alerts
 
