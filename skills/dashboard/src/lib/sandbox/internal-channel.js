@@ -47,11 +47,15 @@ export function sandboxContext(headers) {
   return { source, component, channel: channel ?? null, actions: new Set(names.filter(name => KNOWN_ACTIONS.has(name))) };
 }
 
+/** The grant that reads Origin's metrics view in single-session mode. */
+export const ORIGIN_METRICS_ACTION = 'groups.counts';
+
 /**
  * The only routes a sandboxed component can reach, each bound to the handler that serves it. A path matching no
  * row is refused, so API keys, the sandbox control plane, token exchange, conversations, group messages, component
  * lifecycle, Observer, Fleet and unlisted writes stay closed whatever a profile says. Order matters: fixed group paths
- * come before the group detail pattern.
+ * come before the group detail pattern. A `singleSession` row exists only while the instance is explicitly in
+ * single-session mode; otherwise the request goes on to the next matching row, exactly as if the row were absent.
  */
 export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/health$/, action: 'instance.read', handler: 'health' },
@@ -61,6 +65,7 @@ export const SANDBOX_ROUTES = Object.freeze([
   { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },
   { path: /^\/api\/groups\/counts$/, action: 'groups.counts', handler: 'groupCounts' },
   { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
+  { path: /^\/api\/groups\/origin$/, action: ORIGIN_METRICS_ACTION, singleSession: true, handler: 'originMetrics' },
   { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
   { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
   { method: 'POST', path: SANDBOX_GROUP_CONTROL_ROUTE, action: 'groups.control', scoped: true, handler: 'groupControl' },
@@ -92,6 +97,44 @@ export function sandboxInstanceView(payload) {
   };
 }
 
+/**
+ * The Origin fields a component may read in single-session mode: one projection of the Origin group detail. There
+ * Origin takes every channel's messages, so its display name, message preview, current action, running tools, queue
+ * head, raw message start, configuration and run identity are left out, including fields added to the detail later.
+ */
+export function sandboxOriginMetricsView(detail) {
+  const state = detail?.state ?? {};
+  const info = detail?.runtimeInfo ?? {};
+  const effective = detail?.effective ?? {};
+  return {
+    id: 'origin',
+    presence: detail?.presence ?? null,
+    side: detail?.side ?? null,
+    state: {
+      kind: state.kind ?? null, since: state.since ?? null,
+      ...(state.stale ? { stale: true } : {}),
+      ...(Object.hasOwn(state, 'sampledAt') ? { sampledAt: state.sampledAt } : {}),
+      ...(Object.hasOwn(state, 'lastState') ? { lastState: state.lastState } : {}),
+    },
+    duration: detail?.duration ?? null,
+    flags: detail?.flags ?? {},
+    mainAgent: detail?.mainAgent ?? null,
+    contextPct: detail?.contextPct ?? null,
+    lastActivityAt: detail?.lastActivityAt ?? null,
+    readAt: detail?.readAt ?? null,
+    runtimeInfo: {
+      runtime: info.runtime ?? null, model: info.model ?? null, effort: info.effort ?? null,
+      runningVersion: info.runningVersion ?? null, installedVersion: info.installedVersion ?? null,
+      update: info.update ?? null, pendingRestart: info.pendingRestart ?? null,
+      ...(Object.hasOwn(info, 'modelMatches') ? { modelMatches: info.modelMatches } : {}),
+    },
+    effective: {
+      runtime: effective.runtime ?? null, model: effective.model ?? null, effort: effective.effort ?? null,
+      runtimeOverridden: effective.runtimeOverridden ?? null, modelOverridden: effective.modelOverridden ?? null,
+    },
+  };
+}
+
 export function refuse(res, code, message = 'The sandbox grant does not cover this request') {
   sendJson(res, 403, { ok: false, error: { code, message } });
 }
@@ -106,9 +149,11 @@ export function streamEvents(context) {
 
 /**
  * The request handler of the internal socket. `handlers` supplies one function per SANDBOX_ROUTES handler name;
- * each receives `{req,res,url,params,context}` only after its own route's grant was checked.
+ * each receives `{req,res,url,params,context}` only after its own route's grant was checked. `singleSession()`
+ * says whether the instance is explicitly in single-session mode; it is read only for a request a `singleSession`
+ * row matches, and anything but `true` (including a failure) keeps that row out.
  */
-export function createSandboxInternalHandler(handlers) {
+export function createSandboxInternalHandler(handlers, { singleSession = async () => false } = {}) {
   const routes = SANDBOX_ROUTES.map(route => {
     const run = handlers[route.handler];
     if (typeof run !== 'function') throw new Error(`Missing sandbox route handler: ${route.handler}`);
@@ -124,8 +169,16 @@ export function createSandboxInternalHandler(handlers) {
     const context = sandboxContext(req.headers);
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
     if (!url) { refuse(res, 'API_NOT_REGISTERED'); return; }
-    let params = null;
-    const route = routes.find(entry => req.method === (entry.method ?? 'GET') && (params = entry.path.exec(url.pathname)));
+    let params = null, route = null, single;
+    for (const entry of routes) {
+      if (req.method !== (entry.method ?? 'GET') || !(params = entry.path.exec(url.pathname))) continue;
+      if (entry.singleSession) {
+        if (single === undefined) single = await Promise.resolve().then(singleSession).then(value => value === true, () => false);
+        if (!single) continue;
+      }
+      route = entry;
+      break;
+    }
     if (!route) { refuse(res, 'API_NOT_REGISTERED'); return; }
     res.apiWrite = route.method === 'POST';
     if (!context.actions.has(route.action)) { refuse(res, 'API_NOT_ALLOWED'); return; }

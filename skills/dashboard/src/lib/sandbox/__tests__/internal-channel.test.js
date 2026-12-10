@@ -7,8 +7,8 @@ import test from 'node:test';
 import { DASHBOARD_API_FORBIDDEN } from '../../../../public/js/wb/sandbox-profile.js';
 import { SseHub } from '../../sse.js';
 import {
-  INTERNAL_SOCKET, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal, sandboxContext,
-  sandboxInstanceView, stripSandboxHeaders,
+  INTERNAL_SOCKET, ORIGIN_METRICS_ACTION, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal,
+  sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
 const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
@@ -26,14 +26,14 @@ function response() {
 }
 
 // Every handler records which route reached it; none of them checks permissions itself.
-function harness(overrides = {}) {
+function harness(overrides = {}, options) {
   const calls = [];
   const handlers = Object.fromEntries(SANDBOX_ROUTES.map(route => [route.handler, async request => {
     calls.push({ handler: route.handler, params: request.params, headers: { ...request.req.headers }, context: request.context });
     request.res.writeHead(200);
     request.res.end('{}');
   }]));
-  const handle = createSandboxInternalHandler({ ...handlers, ...overrides });
+  const handle = createSandboxInternalHandler({ ...handlers, ...overrides }, options);
   return {
     calls,
     async send(target, headers = trusted(), method = 'GET') {
@@ -217,6 +217,81 @@ test('the instance view keeps only the listed fields', () => {
     default_runtime: 'claude', defaults: { model: 'm' }, versions: { zylos: {} }, runtimeHealth: { claude: {} },
     resources: { cpu: 1 }, services: { online: 1 },
   });
+});
+
+test('Origin metrics are a route only while single-session mode is explicitly confirmed', async () => {
+  assert.equal(ORIGIN_METRICS_ACTION, 'groups.counts');
+  let single, reads = 0;
+  const { calls, send } = harness({}, { singleSession: async () => { reads++; return single(); } });
+  const unscoped = actions => trusted(actions, { 'x-zylos-sandbox-channel': undefined });
+
+  single = () => true;
+  assert.equal((await send('/api/groups/origin?include=', unscoped('groups.counts'))).status, 200);
+  assert.deepEqual(calls.map(call => call.handler), ['originMetrics']);
+  const others = ALL.split(',').filter(name => name !== 'groups.counts').join(',');
+  const refused = await send('/api/groups/origin', trusted(others));
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, 'API_NOT_ALLOWED');
+  // Only the literal Origin path is the metrics row; an encoded name, a sub-resource or another group keeps its route.
+  calls.length = 0;
+  for (const target of ['/api/groups/%6Frigin', '/api/groups/origin/usage', '/api/groups/telegram%3Aa']) {
+    assert.equal((await send(target, trusted('groups.read'))).status, 200, target);
+  }
+  assert.deepEqual(calls.map(call => call.handler), ['group', 'groupPart', 'group']);
+
+  // Anything but true, a rejection included, is the multi-session route table: the group detail row decides.
+  for (const answer of [() => false, () => 'single', () => undefined, () => { throw new Error('unreadable'); }]) {
+    single = answer;
+    calls.length = 0;
+    const counts = await send('/api/groups/origin', unscoped('groups.counts'));
+    assert.equal(counts.status, 403);
+    assert.equal(counts.body.error.code, 'API_NOT_ALLOWED');
+    const channelless = await send('/api/groups/origin', unscoped(ALL));
+    assert.equal(channelless.body.error.code, 'SANDBOX_CHANNEL_REQUIRED');
+    assert.equal((await send('/api/groups/origin', trusted('groups.read'))).status, 200);
+    assert.deepEqual(calls.map(call => call.handler), ['group']);
+  }
+
+  // The mode is read only for a request the Origin row matches.
+  reads = 0;
+  for (const target of ['/api/instance', '/api/groups/counts', '/api/groups/telegram%3Aa', '/api/groups/origin/usage']) {
+    await send(target, trusted());
+  }
+  assert.equal(reads, 0);
+  await send('/api/groups/origin', trusted());
+  assert.equal(reads, 1);
+  // Without a reader the Origin row never applies.
+  const plain = harness();
+  assert.equal((await plain.send('/api/groups/origin', unscoped('groups.counts'))).body.error.code, 'API_NOT_ALLOWED');
+});
+
+test('the Origin metrics view keeps only the listed fields', () => {
+  const detail = {
+    id: 'origin', displayName: '唯一会话', presence: 'running', side: 'running', channel: null,
+    state: { kind: 'idle', since: null, stale: true, sampledAt: 5, lastState: 'idle', extra: 'x' },
+    duration: 12, flags: { queued: { count: 1, oldestAt: 't', waitSeconds: 3 } }, mainAgent: 'idle', contextPct: 42.5,
+    lastActivityAt: '2026-12-11T00:00:00.000Z', readAt: 9,
+    runtimeInfo: { runtime: 'claude', model: 'opus', effort: 'high', runningVersion: '1', installedVersion: '2',
+      update: { latest: '3' }, modelMatches: true, pendingRestart: true, secret: 'x' },
+    effective: { runtime: 'claude', model: 'opus', effort: 'high', runtimeOverridden: false, modelOverridden: null, extra: 1 },
+    preview: { text: 'telegram says hello' }, currentAction: { tool: 'Bash', message: 'telegram says hello' },
+    tools: [{ name: 'Bash', detail: 'cat secrets' }], queue: { pending: { head: 'queued text' } },
+    live: { last_message: 'x' }, raw: 'stored message', rawError: null, config: { a: 1 }, run: { runId: 'r', sessionId: 's' },
+    launchConfig: { model: 'opus' }, target: {}, c4: {}, customModel: { label: 'x' }, rotationThreshold: 80, futureField: 'x',
+  };
+  assert.deepEqual(sandboxOriginMetricsView(detail), {
+    id: 'origin', presence: 'running', side: 'running',
+    state: { kind: 'idle', since: null, stale: true, sampledAt: 5, lastState: 'idle' },
+    duration: 12, flags: { queued: { count: 1, oldestAt: 't', waitSeconds: 3 } }, mainAgent: 'idle', contextPct: 42.5,
+    lastActivityAt: '2026-12-11T00:00:00.000Z', readAt: 9,
+    runtimeInfo: { runtime: 'claude', model: 'opus', effort: 'high', runningVersion: '1', installedVersion: '2',
+      update: { latest: '3' }, pendingRestart: true, modelMatches: true },
+    effective: { runtime: 'claude', model: 'opus', effort: 'high', runtimeOverridden: false, modelOverridden: null },
+  });
+  const empty = sandboxOriginMetricsView({ state: { kind: 'offline' } });
+  assert.deepEqual(empty.state, { kind: 'offline', since: null });
+  assert.equal(empty.contextPct, null);
+  assert.equal(Object.hasOwn(empty.runtimeInfo, 'modelMatches'), false);
 });
 
 test('stream subscribers with a projection receive only what it returns', () => {

@@ -1648,7 +1648,7 @@
   "wb.cs.sbx.capability.do.deny": "不能做：",
   "wb.cs.sbx.apiNote.instance.read.allow": "健康与就绪状态、版本、时区、服务与资源占用。",
   "wb.cs.sbx.apiNote.instance.read.deny": "账号凭据、会话列表、聊天内容或定时任务。",
-  "wb.cs.sbx.apiNote.groups.counts.allow": "全实例按状态汇总的会话计数和会话名额用量。",
+  "wb.cs.sbx.apiNote.groups.counts.allow": "全实例按状态汇总的会话计数和会话名额用量；单会话模式下还包括 Origin 的运行状态、模型、effort 和上下文占用。",
   "wb.cs.sbx.apiNote.groups.counts.deny": "会话名称、所属渠道、聊天内容或运行记录。",
   "wb.cs.sbx.apiNote.groups.control.allow": "重启、催一催或中断本渠道的会话。",
   "wb.cs.sbx.apiNote.groups.control.deny": "操作其他渠道或 Origin 的会话、启动新会话、修改会话配置或发送自定义按键。",

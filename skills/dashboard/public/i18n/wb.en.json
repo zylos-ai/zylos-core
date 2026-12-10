@@ -1687,7 +1687,7 @@
   "wb.cs.sbx.capability.do.deny": "Cannot do:",
   "wb.cs.sbx.apiNote.instance.read.allow": "Health and readiness, versions, time zone, services and resource usage.",
   "wb.cs.sbx.apiNote.instance.read.deny": "Account credentials, conversation lists, messages or scheduled tasks.",
-  "wb.cs.sbx.apiNote.groups.counts.allow": "Instance-wide conversation counts by state and slot usage.",
+  "wb.cs.sbx.apiNote.groups.counts.allow": "Instance-wide conversation counts by state and slot usage; in single-session mode, also Origin's run state, model, effort and context usage.",
   "wb.cs.sbx.apiNote.groups.counts.deny": "Conversation names, channels, messages or run records.",
   "wb.cs.sbx.apiNote.groups.control.allow": "Restart, nudge or interrupt conversations in this component's channel.",
   "wb.cs.sbx.apiNote.groups.control.deny": "Control Origin or other channels, start conversations, change conversation settings or send custom keystrokes.",
