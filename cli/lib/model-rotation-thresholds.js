@@ -27,12 +27,26 @@ export function readModelWindows({ home = os.homedir(), env = process.env, conte
     .map(id => [id, contexts[id].readModelWindows({ home, env })]));
 }
 
-const knownLargeWindow = ({ runtime, context, modelWindows }, model) => Number(context.contextWindowFor(model, modelWindows?.[runtime])) >= 1_000_000;
+// Threshold keys keep their window class at 1M, so entries the user stored are found as before.
+const atLeast1M = value => Number(value) >= 1_000_000;
+// The default counts windows above 900K as 1M, so a window reported slightly below 1M still gets the 1M default.
+const above900K = value => Number(value) > 900_000;
+const tableWindow = ({ runtime, context, modelWindows }, model) => context.contextWindowFor(model, modelWindows?.[runtime]);
+const knownLargeWindow = (options, model) => atLeast1M(tableWindow(options, model));
 
-function isLargeWindow(options) {
+function largeWindow(options, isLarge) {
   return cleanModel(options.model).toLowerCase().includes('[1m]')
-    || Number(options.contextWindow) >= 1_000_000
-    || knownLargeWindow(options, options.model);
+    || isLarge(options.contextWindow)
+    || isLarge(tableWindow(options, options.model));
+}
+
+const isLargeWindow = options => largeWindow(options, atLeast1M);
+
+// The default follows the session's own window when the runtime reports it exactly, so a model table entry
+// cannot give a smaller-window session the large-window default. Thresholds the user set are looked up as before.
+function largeWindowDefault(options) {
+  const measured = Number(options.contextWindow);
+  return options.context.exactUsageWindow === true && measured > 0 ? above900K(measured) : largeWindow(options, above900K);
 }
 
 function requireContext({ context, runtime }) {
@@ -89,7 +103,7 @@ export function modelThreshold(config = {}, options = {}) {
     const value = legacyPercent(config[LEGACY_KEYS[options.runtime]]);
     if (value !== null) return value;
   }
-  return isLargeWindow(options) ? 20 : 75;
+  return largeWindowDefault(options) ? 20 : 75;
 }
 
 export function readDefaultModels({ zylosDir = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'), contexts }) {

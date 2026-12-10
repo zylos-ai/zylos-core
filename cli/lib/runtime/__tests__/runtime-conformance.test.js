@@ -113,6 +113,7 @@ for (const id of SUPPORTED_RUNTIMES) {
       assert.equal(typeof sessionSwitch.clearSourceMarker, 'string');
       assert.ok(sessionSwitch.clearSourceMarker);
     }
+    assert.equal(typeof runtime.context.exactUsageWindow, 'boolean');
     const { busy } = runtime;
     assert.ok(['hooks', 'statusline'].includes(busy.source));
     assert.equal(typeof busy.queuedPromptsInTurn, 'boolean');
