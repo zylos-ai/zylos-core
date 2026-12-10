@@ -37,14 +37,26 @@ test('new Dashboard auth is independent of Web Console and hook never prints cre
   assert.doesNotMatch(second.stdout + second.stderr, /Dashboard password:|scrypt:|web-console-fixture-password/);
 });
 
-test('PM2 template keeps all Core services in the selected instance and has no dead Dashboard data override', t => {
+function templateApps(t, gatewayOverride) {
   const root = fixture(t); const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
   const template = path.join(packageRoot, 'templates/pm2/ecosystem.config.cjs');
+  const env = { ...process.env, ZYLOS_DIR: root, PATH: bin };
+  delete env.ZYLOS_SANDBOX_GATEWAY;
+  if (gatewayOverride) env.ZYLOS_SANDBOX_GATEWAY = '1';
   const result = spawnSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1]).apps))', template], {
-    encoding: 'utf8', env: { ...process.env, ZYLOS_DIR: root, PATH: bin },
+    encoding: 'utf8', env,
   });
   assert.equal(result.status, 0, result.stderr);
-  const apps = JSON.parse(result.stdout);
+  return { root, apps: JSON.parse(result.stdout) };
+}
+
+test('PM2 template omits the sandbox gateway for an instance without sandboxed components', t => {
+  const { apps } = templateApps(t, false);
+  assert.equal(apps.some(app => app.name === 'sandbox-gateway'), false);
+});
+
+test('PM2 template keeps all Core services in the selected instance and has no dead Dashboard data override', t => {
+  const { root, apps } = templateApps(t, true);
   assert.equal(apps.some(app => app.name === 'web-console'), false);
   const gateway = apps.find(app => app.name === 'sandbox-gateway');
   assert.ok(gateway);
