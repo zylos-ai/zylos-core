@@ -49,7 +49,7 @@ async function main() {
       return;
     }
     externalChannel = request.channel;
-    await sendExternal(request, message, { api, skillsDir: SKILLS_DIR });
+    await sendExternal(request, message, { api, skillsDir: SKILLS_DIR, stageMedia: true });
     warnArgv();
     console.log(`[C4] Message sent via ${request.channel}`);
   } catch (error) {

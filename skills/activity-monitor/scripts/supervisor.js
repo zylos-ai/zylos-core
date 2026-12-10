@@ -16,6 +16,7 @@ import { publishSessionStatus } from './status-writer.js';
 import { createSupervisorConnectionHandler } from './router-socket.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../comm-bridge/scripts/c4-config.js';
 import { isTmuxDirectoryError } from '../../comm-bridge/scripts/tmux-client-args.js';
+import { cleanupOutboundMedia } from '../../comm-bridge/scripts/c4-outbound-media.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 const { nudgeSession } = await loadCoreModule('session-nudge.js');
@@ -368,6 +369,8 @@ export function createSupervisor(deps) {
           try { rotateEventLog(file,{now:now()}); }
           catch(error) { reportError(error,{phase:'log-maintenance'}); }
         }
+        try { cleanupOutboundMedia(deps.zylosDir,{now:now()}); }
+        catch(error) { reportError(error,{phase:'outbound-media-maintenance'}); }
         lastMaintenance=now();
       }
       for(const runtime of SUPPORTED_RUNTIMES) {

@@ -120,3 +120,14 @@ test('supervisor alerts once per group fence when pending inbound work reaches t
     event: 'group_fence_backlog', sessionGroup: fence.sessionGroup, reason: fence.reason, count: 2, oldestAt,
   }]);
 });
+
+test('supervisor maintenance removes expired outbound media copies', async t => {
+  const now = 1_800_000_000_000;
+  const { supervisor, root } = fixture(t, { now: () => now });
+  const expired = path.join(root, 'components', 'demo', '.c4-outbound', 'a'.repeat(32));
+  fs.mkdirSync(expired, { recursive: true });
+  fs.utimesSync(expired, (now - 3_600_001) / 1000, (now - 3_600_001) / 1000);
+  await supervisor.loop.deps.readConfiguration();
+  await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  assert.equal(fs.existsSync(expired), false);
+});
