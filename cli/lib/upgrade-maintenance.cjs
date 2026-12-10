@@ -884,6 +884,7 @@ function systemSendEnvironment() {
   const env = {...process.env};
   delete env.ZYLOS_RUN_ID;
   delete env.ZYLOS_SESSION_GROUP;
+  delete env.ZYLOS_COMPONENT;
   return env;
 }
 function restartService(name) {

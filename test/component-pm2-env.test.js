@@ -57,3 +57,37 @@ test('Core filters host component apps and preserves explicitly configured envir
   assert.equal(customApp.env.GH_TOKEN, 'configured');
   assert.equal(customApp.env.COMPONENT_SETTING, 'enabled');
 });
+
+test('Core gives every host component app its component identity and Core services an empty one', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-pm2-identity-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const generated = path.join(root, 'generated');
+  const custom = path.join(root, 'custom');
+  for (const dir of [generated, custom, path.join(root, '.zylos'), path.join(root, 'bin'), path.join(root, 'http')]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(root, 'bin', 'caddy'), '');
+  fs.writeFileSync(path.join(root, 'http', 'Caddyfile'), '');
+  fs.writeFileSync(path.join(root, '.zylos', 'components.json'), JSON.stringify({
+    generated: { skillDir: generated }, custom: { skillDir: custom },
+  }));
+  fs.writeFileSync(path.join(generated, 'SKILL.md'),
+    '---\nlifecycle:\n  service:\n    name: generated\n    entry: service.js\n---\n');
+  fs.writeFileSync(path.join(custom, 'ecosystem.config.cjs'), `
+    module.exports = { apps: [
+      { name: 'custom', script: 'service.js' },
+      { name: 'custom-worker', script: 'worker.js', env: { ZYLOS_COMPONENT: 'generated' } },
+    ] };
+  `);
+  const output = execFileSync(process.execPath, ['--input-type=commonjs', '-e', `
+    const { apps } = require('./templates/pm2/ecosystem.config.cjs');
+    process.stdout.write(JSON.stringify(Object.fromEntries(apps.map(app => [app.name, app.env.ZYLOS_COMPONENT ?? null]))));
+  `], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SANDBOX_GATEWAY: '1' },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.deepEqual(JSON.parse(output), {
+    'sandbox-gateway': '', 'zylos-dashboard': '', scheduler: '', 'c4-dispatcher': '', 'activity-monitor': '', caddy: '',
+    generated: 'generated', custom: 'custom', 'custom-worker': 'custom',
+  });
+});

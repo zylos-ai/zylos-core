@@ -28,6 +28,21 @@ export function filteredComponentServices(ecosystemPath) {
     .map(app => app.name);
 }
 
+/**
+ * Names of the apps the ecosystem file starts for a host component, matched by the ZYLOS_COMPONENT value the Core
+ * ecosystem injects. Empty when the file is missing or predates the injection.
+ */
+export function componentEcosystemServices(ecosystemPath, component) {
+  if (!fs.existsSync(ecosystemPath)) return [];
+  delete require.cache[require.resolve(ecosystemPath)];
+  return require(ecosystemPath).apps.filter(app => app.env?.ZYLOS_COMPONENT === component).map(app => app.name);
+}
+
+/** PM2 environment for starting a host component outside the Core ecosystem. */
+export function hostComponentPm2Environment(component, env = process.env) {
+  return { ...componentPm2Environment(env), ZYLOS_COMPONENT: component };
+}
+
 export function getCoreEcosystemPath() {
   return path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');
 }

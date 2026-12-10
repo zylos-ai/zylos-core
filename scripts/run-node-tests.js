@@ -98,7 +98,7 @@ try {
   const env = { ...process.env, TMPDIR: tmpdir, TMUX_TMPDIR: tmpdir, [TEST_FILE_HOME_ROOT]: environment.root };
   delete env.TMUX;
   // Runtime identity belongs to each fixture, never the agent running tests.
-  for (const key of ['CLAUDE_SESSION_ID','CODEX_SESSION_ID','ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG']) delete env[key];
+  for (const key of ['CLAUDE_SESSION_ID','CODEX_SESSION_ID','ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','ZYLOS_COMPONENT']) delete env[key];
   const reporter = patterns.length
     ? [`--test-reporter=${fileURLToPath(new URL('./test-match-reporter.js', import.meta.url))}`] : [];
   const nodeArgs = ['--experimental-test-module-mocks', '--test', ...reporter, ...patterns, ...testFiles];
