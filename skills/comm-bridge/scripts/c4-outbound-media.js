@@ -118,21 +118,63 @@ export async function openMediaSource(sourcePath, roots) {
   }
 }
 
-/** Remove a component's staged copies older than the retention period. */
-export function pruneOutboundMedia(outboundDir, { now = Date.now() } = {}) {
+// Staging and cleanup run on the host inside directories a sandboxed component
+// can change. Each step opens its directory without following a final link and
+// works through that descriptor (`/proc/self/fd/<fd>/<name>`), so a directory
+// swapped for a link after the check cannot move a host write or delete
+// outside the component's own data directory.
+const PROC_FD = '/proc/self/fd';
+const MAX_REMOVE_DEPTH = 8;
+const at = (fd, name) => (name === undefined ? `${PROC_FD}/${fd}` : `${PROC_FD}/${fd}/${name}`);
+const openDirectory = dir => fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+const closeQuietly = fd => { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* Already closed. */ } };
+
+/** Remove `name` from the directory open as `parentFd`; links are removed, never followed. */
+function removeAt(parentFd, name, depth = 0) {
+  const entry = at(parentFd, name);
+  let fd;
+  try { fd = openDirectory(entry); }
+  catch (error) {
+    if (error.code === 'ENOENT') return;
+    if (error.code !== 'ENOTDIR' && error.code !== 'ELOOP') throw error;
+    fs.unlinkSync(entry);
+    return;
+  }
+  try {
+    if (depth >= MAX_REMOVE_DEPTH) throw new Error('Staged copy is nested too deeply to remove');
+    for (const child of fs.readdirSync(at(fd))) removeAt(fd, child, depth + 1);
+  } finally { closeQuietly(fd); }
+  fs.rmdirSync(entry);
+}
+
+/** Remove expired staged copies from the staging directory open as `outboundFd`. */
+function pruneAt(outboundFd, now) {
   const errors = [];
-  for (const entry of fs.readdirSync(outboundDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !STAGE_ID.test(entry.name)) continue;
-    const dir = path.join(outboundDir, entry.name);
+  for (const name of fs.readdirSync(at(outboundFd))) {
+    if (!STAGE_ID.test(name)) continue;
     try {
-      if (now - fs.lstatSync(dir).mtimeMs > OUTBOUND_MEDIA_TTL_MS) fs.rmSync(dir, { recursive: true, force: true });
-    } catch (error) { errors.push(error); }
+      const stat = fs.lstatSync(at(outboundFd, name));
+      if (stat.isDirectory() && now - stat.mtimeMs > OUTBOUND_MEDIA_TTL_MS) removeAt(outboundFd, name);
+    } catch (error) { if (error.code !== 'ENOENT') errors.push(error); }
   }
   if (errors.length) throw new AggregateError(errors, 'Could not remove expired outbound media');
 }
 
-/** Remove expired staged copies for every component. */
+/** Open a component's staging directory, or return undefined when it is absent or not a plain directory. */
+function openOutbound(dataFd) {
+  try { return openDirectory(at(dataFd, OUTBOUND_MEDIA_DIR)); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * Remove expired staged copies for every component. Staging only happens for
+ * sandboxed components, which need Linux; elsewhere there is nothing to remove.
+ */
 export function cleanupOutboundMedia(root, { now = Date.now() } = {}) {
+  if (process.platform !== 'linux') return;
   let components;
   let entries;
   try {
@@ -141,36 +183,48 @@ export function cleanupOutboundMedia(root, { now = Date.now() } = {}) {
   } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const errors = [];
   for (const entry of entries) {
-    const outbound = path.join(components, entry.name, OUTBOUND_MEDIA_DIR);
-    if (!entry.isDirectory() || !canonicalDirectory(outbound)) continue;
-    try { pruneOutboundMedia(outbound, { now }); }
-    catch (error) { errors.push(error); }
+    if (!entry.isDirectory()) continue;
+    let dataFd;
+    let outboundFd;
+    try {
+      dataFd = openDirectory(path.join(components, entry.name));
+      outboundFd = openOutbound(dataFd);
+      if (outboundFd !== undefined) pruneAt(outboundFd, now);
+    } catch (error) { if (error.code !== 'ENOENT') errors.push(error); }
+    finally { closeQuietly(outboundFd); closeQuietly(dataFd); }
   }
   if (errors.length) throw new AggregateError(errors, 'Could not remove expired outbound media');
 }
 
 async function stageCopy(handle, root, component, name, now) {
-  const data = path.join(fs.realpathSync(root), 'components', component);
-  if (!canonicalDirectory(data)) throw stageFailed('component data directory is unavailable');
-  const outbound = path.join(data, OUTBOUND_MEDIA_DIR);
-  try { fs.mkdirSync(outbound, { mode: 0o700 }); }
-  catch (error) { if (error.code !== 'EEXIST') throw stageFailed('cannot create the staging directory'); }
-  if (!canonicalDirectory(outbound)) throw stageFailed('staging directory is not a plain directory');
-  try { pruneOutboundMedia(outbound, { now }); } catch { /* The supervisor retries expired copies. */ }
-  const id = randomBytes(16).toString('hex');
-  const dir = path.join(outbound, id);
-  try { fs.mkdirSync(dir, { mode: 0o700 }); }
-  catch { throw stageFailed('cannot create the staging directory'); }
+  if (process.platform !== 'linux') throw stageFailed('staging needs Linux');
+  let dataFd;
+  let outboundFd;
+  let stageFd;
   try {
-    if (!canonicalDirectory(dir)) throw new Error('Staging directory moved');
-    const target = await fs.promises.open(path.join(dir, name),
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-    await pipeline(handle.createReadStream({ start: 0, autoClose: false }), target.createWriteStream());
-  } catch {
-    fs.rmSync(dir, { recursive: true, force: true });
-    throw stageFailed('copy failed');
-  }
-  return `${SANDBOX_DATA_DIR}/${OUTBOUND_MEDIA_DIR}/${id}/${name}`;
+    try { dataFd = openDirectory(path.join(fs.realpathSync(root), 'components', component)); }
+    catch { throw stageFailed('component data directory is unavailable'); }
+    try { fs.mkdirSync(at(dataFd, OUTBOUND_MEDIA_DIR), { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw stageFailed('cannot create the staging directory'); }
+    try { outboundFd = openOutbound(dataFd); } catch { /* Reported below. */ }
+    if (outboundFd === undefined) throw stageFailed('staging directory is not a plain directory');
+    try { pruneAt(outboundFd, now); } catch { /* The supervisor retries expired copies. */ }
+    const id = randomBytes(16).toString('hex');
+    try { fs.mkdirSync(at(outboundFd, id), { mode: 0o700 }); }
+    catch { throw stageFailed('cannot create the staging directory'); }
+    try {
+      stageFd = openDirectory(at(outboundFd, id));
+      const target = await fs.promises.open(at(stageFd, name),
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+      await pipeline(handle.createReadStream({ start: 0, autoClose: false }), target.createWriteStream());
+    } catch {
+      try { removeAt(outboundFd, id); } catch { /* The supervisor retries expired copies. */ }
+      throw stageFailed('copy failed');
+    }
+    return `${SANDBOX_DATA_DIR}/${OUTBOUND_MEDIA_DIR}/${id}/${name}`;
+  } catch (error) {
+    throw error.code === 'MEDIA_STAGE_FAILED' ? error : stageFailed('copy failed');
+  } finally { closeQuietly(stageFd); closeQuietly(outboundFd); closeQuietly(dataFd); }
 }
 
 /**

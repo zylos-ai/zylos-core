@@ -240,3 +240,92 @@ test('cleanup removes only expired staged copies and never follows a linked stag
   fs.rmSync(path.join(f.root, 'components'), { recursive: true });
   cleanupOutboundMedia(f.root, { now });
 });
+
+// Swaps the component's staging directory for a link to `outside` once, keeping the
+// original under `<name>.moved`, the way a sandboxed component could between a host
+// check and the next step.
+function swapOutboundOnce(f, outside) {
+  let swapped = false;
+  return () => {
+    if (swapped) return;
+    swapped = true;
+    fs.renameSync(f.outbound, `${f.outbound}.moved`);
+    fs.symlinkSync(outside, f.outbound);
+  };
+}
+
+test('cleanup stays in the staging directory it opened when the directory is swapped for a link', t => {
+  const f = setup(t);
+  const now = Date.now();
+  const expired = (now - OUTBOUND_MEDIA_TTL_MS - 1000) / 1000;
+  const id = 'e'.repeat(32);
+  write(path.join(f.outbound, id, 'a.pdf'));
+  fs.utimesSync(path.join(f.outbound, id), expired, expired);
+  const outside = path.join(f.root, 'memory');
+  const victim = write(path.join(outside, id, 'keep.md'));
+  fs.utimesSync(path.join(outside, id), expired, expired);
+  const swap = swapOutboundOnce(f, outside);
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (...args) => {
+    const result = readdir(...args);
+    if (result.some(entry => (entry.name ?? entry) === id)) swap();
+    return result;
+  });
+  cleanupOutboundMedia(f.root, { now });
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(victim), true, 'a file outside the staging directory was deleted');
+  assert.equal(fs.existsSync(path.join(`${f.outbound}.moved`, id)), false, 'the opened staging directory was cleaned');
+});
+
+test('removing a staged copy removes links inside it, never their targets', t => {
+  const f = setup(t);
+  const now = Date.now();
+  const expired = (now - OUTBOUND_MEDIA_TTL_MS - 1000) / 1000;
+  const stage = path.join(f.outbound, 'f'.repeat(32));
+  const outside = path.join(f.root, 'memory');
+  const victim = write(path.join(outside, 'notes', 'keep.md'));
+  write(path.join(stage, 'nested', 'deeper', 'a.pdf'));
+  fs.symlinkSync(victim, path.join(stage, 'file-link'));
+  fs.symlinkSync(path.join(outside, 'notes'), path.join(stage, 'nested', 'dir-link'));
+  fs.utimesSync(stage, expired, expired);
+  cleanupOutboundMedia(f.root, { now });
+  assert.equal(fs.existsSync(stage), false);
+  assert.equal(fs.existsSync(victim), true);
+});
+
+test('a copy directory swapped for a link before the file is created never places the copy outside', async t => {
+  const f = setup(t, { sandbox: true });
+  const source = write(path.join(f.workspace, 'a.pdf'), 'host bytes');
+  const outside = path.join(f.root, 'memory');
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (file, flags, ...rest) => {
+    if (flags & fs.constants.O_EXCL) {
+      // The component sees its new copy directory and replaces it with a link.
+      for (const id of fs.readdirSync(f.outbound).filter(name => /^[0-9a-f]{32}$/.test(name))) {
+        fs.renameSync(path.join(f.outbound, id), path.join(f.outbound, `${id}.moved`));
+        fs.symlinkSync(outside, path.join(f.outbound, id));
+      }
+    }
+    return open(file, flags, ...rest);
+  });
+  await f.send(`[MEDIA:file]${source}`).catch(error => assert.equal(error.code, 'MEDIA_STAGE_FAILED'));
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(outside), [], 'the host created a file outside the component data directory');
+});
+
+test('a failed copy reports MEDIA_STAGE_FAILED even when removing the partial copy fails', async t => {
+  const f = setup(t, { sandbox: true });
+  const source = write(path.join(f.workspace, 'a.pdf'));
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (file, flags, ...rest) => {
+    if (flags & fs.constants.O_EXCL) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    return open(file, flags, ...rest);
+  });
+  for (const name of ['rmSync', 'rmdirSync', 'unlinkSync']) {
+    t.mock.method(fs, name, () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+  }
+  await assert.rejects(f.send(`[MEDIA:file]${source}`), refused('MEDIA_STAGE_FAILED'));
+  t.mock.restoreAll();
+  assert.deepEqual(f.records(), []);
+  assert.equal(f.spawns.length, 0);
+});
