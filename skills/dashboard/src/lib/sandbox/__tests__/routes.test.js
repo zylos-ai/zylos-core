@@ -382,7 +382,7 @@ test('grants that do not map to a profile rule, or name another component, are r
 
 test('detail shows the saved profile, the SKILL.md request preview and the run state', async t => {
   const { serve, zylosDir } = harness(t, { skill: { lifecycle: { service: { name: 'zylos-pages' } },
-    sandbox: { env: ['PAGES_TOKEN'], domains: ['API.example.com'], public_web: true,
+    sandbox: { env: ['PAGES_TOKEN'], domains: ['API.example.com'], public_web: { routes: ['/', '/hooks'] },
       dashboard_api: [{ action: 'instance.read' }, { action: 'groups.read', scope: 'own_channel' }, { action: 'keys.write' }] } } });
   const before = await serve(request('GET', '/api/sandbox/components/pages', owner));
   assert.equal(before.status, 200);
@@ -390,7 +390,7 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.equal(before.body.isolation.state, 'unisolated');
   assert.deepEqual(before.body.preview.profile.dashboardApi, [{ action: 'instance.read' }]);
   assert.deepEqual(before.body.preview.profile.messaging, { outboundChannels: ['pages'] });
-  assert.deepEqual(before.body.preview.requested, { env: ['PAGES_TOKEN'], domains: ['api.example.com'], publicWeb: true,
+  assert.deepEqual(before.body.preview.requested, { env: ['PAGES_TOKEN'], domains: ['api.example.com'], publicWeb: ['/', '/hooks'],
     dashboardApi: [{ action: 'groups.read', scope: { channel: 'pages' } }] });
   assert.equal(before.body.paths.root, zylosDir);
 
