@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { parse as parseDotenv } from 'dotenv';
-import { ZYLOS_DIR, readZylosConfigStrict } from '../config.js';
+import { ZYLOS_DIR, readZylosConfigOrThrow } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
@@ -146,7 +146,7 @@ export function waitForSandboxChild(child) {
 }
 
 export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
-  alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }),
+  alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
   let record, child, closed;
