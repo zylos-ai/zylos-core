@@ -1092,6 +1092,7 @@
   "wb.settings.keys.delete": "删除",
   "wb.settings.keys.namePlaceholder": "名称，例如 office-mac",
   "wb.settings.keys.never": "从未使用",
+  "wb.settings.keys.component": "由组件 {name} 创建或修改",
   "wb.settings.keys.purge": "清空已吊销（{count}）",
   "wb.settings.keys.purgeOk": "清空",
   "wb.settings.keys.revoke": "吊销",
