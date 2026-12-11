@@ -303,11 +303,28 @@ export function createDelivery(deps, configuration = {}) {
         const bypass = isBypassState(item);
         const health = deps.readRuntimeHealth(target.runtime);
         const publicHealth = health.missing ? 'ok' : health.unreadable ? 'unavailable' : (health.publicHealth ?? health.health);
-        const inputReady = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) || await inputState() === 'empty';
-        if (!inputReady || (!bypass && (offline(state.state) || (state.health ?? 'ok') !== 'ok' || publicHealth !== 'ok')) ||
-          (row.require_idle === 1 && (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS)))) {
+        const sessionHealthy = (state.health ?? 'ok') === 'ok';
+        const idleRequired = row.require_idle === 1 &&
+          (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS));
+        const deliveryBlocked = (!bypass && (offline(state.state) || !sessionHealthy || publicHealth !== 'ok')) || idleRequired;
+        let verdict = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) ? 'empty' : await inputState();
+        if (verdict === 'indeterminate' && !deliveryBlocked && state.state === 'idle' && sessionHealthy &&
+            publicHealth === 'ok' && typeof runtime.input.dismissBeforePaste === 'function') {
+          const dismissed = await io(async () => {
+            const key = runtime.input.dismissBeforePaste(await captureScreen());
+            if (!key) return false;
+            await deps.session.sendKeys({ ...bound(), keys: [key] });
+            return true;
+          });
+          if (dismissed) {
+            await sleep(options.verifyWaitMs);
+            verdict = await inputState();
+          }
+        }
+        const inputReady = verdict === 'empty';
+        if (!inputReady || deliveryBlocked) {
           gateCode = !inputReady ? 'input_not_empty' : !bypass && offline(state.state) ? 'session_offline'
-            : !bypass && (state.health ?? 'ok') !== 'ok' ? 'session_unhealthy'
+            : !bypass && !sessionHealthy ? 'session_unhealthy'
             : !bypass && publicHealth !== 'ok' ? 'runtime_unavailable' : 'require_idle';
           gateReason = gateCode === 'session_unhealthy' ? `session_${state.health}`
             : gateCode === 'runtime_unavailable' ? `runtime_${publicHealth}` : gateCode;
