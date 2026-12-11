@@ -110,11 +110,11 @@ test('channel-less internal no-reply input queues during authentication failure 
 
 for (const args of [['--channel', 'telegram', '--endpoint', 'ep1'],
   ['--channel', 'telegram', '--no-reply'], ['--channel', 'system', '--no-reply']]) {
-  test(`explicit channel input remains authentication rejected: ${args.join(' ')}`, async t => {
+  test(`explicit channel input queues during authentication failure: ${args.join(' ')}`, async t => {
     const f = await fixture(t);
     const { result, row } = await f.receive(args);
-    assert.equal(result.action, 'auth_rejected'); assert.equal(row.status, 'failed');
-    assert.equal(row.delivery_action, 'auth_rejected');
+    assert.equal(result.action, 'queued'); assert.equal(row.status, 'pending');
+    assert.equal(row.delivery_action, null);
     assert.equal(f.requests.length, 1); assert.equal(f.requests[0].componentName, args[1]);
     assert.equal(f.checks(), 1); assert.equal(f.errors.length, 0);
   });

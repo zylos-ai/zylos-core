@@ -41,7 +41,7 @@ test('rate limit is pending; non-noReply acceleration runs before cache', async 
   assert.deepEqual(f.calls.probes, ['claude']); assert.deepEqual(f.calls.notify, ['claude']);
   assert.equal(result.decision, 'pending'); assert.equal(result.recovered, true); assert.equal(result.userMessage, undefined);
 });
-test('unavailable and legacy health states queue silently and still accelerate recovery', async t => {
+test('unavailable and legacy health states queue and still accelerate recovery', async t => {
   const f = fixture(t);
   for (const health of ['unavailable', 'recovering', 'down']) {
     f.states.codex.health = health;
@@ -52,15 +52,31 @@ test('unavailable and legacy health states queue silently and still accelerate r
   }
   assert.deepEqual(f.calls.notify, ['codex', 'codex', 'codex']);
 });
-test('auth external failures sanitize details; core and channel-less noReply stay pending', async t => {
+test('auth failure queues immediately without waiting for the adapter, even on rejection', { timeout: 1000 }, async t => {
   let checks = 0;
-  const f = fixture(t, { checkAuth: () => { checks++; return { status: 'failure', reason: '\u0000bad\n' + 'a'.repeat(600) }; } });
+  let reject;
+  const held = new Promise((_resolve, fail) => { reject = fail; });
+  const logs = [];
+  const f = fixture(t, { checkAuth: () => { checks++; return held; }, log: message => logs.push(message) });
   f.states.claude.health = 'auth_failed';
   const result = await f.router.route(request());
-  assert.equal(result.decision, 'auth_rejected'); assert.equal(result.auth.result, 'failed');
-  assert.equal(result.auth.detail.length, 500); assert.doesNotMatch(result.auth.detail, /[\x00-\x1f]/); assert.ok(result.userMessage);
+  assert.equal(result.decision, 'pending'); assert.equal(result.health, 'auth_failed');
+  assert.equal(result.auth, undefined);
   assert.equal((await f.router.route(request({ coreSide: true, coreSource: 'scheduler' }))).decision, 'pending');
   assert.equal((await f.router.route(request({ noReply: true, channel: 'system', componentName: null, sessionGroup: 'origin' }))).decision, 'pending');
   assert.equal(checks, 1);
+  reject(new Error('adapter failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(logs[0], /authentication check failed/);
 });
+
+for (const outcome of [{ status: 'failure' }, { status: 'uncertain' }, { timedOut: true }, { status: 'success' }]) {
+  test(`auth route queues regardless of check result ${JSON.stringify(outcome)}`, async t => {
+    const f = fixture(t, { checkAuth: () => outcome });
+    f.states.claude.health = 'auth_failed';
+    const result = await f.router.route(request());
+    assert.equal(result.decision, 'pending');
+    assert.equal(result.auth, undefined);
+  });
+}
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { isMainModule } from './is-main-module.js';
 import * as database from './c4-db.js';
 import { reserveStatusNotice, sendStatusNotice } from './status-notice.js';
+import { messageForStatus } from './status-notice-templates.js';
 import { validateChannel, validateEndpoint } from './c4-validate.js';
 import { validateGroupName, composeSessionGroup, dataError, isDataError } from './c4-session-group.js';
 import { appendEntryEvent } from './c4-entry-events.js';
@@ -104,13 +105,10 @@ export async function receive(args, dependencies = {}) {
     endpoint, noReply, receivedAt, sessionGroup: healthGroup, componentName: rawChannel,
     ...(coreSource ? { coreSide: true, coreSource } : {}) };
   const route = await routeQuery(request);
-  const pending = route.decision === 'pending';
-  const auth = route.decision === 'auth_rejected';
   let record;
   try {
     record = db.insertConversation('in', channel, noReply ? null : endpoint, content, {
-      status: pending ? 'pending' : 'failed', priority, requireIdle,
-      ...(auth ? { deliveryAction: 'auth_rejected' } : {}),
+      status: 'pending', priority, requireIdle,
       ...(groupName !== undefined ? { groupName } : {}) });
   } catch (error) {
     if (isDataError(error)) throw error;
@@ -122,36 +120,22 @@ export async function receive(args, dependencies = {}) {
   try {
     await append({ event: 'message_received', conversation_id: record.id,
       channel: record.channel, endpoint: record.endpoint_id || '', session_group: record.session_group,
-      runtime: route.runtime, reason_code: route.decision, received_at_ms: receivedAt, detail: '' });
+      runtime: route.runtime, reason_code: 'pending', received_at_ms: receivedAt, detail: '' });
   } catch { /* Diagnostic failure must not change an already committed receive. */ }
-  const result = { ok: true, action: pending ? 'queued' : auth ? 'auth_rejected' : 'delivered',
+  const result = { ok: true, action: 'queued',
     id: record.id, sessionGroup: record.session_group, runtime: route.runtime };
-  if (auth) result.reasonLogged = await append({ event: 'auth_rejected', conversation_id: record.id,
-    channel: record.channel, endpoint: record.endpoint_id || '', session_group: record.session_group,
-    runtime: route.runtime, reason_code: route.auth.result === 'failed' ? 'auth_check_failed' : 'auth_check_unconfirmed',
-    detail: route.auth.detail });
-  if (pending || noReply) return result;
+  if (noReply || !endpoint || route.transitionHold || route.observation ||
+      !['auth_failed', 'unavailable'].includes(route.health)) return result;
   const persisted = ['D1'];
   let claim;
-  const finalRoute = { ...route, sessionGroup: nativeSingle ? 'origin' : record.session_group };
+  const finalRoute = { ...route, sessionGroup: nativeSingle ? 'origin' : record.session_group, noticeKind: 'queued' };
   try { claim = reserve(channel, endpoint, finalRoute); }
   catch {
     diagnostic(`status notice reservation failed after conversation ${record.id} committed`);
     throw dataError('UNHEALTHY_NOTIFY_FAILED', 'Inbound committed; status notice reservation failed. Do not resend.', { persisted, id: record.id });
   }
-  if (claim.suppressed) {
-    if (!auth) {
-      try {
-        if (!db.markStatusNoticeSuppressed(record.id, { sessionGroup: record.session_group,
-          channel: record.channel, endpointId: record.endpoint_id, health: route.health || 'unavailable', reason: route.reason || route.health || 'unavailable' })) {
-          diagnostic(`status notice suppression did not match conversation ${record.id}`);
-        }
-      } catch { diagnostic(`status notice suppression update failed for conversation ${record.id}`); }
-      result.action = 'suppressed';
-    }
-    return result;
-  }
-  const sent = await send(claim, route.userMessage, finalRoute);
+  if (claim.suppressed) return result;
+  const sent = await send(claim, messageForStatus({ context: 'queued' }), finalRoute);
   if (sent.outcome === 'sent') return result;
   throw dataError(sent.outcome === 'failed' ? 'UNHEALTHY_NOTIFY_FAILED' : 'UNHEALTHY_NOTIFY_UNCERTAIN',
     `Inbound committed; status notice ${sent.outcome}. Do not resend.`, { persisted, id: record.id });

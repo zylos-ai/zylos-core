@@ -11,6 +11,7 @@ import { C4Reader } from '../src/lib/c4-reader.js';
 import { AuthGate } from '../src/lib/auth.js';
 
 import { ChatHistory, conversationPreview, messageSearchText, quotePreview } from '../src/lib/chat/history.js';
+import { messageState } from '../public/js/wb/chat-delivery-state.js';
 import { ChatConversations } from '../src/lib/chat/conversations.js';
 import { handleChatHistory } from '../src/lib/chat/history-routes.js';
 import { sendJson } from '../src/lib/http.js';
@@ -147,6 +148,14 @@ test('history list and message rows project the external inbound body', t => {
   add({ id: 1, content: wrappedInbound('帮我看一下日志') });
   assert.equal(history.list({ tab: 'external' }).items[0].preview, '帮我看一下日志');
   assert.equal(history.messages(groupId('tg:a'), { tab: 'external' }).items[0].preview, '帮我看一下日志');
+});
+
+test('historical authentication rejections retain their Dashboard delivery state', t => {
+  const { add, history } = fixture(t);
+  add({ id: 1, status: 'failed', delivery_action: 'auth_rejected' });
+  const [row] = history.messages(groupId('tg:a'), { tab: 'external' }).items;
+  assert.equal(row.deliveryState, 'auth_rejected');
+  assert.equal(messageState(row), 'auth_rejected');
 });
 
 // Private fixture DB only. Run for external message attachment display changes.

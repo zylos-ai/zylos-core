@@ -33,34 +33,36 @@ export function createSupervisor(deps) {
   let observer,router,admission,lifecycle,modeSwitch,globalMemoryHandover,loop,stopping=false,stopPromise,roundContext;
   const authChecks=new Set(),authFlights=new Map(),authRetryAt=new Map();
   const startupAuthChecks=new Set();
-  const originAuthAlerted=new Set();
   const runtimeBacklogAlerted = new Set();
   async function alertOnRuntimeBacklog() {
-    const oldestByRuntime = new Map();
+    const blocked = new Map();
     for (const runtime of SUPPORTED_RUNTIMES) {
       const status = normalizeHealth(health.store(runtime).read().health);
       if (status === 'ok') runtimeBacklogAlerted.delete(runtime);
-      if (status === 'unavailable' && !runtimeBacklogAlerted.has(runtime)) {
-        oldestByRuntime.set(runtime, Infinity);
+      if (['auth_failed', 'unavailable'].includes(status) && !runtimeBacklogAlerted.has(runtime)) {
+        blocked.set(runtime, { status, oldestAt: Infinity });
       }
     }
-    if (oldestByRuntime.size === 0) return;
+    if (blocked.size === 0) return;
 
-    const cutoff = Math.floor(now() / 1000) - (PENDING_MAX_AGE_SECONDS - 300);
+    const seconds = Math.floor(now() / 1000);
+    const unavailableCutoff = seconds - (PENDING_MAX_AGE_SECONDS - 300);
+    const cutoff = [...blocked.values()].some(entry => entry.status === 'auth_failed') ? seconds : unavailableCutoff;
     const groups = await db.listOldPendingInboundGroups(cutoff);
     if (groups.length === 0) return;
     const originRuntime = configuration.mode === 'single' ? await deps.resolveTargetRuntime('origin') : null;
     for (const { sessionGroup, oldestAt } of groups) {
-      const runtime = originRuntime ?? await deps.resolveTargetRuntime(sessionGroup || 'origin');
-      if (oldestByRuntime.has(runtime)) {
-        oldestByRuntime.set(runtime, Math.min(oldestByRuntime.get(runtime), oldestAt));
+      const group = sessionGroup || 'origin';
+      const runtime = originRuntime ?? await deps.resolveTargetRuntime(await db.getSessionHost?.(group) ?? group);
+      const entry = blocked.get(runtime);
+      if (entry && (entry.status === 'auth_failed' || oldestAt <= unavailableCutoff)) {
+        entry.oldestAt = Math.min(entry.oldestAt, oldestAt);
       }
     }
-    for (const [runtime, oldestAt] of oldestByRuntime) {
+    for (const [runtime, { status, oldestAt }] of blocked) {
       if (!Number.isFinite(oldestAt)) continue;
-      const status = normalizeHealth(health.store(runtime).read().health);
-      if (status !== 'unavailable') continue;
-      await deps.alert({ event: 'runtime_backlog', runtime, oldestAt: oldestAt * 1000 });
+      if (normalizeHealth(health.store(runtime).read().health) !== status) continue;
+      await deps.alert({ event: 'runtime_backlog', runtime, health: status, oldestAt: oldestAt * 1000 });
       runtimeBacklogAlerted.add(runtime);
     }
   }
@@ -204,8 +206,8 @@ export function createSupervisor(deps) {
     if(stopping)return Promise.resolve({status:'uncertain',reason:'supervisor_stopping'});
     // Hook confirmation, router, pane checks and pending demand share one adapter call.
     if(authFlights.has(runtime))return authFlights.get(runtime);
-    // Real incoming messages may retry immediately; the 1 s loop
-    // must not turn retained pending demand into repeated expensive CLI pings.
+    // Pending demand and inbound messages share the retry interval. Explicit
+    // authentication completion can still check immediately after sign-in.
     if(background && now()<(authRetryAt.get(runtime) ?? 0))return Promise.resolve({status:'uncertain',reason:'auth_retry_backoff'});
     const task=Promise.resolve().then(()=>deps.checkAuth(runtime));
     authFlights.set(runtime,task);authChecks.add(task);
@@ -403,6 +405,8 @@ export function createSupervisor(deps) {
         catch(error) { reportError(error,{phase:'outbound-media-maintenance'}); }
         lastMaintenance=now();
       }
+      try { await alertOnRuntimeBacklog(); }
+      catch (error) { reportError(error, { phase: 'runtime-backlog-alert' }); }
       for(const runtime of SUPPORTED_RUNTIMES) {
         // Consume before checking: failure, exceptions or changed health must not retry while idle.
         const startupCheck=startupAuthChecks.delete(runtime);
@@ -433,16 +437,6 @@ export function createSupervisor(deps) {
       }
       try { await alertOnFencedBacklog(context.fences); }
       catch (error) { reportError(error, { phase: 'fenced-backlog-alert' }); }
-      try { await alertOnRuntimeBacklog(); }
-      catch (error) { reportError(error, { phase: 'runtime-backlog-alert' }); }
-      if(context.transition || context.fences.some(fence=>fence.sessionGroup==='*'))return;
-      const runtime=await deps.resolveTargetRuntime('origin');
-      if(health.store(runtime).read().health!=='auth_failed') {originAuthAlerted.delete(runtime);return;}
-      const seconds=Math.floor(now()/1000),need=await db.getOriginNeed(seconds,{sessionMode:configuration.mode});
-      if(need.inbound.oldestAt!==null && seconds-need.inbound.oldestAt>=PENDING_MAX_AGE_SECONDS-300 && !originAuthAlerted.has(runtime)) {
-        await deps.alert({event:'origin_auth_blocked',runtime,oldest_at:need.inbound.oldestAt});
-        originAuthAlerted.add(runtime);
-      }
     },
   },deps.loopOptions);
   const connectionHandler=createSupervisorConnectionHandler({admission,router,isOpen:()=>admission.open && !stopping,readRun:group=>scenes.readRun(group),

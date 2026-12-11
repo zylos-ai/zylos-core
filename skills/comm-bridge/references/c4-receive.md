@@ -78,9 +78,20 @@ Inbound content is stored in the conversations DB exactly as received. `c4-recei
 
 ## Health Routing
 
-Before committing a message, `c4-receive.js` sends a v2 route request. An explicit pending decision takes precedence over health labels, including rate limiting and recovery waits. Authentication rejection writes a failed row with the permanent category `auth_rejected`. Other unrecovered routes also write failed rows. Replies, when enabled, use a cooldown scoped by channel, normalized endpoint, committed group, runtime, health and reason. A CLI action of `delivered` describes the status reply, not delivery of the inbound work to the runtime.
+Before committing a message, `c4-receive.js` sends a v2 route request. It
+stores the inbound row as pending. External input for a runtime with failed
+authentication triggers a rate-limited authentication check in the background.
+When the route reports failed authentication or unavailability, the receiver
+sends a generic queue notice after committing the row. The notice requires a
+reply address and respects `--no-reply`. Both reasons share a ten-minute
+cooldown per channel and normalized reply endpoint. The CLI reports
+`action: "queued"` when a notice is sent or suppressed by the cooldown.
 
-If IPC is unavailable or returns an invalid response, the entry resolves the target runtime and reads only its runtime-health record. An active mode transition, unknown runtime, missing/unreadable health record, or healthy/rate-limited runtime leaves the work pending. Authentication failure rejects external input; scheduler-originated input remains pending. The whole-agent status projection is not a routing source.
+If IPC is unavailable or returns an invalid response, the receiver resolves
+the target runtime and reads its runtime-health record. Work remains pending
+during a mode transition or when runtime health cannot be determined. A queue
+notice requires a known target runtime with failed authentication or
+unavailability.
 
 ## JSON Output
 
@@ -106,7 +117,9 @@ Missing or unreadable target health evidence leaves work pending without inventi
 
 ## Authentication Rejection Lookup
 
-`node c4-db.js rejection --id <id> [--json]` reads the permanent row category and retained entry-event logs. It returns the historical reason when present, or `expired_or_missing` when the log is absent. Log write failure reports `reasonLogged:false` on the inbound result and does not undo the failed row. A missing historical reason is not permission to resend.
+`node c4-db.js rejection --id <id> [--json]` reads historical
+`auth_rejected` rows and their retained entry-event logs. It returns the
+historical reason when present, or `expired_or_missing` when the log is absent.
 
 ## Reply Protocol
 

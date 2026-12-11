@@ -48,12 +48,12 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   await loop.deps.readConfiguration();
   const tick = () => loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
   setHealth('claude', 'unavailable');
-  setHealth('codex', 'auth_failed');
+  setHealth('codex', 'ok');
   await tick();
   assert.deepEqual(alerts, []);
   now += 1000;
   await tick();
-  const expected = { event: 'runtime_backlog', runtime: 'claude', oldestAt: oldestAt * 1000 };
+  const expected = { event: 'runtime_backlog', runtime: 'claude', health: 'unavailable', oldestAt: oldestAt * 1000 };
   assert.deepEqual(alerts, [expected]);
   now += 1000;
   await tick();
@@ -71,6 +71,14 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   setHealth('claude', 'unavailable');
   await tick();
   assert.deepEqual(alerts, [expected, expected]);
+  setHealth('claude', 'auth_failed');
+  await tick();
+  assert.deepEqual(alerts, [expected, expected], 'a change in cause within the outage does not alert again');
+  setHealth('codex', 'auth_failed');
+  await tick();
+  assert.deepEqual(alerts, [expected, expected, {
+    event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: (oldestAt - 60) * 1000,
+  }]);
 });
 
 test('shutdown: accepted lifecycle mutation finishes before Supervisor stop resolves',async t=>{

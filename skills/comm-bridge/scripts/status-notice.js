@@ -28,7 +28,10 @@ export function reserveStatusNotice(channel, endpoint, route = {}, { reserve = r
   const health = route.health || 'unavailable';
   const reason = route.reason || health;
   if (!route.sessionGroup || !route.runtime) throw new TypeError('Status notice requires committed sessionGroup and target runtime');
-  const claim = reserve({ cooldownKey: statusNoticeKey(channel, endpoint, health, reason, route.sessionGroup, route.runtime), statusType: health, reason,
+  const cooldownKey = route.noticeKind === 'queued'
+    ? 'queued:' + JSON.stringify([channel, normalizeStatusEndpoint(endpoint)])
+    : statusNoticeKey(channel, endpoint, health, reason, route.sessionGroup, route.runtime);
+  const claim = reserve({ cooldownKey, statusType: health, reason,
     channel, endpoint: normalizeStatusEndpoint(endpoint), ttl: STATUS_NOTICE_TTL_SECONDS });
   return { ...claim, channel, endpoint, health, reason, sessionGroup: route.sessionGroup, runtime: route.runtime };
 }

@@ -7,11 +7,12 @@ import Database from 'better-sqlite3';
 import { fixture } from './c4-v2-test-helpers.js';
 import { receive } from '../c4-receive.js';
 import { validRouteResponse, queryRoute, fallbackFileRoute } from '../c4-entry-route.js';
+import { reserveStatusNotice } from '../status-notice.js';
 
 const input = ['--channel', 'chat', '--endpoint', 'room|msg:1', '--content', 'hello'];
 const pending = { decision: 'pending', recovered: true, runtime: 'codex', health: 'rate_limited', reason: 'quota', transitionHold: false };
-const rejected = { recovered: false, runtime: 'codex', health: 'unavailable', reason: 'down', transitionHold: false, userMessage: 'unavailable' };
-const auth = result => ({ ...rejected, decision: 'auth_rejected', health: 'auth_failed', reason: 'auth_failed', auth: { result, detail: 'probe\u0000failed' } });
+const unavailable = { ...pending, health: 'unavailable', reason: 'down' };
+const auth = { ...pending, health: 'auth_failed', reason: 'authentication_failed' };
 function setup(t, storeDependencies = {}) {
   const f = fixture(t, storeDependencies, true);
   fs.mkdirSync(path.join(process.env.ZYLOS_DIR, '.claude', 'skills', 'chat'), { recursive: true });
@@ -48,24 +49,48 @@ test('dashboard origin is stored in origin in both session modes and refuses a c
   }
 });
 
-test('receive persists the routing decision even when no reply is requested', async t => {
+test('receive queues absent decisions and suppresses notices without a reply address', async t => {
   const f = setup(t);
-  for (const route of [pending, { ...pending, transitionHold: true }, rejected]) {
+  for (const route of [pending, { ...unavailable, transitionHold: true }, { ...unavailable, decision: undefined }]) {
     f.dependencies.queryRoute = async () => route;
-    const result = await receive([...input, '--session-group', 'Team'], f.dependencies);
+    const result = await receive(['--channel', 'chat', '--content', 'hello', '--session-group', 'Team'], f.dependencies);
     const row = f.db.prepare('SELECT * FROM conversations WHERE id=?').get(result.id);
-    assert.equal(row.status, route.decision === 'pending' ? 'pending' : 'failed');
+    assert.equal(row.status, 'pending');
+    assert.equal(row.delivery_action, null);
     assert.equal(result.sessionGroup, 'chat:Team');
   }
-  f.dependencies.queryRoute = async request => { assert.equal(request.coreSide, true); assert.equal(request.componentName, 'chat'); return rejected; };
+  f.dependencies.queryRoute = async request => { assert.equal(request.coreSide, true); assert.equal(request.componentName, 'chat'); return auth; };
   const result = await receive([...input, '--session-group', 'New', '--no-reply', '--core-source', 'scheduler'], f.dependencies);
   const row = f.db.prepare('SELECT * FROM conversations WHERE id=?').get(result.id);
-  assert.equal(row.status, 'failed'); assert.equal(row.endpoint_id, null); assert.equal(row.session_group, 'chat:New');
-  assert.equal(f.store.getNextPending({ sessionGroups: ['chat:New'] }), null);
+  assert.equal(row.status, 'pending'); assert.equal(row.endpoint_id, null); assert.equal(row.session_group, 'chat:New');
+  assert.deepEqual(f.order, Array(4).fill('message_received'));
 });
 
-test('real rollback/DB_BUSY prevent and cooldown; postcommit uncertainty preserves failed row', async t => {
-  const f = setup(t); f.dependencies.queryRoute = async () => auth('failed');
+test('auth failure and unavailability share one generic notice per sender and cooldown', async t => {
+  const f = setup(t);
+  const sent = [];
+  f.dependencies.reserveStatusNotice = (channel, endpoint, route) =>
+    reserveStatusNotice(channel, endpoint, route, { reserve: f.store.reserveStatusNoticeCooldown });
+  f.dependencies.sendStatusNotice = (claim, message) => {
+    sent.push({ endpoint: claim.endpoint, message });
+    return { outcome: 'sent' };
+  };
+  for (const [route, endpoint] of [[auth, 'room|msg:1'], [unavailable, 'room|msg:2'], [unavailable, 'other|msg:3']]) {
+    f.dependencies.queryRoute = async () => route;
+    const { action, id } = await receive(['--channel', 'chat', '--endpoint', endpoint, '--content', 'hello'], f.dependencies);
+    assert.equal(action, 'queued');
+    const row = f.db.prepare('SELECT status, delivery_action, content FROM conversations WHERE id=?').get(id);
+    assert.deepEqual(row, { status: 'pending', delivery_action: null, content: 'hello' });
+  }
+  assert.deepEqual(sent.map(item => item.endpoint), ['room|msg:1', 'other|msg:3']);
+  assert.equal(sent[0].message, sent[1].message);
+  assert.match(sent[0].message, /queued|正在排队/);
+  assert.match(sent[0].message, /do not need to resend|不需要重发/);
+  assert.doesNotMatch(sent[0].message, /auth|sign.in|登录|认证/i);
+});
+
+test('real rollback and DB_BUSY prevent notices, while postcommit uncertainty preserves the queued row', async t => {
+  const f = setup(t); f.dependencies.queryRoute = async () => auth;
   f.db.exec("CREATE TRIGGER reject_inbound AFTER INSERT ON conversations BEGIN SELECT RAISE(ABORT,'injected'); END");
   await assert.rejects(receive(input, f.dependencies), { code: 'DB_WRITE_FAILED', persisted: [] });
   assert.equal(f.events.length, 0); assert.equal(f.order.length, 0);
@@ -77,18 +102,17 @@ test('real rollback/DB_BUSY prevent and cooldown; postcommit uncertainty preserv
   assert.equal(f.events.length, 0); assert.equal(f.order.length, 0);
   f.dependencies.sendStatusNotice = () => ({ outcome: 'uncertain' });
   await assert.rejects(receive(input, f.dependencies), { code: 'UNHEALTHY_NOTIFY_UNCERTAIN', persisted: ['D1'] });
-  assert.equal(f.db.prepare("SELECT count(*) AS n FROM conversations WHERE status='failed'").get().n, 1);
-  assert.deepEqual(f.order, ['message_received', 'auth_rejected', 'reserve']);
-  assert.deepEqual(f.events.map(event => event.event), ['message_received', 'auth_rejected']);
-  const row = f.db.prepare("SELECT * FROM conversations WHERE status='failed'").get();
+  assert.deepEqual(f.order, ['message_received', 'reserve']);
+  assert.deepEqual(f.events.map(event => event.event), ['message_received']);
+  const row = f.db.prepare("SELECT * FROM conversations WHERE status='pending'").get();
   assert.equal(f.events[0].conversation_id, row.id);
   assert.equal(f.events[0].session_group, row.session_group);
-  assert.equal(f.events[0].reason_code, 'auth_rejected');
+  assert.equal(f.events[0].reason_code, 'pending');
   assert.ok(Number.isFinite(f.events[0].received_at_ms));
   f.dependencies.db = { ...f.store, insertConversation: () => { throw new Error('unknown commit'); } };
   await assert.rejects(receive(input, f.dependencies), { code: 'INTERNAL_ERROR', persisted: null });
-  assert.deepEqual(f.order, ['message_received', 'auth_rejected', 'reserve']);
-  assert.equal(f.events.length, 2, 'an unknown commit must not append events or reserve another notice');
+  assert.deepEqual(f.order, ['message_received', 'reserve']);
+  assert.equal(f.events.length, 1, 'an unknown commit must not append events or reserve another notice');
 });
 
 test('v2 correlation/branches reject malformed responses and fall back exactly once', async () => {
@@ -102,18 +126,18 @@ test('v2 correlation/branches reject malformed responses and fall back exactly o
   }
 });
 
-test('fallback six-level order, target runtime only, and Core external auth distinction', async () => {
+test('fallback queues auth failure and unknown health using only the target runtime record', async () => {
   for (const coreSide of [false, true]) {
     const request = { sessionGroup: 'chat:A', componentName: 'chat', coreSide };
     const reads = [];
     const deps = { diagnostic: () => {}, getModeTransition: () => null, resolveTargetRuntime: async () => 'codex', readRuntimeHealth: runtime => { reads.push(runtime); return { health: 'auth_failed', publicHealth: 'auth_failed', reason: 'auth_failed' }; } };
     const authRoute = await fallbackFileRoute(request, deps);
-    assert.equal(authRoute.decision, coreSide ? 'pending' : 'auth_rejected');
-    if (!coreSide) {
-      assert.equal(authRoute.auth.detail, 'router_unavailable: health record auth_failed');
-      assert.equal(authRoute.auth.result, 'unconfirmed');
-    }
+    assert.equal(authRoute.decision, 'pending');
+    assert.equal(authRoute.health, 'auth_failed');
     assert.deepEqual(reads, ['codex']);
+    const unknown = await fallbackFileRoute(request, { ...deps, readRuntimeHealth: () => ({ publicHealth: 'future_state' }) });
+    assert.equal(unknown.decision, 'pending');
+    assert.equal(unknown.observation, 'health_record_unknown');
     for (const status of [{ missing: true }, { unreadable: true }, { health: 'ok', publicHealth: 'ok' }, { health: 'rate_limited', publicHealth: 'rate_limited' }]) {
       const result = await fallbackFileRoute(request, { ...deps, readRuntimeHealth: () => status }); assert.equal(result.decision, 'pending');
     }
