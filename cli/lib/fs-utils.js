@@ -56,6 +56,7 @@ function cpSyncFiltered(src, dest, excludes) {
   fs.cpSync(src, dest, {
     recursive: true,
     force: true,
+    verbatimSymlinks: true,
     filter: (source) => {
       const rel = path.relative(src, source);
       if (!rel) return true; // root directory itself
@@ -89,7 +90,7 @@ export function copyTree(src, dest, { excludes = [] } = {}) {
     try {
       cpSyncFiltered(resolvedSrc, tmpDest, excludes);
       // Move from temp to real dest
-      fs.cpSync(tmpDest, resolvedDest, { recursive: true, force: true });
+      fs.cpSync(tmpDest, resolvedDest, { recursive: true, force: true, verbatimSymlinks: true });
     } finally {
       removeOwnedTree(path.dirname(tmpDest), tmpDest);
     }
@@ -131,6 +132,7 @@ export function syncTree(src, dest, { excludes = [] } = {}) {
   fs.cpSync(resolvedSrc, resolvedDest, {
     recursive: true,
     force: true,
+    verbatimSymlinks: true,
     filter: (source) => {
       const rel = path.relative(resolvedSrc, source);
       if (!rel) return true;
