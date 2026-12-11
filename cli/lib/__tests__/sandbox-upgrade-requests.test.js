@@ -5,7 +5,8 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
-import { createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
+import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
+import { hashUpgradeProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 
@@ -13,7 +14,7 @@ const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
-function fixture(t, { before = '', after = before, install, now, notify, transaction } = {}) {
+function fixture(t, { before = '', after = before, install, now, notify, transaction, beforeCommit } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zu-')));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -55,6 +56,7 @@ function fixture(t, { before = '', after = before, install, now, notify, transac
       return install?.({ ...input, saveProfile, registry });
     },
     commit: async (root, name, args) => {
+      beforeCommit?.(args.targetProfile);
       if (transaction) return commitComponentUpgrade(root, name, args, transaction);
       withComponentAdmission(root, name, args.checkEligibility);
       effects.commits += 1;
@@ -145,10 +147,12 @@ const approvalPreview = {
   binding: { artifactSha256: 'a'.repeat(64) },
   approval: {
     reasons: ['permissions_added', 'declarations_changed', 'script_hooks'],
-    grants: {
-      env: ['API_TOKEN'], domains: ['example.org'], publicWeb: ['/channel'],
-      dashboardApi: [{ action: 'messages.read', scope: { channel: name } }],
-    },
+    items: [
+      { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN' },
+      { id: 'domain:example.org', kind: 'domain', value: 'example.org' },
+      { id: 'route:/channel', kind: 'route', value: '/channel' },
+      { id: 'dashboard:messages.read@channel', kind: 'dashboard', value: { action: 'messages.read', scope: { channel: name } } },
+    ],
   },
 };
 
@@ -168,15 +172,117 @@ test('a queued upgrade approval sends the agent a summary and skips the owner fa
   assert.match(prompt, /additional permissions/i);
   assert.match(prompt, /declarations.*changed/i);
   assert.match(prompt, /hooks.*run code/i);
-  for (const detail of ['API_TOKEN', 'example.org', '/channel', 'messages.read (channel channel)']) {
-    assert.ok(prompt.includes(detail));
+  for (const { id } of approvalPreview.approval.items) {
+    assert.ok(prompt.split('\n').some(line => line.startsWith('- ') && line.endsWith(`[${id}]`)), id);
   }
+  assert.match(prompt, /messages\.read \(channel channel\)/);
+  assert.match(prompt, /--decline <id> once for every permission/);
+  assert.match(prompt, /Never infer consent/);
+  assert.match(prompt, /Declaration changes and hooks.*cannot be declined individually/);
   assert.match(prompt, /30 minutes/);
   assert.match(prompt, /start the owner-facing message with the component name/i);
   assert.match(prompt, /omit sandbox terminology/i);
   assert.ok(prompt.includes('zylos sandbox upgrade-status channel'));
   assert.ok(prompt.includes('zylos sandbox upgrade-approve channel upgrade-operation'));
   assert.doesNotMatch(prompt, /[a-f0-9]{64}|"binding"|"approval":/i);
+});
+
+const scopedDashboard = '  dashboard_api:\n    - action: schedules.read\n      scope: own_channel\n';
+const twoDashboardGrants = 'sandbox:\n' + scopedDashboard + '    - groups.counts\n';
+const declineSchedule = ['dashboard:schedules.read@channel'];
+const approveRoute = '/admin/upgrade/approve';
+
+test('partial approval commits only accepted Dashboard grants and binds the resulting profile', async t => {
+  const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
+  const admin = componentUpgradeAdmin(jobs);
+  jobs.request(name);
+  const pending = await status('awaiting_approval');
+  assert.deepEqual(pending.approval.items, [
+    { id: declineSchedule[0], kind: 'dashboard', value: { action: 'schedules.read', scope: { channel: name } } },
+    { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
+  ]);
+  assert.equal(pending.approval.declined, undefined);
+  assert.equal(admin(approveRoute, { name, opId: pending.opId, decline: declineSchedule }).status, 202);
+  const upgraded = await status('upgraded');
+  assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
+  assert.deepEqual(upgraded.approval.grants.dashboardApi, effects.targetProfile.dashboardApi);
+  assert.deepEqual(upgraded.approval.items, pending.approval.items);
+  assert.deepEqual(upgraded.approval.declined, declineSchedule);
+  assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
+  assert.notEqual(upgraded.binding.targetProfileHash, pending.binding.targetProfileHash);
+});
+
+test('invalid decline input leaves the staged upgrade awaiting approval', async t => {
+  const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
+  const admin = componentUpgradeAdmin(jobs);
+  jobs.request(name);
+  const pending = await status('awaiting_approval');
+  for (const decline of [null, declineSchedule[0], {}, [declineSchedule[0], 1]]) {
+    assert.throws(() => admin(approveRoute, { name, opId: pending.opId, decline }),
+      { status: 400, code: 'INVALID_UPGRADE_DECLINE' });
+  }
+  assert.throws(() => admin(approveRoute, { name, opId: pending.opId, decline: [...declineSchedule, 'domain:absent.org'] }),
+    { status: 400, code: 'UPGRADE_DECLINE_UNKNOWN' });
+  assert.deepEqual(jobs.status(name), pending);
+  assert.equal(effects.installs, 0);
+});
+
+test('partial approval rejects a target profile changed before the commit eligibility check', async t => {
+  const { jobs, status, effects } = fixture(t, {
+    after: twoDashboardGrants,
+    beforeCommit: profile => profile.dashboardApi.push({ action: 'schedules.read', scope: { channel: name } }),
+  });
+  jobs.request(name);
+  const { opId } = await status('awaiting_approval');
+  jobs.approve(name, opId, { decline: declineSchedule });
+  assert.equal((await status('failed')).failure, 'UPGRADE_DIGEST_CHANGED');
+  assert.equal(effects.installs, 1);
+  assert.equal(effects.commits, 0);
+});
+
+test('declining all new public routes preserves the previous enabled flag and routes', async t => {
+  for (const enabled of [false, true]) {
+    await t.test(`public web previously enabled = ${enabled}`, async t => {
+      const { jobs, status, effects, saveProfile } = fixture(t, {
+        after: 'sandbox:\n  public_web:\n    routes: [/new]\n',
+      });
+      const publicWeb = { enabled, routes: ['/existing'] };
+      saveProfile({ publicWeb });
+      jobs.request(name);
+      const { opId } = await status('awaiting_approval');
+      jobs.approve(name, opId, { decline: ['route:/new'] });
+      await status('upgraded');
+      assert.deepEqual(effects.targetProfile.publicWeb, publicWeb);
+    });
+  }
+});
+
+test('unchanged permission requests do not reappear when the current profile omits them', async t => {
+  const before = 'sandbox:\n' + scopedDashboard;
+  const { jobs, status, effects } = fixture(t, { before, after: before + '  domains: [example.org]\n' });
+  jobs.request(name);
+  const { opId, approval } = await status('awaiting_approval');
+  assert.deepEqual(approval.items, [{ id: 'domain:example.org', kind: 'domain', value: 'example.org' }]);
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(effects.targetProfile.dashboardApi, []);
+  assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
+});
+
+test('each permission kind can be declined while other grants of the same kind are applied', async t => {
+  const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants +
+    '  env: [KEEP_ENV, DROP_ENV]\n  domains: [keep.example.org, drop.example.org]\n' +
+    '  public_web:\n    routes: [/keep, /drop]\n' });
+  jobs.request(name);
+  const { opId } = await status('awaiting_approval');
+  const decline = ['env:DROP_ENV', 'domain:drop.example.org', 'route:/drop', ...declineSchedule];
+  jobs.approve(name, opId, { decline });
+  const { approval } = await status('upgraded');
+  assert.deepEqual(approval.declined, decline);
+  assert.deepEqual(effects.targetProfile.env.allowNames, ['KEEP_ENV']);
+  assert.deepEqual(effects.targetProfile.network.allowDomains, ['keep.example.org']);
+  assert.deepEqual(effects.targetProfile.publicWeb, { enabled: true, routes: ['/keep'] });
+  assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
 });
 
 for (const [outcome, execute] of [

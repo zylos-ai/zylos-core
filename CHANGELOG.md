@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
+
 ## [1.1.0-beta.5] - 2026-12-09
 
 ### Fixed

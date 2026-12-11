@@ -78,6 +78,6 @@ export function sandboxUpgradeStatus(root, name) {
   return gatewayRequest(root, 'POST', '/admin/upgrade/status', { name });
 }
 
-export function approveSandboxUpgrade(root, name, opId) {
-  return gatewayRequest(root, 'POST', '/admin/upgrade/approve', { name, opId });
+export function approveSandboxUpgrade(root, name, opId, decline) {
+  return gatewayRequest(root, 'POST', '/admin/upgrade/approve', { name, opId, decline });
 }
