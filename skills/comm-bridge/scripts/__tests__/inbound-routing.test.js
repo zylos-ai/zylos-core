@@ -66,6 +66,20 @@ test('receive queues absent decisions and suppresses notices without a reply add
   assert.deepEqual(f.order, Array(4).fill('message_received'));
 });
 
+test('external no-reply input queues during auth failure without reserving or sending a notice', async t => {
+  const f = setup(t);
+  f.dependencies.queryRoute = async request => {
+    assert.equal(request.coreSide, undefined);
+    assert.equal(request.noReply, true);
+    return auth;
+  };
+  const result = await receive(['--channel', 'chat', '--endpoint', 'room', '--content', 'hello', '--no-reply'], f.dependencies);
+  assert.equal(result.action, 'queued');
+  assert.deepEqual(f.db.prepare('SELECT status, endpoint_id FROM conversations WHERE id=?').get(result.id),
+    { status: 'pending', endpoint_id: null });
+  assert.deepEqual(f.order, ['message_received']);
+});
+
 test('auth failure and unavailability share one generic notice per sender and cooldown', async t => {
   const f = setup(t);
   const sent = [];
@@ -84,9 +98,10 @@ test('auth failure and unavailability share one generic notice per sender and co
   }
   assert.deepEqual(sent.map(item => item.endpoint), ['room|msg:1', 'other|msg:3']);
   assert.equal(sent[0].message, sent[1].message);
-  assert.match(sent[0].message, /queued|正在排队/);
-  assert.match(sent[0].message, /do not need to resend|不需要重发/);
-  assert.doesNotMatch(sent[0].message, /auth|sign.in|登录|认证/i);
+  assert.equal(sent[0].message, [
+    '[Zylos] 消息已收到，正在排队，恢复后会自动处理，不需要重发。',
+    '[Zylos] Your message was received and is queued. It will be processed automatically after recovery. You do not need to resend it.',
+  ].join('\n'));
 });
 
 test('real rollback and DB_BUSY prevent notices, while postcommit uncertainty preserves the queued row', async t => {
