@@ -10,8 +10,9 @@ import Database from '../sqlite-driver.js';
 const packageRoot = path.resolve(import.meta.dirname, '../../../..');
 const coreRequire = createRequire(path.join(packageRoot, 'package.json'));
 const skipped = new Set(['node_modules', '__tests__', 'test', '.git', 'public']);
-// Production modules outside a public tree import this browser-shared file (cli/lib/sandbox/*.js).
-const keptPublic = ['dashboard/public/js/wb/sandbox-profile.js'].map(file => file.split('/').join(path.sep));
+// Core imports these browser-shared modules for component policy.
+const keptPublic = ['sandbox-profile.js', 'api-key-permissions.js', 'dashboard-routes.js']
+  .map(file => path.join('dashboard', 'public', 'js', 'wb', file));
 
 function copyProduction(from, to) {
   fs.cpSync(from, to, { recursive: true, filter: source => {

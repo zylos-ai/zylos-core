@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by permission. An `instance.read` key needs `fleet.read` for Fleet updates and `usage.read` for usage updates. Dashboard conversation writes require a browser administrator session or an admin API key. Upgrades remove `conversations.write` from custom keys, and keys that lose their only permission appear as “No permissions”. Component streams open with `instance.read` or `groups.counts`.
+- **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by permission. A custom key with only `instance.read` no longer receives session count events. Add `groups.counts` for count updates, `fleet.read` for Fleet updates, and `usage.read` for usage updates. Dashboard conversation writes require a browser administrator session or an admin API key. Upgrades remove `conversations.write` from custom keys, and keys that lose their only permission appear as “No permissions”. Component streams open with `instance.read` or `groups.counts`.
 
 ## [1.1.0-beta.5] - 2026-12-09
 

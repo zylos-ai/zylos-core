@@ -166,7 +166,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(status, 403, route);
     assert.equal(body.error.code, code, route);
   };
-  const streamEvents = async (route, headers, initialCount, onInitial) => {
+  const streamEvents = async (route, headers, initialCount, onInitial, isLastEvent) => {
     const res = await open(route, headers);
     streams.push(res);
     assert.equal(res.statusCode, 200, route);
@@ -188,8 +188,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1]);
         events.push({ name, data });
         if (events.length === initialCount) onInitial();
-        if (name === 'instance' && data.agent?.name === 'Updated fixture' ||
-            name === 'history_changed' && initialCount === 1 && headers['x-zylos-sandbox-actions'] === 'groups.counts') reached();
+        if (isLastEvent(name, data)) reached();
       }
     });
     try {
@@ -286,24 +285,28 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(body.running.states.working, 1);
     assert.equal(body.running.states.idle, 1);
     assert.deepEqual(body.pool, { used: 2, capacity: 4 });
+    const metric = { metric_name: 'fixture_usage', value: 7 };
     let initialClients = 0;
     const onInitial = () => {
       if (++initialClients !== 3) return;
       const updated = { ...snapshot, rows: [snapshot.rows[0], { ...snapshot.rows[1], working: { on: false } }] };
       hub.broadcast('groups', null, updated);
+      hub.broadcast('metric_update', metric);
       hub.broadcast('history_changed', {});
       hub.broadcast('instance', { agent: { name: 'Updated fixture' } });
     };
-    const [instanceOnly, both, countsOnly] = await Promise.all([
-      streamEvents('/api/stream', trusted('instance.read,groups.read'), 1, onInitial),
-      streamEvents('/api/stream', trusted('instance.read,groups.counts'), 2, onInitial),
-      streamEvents('/api/stream', trusted('groups.counts'), 1, onInitial),
+    const updatedInstance = (name, data) => name === 'instance' && data.agent?.name === 'Updated fixture';
+    const [instanceOnly, withUsage, countsOnly] = await Promise.all([
+      streamEvents('/api/stream', trusted('instance.read,groups.read'), 1, onInitial, updatedInstance),
+      streamEvents('/api/stream', trusted('instance.read,groups.counts,usage.read'), 2, onInitial, updatedInstance),
+      streamEvents('/api/stream', trusted('groups.counts'), 1, onInitial, name => name === 'history_changed'),
     ]);
     assert.deepEqual(names(instanceOnly), ['instance']);
-    assert.deepEqual(names(both), ['groups', 'history_changed', 'instance']);
+    assert.deepEqual(names(withUsage), ['groups', 'history_changed', 'instance', 'metric_update']);
     assert.deepEqual(names(countsOnly), ['groups', 'history_changed']);
-    for (const event of [...instanceOnly, ...both].filter(event => event.name === 'instance')) assertInstanceView(event.data);
-    const groupEvents = both.filter(event => event.name === 'groups').map(event => event.data);
+    assert.deepEqual(withUsage.find(event => event.name === 'metric_update')?.data, metric);
+    for (const event of [...instanceOnly, ...withUsage].filter(event => event.name === 'instance')) assertInstanceView(event.data);
+    const groupEvents = withUsage.filter(event => event.name === 'groups').map(event => event.data);
     assert.deepEqual(groupEvents[0], body);
     assert.deepEqual(groupEvents.at(-1), { ...body, running: { ...body.running,
       states: { ...body.running.states, idle: 2, working: 0 } } });

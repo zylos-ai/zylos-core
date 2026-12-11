@@ -503,7 +503,14 @@ test('host grants map to actions of the own channel, and a lost grant closes wha
   const stream = { action: STREAM_CARRIERS, events: { instance: true, groups: false } };
   assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), false);
   assert.equal(hostGrantsLost(stream, new Set(['groups.counts'])), true);
-  assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), false);
   assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set(['usage.read'])), false);
   assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set()), true);
+});
+
+test('host streams close when a subscribed usage or history event loses its grant', () => {
+  for (const [event, grant] of [['metric_update', 'usage.read'], ['history_changed', 'groups.counts']]) {
+    const stream = { action: STREAM_CARRIERS, events: { instance: true, [event]: true } };
+    assert.equal(hostGrantsLost(stream, new Set(['instance.read', grant])), false, event);
+    assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), true, event);
+  }
 });

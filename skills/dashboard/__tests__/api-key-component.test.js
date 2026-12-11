@@ -10,6 +10,7 @@ import { Store } from '../src/lib/store.js';
 import { dashboardSchemaOwner as owner } from '../src/lib/schema-owner.js';
 import { apiKeysPage } from '../src/lib/api-key-list.js';
 import { apiKeyRequestDecision } from '../src/lib/api-key-scope.js';
+import { AuthGate, exchangeApiKeyForToken, generateApiKey, hashApiKey } from '../src/lib/auth.js';
 import { ENFORCE_COMPONENT_KEY_REFUSAL, notifyApiKeyComponent, resolveApiKeyComponent } from '../scripts/api-key-component.js';
 
 test('the three key mutations resolve host identities and can be disabled together', async () => {
@@ -94,6 +95,11 @@ test('schema 34 removes only conversation writes, retains key and token identity
       ('old-token', 1, 'conversations.write,groups.read', 1, 2);
   `);
   const snapshot = () => db.prepare('SELECT id, name, key_hash, scope, last_component FROM api_keys ORDER BY id').all();
+  const writerKey = generateApiKey();
+  const mixedKey = generateApiKey();
+  const setHash = db.prepare('UPDATE api_keys SET key_hash = ? WHERE name = ?');
+  setHash.run(hashApiKey(writerKey), 'writer');
+  setHash.run(hashApiKey(mixedKey), 'mixed');
   const before = snapshot();
   owner.migrate(db);
   const after = snapshot();
@@ -104,6 +110,10 @@ test('schema 34 removes only conversation writes, retains key and token identity
 
   const store = new Store(file);
   t.after(() => store.close());
+  const auth = new AuthGate({ auth: { password: 'fixture' } }, store);
+  t.after(() => clearInterval(auth._cleanupTimer));
+  assert.equal(exchangeApiKeyForToken(writerKey), null);
+  assert.equal(exchangeApiKeyForToken(mixedKey)?.scope, 'groups.read');
   const session = store.getApiSession('old-token');
   assert.equal(session.key_scope, 'groups.read');
   assert.equal(apiKeyRequestDecision(session.key_scope, 'GET', '/api/groups/counts').allowed, true);
