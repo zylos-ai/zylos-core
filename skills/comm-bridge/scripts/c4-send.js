@@ -4,6 +4,7 @@ import { SKILLS_DIR } from './c4-config.js';
 import { parseSendArgs, sendError } from './c4-send-args.js';
 import { parsesOutboundMedia, readAbsorbedReply, recordVoid, sendExternal } from './c4-send-external.js';
 import { sendInternal } from './c4-send-internal.js';
+import { sendWithAttachments } from './c4-send-attach.js';
 import { opensOutboundMedia } from './c4-outbound-media.js';
 
 async function readStdin() {
@@ -27,17 +28,20 @@ async function main() {
   };
   try {
     if (internal) {
+      if (args.includes('--attach')) throw sendError('INVALID_ARGS', 'The internal channel does not take --attach');
       console.log(await sendInternal(args, readStdin));
       return;
     }
     let request = parseSendArgs(args, { isTTY: !!process.stdin.isTTY });
     const raw = request.stdin ? await readStdin() : request.message;
     const message = raw.trimEnd();
-    if (!message) throw sendError('EMPTY_CONTENT', 'Message is required');
+    const attachments = request.attachments ?? [];
+    if (!message && !attachments.length) throw sendError('EMPTY_CONTENT', 'Message is required');
     deprecatedArgv = !request.stdin;
     if (request.kind === 'absorbed') {
       request = readAbsorbedReply(request.runId, request.id, api);
       if (request.channel === 'internal') {
+        if (attachments.length) throw sendError('INVALID_ARGS', 'The internal channel does not take --attach');
         internal = true;
         warnArgv();
         console.log(await sendInternal(['internal', request.endpoint], async () => message));
@@ -51,14 +55,23 @@ async function main() {
       return;
     }
     externalChannel = request.channel;
+    if (attachments.length) {
+      await sendWithAttachments(request, message, attachments, { api, skillsDir: SKILLS_DIR });
+      warnArgv();
+      console.log(`[C4] Message sent via ${request.channel}`);
+      return;
+    }
     // On a channel whose attachment text Core parses, an attachment line keeps
     // everything but the one line ending a heredoc adds, so the strict one-line
     // check sees any other trailing whitespace. Everything else is trimmed.
-    const outbound = parsesOutboundMedia(request.channel) && opensOutboundMedia(raw)
-      ? raw.replace(/\r?\n$/, '') : message;
+    const legacyMedia = parsesOutboundMedia(request.channel) && opensOutboundMedia(raw);
+    const outbound = legacyMedia ? raw.replace(/\r?\n$/, '') : message;
     await sendExternal(request, outbound, { api, skillsDir: SKILLS_DIR, stageMedia: true });
     warnArgv();
     console.log(`[C4] Message sent via ${request.channel}`);
+    if (legacyMedia) {
+      console.error('[C4] Hint: [MEDIA:] is legacy; prefer --attach <path> (supports a caption and multiple files).');
+    }
   } catch (error) {
     if (typeof error.code === 'string' && error.code.startsWith('HOOK_')) {
       console.log(JSON.stringify({ ok: false, error: { code: error.code, message: error.message } }));

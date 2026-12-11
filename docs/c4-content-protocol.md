@@ -250,7 +250,15 @@ Core maps a successful abort to `HOOK_ABORTED` and a missing or stale approval t
 {"version":1,"c4_id":123,"channel":"dashboard","endpoint_id":"conversation_a","session_group":"dashboard:conversation_a","content":"original content"}
 ```
 
-All six fields are required; no extras. c4_id is a positive safe integer or canonical positive decimal string up to SQLite signed 64-bit max. The channel reads the authoritative row by c4_id and verifies id, channel, endpoint_id (string/null), session_group and original content **exactly** before registration. `validateDeliveryPacket(packet,row)` is a pure comparison; no C4 connection, lookup, mutation or question registration. A mismatch in any field returns false. Compare the raw stored content including any known suffix; do not compare a reserialized or projected value. No row means no registration. Existing channels' argv delivery is untouched by this module.
+All six fields are required; the only optional extra is `attachments`, described below. c4_id is a positive safe integer or canonical positive decimal string up to SQLite signed 64-bit max. The channel reads the authoritative row by c4_id and verifies id, channel, endpoint_id (string/null), session_group and original content **exactly** before registration. `validateDeliveryPacket(packet,row)` is a pure comparison; no C4 connection, lookup, mutation or question registration. A mismatch in any field returns false. Compare the raw stored content including any known suffix; do not compare a reserialized or projected value. No row means no registration. Existing channels' argv delivery is untouched by this module.
+
+A channel that declares `c4_capabilities.attachments` (see [component hooks](component-hooks.md#attachment-capability)) receives files sent with `c4-send.js --attach` in the same packet:
+
+```json
+{"version":1,"c4_id":124,"channel":"example","endpoint_id":"peer","session_group":"example:peer","content":"Here is the report.","attachments":[{"kind":"file","path":"/zylos/data/.c4-outbound/<id>/report.pdf","name":"report.pdf"}]}
+```
+
+`attachments` holds 1–10 closed objects `{kind,path,name}`: `kind` is `image` or `file`, `path` is the file the component can open (the staged copy for a sandboxed component, otherwise the checked host path) and `name` is the original file name. `content` is the text alone, possibly empty. The stored row is that text, then a line break if the text is not empty, then one `[ATTACHED: <original host path>]` line per attachment, so the row never shows a staged path and the recipient never sees a host path. With `attachments` present, `validateDeliveryPacket` compares the row against exactly that shape instead of comparing `content` directly; without it, the comparison is unchanged.
 
 ## Browser delivery and consumers
 

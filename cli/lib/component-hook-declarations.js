@@ -16,7 +16,7 @@ export function assertHookComponent(name) {
   }
 }
 
-export function readHookMetadata(component, skillsDir) {
+function readFrontmatter(component, skillsDir) {
   if (reserved.includes(component)) return null;
   assertHookComponent(component);
   let source;
@@ -35,7 +35,11 @@ export function readHookMetadata(component, skillsDir) {
   catch { invalid('Invalid component frontmatter YAML'); }
   if (metadata == null) return null;
   if (!mapping(metadata)) invalid('Component frontmatter must be a mapping');
-  if (!Object.hasOwn(metadata, 'c4')) return null;
+  return metadata;
+}
+
+export function readHookMetadata(component, skillsDir, metadata = readFrontmatter(component, skillsDir)) {
+  if (!metadata || !Object.hasOwn(metadata, 'c4')) return null;
   const c4 = metadata.c4;
   if (!mapping(c4) || Object.keys(c4).some(key => ![...HOOK_EVENTS, 'message_deliver', 'delivery'].includes(key))) {
     invalid('Unsupported component hook event or declaration');
@@ -43,6 +47,28 @@ export function readHookMetadata(component, skillsDir) {
   if (Object.hasOwn(c4, 'delivery') && c4.delivery !== 'stdin') invalid('Unsupported channel delivery declaration');
   if (Object.hasOwn(c4, 'message_deliver') && c4.message_deliver !== null) invalid('message_deliver is reserved');
   return c4;
+}
+
+/**
+ * What a channel's sender accepts beyond text, from the top-level
+ * `c4_capabilities` frontmatter mapping. Older Core ignores that key, so it
+ * stays outside the strict `c4:` block. Unknown keys inside it are ignored for
+ * later capabilities; a known key with the wrong type is an error.
+ */
+export function readChannelCapabilities(component, skillsDir) {
+  const metadata = readFrontmatter(component, skillsDir);
+  const capabilityInvalid = message => { throw hookError('CHANNEL_CAPABILITY_INVALID', message); };
+  if (!metadata || !Object.hasOwn(metadata, 'c4_capabilities')) return { attachments: false };
+  const capabilities = metadata.c4_capabilities;
+  if (!mapping(capabilities)) capabilityInvalid('c4_capabilities must be a mapping');
+  if (Object.hasOwn(capabilities, 'attachments') && typeof capabilities.attachments !== 'boolean') {
+    capabilityInvalid('c4_capabilities.attachments must be true or false');
+  }
+  const attachments = capabilities.attachments === true;
+  if (attachments && readHookMetadata(component, skillsDir, metadata)?.delivery !== 'stdin') {
+    capabilityInvalid('c4_capabilities.attachments needs c4.delivery: stdin');
+  }
+  return { attachments };
 }
 
 export function readComponentHook(component, event, skillsDir, metadata = readHookMetadata(component, skillsDir)) {

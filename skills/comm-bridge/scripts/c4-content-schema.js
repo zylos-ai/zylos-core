@@ -788,12 +788,30 @@ function sqliteId(value) {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value)) return null;
   return value.length < 19 || value <= '9223372036854775807' ? value : null;
 }
+export const MAX_DELIVERY_ATTACHMENTS = 10;
+const deliveryAttachment = value => keys(value, ['kind', 'path', 'name']) && ['image', 'file'].includes(value.kind)
+  && string(value.path, 1) && string(value.name, 1);
+const ATTACHED_LINE = /^\[ATTACHED: [^\r\n]+\]$/;
+/** The stored row of a message sent with attachments: the body, then one `[ATTACHED: <host path>]` line per file. */
+function deliveredContent(packet, row) {
+  if (!own(packet, 'attachments')) return packet.content === row.content;
+  if (typeof row.content !== 'string') return false;
+  const lines = row.content.split('\n');
+  const count = packet.attachments.length;
+  const attached = lines.slice(lines.length - count);
+  return lines.length >= count && attached.every(line => ATTACHED_LINE.test(line))
+    && row.content === (packet.content ? `${packet.content}\n` : '') + attached.join('\n');
+}
 export function validateDeliveryPacket(packet, row) {
-  return keys(packet, ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content']) && packet.version === 1
+  return keys(packet, ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content'], ['attachments'])
+    && packet.version === 1
     && object(row) && sqliteId(packet.c4_id) !== null && sqliteId(packet.c4_id) === sqliteId(row.id)
     && string(packet.channel, 1) && (packet.endpoint_id === null || typeof packet.endpoint_id === 'string')
     && typeof packet.session_group === 'string' && typeof packet.content === 'string'
-    && ['channel', 'endpoint_id', 'session_group', 'content'].every(key => packet[key] === row[key]);
+    && (!own(packet, 'attachments') || (Array.isArray(packet.attachments) && packet.attachments.length >= 1
+      && packet.attachments.length <= MAX_DELIVERY_ATTACHMENTS && packet.attachments.every(deliveryAttachment)))
+    && ['channel', 'endpoint_id', 'session_group'].every(key => packet[key] === row[key])
+    && deliveredContent(packet, row);
 }
 
 // BEGIN GENERATED COMPONENT CATALOG

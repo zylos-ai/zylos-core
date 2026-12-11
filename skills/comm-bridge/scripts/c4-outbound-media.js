@@ -40,7 +40,7 @@ const unreadable = detail => sendError('MEDIA_SOURCE_UNREADABLE',
   `Attachment source cannot be read (${detail}). Nothing was sent or recorded.`);
 const formatInvalid = () => sendError('MEDIA_FORMAT_INVALID',
   'An attachment message must be exactly one line, [MEDIA:<type>]<absolute path>, with nothing before or after it ' +
-  'and no spaces around the path. Send any text as a separate message. Nothing was sent or recorded.');
+  'and no spaces around the path. Use --attach <absolute path> instead, with any text on stdin. Nothing was sent or recorded.');
 const stageFailed = detail => sendError('MEDIA_STAGE_FAILED',
   `Attachment could not be prepared for the sandboxed component (${detail}). Nothing was sent or recorded.`);
 
@@ -229,23 +229,62 @@ async function stageCopy(handle, root, component, name, now) {
       try { removeAt(outboundFd, id); } catch { /* The supervisor retries expired copies. */ }
       throw stageFailed('copy failed');
     }
-    return `${SANDBOX_DATA_DIR}/${OUTBOUND_MEDIA_DIR}/${id}/${name}`;
+    return { id, path: `${SANDBOX_DATA_DIR}/${OUTBOUND_MEDIA_DIR}/${id}/${name}` };
   } catch (error) {
     throw error.code === 'MEDIA_STAGE_FAILED' ? error : stageFailed('copy failed');
   } finally { closeQuietly(stageFd); closeQuietly(outboundFd); closeQuietly(dataFd); }
 }
 
+/** Copy an opened, verified source into a sandboxed component's data directory. */
+export function stageOutboundFile(handle, { root, component, name, now = Date.now() }) {
+  return stageCopy(handle, root, component, name, now);
+}
+
+/** Remove one staged copy now instead of waiting for it to expire. */
+export function removeStagedCopy(root, component, id) {
+  if (!STAGE_ID.test(id)) return;
+  let dataFd;
+  let outboundFd;
+  try {
+    dataFd = openDirectory(path.join(fs.realpathSync(root), 'components', component));
+    outboundFd = openOutbound(dataFd);
+    if (outboundFd !== undefined) removeAt(outboundFd, id);
+  } catch { /* The supervisor removes expired copies. */ }
+  finally { closeQuietly(outboundFd); closeQuietly(dataFd); }
+}
+
+const IMAGE_SIGNATURES = [
+  bytes => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  bytes => bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+  bytes => ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('latin1')),
+  bytes => bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP',
+];
+
+/** `image` when the file starts like a PNG, JPEG, GIF or WebP image, otherwise `file`. The name is not consulted. */
+export async function detectMediaKind(handle) {
+  const bytes = Buffer.alloc(12);
+  const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+  const head = bytes.subarray(0, bytesRead);
+  return IMAGE_SIGNATURES.some(matches => matches(head)) ? 'image' : 'file';
+}
+
 /**
  * Check a first-line attachment and return the message the component should
- * receive. Every target is checked; only a sandboxed target (`stage`) gets a
- * private copy in its data directory and a rewritten path.
+ * receive, with the staging id when a copy was made. Every target is checked;
+ * only a sandboxed target (`stage`) gets a private copy in its data directory
+ * and a rewritten path.
  */
-export async function prepareOutboundMedia(message, { root, component, stage, tmpRoot, now = Date.now() }) {
+export async function prepareOutboundMediaCopy(message, { root, component, stage, tmpRoot, now = Date.now() }) {
   const media = parseOutboundMedia(message);
-  if (!media) return message;
+  if (!media) return { message };
   const { handle } = await openMediaSource(media.path, mediaSourceRoots(root, { tmpRoot }));
   try {
-    if (!stage) return message;
-    return media.replacePath(await stageCopy(handle, root, component, path.basename(media.path), now));
+    if (!stage) return { message };
+    const copy = await stageCopy(handle, root, component, path.basename(media.path), now);
+    return { message: media.replacePath(copy.path), stageId: copy.id };
   } finally { await handle.close().catch(() => {}); }
+}
+
+export async function prepareOutboundMedia(message, options) {
+  return (await prepareOutboundMediaCopy(message, options)).message;
 }
