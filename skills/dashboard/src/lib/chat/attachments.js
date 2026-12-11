@@ -9,7 +9,7 @@ import { sameSourceFile } from '../source-file-identity.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../schema.js';
 import {
   MAX_ATTACHMENTS, sanitizedExtension, uploadKind,
-  resolveAllowedPathSync, sniffImage, readUploadLimit,
+  resolveAllowedPathSync, openAllowedFile, sniffImage, readUploadLimit,
 } from '../../../scripts/attachment-utils.js';
 import { sanitizeDisplayName, parseAttachmentAnnotation } from '../../../../comm-bridge/scripts/attachment-annotations.js';
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
@@ -190,26 +190,16 @@ export class ChatAttachments {
       throw fail('invalid_chat_attachment');
     }
     const roots = [this.mediaDir, path.join(this.zylosDir, 'workspace'), '/tmp'];
-    const resolved = resolveAllowedPathSync(sourcePath, roots);
-    if (!resolved) throw fail('chat_attachment_source_forbidden', 403);
-    const watermark = this._watermark();
-    let handle;
+    let opened;
+    try { opened = await openAllowedFile(sourcePath, roots); }
+    catch (error) {
+      throw error.reason === 'unreadable'
+        ? fail('chat_attachment_source_unreadable', 404)
+        : fail('chat_attachment_source_forbidden', 403);
+    }
+    const { handle, stat } = opened;
     try {
-      handle = await fs.promises.open(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      const stat = await handle.stat();
-      if (!stat.isFile()) throw fail('chat_attachment_source_forbidden', 403);
-      if (process.platform === 'linux') {
-        const openedPath = await fs.promises.realpath(`/proc/self/fd/${handle.fd}`);
-        if (resolveAllowedPathSync(openedPath, roots) !== openedPath) throw fail('chat_attachment_source_forbidden', 403);
-      } else {
-        // Platforms without procfs must still prove that the allowed path
-        // resolves to the same file opened above after traversing its parents.
-        const current = resolveAllowedPathSync(resolved, roots);
-        const currentStat = current && await fs.promises.stat(current);
-        if (!currentStat || currentStat.dev !== stat.dev || currentStat.ino !== stat.ino) {
-          throw fail('chat_attachment_source_forbidden', 403);
-        }
-      }
+      const watermark = this._watermark();
       if (stat.size > this.maxUploadBytes) throw fail('chat_attachment_too_large', 413);
       const result = await this._copy(group, { name: path.basename(sourcePath), mime: 'application/octet-stream',
         kind, source: 'agent', principal: null, stream: handle.createReadStream({ autoClose: false }), watermark });
@@ -217,7 +207,7 @@ export class ChatAttachments {
     } catch (error) {
       if (error.statusCode) throw error;
       throw fail('chat_attachment_source_unreadable', 404);
-    } finally { await handle?.close().catch(() => {}); }
+    } finally { await handle.close().catch(() => {}); }
   }
 
   resolve(conversation, id) { return this._file(this._record(id, conversation)); }

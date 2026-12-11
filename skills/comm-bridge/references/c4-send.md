@@ -145,6 +145,49 @@ internal replies, fail `INTERNAL_SINGLE_MODE` and nothing is written; if
 `config.json` cannot be read, Origin's message is sent under the multi rules with
 one warning line.
 
+## Attachments (`[MEDIA:]`)
+
+A message to an external channel carries one file when the whole message is
+one line, `[MEDIA:<type>]<absolute path>`. One file per message and no text in
+it: send text, captions and mentions as a separate message. Several files or
+text mixed with files will use a structured envelope later. Dashboard is not
+covered: it uses its own registered attachments, and plain `[MEDIA:]` text stays
+text there.
+
+Before recording or starting the component, `c4-send.js` checks the source:
+
+- The path is absolute and, after resolving links, names a regular file inside
+  `~/zylos/workspace`, `/tmp` or a component's `~/zylos/components/<component>/media`.
+  Files elsewhere, such as `~/zylos/vault` or `~/zylos/memory`, are refused:
+  copy them into `~/zylos/workspace` or `/tmp` first.
+- Credentials are refused even inside those directories: any path segment
+  starting with `.env`; a `.ssh`, `.gnupg`, `.aws`, `.config` or `.git`
+  segment; file names `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `credentials*` or `config.json` (any case); and hard-linked
+  files.
+
+A message whose first non-blank text opens `[MEDIA:` but is not exactly that one
+line (blank lines or spaces before it, a tag that never closes, a type that is
+empty or holds spaces, a space or tab before the path, trailing spaces, or any
+later line) fails `MEDIA_FORMAT_INVALID`. `c4-send.js` removes only the one line
+ending, LF or CRLF, that a heredoc adds; any other trailing whitespace is refused.
+Text messages still have all trailing whitespace removed. Channels read such messages
+differently, some taking every later line as part of the path, so Core refuses
+them instead of guessing. A refused message records and sends nothing; the other
+codes are `MEDIA_SOURCE_FORBIDDEN` (outside the directories, or a credential),
+`MEDIA_SOURCE_UNREADABLE` (missing, not a regular file, or unreadable) and
+`MEDIA_STAGE_FAILED` (the copy below failed).
+
+A sandboxed component cannot see host paths. Core copies the file to
+`~/zylos/components/<component>/.c4-outbound/<id>/<file name>` and the
+component receives `/zylos/data/.c4-outbound/<id>/<file name>`; the C4 record
+keeps the original path. Copies are removed after one hour. A component without
+a sandbox receives the original path. Core sets no size limit; each channel
+applies its own.
+
+Only this host command checks and copies attachments. A sandboxed component's
+own sends through its gateway pass unchanged.
+
 ## Failures
 
 Empty content and missing component scripts are rejected before writing an audit.

@@ -67,6 +67,12 @@ EOF
 Always pipe messages via stdin heredoc — never pass as CLI arguments. See [c4-send](references/c4-send.md) for full reference.
 Treat the heredoc wrapper as fixed shell syntax: only the message body goes between the start line and the closing terminator line, and the terminator itself must never be copied into the actual outgoing message.
 
+To send a file to another channel, send a message that is exactly one line,
+`[MEDIA:<type>]<absolute path>`: one file per message, with any text sent
+separately. The file must be in `~/zylos/workspace`, `/tmp` or a component's
+`media` directory, and credential files are refused; see
+[c4-send](references/c4-send.md#attachments-media) for the rules and errors.
+
 For Dashboard image/file replies, first read the attachment commands in
 `skills/dashboard/SKILL.md`. Register the source on the target instance, then
 put its returned ID in an `x-zylos.image` or `x-zylos.file` block. Send the complete

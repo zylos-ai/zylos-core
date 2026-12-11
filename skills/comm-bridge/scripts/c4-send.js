@@ -2,8 +2,9 @@
 import * as database from './c4-db.js';
 import { SKILLS_DIR } from './c4-config.js';
 import { parseSendArgs, sendError } from './c4-send-args.js';
-import { readAbsorbedReply, recordVoid, sendExternal } from './c4-send-external.js';
+import { parsesOutboundMedia, readAbsorbedReply, recordVoid, sendExternal } from './c4-send-external.js';
 import { sendInternal } from './c4-send-internal.js';
+import { opensOutboundMedia } from './c4-outbound-media.js';
 
 async function readStdin() {
   process.stdin.setEncoding('utf8');
@@ -30,7 +31,8 @@ async function main() {
       return;
     }
     let request = parseSendArgs(args, { isTTY: !!process.stdin.isTTY });
-    const message = (request.stdin ? await readStdin() : request.message).trimEnd();
+    const raw = request.stdin ? await readStdin() : request.message;
+    const message = raw.trimEnd();
     if (!message) throw sendError('EMPTY_CONTENT', 'Message is required');
     deprecatedArgv = !request.stdin;
     if (request.kind === 'absorbed') {
@@ -49,7 +51,12 @@ async function main() {
       return;
     }
     externalChannel = request.channel;
-    await sendExternal(request, message, { api, skillsDir: SKILLS_DIR });
+    // On a channel whose attachment text Core parses, an attachment line keeps
+    // everything but the one line ending a heredoc adds, so the strict one-line
+    // check sees any other trailing whitespace. Everything else is trimmed.
+    const outbound = parsesOutboundMedia(request.channel) && opensOutboundMedia(raw)
+      ? raw.replace(/\r?\n$/, '') : message;
+    await sendExternal(request, outbound, { api, skillsDir: SKILLS_DIR, stageMedia: true });
     warnArgv();
     console.log(`[C4] Message sent via ${request.channel}`);
   } catch (error) {

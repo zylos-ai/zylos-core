@@ -88,6 +88,65 @@ describe('c4-send basic', () => {
 
 });
 
+// -- attachment line endings --
+
+describe('c4-send attachment line endings', () => {
+  const attachment = tmpDir => {
+    const file = path.join(tmpDir, 'workspace', 'a.pdf');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'pdf');
+    return `[MEDIA:file]${file}`;
+  };
+
+  it('accepts one heredoc line ending, LF or CRLF, after an attachment line', () => {
+    for (const ending of ['', '\n', '\r\n']) {
+      withTmpDir(({ tmpDir, env }) => {
+        const sentFile = setupMockChannel(tmpDir, 'mock-channel');
+        const line = attachment(tmpDir);
+        const result = cli(['mock-channel', 'endpoint1'], env, line + ending);
+        assert.equal(result.status, 0, JSON.stringify(ending) + result.stderr);
+        assert.deepEqual(JSON.parse(fs.readFileSync(sentFile, 'utf8')), ['endpoint1', line]);
+        assert.deepEqual(dbRecent(env).map(row => row.content), [line]);
+      });
+    }
+  });
+
+  it('refuses any other trailing whitespace on an attachment line before recording or sending', () => {
+    for (const ending of [' ', '\t\n', ' \n', '\n\n', '\r\n\r\n', '\n ', '\r', '\r\r\n']) {
+      withTmpDir(({ tmpDir, env }) => {
+        const sentFile = setupMockChannel(tmpDir, 'mock-channel');
+        const result = cli(['mock-channel', 'endpoint1'], env, attachment(tmpDir) + ending);
+        assert.equal(result.status, 1, JSON.stringify(ending));
+        assert.match(result.stderr, /MEDIA_FORMAT_INVALID/, JSON.stringify(ending));
+        assert.equal(fs.existsSync(sentFile), false);
+        assert.deepEqual(dbRecent(env), []);
+      });
+    }
+  });
+
+  it('keeps trimming a MEDIA-looking message on void and dashboard, which treat it as text', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const line = attachment(tmpDir);
+      assert.equal(cli(['void', 'endpoint1'], { ...env, ZYLOS_SESSION_GROUP: 'origin' }, `${line} \n\n`).status, 0);
+      assert.deepEqual(dbRecent(env).map(row => row.content), [line]);
+    });
+    withTmpDir(({ tmpDir, env }) => {
+      const sentFile = setupMockChannel(tmpDir, 'dashboard');
+      const result = cli(['dashboard', 'endpoint1'], env, '[MEDIA:file]/not/checked/here \n\n');
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(sentFile, 'utf8')), ['endpoint1', '[MEDIA:file]/not/checked/here']);
+    });
+  });
+
+  it('still trims trailing whitespace from a text message', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const sentFile = setupMockChannel(tmpDir, 'mock-channel');
+      assert.equal(cli(['mock-channel', 'endpoint1'], env, 'Hello \n\n').status, 0);
+      assert.deepEqual(JSON.parse(fs.readFileSync(sentFile, 'utf8')), ['endpoint1', 'Hello']);
+    });
+  });
+});
+
 // -- validation --
 
 // -- void channel (#689) --
