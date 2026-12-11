@@ -338,8 +338,8 @@ export class Store {
     `);
 
     this._insertApiKey = this.db.prepare(`
-      INSERT INTO api_keys (name, key_hash, scope)
-      VALUES (@name, @key_hash, @scope)
+      INSERT INTO api_keys (name, key_hash, scope, last_component)
+      VALUES (@name, @key_hash, @scope, @last_component)
     `);
 
     this._getApiKeyByHash = this.db.prepare(`
@@ -363,13 +363,13 @@ export class Store {
     `);
 
     this._listApiKeys = this.db.prepare(`
-      SELECT id, name, scope, created_at, last_used_at, revoked_at FROM api_keys ORDER BY created_at DESC
+      SELECT id, name, scope, created_at, last_used_at, revoked_at, last_component FROM api_keys ORDER BY created_at DESC
     `);
 
     // One page of the key list: active before revoked, then created_at DESC, id DESC, after a keyset position;
     // q matches the name.
     this._listApiKeysPage = this.db.prepare(`
-      SELECT id, name, scope, created_at, last_used_at, revoked_at, (revoked_at IS NOT NULL) AS revoked FROM api_keys
+      SELECT id, name, scope, created_at, last_used_at, revoked_at, last_component, (revoked_at IS NOT NULL) AS revoked FROM api_keys
       WHERE (@q IS NULL OR instr(lower(name), lower(@q)) > 0)
         AND (@afterRevoked IS NULL OR (revoked_at IS NOT NULL) > @afterRevoked OR ((revoked_at IS NOT NULL) = @afterRevoked
           AND (created_at < @afterCreated OR (created_at = @afterCreated AND id < @afterId))))
@@ -389,11 +389,11 @@ export class Store {
     `);
 
     this._updateApiKeyHash = this.db.prepare(`
-      UPDATE api_keys SET key_hash = ? WHERE id = ? AND revoked_at IS NULL
+      UPDATE api_keys SET key_hash = ?, last_component = coalesce(?, last_component) WHERE id = ? AND revoked_at IS NULL
     `);
 
     this._setApiKeyScope = this.db.prepare(`
-      UPDATE api_keys SET scope = ? WHERE name = ? AND revoked_at IS NULL
+      UPDATE api_keys SET scope = ?, last_component = coalesce(?, last_component) WHERE name = ? AND revoked_at IS NULL
     `);
 
     this._touchApiKey = this.db.prepare(`
@@ -441,10 +441,10 @@ export class Store {
       DELETE FROM api_keys WHERE revoked_at IS NOT NULL AND (? OR scope <> 'admin')
     `);
 
-    this._rotateApiKeyTx = this.db.transaction((name, keyHash) => {
+    this._rotateApiKeyTx = this.db.transaction((name, keyHash, component) => {
       const key = this._getApiKeyByName.get(name);
       if (!key) return null;
-      this._updateApiKeyHash.run(keyHash, key.id);
+      this._updateApiKeyHash.run(keyHash, component, key.id);
       this._deleteApiSessionsForKey.run(key.id);
       return this._getApiKeyByName.get(name) || null;
     });
@@ -1066,8 +1066,8 @@ export class Store {
     return { clause, params };
   }
 
-  insertApiKey({ name, keyHash, scope }) {
-    return this._insertApiKey.run({ name, key_hash: keyHash, scope });
+  insertApiKey({ name, keyHash, scope, component = null }) {
+    return this._insertApiKey.run({ name, key_hash: keyHash, scope, last_component: component });
   }
 
   getApiKeyByHash(hash) {
@@ -1101,12 +1101,12 @@ export class Store {
   }
 
   /** Changes an active key's scope; its existing tokens follow on their next request. Returns the updated key or null. */
-  setApiKeyScope(name, scope) {
-    return this._setApiKeyScope.run(scope, name).changes ? this.getApiKeyByName(name) : null;
+  setApiKeyScope(name, scope, component = null) {
+    return this._setApiKeyScope.run(scope, component, name).changes ? this.getApiKeyByName(name) : null;
   }
 
-  rotateApiKey(name, keyHash) {
-    return this._rotateApiKeyTx(name, keyHash);
+  rotateApiKey(name, keyHash, component = null) {
+    return this._rotateApiKeyTx(name, keyHash, component);
   }
 
   hardDeleteApiKey(name, { includeAdmin = true } = {}) {

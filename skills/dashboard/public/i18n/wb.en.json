@@ -1094,6 +1094,7 @@
   "wb.settings.keys.delete": "Delete",
   "wb.settings.keys.namePlaceholder": "Name, e.g. office-mac",
   "wb.settings.keys.never": "Never",
+  "wb.settings.keys.component": "Created or modified by component {name}",
   "wb.settings.keys.purge": "Clear revoked ({count})",
   "wb.settings.keys.purgeOk": "Clear",
   "wb.settings.keys.revoke": "Revoke",
