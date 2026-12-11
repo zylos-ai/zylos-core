@@ -24,10 +24,21 @@ async function inputState({ cursorX, readCursorY, capture }) {
   return checkAgyInputState(await capture(), cursorX, cursorY);
 }
 
+function dismissBeforePaste(screen) {
+  const lines = String(screen || '').split('\n').map(line => line.trim()).filter(Boolean);
+  if (/^\? for shortcuts(?:\s|$)/.test(lines.at(-1) ?? '')) lines.pop();
+  const question = lines.at(-2);
+  const options = lines.at(-1) ?? '';
+  return question === "How's the CLI experience so far? Help us improve:" &&
+    /^\[1\] Good\s+\[2\] Fine\s+\[3\] Bad\s+\[0\] Skip$/.test(options)
+    ? 'Escape' : null;
+}
+
 export const input = Object.freeze({
   bracketedPaste: true,
   inputState,
   requireEmptyBeforePaste: true,
   pasteCharThreshold: 800,
   dismissOverlay: usageOverlayKey,
+  dismissBeforePaste,
 });

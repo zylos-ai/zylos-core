@@ -61,6 +61,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     requireEmptyBeforePaste: 'required',
     pasteCharThreshold: 'required',
     dismissOverlay: 'optional',
+    dismissBeforePaste: 'optional', // Recognize a blocking screen with indeterminate input before paste.
   }) }),
   busy: Object.freeze({ required: true, members: Object.freeze({
     source: 'required',

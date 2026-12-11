@@ -21,6 +21,7 @@ function setup(t, options = {}) {
   };
   const controls = new Map();
   const db = { ...f.store,
+    getControlById: id => controls.get(id),
     requeueControl: id => { calls.push(['requeueControl', id]); controls.get(id).status = 'pending'; },
     ackControl: id => { calls.push(['ackControl', id]); controls.get(id).status = 'done'; },
     retryOrFailControl: id => { calls.push(['retryControl', id]); controls.get(id).status = 'pending'; },
@@ -115,6 +116,67 @@ test('non-bypass runtime/session health and require_idle gates requeue without r
     await f.create().deliverConversation(row);
     assert.equal(f.row(row.id).status, 'pending'); assert.equal(f.row(row.id).retry_count, 0); assert(!f.calls.some(c => c[0] === 'paste'));
   });
+});
+
+test('agy dismisses the survey before pasting an eligible continuation', async t => {
+  const fixtureUrl = name => new URL(`../../../../cli/lib/runtime/__tests__/fixtures/agy-feedback-survey/${name}.txt`, import.meta.url);
+  const [survey, restored] = await Promise.all(['survey', 'after-escape'].map(name => fs.readFile(fixtureUrl(name), 'utf8')));
+  for (const scenario of ['resumes', 'busy', 'session unhealthy', 'runtime unhealthy', 'idle too short',
+    'draft', 'no survey', 'usage only', 'still blocked', 'survey reappears during verify']) {
+    await t.test(scenario, async t => {
+      const f = setup(t, { verifyWaitMs: 37, verifyAttempts: 2 });
+      f.target.runtime = 'agy';
+      const row = f.control('Continue', { require_idle: 1, target_binding: {
+        expectedRunId: f.target.runId,
+        expectedSessionId: f.target.runtimeSessionId,
+        tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId },
+      } });
+      let screen = survey;
+      let [x, y] = [15, 39];
+      const showPrompt = value => { screen = value; [x, y] = [2, 37]; };
+      if (scenario === 'busy') f.state.state = 'busy';
+      if (scenario === 'session unhealthy') f.state.health = 'recovering';
+      if (scenario === 'runtime unhealthy') f.deps.readRuntimeHealth = () => ({ health: 'unavailable' });
+      if (scenario === 'idle too short') f.state.idle_seconds = 2;
+      if (scenario === 'draft') showPrompt(restored.replace(/^>$/m, '> draft'));
+      if (scenario === 'no survey') screen = 'A different prompt';
+      if (scenario === 'usage only') screen = 'Settings: Status Config Usage\nEsc to cancel';
+      f.connection.command = async args => String(args.at(-1) === '#{cursor_x}' ? x : y);
+      f.adapter.captureScreen = async () => screen;
+      const sendKeys = f.adapter.sendKeys;
+      let repaintPending = false;
+      f.adapter.sendKeys = async args => {
+        await sendKeys(args);
+        if (args.keys[0] === 'Escape' && scenario !== 'still blocked') repaintPending = true;
+        if (args.keys[0] === 'Enter' && scenario === 'survey reappears during verify') {
+          screen = survey;
+          [x, y] = [15, 39];
+        }
+      };
+      const sleep = f.deps.sleep;
+      f.deps.sleep = async ms => {
+        await sleep(ms);
+        if (repaintPending && ms === 37) {
+          repaintPending = false;
+          showPrompt(restored);
+        }
+      };
+      const result = await f.create().deliverControl(row);
+      const writes = f.calls.filter(([kind]) => kind === 'keys' || kind === 'paste')
+        .map(([kind, args]) => kind === 'keys' ? args.keys[0] : args.text);
+      if (scenario === 'resumes' || scenario === 'survey reappears during verify') {
+        assert.deepEqual(writes, ['Escape', 'Continue', 'Enter']);
+        if (scenario === 'resumes') {
+          assert.equal(result.delivered, true);
+          assert.equal(row.status, 'done');
+        }
+      } else {
+        assert.deepEqual(writes, scenario === 'still blocked' ? ['Escape'] : []);
+        assert.equal(result.blocked, true);
+        assert.equal(row.status, 'pending');
+      }
+    });
+  }
 });
 
 test('paste failure uses atomic failDelivery: second failure is terminal and false has no backoff', async t => {

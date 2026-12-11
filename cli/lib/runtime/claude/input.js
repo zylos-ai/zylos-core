@@ -1,4 +1,5 @@
 import { isIdentityError } from '../tmux-protocol.js';
+import { UNSUPPORTED } from '../contract.js';
 import { promptLineInputState, usageOverlayKey } from '../shared/prompt-input.js';
 
 export function getClaudeInputBoxText(capture) {
@@ -32,4 +33,5 @@ export const input = Object.freeze({
   requireEmptyBeforePaste: false,
   pasteCharThreshold: 800,
   dismissOverlay: usageOverlayKey,
+  dismissBeforePaste: UNSUPPORTED,
 });

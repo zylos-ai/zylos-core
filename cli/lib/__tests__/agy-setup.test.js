@@ -20,7 +20,7 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 test('Antigravity setup merges user settings, hooks, MCP servers and onboarding state', t => {
   const f = fixture(t), files = agyConfigurationPaths(f.home);
   for (const file of Object.values(files)) fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(files.settings, JSON.stringify({ theme: 'dark', statusLine: { stack_with_default: true } }));
+  fs.writeFileSync(files.settings, JSON.stringify({ theme: 'dark', showFeedbackSurvey: true, statusLine: { stack_with_default: true } }));
   fs.writeFileSync(files.hooks, JSON.stringify({ custom: { Stop: [{ command: './keep.sh' }] } }));
   fs.writeFileSync(files.mcp, JSON.stringify({ mcpServers: { custom: { command: 'keep' }, 'zylos-memory': { command: 'node', args: ['memory-mcp-server.js'] } }, custom: true }));
   fs.writeFileSync(files.onboarding, JSON.stringify({ enterpriseOnboardingComplete: false, custom: true }));
@@ -31,6 +31,7 @@ test('Antigravity setup merges user settings, hooks, MCP servers and onboarding 
   assert.equal(read(files.settings).queuedMessages, 'send-immediately');
   assert.equal(read(files.settings).modelProvider, 'gemini');
   assert.equal(read(files.settings).userDataCollectionForceDisabled, true);
+  assert.equal(read(files.settings).showFeedbackSurvey, false);
   assert.equal(read(files.settings).statusLine.stack_with_default, true);
   assert.equal(read(files.settings).statusLine.type, 'command');
   assert.match(read(files.settings).statusLine.command, /context-monitor\.js'$/);
