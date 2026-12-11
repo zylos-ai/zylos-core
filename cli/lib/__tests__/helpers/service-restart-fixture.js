@@ -39,7 +39,7 @@ export function serviceRestartFixture(t, {ecosystem = true, names = ['scheduler'
   fs.writeFileSync(pm2,`#!${process.execPath}
 const fs=require('node:fs');const args=process.argv.slice(2),state=${JSON.stringify(state)};
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
-fs.appendFileSync(${JSON.stringify(environments)},JSON.stringify({args,env:Object.fromEntries(['HOME','ZYLOS_DIR','PM2_HOME','TMPDIR','PATH','SERVICE_SENTINEL','ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP'].filter(key=>Object.hasOwn(process.env,key)).map(key=>[key,process.env[key]]))})+'\\n');
+fs.appendFileSync(${JSON.stringify(environments)},JSON.stringify({args,env:Object.fromEntries(['HOME','ZYLOS_DIR','PM2_HOME','TMPDIR','PATH','SERVICE_SENTINEL','ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_COMPONENT'].filter(key=>Object.hasOwn(process.env,key)).map(key=>[key,process.env[key]]))})+'\\n');
 let records=JSON.parse(fs.readFileSync(state));
 if(args[0]==='jlist'){
  if(fs.existsSync(${JSON.stringify(listLimit)})&&fs.readFileSync(${JSON.stringify(calls)},'utf8').trim().split('\\n').map(JSON.parse).filter(args=>args[0]==='jlist').length>Number(fs.readFileSync(${JSON.stringify(listLimit)}))){console.error('list unavailable');process.exit(1);}

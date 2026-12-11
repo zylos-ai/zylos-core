@@ -6,7 +6,7 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
  */
 
 import { componentNodeCommand, componentSandboxSelected } from './sandbox/component-command.js';
-import { componentPm2Environment, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath } from './pm2.js';
+import { componentEcosystemServices, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath, hostComponentPm2Environment } from './pm2.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -448,21 +448,25 @@ function startComponentService(ctx, service, deps = {}) {
   const exec = deps.execSync ?? execSync;
   const exists = deps.existsSync ?? fs.existsSync;
   const { deletePm2Process, restartFromEcosystem } = createPm2Helpers({ exec, exists });
-  if (sandboxed) {
+  // The Core ecosystem gives host component apps their ZYLOS_COMPONENT identity.
+  if (sandboxed || componentEcosystemServices(coreEcosystem, ctx.component).includes(serviceName)) {
     restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
   } else if (exists(componentEcosystem)) {
     restartFromEcosystem([serviceName], {
-      ecosystemPath: componentEcosystem, replace: true, env: componentPm2Environment(),
+      ecosystemPath: componentEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (filteredComponentServices(coreEcosystem).includes(serviceName)) {
-    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+    // A Core ecosystem that predates the injection: the app does not set the identity itself.
+    restartFromEcosystem([serviceName], {
+      ecosystemPath: coreEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+    });
   } else if (service?.entry) {
     const script = path.resolve(ctx.skillDir, service.entry);
     if (!exists(script)) throw new Error('Component service entry not found');
     deletePm2Process(serviceName);
     const execFile = deps.execFileSync ?? execFileSync;
     execFile('pm2', ['start', script, '--name', serviceName], {
-      stdio: 'pipe', env: componentPm2Environment(), cwd: ctx.skillDir,
+      stdio: 'pipe', env: hostComponentPm2Environment(ctx.component), cwd: ctx.skillDir,
     });
   } else {
     // Older service declarations lack an entry and rely on a saved PM2 definition.

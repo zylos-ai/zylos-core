@@ -51,9 +51,9 @@ for (const entry of ['stop', 'stopObserved']) {
 // Run for maintenance restart env changes; unrelated upgrade paths can skip.
 // Fixture reads HOME/ZYLOS_DIR/PM2_HOME/TMPDIR/private PATH before launch; no
 // native daemon, tmux, database or network, and teardown restores/removes paths.
-test('maintenance service restarts omit session identity and retain unrelated environment', t => {
+test('maintenance service restarts omit session and component identity and retain unrelated environment', t => {
   const f = serviceRestartFixture(t); f.custom();
-  const injected = { ZYLOS_RUN_ID: 'caller-run', ZYLOS_SESSION_GROUP: 'chat:caller', SERVICE_SENTINEL: 'preserved' };
+  const injected = { ZYLOS_RUN_ID: 'caller-run', ZYLOS_SESSION_GROUP: 'chat:caller', ZYLOS_COMPONENT: 'caller', SERVICE_SENTINEL: 'preserved' };
   const previous = Object.fromEntries(Object.keys(injected).map(key => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -70,6 +70,7 @@ test('maintenance service restarts omit session identity and retain unrelated en
   for (const row of children) {
     assert.equal(Object.hasOwn(row.env, 'ZYLOS_RUN_ID'), false);
     assert.equal(Object.hasOwn(row.env, 'ZYLOS_SESSION_GROUP'), false);
+    assert.equal(Object.hasOwn(row.env, 'ZYLOS_COMPONENT'), false);
     assert.equal(row.env.SERVICE_SENTINEL, 'preserved');
     for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'PATH']) assert.equal(row.env[key], f.env[key]);
   }

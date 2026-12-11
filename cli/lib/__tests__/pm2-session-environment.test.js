@@ -9,14 +9,14 @@ import { execFileSync } from 'node:child_process';
 // install. Run for startup environment changes; unrelated UI can skip. No live
 // daemon, database, tmux or network; child validates paths before product import.
 // The bounded child and all PM2 stand-ins exit before fixture teardown.
-for (const mode of ['ecosystem', 'fallback', 'init']) test(`${mode} service startup omits session identity in PM2 children`, { timeout: 15000 }, t => {
+for (const mode of ['ecosystem', 'fallback', 'init']) test(`${mode} service startup omits session and component identity in PM2 children`, { timeout: 15000 }, t => {
   const root = fs.mkdtempSync('/tmp/pm2-start-');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin'), capture = path.join(root, 'captured.jsonl');
   const env = { ...process.env, HOME: path.join(root, 'home'), ZYLOS_DIR: path.join(root, 'zylos'),
     PM2_HOME: path.join(root, 'pm2'), TMPDIR: path.join(root, 'tmp'), TMUX_TMPDIR: path.join(root, 'tmp'),
     PATH: bin, PM2_TEST_CAPTURE: capture, PM2_TEST_ROOT: root, SERVICE_SENTINEL: 'preserved',
-    ZYLOS_RUN_ID: 'caller-run', ZYLOS_SESSION_GROUP: 'chat:caller' };
+    ZYLOS_RUN_ID: 'caller-run', ZYLOS_SESSION_GROUP: 'chat:caller', ZYLOS_COMPONENT: 'caller' };
   if (mode === 'fallback') env.PM2_TEST_FAIL_FIRST_START = path.join(root, 'first-start');
   for (const dir of [bin, env.HOME, env.ZYLOS_DIR, env.PM2_HOME, env.TMPDIR]) fs.mkdirSync(dir, { recursive: true });
   const fixture = fileURLToPath(new URL('../../../test/fixtures/capture-pm2-environment.js', import.meta.url));
@@ -30,6 +30,7 @@ for (const mode of ['ecosystem', 'fallback', 'init']) test(`${mode} service star
   for (const row of starts) {
     assert.equal(Object.hasOwn(row.env, 'ZYLOS_RUN_ID'), false);
     assert.equal(Object.hasOwn(row.env, 'ZYLOS_SESSION_GROUP'), false);
+    assert.equal(Object.hasOwn(row.env, 'ZYLOS_COMPONENT'), false);
     for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'PATH', 'SERVICE_SENTINEL']) assert.equal(row.env[key], env[key]);
   }
 });
