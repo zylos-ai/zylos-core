@@ -233,7 +233,7 @@ test('a running PM2 service exits through both runners and releases its record',
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, 'components/sample'), { recursive: true });
   const { profile } = previewComponentProfile(root, 'sample', component);
-  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }));
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
 
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
