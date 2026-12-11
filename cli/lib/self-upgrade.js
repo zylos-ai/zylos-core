@@ -1060,6 +1060,10 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
       return (deps.rotateSession || (()=>execFileSync(process.execPath,[script],{encoding:'utf8',stdio:'pipe',env:{...process.env,ZYLOS_DIR:root}})))();
     });
     await run(7,'verify_publication_for_services',()=> (deps.verifyPublicationForServices || verifyPublicationForServices)(ctx));
+    await run(7,'repair_component_profiles',async()=>{
+      const repair = deps.repairComponentProfiles || (await import('./sandbox/profile-upgrade.js')).repairComponentProfiles;
+      return repair(root);
+    });
     // Dashboard availability is independent of Core publication.
     const coreCtx={...ctx,servicesWereRunning:(ctx.servicesWereRunning || []).filter(name=>!['zylos-dashboard','web-console'].includes(name)),
       dashboardWasRunning:ctx.servicesWereRunning?.includes('zylos-dashboard')};
