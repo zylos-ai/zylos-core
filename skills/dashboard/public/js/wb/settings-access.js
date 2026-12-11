@@ -46,7 +46,7 @@ export function renderKeyTable(root, keys = [], { document = root.ownerDocument,
     row.dataset.search = key.name;
     const name = element(document, 'td'), label = element(document, 'b', key.name); label.title = key.name; name.append(label);
     if (key.last_component) {
-      name.append(element(document, 'div', t('wb.settings.keys.component', { name: key.last_component }), 'api-key-perm-summary'));
+      name.append(element(document, 'div', t('wb.settings.keys.component', { name: key.last_component }), 'api-key-component-attribution'));
     }
     const scope = scopeCell(document, key.scope, t);
     const state = element(document, 'td');

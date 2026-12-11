@@ -1579,6 +1579,15 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-scope-b.custom { border-color: var(--wb-accent-line); color: var(--text); }
 /* A custom key: badge, then its permissions on a second line, shortened by the table code when long. */
 .api-key-perm-summary { max-width: 18em; margin-top: 3px; color: var(--text-muted); font-size: var(--fs-caption); line-height: var(--lh-body); }
+.api-key-component-attribution {
+  max-width: 18em;
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-body);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* Custom permissions: one block per asset, wrapping into columns as the card allows. */
 .api-key-perms { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); align-items: start; gap: 10px 16px; margin-top: 10px; }
 .api-key-perms[hidden] { display: none; }
