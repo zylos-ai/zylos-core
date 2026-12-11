@@ -1,9 +1,10 @@
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
-import { previewComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
+import { previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
@@ -75,24 +76,23 @@ export async function updateSandboxProfile(root, name, changes, {
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     await ensurePrivateDirectory(path.join(root, dir));
   }
-  let existing;
-  let defaults;
-  try { existing = await loadPolicy(root, name); }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    const installed = await readJson(path.join(root, '.zylos/components.json'), {});
-    if (!Object.hasOwn(installed, name)) throw new Error('Component is not installed');
-    const { skillDir } = installed[name] ?? {};
-    defaults = previewComponentProfile(root, name, skillDir || path.join(root, '.claude/skills', name)).profile;
-  }
-
-  const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name });
-  const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
-  const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));
   const capability = detectConfigLockCapability();
   if (!capability) throw new Error('Sandbox profile write lock is unavailable');
   withComponentAdmission(root, name, () => {
     assertComponentAdmission(root, name);
+    let existing;
+    let defaults;
+    try { existing = readComponentProfile(root, name); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8'));
+      if (!Object.hasOwn(installed, name)) throw new Error('Component is not installed');
+      const { skillDir } = installed[name] ?? {};
+      defaults = previewComponentProfile(root, name, skillDir || path.join(root, '.claude/skills', name)).profile;
+    }
+    const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name });
+    const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
+    const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));
     updateConfigWithLock({
       configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
     }, { capability });

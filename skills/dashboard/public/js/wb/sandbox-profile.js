@@ -108,13 +108,29 @@ function bool(value, field) {
   if (typeof value !== 'boolean') throw new ProfileError(field);
 }
 
-function dashboardGrant(grant, field) {
+function dashboardGrant(grant, field, { name, removed } = {}) {
   shape(grant, field, ['action', 'scope'], ['scope']);
+  if (!validAction(grant.action)) throw new ProfileError(`${field}.action`);
   const known = dashboardApiAction(grant.action);
-  if (!known) throw new ProfileError(`${field}.action`, 'forbidden_dashboard_api');
+  if (!known) {
+    if (removed) {
+      if (Object.hasOwn(grant, 'scope')) {
+        shape(grant.scope, `${field}.scope`, ['channel']);
+        if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+      }
+      return 'unknown action';
+    }
+    throw new ProfileError(`${field}.action`, 'forbidden_dashboard_api');
+  }
   if (known.scoped) {
-    shape(grant.scope, `${field}.scope`, ['channel']);
+    if (removed && !Object.hasOwn(grant, 'scope')) return 'missing channel scope';
+    shape(grant.scope, `${field}.scope`, ['channel'], removed ? ['channel'] : []);
+    if (removed && !Object.hasOwn(grant.scope, 'channel')) return 'missing channel scope';
     if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+    if (name !== undefined && grant.scope.channel !== name) {
+      if (removed) return 'different channel scope';
+      throw new ProfileError(`${field}.scope.channel`);
+    }
   } else if (Object.hasOwn(grant, 'scope')) {
     throw new ProfileError(`${field}.scope`);
   }
@@ -127,6 +143,15 @@ function dashboardGrant(grant, field) {
  * Returns the profile with autoUpgrade defaulted to false.
  */
 export function validateProfile(profile, { name } = {}) {
+  return checkProfile(profile, name);
+}
+
+export function repairDashboardGrants(profile, { name } = {}) {
+  const removed = [];
+  return { profile: checkProfile(profile, name, removed), removed };
+}
+
+function checkProfile(profile, name, removed) {
   shape(profile, 'profile', PROFILE_FIELDS, ['autoUpgrade']);
   if (profile.schemaVersion !== 1) throw new ProfileError('schemaVersion');
   if (profile.kind !== 'component') throw new ProfileError('kind');
@@ -143,11 +168,20 @@ export function validateProfile(profile, { name } = {}) {
   list(profile.network.allowDomains, 'network.allowDomains', validDomain);
 
   if (!Array.isArray(profile.dashboardApi) || profile.dashboardApi.length > MAX_LIST) throw new ProfileError('dashboardApi');
-  profile.dashboardApi.forEach((grant, index) => dashboardGrant(grant, `dashboardApi[${index}]`));
-  const keys = profile.dashboardApi.map(grantKey);
-  if (new Set(keys).size !== keys.length) throw new ProfileError('dashboardApi', 'duplicate_entry');
-  if (profile.dashboardApi.some(grant => grant.action === 'stream.read') &&
-      !profile.dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
+  const keys = new Set();
+  const dashboardApi = profile.dashboardApi.filter((grant, index) => {
+    const reason = dashboardGrant(grant, `dashboardApi[${index}]`, { name: profile.name, removed });
+    const key = grantKey(grant);
+    if (reason || keys.has(key)) {
+      if (!removed) throw new ProfileError('dashboardApi', 'duplicate_entry');
+      removed.push({ index, action: grant.action, reason: reason || 'duplicate grant' });
+      return false;
+    }
+    keys.add(key);
+    return true;
+  });
+  if (dashboardApi.some(grant => grant.action === 'stream.read') &&
+      !dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
     throw new ProfileError('dashboardApi', 'stream_requires_read');
   }
 
@@ -160,7 +194,7 @@ export function validateProfile(profile, { name } = {}) {
   list(profile.publicWeb.routes, 'publicWeb.routes', value => value === '/' || isNormalizedPath(value));
   shape(profile.hooks, 'hooks', ['approved']);
   list(profile.hooks.approved, 'hooks.approved', validAction);
-  return { ...profile, autoUpgrade: profile.autoUpgrade ?? false };
+  return { ...profile, dashboardApi, autoUpgrade: profile.autoUpgrade ?? false };
 }
 
 /** The profile a component gets before the owner changes anything: off, nothing extra, instance.read, and sending to its own channel. */
@@ -212,9 +246,10 @@ export function requestedGrants(sandbox, name) {
     let grant = { action: raw.action };
     if (known.scoped) {
       const channel = raw.scope === 'own_channel' ? name : raw.scope?.channel;
-      if (!validIdentifier(channel)) continue;
       grant = { action: raw.action, scope: { channel } };
     }
+    try { dashboardGrant(grant, 'sandbox.dashboardApi', { name }); }
+    catch { continue; }
     if (!out.dashboardApi.some(item => grantKey(item) === grantKey(grant))) out.dashboardApi.push(grant);
   }
   return out;
