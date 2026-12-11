@@ -172,10 +172,12 @@ channel component:
 
 - A component that declares `c4_capabilities.attachments` receives one message:
   the text plus the file list. C4 records it once, as the text followed by one
-  `[ATTACHED: <original path>]` line per file.
+  `[ATTACHED: <path as given to --attach>]` line per file.
 - Any other component receives the text first and then one `[MEDIA:<type>]<path>`
   message per file, each recorded on its own. Every part passes the channel's
-  checks before the first is sent. If a part fails, the rest are not sent and
+  checks before the first is sent; the channel's BeforeSend hook may rewrite
+  the text but may only pass or abort a file's message (a rewrite fails
+  `HOOK_INVALID_OUTPUT`). If a part fails, the rest are not sent and
   the command fails `SEND_FAILED`, naming what was sent, what failed and what
   was not sent. Do not resend the parts already sent.
 
@@ -215,9 +217,10 @@ codes are `MEDIA_SOURCE_FORBIDDEN` (outside the directories, or a credential),
 A sandboxed component cannot see host paths. Core copies the file to
 `~/zylos/components/<component>/.c4-outbound/<id>/<file name>` and the
 component receives `/zylos/data/.c4-outbound/<id>/<file name>`; the C4 record
-keeps the original path. Copies are removed after one hour; if a send stops
-early, copies for the parts not sent are removed at once. A component without
-a sandbox receives the original path. Core sets no size limit; each channel
+keeps the path as given. Copies are removed after one hour. Copies of a send
+that is refused or never starts, and of any part whose sender fails or that is
+not sent, are removed at once. A component without a sandbox receives the
+checked file's path with links resolved. Core sets no size limit; each channel
 applies its own.
 
 Only this host command checks and copies attachments. A sandboxed component's

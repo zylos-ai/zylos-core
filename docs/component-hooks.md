@@ -41,7 +41,12 @@ message per file. `c4_capabilities` must be a mapping, `attachments` must be a
 boolean, and `attachments: true` requires `delivery: stdin`; otherwise a send
 with `--attach` fails `CHANNEL_CAPABILITY_INVALID` before anything is recorded.
 Unknown keys under `c4_capabilities` are ignored. BeforeSend sees only the text
-of such a message, never the attachment list. Component documentation should
+of such a message, never the attachment list, and its rewrite of that text must
+not open `[MEDIA:` (`MEDIA_FORMAT_INVALID`). For a channel without the
+declaration, BeforeSend runs on the text and on each file's `[MEDIA:]` message
+before anything is sent. It may rewrite the text, subject to the same rule, but
+may only pass or abort a file's message: any rewrite fails `HOOK_INVALID_OUTPUT`
+and nothing is sent or recorded. Component documentation should
 tell agents to send files as comm-bridge describes and not show `--attach`
 itself, because an older Core would send the flag as text.
 

@@ -48,8 +48,9 @@ export async function sendWithAttachments(request, body, sources, { api, skillsD
       if (/[\r\n]/.test(source)) throw sendError('INVALID_ARGS', 'An --attach path cannot contain a line break. Nothing was sent or recorded.');
       const opened = await openMediaSource(source, roots);
       files.push(opened);
-      if (/[\r\n]/.test(opened.path)) throw sendError('INVALID_ARGS', 'An --attach path cannot contain a line break. Nothing was sent or recorded.');
-      Object.assign(opened, { kind: await detectMediaKind(opened.handle), name: path.basename(opened.path) });
+      // `source` is what the caller passed and what the audit records; `opened.path` is the
+      // resolved file that was checked and is what an unsandboxed component receives.
+      Object.assign(opened, { source, kind: await detectMediaKind(opened.handle), name: path.basename(source) });
     }
     const options = { api, env, spawnSender, root, channel, stage, files, mediaTmpRoot, now };
     return native ? await sendNative(target, body, options) : await sendSplit(target, body, options);
@@ -63,44 +64,59 @@ async function sendNative(target, body, { api, env, spawnSender, root, channel, 
   // A hook may rewrite the text; the files still travel only as attachments.
   if (opensOutboundMedia(content)) throw mixed();
   const staged = [];
+  // Copies are kept only once the component has taken the message; any earlier
+  // failure, or a failed sender, removes them at once instead of after an hour.
   try {
     for (const file of files) {
       staged.push(stage ? await stageOutboundFile(file.handle, { root, component: channel, name: file.name, now }) : null);
     }
+    target.checkAdmission();
+    const attachments = files.map((file, i) => ({ kind: file.kind, path: staged[i]?.path ?? file.path, name: file.name }));
+    const recorded = [content, ...files.map(file => attachedLine(file.source))].filter(Boolean).join('\n');
+    return await deliverExternal(target, recorded, content, { api, env, spawnSender, attachments });
   } catch (error) {
     for (const copy of staged) if (copy) removeStagedCopy(root, channel, copy.id);
     throw error;
   }
-  target.checkAdmission();
-  const attachments = files.map((file, i) => ({ kind: file.kind, path: staged[i]?.path ?? file.path, name: file.name }));
-  const recorded = [content, ...files.map(file => attachedLine(file.path))].filter(Boolean).join('\n');
-  return deliverExternal(target, recorded, content, { api, env, spawnSender, attachments });
 }
 
 async function sendSplit(target, body, { api, env, spawnSender, root, channel, stage, files, mediaTmpRoot, now }) {
   const parts = [
     ...(body ? [{ label: 'the text', content: body }] : []),
-    ...files.map(file => ({ label: file.name, content: `[MEDIA:${file.kind}]${file.path}` })),
+    ...files.map(file => ({ label: file.name, file: true, content: `[MEDIA:${file.kind}]${file.source}` })),
   ];
   // Every part passes its hook and its own check before the first one is sent.
-  for (const part of parts) part.content = await target.applyHook(part.content);
+  // A hook may rewrite the text but not turn it into an attachment line, and
+  // may only pass or abort a file part: a rewritten file part would no longer
+  // deliver the file the caller named.
+  for (const part of parts) {
+    const content = await target.applyHook(part.content);
+    if (part.file && content !== part.content) {
+      throw sendError('HOOK_INVALID_OUTPUT', `The BeforeSend hook rewrote the part that sends ${part.label}. ` +
+        'A hook can pass or abort an --attach file but not rewrite it. Nothing was sent or recorded.');
+    }
+    if (!part.file && opensOutboundMedia(content)) throw mixed();
+    part.content = content;
+  }
+  const unsent = from => { for (const part of parts.slice(from)) if (part.stageId) removeStagedCopy(root, channel, part.stageId); };
   try {
     for (const part of parts) {
       const copy = await prepareOutboundMediaCopy(part.content, { root, component: channel, stage, tmpRoot: mediaTmpRoot, now });
       part.delivered = copy.message;
       part.stageId = copy.stageId;
     }
+    target.checkAdmission();
   } catch (error) {
-    for (const part of parts) if (part.stageId) removeStagedCopy(root, channel, part.stageId);
+    unsent(0);
     throw error;
   }
-  target.checkAdmission();
   let record;
   for (const [index, part] of parts.entries()) {
     try {
       record = await deliverExternal(target, part.content, part.delivered, { api, env, spawnSender });
     } catch (error) {
-      for (const rest of parts.slice(index + 1)) if (rest.stageId) removeStagedCopy(root, channel, rest.stageId);
+      // The failed part's sender has exited, so its copy goes with the unsent ones.
+      unsent(index);
       if (parts.length === 1) throw error;
       const list = items => (items.length ? items.map(item => item.label).join(', ') : 'none');
       throw Object.assign(sendError('SEND_FAILED',

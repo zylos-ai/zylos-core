@@ -790,17 +790,30 @@ function sqliteId(value) {
 }
 export const MAX_DELIVERY_ATTACHMENTS = 10;
 const deliveryAttachment = value => keys(value, ['kind', 'path', 'name']) && ['image', 'file'].includes(value.kind)
-  && string(value.path, 1) && string(value.name, 1);
-const ATTACHED_LINE = /^\[ATTACHED: [^\r\n]+\]$/;
-/** The stored row of a message sent with attachments: the body, then one `[ATTACHED: <host path>]` line per file. */
+  && string(value.path, 1) && value.path.startsWith('/') && string(value.name, 1);
+const ATTACHED_LINE = /^\[ATTACHED: (\/[^\r\n]*)\]$/;
+const STAGED_PATH = /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/([^/]+)$/;
+/**
+ * The stored row of a message sent with attachments: the body, then one
+ * `[ATTACHED: <host path>]` line per file, in packet order. Each attachment's
+ * name is the last segment of its audited path (so it never holds `/`), and a
+ * staged copy keeps that name. This ties the packet to its row; it cannot
+ * prove what an unstaged path holds, so a consumer opens and checks the file
+ * itself before using it.
+ */
 function deliveredContent(packet, row) {
   if (!own(packet, 'attachments')) return packet.content === row.content;
   if (typeof row.content !== 'string') return false;
   const lines = row.content.split('\n');
   const count = packet.attachments.length;
+  if (lines.length < count) return false;
   const attached = lines.slice(lines.length - count);
-  return lines.length >= count && attached.every(line => ATTACHED_LINE.test(line))
-    && row.content === (packet.content ? `${packet.content}\n` : '') + attached.join('\n');
+  return attached.every((line, i) => {
+    const audited = ATTACHED_LINE.exec(line)?.[1];
+    const { name, path } = packet.attachments[i];
+    const staged = STAGED_PATH.exec(path);
+    return audited !== undefined && audited.slice(audited.lastIndexOf('/') + 1) === name && (!staged || staged[1] === name);
+  }) && row.content === (packet.content ? `${packet.content}\n` : '') + attached.join('\n');
 }
 export function validateDeliveryPacket(packet, row) {
   return keys(packet, ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content'], ['attachments'])

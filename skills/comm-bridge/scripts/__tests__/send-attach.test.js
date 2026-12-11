@@ -232,29 +232,107 @@ test('split sending runs every part through the hook before the first part is se
   assert.deepEqual(stagedCopies(f.outbound), []);
 });
 
-test('a part rewritten by its hook is checked again as it will be sent', async t => {
+test('in split sending a hook may rewrite only the text, and never into an attachment line', async t => {
+  // The text may change and is sent as rewritten.
+  const reworded = setup(t, { hook: content => (content === 'text'
+    ? { version: 1, decision: 'rewrite', content: 'reworded' } : { version: 1, decision: 'continue' }) });
+  const kept = write(path.join(reworded.workspace, 'a.pdf'));
+  await reworded.send('text', [kept]);
+  assert.deepEqual(reworded.records(), ['reworded', `[MEDIA:file]${kept}`]);
+  // Text turned into an attachment line would send a file nobody passed with --attach.
   let secret;
-  const f = setup(t, { hook: content => (content === 'text'
+  const smuggled = setup(t, { hook: content => (content === 'text'
     ? { version: 1, decision: 'rewrite', content: `[MEDIA:file]${secret}` } : { version: 1, decision: 'continue' }) });
-  secret = write(path.join(f.workspace, '.env'));
-  await assert.rejects(f.send('text', [write(path.join(f.workspace, 'a.pdf'))]), { code: 'MEDIA_SOURCE_FORBIDDEN' });
-  assert.deepEqual(f.records(), []);
-  assert.equal(f.spawns.length, 0);
+  secret = write(path.join(smuggled.workspace, 'other.pdf'));
+  await assert.rejects(smuggled.send('text', [write(path.join(smuggled.workspace, 'a.pdf'))]), { code: 'MEDIA_FORMAT_INVALID' });
+  assert.deepEqual(smuggled.records(), []);
+  assert.equal(smuggled.spawns.length, 0);
+  // A file part rewritten to text, or to another file, would not deliver the file the caller named.
+  for (const rewrite of [() => 'just text', other => `[MEDIA:file]${other}`]) {
+    let other;
+    const f = setup(t, { sandbox: true, hook: content => (content.startsWith('[MEDIA:')
+      ? { version: 1, decision: 'rewrite', content: rewrite(other) } : { version: 1, decision: 'continue' }) });
+    other = write(path.join(f.workspace, 'other.pdf'));
+    await assert.rejects(f.send('text', [write(path.join(f.workspace, 'a.pdf'))]), error => {
+      assert.equal(error.code, 'HOOK_INVALID_OUTPUT');
+      assert.match(error.message, /rewrote the part that sends a\.pdf/);
+      return true;
+    });
+    assert.deepEqual(f.records(), []);
+    assert.equal(f.spawns.length, 0);
+    assert.deepEqual(stagedCopies(f.outbound), []);
+  }
+});
+
+test('the audit keeps the path the caller passed; the component gets the checked file', async t => {
+  for (const native of [false, true]) {
+    for (const sandbox of [false, true]) {
+      const f = setup(t, { native, sandbox });
+      const real = write(path.join(f.workspace, 'real.pdf'), 'real');
+      const alias = path.join(f.workspace, 'alias.pdf');
+      fs.symlinkSync(real, alias);
+      await f.send('', [alias]);
+      const label = JSON.stringify({ native, sandbox });
+      if (native) {
+        const packet = JSON.parse(f.spawns[0].stdin);
+        assert.deepEqual(f.records(), [`[ATTACHED: ${alias}]`], label);
+        assert.equal(packet.attachments[0].name, 'alias.pdf', label);
+        if (sandbox) assert.match(packet.attachments[0].path, /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/alias\.pdf$/, label);
+        else assert.equal(packet.attachments[0].path, real, label);
+        assert.equal(validateDeliveryPacket(packet, f.rows()[0]), true, label);
+      } else {
+        assert.deepEqual(f.records(), [`[MEDIA:file]${alias}`], label);
+      }
+    }
+  }
+});
+
+test('copies made for a send that never starts, or whose sender fails, are removed at once', async t => {
+  for (const native of [false, true]) {
+    // An upgrade that starts after staging blocks the send before anything is recorded.
+    const f = setup(t, { native, sandbox: true });
+    const files = ['a.pdf', 'b.pdf'].map(name => write(path.join(f.workspace, name)));
+    const open = fs.promises.open;
+    t.mock.method(fs.promises, 'open', async (file, flags, ...rest) => {
+      const handle = await open(file, flags, ...rest);
+      if (flags & fs.constants.O_EXCL && String(file).endsWith('/b.pdf')) {
+        write(path.join(f.root, 'sandbox/upgrades/demo.json'), '{}');
+      }
+      return handle;
+    });
+    await assert.rejects(f.send('text', files), error => /UPGRADE/.test(error.code), native ? 'native' : 'split');
+    t.mock.restoreAll();
+    assert.deepEqual(stagedCopies(f.outbound), [], native ? 'native' : 'split');
+    assert.deepEqual(f.records(), []);
+    assert.equal(f.spawns.length, 0);
+  }
+  // A native sender that fails has exited; its copies are not kept for an hour.
+  const failed = setup(t, { native: true, sandbox: true, failAt: 1 });
+  await assert.rejects(failed.send('text', [write(path.join(failed.workspace, 'a.pdf'))]), { code: 'SEND_FAILED' });
+  assert.equal(failed.spawns.length, 1);
+  assert.deepEqual(stagedCopies(failed.outbound), []);
+  // A native sender that succeeds keeps its copies until they expire.
+  const sent = setup(t, { native: true, sandbox: true });
+  await sent.send('text', [write(path.join(sent.workspace, 'a.pdf'))]);
+  assert.equal(stagedCopies(sent.outbound).length, 1);
 });
 
 test('split sending stops at the first failed part and says what was and was not sent', async t => {
-  const f = setup(t, { sandbox: true, failAt: 2 });
+  const f = setup(t, { sandbox: true, failAt: 3 });
   const files = ['a.png', 'b.pdf', 'c.pdf'].map(name => write(path.join(f.workspace, name), name === 'a.png' ? PNG : name));
   await assert.rejects(f.send('text', files), error => {
     assert.equal(error.code, 'SEND_FAILED');
-    assert.match(error.message, /Stopped at part 2 of 4/);
-    assert.match(error.message, /Sent: the text\. Failed: a\.png\. Not sent: b\.pdf, c\.pdf\. Do not resend/);
+    assert.match(error.message, /Stopped at part 3 of 4/);
+    assert.match(error.message, /Sent: the text, a\.png\. Failed: b\.pdf\. Not sent: c\.pdf\. Do not resend/);
     return true;
   });
-  assert.equal(f.spawns.length, 2);
-  assert.deepEqual(f.rows().map(row => row.status), ['delivered', 'failed']);
-  // Only the copy handed to the failed sender remains, until it expires.
-  assert.equal(stagedCopies(f.outbound).length, 1);
+  assert.equal(f.spawns.length, 3);
+  assert.deepEqual(f.rows().map(row => row.status), ['delivered', 'delivered', 'failed']);
+  // The sent file (a.png) keeps its copy until it expires; the failed and unsent
+  // parts' copies are gone at once. The text part never had a copy.
+  const kept = stagedCopies(f.outbound);
+  assert.equal(kept.length, 1);
+  assert.deepEqual(fs.readdirSync(path.join(f.outbound, kept[0])), ['a.png']);
 });
 
 test('Dashboard is refused until it takes --attach, and the address checks still apply', async t => {
@@ -281,6 +359,20 @@ test('a delivery packet with attachments matches only its own stored row', () =>
     Array.from({ length: 11 }, () => attachments[0]), 'a.pdf']) {
     assert.equal(validateDeliveryPacket({ ...base, attachments: bad }, row), false, JSON.stringify(bad));
   }
+  // Each attachment matches its own audit line, in order, by file name.
+  const two = { ...row, content: 'hi\n[ATTACHED: /w/a.pdf]\n[ATTACHED: /w/b.png]' };
+  const a = attachments[0];
+  const b = { kind: 'image', path: '/w/b.png', name: 'b.png' };
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [a, b] }, two), true);
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [b, a] }, two), false);
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [{ ...a, name: 'b.pdf' }] }, row), false);
+  const staged = name => ({ ...a, path: `/zylos/data/.c4-outbound/${'0'.repeat(32)}/${name}` });
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [staged('a.pdf')] }, row), true);
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [staged('other.pdf')] }, row), false);
+  for (const bad of [{ ...a, path: 'relative/a.pdf' }, { ...a, name: 'w/a.pdf' }]) {
+    assert.equal(validateDeliveryPacket({ ...base, attachments: [bad] }, row), false, JSON.stringify(bad));
+  }
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [a] }, { ...row, content: 'hi\n[ATTACHED: a.pdf]' }), false);
   const many = n => [{ ...base, attachments: Array.from({ length: n }, () => attachments[0]) },
     { ...row, content: ['hi', ...Array.from({ length: n }, () => '[ATTACHED: /w/a.pdf]')].join('\n') }];
   assert.equal(validateDeliveryPacket(...many(10)), true);
