@@ -235,6 +235,19 @@ Endpoints containing NUL or more than 131071 UTF-8 bytes return
 the audit and return `COMPONENT_SPAWN_FAILED`; a nonzero component exit returns
 `SEND_FAILED`, with external delivery unconfirmed. The command does not retry.
 
+## Host Components
+
+A host component's process carries its name in `ZYLOS_COMPONENT`. Before any
+other step, including `internal`, `void` and absorbed replies, c4-send resolves
+that name. A name that is not an installed host component fails
+`COMPONENT_IDENTITY_INVALID` before audit or dispatch; a broken sandbox profile
+does not block sending. As in the sandbox gateway, a component may send only
+through its own channel. For now a send anywhere else is still delivered, but
+c4-send prints `CROSS_CHANNEL_FORBIDDEN (not enforced)` on stderr and appends the
+component, kind and channel (no endpoint or content) to
+`~/zylos/activity-monitor/cross-channel-sends.log`. Calls without
+`ZYLOS_COMPONENT` (the Agent, Core services, the owner) are unchanged.
+
 ## The `void` Channel (internal-only messages)
 
 `void` is a virtual channel for internal memos (e.g. session handoffs). Messages sent to it are recorded in c4.db like any other conversation row — so session-start context injection and memory dreaming pick them up — but they are **never dispatched** to any channel send script, and display surfaces (Dashboard, etc.) never show them. The endpoint carries the purpose/topic and is **mandatory**:

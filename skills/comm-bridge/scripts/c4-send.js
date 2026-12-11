@@ -6,6 +6,7 @@ import { parsesOutboundMedia, readAbsorbedReply, recordVoid, sendExternal } from
 import { sendInternal } from './c4-send-internal.js';
 import { sendWithAttachments } from './c4-send-attach.js';
 import { opensOutboundMedia } from './c4-outbound-media.js';
+import { checkHostComponentSend } from './c4-send-host-check.js';
 
 async function readStdin() {
   process.stdin.setEncoding('utf8');
@@ -27,6 +28,8 @@ async function main() {
     }
   };
   try {
+    // Before every branch, so internal, void and absorbed replies are checked too.
+    await checkHostComponentSend(args, { isTTY: !!process.stdin.isTTY });
     if (internal) {
       if (args.includes('--attach')) throw sendError('INVALID_ARGS', 'The internal channel does not take --attach');
       console.log(await sendInternal(args, readStdin));
