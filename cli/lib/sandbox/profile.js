@@ -70,9 +70,13 @@ const profileShape = object({
 const covers = (parent, child) => child === parent || child.startsWith(parent + '/');
 const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
+// The sandbox control plane, and the host components' sockets that trust the caller's own word for its name.
+const UNMOUNTABLE = ['sandbox', 'sock'];
+
 export function validateMountPath(file, { root } = {}) {
-  const controlPlane = root && path.resolve(root, 'sandbox');
-  if (!normalized(file) || (controlPlane && overlaps(controlPlane, file))) invalid('mount path ' + file);
+  if (!normalized(file) || (root && UNMOUNTABLE.some(dir => overlaps(path.resolve(root, dir), file)))) {
+    invalid('mount path ' + file);
+  }
 }
 
 export function validateComponentProfile(profile, { root, name = profile?.name } = {}) {

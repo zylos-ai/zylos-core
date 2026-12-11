@@ -85,7 +85,7 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
         throw new Error('Writable hook mount overlaps component source: ' + mount);
       }
       // Preserve the runner's mounts and keep host kernel filesystems outside
-      // the sandbox. Profile validation itself only reserves the control plane.
+      // the sandbox. Profile validation itself only reserves the control plane and the host component sockets.
       const runtimePaths = ['/zylos', '/proc', '/sys', '/dev', '/tmp', '/home/component',
         '/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ssl/certs'];
       if (runtimePaths.some(file => mount === file || mount.startsWith(file + '/') || file.startsWith(mount + '/'))) {

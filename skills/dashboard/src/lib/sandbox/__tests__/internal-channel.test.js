@@ -7,8 +7,8 @@ import test from 'node:test';
 import { DASHBOARD_API_FORBIDDEN, SANDBOX_ORIGIN_METRICS } from '../../../../public/js/wb/sandbox-profile.js';
 import { SseHub } from '../../sse.js';
 import {
-  INTERNAL_SOCKET, SANDBOX_ROUTES, createSandboxInternalHandler, listenSandboxInternal,
-  sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
+  INTERNAL_SOCKET, SANDBOX_ROUTES, createHostComponentHandler, createSandboxInternalHandler, hostContext,
+  hostGrantsLost, listenSandboxInternal, sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
 const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
@@ -349,4 +349,111 @@ test('the internal socket is owner-only, replaces a stale socket and refuses a l
   fs.rmSync(file);
   fs.chmodSync(path.join(root, 'sandbox'), 0o750);
   await assert.rejects(listenSandboxInternal(root, handler), { code: 'unsafe_directory' });
+});
+
+// The host component socket: the caller names itself, a stub stands in for Core's lookup and the gateway pre-checks.
+function hostHarness({ grants = { openmax: [{ action: 'instance.read' }] }, resolve, admit = async () => null } = {}) {
+  const calls = [], tracked = [], logs = [];
+  const handlers = Object.fromEntries(SANDBOX_ROUTES.map(route => [route.handler, async request => {
+    calls.push({ handler: route.handler, headers: { ...request.req.headers }, context: request.context });
+    request.res.writeHead(200);
+    request.res.end('{}');
+  }]));
+  const lookup = resolve ?? (async value => (Object.hasOwn(grants, value) ? { name: value, dashboardApi: grants[value] } : null));
+  const handle = createHostComponentHandler(handlers, {
+    resolve: lookup, admit, track: entry => tracked.push(entry), log: message => logs.push(message),
+  });
+  return {
+    calls, tracked, logs,
+    async send(target, headers = { 'x-zylos-component': 'openmax' }, method = 'GET') {
+      const res = response();
+      await handle({ method, url: target, headers: { ...headers } }, res);
+      return res;
+    },
+  };
+}
+
+test('the host socket refuses a request that names no component before looking anything up', async () => {
+  let lookups = 0;
+  const { calls, send } = hostHarness({ resolve: async () => { lookups++; return null; } });
+  for (const headers of [{}, { 'x-zylos-component': '' }]) {
+    const res = await send('/api/instance', headers);
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'COMPONENT_IDENTITY_REQUIRED');
+  }
+  assert.equal(lookups, 0);
+  // A lookup that finds no identity is refused the same way, never served as an anonymous caller.
+  assert.equal((await send('/api/instance')).body.error.code, 'COMPONENT_IDENTITY_REQUIRED');
+  assert.equal(calls.length, 0);
+});
+
+test('the host socket refuses when the component or its profile cannot be confirmed', async () => {
+  const coded = code => Object.assign(new Error(code), { code });
+  for (const [thrown, expected, logged] of [
+    [coded('COMPONENT_IDENTITY_INVALID'), 'COMPONENT_IDENTITY_INVALID', false],
+    [coded('INVALID_SANDBOX_PROFILE'), 'INVALID_SANDBOX_PROFILE', false],
+    [coded('EACCES'), 'COMPONENT_IDENTITY_INVALID', true],
+    [new Error('unexpected'), 'COMPONENT_IDENTITY_INVALID', true],
+  ]) {
+    const { calls, logs, send } = hostHarness({ resolve: async () => { throw thrown; } });
+    const res = await send('/api/instance');
+    assert.equal(res.status, 403, thrown.message);
+    assert.equal(res.body.error.code, expected, thrown.message);
+    assert.equal(logs.length, logged ? 1 : 0, thrown.message);
+    assert.equal(calls.length, 0, thrown.message);
+  }
+});
+
+test('the host socket ignores sandbox context and credentials sent by the caller', async () => {
+  const { calls, send } = hostHarness();
+  const forged = { 'x-zylos-component': 'openmax', ...trusted(ALL, { 'x-zylos-sandbox-channel': 'openmax',
+    'x-zylos-sandbox-source': 'component:openmax' }), authorization: 'Bearer zylos_ak_x', cookie: 'session=x' };
+  const refused = await send('/api/usage/summary', forged);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, 'API_NOT_ALLOWED');
+  assert.equal((await send('/api/instance', forged)).status, 200);
+  assert.equal(calls.length, 1);
+  for (const name of Object.keys(calls[0].headers)) assert.ok(!name.startsWith('x-zylos-sandbox-'), name);
+  assert.equal(calls[0].headers.authorization, undefined);
+  assert.equal(calls[0].headers.cookie, undefined);
+  assert.deepEqual([...calls[0].context.actions], ['instance.read']);
+  assert.equal(calls[0].context.channel, 'openmax');
+});
+
+test('the host socket serves only granted routes, its own channel scope and what the pre-checks admit', async () => {
+  const admitted = [];
+  const { calls, tracked, send } = hostHarness({
+    grants: { openmax: [{ action: 'groups.counts' }, { action: 'stream.read' }, { action: 'future.read' },
+      { action: 'groups.read', scope: { channel: 'telegram' } }, { action: 'schedules.read', scope: { channel: 'openmax' } }] },
+    admit: async (req, name) => { admitted.push([req.url, name]); return req.url.includes('telegram') ? 'CROSS_CHANNEL_FORBIDDEN' : null; },
+  });
+  assert.equal((await send('/api/groups/counts')).status, 200);
+  assert.equal((await send('/api/schedules')).status, 200);
+  assert.equal((await send('/api/stream')).status, 200);
+  // Another channel's scoped grant gives nothing.
+  assert.equal((await send('/api/groups')).body.error.code, 'API_NOT_ALLOWED');
+  assert.equal((await send('/api/instance')).body.error.code, 'API_NOT_ALLOWED');
+  assert.equal((await send('/api/schedules/telegram-task')).body.error.code, 'CROSS_CHANNEL_FORBIDDEN');
+  assert.equal((await send('/api/keys')).body.error.code, 'API_NOT_REGISTERED');
+  assert.deepEqual(calls.map(call => call.handler), ['groupCounts', 'scheduleList', 'stream']);
+  assert.ok(admitted.every(([, name]) => name === 'openmax'));
+  assert.deepEqual(tracked.map(entry => [entry.component, entry.action, entry.events]), [
+    ['openmax', 'groups.counts', null], ['openmax', 'schedules.read', null],
+    ['openmax', 'stream.read', { instance: false, groups: true }],
+  ]);
+});
+
+test('host grants map to actions of the own channel, and a lost grant closes what relied on it', () => {
+  const context = hostContext('openmax', [{ action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'slack' } },
+    { action: 'groups.read', scope: { channel: 'openmax' } }, { action: 'future.read' }]);
+  assert.equal(context.source, 'component:openmax');
+  assert.equal(context.channel, 'openmax');
+  assert.deepEqual([...context.actions].sort(), ['groups.read', 'instance.read']);
+
+  const stream = { action: 'stream.read', events: { instance: true, groups: false } };
+  assert.equal(hostGrantsLost(stream, new Set(['stream.read', 'instance.read'])), false);
+  assert.equal(hostGrantsLost(stream, new Set(['stream.read', 'groups.counts'])), true);
+  assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), true);
+  assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set(['usage.read'])), false);
+  assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set()), true);
 });

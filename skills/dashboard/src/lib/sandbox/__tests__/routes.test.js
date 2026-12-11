@@ -406,6 +406,47 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.deepEqual(list.body.items.map(item => [item.name, item.state]), [['pages', 'blocked'], ['telegram', 'unisolated']]);
 });
 
+test('a host component reports the grants it holds without its profile, and saving one reapplies them', async t => {
+  const saved = [];
+  let failing = false;
+  let zylosDir;
+  // Core's rule, as a stub: the saved (or default) profile's grants plus the non-sensitive actions SKILL.md requests.
+  const hostGrants = async name => {
+    if (failing) throw new Error('components.json unreadable');
+    const file = path.join(zylosDir, 'sandbox', 'profiles', 'components', `${name}.json`);
+    const profile = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : defaultProfile(name);
+    const grants = [...profile.dashboardApi];
+    for (const action of ['groups.counts', 'usage.read']) if (!grants.some(grant => grant.action === action)) grants.push({ action });
+    return grants;
+  };
+  const fixture = harness(t, {
+    skill: { sandbox: { dashboard_api: ['groups.counts', 'usage.read', { action: 'groups.read', scope: 'own_channel' }] } },
+    lifecycle: { hostGrants, profileSaved: async name => { saved.push(name); } },
+  });
+  ({ zylosDir } = fixture);
+  const { serve } = fixture;
+  const detail = async () => (await serve(request('GET', '/api/sandbox/components/pages', owner))).body.hostDefaults;
+  assert.deepEqual(await detail(), [{ action: 'groups.counts' }, { action: 'usage.read' }]);
+
+  // An owner grant of a requested non-sensitive action still holds on the host if it is unchecked later; a sensitive
+  // one holds only through the profile.
+  const own = { ...defaultProfile('pages'), dashboardApi: [{ action: 'instance.read' }, { action: 'groups.counts' },
+    { action: 'groups.read', scope: { channel: 'pages' } }] };
+  const put = await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  assert.equal(put.status, 200);
+  assert.deepEqual(put.body.hostDefaults, [{ action: 'groups.counts' }, { action: 'usage.read' }]);
+  assert.deepEqual(saved, ['pages']);
+
+  const assigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, { ...own, enabled: true }));
+  assert.equal(assigned.body.hostDefaults, null);
+  assert.equal(await detail(), null);
+  assert.deepEqual(saved, ['pages', 'pages']);
+
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  failing = true;
+  assert.equal(await detail(), null);
+});
+
 test('restart restarts only the component service; unknown components and components without one are refused', async t => {
   const { serve, calls } = harness(t);
   const res = await serve(request('POST', '/api/sandbox/components/pages/restart', owner));

@@ -11,7 +11,8 @@ import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
 import { SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
-import { listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
+import { listenHostComponent, listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
+import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
 import { SupervisorAdmission } from '../../activity-monitor/scripts/supervisor-admission.js';
 import { createTargetBindingBuilder } from '../../comm-bridge/scripts/c4-target-binding.js';
@@ -23,8 +24,8 @@ import { hashComponentProfile } from '../../../cli/lib/sandbox/profile.js';
 import { prepareSandboxSocketDir, writeSandboxRun } from '../../../cli/lib/sandbox/run-record.js';
 import { deniedGrant } from '../public/js/wb/sandbox-profile.js';
 
-// HTTP integration of the sandbox internal channel: the real createServer handlers behind the internal socket, and
-// the TCP listener ignoring forged sandbox headers. Run for internal-channel, sandbox route table, instance view or
+// HTTP integration of the sandbox internal channel: the real createServer handlers behind the internal socket and the
+// host component socket (with Core's real identity lookup), and the TCP listener ignoring forged sandbox headers. Run for internal-channel, sandbox route table, instance view or
 // stream projection changes. Private fixture root, random loopback port and a socket under the fixture; no CLI, PM2,
 // tmux or production data. Requests have a 3s limit and the case a 20s limit.
 test('the internal socket serves granted sandbox reads and TCP ignores sandbox headers', { timeout: 20000 }, async t => {
@@ -60,13 +61,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   });
   const timers = [], originalInterval = globalThis.setInterval;
   const streams = [];
-  let server, internal, engine, hub;
+  let server, internal, host, engine, hub;
   t.after(async () => {
     if (previousRoot === undefined) delete process.env.ZYLOS_DIR;
     else process.env.ZYLOS_DIR = previousRoot;
     for (const stream of streams) stream.destroy();
-    internal?.closeAllConnections();
-    if (internal?.listening) await new Promise(resolve => internal.close(resolve));
+    for (const listener of [internal, host]) {
+      listener?.closeAllConnections();
+      if (listener?.listening) await new Promise(resolve => listener.close(resolve));
+    }
     server?.closeAllConnections();
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await server?.closeAttachments?.();
@@ -145,15 +148,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     ...(channel ? { 'X-Zylos-Sandbox-Channel': channel } : {}),
     ...(actions === null ? {} : { 'X-Zylos-Sandbox-Actions': actions }),
   });
-  const open = (route, headers, body) => new Promise((resolve, reject) => {
-    const req = http.request({ socketPath, path: route, headers, timeout: 3000,
+  const open = (route, headers, body, via = socketPath) => new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: via, path: route, headers, timeout: 3000,
       method: body === undefined ? 'GET' : 'POST' }, resolve);
     req.once('timeout', () => req.destroy(new Error('request timed out: ' + route)));
     req.once('error', reject);
     req.end(body);
   });
-  const internalJson = async (route, headers, payload) => {
-    const res = await open(route, headers, payload);
+  const internalJson = async (route, headers, payload, via) => {
+    const res = await open(route, headers, payload, via);
     let body = '';
     for await (const chunk of res) body += chunk;
     return { status: res.statusCode, body: JSON.parse(body) };
@@ -320,7 +323,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     }
     const headers = trusted('schedules.read');
     const history = await internalJson('/api/schedules/own/history', headers);
-    assert.equal(history.status, 200);
+    assert.equal(history.status, 200, JSON.stringify(history.body));
     assert.deepEqual(history.body.items.map(item => item.id), [1]);
     for (const route of ['/api/schedules/foreign', '/api/schedules/foreign/history', '/api/schedules/missing/history']) {
       const denied = await internalJson(route, headers);
@@ -515,5 +518,92 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
     await gateway.close();
     closed = true;
+  });
+
+  // The host component socket: telegram runs on the host here, named by its own header and granted by Core.
+  await t.test('the host socket gives a host component the sandbox view, under its own grants and channel', async () => {
+    fs.mkdirSync(path.join(fixtureRoot, '.zylos'), { recursive: true });
+    fs.writeFileSync(path.join(fixtureRoot, '.zylos', 'components.json'), JSON.stringify({ telegram: { version: '1.0.0' } }));
+    const skillDir = path.join(fixtureRoot, '.claude', 'skills', 'telegram');
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
+      '---\nname: telegram\ndescription: Fixture channel.\nsandbox:\n  dashboard_api:\n    - groups.counts\n---\n');
+    const profileFile = path.join(fixtureRoot, 'sandbox', 'profiles', 'components', 'telegram.json');
+    const writeProfile = profile => {
+      // Core reads profiles only from owner-only directories, as Dashboard writes them.
+      fs.mkdirSync(path.dirname(profileFile), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(profileFile, typeof profile === 'string' ? profile : JSON.stringify(profile), { mode: 0o600 });
+    };
+    // The gateway subtest above leaves telegram assigned to the sandbox; this one starts from a host component
+    // without a profile.
+    fs.rmSync(profileFile, { force: true });
+    host = await listenHostComponent(fixtureRoot, server.hostComponent);
+    const hostSocket = path.join(fixtureRoot, 'sock', 'dashboard.sock');
+    assert.equal(fs.statSync(hostSocket).mode & 0o777, 0o600);
+    const viaHost = (route, headers = { 'X-Zylos-Component': 'telegram' }) => internalJson(route, headers, undefined, hostSocket);
+
+    // S1: the same reads answer the same on both sockets. Counts come from the non-sensitive SKILL.md request alone.
+    for (const [route, actions] of [['/api/instance', 'instance.read'], ['/api/groups/counts', 'groups.counts']]) {
+      const sandboxed = await internalJson(route, trusted(actions));
+      const hosted = await viaHost(route);
+      assert.equal(hosted.status, 200, route + ' ' + JSON.stringify(hosted.body));
+      assert.deepEqual(hosted.body, sandboxed.body, route);
+    }
+    assertInstanceView((await viaHost('/api/instance')).body);
+
+    // S2: sandbox headers sent by the caller grant nothing on the host socket.
+    const forged = await viaHost('/api/usage/summary', { 'X-Zylos-Component': 'telegram',
+      ...trusted('instance.read,groups.read,usage.read,schedules.read,stream.read') });
+    assert.equal(forged.status, 403);
+    assert.equal(forged.body.error.code, 'API_NOT_ALLOWED');
+
+    // S3: no identity, an unknown component and sensitive reads without the owner's grant are refused.
+    for (const [headers, code] of [[{}, 'COMPONENT_IDENTITY_REQUIRED'], [{ 'X-Zylos-Component': '' }, 'COMPONENT_IDENTITY_REQUIRED'],
+      [{ 'X-Zylos-Component': 'ghost' }, 'COMPONENT_IDENTITY_INVALID'], [{ 'X-Zylos-Component': '../telegram' }, 'COMPONENT_IDENTITY_INVALID']]) {
+      const refused = await viaHost('/api/instance', headers);
+      assert.equal(refused.status, 403, JSON.stringify(headers));
+      assert.equal(refused.body.error.code, code, JSON.stringify(headers));
+    }
+    assert.equal((await viaHost('/api/schedules/own/history')).body.error.code, 'API_NOT_ALLOWED');
+
+    // Origin's single-session metrics view (#1915) follows the same rule here: the counts grant reads it only while
+    // the instance is explicitly in single-session mode; any include value and every other mode stay refused.
+    current = withOrigin;
+    try {
+      writeConfig(JSON.stringify({ session_mode: 'single' }));
+      for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
+        const hosted = await viaHost(route);
+        assert.equal(hosted.status, 200, route + ' ' + JSON.stringify(hosted.body));
+        assertMetrics(hosted.body, route);
+      }
+      assert.equal((await viaHost('/api/groups/origin?include=raw')).body.error.code, 'API_NOT_ALLOWED');
+      for (const [name, text] of [['multi', JSON.stringify({ session_mode: 'multi' })], ['no file', null]]) {
+        writeConfig(text);
+        const refused = await viaHost('/api/groups/origin');
+        assert.equal(refused.status, 403, name);
+        assert.doesNotMatch(JSON.stringify(refused.body), /SECRET/, name);
+      }
+    } finally {
+      current = snapshot;
+      fs.rmSync(path.join(fixtureRoot, '.zylos', 'config.json'), { force: true });
+    }
+
+    // The owner's grant in an unassigned profile applies, with the channel boundary of the sandbox entry.
+    writeProfile({ ...defaultProfile('telegram'), dashboardApi: [{ action: 'instance.read' },
+      { action: 'schedules.read', scope: { channel: 'telegram' } }] });
+    const history = await viaHost('/api/schedules/own/history');
+    assert.equal(history.status, 200, JSON.stringify(history.body));
+    assert.deepEqual(history.body, (await internalJson('/api/schedules/own/history', trusted('schedules.read'))).body);
+    assert.equal((await viaHost('/api/schedules/foreign/history')).body.error.code, 'CROSS_CHANNEL_FORBIDDEN');
+    assert.equal((await viaHost('/api/groups/counts')).status, 200);
+
+    // A broken profile refuses every read; a component assigned to the sandbox is not a host caller.
+    writeProfile('{');
+    assert.equal((await viaHost('/api/instance')).body.error.code, 'INVALID_SANDBOX_PROFILE');
+    writeProfile({ ...defaultProfile('telegram'), enabled: true });
+    assert.equal((await viaHost('/api/instance')).body.error.code, 'COMPONENT_IDENTITY_INVALID');
+
+    // S4: the internal socket still serves the sandbox context unchanged.
+    assert.equal((await internalJson('/api/instance', trusted('instance.read'))).status, 200);
   });
 });

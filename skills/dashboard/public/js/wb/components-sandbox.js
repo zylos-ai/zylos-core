@@ -287,14 +287,18 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
     if (at !== epoch || current?.name !== name) return;
-    if (answer.ok) { current.detail = answer.body; current.draft = answer.body.profile ? structuredClone(answer.body.profile) : null; }
+    if (answer.ok) { current.detail = answer.body; current.draft = structuredClone(savedOrDefault()); }
     else current.error = errorText(answer.body);
     renderSide();
   }
   function closeComponent() { current = null; }
 
-  const dirty = () => Boolean(current?.draft && current.detail?.profile) &&
-    Object.values(profileChanges(current.detail.profile, current.draft)).some(list => list.length);
+  // A component without a profile is edited from the default one; saving writes it as an unassigned profile.
+  const savedOrDefault = () => current.detail.profile ?? current.detail.preview.profile;
+  const dirty = () => Boolean(current?.draft && current.detail) &&
+    Object.values(profileChanges(savedOrDefault(), current.draft)).some(list => list.length);
+  // Grants a host component holds whatever the profile says; none once it is assigned to the sandbox.
+  const hostDefaults = () => (current.detail.profile?.enabled ? [] : current.detail.hostDefaults ?? []);
 
   function drawerBanner() {
     if (!current?.failure) return null;
@@ -355,7 +359,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     current.busy = false;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
-      current.detail = { ...current.detail, profile: answer.body.profile, isolation: answer.body.isolation ?? current.detail.isolation };
+      current.detail = { ...current.detail, profile: answer.body.profile, isolation: answer.body.isolation ?? current.detail.isolation,
+        hostDefaults: answer.body.hostDefaults ?? null };
       current.draft = structuredClone(answer.body.profile);
       current.failure = failure;
       current.notice = failure ? null : answer.body.effect === 'restart_required' ? 'savedRestart' : 'savedNow';
@@ -538,18 +543,26 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const { name } = current;
     const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
     wrap.append(node('div', t('wb.cs.sbx.field.dashboardApi'), 'cs-sbx-label'));
+    const onHost = hostDefaults();
+    // The profile must carry the stream on its own (validateProfile): grants held only on the host do not count.
     const carriesStream = () => draft.dashboardApi.some(grant => !grant.scope && STREAM_CARRIERS.includes(grant.action));
+    if (onHost.length) wrap.append(node('p', t('wb.cs.sbx.hostDefault.note'), 'cs-sbx-note'));
     for (const tier of [1, 2]) {
       const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
       block.append(node('div', t(`wb.cs.sbx.tier.${tier}`), 'cs-sbx-tier-h'));
       for (const entry of DASHBOARD_API_TIERS[tier]) {
-        const grant = draft.dashboardApi.find(item => item.action === entry.action &&
-          (entry.scoped ? item.scope?.channel === name : !item.scope));
+        const matches = item => item.action === entry.action && (entry.scoped ? item.scope?.channel === name : !item.scope);
+        const grant = draft.dashboardApi.find(matches);
+        // In force on the host whatever the profile says, ticked or not: shown as on and not editable until the
+        // component is in the sandbox, since unticking it would not take it away on the host.
+        const fixed = onHost.some(matches);
         const row = node('div', undefined, 'cs-sbx-api-row');
         const label = node('label', undefined, 'cs-check');
-        const box = node('input'); box.type = 'checkbox'; box.checked = Boolean(grant); box.disabled = current.busy;
+        const box = node('input'); box.type = 'checkbox'; box.checked = Boolean(grant) || fixed; box.disabled = current.busy || fixed;
         label.append(box, node('span', t(`wb.cs.sbx.api.${entry.action}`)));
         row.append(label);
+        if (fixed) row.dataset.hostDefault = 'true';
+        if (fixed) row.append(node('span', t('wb.cs.sbx.hostDefault.tag'), 'wb-tag'));
         if (entry.sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
         if (entry.scoped) {
           row.append(node('span', t('wb.cs.sbx.ownChannel', { name }), 'wb-tag cs-sbx-scope'));
@@ -571,7 +584,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
           }
           renderSide();
         });
-        if (entry.action === 'stream.read' && !carriesStream()) box.disabled = true;
+        if (entry.action === 'stream.read' && !carriesStream() && !fixed) box.disabled = true;
         block.append(row);
       }
       wrap.append(block);
@@ -684,17 +697,14 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       cancel.disabled = current.busy; cancel.addEventListener('click', openUnassign); acts.append(cancel);
     }
     section.append(acts);
-    if (!detail.profile) {
-      section.append(node('p', t('wb.cs.sbx.noProfile'), 'cs-sbx-note'));
-      return section;
-    }
+    if (!enabled) section.append(node('p', t('wb.cs.sbx.hostNote'), 'cs-sbx-note'));
     section.append(...profileEditor(current.draft, detail.paths ?? {}));
     const save = node('div', undefined, 'cs-sbx-save');
-    const changes = dirty() ? profileChanges(detail.profile, current.draft) : { channel: [], boundary: [] };
+    const changes = dirty() ? profileChanges(savedOrDefault(), current.draft) : { channel: [], boundary: [] };
     const hint = changes.boundary.length ? t('wb.cs.sbx.save.restartHint') : changes.channel.length ? t('wb.cs.sbx.save.nowHint') : '';
     const undo = button(t('wb.cs.sbx.save.undo'));
     undo.disabled = !dirty() || current.busy;
-    undo.addEventListener('click', () => { current.draft = structuredClone(detail.profile); renderSide(); });
+    undo.addEventListener('click', () => { current.draft = structuredClone(savedOrDefault()); renderSide(); });
     const ok = button(t('wb.cs.sbx.save.save'), 'wb-btn wb-btn-primary');
     ok.disabled = !dirty() || current.busy;
     if (current.busy) ok.setAttribute('aria-busy', 'true');

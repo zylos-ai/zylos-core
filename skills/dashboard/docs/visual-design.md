@@ -399,7 +399,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 ### Component sandbox permissions
 
-The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox.
+The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A component that runs on the host gets the same editor under a one-line note on which settings apply there; a Dashboard API grant it holds on the host whatever the profile says shows as a checked, disabled row with a passive 「宿主机上默认生效」 tag, also when the profile lists it. The stream checkbox needs a stream carrier in the profile itself, as the profile check does.
 
 ### Session hosting in Settings
 
