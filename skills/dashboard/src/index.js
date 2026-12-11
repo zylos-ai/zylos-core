@@ -103,8 +103,9 @@ import { createSandboxRoutes } from './lib/sandbox/routes.js';
 import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
-import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, sandboxOriginMetricsView, streamEvents,
-  stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
+  sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+import { createHostComponentAccess } from './lib/sandbox/host-access.js';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
@@ -420,7 +421,10 @@ const sandboxExecute = promisify(execFile);
 const sandboxPm2 = createPm2Control({ execute: sandboxExecute, zylosDir: config.zylosDir, coreDirectory: resolveCoreDirectory });
 const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sandboxExecute,
   coreDirectory: resolveCoreDirectory });
-const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,
+// Host components reach Dashboard on ~/zylos/sock/dashboard.sock; Core names the caller and its grants.
+const hostComponents = createHostComponentAccess({ zylosDir: config.zylosDir, loadCoreModule });
+const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
+  hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
@@ -1836,7 +1840,13 @@ export function createServer() {
   });
   watchFleetChat();
   // Served on the host-only sandbox socket (listenSandboxInternal), never on this listener.
-  server.sandboxInternal = createSandboxInternalHandler(sandboxInternalHandlers(), { singleSession: explicitSingleSession });
+  const internalHandlers = sandboxInternalHandlers();
+  server.sandboxInternal = createSandboxInternalHandler(internalHandlers, { singleSession: explicitSingleSession });
+  // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
+  server.hostComponent = createHostComponentHandler(internalHandlers, {
+    resolve: hostComponents.resolve, admit: hostComponents.admit, track: hostComponents.track,
+    log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
+  });
   const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
   namingTimer.unref();
   let attachmentClose = null;
@@ -1919,6 +1929,13 @@ if (isMain && process.argv.includes('--smoke')) {
   }).catch(error => {
     process.stderr.write(`[sandbox] internal channel unavailable: ${error.code || 'listen_failed'}\n`);
   });
+  let hostServer = null;
+  // Without this socket host components get no Dashboard data over it; the rest of Dashboard is unaffected.
+  const hostReady = listenHostComponent(config.zylosDir, server.hostComponent).then(listener => {
+    hostServer = listener;
+  }).catch(error => {
+    process.stderr.write(`[sandbox] host component channel unavailable: ${error.code || 'listen_failed'}\n`);
+  });
   server.listen(config.port, config.host, () => {
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
@@ -1978,6 +1995,9 @@ if (isMain && process.argv.includes('--smoke')) {
       await internalReady;
       internalServer?.closeAllConnections();
       internalServer?.close();
+      await hostReady;
+      hostServer?.closeAllConnections();
+      hostServer?.close();
       workbenchReads.close();
       let exitCode = 0;
       const shutdown = await shutdownDashboardTransports({

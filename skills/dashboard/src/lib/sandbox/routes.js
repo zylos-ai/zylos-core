@@ -3,7 +3,7 @@ import { readJsonBody, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, isSensitiveGrant, profileChanges, requestedGrants, validIdentifier, validateProfile,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -77,9 +77,11 @@ function fail(res, status, code, extra = {}) {
 /**
  * Dependencies of the sandbox routes. Core provides profile validation, the support probe, and gateway lifecycle
  * operations. The gateway client manages socket requests, and `restartService(name)` restarts one PM2 service.
+ * `profileSaved(name)` runs after each profile write. `hostGrants(name)` returns the Dashboard API grants the component
+ * holds while it runs on the host, or null when it has none to report.
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
-  gatewayNeeded, ensureGateway, stopGatewayIfIdle,
+  gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -112,6 +114,24 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     try { return isolationState(profile, readRuns(zylosDir, name), liveRun); }
     catch (error) { log(`[sandbox] run records unreadable for ${name}: ${error.message}`); return { state: 'unknown', lastError: null, run: null }; }
   };
+
+  // The Dashboard API grants a host component holds whatever its profile says: the non-sensitive actions its SKILL.md
+  // requests. Unchecking one in the profile does not take it away on the host; once the component is in the sandbox
+  // only the profile counts, so a sandboxed component reports none.
+  async function hostDefaults(name, profile) {
+    if (profile?.enabled) return null;
+    try {
+      const grants = await hostGrants(name);
+      if (!Array.isArray(grants)) return null;
+      const own = new Set((profile ?? defaultProfile(name)).dashboardApi.map(grantKey));
+      const sandbox = (await frontmatter(name, readComponents(zylosDir)[name]))?.sandbox;
+      const requested = new Set(requestedGrants(sandbox, name).dashboardApi.filter(grant => !isSensitiveGrant(grant)).map(grantKey));
+      return grants.filter(grant => !own.has(grantKey(grant)) || requested.has(grantKey(grant)));
+    } catch (error) {
+      log(`[sandbox] host grants unreadable for ${name}: ${error.message}`);
+      return null;
+    }
+  }
 
   async function frontmatter(name, record) {
     try { return (await skillParser())(componentSkillDir(zylosDir, name, record))?.frontmatter ?? null; }
@@ -158,10 +178,13 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       fail(res, 409, error.code);
       return;
     }
+    // The host component entry has no gateway to reload: it rereads the grants and closes what they no longer cover.
+    await profileSaved(name).catch(error => log(`[sandbox] host grants not reapplied for ${name}: ${error.message}`));
     const changes = profileChanges(before ?? defaultProfile(name), profile);
     const effect = changes.boundary.length ? 'restart_required' : 'immediate';
     const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
-    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...extra };
+    const payload = { profile, changes, effect, isolation: isolation(name, profile),
+      hostDefaults: await hostDefaults(name, profile), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
       sendJson(res, 409, { ...payload, error: { code: 'UPGRADE_IN_PROGRESS', message: FAILURES.UPGRADE_IN_PROGRESS, saved: true } });
@@ -310,6 +333,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         profile: saved.profile,
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
         isolation: isolation(name, saved.profile),
+        hostDefaults: await hostDefaults(name, saved.profile),
         paths: { root: zylosDir, home },
       });
       return true;

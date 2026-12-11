@@ -101,7 +101,9 @@ test('profile parser rejects unknown keys, wrong types, and mounts overlapping p
   for (const scope of ['own_channel', { channel: 5 }, { channel: 'openmax', region: 'example' }]) {
     invalid({ ...profile, dashboardApi: [{ action: 'groups.read', scope }] });
   }
-  for (const file of ['relative', '/srv/../tmp', path.join(root, 'sandbox/run'), root, path.dirname(root)]) {
+  // The host components' socket directory is as unmountable as the control plane: the entry there trusts the caller.
+  for (const file of ['relative', '/srv/../tmp', path.join(root, 'sandbox/run'), path.join(root, 'sock'),
+    path.join(root, 'sock/dashboard.sock'), root, path.dirname(root)]) {
     invalid({ ...profile, mount: { ...profile.mount, extraReadOnly: [file] } });
   }
   assert.equal(hashComponentProfile(profile), hashComponentProfile({ autoUpgrade: false, ...profile }));
