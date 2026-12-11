@@ -458,6 +458,7 @@ export const recoverOrphanRunning = () => store.recoverOrphanRunning();
 export const expireOrphanGroupControls = (...args) => store.expireOrphanGroupControls(...args);
 export const listGroupQueues = (...args) => store.listGroupQueues(...args);
 export const listPendingSessionGroups = (...args) => store.listPendingSessionGroups(...args);
+export const listOldPendingInboundGroups = (...args) => store.listOldPendingInboundGroups(...args);
 export const countRunningConversations = (...args) => store.countRunningConversations(...args);
 export const countGlobalRunningConversations = (...args) => store.countGlobalRunningConversations(...args);
 export const hasOutboundAfter = (...args) => store.hasOutboundAfter(...args);

@@ -48,7 +48,7 @@ test('dashboard origin is stored in origin in both session modes and refuses a c
   }
 });
 
-test('explicit pending/transition/rate-limit takes precedence; unavailable and noReply stay failed', async t => {
+test('receive persists the routing decision even when no reply is requested', async t => {
   const f = setup(t);
   for (const route of [pending, { ...pending, transitionHold: true }, rejected]) {
     f.dependencies.queryRoute = async () => route;
@@ -117,8 +117,12 @@ test('fallback six-level order, target runtime only, and Core external auth dist
     for (const status of [{ missing: true }, { unreadable: true }, { health: 'ok', publicHealth: 'ok' }, { health: 'rate_limited', publicHealth: 'rate_limited' }]) {
       const result = await fallbackFileRoute(request, { ...deps, readRuntimeHealth: () => status }); assert.equal(result.decision, 'pending');
     }
-    const down = await fallbackFileRoute(request, { ...deps, readRuntimeHealth: () => ({ health: 'down', publicHealth: 'unavailable', reason: 'dead' }) });
-    assert.equal(down.decision, undefined); assert.equal(down.recovered, false);
+    for (const health of ['unavailable', 'recovering', 'down']) {
+      const result = await fallbackFileRoute(request, { ...deps,
+        readRuntimeHealth: () => ({ health, publicHealth: 'unavailable', reason: 'dead' }) });
+      assert.equal(result.decision, 'pending', health);
+      assert.equal(result.userMessage, undefined, health);
+    }
     for (const extra of [{ getModeTransition: () => ({ state: 'open' }) }, { getModeTransition: () => { throw new Error('busy'); } }, { resolveTargetRuntime: async () => 'unknown' }]) {
       let healthReads = 0;
       const result = await fallbackFileRoute(request, { ...deps, ...extra, readRuntimeHealth: () => { healthReads++; return { health: 'ok', publicHealth: 'ok' }; } });

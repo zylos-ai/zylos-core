@@ -125,6 +125,13 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         runtime: runtimeDisplayName(event.runtime),
         oldestAt: event.oldest_at * 1000,
       }, statusNotices);
+    } else if (event.event === 'runtime_backlog') {
+      message = messageForStatus({
+        context: 'repeated_failure',
+        noticeCode: 'runtime_backlog',
+        runtime: runtimeDisplayName(event.runtime),
+        oldestAt: event.oldestAt,
+      }, statusNotices);
     } else if (event.event === 'group_fence_backlog') {
       message = messageForStatus({
         context: 'repeated_failure',

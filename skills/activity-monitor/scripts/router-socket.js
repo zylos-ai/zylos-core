@@ -1,5 +1,4 @@
 import { loadCoreModule } from './core-modules.js';
-import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { StringDecoder } from 'node:string_decoder';
 import { validAuthCompletedRequest } from './message-router.js';
 const { assertSessionGroup } = await loadCoreModule('session-group-paths.js');
@@ -88,11 +87,7 @@ export function createSupervisorConnectionHandler({ admission, router, readRun,
         reply(await admission.handle(request));
       } catch (error) {
         log(`Supervisor request failed: ${error.code || error.message}`);
-        if (request.type === 'route') reply({ version: request.version, requestId: request.requestId, recovered: false,
-          health: 'unavailable', reason: 'message_router_error', userMessage: renderProgramNotice({
-            zh: '服务暂时不可用，请稍后重试。',
-            en: 'I am temporarily unavailable. Please try again shortly.',
-          }, { legacy: ['en'] }) });
+        if (request.type === 'route') socket.destroy(); // The entry client falls back to the health file.
         else if (['invalid_request', 'SESSION_GROUP_INVALID'].includes(error.code)) reply({ ok: false, code: 'invalid_request' });
         else socket.destroy(); // Do not falsely report an uncommitted refusal after an uncertain write.
       }

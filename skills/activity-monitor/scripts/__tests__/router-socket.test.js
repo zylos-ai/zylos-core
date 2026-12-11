@@ -57,3 +57,11 @@ test('delivery failure IPC passes a current v2 fact and normalizes the single se
   }
 });
 
+test('a thrown route closes the connection without sending a response', async () => {
+  const { replies, socket } = await handleFailure({ version: 2, type: 'route' }, {
+    router: { route: async () => { throw new Error('routing failed'); } },
+  });
+  assert.equal(socket.destroyed, true);
+  assert.deepEqual(replies, []);
+});
+
