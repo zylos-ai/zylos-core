@@ -510,4 +510,6 @@ Disable alerting with `zylos config set health_check_enabled false`.
 In 1.1.0, Dashboard records the host component on any API key that the component
 creates, rotates, or changes via `scripts/api-key.js`. The owner receives a notice
 without the secret, and Settings shows the most recent component to change that
-key. The next release will refuse these three commands from host components.
+key. Owner operations retain this history. To replace a marked key with an
+unmarked one, revoke it and have the owner generate a new key. The next release
+will refuse these three commands from host components.

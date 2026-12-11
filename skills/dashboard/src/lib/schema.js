@@ -656,8 +656,10 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
     }
     if (currentVersion < 33) {
       db.transaction(() => {
-        db.exec('ALTER TABLE api_keys ADD COLUMN last_component TEXT');
-        db.exec('INSERT INTO schema_migrations(version) VALUES(33)');
+        if (!db.pragma('table_info(api_keys)').some(column => column.name === 'last_component')) {
+          db.exec('ALTER TABLE api_keys ADD COLUMN last_component TEXT');
+        }
+        db.exec('INSERT OR IGNORE INTO schema_migrations(version) VALUES(33)');
       }).immediate();
     }
 }

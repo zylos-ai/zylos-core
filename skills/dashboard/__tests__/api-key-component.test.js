@@ -74,3 +74,61 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   assert.equal(items.find(key => key.name === 'old').last_component, null);
   assert.ok(items.every(key => !Object.hasOwn(key, 'key_hash')));
 });
+
+test('api-key CLI records each component mutation and sends an owner notice', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'key-cli-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, '.zylos');
+  const noticeFile = path.join(root, 'notices');
+  fs.mkdirSync(config);
+  fs.writeFileSync(path.join(config, 'components.json'), JSON.stringify({ openmax: {}, pages: {} }));
+
+  const file = path.join(root, 'dashboard.db');
+  const db = new Database(file);
+  t.after(() => db.close());
+  owner.migrate(db);
+  const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
+  const packageRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  // Capture only the notice subprocess. The key CLI, identity resolver and database run normally.
+  const preload = 'data:text/javascript,' + encodeURIComponent(`
+    import { appendFileSync, readFileSync } from 'node:fs';
+    import { basename } from 'node:path';
+    if (process.argv[1] && basename(process.argv[1]) === 'c4-send.js') {
+      appendFileSync(${JSON.stringify(noticeFile)}, readFileSync(0, 'utf8'));
+      process.exit(0);
+    }
+  `);
+  const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_DATA_DIR: root, ZYLOS_PACKAGE_ROOT: packageRoot };
+  delete env.ZYLOS_COMPONENT;
+  env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ');
+  const run = (component, ...args) => spawnSync(process.execPath, [cli, ...args], {
+    env: component === undefined ? env : { ...env, ZYLOS_COMPONENT: component },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const attribution = name => db.prepare('SELECT last_component FROM api_keys WHERE name = ?').get(name)?.last_component;
+  const notices = () => fs.existsSync(noticeFile) ? fs.readFileSync(noticeFile, 'utf8').trimEnd().split('\n') : [];
+
+  for (const [component, command, ...args] of [
+    ['openmax', 'generate', 'reader'],
+    ['pages', 'rotate', 'reader'],
+    ['openmax', 'set-scope', 'reader', 'admin'],
+  ]) {
+    const before = notices().length;
+    const result = run(component, command, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(attribution('reader'), component);
+    assert.equal(notices().length, before + 1);
+    assert.equal(notices().at(-1), `Component ${component} ran api-key.js ${command} for key "reader".`);
+  }
+  assert.equal(run(undefined, 'generate', 'owner-reader').status, 0);
+  assert.equal(run(undefined, 'rotate', 'owner-reader').status, 0);
+  assert.equal(run(undefined, 'set-scope', 'owner-reader', 'admin').status, 0);
+  assert.equal(attribution('owner-reader'), null);
+  assert.equal(notices().length, 3);
+  const rejected = run('unregistered', 'generate', 'unresolved-reader');
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /Component is not installed/);
+  assert.equal(attribution('unresolved-reader'), undefined);
+  assert.equal(notices().length, 3);
+});

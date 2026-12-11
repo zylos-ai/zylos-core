@@ -899,7 +899,9 @@ Schedule `nextRunAt`, `lastRunAt`, `updatedAt`, history `executedAt`/`completedA
 
 The API key routes return `last_component` (string or null) on each listed
 item and each `key` metadata object. It names the most recent host component
-to create, rotate, or change the key's scope via `api-key.js`.
+to create, rotate, or change the key's scope via `api-key.js`. Owner scope
+changes and rotations retain the mark. Revoking the marked key and creating a
+replacement as the owner gives the replacement an empty mark.
 
 ## Conversations
 
