@@ -8,7 +8,7 @@ const tmpDirs = [];
 const origHome = process.env.HOME;
 const origTmpdir = process.env.TMPDIR;
 
-const { syncTree } = await import('../fs-utils.js');
+const { copyTree, syncTree } = await import('../fs-utils.js');
 
 afterEach(() => {
   if (origHome === undefined) {
@@ -70,4 +70,37 @@ it('syncTree refuses a linked destination entry without changing the linked dire
   assert.throws(() => syncTree(src, dest));
   assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'outside contents');
   assert.equal(fs.lstatSync(path.join(dest, 'linked')).isSymbolicLink(), true);
+});
+
+function makeLinkedTree(root) {
+  const src = path.join(root, 'source');
+  fs.mkdirSync(src);
+  fs.writeFileSync(path.join(src, 'AGENTS.md'), 'agents');
+  fs.symlinkSync('AGENTS.md', path.join(src, 'CLAUDE.md'));
+  return src;
+}
+
+it('copyTree keeps a relative symlink relative', () => {
+  const root = makeTmpDir();
+  const src = makeLinkedTree(root);
+  const dest = path.join(root, 'destination');
+  copyTree(src, dest);
+  assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), 'AGENTS.md');
+});
+
+it('copyTree into a directory inside the source keeps a relative symlink relative', () => {
+  const root = makeTmpDir();
+  const src = makeLinkedTree(root);
+  const dest = path.join(src, '.backup', 'run-1');
+  copyTree(src, dest, { excludes: ['.backup'] });
+  assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), 'AGENTS.md');
+});
+
+it('syncTree keeps a relative symlink relative', () => {
+  const root = makeTmpDir();
+  const src = makeLinkedTree(root);
+  const dest = path.join(root, 'destination');
+  fs.mkdirSync(dest);
+  syncTree(src, dest);
+  assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), 'AGENTS.md');
 });
