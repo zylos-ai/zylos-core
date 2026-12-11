@@ -788,12 +788,47 @@ function sqliteId(value) {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value)) return null;
   return value.length < 19 || value <= '9223372036854775807' ? value : null;
 }
+export const MAX_DELIVERY_ATTACHMENTS = 10;
+// An absolute path with no empty, `.` or `..` segment, so a prefix test cannot be sidestepped.
+const normalAbsolute = value => value.startsWith('/') && value.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
+const deliveryAttachment = value => keys(value, ['kind', 'path', 'name']) && ['image', 'file'].includes(value.kind)
+  && string(value.path, 1) && normalAbsolute(value.path) && string(value.name, 1);
+const ATTACHED_LINE = /^\[ATTACHED: (\/[^\r\n]*)\]$/;
+const STAGING_DIR = '/zylos/data/.c4-outbound';
+const STAGED_PATH = /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/([^/]+)$/;
+// Inside the staging directory only the exact copy shape, ending in the attachment's name, is accepted.
+const stagedPathFits = (file, name) => !`${file}/`.startsWith(`${STAGING_DIR}/`) || STAGED_PATH.exec(file)?.[1] === name;
+/**
+ * The stored row of a message sent with attachments: the body, then one
+ * `[ATTACHED: <host path>]` line per file, in packet order. Each attachment's
+ * name is the last segment of its audited path (so it never holds `/`), and a
+ * staged copy keeps that name. This ties the packet to its row; it cannot
+ * prove what an unstaged path holds, so a component that publishes or
+ * registers the file opens and checks it itself first.
+ */
+function deliveredContent(packet, row) {
+  if (!own(packet, 'attachments')) return packet.content === row.content;
+  if (typeof row.content !== 'string') return false;
+  const lines = row.content.split('\n');
+  const count = packet.attachments.length;
+  if (lines.length < count) return false;
+  const attached = lines.slice(lines.length - count);
+  return attached.every((line, i) => {
+    const audited = ATTACHED_LINE.exec(line)?.[1];
+    const { name, path } = packet.attachments[i];
+    return audited !== undefined && audited.slice(audited.lastIndexOf('/') + 1) === name && stagedPathFits(path, name);
+  }) && row.content === (packet.content ? `${packet.content}\n` : '') + attached.join('\n');
+}
 export function validateDeliveryPacket(packet, row) {
-  return keys(packet, ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content']) && packet.version === 1
+  return keys(packet, ['version', 'c4_id', 'channel', 'endpoint_id', 'session_group', 'content'], ['attachments'])
+    && packet.version === 1
     && object(row) && sqliteId(packet.c4_id) !== null && sqliteId(packet.c4_id) === sqliteId(row.id)
     && string(packet.channel, 1) && (packet.endpoint_id === null || typeof packet.endpoint_id === 'string')
     && typeof packet.session_group === 'string' && typeof packet.content === 'string'
-    && ['channel', 'endpoint_id', 'session_group', 'content'].every(key => packet[key] === row[key]);
+    && (!own(packet, 'attachments') || (Array.isArray(packet.attachments) && packet.attachments.length >= 1
+      && packet.attachments.length <= MAX_DELIVERY_ATTACHMENTS && packet.attachments.every(deliveryAttachment)))
+    && ['channel', 'endpoint_id', 'session_group'].every(key => packet[key] === row[key])
+    && deliveredContent(packet, row);
 }
 
 // BEGIN GENERATED COMPONENT CATALOG

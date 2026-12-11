@@ -147,6 +147,72 @@ describe('c4-send attachment line endings', () => {
   });
 });
 
+// -- --attach --
+
+describe('c4-send --attach', () => {
+  // A mock channel that appends every send, so split delivery shows each part in order.
+  const appendingChannel = (tmpDir, channelName) => {
+    const dir = path.join(tmpDir, '.claude', 'skills', channelName, 'scripts');
+    fs.mkdirSync(dir, { recursive: true });
+    const log = path.join(tmpDir, `${channelName}-sent.jsonl`);
+    fs.writeFileSync(path.join(dir, 'send.js'), `
+      import fs from 'fs';
+      fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+    `);
+    return () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
+  };
+  const file = (tmpDir, name, body = 'data') => {
+    const full = path.join(tmpDir, 'workspace', name);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+    return full;
+  };
+
+  it('sends files with no text from an empty stdin, one attachment line per file', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const sent = appendingChannel(tmpDir, 'mock-channel');
+      const a = file(tmpDir, 'a.pdf');
+      const b = file(tmpDir, 'b.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]));
+      const result = cli(['mock-channel', 'endpoint1', '--attach', a, '--attach', b], env, '');
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(sent(), [['endpoint1', `[MEDIA:file]${a}`], ['endpoint1', `[MEDIA:image]${b}`]]);
+      assert.deepEqual(dbRecent(env).map(row => row.content).sort(), [`[MEDIA:file]${a}`, `[MEDIA:image]${b}`]);
+      assert.doesNotMatch(result.stderr, /Hint/);
+    });
+  });
+
+  it('sends the stdin text first, then the files', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const sent = appendingChannel(tmpDir, 'mock-channel');
+      const a = file(tmpDir, 'a.pdf');
+      const result = cli(['mock-channel', 'endpoint1', '--attach', a], env, 'Here it is\n');
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(sent(), [['endpoint1', 'Here it is'], ['endpoint1', `[MEDIA:file]${a}`]]);
+    });
+  });
+
+  it('refuses --attach on internal, void and with argv text, before recording or sending', () => {
+    withTmpDir(({ tmpDir, env }) => {
+      const sent = appendingChannel(tmpDir, 'mock-channel');
+      const a = file(tmpDir, 'a.pdf');
+      const cases = [
+        [['internal', 'origin', '--attach', a], 'hi', /internal channel does not take --attach/],
+        [['void', 'endpoint1', '--attach', a], 'hi', /void channel does not take --attach/],
+        [['mock-channel', 'endpoint1', 'argv text', '--attach', a], undefined, /pass any message text on stdin/],
+        [['mock-channel', 'endpoint1', '--attach'], 'hi', /Expected --attach <absolute path>/],
+      ];
+      for (const [args, input, reason] of cases) {
+        const result = cli(args, { ...env, ZYLOS_SESSION_GROUP: 'origin' }, input);
+        assert.equal(result.status, 1, args.join(' '));
+        assert.match(result.stderr + result.stdout, /INVALID_ARGS/, args.join(' '));
+        assert.match(result.stderr + result.stdout, reason, args.join(' '));
+      }
+      assert.deepEqual(sent(), []);
+      assert.deepEqual(dbRecent(env), []);
+    });
+  });
+});
+
 // -- validation --
 
 // -- void channel (#689) --
