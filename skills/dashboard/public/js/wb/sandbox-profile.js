@@ -126,12 +126,19 @@ function dashboardGrant(grant, field, { name, removed } = {}) {
     if (removed && !Object.hasOwn(grant, 'scope')) return 'missing channel scope';
     shape(grant.scope, `${field}.scope`, ['channel'], removed ? ['channel'] : []);
     if (removed && !Object.hasOwn(grant.scope, 'channel')) return 'missing channel scope';
-    if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+    if (!validIdentifier(grant.scope.channel)) {
+      if (removed && typeof grant.scope.channel === 'string') return 'invalid channel scope';
+      throw new ProfileError(`${field}.scope.channel`);
+    }
     if (name !== undefined && grant.scope.channel !== name) {
       if (removed) return 'different channel scope';
       throw new ProfileError(`${field}.scope.channel`);
     }
   } else if (Object.hasOwn(grant, 'scope')) {
+    if (removed) {
+      shape(grant.scope, `${field}.scope`, ['channel']);
+      if (typeof grant.scope.channel === 'string') return 'unexpected channel scope';
+    }
     throw new ProfileError(`${field}.scope`);
   }
 }
@@ -169,20 +176,23 @@ function checkProfile(profile, name, removed) {
 
   if (!Array.isArray(profile.dashboardApi) || profile.dashboardApi.length > MAX_LIST) throw new ProfileError('dashboardApi');
   const keys = new Set();
-  const dashboardApi = profile.dashboardApi.filter((grant, index) => {
+  const retained = [];
+  profile.dashboardApi.forEach((grant, index) => {
     const reason = dashboardGrant(grant, `dashboardApi[${index}]`, { name: profile.name, removed });
     const key = grantKey(grant);
     if (reason || keys.has(key)) {
       if (!removed) throw new ProfileError('dashboardApi', 'duplicate_entry');
       removed.push({ index, action: grant.action, reason: reason || 'duplicate grant' });
-      return false;
+      return;
     }
     keys.add(key);
-    return true;
+    retained.push({ grant, index });
   });
-  if (dashboardApi.some(grant => grant.action === 'stream.read') &&
-      !dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
-    throw new ProfileError('dashboardApi', 'stream_requires_read');
+  const streamIndex = retained.findIndex(({ grant }) => grant.action === 'stream.read');
+  if (streamIndex !== -1 && !retained.some(({ grant }) => STREAM_CARRIERS.includes(grant.action))) {
+    if (!removed) throw new ProfileError('dashboardApi', 'stream_requires_read');
+    const [{ index }] = retained.splice(streamIndex, 1);
+    removed.push({ index, action: 'stream.read', reason: 'missing read grant required by stream' });
   }
 
   shape(profile.messaging, 'messaging', ['outboundChannels']);
@@ -194,7 +204,7 @@ function checkProfile(profile, name, removed) {
   list(profile.publicWeb.routes, 'publicWeb.routes', value => value === '/' || isNormalizedPath(value));
   shape(profile.hooks, 'hooks', ['approved']);
   list(profile.hooks.approved, 'hooks.approved', validAction);
-  return { ...profile, dashboardApi, autoUpgrade: profile.autoUpgrade ?? false };
+  return { ...profile, dashboardApi: retained.map(({ grant }) => grant), autoUpgrade: profile.autoUpgrade ?? false };
 }
 
 /** The profile a component gets before the owner changes anything: off, nothing extra, instance.read, and sending to its own channel. */

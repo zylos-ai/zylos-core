@@ -46,7 +46,8 @@ export async function repairComponentProfiles(root, {
       }
     } catch (error) {
       const reason = error.field ? `invalid field ${error.field}` : error.message;
-      const message = `Sandbox profile for ${name} needs review: ${reason}`;
+      const message = `Sandbox profile for ${name} needs review: ${reason}. ` +
+        `Fix sandbox/profiles/components/${file} under the instance directory before retrying profile updates.`;
       log(message);
       try { await notice(message); }
       catch { log(`Could not send sandbox profile notice for ${name}`); }

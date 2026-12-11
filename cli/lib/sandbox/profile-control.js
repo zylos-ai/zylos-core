@@ -85,7 +85,12 @@ export async function updateSandboxProfile(root, name, changes, {
     try { existing = readComponentProfile(root, name); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      const installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8'));
+      let installed;
+      try { installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8')); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        throw new Error('Component is not installed');
+      }
       if (!Object.hasOwn(installed, name)) throw new Error('Component is not installed');
       const { skillDir } = installed[name] ?? {};
       defaults = previewComponentProfile(root, name, skillDir || path.join(root, '.claude/skills', name)).profile;

@@ -33,25 +33,33 @@ test('upgrade repairs only ineffective or repeated grants and leaves malformed f
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = path.join(directory, 'example.json');
   const broken = path.join(directory, 'broken.json');
+  const orphan = path.join(directory, 'orphan.json');
   const kept = [{ action: 'groups.counts' }, { action: 'groups.read', scope: { channel: 'example' } }];
   fs.writeFileSync(file, JSON.stringify({ ...defaultProfile('example'), dashboardApi: [
     ...kept, kept[0], { action: 'foo.bar' }, { action: 'groups.read' },
     { action: 'schedules.read', scope: { channel: 'different' } },
+    { action: 'groups.read', scope: { channel: '*' } },
+    { action: 'schedules.read', scope: { channel: 'invalid channel' } },
+    { action: 'groups.counts', scope: { channel: 'example' } },
   ] }));
   fs.writeFileSync(broken, '{');
+  fs.writeFileSync(orphan, JSON.stringify({ ...defaultProfile('orphan'), dashboardApi: [{ action: 'stream.read' }] }));
   const notices = [], logs = [];
   const options = { log: message => logs.push(message), notice: message => notices.push(message) };
   await repairComponentProfiles(root, options);
   assert.deepEqual(readComponentProfile(root, 'example').dashboardApi, kept);
-  assert.equal(logs.filter(message => message.includes('removed dashboardApi')).length, 4);
+  assert.deepEqual(readComponentProfile(root, 'orphan').dashboardApi, []);
+  assert.equal(logs.filter(message => message.includes('removed dashboardApi')).length, 8);
   assert.equal(notices.length, 1);
   assert.match(notices[0], /broken.*parse/);
+  assert.match(notices[0], /Fix sandbox\/profiles\/components\/broken\.json/);
   assert.equal(fs.readFileSync(broken, 'utf8'), '{');
   const inode = fs.statSync(file).ino;
   await repairComponentProfiles(root, options);
   assert.equal(fs.statSync(file).ino, inode);
-  assert.equal(logs.filter(message => message.includes('removed dashboardApi')).length, 4);
+  assert.equal(logs.filter(message => message.includes('removed dashboardApi')).length, 8);
   await assert.rejects(updateSandboxProfile(root, 'example', { dashboardApi: [{ action: 'groups.read' }] }),
     { code: 'INVALID_SANDBOX_PROFILE' });
   assert.equal(fs.statSync(file).ino, inode);
+  await assert.rejects(updateSandboxProfile(root, 'missing', { enabled: true }), /Component is not installed/);
 });
