@@ -71,7 +71,7 @@ export async function fallbackFileRoute(request, dependencies = {}) {
   }
   const health = status.publicHealth;
   const reason = status.reason || health || 'unavailable';
-  if (['ok', 'rate_limited'].includes(health)) return pending(runtime, { health, reason });
+  if (['ok', 'rate_limited', 'unavailable'].includes(health)) return pending(runtime, { health, reason });
   if (health === 'auth_failed' && (request.coreSide || !request.componentName)) return pending(runtime, { health, reason });
   const route = { runtime, recovered: false, health: health || 'unavailable', reason, transitionHold: false, fallback: true };
   if (health === 'auth_failed') Object.assign(route, { decision: 'auth_rejected', reason: 'router_unavailable',

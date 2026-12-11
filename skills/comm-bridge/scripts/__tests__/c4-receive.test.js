@@ -180,7 +180,7 @@ describe('c4-receive basic intake', () => {
 // ---------------------------------------------------------------------------
 describe('c4-receive health gating', () => {
 
-  it('fallback records rejected no-reply unhealthy messages failed without error', () => {
+  it('fallback queues no-reply messages while the runtime is recovering', () => {
     withTmpDir(({ tmpDir, env }) => {
       writeRuntimeHealth(tmpDir, 'recovering');
 
@@ -188,13 +188,13 @@ describe('c4-receive health gating', () => {
       assert.equal(r.status, 0);
       const out = parseJsonStdout(r.stdout);
       assert.equal(out.ok, true);
-      assert.equal(out.action, 'delivered');
+      assert.equal(out.action, 'queued');
 
       const db = openDb(tmpDir);
       const row = db.prepare('SELECT status, content FROM conversations WHERE id = ?').get(Number(out.id));
       db.close();
 
-      assert.equal(row.status, 'failed');
+      assert.equal(row.status, 'pending');
       assert.ok(row.content.includes('recovering msg'));
     });
   });

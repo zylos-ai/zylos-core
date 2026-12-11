@@ -41,6 +41,10 @@ const REPEATED_FAILURE_TEMPLATES = {
     zh: '会话组 {group} 正被挡住（原因 {reason}），从 {oldestAt} 起有 {count} 条消息还没处理，请检查这个组。',
     en: 'Session group {group} is blocked (reason {reason}) and has had {count} unprocessed messages since {oldestAt}. Please check this group.',
   },
+  runtime_backlog: {
+    zh: '{runtime} 暂时无法处理消息，最早一条待处理消息从 {oldestAt} 起排队。恢复后会继续投递。请检查 {runtime} 的状态。',
+    en: '{runtime} cannot process messages right now. The oldest message has been queued since {oldestAt}. Delivery will resume after recovery. Please check the status of {runtime}.',
+  },
   origin_auth_blocked: {
     zh: '{runtime} 登录失效，Origin 从 {oldestAt} 起有消息还没处理。系统在自动重试，登录恢复后会接着处理；如果一直不恢复，请检查 {runtime} 的登录。',
     en: '{runtime} sign-in has failed, and Origin has had unprocessed messages since {oldestAt}. The system keeps retrying and will continue once sign-in is restored. If it does not recover, check the {runtime} login.',

@@ -2,14 +2,15 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ATTACHMENTS_DIR } from '../c4-config.js';
+import { ATTACHMENTS_DIR, PENDING_MAX_AGE_SECONDS } from '../c4-config.js';
 import { createDelivery } from '../router/delivery.js';
 import { formatConversation } from '../router/format.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { fixture } from './c4-v2-test-helpers.js';
+import { routerFixture } from './helpers/router-fixture.js';
 const error = code => Object.assign(new Error(code), { code });
-function setup(t, options = {}) {
-  const f = fixture(t), calls = [], sleeps = [];
+function setup(t, options = {}, f = fixture(t)) {
+  const calls = [], sleeps = [];
   const target = { ready: true, runtime: 'codex', runId: 'r1', sessionId: '$1', paneId: '%1', serverGeneration: '1:1', runtimeSessionId: 's1' };
   let time = 100000;
   const state = { state: 'idle', idle_seconds: 4, health: 'ok', proc: { alive: true }, active_tools: 0, last_api_activity: 100 };
@@ -51,6 +52,42 @@ function setup(t, options = {}) {
   return { ...f, target, state, connection, adapter, deps, db, calls, sleeps, message, control,
     row: id => f.db.prepare('SELECT * FROM conversations WHERE id=?').get(id),
     create: override => createDelivery(deps, { periodicEnabled: false, ...options, ...override }) };
+}
+
+for (const group of ['origin', 'a']) {
+  test(`runtime outage holds ${group} messages until healthy and ready, then delivers in order`, async t => {
+    const router = routerFixture(t);
+    const f = setup(t, {}, { db: router.sqlite, store: router.store });
+    router.put('origin');
+    if (group !== 'origin') router.put(group);
+    const ids = [router.add(group).id, router.add(group).id, router.add(group).id];
+    const statuses = () => ids.map(id => router.row(id).status);
+    let health = 'unavailable';
+    f.deps.now = router.now;
+    f.deps.readRuntimeHealth = () => ({ health });
+    f.deps.formatConversation = (row, options) => formatConversation(row, { ...options, now: router.now() });
+    const delivery = f.create();
+    t.after(() => delivery.stop());
+    router.deps.deliverConversation = delivery.deliverConversation;
+
+    await router.create().initialize();
+    await router.rounds(4);
+    assert.deepEqual(statuses(), ['pending', 'pending', 'pending']);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.advance((PENDING_MAX_AGE_SECONDS + 1) * 1000);
+    health = 'ok';
+    router.put(group, { ready: false });
+    f.target.ready = false;
+    await router.rounds(4);
+    assert.deepEqual(statuses(), ['pending', 'pending', 'pending']);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.put(group);
+    f.target.ready = true;
+    await router.rounds(6);
+    assert.deepEqual(f.calls.filter(([kind]) => kind === 'notify').map(([, data]) => data.conversationId), ids);
+    for (const [, { text }] of f.calls.filter(([kind]) => kind === 'paste')) assert.match(text, /waited in the queue for/);
+    assert.deepEqual(statuses(), ['delivered', 'delivered', 'delivered']);
+  });
 }
 
 // actual conditional ledger with bound I/O fixture.

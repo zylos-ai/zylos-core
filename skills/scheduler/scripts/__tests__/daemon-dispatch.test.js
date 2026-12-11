@@ -65,19 +65,36 @@ test(`successful ${type} delivery ends its exact history and advances from deliv
     : type === 'recurring' ? start / 1000 + 1800 : start / 1000 + 1807);
 });
 
-for(const mode of ['success','UNHEALTHY_NOTIFY_FAILED','UNHEALTHY_NOTIFY_UNCERTAIN'])
- test(`committed ${mode} keeps its delivery outcome and does not resend`,async t=>{
-  const {db,task,read}=fixture(t,{reply_channel:'telegram',reply_endpoint:'target',session_component:'telegram'});let sends=0;
-  const real=realReceive(t,mode==='success'?{}:{health:'unavailable',...(mode==='UNHEALTHY_NOTIFY_UNCERTAIN'?{noticeExit:7}:{})});
-  const deps={...base,async sendViaC4(...args){sends++;const result=await real.send(...args);
-    if(mode!=='success')assert.deepEqual(result.receipt.error.persisted,['D1']);
-    return result;}};
-  const result=await dispatchTask(db,task,deps);assert.equal(result.claimed,true);
-  const row=read();assert.equal(row.task.status,'completed');assert.equal(row.history[0].status,'success');
-  if(mode!=='success')assert.equal(row.task.last_error,mode.split(':')[0]);
-  assert.deepEqual(await dispatchTask(db,task,deps),{claimed:false});assert.equal(sends,1);
-  assert.equal(real.rows().filter(row=>row.direction==='in').length,1);
- });
+for (const health of ['ok', 'unavailable']) {
+  test(`scheduler queues exactly one message without a notice when runtime health is ${health}`, async t => {
+    const { db, task, read } = fixture(t, { reply_channel: 'telegram', reply_endpoint: 'target', session_component: 'telegram' });
+    const real = realReceive(t, { health, noticeExit: 7 });
+    const deps = { ...base, sendViaC4: real.send };
+    const result = await dispatchTask(db, task, deps);
+    assert.equal(result.category, 'success');
+    const { task: saved, history } = read();
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.last_error, null);
+    assert.equal(history[0].status, 'success');
+    assert.deepEqual(await dispatchTask(db, task, deps), { claimed: false });
+    assert.equal(real.calls.length, 1);
+    assert.deepEqual(real.rows().map(row => [row.direction, row.status]), [['in', 'pending']]);
+  });
+}
+
+for (const code of ['UNHEALTHY_NOTIFY_FAILED', 'UNHEALTHY_NOTIFY_UNCERTAIN']) {
+  test(`a committed ${code} receipt completes the task without a resend`, async t => {
+    const { db, task, read } = fixture(t);
+    const deps = { ...base, sendViaC4: receive(`${code}:["D1"]`) };
+    const result = await dispatchTask(db, task, deps);
+    assert.equal(result.category, 'C');
+    const { task: saved, history } = read();
+    assert.equal(saved.status, 'completed');
+    assert.equal(saved.last_error, code);
+    assert.equal(history[0].status, 'success');
+    assert.deepEqual(await dispatchTask(db, task, deps), { claimed: false });
+  });
+}
 
 for(const type of ['one-time','recurring','interval']) test(`R fails exact execution and advances only recurring schedule: ${type}`,async t=>{
  const {db,task,read}=fixture(t,{type,interval_seconds:60,cron_expression:'* * * * *',timezone:'UTC',session_component:'not-installed'});

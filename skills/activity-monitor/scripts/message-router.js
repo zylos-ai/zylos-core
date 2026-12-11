@@ -77,7 +77,7 @@ export class MessageRouter {
     // No eligible scene means no probe took place. Keep input acceleration
     // available for the dispatcher to register a launch in its next scheduling round.
     if (gate.eligible && !probe?.noTarget) this.writeNegativeCache(runtime, health, reason);
-    return this.decision(request, runtime, { health, reason, ...(health === 'rate_limited' ? { decision: 'pending' } : { recovered: false }), ...(gate.code === 'probe_cache' ? { cacheHit: true } : {}) });
+    return this.decision(request, runtime, { health, reason, decision: 'pending', ...(gate.code === 'probe_cache' ? { cacheHit: true } : {}) });
   }
   async authDecision(request, runtime, state) {
     const health = 'auth_failed'; const reason = this.reason(state);

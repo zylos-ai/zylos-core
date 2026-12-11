@@ -41,6 +41,17 @@ test('rate limit is pending; non-noReply acceleration runs before cache', async 
   assert.deepEqual(f.calls.probes, ['claude']); assert.deepEqual(f.calls.notify, ['claude']);
   assert.equal(result.decision, 'pending'); assert.equal(result.recovered, true); assert.equal(result.userMessage, undefined);
 });
+test('unavailable and legacy health states queue silently and still accelerate recovery', async t => {
+  const f = fixture(t);
+  for (const health of ['unavailable', 'recovering', 'down']) {
+    f.states.codex.health = health;
+    const result = await f.router.route(request({ sessionGroup: 'telegram:two' }));
+    assert.equal(result.health, 'unavailable', health);
+    assert.equal(result.decision, 'pending', health);
+    assert.equal(result.userMessage, undefined, health);
+  }
+  assert.deepEqual(f.calls.notify, ['codex', 'codex', 'codex']);
+});
 test('auth external failures sanitize details; core and channel-less noReply stay pending', async t => {
   let checks = 0;
   const f = fixture(t, { checkAuth: () => { checks++; return { status: 'failure', reason: '\u0000bad\n' + 'a'.repeat(600) }; } });

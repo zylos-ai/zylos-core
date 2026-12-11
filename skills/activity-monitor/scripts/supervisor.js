@@ -6,7 +6,7 @@ import { SupervisorAdmission } from './supervisor-admission.js';
 import { GlobalMemoryHandoverCoordinator } from './global-memory-handover.js';
 import { ModeSwitchCoordinator } from './mode-switch.js';
 import { SupervisorLifecycle } from './supervisor-lifecycle.js';
-import { RuntimeHealthCoordinator, aggregateRuntimeDemand } from './runtime-health.js';
+import { RuntimeHealthCoordinator, aggregateRuntimeDemand, normalizeHealth } from './runtime-health.js';
 import { SupervisorHealthObserver } from './supervisor-health-observer.js';
 import { MessageRouter } from './message-router.js';
 import { SupervisorExits } from './supervisor-exits.js';
@@ -34,6 +34,36 @@ export function createSupervisor(deps) {
   const authChecks=new Set(),authFlights=new Map(),authRetryAt=new Map();
   const startupAuthChecks=new Set();
   const originAuthAlerted=new Set();
+  const runtimeBacklogAlerted = new Set();
+  async function alertOnRuntimeBacklog() {
+    const oldestByRuntime = new Map();
+    for (const runtime of SUPPORTED_RUNTIMES) {
+      const status = normalizeHealth(health.store(runtime).read().health);
+      if (status === 'ok') runtimeBacklogAlerted.delete(runtime);
+      if (status === 'unavailable' && !runtimeBacklogAlerted.has(runtime)) {
+        oldestByRuntime.set(runtime, Infinity);
+      }
+    }
+    if (oldestByRuntime.size === 0) return;
+
+    const cutoff = Math.floor(now() / 1000) - (PENDING_MAX_AGE_SECONDS - 300);
+    const groups = await db.listOldPendingInboundGroups(cutoff);
+    if (groups.length === 0) return;
+    const originRuntime = configuration.mode === 'single' ? await deps.resolveTargetRuntime('origin') : null;
+    for (const { sessionGroup, oldestAt } of groups) {
+      const runtime = originRuntime ?? await deps.resolveTargetRuntime(sessionGroup || 'origin');
+      if (oldestByRuntime.has(runtime)) {
+        oldestByRuntime.set(runtime, Math.min(oldestByRuntime.get(runtime), oldestAt));
+      }
+    }
+    for (const [runtime, oldestAt] of oldestByRuntime) {
+      if (!Number.isFinite(oldestAt)) continue;
+      const status = normalizeHealth(health.store(runtime).read().health);
+      if (status !== 'unavailable') continue;
+      await deps.alert({ event: 'runtime_backlog', runtime, oldestAt: oldestAt * 1000 });
+      runtimeBacklogAlerted.add(runtime);
+    }
+  }
   const alertedGroupFences = new Map();
   async function alertOnFencedBacklog(fences) {
     const sessionGroups = fences.map(fence => fence.sessionGroup).filter(group => group !== 'origin' && group !== '*');
@@ -403,6 +433,8 @@ export function createSupervisor(deps) {
       }
       try { await alertOnFencedBacklog(context.fences); }
       catch (error) { reportError(error, { phase: 'fenced-backlog-alert' }); }
+      try { await alertOnRuntimeBacklog(); }
+      catch (error) { reportError(error, { phase: 'runtime-backlog-alert' }); }
       if(context.transition || context.fences.some(fence=>fence.sessionGroup==='*'))return;
       const runtime=await deps.resolveTargetRuntime('origin');
       if(health.store(runtime).read().health!=='auth_failed') {originAuthAlerted.delete(runtime);return;}
