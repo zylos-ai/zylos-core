@@ -145,6 +145,13 @@ export function waitForSandboxChild(child) {
   });
 }
 
+export function classifySandboxExit(name, { code, signal, stopped }) {
+  // Admission alone can return the reserved upgrade-blocked exit code.
+  const exitCode = code === UPGRADE_BLOCKED_EXIT ? 1 : (code ?? 1);
+  if (code === 0 || stopped) return { exitCode };
+  return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
+}
+
 export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
@@ -276,10 +283,11 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     } finally {
       ready.stream.destroy();
     }
-    const { code } = await closed;
-    if (code !== 0 && !stop.signal.aborted) throw new Error('Sandbox exited with status ' + code);
-    completed = code === 0 || stop.signal.aborted;
-    return code ?? 1;
+    const { code, signal } = await closed;
+    const { exitCode, stderr } = classifySandboxExit(name, { code, signal, stopped: stop.signal.aborted });
+    completed = true;
+    if (stderr) console.error(stderr);
+    return exitCode;
   } catch (error) {
     if (error.code === UPGRADE_IN_PROGRESS) throw error;
     startupCancelled = true;

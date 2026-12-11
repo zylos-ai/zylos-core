@@ -9,7 +9,8 @@ import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
 import { allows, deniedGrant } from '../sandbox/policy.js';
-import { projectedEnvironment, waitForSandboxChild } from '../sandbox/runner.js';
+import { classifySandboxExit, projectedEnvironment, spawnComponentSandbox, waitForSandboxChild } from '../sandbox/runner.js';
+import { UPGRADE_BLOCKED_EXIT } from '../sandbox/admission.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
@@ -206,6 +207,115 @@ test('a child with a PID must close before its wait settles', async () => {
   assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });
 });
 
+for (const [label, options, expected] of [
+  ['process exits with status 2', { code: 2 }, { exitCode: 2, stderr: 'Component sample exited with status 2' }],
+  ['command exits with the reserved upgrade code', { code: UPGRADE_BLOCKED_EXIT }, { exitCode: 1, stderr: 'Component sample exited with status 75' }],
+  ['command is killed by a signal', { code: null, signal: 'SIGKILL' }, { exitCode: 1, stderr: 'Component sample exited with status SIGKILL' }],
+  ['process exits successfully', { code: 0 }, { exitCode: 0 }],
+  ['runner stops the process', { code: null, signal: 'SIGKILL', stopped: true }, { exitCode: 1 }],
+]) test(`running sandbox outcome when ${label}`, () => {
+  assert.deepEqual(classifySandboxExit('sample', options), expected);
+});
+
+test('the detached runner serializes only supported options', async t => {
+  const root = fixture(t);
+  const child = spawnComponentSandbox({ root, name: 'sample', service: true, command: 'unused' }, { stdio: 'ignore' });
+  const exited = waitForSandboxChild(child);
+  assert.equal(Object.hasOwn(JSON.parse(child.spawnargs[2]), 'service'), false);
+  await exited;
+});
+
+test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
+  const root = fixture(t);
+  const component = path.join(root, '.claude/skills/sample');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(component, { recursive: true });
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(root, 'components/sample'), { recursive: true });
+  const { profile } = previewComponentProfile(root, 'sample', component);
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+
+  const fakeBwrap = path.join(root, 'bwrap.mjs');
+  fs.writeFileSync(fakeBwrap, `
+    import fs from 'node:fs';
+    fs.writeFileSync(3, JSON.stringify({ 'child-pid': process.pid }));
+    fs.closeSync(3);
+    for (const fd of [5, 7]) fs.readFileSync(fd);
+    fs.writeFileSync(4, 'R');
+    fs.closeSync(4);
+    process.exitCode = fs.readFileSync(6, 'utf8') === 'A' ? 2 : 99;
+  `);
+
+  const mocks = {
+    [new URL('../sandbox/probe.js', import.meta.url).href]: `
+      export const namespaceArgs = [${JSON.stringify(fakeBwrap)}];
+      export const systemMountArgs = [];
+      export const probeSandboxSupport = () => ({ ok: true, executable: process.execPath });
+    `,
+    [new URL('../sandbox/gateway.js', import.meta.url).href]: `
+      import fs from 'node:fs';
+      import net from 'node:net';
+      import path from 'node:path';
+      import { once } from 'node:events';
+      import { prepareSandboxSocketDir, socketNames } from ${JSON.stringify(new URL('../sandbox/run-record.js', import.meta.url).href)};
+      const servers = [];
+      export async function sandboxGatewayRequest(root, action, id) {
+        if (action === 'unregister') {
+          await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
+          return;
+        }
+        const dir = prepareSandboxSocketDir(root, id);
+        for (const name of socketNames) {
+          const socket = path.join(dir, name);
+          const server = net.createServer().listen(socket);
+          servers.push(server);
+          await once(server, 'listening');
+          fs.chmodSync(socket, 0o600);
+        }
+      }
+    `,
+    [new URL('../../../skills/comm-bridge/scripts/c4-owner-alert.js', import.meta.url).href]: `
+      export function notifyOwner() { console.error('Unexpected owner alert'); }
+    `,
+  };
+  const loader = path.join(root, 'mock-sandbox-dependencies.mjs');
+  fs.writeFileSync(loader, `
+    const mocks = ${JSON.stringify(mocks)};
+    export function load(url, context, nextLoad) {
+      if (Object.hasOwn(mocks, url)) return { format: 'module', source: mocks[url], shortCircuit: true };
+      return nextLoad(url, context);
+    }
+  `);
+  const preload = path.join(root, 'register-mocks.mjs');
+  fs.writeFileSync(preload, `
+    import childProcess from 'node:child_process';
+    import { register, syncBuiltinESMExports } from 'node:module';
+    register('./mock-sandbox-dependencies.mjs', import.meta.url);
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (command, args, options) => {
+      // The fixture inherits an isolated path so the test runner guard can validate it.
+      if (args[0] === ${JSON.stringify(fakeBwrap)}) {
+        options.env.ZYLOS_DIR = process.env.ZYLOS_DIR;
+      }
+      return spawn(command, args, options);
+    };
+    syncBuiltinESMExports();
+  `);
+  const runner = new URL('../sandbox/runner.js', import.meta.url);
+  const id = 'pm2-sample';
+  const result = spawnSync(process.execPath, [runner.pathname,
+    JSON.stringify({ root, id, name: 'sample', command: 'unused' }),
+  ], {
+    encoding: 'utf8', timeout: 5000,
+    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stderr, 'Component sample exited with status 2\n');
+  await assert.rejects(readSandboxRun(root, id), { code: 'ENOENT' });
+});
+
 test('PM2 builds a Core runner service for an assigned component without evaluating its ecosystem', t => {
   const root = fixture(t);
   const component = path.join(root, '.claude/skills/sample');
@@ -236,6 +346,9 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   assert.match(assigned.args[0], /sandbox\/runner\.js$/);
   assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
   assert.equal(Object.hasOwn(assigned.env, 'ZYLOS_COMPONENT'), false);
+  assert.deepEqual(JSON.parse(assigned.args[1]), {
+    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['/zylos/component/service.js'],
+  });
   fs.writeFileSync(file, '{"enabled":false}');
   assert.match(load().args[0], /sandbox\/runner\.js$/);
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: false }));
