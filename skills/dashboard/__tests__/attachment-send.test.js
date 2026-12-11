@@ -270,7 +270,8 @@ test('Dashboard reply addresses preserve attachment association and recovery', a
 // copying, linking or showing such files; UI-only edits may skip.
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
 function attachedSend(f, text, files) {
-  const sources = files.map(({ name, bytes, dir = 'workspace' }) => {
+  const sources = files.map(({ name, bytes, dir = 'workspace', source }) => {
+    if (source) return source;
     const file = path.join(f.root, dir, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (bytes !== null) fs.writeFileSync(file, bytes);
@@ -318,9 +319,16 @@ test('a file Dashboard cannot copy fails the send after storage, keeps the text 
   const f = fixture(t);
   fs.writeFileSync(path.join(f.root, '.env'), 'DASHBOARD_MAX_UPLOAD_MB=1\n');
   const big = Buffer.alloc(1024 * 1024 + 1, 1);
+  // The fixture lives under the temp directory, which is itself an allowed root
+  // when it is /tmp, so the outside file is one that exists outside every root.
+  const outside = process.execPath;
+  for (const root of [f.root, '/tmp', path.join(f.root, 'workspace')]) {
+    assert.ok(!outside.startsWith(root + path.sep), `${outside} must lie outside ${root}`);
+  }
   const cases = [
     [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'big.bin', bytes: big }], /big\.bin: it is larger than Dashboard's 1 MiB limit/],
-    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'secret.txt', bytes: 'x', dir: 'vault' }], /secret\.txt: its path is not allowed/],
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: path.basename(outside), source: outside }],
+      new RegExp(`${path.basename(outside)}: its path is not allowed`)],
     [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'id_rsa', bytes: 'x' }], /id_rsa: its path is not allowed/],
     [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'gone.txt', bytes: null }], /gone\.txt: it could not be read/],
     [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'fake.png', bytes: 'text now', kind: 'image' }], /fake\.png: it changed after it was checked/],
