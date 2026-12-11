@@ -23,6 +23,14 @@ test('the product stage uses a pinned Node.js slim base and no compiler', () => 
   assert.doesNotMatch(product.body.join('\n'), /\b(?:gcc|g\+\+|clang|libc6-dev|build-essential)\b/);
 });
 
+test('the product stage upgrades glibc from the archive without pinning it', () => {
+  const [product] = stages(dockerfile);
+  const upgrade = product.body.find(line => /--only-upgrade/.test(line));
+  assert.ok(upgrade, 'product stage must upgrade glibc packages');
+  assert.match(upgrade, /apt-get update\s.*apt-get install\b[^&]*--only-upgrade\s+libc6\s+libc-bin\b/);
+  assert.doesNotMatch(upgrade, /\blibc(?:6|-bin)=/, 'glibc must not be pinned to a version');
+});
+
 test('the dev stage is the product stage plus a C compiler', () => {
   const dev = stages(dockerfile).find(stage => stage.name === 'dev');
   assert.ok(dev, 'Dockerfile must define a dev stage');
