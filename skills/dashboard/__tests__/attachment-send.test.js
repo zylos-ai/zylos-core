@@ -366,3 +366,27 @@ test('register refuses credential files like --attach does', async t => {
   }
   assert.deepEqual(stored(f), []);
 });
+
+test('two concurrent deliveries of one row keep the batch linked first and remove the other copies', async t => {
+  const f = fixture(t);
+  const send = attachedSend(f, 'Twice', [{ name: 'a.txt', bytes: 'one' }, { name: 'b.png', bytes: PNG, kind: 'image' }]);
+  // Two receivers on their own database connections, as two send.js processes would be.
+  // Both run up to their first copy before either links, so both see no links at the start.
+  const store = new Store(path.join(f.root, 'components/dashboard/dashboard.db'));
+  const reader = new C4Reader(f.root);
+  const other = new ChatAttachments({ store, c4Reader: reader, zylosDir: f.root });
+  t.after(async () => { await other.close(); reader.close(); if (store.db.open) store.close(); });
+  const files = send.value.attachments;
+  const results = await Promise.allSettled([f.attachments.attachDelivered(send.row, files), other.attachDelivered(send.row, files)]);
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled']);
+  const links = f.store.db.prepare('SELECT attachment_id FROM chat_attachment_messages WHERE c4_id=? ORDER BY rowid')
+    .pluck().all(send.row.id);
+  assert.equal(links.length, 2);
+  // Only the linked batch remains, in its stored rows and its media files.
+  assert.deepEqual(f.store.db.prepare('SELECT id FROM chat_attachments ORDER BY rowid').pluck().all(), links);
+  assert.equal(mediaFiles(f).length, 2);
+  assert.deepEqual(shown(f, send.row).map(({ name, available }) => ({ name, available })),
+    [{ name: 'a.txt', available: true }, { name: 'b.png', available: true }]);
+  assert.deepEqual(shown(f, send.row).map(item => fs.readFileSync(f.attachments.download(f.a, item.id).path, 'utf8')),
+    ['one', PNG.toString('utf8')]);
+});

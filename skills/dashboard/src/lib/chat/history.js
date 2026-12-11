@@ -653,7 +653,12 @@ export class ChatHistory {
       if (!named.has(localId)) named.set(localId, this._conversationName(localId));
       return named.get(localId);
     };
-    const items = page.map(row => {
+    // The response never carries the host paths of files sent with --attach: an
+    // outbound text row loses its trailing [ATTACHED:] audit lines here, while C4
+    // keeps them, and the files are listed by name in the item's attachments.
+    const browserContent = row => (row.direction === 'out' && parseC4Content(row.content).kind === 'text'
+      ? splitAttachedLines(row.content).text : row.content);
+    const messageItem = row => {
       const id = quoteId(row);
       if (id) {
         let target = quoted.get(id);
@@ -675,7 +680,8 @@ export class ChatHistory {
           external: externalRow(row), channel: row.channel, direction: row.direction, locale,
         }), attachments: rowAttachments(row),
         ...(range.origin && row.channel === 'dashboard' ? { conversationName: names(dashboardConversationId(row.endpoint_id)) } : {}) };
-    });
+    };
+    const items = page.map(row => ({ ...messageItem(row), content: browserContent(row) }));
     const newest = items.at(-1)?.id ?? position ?? readUpTo ?? 0;
     return { items, nextCursor: more ? query.nextCursor(next) : null, afterCursor: query.nextCursor(newest),
       ...(anchor ? { readUpTo, unreadCount } : {}),

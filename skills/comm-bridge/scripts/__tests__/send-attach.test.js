@@ -405,11 +405,17 @@ test('a structured [C4-JSON] message cannot take --attach, before or after a hoo
     assert.deepEqual(f.records(), []);
     assert.equal(f.spawns.length, 0);
   }
-  const hooked = setup(t, { native: true, hook: () => ({ version: 1, decision: 'rewrite', content: envelope }) });
-  await assert.rejects(hooked.send('text', [write(path.join(hooked.workspace, 'a.pdf'))]), { code: 'INVALID_ARGS' });
-  assert.deepEqual(hooked.records(), []);
-  assert.equal(hooked.spawns.length, 0);
-  assert.deepEqual(stagedCopies(hooked.outbound), []);
+  // A hook that rewrites the text into an envelope is refused on the native and the split
+  // path alike, before any part is recorded, staged or sent.
+  const rewrite = content => (content === 'text'
+    ? { version: 1, decision: 'rewrite', content: envelope } : { version: 1, decision: 'continue' });
+  for (const options of [{ native: true }, { sandbox: true }, {}]) {
+    const hooked = setup(t, { ...options, hook: rewrite });
+    await assert.rejects(hooked.send('text', [write(path.join(hooked.workspace, 'a.pdf'))]), { code: 'INVALID_ARGS' });
+    assert.deepEqual(hooked.records(), []);
+    assert.equal(hooked.spawns.length, 0);
+    assert.deepEqual(stagedCopies(hooked.outbound), []);
+  }
   // Text that only mentions the marker later is ordinary text.
   const plain = setup(t, { native: true });
   await plain.send(`see ${CONTENT_PREFIX.trim()}`, [write(path.join(plain.workspace, 'a.pdf'))]);

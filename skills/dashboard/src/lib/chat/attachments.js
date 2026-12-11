@@ -223,12 +223,14 @@ export class ChatAttachments {
     const group = this._conversation(dashboardConversationId(row.endpoint_id), { recover: true });
     const rowId = Number(row.id);
     if (!Number.isSafeInteger(rowId) || rowId < 1 || !Array.isArray(files) || !files.length) throw fail('invalid_chat_attachments');
-    const linked = this.db.prepare('SELECT COUNT(*) FROM chat_attachment_messages WHERE c4_id=?').pluck().get(rowId);
+    const count = this.db.prepare('SELECT COUNT(*) FROM chat_attachment_messages WHERE c4_id=?').pluck();
     // A repeated delivery of the same row finds its files already linked.
-    if (linked) {
-      if (linked !== files.length) throw fail('invalid_chat_attachments');
-      return;
-    }
+    const alreadyLinked = () => {
+      const linked = count.get(rowId);
+      if (linked && linked !== files.length) throw fail('invalid_chat_attachments');
+      return linked > 0;
+    };
+    if (alreadyLinked()) return;
     const roots = mediaSourceRoots(this.zylosDir);
     const created = [];
     try {
@@ -250,13 +252,25 @@ export class ChatAttachments {
         } finally { await opened.handle.close().catch(() => {}); }
       }
       const link = this.db.prepare('INSERT INTO chat_attachment_messages(attachment_id,c4_id) VALUES(?,?)');
-      this.db.transaction(() => { for (const record of created) link.run(record.id, rowId); }).immediate();
+      // Two deliveries of the same row may both copy before either links. The
+      // check is repeated under the writer lock: the batch linked first stays,
+      // and this one's copies are removed below.
+      const linkedHere = this.db.transaction(() => {
+        if (alreadyLinked()) return false;
+        for (const record of created) link.run(record.id, rowId);
+        return true;
+      }).immediate();
+      if (!linkedHere) await this._discard(created);
     } catch (error) {
-      for (const record of created) {
-        const stored = this.db.prepare('SELECT * FROM chat_attachments WHERE id=?').get(record.id);
-        if (stored) await this._remove(stored).catch(() => {});
-      }
+      await this._discard(created);
       throw error;
+    }
+  }
+
+  async _discard(records) {
+    for (const record of records) {
+      const stored = this.db.prepare('SELECT * FROM chat_attachments WHERE id=?').get(record.id);
+      if (stored) await this._remove(stored).catch(() => {});
     }
   }
 

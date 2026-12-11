@@ -51,10 +51,3 @@ test('readable text uses the projected body and localizes original-channel media
     assert.equal(readableText(ordinary), ordinary.content);
   }
 });
-
-test('readable text of an outbound row sent with --attach drops the host-path lines', () => {
-  const content = 'Report ready\n[ATTACHED: /home/u/zylos/workspace/report.pdf]';
-  assert.equal(readableText({ channel: 'dashboard', direction: 'out', content }), 'Report ready');
-  assert.equal(readableText({ channel: 'telegram', direction: 'out', content: '[ATTACHED: /tmp/a.png]' }), '');
-  assert.equal(readableText({ channel: 'dashboard', direction: 'in', content }), content);
-});

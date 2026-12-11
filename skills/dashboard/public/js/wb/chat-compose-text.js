@@ -1,4 +1,4 @@
-import { parseC4Content, splitAttachedLines } from '../../chat-schema.js';
+import { parseC4Content } from '../../chat-schema.js';
 import { asDate } from './conversation-time.js';
 
 /** Limits of one message: one quote, 20 annotations, 4000 characters per excerpt or comment, 65536 UTF-8 bytes. */
@@ -37,9 +37,6 @@ export function externalMediaDisplayLine(line, t = key => key) {
   return label === key ? '[Media] Attachment in the original channel' : label;
 }
 
-/** Text of an outbound row without the [ATTACHED: <host path>] lines of files sent with --attach; the files show as cards. */
-export const outboundText = (row, text) => row?.direction === 'out' ? splitAttachedLines(text).text : text;
-
 /**
  * A message's readable text: without the quote marker and attachment annotation lines, with each attachment's name
  * after it; a structured message reads as its fallback text, an internal row as its relayed text.
@@ -48,7 +45,7 @@ export function readableText(row, { t } = {}) {
   if (row?.channel === 'internal') return String(typeof row.internal?.content === 'string' ? row.internal.content : row.content ?? '').trim();
   const parsed = parseC4Content(String(row?.content ?? ''));
   const source = typeof row?.displayContent === 'string' ? row.displayContent
-    : parsed.kind === 'text' ? outboundText(row, splitQuoteMarker(parsed.text).body)
+    : parsed.kind === 'text' ? splitQuoteMarker(parsed.text).body
     : parsed.kind === 'envelope' ? parsed.envelope.fallbackText ?? '' : parsed.fallbackText ?? '';
   const external = Boolean(row?.channel) && !['dashboard', 'web-console'].includes(row.channel);
   let text = String(source).split('\n').filter(line => !ATTACHMENT_LINE.test(line))

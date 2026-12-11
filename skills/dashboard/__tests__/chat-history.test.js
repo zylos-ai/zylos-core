@@ -159,6 +159,59 @@ test('an external outbound row sent with --attach shows unavailable name cards f
   assert.equal(row.preview.includes('/home/u/'), false);
 });
 
+// Integration: real auth, history routes, SQLite and private loopback only. Run for
+// changes to what the history responses carry; no process or tmux launch.
+test('HTTP history responses never carry the host paths of files sent with --attach', async t => {
+  const f = fixture(t, true);
+  const host = '/home/u/zylos/workspace';
+  const attached = `Here\n[ATTACHED: ${host}/report.pdf]\n[ATTACHED: ${host}/chart.png]`;
+  f.add({ id: 1, content: wrappedInbound('发一下报告') });
+  f.add({ id: 2, direction: 'out', content: attached });
+  f.add({ id: 3, direction: 'out', content: `[ATTACHED: ${host}/only.pdf]` });
+  f.add({ id: 4, channel: 'dashboard', endpoint_id: 'project', session_group: 'dash-owned:project',
+    direction: 'out', content: attached });
+  // An owner's own message is text as typed, and a line that is not trailing is not an audit line.
+  f.add({ id: 5, channel: 'dashboard', endpoint_id: 'project', session_group: 'dash-owned:project',
+    direction: 'in', content: '[ATTACHED: /typed/by/owner.txt]' });
+  f.add({ id: 6, channel: 'dashboard', endpoint_id: 'project', session_group: 'dash-owned:project',
+    direction: 'out', content: '[ATTACHED: /not/trailing.txt]\nmore' });
+  const cookie = 'attach-browser-session';
+  f.store.insertSession(crypto.createHash('sha256').update(cookie).digest('hex'), Date.now());
+  const config = { auth: { enabled: true, password: 'scrypt:test' }, chat: { allowRemote: false } };
+  const auth = new AuthGate(config, f.store);
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    res.apiPath = url.pathname;
+    if (await auth.handle(req, res, url)) return;
+    if (await handleChatHistory(req, res, url, { auth, config, history: f.history })) return;
+    sendJson(res, 404, { error: 'not_found' });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { clearInterval(auth._cleanupTimer); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const request = async route => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`,
+      { headers: { cookie: `__Secure-zylos_dashboard_session=${cookie}` } });
+    assert.equal(response.status, 200, route);
+    const text = await response.text();
+    assert.equal(text.includes(host), false, `${route} carries a host path`);
+    return JSON.parse(text);
+  };
+  const external = await request('/api/conversations?tab=external');
+  const mine = await request('/api/conversations?tab=mine');
+  const project = mine.items.find(item => item.id !== ORIGIN_ID);
+  assert.equal(mine.items.length, 2);
+  const tg = await request(`/api/conversations/${external.items[0].id}/messages?tab=external`);
+  assert.deepEqual(tg.items.map(item => [item.id, item.content]), [[1, wrappedInbound('发一下报告')], [2, 'Here'], [3, '']]);
+  assert.deepEqual(tg.items.find(item => item.id === 2).attachments.map(item => item.name), ['report.pdf', 'chart.png']);
+  const own = await request(`/api/conversations/${project.id}/messages?tab=mine`);
+  assert.deepEqual(own.items.map(item => [item.id, item.content]),
+    [[4, 'Here'], [5, '[ATTACHED: /typed/by/owner.txt]'], [6, '[ATTACHED: /not/trailing.txt]\nmore']]);
+  const found = await request(`/api/conversations/${project.id}/messages?tab=mine&q=here`);
+  assert.deepEqual(found.items.map(item => [item.id, item.content]), [[4, 'Here']]);
+  // The audit lines stay in C4.
+  assert.equal(f.db.prepare('SELECT content FROM conversations WHERE id=4').pluck().get(), attached);
+});
+
 // Exercises the timeline row contract against private SQLite fixtures. Run for
 // changes to external message projection or timeline serialization. No service is started.
 test('history preserves content and exposes displayContent only for unwrapped external inbound rows', t => {

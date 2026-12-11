@@ -101,6 +101,7 @@ async function sendSplit(target, body, { api, env, spawnSender, root, channel, s
         'A hook can pass or abort an --attach file but not rewrite it. Nothing was sent or recorded.');
     }
     if (!part.file && opensOutboundMedia(content)) throw mixed();
+    if (!part.file && content.startsWith(CONTENT_PREFIX)) throw structured();
     part.content = content;
   }
   const unsent = from => { for (const part of parts.slice(from)) if (part.stageId) removeStagedCopy(root, channel, part.stageId); };

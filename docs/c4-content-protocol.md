@@ -179,7 +179,9 @@ every file is copied does one transaction link all copies to the row in
 `chat_attachment_messages`; any failure removes the copies made so far. These
 links are written only here: history reads and GC never link a file to such a
 row, and a row without its links shows each named file as unavailable. A
-repeated delivery of a row that already has its links does nothing.
+repeated delivery of a row that already has its links does nothing. Two
+deliveries of the same row may copy at the same time; the link transaction
+checks again, keeps the batch linked first and removes the other copies.
 
 A failed copy cannot undo the stored row. `send.js` then exits 1 with
 `ATTACHMENT_COPY_FAILED`, naming the file and the cause and telling the agent
@@ -187,10 +189,11 @@ not to resend the text but to send the files again once the cause is fixed. The
 text stays visible without its files. The hook cannot catch a file over
 Dashboard's limit beforehand because it does not see attachments.
 
-Readers split an outbound text row with `splitAttachedLines(content)` from the
-schema module, which returns `{text, files:[{path,name}]}` for the trailing
-`[ATTACHED:]` lines (at most ten). History, previews, search and quotes show the
-text and the file names, never the host path. On Dashboard rows the files are
+Dashboard splits an outbound text row with `splitAttachedLines(content)` from
+the schema module, which returns `{text, files:[{path,name}]}` for the trailing
+`[ATTACHED:]` lines (at most ten), on the server: the history response carries
+the text as the message's `content` and the files by name, never the host path,
+and previews, search and quotes do the same. On Dashboard rows the files are
 the linked copies, in line order; on rows of other channels they are
 unavailable name cards.
 
