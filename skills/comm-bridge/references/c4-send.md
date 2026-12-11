@@ -147,7 +147,7 @@ one warning line.
 
 ## Attachments
 
-Send files to an external channel with `--attach <absolute path>`, repeated
+Send files to an external channel or Dashboard with `--attach <absolute path>`, repeated
 for each file (at most 10). Any text goes on stdin as usual and arrives before
 or with the files; with no text, pipe an empty stdin. `--attach` also works
 with `--absorbed-reply <runId> <id>`.
@@ -160,9 +160,9 @@ EOF
 
 Core decides `image` (PNG, JPEG, GIF, WebP by the file's first bytes) or
 `file` for each one. `internal` and `void` refuse `--attach` with
-`INVALID_ARGS`, as does text given as an argument instead of on stdin.
-Dashboard refuses it for now: use its registered attachments as described in
-`skills/dashboard/SKILL.md`. Text that starts with `[MEDIA:` cannot be combined
+`INVALID_ARGS`, as does text given as an argument instead of on stdin or a
+structured message (text starting with `[C4-JSON]`): the `[ATTACHED:]` lines
+below would break it. Text that starts with `[MEDIA:` cannot be combined
 with `--attach` (`MEDIA_FORMAT_INVALID`); text that only mentions `[MEDIA:]`
 later is fine.
 
@@ -221,7 +221,8 @@ keeps the path as given. Copies are removed after one hour. Copies of a send
 that is refused or never starts, and of any part whose sender fails or that is
 not sent, are removed at once. A component without a sandbox receives the
 checked file's path with links resolved. Core sets no size limit; each channel
-applies its own.
+applies its own. Dashboard's limit, and what happens when a file
+exceeds it, are in `skills/dashboard/SKILL.md`.
 
 Only this host command checks and copies attachments. A sandboxed component's
 own sends through its gateway pass unchanged.

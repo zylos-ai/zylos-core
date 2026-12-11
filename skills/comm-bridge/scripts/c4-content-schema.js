@@ -794,6 +794,19 @@ const normalAbsolute = value => value.startsWith('/') && value.slice(1).split('/
 const deliveryAttachment = value => keys(value, ['kind', 'path', 'name']) && ['image', 'file'].includes(value.kind)
   && string(value.path, 1) && normalAbsolute(value.path) && string(value.name, 1);
 const ATTACHED_LINE = /^\[ATTACHED: (\/[^\r\n]*)\]$/;
+/**
+ * Split a stored outbound row into its text and the `[ATTACHED: <host path>]`
+ * lines at its end (at most MAX_DELIVERY_ATTACHMENTS). Readers show the text and
+ * each file's name; the host path is audit data, not something to display.
+ */
+export function splitAttachedLines(content) {
+  const lines = String(content ?? '').split('\n');
+  let start = lines.length;
+  while (start > 0 && lines.length - start < MAX_DELIVERY_ATTACHMENTS && ATTACHED_LINE.test(lines[start - 1])) start--;
+  const paths = lines.slice(start).map(line => ATTACHED_LINE.exec(line)[1]);
+  return { text: paths.length ? lines.slice(0, start).join('\n') : String(content ?? ''),
+    files: paths.map(file => ({ path: file, name: file.slice(file.lastIndexOf('/') + 1) })) };
+}
 const STAGING_DIR = '/zylos/data/.c4-outbound';
 const STAGED_PATH = /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/([^/]+)$/;
 // Inside the staging directory only the exact copy shape, ending in the attachment's name, is accepted.

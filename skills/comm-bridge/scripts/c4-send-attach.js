@@ -2,6 +2,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { loadCoreModule } from './router/core-modules.js';
 import { MAX_ATTACHMENTS, sendError } from './c4-send-args.js';
+import { CONTENT_PREFIX } from './c4-content-schema.js';
 import { deliverExternal, openExternalSend } from './c4-send-external.js';
 import { readConfiguredSessionMode } from './c4-outbound-session.js';
 import {
@@ -16,6 +17,12 @@ const mixed = () => sendError('MEDIA_FORMAT_INVALID',
   'A message sent with --attach cannot also start with [MEDIA:]. Pass every file with --attach and only text on stdin. ' +
   'Nothing was sent or recorded.');
 
+// The row of a native send ends in [ATTACHED:] lines, which would break a structured
+// message; split sending gives the files rows of their own, but both refuse alike.
+const structured = () => sendError('INVALID_ARGS',
+  'A message sent with --attach must be plain text. Send a structured [C4-JSON] message on its own, ' +
+  'or place a registered file inside it as the channel skill describes. Nothing was sent or recorded.');
+
 /** The audit line for one attachment: the host path that was checked, never a staged copy. */
 export const attachedLine = file => `[ATTACHED: ${file}]`;
 
@@ -29,14 +36,11 @@ export const attachedLine = file => `[ATTACHED: ${file}]`;
  */
 export async function sendWithAttachments(request, body, sources, { api, skillsDir, env = process.env,
   readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, mediaTmpRoot, now = Date.now() } = {}) {
-  if (request.channel === 'dashboard') {
-    throw sendError('INVALID_ARGS', 'Dashboard does not take --attach yet. Register the file and send an x-zylos.file or ' +
-      'x-zylos.image block as the dashboard skill describes. Nothing was sent or recorded.');
-  }
   if (!sources.length || sources.length > MAX_ATTACHMENTS) {
     throw sendError('INVALID_ARGS', `Pass 1 to ${MAX_ATTACHMENTS} --attach files. Nothing was sent or recorded.`);
   }
   if (opensOutboundMedia(body)) throw mixed();
+  if (body.startsWith(CONTENT_PREFIX)) throw structured();
   const target = await openExternalSend(request, { api, skillsDir, env, readSessionMode, runHook });
   const { root, channel } = target;
   const { attachments: native } = readChannelCapabilities(channel, skillsDir);
@@ -63,6 +67,7 @@ async function sendNative(target, body, { api, env, spawnSender, root, channel, 
   const content = await target.applyHook(body);
   // A hook may rewrite the text; the files still travel only as attachments.
   if (opensOutboundMedia(content)) throw mixed();
+  if (content.startsWith(CONTENT_PREFIX)) throw structured();
   const staged = [];
   // Copies are kept only once the component has taken the message; any earlier
   // failure, or a failed sender, removes them at once instead of after an hour.
@@ -96,6 +101,7 @@ async function sendSplit(target, body, { api, env, spawnSender, root, channel, s
         'A hook can pass or abort an --attach file but not rewrite it. Nothing was sent or recorded.');
     }
     if (!part.file && opensOutboundMedia(content)) throw mixed();
+    if (!part.file && content.startsWith(CONTENT_PREFIX)) throw structured();
     part.content = content;
   }
   const unsent = from => { for (const part of parts.slice(from)) if (part.stageId) removeStagedCopy(root, channel, part.stageId); };

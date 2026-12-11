@@ -11,7 +11,8 @@ import { readChannelCapabilities, readComponentHook } from '../../../../cli/lib/
 import { fixture } from './c4-v2-test-helpers.js';
 import { MAX_ATTACHMENTS, parseSendArgs } from '../c4-send-args.js';
 import { sendWithAttachments } from '../c4-send-attach.js';
-import { validateDeliveryPacket } from '../c4-content-schema.js';
+import { CONTENT_PREFIX, splitAttachedLines, validateDeliveryPacket } from '../c4-content-schema.js';
+import { fileURLToPath } from 'node:url';
 
 // Unit and in-process boundary: real sendWithAttachments, real files and a
 // file-backed C4 store under a private temporary root. The component sender
@@ -379,13 +380,46 @@ test('split sending stops at the first failed part and says what was and was not
   assert.deepEqual(fs.readdirSync(path.join(f.outbound, kept[0])), ['a.png']);
 });
 
-test('Dashboard is refused until it takes --attach, and the address checks still apply', async t => {
-  const f = setup(t, { channel: 'dashboard' });
-  await assert.rejects(f.send('text', [write(path.join(f.workspace, 'a.pdf'))]), { code: 'INVALID_ARGS' });
+test('Dashboard declares attachments and takes --attach like any declaring channel', async t => {
+  const shipped = readChannelCapabilities('dashboard', fileURLToPath(new URL('../../../', import.meta.url)));
+  assert.equal(shipped.attachments, true);
+  const f = setup(t, { channel: 'dashboard', native: true });
+  const file = write(path.join(f.workspace, 'a.pdf'));
+  await f.send('text', [file]);
+  assert.equal(f.spawns.length, 1);
+  const packet = JSON.parse(f.spawns[0].stdin);
+  assert.deepEqual(packet.attachments, [{ kind: 'file', path: file, name: 'a.pdf' }]);
+  assert.deepEqual(f.records(), [`text\n[ATTACHED: ${file}]`]);
+  // A malformed declaration is still refused before anything is recorded.
   const g = setup(t, { frontmatter: '---\nc4_capabilities:\n  attachments: true\n---\n' });
   await assert.rejects(g.send('text', [write(path.join(g.workspace, 'a.pdf'))]), { code: 'CHANNEL_CAPABILITY_INVALID' });
-  assert.equal(f.spawns.length + g.spawns.length, 0);
-  assert.deepEqual([...f.records(), ...g.records()], []);
+  assert.equal(g.spawns.length, 0);
+  assert.deepEqual(g.records(), []);
+});
+
+test('a structured [C4-JSON] message cannot take --attach, before or after a hook, on any channel', async t => {
+  const envelope = `${CONTENT_PREFIX}{"version":1,"kind":"message","messageId":"m","fallbackText":"x","blocks":[]}`;
+  for (const options of [{ channel: 'dashboard', native: true }, { native: true }, {}]) {
+    const f = setup(t, options);
+    await assert.rejects(f.send(envelope, [write(path.join(f.workspace, 'a.pdf'))]), { code: 'INVALID_ARGS' });
+    assert.deepEqual(f.records(), []);
+    assert.equal(f.spawns.length, 0);
+  }
+  // A hook that rewrites the text into an envelope is refused on the native and the split
+  // path alike, before any part is recorded, staged or sent.
+  const rewrite = content => (content === 'text'
+    ? { version: 1, decision: 'rewrite', content: envelope } : { version: 1, decision: 'continue' });
+  for (const options of [{ native: true }, { sandbox: true }, {}]) {
+    const hooked = setup(t, { ...options, hook: rewrite });
+    await assert.rejects(hooked.send('text', [write(path.join(hooked.workspace, 'a.pdf'))]), { code: 'INVALID_ARGS' });
+    assert.deepEqual(hooked.records(), []);
+    assert.equal(hooked.spawns.length, 0);
+    assert.deepEqual(stagedCopies(hooked.outbound), []);
+  }
+  // Text that only mentions the marker later is ordinary text.
+  const plain = setup(t, { native: true });
+  await plain.send(`see ${CONTENT_PREFIX.trim()}`, [write(path.join(plain.workspace, 'a.pdf'))]);
+  assert.equal(plain.spawns.length, 1);
 });
 
 test('a delivery packet with attachments matches only its own stored row', () => {
@@ -429,4 +463,18 @@ test('a delivery packet with attachments matches only its own stored row', () =>
     { ...row, content: ['hi', ...Array.from({ length: n }, () => '[ATTACHED: /w/a.pdf]')].join('\n') }];
   assert.equal(validateDeliveryPacket(...many(10)), true);
   assert.equal(validateDeliveryPacket(...many(11)), false);
+});
+
+test('splitAttachedLines takes at most ten trailing [ATTACHED:] lines and names each file', () => {
+  const line = file => `[ATTACHED: ${file}]`;
+  assert.deepEqual(splitAttachedLines(`hi\n${line('/w/a.pdf')}\n${line('/w/b c.png')}`),
+    { text: 'hi', files: [{ path: '/w/a.pdf', name: 'a.pdf' }, { path: '/w/b c.png', name: 'b c.png' }] });
+  assert.deepEqual(splitAttachedLines(line('/w/a.pdf')), { text: '', files: [{ path: '/w/a.pdf', name: 'a.pdf' }] });
+  for (const text of ['plain', `${line('/w/a.pdf')}\nafter`, `hi\n${line('relative.pdf')}`, `hi\n${line('/w/a.pdf')} `, '']) {
+    assert.deepEqual(splitAttachedLines(text), { text, files: [] }, text);
+  }
+  const eleven = ['hi', ...Array.from({ length: 11 }, (_, i) => line(`/w/${i}`))].join('\n');
+  const split = splitAttachedLines(eleven);
+  assert.equal(split.files.length, 10);
+  assert.equal(split.text, `hi\n${line('/w/0')}`);
 });
