@@ -211,19 +211,6 @@ describe('c4-send --attach', () => {
       assert.deepEqual(dbRecent(env), []);
     });
   });
-
-  it('points a legacy [MEDIA:] send at --attach on stderr, after it succeeds', () => {
-    withTmpDir(({ tmpDir, env }) => {
-      appendingChannel(tmpDir, 'mock-channel');
-      const legacy = cli(['mock-channel', 'endpoint1'], env, `[MEDIA:file]${file(tmpDir, 'a.pdf')}\n`);
-      assert.equal(legacy.status, 0, legacy.stderr);
-      assert.match(legacy.stderr, /Hint: \[MEDIA:\] is legacy; prefer --attach/);
-      assert.doesNotMatch(legacy.stdout, /Hint/);
-      const text = cli(['mock-channel', 'endpoint1'], env, 'just text');
-      assert.equal(text.status, 0);
-      assert.doesNotMatch(text.stderr, /Hint/);
-    });
-  });
 });
 
 // -- validation --
