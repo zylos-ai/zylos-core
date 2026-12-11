@@ -37,7 +37,8 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
 | `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth` |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
-| `groups.read` | `GET /api/groups`, `/api/groups/counts`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
+| `groups.counts` | `GET /api/groups/counts`, `GET /api/stream` without `chat` |
+| `groups.read` | Includes `groups.counts` for keys. Also covers `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
 | `groups.control` | `POST /api/groups/:id/actions/restart`, `interrupt`, `chop-chop`, `start` |
 | `groups.settings` | `PUT /api/groups/:id/config`, `PUT` and `DELETE /api/groups/:id/name`, `POST /api/groups/naming-prompt` |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series`, `/api/usage/pricing` |
@@ -47,14 +48,13 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
-| `conversations.write` | `POST`, `PUT` and `PATCH` under `/api/conversations` (send, answers, uploads, drafts, pins, read position, rename) |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
-The scope is stored as `read`, `admin`, or the permission names deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). The same string is used by the API, the `api-key.js` CLI and `GET /api/keys`. Every request is judged by the key's current scope: after a change, the next request with an existing token follows it, and open pushes, terminal leases and streams that no longer hold their permission are closed at their next check.
+The scope is stored as `read`, `admin`, or the permission names deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). The upgrade removes `conversations.write`. A key that loses its sole permission is stored as `none`, is listed as having no permissions, and cannot exchange for a token. Conversation writes with a custom key return 403 `insufficient_scope` with `required: "admin"`. Browser administrators and admin keys continue to use the applicable chat access checks. Every request uses the key's current scope, including checks on open pushes, terminal leases and streams.
 
 Admin API sessions can list keys and create, rotate, change, revoke and permanently delete non-admin keys. Through Fleet, both the caller and the registered upstream session must have admin access. Creating an admin key, changing a key to or from `admin`, rotating, revoking or deleting an admin key, and changing the remote access switch (`PUT /api/settings/chat`) require a local password session (403 `local_cookie_required` for an admin API session). When an admin API session purges revoked keys, the purge skips revoked admin keys. The local password session can purge all revoked keys. The CLI writes the local database directly and retains full access.
 
@@ -775,7 +775,7 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `dashboard.api` | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | `{action:"groups.control",scope:{channel:<name>}}` — default off, own channel only, with a dedicated second confirmation. |
 | `dashboard.api` | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | `{action:"schedules.read",scope:{channel:<name>}}` — sensitive, as above. |
 | `dashboard.api` | `GET /api/usage/summary`, `/api/usage/series` | `{action:"usage.read"}` |
-| `dashboard.api` | `GET /api/stream` | `{action:"stream.read"}` |
+| `dashboard.api` | `GET /api/stream` | `{action:"instance.read"}`, the default stream carrier. |
 | `dashboard.api` | Any other method or path (group messages, unlisted writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
 | `messaging.*`, `control.*` | — | None yet: 400 `grant_unsupported`. |
 
@@ -791,7 +791,7 @@ A sandboxed component reaches Dashboard only through `sandbox-gateway`, which fo
 |---|---|
 | `X-Zylos-Sandbox-Source` | `component:<name>` |
 | `X-Zylos-Sandbox-Channel` | The component's own name; must equal `<name>` when present. |
-| `X-Zylos-Sandbox-Actions` | Comma-separated granted actions, for example `instance.read,stream.read`. A well-formed action this Dashboard does not know grants nothing. |
+| `X-Zylos-Sandbox-Actions` | Comma-separated granted actions, for example `instance.read,groups.counts`. A well-formed action this Dashboard does not know grants nothing. |
 
 The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sandbox-*` header before anything reads it, so such headers there change nothing: the request still needs a session or API key. The internal socket ignores `Authorization` and `Cookie`.
 
@@ -814,9 +814,9 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 | `groups.read` (channel) | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only. Activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |
 | `schedules.read` (channel) | `GET /api/schedules`, `/api/schedules/:id`, `/api/schedules/:id/history` | Only tasks whose delivery target resolves to a complete session group that the C4 catalog lists under this channel. Origin tasks, other channels, unresolved targets and missing tasks return `CROSS_CHANNEL_FORBIDDEN` on detail and history requests. A visible task whose reply goes to another channel shows `reply:null`. History uses the same [paging parameters and response](#schedules) as the regular Dashboard route, for example `GET /api/schedules/daily-report/history?limit=20`. |
-| `stream.read` | `GET /api/stream` (no `?chat=`) | With `instance.read`, emits `instance` events in the view above. With `groups.counts`, emits `groups` events with the same instance-wide counts as `GET /api/groups/counts`. Each granted event type is sent initially and on updates. |
+| `instance.read` or `groups.counts` | `GET /api/stream` (no `?chat=`) | `instance.read` emits initial and updated projected `instance` events. `groups.counts` emits initial and updated aggregate `groups` events plus `history_changed`. `usage.read` adds `metric_update` on an admitted stream. |
 
-The gateway disconnects an open stream when `stream.read` or a grant used by that stream (`instance.read` or `groups.counts`) is withdrawn from the profile.
+The gateway disconnects an open stream when a grant used by that stream is withdrawn from the profile. Own-channel `groups.read` does not include aggregate counts or history invalidation.
 
 ### Host component socket
 
@@ -824,7 +824,7 @@ A component that runs on the host (not in the sandbox) reaches the same routes o
 
 **Identity.** The caller names itself in `X-Zylos-Component: <name>`, the `ZYLOS_COMPONENT` value Core starts host component processes with. The name is not a credential (any process of this user can already read the instance); it decides which grants and channel apply, so a component's bugs and mistakes stay within its own grants. Before anything reads the request, the socket drops every `X-Zylos-Sandbox-*` header the caller sent, and `Authorization` and `Cookie`; trusted context is never taken from the caller. Core resolves the name and its grants on every request:
 
-- The grants are the component's saved profile's `dashboardApi` (the default profile's, `instance.read` only, when it has none) plus the non-sensitive actions its SKILL.md `sandbox.dashboard_api` requests (`groups.counts`, `usage.read`, `stream.read` and the like). Sensitive actions (`groups.read`, `groups.control`, `schedules.read`) apply only when the owner grants them in the profile. Nothing is written back to the profile.
+- The grants are the component's saved profile's `dashboardApi` (the default profile's, `instance.read` only, when it has none) plus `groups.counts` and `usage.read` when requested in SKILL.md under `sandbox.dashboard_api`. Sensitive actions (`groups.read`, `groups.control`, `schedules.read`) apply only when the owner grants them in the profile. Nothing is written back to the profile.
 - A channel-scoped grant applies only to the component's own channel, its name.
 
 **Routes and refusals.** The routes, scope rules, trimmed responses and stream events are those of the [internal channel](#sandbox-internal-channel), and the checks the gateway makes before it forwards a request (route shape, `channel` queries, group ownership) are made here too, with Core's same functions. Refusals are 403 `{ok:false,error:{code,message}}`:
@@ -1080,7 +1080,9 @@ Other forbidden routes return 403. Same-version peers return the common JSON err
 
 **Access:** Read for the ordinary stream. Chat subscriptions additionally use the existing chat-access rules (local owner or permitted remote chat access). The ordinary stream does not check the request method: `GET`, `HEAD` and `OPTIONS` need read access, and any other method (for example `POST`) opens the same stream after passing the common write check (admin scope, and same origin for browser cookies). A chat subscription (a request with the `chat` parameter) accepts only `GET`; any other method, including `HEAD` and `OPTIONS`, returns 404 `not_found`.
 
-**Parameters:** no parameters for ordinary instance events. Chat opt-in requires admin at both instances and uses `chat=1`, optional `chat_tab=mine|external` (default mine) and `chat_conversation` (an encoded conversation ID); repeated subscription parameters and legacy `chat_ids` are invalid; invalid subscriptions are rejected rather than treated as an ordinary stream. Response is `text/event-stream`, not JSON.
+**Parameters:** no parameters for ordinary instance events. Chat opt-in uses `chat=1`, optional `chat_tab=mine|external` (default mine) and `chat_conversation` (an encoded conversation ID). Custom keys need `conversations.read` and the remote access switch. Repeated subscription parameters and legacy `chat_ids` are invalid. Response is `text/event-stream`.
+
+An ordinary custom-key stream requires either `instance.read` or `groups.counts`. Initial events and later broadcasts follow the current scope. `instance.read` includes the full `instance` event with accounts, `groups.counts` includes `groups` and `history_changed`, `fleet.read` includes `fleet`, and `usage.read` includes `metric_update`. Read and admin preset keys receive all ordinary events.
 
 Opening the stream samples current session state immediately. While at least one Dashboard stream is connected, session observations refresh every 2.5 seconds and are shared by Origin, group and Fleet projections. Closing the last stream stops periodic session reads. HTTP instance reads still sample on demand. Fleet reads use the shared observation cache while a stream is connected and force a fresh local observation when no stream is connected.
 

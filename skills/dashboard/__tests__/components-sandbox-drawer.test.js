@@ -110,7 +110,7 @@ test('saving a host component writes an unassigned profile and shows the host de
   assert.equal(saveButton().disabled, true);
 });
 
-test('host defaults stay fixed when the profile lists them, and the stream needs a carrier in the profile itself', async () => {
+test('host defaults stay fixed and the drawer omits the retired stream permission', async () => {
   // groups.counts is requested and also ticked in the saved profile; it holds on the host either way.
   const profile = { ...defaultProfile('openmax'), dashboardApi: [{ action: 'instance.read' }, { action: 'groups.counts' }] };
   const { ui, apiRow, checkbox } = drawer(hostDetail({ profile, hostDefaults: [{ action: 'groups.counts' }] }));
@@ -122,10 +122,9 @@ test('host defaults stay fixed when the profile lists them, and the stream needs
   assert.equal(checkbox(counts).disabled, true);
   assert.match(counts.textContent, /wb\.cs\.sbx\.hostDefault\.tag/);
 
-  // The profile still carries the stream through its own groups.counts and instance.read.
-  assert.equal(checkbox(apiRow('stream.read')).disabled, false);
+  assert.equal(apiRow('stream.read'), undefined);
 
-  // A profile with only a host-held carrier: the stream cannot be ticked, since the profile check would refuse it.
+  // Turning off instance.read keeps the host-granted counts visible.
   const hostOnly = drawer(hostDetail({ hostDefaults: [{ action: 'groups.counts' }] }));
   await hostOnly.ui.openComponent('openmax');
   await tick();
@@ -134,6 +133,5 @@ test('host defaults stay fixed when the profile lists them, and the stream needs
   own.dispatch('change');
   await tick();
   assert.equal(hostOnly.checkbox(hostOnly.apiRow('groups.counts')).checked, true);
-  assert.equal(hostOnly.checkbox(hostOnly.apiRow('stream.read')).checked, false);
-  assert.equal(hostOnly.checkbox(hostOnly.apiRow('stream.read')).disabled, true);
+  assert.equal(hostOnly.apiRow('stream.read'), undefined);
 });

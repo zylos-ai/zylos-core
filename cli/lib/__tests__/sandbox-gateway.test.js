@@ -355,10 +355,9 @@ test('an admitted Dashboard write receives its reply after the setup deadline', 
 
 test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
-  const grant = { action: 'stream.read' };
   const instance = { action: 'instance.read' };
   const groups = { action: 'groups.counts' };
-  await save({ ...profile, dashboardApi: [grant, instance, groups] });
+  await save({ ...profile, dashboardApi: [instance, groups] });
   const upstreamClosed = deferred();
   const upstreamRequest = deferred();
   const upstream = http.createServer((req, res) => {
@@ -385,12 +384,12 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   const headers = await upstreamRequest.promise;
   assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
   assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
+  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read');
   assert.equal(headers.authorization, undefined);
 
   const closed = new Promise(resolve => stream.once('close', resolve));
   stream.on('error', () => {});
-  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [grant, instance] });
+  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [instance] });
   assert.equal(result.status, 200);
   await Promise.all([closed, upstreamClosed.promise]);
 
@@ -398,11 +397,11 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
 });
 
-for (const revoked of ['stream.read', 'instance.read', 'groups.counts']) {
+for (const revoked of ['instance.read', 'groups.counts', 'usage.read']) {
   test(`Dashboard SSE forwards only authoritative headers and closes when ${revoked} is revoked`, { timeout: 5000 }, async t => {
     const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
     const grants = [
-      { action: 'stream.read' }, { action: 'instance.read' }, { action: 'groups.counts' },
+      { action: 'instance.read' }, { action: 'groups.counts' }, { action: 'usage.read' },
     ];
     await save({ ...profile, dashboardApi: grants });
     const upstreamClosed = deferred();
@@ -435,7 +434,7 @@ for (const revoked of ['stream.read', 'instance.read', 'groups.counts']) {
     const headers = await upstreamRequest.promise;
     assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
     assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
+    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,usage.read');
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),

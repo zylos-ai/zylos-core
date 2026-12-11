@@ -4,14 +4,17 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { DASHBOARD_API_FORBIDDEN, SANDBOX_ORIGIN_METRICS } from '../../../../public/js/wb/sandbox-profile.js';
+import { ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_CARRIERS } from '../../../../public/js/wb/dashboard-routes.js';
+import { DASHBOARD_API_FORBIDDEN, dashboardApiAction } from '../../../../public/js/wb/sandbox-profile.js';
+import { apiKeyRequestDecision, routePermission } from '../../api-key-scope.js';
+import { dashboardRequestDecision } from '../../../../../../cli/lib/sandbox/dashboard-policy.js';
 import { SseHub } from '../../sse.js';
 import {
   INTERNAL_SOCKET, SANDBOX_ROUTES, createHostComponentHandler, createSandboxInternalHandler, hostContext,
   hostGrantsLost, listenSandboxInternal, sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
-const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,stream.read,usage.read';
+const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,usage.read';
 const trusted = (actions = ALL, extra = {}) => ({
   'x-zylos-sandbox-source': 'component:telegram', 'x-zylos-sandbox-channel': 'telegram',
   'x-zylos-sandbox-actions': actions, ...extra,
@@ -152,7 +155,7 @@ test('each route is served by its own handler only when its grant and channel ar
     ['/api/usage/summary', 'usageSummary', 'usage.read'], ['/api/usage/series', 'usageSeries', 'usage.read'],
     ['/api/schedules', 'scheduleList', 'schedules.read'], ['/api/schedules/t1', 'schedule', 'schedules.read'],
     ['/api/schedules/t1/history', 'scheduleHistory', 'schedules.read'],
-    ['/api/stream', 'stream', 'stream.read,instance.read'],
+    ['/api/stream', 'stream', 'instance.read,groups.counts'],
   ];
   for (const [target, handler, action] of cases) {
     calls.length = 0;
@@ -160,7 +163,7 @@ test('each route is served by its own handler only when its grant and channel ar
     const refused = await send(target, trusted(others));
     assert.equal(refused.status, 403, target);
     assert.equal(refused.body.error.code, 'API_NOT_ALLOWED', target);
-    assert.equal((await send(target, trusted(action))).status, 200, target);
+    assert.equal((await send(target, trusted(action.split(',')[0]))).status, 200, target);
     assert.deepEqual(calls.map(call => call.handler), [handler], target);
   }
   calls.length = 0;
@@ -176,13 +179,13 @@ test('each route is served by its own handler only when its grant and channel ar
   assert.deepEqual(calls.map(call => call.handler), ['instance', 'groupCounts']);
 });
 
-test('the stream needs instance reads or aggregate counts beside stream.read', async () => {
+test('the stream needs instance reads or aggregate counts', async () => {
   const { calls, send } = harness();
   assert.equal((await send('/api/stream', trusted('stream.read'))).status, 403);
-  assert.equal((await send('/api/stream', trusted('stream.read,usage.read,schedules.read'))).status, 403);
-  assert.equal((await send('/api/stream', trusted('stream.read,groups.read'))).status, 403);
+  assert.equal((await send('/api/stream', trusted('usage.read,schedules.read'))).status, 403);
+  assert.equal((await send('/api/stream', trusted('groups.read'))).status, 403);
   assert.equal(calls.length, 0);
-  assert.equal((await send('/api/stream', trusted('stream.read,groups.counts', { 'x-zylos-sandbox-channel': undefined }))).status, 200);
+  assert.equal((await send('/api/stream', trusted('groups.counts', { 'x-zylos-sandbox-channel': undefined }))).status, 200);
   assert.equal(calls.length, 1);
 });
 
@@ -373,6 +376,53 @@ function hostHarness({ grants = { openmax: [{ action: 'instance.read' }] }, reso
   };
 }
 
+// Expand the route table's path patterns into representative literal paths, including alternatives.
+function samplePaths(pattern) {
+  const simplified = pattern.source.replace(/^\^|\$$/g, '').replaceAll('\\/', '/')
+    .replace(/\(\?![^)]*\)/g, '').replaceAll('[^/]+', 'sample').replace(/\.[+*]/g, 'sample');
+  const expand = text => {
+    const group = /\((?:\?:)?([^()]*)\)(\?)?/.exec(text);
+    if (!group) return [text];
+    const choices = group[1].split('|');
+    if (group[2]) choices.push('');
+    return choices.flatMap(choice => expand(text.slice(0, group.index) + choice + text.slice(group.index + group[0].length)));
+  };
+  return expand(simplified);
+}
+
+test('each shared route agrees across custom keys, the gateway and both component sockets', async () => {
+  const sandbox = harness();
+  const openmax = [];
+  const host = hostHarness({ grants: { openmax }, admit: async (req, component) =>
+    dashboardRequestDecision(req.method, req.url, component).reasonCode ?? null });
+  for (const [methods, pattern, permission, handler] of ROUTE_PERMISSIONS) {
+    for (const method of methods) for (const target of samplePaths(pattern)) {
+      const label = method + ' ' + target;
+      assert.ok(pattern.test(target), pattern.source);
+      assert.deepEqual(routePermission(method, target), permission, label);
+      const alternatives = [permission].flat();
+      assert.equal(apiKeyRequestDecision('none', method, target).allowed, false, label);
+      assert.deepEqual(dashboardRequestDecision(method, target, 'openmax').grant?.key, handler ? permission : undefined, label);
+      for (const action of alternatives) {
+        assert.equal(apiKeyRequestDecision(action, method, target).allowed, true, label);
+        const rule = dashboardApiAction(action);
+        openmax.splice(0, openmax.length, { action, ...(rule?.scoped && { scope: { channel: 'openmax' } }) });
+        assert.equal((await host.send(target, undefined, method)).status, handler ? 200 : 403, label);
+        assert.equal((await sandbox.send(target, trusted(action), method)).status, handler ? 200 : 403, label);
+      }
+      openmax.splice(0, openmax.length, { action: 'future.read' });
+      assert.equal((await host.send(target, undefined, method)).status, 403, label);
+      assert.equal((await sandbox.send(target, trusted('future.read'), method)).status, 403, label);
+    }
+  }
+  const origin = SANDBOX_ORIGIN_METRICS.path;
+  assert.equal(routePermission('GET', origin), 'groups.read');
+  assert.equal(dashboardRequestDecision('GET', origin, 'openmax', { singleSession: () => true }).grant.key, 'groups.counts');
+  const { send } = harness({}, { singleSession: () => true });
+  assert.equal((await send(origin, trusted('groups.counts'))).status, 200);
+  assert.equal((await send(origin, trusted('groups.read'))).status, 403);
+});
+
 test('the host socket refuses a request that names no component before looking anything up', async () => {
   let lookups = 0;
   const { calls, send } = hostHarness({ resolve: async () => { lookups++; return null; } });
@@ -423,7 +473,7 @@ test('the host socket ignores sandbox context and credentials sent by the caller
 test('the host socket serves only granted routes, its own channel scope and what the pre-checks admit', async () => {
   const admitted = [];
   const { calls, tracked, send } = hostHarness({
-    grants: { openmax: [{ action: 'groups.counts' }, { action: 'stream.read' }, { action: 'future.read' },
+    grants: { openmax: [{ action: 'groups.counts' }, { action: 'future.read' },
       { action: 'groups.read', scope: { channel: 'telegram' } }, { action: 'schedules.read', scope: { channel: 'openmax' } }] },
     admit: async (req, name) => { admitted.push([req.url, name]); return req.url.includes('telegram') ? 'CROSS_CHANNEL_FORBIDDEN' : null; },
   });
@@ -439,7 +489,7 @@ test('the host socket serves only granted routes, its own channel scope and what
   assert.ok(admitted.every(([, name]) => name === 'openmax'));
   assert.deepEqual(tracked.map(entry => [entry.component, entry.action, entry.events]), [
     ['openmax', 'groups.counts', null], ['openmax', 'schedules.read', null],
-    ['openmax', 'stream.read', { instance: false, groups: true }],
+    ['openmax', STREAM_CARRIERS, { instance: false, groups: true, history_changed: true, fleet: false, metric_update: false }],
   ]);
 });
 
@@ -450,10 +500,10 @@ test('host grants map to actions of the own channel, and a lost grant closes wha
   assert.equal(context.channel, 'openmax');
   assert.deepEqual([...context.actions].sort(), ['groups.read', 'instance.read']);
 
-  const stream = { action: 'stream.read', events: { instance: true, groups: false } };
-  assert.equal(hostGrantsLost(stream, new Set(['stream.read', 'instance.read'])), false);
-  assert.equal(hostGrantsLost(stream, new Set(['stream.read', 'groups.counts'])), true);
-  assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), true);
+  const stream = { action: STREAM_CARRIERS, events: { instance: true, groups: false } };
+  assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), false);
+  assert.equal(hostGrantsLost(stream, new Set(['groups.counts'])), true);
+  assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), false);
   assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set(['usage.read'])), false);
   assert.equal(hostGrantsLost({ action: 'usage.read', events: null }, new Set()), true);
 });

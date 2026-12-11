@@ -9,6 +9,7 @@ import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../src/lib/store.js';
 import { dashboardSchemaOwner as owner } from '../src/lib/schema-owner.js';
 import { apiKeysPage } from '../src/lib/api-key-list.js';
+import { apiKeyRequestDecision } from '../src/lib/api-key-scope.js';
 import { ENFORCE_COMPONENT_KEY_REFUSAL, notifyApiKeyComponent, resolveApiKeyComponent } from '../scripts/api-key-component.js';
 
 test('the three key mutations resolve host identities and can be disabled together', async () => {
@@ -48,7 +49,7 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   const db = new Database(file);
   owner.migrate(db);
   db.exec(`ALTER TABLE api_keys DROP COLUMN last_component;
-    DELETE FROM schema_migrations WHERE version = 33;
+    DELETE FROM schema_migrations WHERE version >= 33;
     INSERT INTO api_keys(name, key_hash, scope) VALUES ('old', 'old-hash', 'read');`);
   const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
   const incompatible = spawnSync(process.execPath, [cli, 'list'], {
@@ -73,6 +74,48 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   assert.equal(items.find(key => key.name === 'reader').last_component, 'openmax');
   assert.equal(items.find(key => key.name === 'old').last_component, null);
   assert.ok(items.every(key => !Object.hasOwn(key, 'key_hash')));
+});
+
+test('schema 34 removes only conversation writes, retains key and token identity, and can be replayed', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'key-scope-upgrade-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'dashboard.db');
+  const db = new Database(file);
+  t.after(() => db.close());
+  owner.migrate(db);
+  db.exec(`
+    DELETE FROM schema_migrations WHERE version = 34;
+    INSERT INTO api_keys(id, name, key_hash, scope, last_component) VALUES
+      (1, 'mixed', 'mixed-hash', 'conversations.write,groups.read', 'openmax'),
+      (2, 'writer', 'writer-hash', 'conversations.write', NULL),
+      (3, 'reader', 'reader-hash', 'read', NULL),
+      (4, 'administrator', 'admin-hash', 'admin', NULL);
+    INSERT INTO api_sessions(token_hash, api_key_id, scope, created_at, expires_at) VALUES
+      ('old-token', 1, 'conversations.write,groups.read', 1, 2);
+  `);
+  const snapshot = () => db.prepare('SELECT id, name, key_hash, scope, last_component FROM api_keys ORDER BY id').all();
+  const before = snapshot();
+  owner.migrate(db);
+  const after = snapshot();
+  assert.deepEqual(after, before.map((key, index) => ({ ...key, scope: ['groups.read', 'none', 'read', 'admin'][index] })));
+  db.exec('DELETE FROM schema_migrations WHERE version = 34');
+  owner.migrate(db);
+  assert.deepEqual(snapshot(), after);
+
+  const store = new Store(file);
+  t.after(() => store.close());
+  const session = store.getApiSession('old-token');
+  assert.equal(session.key_scope, 'groups.read');
+  assert.equal(apiKeyRequestDecision(session.key_scope, 'GET', '/api/groups/counts').allowed, true);
+  assert.deepEqual(apiKeyRequestDecision(session.key_scope, 'POST', '/api/conversations/drafts'),
+    { allowed: false, required: 'admin' });
+  assert.equal(apiKeysPage(store, new URLSearchParams()).items.find(key => key.name === 'writer').scope, 'none');
+  const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
+  const listed = spawnSync(process.execPath, [cli, 'list'], {
+    env: { ...process.env, ZYLOS_DATA_DIR: directory }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /writer\s+scope=none \(no permissions\)/);
 });
 
 test('api-key CLI records each component mutation and sends an owner notice', t => {

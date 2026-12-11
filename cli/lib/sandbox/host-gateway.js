@@ -10,6 +10,7 @@ import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
+import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
 
@@ -28,15 +29,11 @@ const respond = (socket, status) => {
   if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 };
 function streamGrants(profile, grant) {
-  if (grant?.key !== 'stream.read') return [];
-  return [
-    { source: 'dashboardApi', key: 'instance.read' },
-    { source: 'dashboardApi', key: 'groups.counts' },
-  ].filter(dependency => allows(profile, dependency));
+  if (!Array.isArray(grant?.key)) return [];
+  return [...new Set(Object.values(STREAM_EVENT_PERMISSIONS))].map(key => ({ source: 'dashboardApi', key }))
+    .filter(dependency => allows(profile, dependency));
 }
 
-const isAllowed = (profile, grant) => allows(profile, grant) &&
-  (grant.key !== 'stream.read' || streamGrants(profile, grant).length > 0);
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
@@ -84,7 +81,7 @@ export async function startSandboxGateway({
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended) {
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
-    if (!isAllowed(state.profile, grant)) {
+    if (!allows(state.profile, grant)) {
       if (!run.staging && state.profile?.enabled) denied.record(run.component, rejection);
       throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
     }
@@ -101,7 +98,7 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        !isAllowed(state.profile, grant)) {
+        !allows(state.profile, grant)) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
     if (state.version !== version) {
@@ -318,7 +315,7 @@ export async function startSandboxGateway({
     for (const run of runs.values()) {
       if (run.staging || run.component !== component) continue;
       for (const [socket, { grant, dependencies, streaming }] of run.operations) {
-        if (!isAllowed(profile, grant) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
+        if (!allows(profile, grant) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
     return state;
@@ -361,7 +358,7 @@ export async function startSandboxGateway({
       await denied.prune(row => {
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
-        return !result.state.profile?.enabled || (row.grantable && isAllowed(result.state.profile, deniedGrant(row)));
+        return !result.state.profile?.enabled || (row.grantable && allows(result.state.profile, deniedGrant(row)));
       });
     } catch (error) {
       for (const component of applied.keys()) applyState(component, undefined, true);

@@ -33,7 +33,7 @@ export function dashboardBackend(root) {
           .once('error', () => reject(rpcError(502, 'DASHBOARD_RPC_UNAVAILABLE')));
       });
       try {
-        if (request.key === 'stream.read' && response.statusCode === 200) {
+        if (Array.isArray(request.key) && response.statusCode === 200) {
           if (!ready(actions)) continue;
         } else request.check();
         const headers = { Connection: 'close' };
