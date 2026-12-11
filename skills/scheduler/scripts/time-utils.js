@@ -78,7 +78,7 @@ export function parseDuration(durationStr) {
 
   // Method 2: Fallback to simple regex patterns (for compatibility and short forms)
   const patterns = [
-    { regex: /^(\d+(?:\.\d+)?)\s*(?:s|sec|second|seconds?)$/i, multiplier: 1 },
+    { regex: /^(\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?)$/i, multiplier: 1 },
     { regex: /^(\d+(?:\.\d+)?)\s*(?:m|min|minute|minutes?)$/i, multiplier: 60 },
     { regex: /^(\d+(?:\.\d+)?)\s*(?:h|hr|hour|hours?)$/i, multiplier: 3600 },
     { regex: /^(\d+(?:\.\d+)?)\s*(?:d|day|days?)$/i, multiplier: 86400 },
@@ -96,6 +96,9 @@ export function parseDuration(durationStr) {
   }
 
   // Method 3: Pure number = seconds
+  if (!/^\d+(?:\.\d+)?$/.test(str)) {
+    return null;
+  }
   const num = parseFloat(str);
   if (!isNaN(num) && num > 0) {
     return Math.floor(num);
