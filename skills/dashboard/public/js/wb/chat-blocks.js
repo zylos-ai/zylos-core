@@ -1,6 +1,7 @@
 import { parseC4Content, REGISTERED_COMPONENT_KEYS } from '../../chat-schema.js';
 import { element } from './plain-text.js';
 import { attachmentDisplayText } from './chat-attachments.js';
+import { outboundText } from './chat-compose-text.js';
 import { formatDuration } from './duration-format.js';
 import { answerDisplay } from './chat-answer.js';
 
@@ -34,7 +35,7 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
     ? { kind: 'text', text: row.displayContent }
     : parseC4Content(row.content);
   if (parsed.kind === 'text') {
-    const body = attachmentDisplayText(parsed.text, { external, t });
+    const body = attachmentDisplayText(typeof row.displayContent === 'string' ? parsed.text : outboundText(row, parsed.text), { external, t });
     if (body) root.append(node('p', body, 'chat-message-text'));
     for (const [attachmentIndex, attachment] of (Array.isArray(row.attachments) ? row.attachments.slice(0, 20) : []).entries()) {
       const rendered = renderAttachment?.({ attachment, attachmentIndex, row });

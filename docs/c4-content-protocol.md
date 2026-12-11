@@ -122,7 +122,9 @@ Interaction states retain upstream semantics: open (default), resolved, expired,
 
 ## Host attachments
 
-Register a private copy on the target instance using Dashboard's attachment CLI,
+Agents send ordinary files to Dashboard with `c4-send.js --attach` (next
+paragraphs); registration and blocks remain for placing an image inside a
+structured message. Register a private copy on the target instance using Dashboard's attachment CLI,
 then send its returned ID through the original reply route. Both block and message
 fallbacks should contain the filename and the ID needed for later same-group
 `resolve`. An ID is a reference, never download authorization.
@@ -158,6 +160,39 @@ envelope, including existing history after rollback; stopping production does
 not repair those old readers. When that reader supports invalid-result fallback text, it displays a qualified whole-message `fallbackText` literally with the invalid-content notice/marker, without rendering any blocks or actions. Otherwise it keeps its existing error display. The static component list continues to include
 only renderers shipped by that Core. Attachment rendering belongs to the new
 conversation page.
+
+### Dashboard and `--attach`
+
+Dashboard declares `c4_capabilities.attachments`, so a send with `--attach`
+reaches it as one packet with `attachments` (see "Post-storage stdin delivery").
+`c4-send.js` refuses `--attach` with `INVALID_ARGS` when the text, before or
+after the BeforeSend hook, starts with `[C4-JSON]`, for every channel: the
+`[ATTACHED:]` lines would follow the envelope and invalidate it. The hook sees
+only the text, as for any channel.
+
+After `acceptDelivery` verifies the packet against the row, Dashboard opens each
+`path` again with Core's `openMediaSource` under Core's `mediaSourceRoots`, so
+the same allowed directories and credential rules apply; checks the size against
+`DASHBOARD_MAX_UPLOAD_MB` and that the file's first bytes still give the packet's
+`kind`; and copies it into private storage as an agent attachment. Only after
+every file is copied does one transaction link all copies to the row in
+`chat_attachment_messages`; any failure removes the copies made so far. These
+links are written only here: history reads and GC never link a file to such a
+row, and a row without its links shows each named file as unavailable. A
+repeated delivery of a row that already has its links does nothing.
+
+A failed copy cannot undo the stored row. `send.js` then exits 1 with
+`ATTACHMENT_COPY_FAILED`, naming the file and the cause and telling the agent
+not to resend the text but to send the files again once the cause is fixed. The
+text stays visible without its files. The hook cannot catch a file over
+Dashboard's limit beforehand because it does not see attachments.
+
+Readers split an outbound text row with `splitAttachedLines(content)` from the
+schema module, which returns `{text, files:[{path,name}]}` for the trailing
+`[ATTACHED:]` lines (at most ten). History, previews, search and quotes show the
+text and the file names, never the host path. On Dashboard rows the files are
+the linked copies, in line order; on rows of other channels they are
+unavailable name cards.
 
 ## Host View and conditional forms
 

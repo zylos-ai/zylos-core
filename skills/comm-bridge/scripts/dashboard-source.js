@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './c4-config.js';
-import { parseAttachmentAnnotation, splitContentAndAttachments } from './attachment-annotations.js';
-import { parseC4Content } from './c4-content-schema.js';
+import { parseAttachmentAnnotation, sanitizeDisplayName, splitContentAndAttachments } from './attachment-annotations.js';
+import { parseC4Content, splitAttachedLines } from './c4-content-schema.js';
 import { dashboardConversationId } from './dashboard-endpoint.js';
 import { dashboardReplyQuotes } from './dashboard-reply-quotes.js';
 import { parseChatQuote, stripChatQuote } from './chat-quote.js';
@@ -70,9 +70,12 @@ function quotedText(row) {
       `[internal] ${row.endpoint_id} said: `,
     ]) if (content.startsWith(prefix)) { content = content.slice(prefix.length); break; }
   }
-  const split = splitContentAndAttachments(content);
+  // Files sent with --attach end an outbound row as [ATTACHED: <host path>] lines; quote their names.
+  const attached = row.direction === 'out' && parsed.kind === 'text' ? splitAttachedLines(content) : { text: content, files: [] };
+  const split = splitContentAndAttachments(attached.text);
   const text = [split.content, ...split.attachments.map(file => `(Attachment: ${file.name})`),
-    ...files.map(name => `(Attachment: ${name})`)].filter(Boolean).join('\n');
+    ...files.map(name => `(Attachment: ${name})`),
+    ...attached.files.map(file => `(Attachment: ${sanitizeDisplayName(file.name)})`)].filter(Boolean).join('\n');
   const chars = Array.from(text);
   return chars.length > 4000 ? chars.slice(0, 4000).join('') + `… (Truncated. See c4_id=${row.id} for the full text.)` : text;
 }

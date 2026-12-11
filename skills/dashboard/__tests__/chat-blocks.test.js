@@ -54,6 +54,19 @@ test('external display Markdown stays text even if it begins with a structured-c
   assert.equal(root.textContent, displayContent);
 });
 
+test('an outbound text row sent with --attach renders its text and file cards, not the host paths', () => {
+  const content = 'Report ready\n[ATTACHED: /home/u/zylos/workspace/report.pdf]';
+  const rendered = [];
+  const root = render(content, { row: { id: 42, direction: 'out', channel: 'dashboard', content,
+    attachments: [{ name: 'report.pdf', kind: 'file', available: true }] },
+  renderAttachment: ({ attachment }) => { rendered.push(attachment.name); return null; } });
+  assert.ok(root.textContent.startsWith('Report ready'), root.textContent);
+  assert.equal(root.textContent.includes('[ATTACHED:'), false);
+  assert.deepEqual(rendered, ['report.pdf']);
+  const inbound = render(content, { row: { id: 42, direction: 'in', channel: 'dashboard', content } });
+  assert.equal(inbound.textContent, content);
+});
+
 test('citations remain plain references even for executable URI schemes and HTML labels', () => {
   const root = render(envelope([block('markdown', { text: 'Body' }, { metadata: { citations: [{ label: '<img onerror=evil()>', url: 'javascript:evil()', ref: '<script>secret</script>' }] } })]));
   assert.match(root.textContent, /<img onerror=evil\(\)> · <script>secret<\/script> · javascript:evil\(\)/);

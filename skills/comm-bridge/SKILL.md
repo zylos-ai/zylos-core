@@ -67,20 +67,19 @@ EOF
 Always pipe messages via stdin heredoc — never pass as CLI arguments. See [c4-send](references/c4-send.md) for full reference.
 Treat the heredoc wrapper as fixed shell syntax: only the message body goes between the start line and the closing terminator line, and the terminator itself must never be copied into the actual outgoing message.
 
-To send files to another channel, add `--attach <absolute path>` once per
+To send files, add `--attach <absolute path>` once per
 file (up to 10) and put any text on stdin as usual. The files must be in
 `~/zylos/workspace`, `/tmp` or a component's `media` directory, and credential
 files are refused; see [c4-send](references/c4-send.md#attachments) for the
 rules and errors. If a channel's own documentation shows the older `[MEDIA:]`
 form, use `--attach` as described here instead.
 
-For Dashboard image/file replies, first read the attachment commands in
-`skills/dashboard/SKILL.md`. Register the source on the target instance, then
-put its returned ID in an `x-zylos.image` or `x-zylos.file` block. Send the complete
-envelope on stdin through the original reply-via command unchanged, preserving
-its absorbed-reply form. `--attach` does not take Dashboard yet, and plain
-`[MEDIA:...]` text does not register or copy files. Use Dashboard's same-conversation `resolve` command to
-read a previously registered private copy.
+Dashboard replies take `--attach` the same way. Only to place an image inside a
+structured Dashboard message, register the file and reference its ID in an
+`x-zylos.image` or `x-zylos.file` block as `skills/dashboard/SKILL.md`
+describes; plain `[MEDIA:...]` text does not register or copy files there. Use
+Dashboard's same-conversation `resolve` command to read a previously
+registered private copy.
 
 ## Short Replies to Owner Alerts
 

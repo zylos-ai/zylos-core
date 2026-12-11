@@ -15,6 +15,7 @@ import { C4Reader } from '../src/lib/c4-reader.js';
 import { ChatAttachments } from '../src/lib/chat/attachments.js';
 import { evaluateBeforeSend } from '../scripts/send-hook.js';
 import { acceptDelivery } from '../src/lib/chat/channel.js';
+import { runSend } from '../scripts/send.js';
 
 import { CONTENT_PREFIX } from '../../comm-bridge/scripts/c4-content-schema.js';
 import { guardDatabase } from '../../comm-bridge/scripts/sqlite-schema.js';
@@ -263,3 +264,105 @@ test('Dashboard reply addresses preserve attachment association and recovery', a
 // above. In single mode Core records every conversation's rows under `origin`
 // at delivery; a row still belongs to the conversation of its endpoint. Run for
 // attachment association, collection or download changes; UI-only edits may skip.
+
+// Real post-storage receiver (send.js runSend) for files Core delivered with
+// --attach, over the fixture's private databases and files. Run for changes to
+// copying, linking or showing such files; UI-only edits may skip.
+const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+function attachedSend(f, text, files) {
+  const sources = files.map(({ name, bytes, dir = 'workspace' }) => {
+    const file = path.join(f.root, dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (bytes !== null) fs.writeFileSync(file, bytes);
+    return file;
+  });
+  const row = f.add([text, ...sources.map(file => `[ATTACHED: ${file}]`)].filter(Boolean).join('\n'));
+  const value = { ...packet(row), content: text, attachments: files.map((file, index) => ({
+    kind: file.kind ?? 'file', path: sources[index], name: file.name.split('/').at(-1) })) };
+  const errors = [];
+  const deliver = () => runSend({ input: () => JSON.stringify(value), env: f.env,
+    stderr: { write: chunk => { errors.push(String(chunk)); return true; } } });
+  return { row, value, sources, deliver, errors };
+}
+const stored = f => f.store.db.prepare('SELECT name,kind,source FROM chat_attachments ORDER BY rowid').all();
+const mediaFiles = f => fs.readdirSync(path.join(f.root, 'components/dashboard/media'));
+const shown = (f, row) => f.attachments.metadata([row]).get(row.id);
+
+test('files delivered with --attach are copied, linked to their row in order and shown by name', async t => {
+  const f = fixture(t);
+  const send = attachedSend(f, 'Here they are', [{ name: 'report.pdf', bytes: 'pdf bytes' },
+    { name: 'chart.png', bytes: PNG, kind: 'image' }, { name: 'report.pdf', bytes: 'second', dir: 'workspace/b' }]);
+  assert.equal(await send.deliver(), 0, send.errors.join(''));
+  assert.deepEqual(stored(f), [{ name: 'report.pdf', kind: 'file', source: 'agent' },
+    { name: 'chart.png', kind: 'image', source: 'agent' }, { name: 'report.pdf', kind: 'file', source: 'agent' }]);
+  assert.equal(f.count(), 3);
+  const items = shown(f, send.row);
+  assert.deepEqual(items.map(({ name, kind, available }) => ({ name, kind, available })), [
+    { name: 'report.pdf', kind: 'file', available: true }, { name: 'chart.png', kind: 'image', available: true },
+    { name: 'report.pdf', kind: 'file', available: true }]);
+  // Same-named files keep their own bytes, in line order; the sources may go away.
+  for (const source of send.sources) fs.unlinkSync(source);
+  assert.deepEqual(items.map(item => fs.readFileSync(f.attachments.download(f.a, item.id).path, 'utf8')),
+    ['pdf bytes', PNG.toString('utf8'), 'second']);
+  assert.deepEqual(f.attachments.list({ localId: f.a.localId, namespace: 'dash' }, { filters: { kind: 'file' }, after: null, limit: 10, nextCursor: () => null })
+    .items.map(item => item.messageId), [send.row.id, send.row.id]);
+  // A repeated delivery of the same row adds nothing; a packet without files copies nothing.
+  assert.equal(await send.deliver(), 0, send.errors.join(''));
+  const plain = f.add('No files');
+  assert.equal(await runSend({ input: () => JSON.stringify(packet(plain)), env: f.env, stderr: { write: () => true } }), 0);
+  assert.equal(stored(f).length, 3);
+  assert.equal(mediaFiles(f).length, 3);
+});
+
+test('a file Dashboard cannot copy fails the send after storage, keeps the text and leaves no copies', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, '.env'), 'DASHBOARD_MAX_UPLOAD_MB=1\n');
+  const big = Buffer.alloc(1024 * 1024 + 1, 1);
+  const cases = [
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'big.bin', bytes: big }], /big\.bin: it is larger than Dashboard's 1 MiB limit/],
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'secret.txt', bytes: 'x', dir: 'vault' }], /secret\.txt: its path is not allowed/],
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'id_rsa', bytes: 'x' }], /id_rsa: its path is not allowed/],
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'gone.txt', bytes: null }], /gone\.txt: it could not be read/],
+    [[{ name: 'ok.txt', bytes: 'fine' }, { name: 'fake.png', bytes: 'text now', kind: 'image' }], /fake\.png: it changed after it was checked/],
+  ];
+  for (const [files, message] of cases) {
+    const send = attachedSend(f, 'Report attached', files);
+    assert.equal(await send.deliver(), 1);
+    const error = send.errors.join('');
+    assert.match(error, /Error \[ATTACHMENT_COPY_FAILED\]/);
+    assert.match(error, message);
+    assert.match(error, /The text is stored in C4 and shown without its files\. Do not resend the text/);
+    assert.deepEqual(stored(f), [], 'the copies made before the failure are removed');
+    assert.deepEqual(mediaFiles(f), []);
+    assert.equal(f.count(), 0);
+    assert.deepEqual(shown(f, send.row).map(({ name, kind, available }) => ({ name, kind, available })),
+      files.map(file => ({ name: file.name, kind: 'file', available: false })));
+  }
+});
+
+test('only the links written at delivery tie a file to an --attach row', async t => {
+  const f = fixture(t);
+  // An agent registration of the same name in the same conversation is not that row's file.
+  const registered = await f.register('file', 'report.txt');
+  const send = attachedSend(f, 'See file', [{ name: 'report.txt', bytes: 'other bytes' }]);
+  assert.deepEqual(shown(f, send.row), [{ name: 'report.txt', kind: 'file', available: false }]);
+  f.store.db.prepare('UPDATE chat_attachments SET next_check_at=0 WHERE id=?').run(registered.id);
+  await f.attachments.gc();
+  assert.equal(f.count(), 0);
+  // A packet whose files do not match the row's lines is refused before any copy.
+  const forged = { ...send.value, attachments: [{ ...send.value.attachments[0], name: 'other.txt' }] };
+  assert.equal(await runSend({ input: () => JSON.stringify(forged), env: f.env, stderr: { write: () => true } }), 1);
+  assert.equal(stored(f).length, 0);
+  assert.equal(await send.deliver(), 0, send.errors.join(''));
+  assert.deepEqual(shown(f, send.row).map(({ name, available }) => ({ name, available })), [{ name: 'report.txt', available: true }]);
+});
+
+test('register refuses credential files like --attach does', async t => {
+  const f = fixture(t);
+  for (const name of ['.env.backup', 'server.key', 'credentials.json']) {
+    const source = path.join(f.root, 'workspace', name);
+    fs.writeFileSync(source, 'secret');
+    await assert.rejects(f.attachments.register(f.a, { kind: 'file', path: source }), { code: 'chat_attachment_source_forbidden' });
+  }
+  assert.deepEqual(stored(f), []);
+});

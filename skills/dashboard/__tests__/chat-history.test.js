@@ -71,6 +71,20 @@ test('message search projects displayed body text from the stored content format
   ] };
   assert.equal(body(`[C4-JSON]\n${JSON.stringify(envelope)}`, 'out'), 'Visible reply');
 });
+test('outbound rows sent with --attach preview and search their text and file names, not host paths', () => {
+  const content = 'Report ready\n[ATTACHED: /home/u/zylos/workspace/report.pdf]\n[ATTACHED: /tmp/chart.png]';
+  for (const channel of ['dashboard', 'telegram']) {
+    const out = { id: 10, channel, direction: 'out', content };
+    assert.equal(messageSearchText(out), 'Report ready');
+    assert.equal(conversationPreview(content, { channel, direction: 'out' }), 'Report ready\n[文件] report.pdf\n[文件] chart.png');
+    assert.equal(quotePreview(out, { singleLine: true }), 'Report ready （附件：report.pdf） （附件：chart.png）');
+  }
+  // Only a trailing run of such lines counts, and an owner's message keeps them as text.
+  assert.equal(messageSearchText({ id: 10, channel: 'dashboard', direction: 'out', content: '[ATTACHED: /tmp/a]\nmore' }),
+    '[ATTACHED: /tmp/a]\nmore');
+  assert.equal(messageSearchText({ id: 10, channel: 'dashboard', direction: 'in', content }), content);
+  assert.equal(conversationPreview(content, { channel: 'dashboard', direction: 'in' }), content);
+});
 const externalInbound = { channel: 'telegram', direction: 'in', external: true };
 const wrappedInbound = body => `[TG GROUP:dev]\n<smart-mode>\nDecide whether to respond.\n</smart-mode>\n<current-message>\nAlice said: ${body}\n</current-message>`;
 
@@ -133,6 +147,16 @@ test('history list and message rows project the external inbound body', t => {
   add({ id: 1, content: wrappedInbound('帮我看一下日志') });
   assert.equal(history.list({ tab: 'external' }).items[0].preview, '帮我看一下日志');
   assert.equal(history.messages(groupId('tg:a'), { tab: 'external' }).items[0].preview, '帮我看一下日志');
+});
+
+// Private fixture DB only. Run for external message attachment display changes.
+test('an external outbound row sent with --attach shows unavailable name cards for its files', t => {
+  const { add, history } = fixture(t);
+  add({ id: 1, content: wrappedInbound('发一下报告') });
+  add({ id: 2, direction: 'out', content: 'Here\n[ATTACHED: /home/u/zylos/workspace/report.pdf]' });
+  const row = history.messages(groupId('tg:a'), { tab: 'external' }).items.find(item => item.id === 2);
+  assert.deepEqual(row.attachments, [{ name: 'report.pdf', kind: 'file', available: false, external: true }]);
+  assert.equal(row.preview.includes('/home/u/'), false);
 });
 
 // Exercises the timeline row contract against private SQLite fixtures. Run for
