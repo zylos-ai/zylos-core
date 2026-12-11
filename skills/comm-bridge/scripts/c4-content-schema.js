@@ -803,8 +803,8 @@ const stagedPathFits = (file, name) => !`${file}/`.startsWith(`${STAGING_DIR}/`)
  * `[ATTACHED: <host path>]` line per file, in packet order. Each attachment's
  * name is the last segment of its audited path (so it never holds `/`), and a
  * staged copy keeps that name. This ties the packet to its row; it cannot
- * prove what an unstaged path holds, so a consumer opens and checks the file
- * itself before using it.
+ * prove what an unstaged path holds, so a component that publishes or
+ * registers the file opens and checks it itself first.
  */
 function deliveredContent(packet, row) {
   if (!own(packet, 'attachments')) return packet.content === row.content;
