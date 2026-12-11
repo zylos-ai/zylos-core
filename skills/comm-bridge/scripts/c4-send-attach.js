@@ -5,7 +5,8 @@ import { MAX_ATTACHMENTS, sendError } from './c4-send-args.js';
 import { deliverExternal, openExternalSend } from './c4-send-external.js';
 import { readConfiguredSessionMode } from './c4-outbound-session.js';
 import {
-  detectMediaKind, mediaSourceRoots, openMediaSource, opensOutboundMedia, removeStagedCopy, stageOutboundFile,
+  detectMediaKind, mediaSourceRoots, openMediaSource, opensOutboundMedia, parseOutboundMedia, removeStagedCopy,
+  stageOutboundFile,
 } from './c4-outbound-media.js';
 
 const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
@@ -100,13 +101,16 @@ async function sendSplit(target, body, { api, env, spawnSender, root, channel, s
   const unsent = from => { for (const part of parts.slice(from)) if (part.stageId) removeStagedCopy(root, channel, part.stageId); };
   try {
     // The record keeps the path the caller passed; the component gets the file
-    // opened and checked above, never a second lookup of that path.
+    // opened and checked above, never a second lookup of that path. Both the
+    // recorded and the delivered message must be a valid one-line [MEDIA:].
     for (const part of parts) {
       if (!part.file) { part.delivered = part.content; continue; }
       const { file } = part;
+      parseOutboundMedia(part.content);
       const copy = stage ? await stageOutboundFile(file.handle, { root, component: channel, name: file.name, now }) : null;
       part.stageId = copy?.id;
       part.delivered = `[MEDIA:${file.kind}]${copy ? copy.path : file.path}`;
+      parseOutboundMedia(part.delivered);
     }
     target.checkAdmission();
   } catch (error) {

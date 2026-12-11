@@ -291,6 +291,46 @@ test('the audit keeps the path the caller passed; the component gets the checked
   }
 });
 
+test('split sending refuses a file whose recorded or delivered line would not be one valid [MEDIA:] line', async t => {
+  for (const sandbox of [false, true]) {
+    const label = JSON.stringify({ sandbox });
+    // A link whose resolved file name holds a line break or ends in a space: an
+    // unsandboxed component would receive that path. A sandboxed one gets a copy
+    // named after the link, so the send goes through.
+    for (const target of ['real\n.pdf', 'real.pdf ']) {
+      const f = setup(t, { sandbox });
+      const real = write(path.join(f.workspace, target), 'real');
+      const alias = path.join(f.workspace, 'alias.pdf');
+      fs.symlinkSync(real, alias);
+      if (sandbox) {
+        await f.send('text', [alias]);
+        assert.equal(f.spawns.length, 2, label);
+        continue;
+      }
+      await assert.rejects(f.send('text', [alias]), { code: 'MEDIA_FORMAT_INVALID' }, `${label} ${JSON.stringify(target)}`);
+      assert.deepEqual(f.rows(), [], label);
+      assert.equal(f.spawns.length, 0, label);
+    }
+    // A path the caller passed that ends in a space cannot be recorded as one line.
+    const g = setup(t, { sandbox });
+    const spaced = write(path.join(g.workspace, 'b.pdf '), 'b');
+    await assert.rejects(g.send('text', [write(path.join(g.workspace, 'a.pdf'), 'a'), spaced]), { code: 'MEDIA_FORMAT_INVALID' }, label);
+    assert.deepEqual(g.rows(), [], label);
+    assert.equal(g.spawns.length, 0, label);
+    assert.deepEqual(stagedCopies(g.outbound), [], label);
+    // The same through a link named with a trailing space to a plain file: the
+    // delivered path would be fine without a sandbox, but the record would not.
+    const h = setup(t, { sandbox });
+    const plain = write(path.join(h.workspace, 'plain.pdf'), 'plain');
+    const link = path.join(h.workspace, 'link.pdf ');
+    fs.symlinkSync(plain, link);
+    await assert.rejects(h.send('', [link]), { code: 'MEDIA_FORMAT_INVALID' }, label);
+    assert.deepEqual(h.rows(), [], label);
+    assert.equal(h.spawns.length, 0, label);
+    assert.deepEqual(stagedCopies(h.outbound), [], label);
+  }
+});
+
 test('copies made for a send that never starts, or whose sender fails, are removed at once', async t => {
   for (const native of [false, true]) {
     // An upgrade that starts after staging blocks the send before anything is recorded.
