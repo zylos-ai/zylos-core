@@ -120,3 +120,19 @@ export function saveTmuxCapture(capture, context) {
     // Best effort
   }
 }
+
+/**
+ * Log a host component send outside its own channel. Records no endpoint or content.
+ * @param {{component: string, kind: string, channel: string|null}} entry
+ */
+export function logCrossChannelSend({ component, kind, channel }) {
+  try {
+    ensureDir();
+    const filePath = path.join(DIAG_DIR, 'cross-channel-sends.log');
+    const ts = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    fs.appendFileSync(filePath, `[${ts}] ${JSON.stringify({ component, kind, channel })}\n`);
+    rotateIfNeeded(filePath);
+  } catch {
+    // Best effort
+  }
+}
