@@ -45,10 +45,12 @@ export async function notifyComponentUpgradeApproval(preview, { execute, notifyO
       : value;
     return `- ${label}: ${description} [${id}]`;
   });
+  const requestsStream = items.some(item => item.id === 'dashboard:stream.read');
   const prompt = [
     `Sandbox component ${name} is awaiting owner approval to upgrade (${transition}).`,
     describeReasons('en'),
     ...permissions,
+    ...(requestsStream ? ['The resulting profile must include instance.read or groups.counts to grant stream.read.'] : []),
     `The approval request is valid for ${approvalMinutes} minutes from preparation.`,
     `Inspect the staged upgrade using zylos sandbox upgrade-status ${name}.`,
     'Use the current conversation context (including any ongoing testing) to explain the versions and permission or declaration changes to the owner in plain language and ask for explicit approval.',
