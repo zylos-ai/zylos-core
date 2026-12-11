@@ -55,6 +55,9 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   await tick();
   const expected = { event: 'runtime_backlog', runtime: 'claude', oldestAt: oldestAt * 1000 };
   assert.deepEqual(alerts, [expected]);
+  now += 1000;
+  await tick();
+  assert.deepEqual(alerts, [expected], 'a continuing outage does not alert again');
   setHealth('claude', 'rate_limited');
   await tick();
   assert.deepEqual(alerts, [expected]);
