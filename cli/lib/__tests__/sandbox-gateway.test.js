@@ -12,12 +12,13 @@ import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAd
 import { openDeniedStore } from '../sandbox/denied-store.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
-import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
+import { dashboardRequestDecision, explicitSingleSession } from '../sandbox/dashboard-policy.js';
 import { dashboardBackend } from '../sandbox/gateway-backends.js';
 import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
 import { makeServer, listen, requestTimeout } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import { deniedGrant } from '../sandbox/policy.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
@@ -207,6 +208,45 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
   assert.deepEqual(decision('/api/health/ready').grant, { source: 'dashboardApi', key: 'instance.read' });
   assert.equal(decision('/api/health/ready', 'POST').reasonCode, 'API_NOT_REGISTERED');
   assert.equal(decision('/api/health', 'POST').grant, undefined);
+});
+
+test('Origin is the metrics grant only while single-session mode is explicitly confirmed', async t => {
+  const root = await fixture(t);
+  const decision = (url, singleSession, method = 'GET') => dashboardRequestDecision(method, url, 'openmax', { singleSession });
+  const metrics = { source: 'dashboardApi', key: 'groups.counts' };
+  for (const url of ['/api/groups/origin', '/api/groups/origin?include=']) {
+    assert.deepEqual(decision(url, () => true), { target: 'GET /api/groups/origin', grant: metrics });
+  }
+  // Anything but true, a failure included, keeps the group read rule, whose Origin ownership check always refuses.
+  for (const reader of [undefined, () => false, () => 'single', () => { throw new Error('unreadable'); }]) {
+    const { grant, groups } = decision('/api/groups/origin', reader);
+    assert.deepEqual(grant, { source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' } });
+    assert.deepEqual(groups, ['origin']);
+  }
+  // Only the literal GET path asks for the mode.
+  let reads = 0;
+  const counting = () => { reads += 1; return true; };
+  for (const url of ['/api/groups/%6Frigin', '/api/groups/origin/usage', '/api/groups/openmax%3Aa']) {
+    assert.equal(decision(url, counting).grant.key, 'groups.read', url);
+  }
+  assert.equal(decision('/api/groups/origin', counting, 'POST').reasonCode, 'API_NOT_REGISTERED');
+  assert.equal(reads, 0);
+  // Reload prunes a grantable Origin refusal against the metrics grant; other group refusals keep the group read.
+  const refusal = target => deniedGrant({ action: 'dashboard.api', target, source: 'component:openmax' });
+  assert.deepEqual(refusal('GET /api/groups/origin'), metrics);
+  for (const target of ['GET /api/groups/origin/usage', 'GET /api/groups/openmax%3Aa']) {
+    assert.deepEqual(refusal(target), { source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' } }, target);
+  }
+
+  const file = path.join(root, '.zylos/config.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  for (const [text, expected, mode] of [[null, false], ['{}', false], ['{"session_mode":"multi"}', false],
+    ['{"session_mode":"bogus"}', false], ['{', false], ['{"session_mode":"single"}', false, 0o000],
+    ['{"session_mode":"single"}', true]]) {
+    await rm(file, { force: true });
+    if (text !== null) await writeFile(file, text, { mode: mode ?? 0o600 });
+    assert.equal(explicitSingleSession(root), expected, `${text} ${mode ?? ''}`);
+  }
 });
 
 test('Dashboard group writes forward only authorized own-channel requests within the body limit', { timeout: 5000 }, async t => {

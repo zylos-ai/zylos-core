@@ -9,7 +9,7 @@ import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './ru
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
-import { dashboardRequestDecision } from './dashboard-policy.js';
+import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
 
@@ -42,6 +42,7 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
+  singleSession = () => explicitSingleSession(root),
 }) {
   const directory = path.join(root, 'sandbox');
   await privateDirectory(directory, true);
@@ -181,7 +182,7 @@ export async function startSandboxGateway({
   }
 
   async function dashboardOperation(run, req, socket, handler, signal) {
-    const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component);
+    const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component, { singleSession });
     const rejection = { action: 'dashboard.api', target };
     if (!grant) {
       if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });

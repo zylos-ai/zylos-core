@@ -224,8 +224,15 @@ export function requestedGrants(sandbox, name) {
 // only registered reads and group actions map to a grant.
 export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
 export const SANDBOX_GROUP_CONTROL_LIMIT = 4096;
+/**
+ * In single-session mode a component reads Origin's metrics view at this literal path with this grant (the gateway
+ * and Dashboard both check the mode). In multi-session mode an Origin refusal is never grantable, so a grantable
+ * refusal of this path always means the grant below is missing.
+ */
+export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin', action: 'groups.counts' });
 const GROUP_PAGE = '/api/groups/[^/]+';
 const API_ROUTES = [
+  [/^\/api\/groups\/origin$/, SANDBOX_ORIGIN_METRICS.action],
   [/^\/api\/(?:health(?:\/ready)?|instance|instance\/resources)$/, 'instance.read'],
   [/^\/api\/groups\/counts$/, 'groups.counts'],
   [new RegExp(`^/api/groups(?:/activity)?$|^${GROUP_PAGE}(?:/runs|/events|/backlog|/usage)?$`), 'groups.read'],

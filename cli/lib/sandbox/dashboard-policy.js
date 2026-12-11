@@ -1,4 +1,6 @@
-import { SANDBOX_GROUP_CONTROL_ROUTE } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import path from 'node:path';
+import { readConfigStrict } from '../config-store.js';
+import { SANDBOX_GROUP_CONTROL_ROUTE, SANDBOX_ORIGIN_METRICS } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const exact = new Map([
   ['/api/health', 'instance.read'],
@@ -35,10 +37,26 @@ export function dashboardRouteGrant(method, pathname, component) {
   return { source: 'dashboardApi', key, ...(scoped.has(key) ? { scope: { channel: component } } : {}) };
 }
 
-export function dashboardRequestDecision(method, url, component) {
+/**
+ * True only when `<root>/.zylos/config.json` is readable and explicitly sets `session_mode: "single"`, the reading
+ * Dashboard's internal channel uses. A missing file or key, `multi`, an invalid value or an unreadable file is false.
+ */
+export function explicitSingleSession(root) {
+  const result = readConfigStrict(path.join(root, '.zylos', 'config.json'));
+  return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
+}
+
+/**
+ * `singleSession()` is consulted only for `GET /api/groups/origin`: when it returns true, that literal path is
+ * Origin's metrics view under the unscoped metrics grant; anything else, a failure included, keeps the group read rules.
+ */
+export function dashboardRequestDecision(method, url, component, { singleSession } = {}) {
   const [pathname, query = ''] = url.split(/\?(.*)/s, 2);
   const target = method + ' ' + (pathname.startsWith('/') && pathname.length <= 241 ? pathname : '/');
-  const grant = dashboardRouteGrant(method, pathname, component);
+  const originMetrics = method === 'GET' && pathname === SANDBOX_ORIGIN_METRICS.path && confirmed(singleSession);
+  const grant = originMetrics
+    ? { source: 'dashboardApi', key: SANDBOX_ORIGIN_METRICS.action }
+    : dashboardRouteGrant(method, pathname, component);
   if (!grant) return { target, reasonCode: 'API_NOT_REGISTERED' };
   const params = new URLSearchParams(query);
   const group = groups.exec(pathname);
@@ -57,4 +75,8 @@ export function dashboardRequestDecision(method, url, component) {
     .flatMap(value => value.split(',').map(item => item.trim()));
   if (group && !exact.has(pathname)) requested.push(decodeURIComponent(group[1]));
   return { target, grant, groups: [...new Set(requested)] };
+}
+
+function confirmed(reader) {
+  try { return reader?.() === true; } catch { return false; }
 }

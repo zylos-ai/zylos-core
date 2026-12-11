@@ -16,6 +16,12 @@ import { createGroupActions } from '../src/lib/workbench/group-actions.js';
 import { SupervisorAdmission } from '../../activity-monitor/scripts/supervisor-admission.js';
 import { createTargetBindingBuilder } from '../../comm-bridge/scripts/c4-target-binding.js';
 import { nudgeSession } from '../../../cli/lib/session-nudge.js';
+import { dashboardBackend } from '../../../cli/lib/sandbox/gateway-backends.js';
+import { gatewayRequest } from '../../../cli/lib/sandbox/gateway-client.js';
+import { startSandboxGateway } from '../../../cli/lib/sandbox/host-gateway.js';
+import { hashComponentProfile } from '../../../cli/lib/sandbox/profile.js';
+import { prepareSandboxSocketDir, writeSandboxRun } from '../../../cli/lib/sandbox/run-record.js';
+import { deniedGrant } from '../public/js/wb/sandbox-profile.js';
 
 // HTTP integration of the sandbox internal channel: the real createServer handlers behind the internal socket, and
 // the TCP listener ignoring forged sandbox headers. Run for internal-channel, sandbox route table, instance view or
@@ -91,8 +97,9 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         live: { status: { valid: true, state: 'busy' } }, working: { on: true } },
     ],
   };
+  let current = snapshot;
   t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
-    createGroupSnapshot: () => ({ getSnapshot: async () => snapshot, getCachedSnapshot: () => snapshot }),
+    createGroupSnapshot: () => ({ getSnapshot: async () => current, getCachedSnapshot: () => current }),
   } });
   t.mock.module('../src/lib/workbench/group-actions.js', { namedExports: {
     createGroupActions: options => createGroupActions({
@@ -320,5 +327,193 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       assert.equal(denied.status, 403);
       assert.equal(denied.body.error.code, 'CROSS_CHANNEL_FORBIDDEN');
     }
+  });
+
+  // Origin takes every channel's messages in single-session mode, so its detail carries other channels'
+  // content and queue. The planted SECRET values must never come back; only the metrics view does, and only in
+  // explicit single mode. The S3 cases are the configurations that keep the multi-session rules.
+  const zylosConfig = path.join(fixtureRoot, '.zylos/config.json');
+  const writeConfig = text => {
+    fs.mkdirSync(path.dirname(zylosConfig), { recursive: true });
+    fs.rmSync(zylosConfig, { force: true });
+    if (text !== null) fs.writeFileSync(zylosConfig, text);
+  };
+  const otherModes = [['multi', JSON.stringify({ session_mode: 'multi' })], ['no key', '{}'], ['no file', null],
+    ['invalid value', JSON.stringify({ session_mode: 'bogus' })], ['broken JSON', '{'],
+    ['unreadable', JSON.stringify({ session_mode: 'single' }), 0o000]];
+  const withOrigin = { ...snapshot, rows: [...snapshot.rows, {
+    sessionGroup: null, origin: true, presence: 'running', working: { on: true },
+    live: { status: { valid: true, state: 'busy' }, last_message: 'SECRET-LIVE' },
+    contextPct: 42.5, model: 'fixture-model', effort: 'high', modelObserved: true, runningVersion: '9.9.9',
+    target: { runtime: 'claude', model: 'default' },
+    preview: { text: 'SECRET-PREVIEW from openmax', timestamp: Date.now() },
+    tools: [{ id: 'tool-1', name: 'Bash', detail: 'SECRET-TOOL', startedAt: Date.now() }],
+    queue: { pending: { count: 1, oldestAt: Date.now(), head: 'SECRET-QUEUE' }, running: { count: 1 } },
+  }] };
+  const metricsKeys = ['contextPct', 'duration', 'effective', 'id', 'mainAgent', 'presence', 'readAt', 'runtimeInfo',
+    'side', 'state'];
+  const assertMetrics = (body, route) => {
+    assert.deepEqual(Object.keys(body).sort(), metricsKeys, route);
+    assert.equal(body.id, 'origin');
+    assert.equal(body.contextPct, 42.5);
+    assert.equal(body.runtimeInfo.model, 'fixture-model');
+    assert.equal(body.runtimeInfo.effort, 'high');
+    assert.equal(body.state.kind, 'working');
+    assert.doesNotMatch(JSON.stringify(body), /SECRET/, route);
+  };
+
+  await t.test('single-session mode opens only the Origin metrics view, and every other mode keeps the old refusal', async () => {
+    current = withOrigin;
+    const counts = trusted('groups.counts', null);
+    const reads = trusted('groups.read');
+    try {
+      writeConfig(JSON.stringify({ session_mode: 'single' }));
+      // The fixture's pending queue is a queued flag in the instance counts; the metrics view leaves flags out.
+      assert.equal((await internalJson('/api/groups/counts', counts)).body.running.flags.queued, 1);
+      // S1: the counts grant reads the metrics view, also in the form openmax sends (?include=).
+      for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
+        const { status, body } = await internalJson(route, counts);
+        assert.equal(status, 200, route);
+        assertMetrics(body, route);
+      }
+      // S2: no include value is accepted, raw least of all; the group read grant alone is not the metrics grant.
+      for (const query of ['?include=raw', '?include=config', '?include=raw,config', '?include=&include=raw', '?include=,']) {
+        await refusedWith('/api/groups/origin' + query, counts, 'API_NOT_ALLOWED');
+      }
+      await refusedWith('/api/groups/origin', reads, 'API_NOT_ALLOWED');
+      // Nothing else about Origin opens: its parts still carry conversation content.
+      for (const part of ['runs', 'events', 'backlog', 'usage']) {
+        await refusedWith('/api/groups/origin/' + part, reads, 'CROSS_CHANNEL_FORBIDDEN');
+      }
+      assert.equal((await internalJson('/api/groups/telegram%3Aown', reads)).status, 200);
+
+      // S3: multi, no key, no file, an invalid value, broken JSON or an unreadable file are the multi-session rules.
+      for (const [, text, mode] of otherModes) {
+        writeConfig(text);
+        if (mode !== undefined) fs.chmodSync(zylosConfig, mode);
+        await refusedWith('/api/groups/origin', counts, 'API_NOT_ALLOWED');
+        await refusedWith('/api/groups/origin?include=', counts, 'API_NOT_ALLOWED');
+        await refusedWith('/api/groups/origin', reads, 'CROSS_CHANNEL_FORBIDDEN');
+        await refusedWith('/api/groups/origin?include=raw', reads, 'CROSS_CHANNEL_FORBIDDEN');
+        await refusedWith('/api/groups/origin', trusted('groups.read,groups.counts', null), 'SANDBOX_CHANNEL_REQUIRED');
+        if (mode !== undefined) fs.chmodSync(zylosConfig, 0o600);
+      }
+      // The mode is read per request: switching back to single opens the view without a restart.
+      writeConfig(JSON.stringify({ session_mode: 'single' }));
+      assert.equal((await internalJson('/api/groups/origin', counts)).status, 200);
+    } finally {
+      current = snapshot;
+      fs.rmSync(path.dirname(zylosConfig), { recursive: true, force: true });
+    }
+  });
+
+  // The component never reaches the internal socket itself: the real gateway decides first, with its own reading of
+  // the mode, then forwards to the handlers above. Same S1/S2/S3 from the component's dashboard.sock.
+  await t.test('the component socket reaches the Origin metrics view only through the gateway in single-session mode', async st => {
+    current = withOrigin;
+    const sockets = prepareSandboxSocketDir(fixtureRoot, 'run-1');
+    const profiles = path.join(fixtureRoot, 'sandbox/profiles/components');
+    fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+    const profile = dashboardApi => ({
+      schemaVersion: 1, kind: 'component', name: 'telegram', enabled: true, autoUpgrade: false,
+      mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: false },
+      env: { allowNames: [] }, network: { allowDomains: ['example.org'] },
+      dashboardApi, messaging: { outboundChannels: [] }, control: { allowActions: [] },
+      publicWeb: { enabled: false, routes: [] }, hooks: { approved: [] },
+    });
+    const counts = { action: 'groups.counts' }, reads = { action: 'groups.read', scope: { channel: 'telegram' } };
+    const admin = (action, data) => gatewayRequest(fixtureRoot, 'POST', '/admin/' + action, data);
+    const apply = async grants => {
+      fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify(profile(grants)), { mode: 0o600 });
+      assert.equal((await admin('reload', { source: 'component:telegram' })).status, 200);
+    };
+    // openmax's real profile: the metrics grant without group reads.
+    fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify(profile([counts])), { mode: 0o600 });
+    const record = {
+      id: 'run-1', kind: 'component', target: 'component:telegram', state: 'admitted',
+      runnerPid: 1, runnerPidStartTime: '1', pgid: 1, bootId: 'test',
+      childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
+      socketDir: sockets, profileHash: hashComponentProfile(profile([counts])),
+      startedAt: new Date().toISOString(), lastError: null,
+    };
+    writeSandboxRun(fixtureRoot, record, { create: true });
+    const gateway = await startSandboxGateway({
+      root: fixtureRoot, verify: async () => ({ status: 'live', runner: 'verified' }),
+      dashboard: dashboardBackend(fixtureRoot),
+      ownsGroup: async (component, group) => component === 'telegram' && group === 'telegram:own',
+    });
+    let closed = false;
+    st.after(async () => {
+      if (!closed) await gateway.close();
+      current = snapshot;
+      fs.rmSync(path.dirname(zylosConfig), { recursive: true, force: true });
+    });
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    writeSandboxRun(fixtureRoot, { ...record, state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3,
+      innerPidStartTime: '1' });
+    // The component's own headers are dropped; the gateway sets the trusted ones.
+    const component = route => new Promise((resolve, reject) => {
+      const req = http.request({ socketPath: path.join(sockets, 'dashboard.sock'), path: route, agent: false,
+        timeout: 3000, headers: { 'X-Zylos-Sandbox-Actions': 'groups.read,groups.counts', 'X-Zylos-Sandbox-Channel': 'forged' } },
+      async res => {
+        let text = '';
+        for await (const chunk of res) text += chunk;
+        const body = JSON.parse(text);
+        resolve({ status: res.statusCode, body, code: body.code ?? body.error?.code });
+      });
+      req.once('timeout', () => req.destroy(new Error('request timed out: ' + route)));
+      req.once('error', reject);
+      req.end();
+    });
+
+    // S1 and S2 in single-session mode.
+    writeConfig(JSON.stringify({ session_mode: 'single' }));
+    for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
+      const { status, body } = await component(route);
+      assert.equal(status, 200, route);
+      assertMetrics(body, route);
+    }
+    for (const route of ['/api/groups/origin?include=raw', '/api/groups/origin?include=config']) {
+      const { status, code } = await component(route);
+      assert.deepEqual([status, code], [403, 'API_NOT_ALLOWED'], route);
+    }
+    // S3: the gateway refuses Origin as a group read before Dashboard is asked, as it did before.
+    for (const [label, text, mode] of otherModes) {
+      writeConfig(text);
+      if (mode !== undefined) fs.chmodSync(zylosConfig, mode);
+      for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
+        const { status, code } = await component(route);
+        assert.deepEqual([status, code], [403, 'CROSS_CHANNEL_FORBIDDEN'], `${label} ${route}`);
+      }
+      if (mode !== undefined) fs.chmodSync(zylosConfig, 0o600);
+    }
+    // Single-session mode without the metrics grant: the gateway refuses, and the refusal grants groups.counts only.
+    writeConfig(JSON.stringify({ session_mode: 'single' }));
+    await apply([reads]);
+    assert.equal((await component('/api/groups/telegram%3Aown')).status, 200);
+    const missing = await component('/api/groups/origin');
+    assert.deepEqual([missing.status, missing.code], [403, 'SANDBOX_PERMISSION_DENIED']);
+    const originRows = () => JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'))
+      .entries.filter(row => row.target === 'GET /api/groups/origin');
+    // Reload prunes the grantable refusal only once the grant it lacks is present: group reads do not satisfy it.
+    // New refusals reach the file at most once a second, so wait for this one before reloading.
+    for (let waited = 0; !originRows().some(row => row.grantable); waited += 50) {
+      assert.ok(waited < 5000, 'the refusal was not persisted');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await apply([reads]);
+    let origin = originRows();
+    const grantable = origin.filter(row => row.grantable);
+    assert.equal(grantable.length, 1);
+    assert.deepEqual(deniedGrant(grantable[0], 'telegram'),
+      { field: 'dashboardApi', value: { action: 'groups.counts' }, sensitive: false });
+    assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
+    await apply([reads, counts]);
+    assert.equal((await component('/api/groups/origin')).status, 200);
+    origin = originRows();
+    assert.deepEqual(origin.filter(row => row.grantable), []);
+    assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
+    await gateway.close();
+    closed = true;
   });
 });

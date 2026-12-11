@@ -103,7 +103,7 @@ import { createSandboxRoutes } from './lib/sandbox/routes.js';
 import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
-import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, streamEvents,
+import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, sandboxOriginMetricsView, streamEvents,
   stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
@@ -509,6 +509,15 @@ function readFleetSessionMode() {
   if (result.state !== 'ok') return 'unreadable';
   if (!Object.hasOwn(result.config, 'session_mode')) return 'single';
   return ['single', 'multi'].includes(result.config.session_mode) ? result.config.session_mode : 'unreadable';
+}
+
+/**
+ * True only when config.json is readable and explicitly says `session_mode: "single"`. A missing file or key,
+ * `multi`, an invalid value or an unreadable file keeps the multi-session rules.
+ */
+function explicitSingleSession() {
+  const result = readConfigStrict(path.join(config.zylosDir, '.zylos', 'config.json'));
+  return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
 }
 
 async function refreshDashboardState({ fresh = false } = {}) {
@@ -975,6 +984,15 @@ function sandboxInternalHandlers() {
         return;
       }
       await reuse(request);
+    }),
+    // Single-session mode only (the route is absent otherwise): Origin then takes every channel's messages, so a
+    // component reads its metrics view and nothing that carries message content.
+    originMetrics: read(async ({ res, url }) => {
+      if (url.searchParams.getAll('include').some(value => value !== '')) {
+        refuse(res, 'API_NOT_ALLOWED', 'Origin is readable as metrics only');
+        return;
+      }
+      sendJson(res, 200, sandboxOriginMetricsView(await groupsApi.detail('origin', new URLSearchParams({ include: '' }))));
     }),
     groupPart: read(async request => {
       await ownGroup(request.params[0], request.context.channel);
@@ -1818,7 +1836,7 @@ export function createServer() {
   });
   watchFleetChat();
   // Served on the host-only sandbox socket (listenSandboxInternal), never on this listener.
-  server.sandboxInternal = createSandboxInternalHandler(sandboxInternalHandlers());
+  server.sandboxInternal = createSandboxInternalHandler(sandboxInternalHandlers(), { singleSession: explicitSingleSession });
   const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
   namingTimer.unref();
   let attachmentClose = null;

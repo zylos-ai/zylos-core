@@ -2,6 +2,7 @@ import { lstat, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { dashboardRouteGrant } from './dashboard-policy.js';
+import { SANDBOX_ORIGIN_METRICS } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { validateComponentProfile, validateSandboxName } from './profile.js';
 
 export function componentProfilePath(root, name) {
@@ -34,6 +35,11 @@ export function deniedGrant({ action, target, source }) {
   }
   if (action === 'dashboard.api') {
     const [method, pathname] = target.split(' ', 2);
+    // A grantable Origin refusal exists only in single-session mode (elsewhere the ownership check refuses first, not
+    // grantable), so the grant it lacks is the metrics grant, as on Dashboard's side.
+    if (method === 'GET' && pathname === SANDBOX_ORIGIN_METRICS.path) {
+      return { source: 'dashboardApi', key: SANDBOX_ORIGIN_METRICS.action };
+    }
     return dashboardRouteGrant(method, pathname, source.slice('component:'.length));
   }
   return null;
