@@ -40,7 +40,7 @@ export function createSupervisor(deps) {
     for (const runtime of SUPPORTED_RUNTIMES) {
       const status = normalizeHealth(health.store(runtime).read().health);
       if (status === 'ok') runtimeBacklogAlerted.delete(runtime);
-      if (status !== 'ok' && status !== 'auth_failed' && !runtimeBacklogAlerted.has(runtime)) {
+      if (status === 'unavailable' && !runtimeBacklogAlerted.has(runtime)) {
         oldestByRuntime.set(runtime, Infinity);
       }
     }
@@ -59,7 +59,7 @@ export function createSupervisor(deps) {
     for (const [runtime, oldestAt] of oldestByRuntime) {
       if (!Number.isFinite(oldestAt)) continue;
       const status = normalizeHealth(health.store(runtime).read().health);
-      if (status === 'ok' || status === 'auth_failed') continue;
+      if (status !== 'unavailable') continue;
       await deps.alert({ event: 'runtime_backlog', runtime, oldestAt: oldestAt * 1000 });
       runtimeBacklogAlerted.add(runtime);
     }

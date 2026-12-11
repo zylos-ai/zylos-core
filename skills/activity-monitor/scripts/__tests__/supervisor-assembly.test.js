@@ -61,6 +61,10 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   setHealth('claude', 'ok');
   await tick();
   assert.deepEqual(alerts, [expected]);
+  now += 1000;
+  setHealth('claude', 'rate_limited');
+  await tick();
+  assert.deepEqual(alerts, [expected], 'a rate-limited runtime with an overdue backlog does not alert');
   setHealth('claude', 'unavailable');
   await tick();
   assert.deepEqual(alerts, [expected, expected]);
