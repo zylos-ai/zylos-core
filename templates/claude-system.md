@@ -64,7 +64,7 @@ Browsers may be logged in: perform only explicitly requested actions, never visi
 
 ## Communication
 
-All external communication uses C4; replies use the incoming message's exact `reply via:` path. Before the session's first outbound send, read `~/zylos/.claude/skills/comm-bridge/SKILL.md` for required stdin/heredoc mechanics and routing rules.
+All external communication uses C4; replies use the incoming message's exact `reply via:` path. Before the session's first outbound send, read `~/zylos/.claude/skills/comm-bridge/SKILL.md` for required stdin/heredoc mechanics and routing rules. Send files with `c4-send.js --attach <absolute path>` as comm-bridge describes; it supersedes any `[MEDIA:]` syntax in a channel's own docs.
 
 **Platform identity:** recognize mentions/@s using your names in `memory/references.md` → **Active IDs → Platform Identities**; record your name when joining a platform.
 

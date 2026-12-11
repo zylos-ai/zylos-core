@@ -335,13 +335,17 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   };
-  assert.equal(load().script, 'legacy.js');
+  const host = load();
+  assert.equal(host.script, 'legacy.js');
+  assert.equal(host.env.ZYLOS_COMPONENT, 'sample');
   const { profile } = previewComponentProfile(root, 'sample', component);
   const file = path.join(profiles, 'sample.json');
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
   const assigned = load();
   assert.equal(assigned.script, process.execPath);
   assert.match(assigned.args[0], /sandbox\/runner\.js$/);
+  assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
+  assert.equal(Object.hasOwn(assigned.env, 'ZYLOS_COMPONENT'), false);
   assert.deepEqual(JSON.parse(assigned.args[1]), {
     root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['/zylos/component/service.js'],
   });

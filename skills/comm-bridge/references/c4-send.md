@@ -145,6 +145,88 @@ internal replies, fail `INTERNAL_SINGLE_MODE` and nothing is written; if
 `config.json` cannot be read, Origin's message is sent under the multi rules with
 one warning line.
 
+## Attachments
+
+Send files to an external channel or Dashboard with `--attach <absolute path>`, repeated
+for each file (at most 10). Any text goes on stdin as usual and arrives before
+or with the files; with no text, pipe an empty stdin. `--attach` also works
+with `--absorbed-reply <runId> <id>`.
+
+```bash
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js telegram 8101553026 --attach ~/zylos/workspace/report.pdf --attach /tmp/chart.png
+Here are the report and the chart.
+EOF
+```
+
+Core decides `image` (PNG, JPEG, GIF, WebP by the file's first bytes) or
+`file` for each one. `internal` and `void` refuse `--attach` with
+`INVALID_ARGS`, as does text given as an argument instead of on stdin or a
+structured message (text starting with `[C4-JSON]`): the `[ATTACHED:]` lines
+below would break it. Text that starts with `[MEDIA:` cannot be combined
+with `--attach` (`MEDIA_FORMAT_INVALID`); text that only mentions `[MEDIA:]`
+later is fine.
+
+Every file is checked (rules below) before anything is recorded or sent; one
+refused file means nothing is recorded or sent. Delivery then depends on the
+channel component:
+
+- A component that declares `c4_capabilities.attachments` receives one message:
+  the text plus the file list. C4 records it once, as the text followed by one
+  `[ATTACHED: <path as given to --attach>]` line per file.
+- Any other component receives the text first and then one `[MEDIA:<type>]<path>`
+  message per file, each recorded on its own. Every part passes the channel's
+  checks before the first is sent; the channel's BeforeSend hook may rewrite
+  the text but may only pass or abort a file's message (a rewrite fails
+  `HOOK_INVALID_OUTPUT`). If a part fails, the rest are not sent and
+  the command fails `SEND_FAILED`, naming what was sent, what failed and what
+  was not sent. Do not resend the parts already sent.
+
+If a channel's own documentation still shows `[MEDIA:]`, use `--attach` as
+described here; Core adapts to old and new components. Component
+documentation should say "send files as comm-bridge describes" and never
+show `--attach` itself, since an older Core would send that flag as text.
+
+The older form still works for one file: a message that is exactly one line,
+`[MEDIA:<type>]<absolute path>`, with nothing else in it. After it is sent,
+`c4-send.js` prints a hint on stderr to use `--attach` instead.
+
+Before recording or starting the component, `c4-send.js` checks each file:
+
+- The path is absolute and, after resolving links, names a regular file inside
+  `~/zylos/workspace`, `/tmp` or a component's `~/zylos/components/<component>/media`.
+  Files elsewhere, such as `~/zylos/vault` or `~/zylos/memory`, are refused:
+  copy them into `~/zylos/workspace` or `/tmp` first.
+- Credentials are refused even inside those directories: any path segment
+  starting with `.env`; a `.ssh`, `.gnupg`, `.aws`, `.config` or `.git`
+  segment; file names `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `credentials*` or `config.json` (any case); and hard-linked
+  files.
+
+A message whose first non-blank text opens `[MEDIA:` but is not exactly that one
+line (blank lines or spaces before it, a tag that never closes, a type that is
+empty or holds spaces, a space or tab before the path, trailing spaces, or any
+later line) fails `MEDIA_FORMAT_INVALID`; send it with `--attach` instead. `c4-send.js` removes only the one line
+ending, LF or CRLF, that a heredoc adds; any other trailing whitespace is refused.
+Text messages still have all trailing whitespace removed. Channels read such messages
+differently, some taking every later line as part of the path, so Core refuses
+them instead of guessing. A refused message records and sends nothing; the other
+codes are `MEDIA_SOURCE_FORBIDDEN` (outside the directories, or a credential),
+`MEDIA_SOURCE_UNREADABLE` (missing, not a regular file, or unreadable) and
+`MEDIA_STAGE_FAILED` (the copy below failed).
+
+A sandboxed component cannot see host paths. Core copies the file to
+`~/zylos/components/<component>/.c4-outbound/<id>/<file name>` and the
+component receives `/zylos/data/.c4-outbound/<id>/<file name>`; the C4 record
+keeps the path as given. Copies are removed after one hour. Copies of a send
+that is refused or never starts, and of any part whose sender fails or that is
+not sent, are removed at once. A component without a sandbox receives the
+checked file's path with links resolved. Core sets no size limit; each channel
+applies its own. Dashboard's limit, and what happens when a file
+exceeds it, are in `skills/dashboard/SKILL.md`.
+
+Only this host command checks and copies attachments. A sandboxed component's
+own sends through its gateway pass unchanged.
+
 ## Failures
 
 Empty content and missing component scripts are rejected before writing an audit.

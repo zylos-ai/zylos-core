@@ -56,14 +56,14 @@ test('hourly retention uses rolling ISO cutoffs and exact metric names', async (
   assert.equal(store.queryMetrics({ name: 'systemXsummary' }).length, 1);
 });
 
-test('hourly retention drains expired events in batches of 1,000 and yields between them', async (t) => {
+test('hourly retention drains expired events in batches of 10 and yields between them', async (t) => {
   const store = fixture(t);
   store.db.transaction(() => {
-    for (let index = 0; index < 2500; index++) {
+    for (let index = 0; index < 25; index++) {
       store.insertEvent(event(`expired-${index}`, '2026-06-01T00:00:00.000Z'));
     }
   })();
-  assert.equal(store.getHistoryAttribution().length, 2500);
+  assert.equal(store.getHistoryAttribution().length, 25);
   const revision = store.historyRevision;
   const count = store.db.prepare('SELECT COUNT(*) FROM runtime_events').pluck();
   const countsBetweenBatches = [];
@@ -78,10 +78,31 @@ test('hourly retention drains expired events in batches of 1,000 and yields betw
 
   await Promise.all([runMetricMaintenance(store, { now: retentionAnchor }), observations]);
 
-  assert.deepEqual(countsBetweenBatches, [1500, 500, 0]);
+  assert.deepEqual(countsBetweenBatches, [15, 5, 0]);
   assert.equal(count.get(), 0);
   assert.equal(store.historyRevision, revision + 1);
   assert.deepEqual(store.getHistoryAttribution(), []);
+});
+
+test('hourly incremental vacuum frees pages in chunks of at most 50 pages', async (t) => {
+  const store = fixture(t);
+  assert.equal(store.autoVacuumMode(), 2);
+  const recent = new Date(retentionAnchor.getTime() - 3600000).toISOString();
+  store.db.transaction(() => {
+    for (let index = 0; index < 40; index++) {
+      store.insertMetric({ metric_name: 'scratch', timestamp: recent, metric_value: index, source: 'collector', dimensions: { pad: 'x'.repeat(12000) } });
+    }
+  })();
+  store.db.prepare("DELETE FROM metric_points WHERE metric_name = 'scratch'").run();
+  store.walCheckpoint();
+  const freePages = store.spaceUsage().freePages;
+  assert.ok(freePages > 100, `expected more than two chunks of free pages, got ${freePages}`);
+
+  const result = await runMetricMaintenance(store, { now: retentionAnchor });
+
+  assert.equal(result.pagesFreed, freePages);
+  assert.equal(result.chunks, Math.ceil(freePages / 50));
+  assert.equal(store.spaceUsage().freePages, 0);
 });
 
 test('Sunday converts once and later Sundays never do a full VACUUM', async (t) => {

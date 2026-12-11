@@ -179,7 +179,8 @@ function loadComponentServices() {
               const safeApp = {
                 ...app,
                 filter_env: [...new Set([...[app.filter_env].flat().filter(key => typeof key === 'string'), ...SENSITIVE_COMPONENT_ENV])],
-                env: { ...app.env, PATH: ENHANCED_PATH },
+                // Core owns the identity: a value the component wrote itself does not count.
+                env: { ...app.env, PATH: ENHANCED_PATH, ZYLOS_COMPONENT: name },
               };
               usedNames.add(safeApp.name);
               apps.push(safeApp);
@@ -221,6 +222,8 @@ function loadComponentServices() {
           env: {
             PATH: ENHANCED_PATH,
             NODE_ENV: 'production',
+            // The sandbox runner sets the identity inside the sandbox from the profile.
+            ...(sandboxed ? {} : { ZYLOS_COMPONENT: name }),
           },
           autorestart: true,
           max_restarts: 10,
@@ -256,13 +259,15 @@ function sandboxGatewayNeeded() {
   }
 }
 
+// Core services set ZYLOS_COMPONENT to '' so they are never taken for a component,
+// even when the PM2 daemon was started from a component's environment.
 module.exports = {
   apps: [
     ...(sandboxGatewayNeeded() ? [{
       name: 'sandbox-gateway',
       script: path.join(ZYLOS_PACKAGE_ROOT, 'cli', 'lib', 'sandbox', 'gateway-service.js'),
       cwd: ZYLOS_DIR,
-      env: { PATH: ENHANCED_PATH, NODE_ENV: 'production', ZYLOS_DIR },
+      env: { PATH: ENHANCED_PATH, NODE_ENV: 'production', ZYLOS_DIR, ZYLOS_COMPONENT: '' },
       autorestart: true,
       max_restarts: 10,
       min_uptime: '10s',
@@ -276,6 +281,7 @@ module.exports = {
       cwd: path.join(SKILLS_DIR, 'dashboard'),
       env: {
         PATH: ENHANCED_PATH,
+        ZYLOS_COMPONENT: '',
         NODE_ENV: 'production',
         ZYLOS_DIR,
         ZYLOS_PACKAGE_ROOT,
@@ -293,6 +299,7 @@ module.exports = {
       cwd: ZYLOS_DIR,
       env: {
         PATH: ENHANCED_PATH,
+        ZYLOS_COMPONENT: '',
         NODE_ENV: 'production'
       },
       autorestart: true,
@@ -305,6 +312,7 @@ module.exports = {
       cwd: path.join(SKILLS_DIR, 'comm-bridge', 'scripts'),
       env: {
         PATH: ENHANCED_PATH,
+        ZYLOS_COMPONENT: '',
         NODE_ENV: 'production'
       },
       autorestart: true,
@@ -317,6 +325,7 @@ module.exports = {
       cwd: HOME,
       env: {
         PATH: ENHANCED_PATH,
+        ZYLOS_COMPONENT: '',
         NODE_ENV: 'production',
         CODEX_BYPASS_PERMISSIONS,
         ...(ZYLOS_PACKAGE_ROOT ? { ZYLOS_PACKAGE_ROOT } : {}),
@@ -334,6 +343,7 @@ module.exports = {
           cwd: ZYLOS_DIR,
           env: {
             PATH: ENHANCED_PATH,
+            ZYLOS_COMPONENT: '',
             HOME: HOME,
           },
           autorestart: true,

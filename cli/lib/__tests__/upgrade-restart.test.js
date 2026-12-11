@@ -67,9 +67,10 @@ describe('step7_runPostUpgradeHook', () => {
 // in PM2_HOME and without --force skips an empty process list; start exits 0 without creating a process when the ecosystem
 // does not define it (startCreatesNothing). A hook is declared only when preHook or
 // rollbackExit is given. zylos-other stands for an unrelated service; soleService
-// leaves it out. ecosystem (implied by soleService) adds ecosystem.config.cjs.
+// leaves it out. ecosystem (implied by soleService) adds ecosystem.config.cjs. coreEcosystem is the
+// source of the deployed Core ecosystem (~/zylos/pm2/ecosystem.config.cjs); none by default.
 function hookUpgrade(t, {
-  preHook, rollbackExit, saveFails = false, soleService = false, ecosystem = soleService,
+  preHook, rollbackExit, saveFails = false, soleService = false, ecosystem = soleService, coreEcosystem,
   failNewStart = rollbackExit !== undefined, startCreatesNothing = false, failCommit = false, failNewStop = false, failJlist = false,
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-pre-hook-'));
@@ -100,6 +101,10 @@ function hookUpgrade(t, {
     fs.writeFileSync(path.join(installed, hook), logLine("'local rollback'"));
   }
   saveMergeBaseline(installed, oldSource, generateManifest(oldSource));
+  if (coreEcosystem !== undefined) {
+    fs.mkdirSync(path.join(root, 'home/pm2'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'home/pm2/ecosystem.config.cjs'), coreEcosystem);
+  }
   fs.mkdirSync(bin);
   const status = path.join(root, 'pm2.status');
   fs.writeFileSync(status, 'online\n');
@@ -346,6 +351,19 @@ describe('component service start from ecosystem', () => {
     const { result, lines, status } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
     assert.equal(result.failedStep, 8);
     assert.match(result.error, /PM2 did not create zylos-example from ecosystem\.config\.cjs/);
+    assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
+    assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
+    assert.equal(status, 'online');
+  });
+
+  it('starts and restores the service from its own ecosystem when the Core ecosystem throws', t => {
+    const coreEcosystem = "throw new Error('broken Core ecosystem');\n";
+    const upgraded = hookUpgrade(t, { ecosystem: true, coreEcosystem });
+    assert.equal(upgraded.result.success, true, JSON.stringify(upgraded.result));
+    assert.ok(upgraded.lines.includes('start ecosystem.config.cjs --only zylos-example --update-env 2.0.0'));
+    // The rollback restart of the old version must not depend on the Core ecosystem either.
+    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, coreEcosystem, startCreatesNothing: true });
+    assert.equal(result.failedStep, 8);
     assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
     assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
     assert.equal(status, 'online');

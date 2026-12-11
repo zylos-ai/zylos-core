@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -13,7 +14,7 @@ const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '')
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
 function fixture(t, { before = '', after = before, install, now, notify, transaction } = {}) {
-  const root = fs.mkdtempSync('/tmp/zu-');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zu-')));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
   const profileDirectory = path.join(root, 'sandbox/profiles/components');

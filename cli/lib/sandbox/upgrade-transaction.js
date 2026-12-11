@@ -10,7 +10,7 @@ import {
 } from './admission.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
-import { readZylosConfigStrict } from '../config.js';
+import { readZylosConfigOrThrow } from '../config.js';
 import { recordedSource } from '../components.js';
 import { componentSandboxCommand } from './component-command.js';
 import { reloadSandboxGateway } from './gateway-client.js';
@@ -228,7 +228,7 @@ function dependencies(overrides) {
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     alert: message => {
       console.error(message);
-      notifyOwner(message, { readConfig: readZylosConfigStrict, log: console.error }).catch(console.error);
+      notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }).catch(console.error);
     },
     ...overrides,
   };

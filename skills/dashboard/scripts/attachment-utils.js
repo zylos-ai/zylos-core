@@ -4,6 +4,8 @@ import os from 'node:os';
 import { parse as parseDotenv } from 'dotenv';
 import { sanitizeDisplayName } from '../../comm-bridge/scripts/attachment-annotations.js';
 
+export { resolveAllowedPathSync, openAllowedFile } from '../../comm-bridge/scripts/allowed-path.js';
+
 export const MAX_ATTACHMENTS = 20;
 const DEFAULT_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -35,28 +37,6 @@ export function uploadKind(file) {
   if (file?.mimetype?.startsWith('image/')) return 'image';
   if (IMAGE_EXTENSIONS.has(sanitizedExtension(file?.originalname || file?.name))) return 'image';
   return 'file';
-}
-
-export function resolveAllowedPathSync(targetPath, allowlistRoots) {
-  let realTarget;
-  try {
-    realTarget = fs.realpathSync(targetPath);
-  } catch {
-    return null;
-  }
-
-  for (const root of allowlistRoots) {
-    let realRoot;
-    try {
-      realRoot = fs.realpathSync(root);
-    } catch {
-      continue;
-    }
-    if (realTarget === realRoot || realTarget.startsWith(realRoot + path.sep)) {
-      return realTarget;
-    }
-  }
-  return null;
 }
 
 export function sniffImage(buffer) {

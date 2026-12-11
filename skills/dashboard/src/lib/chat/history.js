@@ -1,7 +1,7 @@
 import { markdownPreview } from './markdown-preview.js';
 import { createHash } from 'node:crypto';
 import { extractExternalInboundDisplay, previewMessage } from '../../../../comm-bridge/scripts/c4-content-projection.js';
-import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
+import { parseC4Content, splitAttachedLines } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { splitContentAndAttachments, sanitizeDisplayName } from '../../../../comm-bridge/scripts/attachment-annotations.js';
 import { answerDisplay } from '../../../public/js/wb/chat-answer.js';
 import { dashboardConversationId, dashboardConversationIdSql } from '../../../../comm-bridge/scripts/dashboard-endpoint.js';
@@ -117,10 +117,14 @@ function attachmentPreview(content, { external = false, locale = 'zh', quote = f
   }
   const split = splitContentAndAttachments(content);
   let text = split.attachments.length ? split.content : content;
+  // An outbound row sent with --attach ends in [ATTACHED: <host path>] lines; show the names only.
+  const attached = direction === 'in' ? { text, files: [] } : splitAttachedLines(text);
+  text = attached.text;
   if (direction === 'in' && fromExternalChannel) {
     text = previewMessage(text, { channel, preserveFormatting: true, includeMediaNotices: true }).text ?? '';
   }
-  return [body(text), ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote))]
+  return [body(text), ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote)),
+    ...attached.files.map(file => readableAttachment({ kind: 'file', name: sanitizeDisplayName(file.name) }, locale, quote))]
     .filter(Boolean).join('\n');
 }
 
@@ -148,7 +152,9 @@ export function messageSearchText(row) {
   if (row.channel === 'internal') return internalContent(row);
   const parsed = parseC4Content(previewContent(row));
   if (parsed.kind === 'text') {
-    const text = splitContentAndAttachments(parsed.text).content.replace(/^\[attachment:(?:image|file) [^\r\n]*$/gm, '');
+    // Like attachment blocks, the audit lines of files sent with --attach are not searched.
+    const own = row.direction === 'out' ? splitAttachedLines(parsed.text).text : parsed.text;
+    const text = splitContentAndAttachments(own).content.replace(/^\[attachment:(?:image|file) [^\r\n]*$/gm, '');
     return row.channel === 'dashboard' ? text : text.replace(/^\[MEDIA:[^\r\n]*$/gm, '');
   }
   if (parsed.kind === 'invalid') return parsed.fallbackText ?? '';
@@ -634,17 +640,25 @@ export class ChatHistory {
         }
       }
     }
+    const attachedFiles = row => row.direction === 'out' && parseC4Content(row.content).kind === 'text'
+      ? splitAttachedLines(row.content) : { files: [] };
     const rowAttachments = row => row.channel === 'internal' ? [] : externalRow(row)
-      ? splitContentAndAttachments(row.content).attachments.map(attachment => ({
+      ? [...splitContentAndAttachments(row.content).attachments.map(attachment => ({
         name: attachment.name, kind: attachment.kind, sizeLabel: attachment.sizeLabel,
         available: false, external: true,
-      })) : metadata.get(row.id) ?? [];
+      })), ...attachedFiles(row).files.map(file => ({ name: sanitizeDisplayName(file.name), kind: 'file',
+        available: false, external: true }))] : metadata.get(row.id) ?? [];
     const peers = new Map(), named = new Map();
     const names = localId => {
       if (!named.has(localId)) named.set(localId, this._conversationName(localId));
       return named.get(localId);
     };
-    const items = page.map(row => {
+    // The response never carries the host paths of files sent with --attach: an
+    // outbound text row loses its trailing [ATTACHED:] audit lines here, while C4
+    // keeps them, and the files are listed by name in the item's attachments.
+    const browserContent = row => (row.direction === 'out' && parseC4Content(row.content).kind === 'text'
+      ? splitAttachedLines(row.content).text : row.content);
+    const messageItem = row => {
       const id = quoteId(row);
       if (id) {
         let target = quoted.get(id);
@@ -666,7 +680,8 @@ export class ChatHistory {
           external: externalRow(row), channel: row.channel, direction: row.direction, locale,
         }), attachments: rowAttachments(row),
         ...(range.origin && row.channel === 'dashboard' ? { conversationName: names(dashboardConversationId(row.endpoint_id)) } : {}) };
-    });
+    };
+    const items = page.map(row => ({ ...messageItem(row), content: browserContent(row) }));
     const newest = items.at(-1)?.id ?? position ?? readUpTo ?? 0;
     return { items, nextCursor: more ? query.nextCursor(next) : null, afterCursor: query.nextCursor(newest),
       ...(anchor ? { readUpTo, unreadCount } : {}),

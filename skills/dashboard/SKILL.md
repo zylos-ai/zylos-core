@@ -6,6 +6,9 @@ type: communication
 c4:
   delivery: stdin
 
+c4_capabilities:
+  attachments: true
+
 lifecycle:
   npm: true
   service:
@@ -243,7 +246,23 @@ unchanged; the full rules are in the C4 content protocol's "Host View" section.
 
 ### Sending and reading attachments
 
-On the target instance, prepare a private copy before sending an image or file:
+To send files with a reply, add `--attach <absolute path>` to the original
+reply-via command, once per file (up to 10), with any text on stdin as usual;
+see comm-bridge's c4-send reference for the path rules. This is the normal way
+to send an image or file. The text must be plain: a `[C4-JSON]` message cannot
+take `--attach` (`INVALID_ARGS`).
+
+Dashboard copies each file into its private storage after Core records the
+message, and the browser shows them as cards after the text. Each file is
+limited to `DASHBOARD_MAX_UPLOAD_MB` (below). If a copy fails, for example a
+file over that limit, the send exits nonzero with `ATTACHMENT_COPY_FAILED`
+naming the file and the cause: the text is already stored and shown without
+its files. Do not resend the text; fix the cause and send the files again with
+`--attach`.
+
+Register a file and reference it in a block only to place an image inside a
+structured message, for example in a `metadata.view` layout. On the target
+instance, prepare a private copy first:
 
 ```bash
 node <skills-dir>/dashboard/scripts/attachments.js register --conversation <local-id> --kind file --path /absolute/path/to/report.pdf
@@ -270,12 +289,6 @@ a prepared but not yet linked copy. Failures exit nonzero and return
 `{ok:false,error:{code,message}}` without a usable ID or another group's details.
 The browser cannot download a prepared attachment until a real message links it.
 Linked copies remain readable after login expiry, runtime expiry or 30 minutes.
-
-Image/file blocks require a Core schema and Dashboard BeforeSend validator
-that support `x-zylos.image` and `x-zylos.file`. Registration and resolution do
-not add that protocol support. A Core without it rejects the whole envelope,
-including when reading existing history; do not send these blocks until the
-compatible schema and validator are deployed on all readers.
 
 Use the returned ID and filename in the original message envelope:
 

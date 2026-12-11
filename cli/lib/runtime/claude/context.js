@@ -22,6 +22,9 @@ export const context = Object.freeze({
       version: value?.version ?? value?.cliVersion,
     };
   },
+  // statusline context_window_size is the session's actual window; it can be smaller than the table above
+  // (older Claude Code versions and some accounts report 200K for these models).
+  exactUsageWindow: true,
   contextWindowFor: model => ONE_MILLION_MODELS.has(String(model ?? '').trim().toLowerCase()) ? 1_000_000 : null,
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({

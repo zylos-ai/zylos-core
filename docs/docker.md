@@ -154,3 +154,15 @@ docker compose logs -f
 
 On Synology NAS, import the Compose file with **Container Manager** →
 **Project**, then follow the container logs until setup finishes.
+
+## Development and test image
+
+`ghcr.io/zylos-ai/zylos-core:dev` is the same image plus a C compiler, for
+test runners whose integration tests compile small native fixtures. Do not
+deploy it. It is built from the `dev` stage of the same Dockerfile
+(`docker build --target dev .`) and published after each `latest` image, or
+on demand from `main` with the Docker Publish workflow's manual run. Each
+publish also carries a per-commit `dev-<commit>` tag; pin runners to the
+digest shown in the workflow run summary. The release gate looks at the whole
+`Dockerfile`, so a change to the `dev` stage alone also makes the next stable
+tag that passes the gate republish `latest`.

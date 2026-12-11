@@ -8,7 +8,10 @@ import { loadCoreModule } from './core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 
-const RETENTION_BATCH_SIZE = 1000;
+// Each deleted row touches a page in every index of its table (several of them
+// keyed by random ids), so a batch costs pages, not just rows. Keep each
+// synchronous batch to a few hundred page reads even when the cache is cold.
+const RETENTION_BATCH_SIZE = 10;
 
 async function deleteRetentionBatches(statement, params, signal, afterDeletion) {
   let changes = 0;
