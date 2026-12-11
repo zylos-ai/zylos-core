@@ -118,15 +118,19 @@ test('non-bypass runtime/session health and require_idle gates requeue without r
   });
 });
 
-test('agy dismisses the survey before pasting an eligible continuation', async t => {
+test('agy dismisses the survey before pasting an eligible message', async t => {
   const fixtureUrl = name => new URL(`../../../../cli/lib/runtime/__tests__/fixtures/agy-feedback-survey/${name}.txt`, import.meta.url);
   const [survey, restored] = await Promise.all(['survey', 'after-escape'].map(name => fs.readFile(fixtureUrl(name), 'utf8')));
   for (const scenario of ['resumes', 'busy', 'session unhealthy', 'runtime unhealthy', 'idle too short',
-    'draft', 'no survey', 'usage only', 'still blocked', 'survey reappears during verify']) {
+    'draft', 'no survey', 'usage only', 'still blocked', 'survey reappears during verify',
+    'conversation resumes', 'conversation busy', 'bypass session unhealthy', 'bypass runtime unhealthy']) {
     await t.test(scenario, async t => {
       const f = setup(t, { verifyWaitMs: 37, verifyAttempts: 2 });
       f.target.runtime = 'agy';
-      const row = f.control('Continue', { require_idle: 1, target_binding: {
+      const conversation = scenario.startsWith('conversation ');
+      const bypass = scenario.startsWith('bypass ');
+      const row = conversation ? f.message() : bypass ? f.control('plain', { bypass_state: 1 })
+        : f.control('Continue', { require_idle: 1, target_binding: {
         expectedRunId: f.target.runId,
         expectedSessionId: f.target.runtimeSessionId,
         tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId },
@@ -134,9 +138,9 @@ test('agy dismisses the survey before pasting an eligible continuation', async t
       let screen = survey;
       let [x, y] = [15, 39];
       const showPrompt = value => { screen = value; [x, y] = [2, 37]; };
-      if (scenario === 'busy') f.state.state = 'busy';
-      if (scenario === 'session unhealthy') f.state.health = 'recovering';
-      if (scenario === 'runtime unhealthy') f.deps.readRuntimeHealth = () => ({ health: 'unavailable' });
+      if (scenario.endsWith('busy')) f.state.state = 'busy';
+      if (scenario.endsWith('session unhealthy')) f.state.health = 'recovering';
+      if (scenario.endsWith('runtime unhealthy')) f.deps.readRuntimeHealth = () => ({ health: 'unavailable' });
       if (scenario === 'idle too short') f.state.idle_seconds = 2;
       if (scenario === 'draft') showPrompt(restored.replace(/^>$/m, '> draft'));
       if (scenario === 'no survey') screen = 'A different prompt';
@@ -161,19 +165,21 @@ test('agy dismisses the survey before pasting an eligible continuation', async t
           showPrompt(restored);
         }
       };
-      const result = await f.create().deliverControl(row);
+      const delivery = f.create();
+      const result = conversation ? await delivery.deliverConversation(row) : await delivery.deliverControl(row);
+      const status = conversation ? f.row(row.id).status : row.status;
       const writes = f.calls.filter(([kind]) => kind === 'keys' || kind === 'paste')
         .map(([kind, args]) => kind === 'keys' ? args.keys[0] : args.text);
-      if (scenario === 'resumes' || scenario === 'survey reappears during verify') {
-        assert.deepEqual(writes, ['Escape', 'Continue', 'Enter']);
-        if (scenario === 'resumes') {
+      if (scenario.endsWith('resumes') || scenario === 'survey reappears during verify') {
+        assert.deepEqual(writes, ['Escape', conversation ? 'safe:hi' : 'Continue', 'Enter']);
+        if (scenario.endsWith('resumes')) {
           assert.equal(result.delivered, true);
-          assert.equal(row.status, 'done');
+          assert.equal(status, conversation ? 'delivered' : 'done');
         }
       } else {
         assert.deepEqual(writes, scenario === 'still blocked' ? ['Escape'] : []);
         assert.equal(result.blocked, true);
-        assert.equal(row.status, 'pending');
+        assert.equal(status, 'pending');
       }
     });
   }

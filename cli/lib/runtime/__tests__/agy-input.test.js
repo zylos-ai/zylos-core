@@ -25,3 +25,17 @@ test('agy leaves incomplete or historical survey text alone and preserves usage 
   assert.equal(input.dismissOverlay(usage), 'Escape');
   assert.equal(input.dismissOverlay(survey), null);
 });
+
+test('agy requires the exact survey question and a complete, standalone options line', () => {
+  const survey = screen('survey');
+  const question = /How's the CLI experience so far\? Help us improve:/;
+  const options = /\[1\] Good  \[2\] Fine  \[3\] Bad  \[0\] Skip/;
+  for (const capture of [
+    survey.replace(options, 'A different prompt'),
+    survey.replace(question, 'A different question'),
+    survey.replace(options, 'Example: $&'),
+    survey.replace(options, '$& (example)'),
+  ]) {
+    assert.equal(input.dismissBeforePaste(capture), null);
+  }
+});
