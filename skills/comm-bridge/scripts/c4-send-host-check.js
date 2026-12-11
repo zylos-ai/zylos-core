@@ -5,6 +5,8 @@ import { logCrossChannelSend } from './c4-diagnostic.js';
 // A host component may send only through its own channel, as in the sandbox gateway.
 // While components that still send elsewhere are upgraded, a violation is logged and
 // the message is still sent.
+// Before turning enforcement on: arguments that cannot be parsed must still fail
+// INVALID_ARGS, as in the sandbox gateway, not CROSS_CHANNEL_FORBIDDEN.
 export const ENFORCE_OWN_CHANNEL = false;
 
 function sendTarget(args, isTTY) {

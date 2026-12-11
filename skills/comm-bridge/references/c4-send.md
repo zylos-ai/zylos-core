@@ -240,13 +240,18 @@ the audit and return `COMPONENT_SPAWN_FAILED`; a nonzero component exit returns
 A host component's process carries its name in `ZYLOS_COMPONENT`. Before any
 other step, including `internal`, `void` and absorbed replies, c4-send resolves
 that name. A name that is not an installed host component fails
-`COMPONENT_IDENTITY_INVALID` before audit or dispatch; a broken sandbox profile
-does not block sending. As in the sandbox gateway, a component may send only
-through its own channel. For now a send anywhere else is still delivered, but
-c4-send prints `CROSS_CHANNEL_FORBIDDEN (not enforced)` on stderr and appends the
-component, kind and channel (no endpoint or content) to
-`~/zylos/activity-monitor/cross-channel-sends.log`. Calls without
-`ZYLOS_COMPONENT` (the Agent, Core services, the owner) are unchanged.
+`COMPONENT_IDENTITY_INVALID` before audit or dispatch. This entry check does not
+refuse an identity whose sandbox profile is broken; that only means the check
+passes, and the later steps are unchanged: the existing component runner can
+still refuse delivery when the destination component's profile is broken. As in
+the sandbox gateway, a component may send only through its own channel. For now
+a send anywhere else is not refused here: c4-send prints
+`CROSS_CHANNEL_FORBIDDEN (not enforced)` on stderr, appends the component, kind
+and channel (no endpoint or content) to
+`~/zylos/activity-monitor/cross-channel-sends.log`, and then continues through
+the normal send steps, which can still fail as usual; the warning does not mean
+the message was delivered. Calls without `ZYLOS_COMPONENT` (the Agent, Core
+services, the owner) are unchanged.
 
 ## The `void` Channel (internal-only messages)
 
