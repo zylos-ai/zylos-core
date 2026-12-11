@@ -59,17 +59,68 @@ describe('syncTree', () => {
   });
 });
 
-// Safe removal now rejects a destination entry that is itself a symlink.
-// Exercise syncTree rather than only its shared deletion dependency.
-it('syncTree refuses a linked destination entry without changing the linked directory', () => {
+it('syncTree removes a top-level directory link and preserves its external target', () => {
   const root = makeTmpDir();
   const src = path.join(root, 'source'), dest = path.join(root, 'destination'), outside = path.join(root, 'outside');
   for (const directory of [src, dest, outside]) fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(src, 'SKILL.md'), 'backup contents');
+  fs.writeFileSync(path.join(dest, 'SKILL.md'), 'new contents');
   fs.writeFileSync(path.join(outside, 'keep.txt'), 'outside contents');
   fs.symlinkSync(outside, path.join(dest, 'linked'));
-  assert.throws(() => syncTree(src, dest));
+
+  syncTree(src, dest);
+
+  assert.deepEqual(fs.readdirSync(dest), ['SKILL.md']);
+  assert.equal(fs.readFileSync(path.join(dest, 'SKILL.md'), 'utf8'), 'backup contents');
   assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'outside contents');
-  assert.equal(fs.lstatSync(path.join(dest, 'linked')).isSymbolicLink(), true);
+});
+
+it('syncTree preserves all destination entries if a top-level lstat fails', (t) => {
+  const root = makeTmpDir();
+  const src = path.join(root, 'source');
+  const dest = path.join(fs.realpathSync(root), 'destination');
+  fs.mkdirSync(src);
+  fs.mkdirSync(dest);
+  fs.writeFileSync(path.join(src, 'a.txt'), 'backup');
+  fs.writeFileSync(path.join(dest, 'a.txt'), 'a');
+  fs.writeFileSync(path.join(dest, 'b.txt'), 'b');
+  const entries = fs.readdirSync(dest);
+  const lastEntry = path.join(dest, entries.at(-1));
+  const stat = fs.lstatSync;
+  const failure = Object.assign(new Error('Cannot inspect destination entry'), { code: 'EIO' });
+  const fault = t.mock.method(fs, 'lstatSync', (file, ...options) => {
+    if (file === lastEntry) throw failure;
+    return stat(file, ...options);
+  });
+
+  try {
+    assert.throws(() => syncTree(src, dest), error => error === failure);
+  } finally {
+    fault.mock.restore();
+  }
+
+  assert.deepEqual(fs.readdirSync(dest).sort(), ['a.txt', 'b.txt']);
+  assert.equal(fs.readFileSync(path.join(dest, 'a.txt'), 'utf8'), 'a');
+  assert.equal(fs.readFileSync(path.join(dest, 'b.txt'), 'utf8'), 'b');
+});
+
+it('syncTree preserves a top-level link when the destination is not writable', (t) => {
+  const root = makeTmpDir();
+  const src = makeLinkedTree(root);
+  const dest = path.join(fs.realpathSync(root), 'destination');
+  fs.mkdirSync(dest);
+  fs.symlinkSync('../source/AGENTS.md', path.join(dest, 'CLAUDE.md'));
+  const access = fs.accessSync;
+  const failure = Object.assign(new Error('Cannot write to destination'), { code: 'EACCES' });
+  t.mock.method(fs, 'accessSync', (file, mode) => {
+    if (file === dest && (mode & fs.constants.W_OK)) throw failure;
+    return access(file, mode);
+  });
+
+  assert.throws(() => syncTree(src, dest), error => error === failure);
+  assert.deepEqual(fs.readdirSync(dest), ['CLAUDE.md']);
+  assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), '../source/AGENTS.md');
+  assert.equal(fs.readFileSync(path.join(src, 'AGENTS.md'), 'utf8'), 'agents');
 });
 
 function makeLinkedTree(root) {
@@ -96,11 +147,17 @@ it('copyTree into a directory inside the source keeps a relative symlink relativ
   assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), 'AGENTS.md');
 });
 
-it('syncTree keeps a relative symlink relative', () => {
+it('syncTree restores a top-level relative symlink and its file target', () => {
   const root = makeTmpDir();
   const src = makeLinkedTree(root);
   const dest = path.join(root, 'destination');
-  fs.mkdirSync(dest);
+  copyTree(src, dest);
+  fs.writeFileSync(path.join(dest, 'AGENTS.md'), 'new agents');
+  fs.writeFileSync(path.join(dest, 'new.txt'), 'new file');
+
   syncTree(src, dest);
+
+  assert.deepEqual(fs.readdirSync(dest).sort(), ['AGENTS.md', 'CLAUDE.md']);
   assert.equal(fs.readlinkSync(path.join(dest, 'CLAUDE.md')), 'AGENTS.md');
+  assert.equal(fs.readFileSync(path.join(dest, 'CLAUDE.md'), 'utf8'), 'agents');
 });
