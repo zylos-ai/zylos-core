@@ -51,8 +51,10 @@ const REPEATED_FAILURE_TEMPLATES = {
   },
 };
 const QUEUED_NOTICE = {
-  zh: '消息已收到，正在排队，恢复后会自动处理，不需要重发。',
-  en: 'Your message was received and is queued. It will be processed automatically after recovery. You do not need to resend it.',
+  queued: {
+    zh: '消息已收到，正在排队，恢复后会自动处理，不需要重发。',
+    en: 'Your message was received and is queued. It will be processed automatically after recovery. You do not need to resend it.',
+  },
 };
 const SUFFIXES = {
   inbound: {
@@ -121,7 +123,7 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
   return renderNotice(locale => {
-    if (context === 'queued') return `[${brand}] ${QUEUED_NOTICE[locale]}`;
+    if (context === 'queued') return `[${brand}] ${QUEUED_NOTICE.queued[locale]}`;
     if (mode === 'repeated_failure') {
       const render = (id, values) => {
         const override = config.templates?.repeated_failure?.[id]?.[locale];

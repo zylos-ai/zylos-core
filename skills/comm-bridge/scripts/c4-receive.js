@@ -124,7 +124,7 @@ export async function receive(args, dependencies = {}) {
   } catch { /* Diagnostic failure must not change an already committed receive. */ }
   const result = { ok: true, action: 'queued',
     id: record.id, sessionGroup: record.session_group, runtime: route.runtime };
-  if (noReply || !endpoint || route.transitionHold || route.observation ||
+  if (noReply || coreSource || !endpoint || route.transitionHold || route.observation ||
       !['auth_failed', 'unavailable'].includes(route.health)) return result;
   const persisted = ['D1'];
   let claim;

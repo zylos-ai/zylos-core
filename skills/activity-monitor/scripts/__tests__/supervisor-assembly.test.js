@@ -81,6 +81,56 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   }]);
 });
 
+test('authentication failure does not advance the alert threshold for another unavailable runtime', async t => {
+  const oldestAt = 1800000000;
+  let now = oldestAt * 1000;
+  const alerts = [];
+  const groups = ['claude-group', 'codex-group'].map(sessionGroup => ({ sessionGroup, oldestAt }));
+  const { supervisor } = fixture(t, {
+    now: () => now,
+    alert: event => alerts.push(event),
+    database: { listOldPendingInboundGroups: cutoff => groups.filter(group => group.oldestAt <= cutoff) },
+    resolveTargetRuntime: group => group === 'codex-group' ? 'codex' : 'claude',
+  });
+  for (const [runtime, health] of [['claude', 'auth_failed'], ['codex', 'unavailable']]) {
+    const store = supervisor.health.store(runtime);
+    store.write({ ...store.read(), health });
+  }
+  const tick = () => supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  await supervisor.loop.deps.readConfiguration();
+  await tick();
+  const authAlert = { event: 'runtime_backlog', runtime: 'claude', health: 'auth_failed', oldestAt: oldestAt * 1000 };
+  const unavailableAlert = { ...authAlert, runtime: 'codex', health: 'unavailable' };
+  assert.deepEqual(alerts, [authAlert]);
+  now += (PENDING_MAX_AGE_SECONDS - 300) * 1000 - 1000;
+  await tick();
+  assert.deepEqual(alerts, [authAlert]);
+  now += 1000;
+  await tick();
+  assert.deepEqual(alerts, [authAlert, unavailableAlert]);
+});
+
+test('a hosted pending group alerts for the host runtime', async t => {
+  const oldestAt = 1800000000;
+  const alerts = [];
+  const { supervisor } = fixture(t, {
+    now: () => oldestAt * 1000,
+    alert: event => alerts.push(event),
+    database: {
+      listOldPendingInboundGroups: cutoff => cutoff >= oldestAt ? [{ sessionGroup: 'chat:guest', oldestAt }] : [],
+      getSessionHost: group => group === 'chat:guest' ? 'chat:host' : null,
+    },
+    resolveTargetRuntime: group => group === 'chat:host' ? 'codex' : 'claude',
+  });
+  const store = supervisor.health.store('codex');
+  store.write({ ...store.read(), health: 'auth_failed' });
+  await supervisor.loop.deps.readConfiguration();
+  await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  assert.deepEqual(alerts, [
+    { event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: oldestAt * 1000 },
+  ]);
+});
+
 test('shutdown: accepted lifecycle mutation finishes before Supervisor stop resolves',async t=>{
  const {supervisor}=fixture(t);supervisor.admission.openEntry();
  let release,entered;const running=new Promise(resolve=>{entered=resolve;});

@@ -83,7 +83,8 @@ stores the inbound row as pending. External input for a runtime with failed
 authentication triggers a rate-limited authentication check in the background.
 When the route reports failed authentication or unavailability, the receiver
 sends a generic queue notice after committing the row. The notice requires a
-reply address and respects `--no-reply`. Both reasons share a ten-minute
+reply address, respects `--no-reply`, and skips scheduler-originated messages.
+Both reasons share a ten-minute
 cooldown per channel and normalized reply endpoint. The CLI reports
 `action: "queued"` when a notice is sent or suppressed by the cooldown.
 

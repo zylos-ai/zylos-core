@@ -65,7 +65,7 @@ test(`successful ${type} delivery ends its exact history and advances from deliv
     : type === 'recurring' ? start / 1000 + 1800 : start / 1000 + 1807);
 });
 
-for (const health of ['ok', 'unavailable']) {
+for (const health of ['ok', 'unavailable', 'auth_failed']) {
   test(`scheduler queues exactly one message without a notice when runtime health is ${health}`, async t => {
     const { db, task, read } = fixture(t, { reply_channel: 'telegram', reply_endpoint: 'target', session_component: 'telegram' });
     const real = realReceive(t, { health, noticeExit: 7 });
