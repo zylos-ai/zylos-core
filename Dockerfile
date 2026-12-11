@@ -15,7 +15,12 @@ LABEL org.opencontainers.image.source="https://github.com/zylos-ai/zylos-core"
 LABEL org.opencontainers.image.description="Zylos — autonomous AI agent infrastructure"
 
 # ── System packages ───────────────────────────────────────────────────────────
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The Node.js base image can lag behind Debian's glibc security updates, so
+# take the current libc6 and libc-bin from the archive first. Not pinned: the
+# security archive keeps only the newest version.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
+    && apt-get install -y --no-install-recommends \
       git \
       curl \
       tmux \
