@@ -5,8 +5,7 @@ import { MAX_ATTACHMENTS, sendError } from './c4-send-args.js';
 import { deliverExternal, openExternalSend } from './c4-send-external.js';
 import { readConfiguredSessionMode } from './c4-outbound-session.js';
 import {
-  detectMediaKind, mediaSourceRoots, openMediaSource, opensOutboundMedia, prepareOutboundMediaCopy,
-  removeStagedCopy, stageOutboundFile,
+  detectMediaKind, mediaSourceRoots, openMediaSource, opensOutboundMedia, removeStagedCopy, stageOutboundFile,
 } from './c4-outbound-media.js';
 
 const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
@@ -52,7 +51,7 @@ export async function sendWithAttachments(request, body, sources, { api, skillsD
       // resolved file that was checked and is what an unsandboxed component receives.
       Object.assign(opened, { source, kind: await detectMediaKind(opened.handle), name: path.basename(source) });
     }
-    const options = { api, env, spawnSender, root, channel, stage, files, mediaTmpRoot, now };
+    const options = { api, env, spawnSender, root, channel, stage, files, now };
     return native ? await sendNative(target, body, options) : await sendSplit(target, body, options);
   } finally {
     await Promise.all(files.map(file => file.handle.close().catch(() => {})));
@@ -80,10 +79,10 @@ async function sendNative(target, body, { api, env, spawnSender, root, channel, 
   }
 }
 
-async function sendSplit(target, body, { api, env, spawnSender, root, channel, stage, files, mediaTmpRoot, now }) {
+async function sendSplit(target, body, { api, env, spawnSender, root, channel, stage, files, now }) {
   const parts = [
     ...(body ? [{ label: 'the text', content: body }] : []),
-    ...files.map(file => ({ label: file.name, file: true, content: `[MEDIA:${file.kind}]${file.source}` })),
+    ...files.map(file => ({ label: file.name, file, content: `[MEDIA:${file.kind}]${file.source}` })),
   ];
   // Every part passes its hook and its own check before the first one is sent.
   // A hook may rewrite the text but not turn it into an attachment line, and
@@ -100,10 +99,14 @@ async function sendSplit(target, body, { api, env, spawnSender, root, channel, s
   }
   const unsent = from => { for (const part of parts.slice(from)) if (part.stageId) removeStagedCopy(root, channel, part.stageId); };
   try {
+    // The record keeps the path the caller passed; the component gets the file
+    // opened and checked above, never a second lookup of that path.
     for (const part of parts) {
-      const copy = await prepareOutboundMediaCopy(part.content, { root, component: channel, stage, tmpRoot: mediaTmpRoot, now });
-      part.delivered = copy.message;
-      part.stageId = copy.stageId;
+      if (!part.file) { part.delivered = part.content; continue; }
+      const { file } = part;
+      const copy = stage ? await stageOutboundFile(file.handle, { root, component: channel, name: file.name, now }) : null;
+      part.stageId = copy?.id;
+      part.delivered = `[MEDIA:${file.kind}]${copy ? copy.path : file.path}`;
     }
     target.checkAdmission();
   } catch (error) {

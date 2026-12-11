@@ -789,10 +789,15 @@ function sqliteId(value) {
   return value.length < 19 || value <= '9223372036854775807' ? value : null;
 }
 export const MAX_DELIVERY_ATTACHMENTS = 10;
+// An absolute path with no empty, `.` or `..` segment, so a prefix test cannot be sidestepped.
+const normalAbsolute = value => value.startsWith('/') && value.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
 const deliveryAttachment = value => keys(value, ['kind', 'path', 'name']) && ['image', 'file'].includes(value.kind)
-  && string(value.path, 1) && value.path.startsWith('/') && string(value.name, 1);
+  && string(value.path, 1) && normalAbsolute(value.path) && string(value.name, 1);
 const ATTACHED_LINE = /^\[ATTACHED: (\/[^\r\n]*)\]$/;
+const STAGING_DIR = '/zylos/data/.c4-outbound';
 const STAGED_PATH = /^\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/([^/]+)$/;
+// Inside the staging directory only the exact copy shape, ending in the attachment's name, is accepted.
+const stagedPathFits = (file, name) => !`${file}/`.startsWith(`${STAGING_DIR}/`) || STAGED_PATH.exec(file)?.[1] === name;
 /**
  * The stored row of a message sent with attachments: the body, then one
  * `[ATTACHED: <host path>]` line per file, in packet order. Each attachment's
@@ -811,8 +816,7 @@ function deliveredContent(packet, row) {
   return attached.every((line, i) => {
     const audited = ATTACHED_LINE.exec(line)?.[1];
     const { name, path } = packet.attachments[i];
-    const staged = STAGED_PATH.exec(path);
-    return audited !== undefined && audited.slice(audited.lastIndexOf('/') + 1) === name && (!staged || staged[1] === name);
+    return audited !== undefined && audited.slice(audited.lastIndexOf('/') + 1) === name && stagedPathFits(path, name);
   }) && row.content === (packet.content ? `${packet.content}\n` : '') + attached.join('\n');
 }
 export function validateDeliveryPacket(packet, row) {

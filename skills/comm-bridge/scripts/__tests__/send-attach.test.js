@@ -282,6 +282,10 @@ test('the audit keeps the path the caller passed; the component gets the checked
         assert.equal(validateDeliveryPacket(packet, f.rows()[0]), true, label);
       } else {
         assert.deepEqual(f.records(), [`[MEDIA:file]${alias}`], label);
+        // The sender gets the file that was checked: its staged copy, or its resolved path.
+        const delivered = f.argvMessage(f.spawns[0]);
+        if (sandbox) assert.match(delivered, /^\[MEDIA:file\]\/zylos\/data\/\.c4-outbound\/[0-9a-f]{32}\/alias\.pdf$/, label);
+        else assert.equal(delivered, `[MEDIA:file]${real}`, label);
       }
     }
   }
@@ -369,6 +373,14 @@ test('a delivery packet with attachments matches only its own stored row', () =>
   const staged = name => ({ ...a, path: `/zylos/data/.c4-outbound/${'0'.repeat(32)}/${name}` });
   assert.equal(validateDeliveryPacket({ ...base, attachments: [staged('a.pdf')] }, row), true);
   assert.equal(validateDeliveryPacket({ ...base, attachments: [staged('other.pdf')] }, row), false);
+  // A path in the staging directory must be a copy's exact shape; paths must be normalized.
+  const hex = '0'.repeat(32);
+  for (const file of [`/zylos/data/.c4-outbound/a.pdf`, `/zylos/data/.c4-outbound/${hex.slice(1)}/a.pdf`,
+    `/zylos/data/.c4-outbound/${hex.toUpperCase().replace(/0/g, 'A')}/a.pdf`, `/zylos/data/.c4-outbound/${hex}/x/a.pdf`,
+    `/zylos/data/.c4-outbound/x/${hex}/a.pdf`, `/zylos/data/x/../.c4-outbound/y/a.pdf`, '/w/./a.pdf', '/w//a.pdf', '/w/a.pdf/']) {
+    assert.equal(validateDeliveryPacket({ ...base, attachments: [{ ...a, path: file }] }, row), false, file);
+  }
+  assert.equal(validateDeliveryPacket({ ...base, attachments: [{ ...a, path: '/zylos/data/.c4-outbound-old/a.pdf' }] }, row), true);
   for (const bad of [{ ...a, path: 'relative/a.pdf' }, { ...a, name: 'w/a.pdf' }]) {
     assert.equal(validateDeliveryPacket({ ...base, attachments: [bad] }, row), false, JSON.stringify(bad));
   }
