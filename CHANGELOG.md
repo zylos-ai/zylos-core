@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Public support bot skill**: Adds a `support-bot` skill with a deterministic troubleshooting lookup and a knowledge base for services, Dashboard access, channel delivery, installation, upgrades, database schema checks, runtime authentication and session recovery. A shared support instance can use it without access to the user's own agent (#268).
 - **Component Dashboard access (#1932)**. Owners can grant selected Dashboard actions across all channels from Components or `zylos component access`, inspect recent use and revoke access. Grant task and memory writes individually. Removing a component clears its grants even when you keep its data. A local program that can impersonate the component process can use its grants.
 - **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
 
