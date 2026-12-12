@@ -27,6 +27,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(profiles, name + '.json'), JSON.stringify(profile), { mode: 0o600 });
   const options = { opId, stagingDir: staged, targetProfile: profile, checkEligibility() {} };
   const events = [];
+  const notices = [];
   const deps = {
     findService: async () => ({ pid: 20 }),
     stopService: async () => { events.push('stop'); },
@@ -34,8 +35,10 @@ function fixture(t) {
     drain: async () => { events.push('drain'); },
     reload: async () => { events.push('reload'); return { status: 200 }; },
     alert: message => events.push(message),
+    notifyFailure: async notice => { notices.push(notice); },
   };
-  return { root, name, live, staged, data, marker, profile, options, events, deps };
+  const receipt = path.join(path.dirname(marker), name + '.restart');
+  return { root, name, live, staged, data, marker, receipt, profile, options, events, notices, deps };
 }
 
 const read = (directory, file) => fs.readFileSync(path.join(directory, file), 'utf8');
@@ -181,9 +184,13 @@ test('failed probe without a lifecycle hook restores data and holds the marker u
   assert.equal(f.events.at(-1), 'start');
 });
 
-test('a dead coordinator during probing drains before restoring old code and retries failed reload', async t => {
+async function abandonedUpgrade(t, { recordVersions = true } = {}) {
   const f = fixture(t);
   f.options.serviceScript = 'service.js';
+  if (recordVersions) {
+    f.options.version = '2.0.0';
+    fs.writeFileSync(path.join(f.root, '.zylos/components.json'), JSON.stringify({ demo: { version: '1.0.0' } }));
+  }
   let orphan;
   f.deps.spawnRun = (_root, txn) => {
     orphan = { ...txn, bootId: 'obsolete', ownerPid: 55 };
@@ -199,10 +206,81 @@ test('a dead coordinator during probing drains before restoring old code and ret
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
   fs.writeFileSync(f.marker, JSON.stringify(orphan));
   f.deps.drain = async () => assert.equal(read(f.live, 'version'), 'new');
+  f.events.length = 0;
+  return f;
+}
+
+const recoveryNotice = {
+  name: 'demo', current: '1.0.0', latest: '2.0.0', code: 'UPGRADE_INTERRUPTED',
+  rollback: 'succeeded', restoredVersion: '1.0.0',
+};
+
+test('a dead coordinator during probing drains, restores old code and sends the failure notice', async t => {
+  const f = await abandonedUpgrade(t);
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(read(f.live, 'version'), 'old');
   assert.equal(read(f.data, 'value'), 'original data');
   assert.equal(fs.existsSync(f.marker), false);
+  assert.deepEqual(f.notices, [recoveryNotice]);
+});
+
+test('a second recovery pass does not repeat the notice and missing versions use question marks', async t => {
+  const f = await abandonedUpgrade(t, { recordVersions: false });
+  await recoverComponentUpgrades(f.root, f.deps);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.notices, [{ ...recoveryNotice, current: '?', latest: '?', restoredVersion: '?' }]);
+});
+
+test('blocked rollback recovery emits only the existing alert and can notify after it succeeds', async t => {
+  const f = await abandonedUpgrade(t);
+  f.deps.drain = async () => { throw new Error('unverifiable writer'); };
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.notices, []);
+  assert.deepEqual(f.events, ['stop', 'Component upgrade recovery is blocked for demo: unverifiable writer']);
+  assert.equal(fs.existsSync(f.marker), true);
+  f.deps.drain = async () => {};
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.notices, [recoveryNotice]);
+});
+
+test('recovery replays a rollback receipt if interrupted before the admission marker is removed', async t => {
+  const f = await abandonedUpgrade(t);
+  const unlink = fs.unlinkSync;
+  const interrupted = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.marker) throw new Error('interrupted before removing admission marker');
+    return unlink(file);
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  interrupted.mock.restore();
+  assert.equal(fs.existsSync(f.marker), true);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.deepEqual(f.notices, []);
+  // The fixture's drain assertion still requires new code, so replaying the
+  // rollback after publishing the receipt would fail here.
+  await recoverComponentUpgrades(f.root, f.deps);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.deepEqual(f.notices, [recoveryNotice]);
+});
+
+test('an interruption after sending and before acknowledging can replay the notice once', async t => {
+  const f = await abandonedUpgrade(t);
+  const unlink = fs.unlinkSync;
+  const interrupted = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.receipt) throw new Error('interrupted before acknowledging the notice');
+    return unlink(file);
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  interrupted.mock.restore();
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.deepEqual(f.notices, [recoveryNotice]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.deepEqual(f.notices, [recoveryNotice, recoveryNotice]);
+  assert.deepEqual(f.events, ['stop', 'reload', 'start']);
 });
 
 test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
@@ -315,6 +393,7 @@ test('service restart failure retains a receipt and recovery retries the committ
   f.deps.startService = async () => { f.events.push('start'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(fs.existsSync(receipt), false);
+  assert.deepEqual(f.notices, []);
   assert.equal(f.events.at(-1), 'start');
   const installed = JSON.parse(fs.readFileSync(registry, 'utf8'));
   assert.deepEqual(installed, {
@@ -324,4 +403,22 @@ test('service restart failure retains a receipt and recovery retries the committ
     },
     other: { version: '9' },
   });
+});
+
+test('a committed restart receipt takes precedence over a leftover admission marker', async t => {
+  const f = fixture(t);
+  const unlink = fs.unlinkSync;
+  const interrupted = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === f.marker) throw new Error('interrupted before removing admission marker');
+    return unlink(file);
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /interrupted/);
+  interrupted.mock.restore();
+  assert.equal(fs.existsSync(f.marker), true);
+  assert.equal(fs.existsSync(f.receipt), true);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(read(f.live, 'version'), 'new');
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.deepEqual(f.notices, []);
 });
