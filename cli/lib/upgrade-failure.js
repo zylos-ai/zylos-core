@@ -34,10 +34,8 @@ export async function notifyComponentUpgradeFailure({
     log(`Upgrade failure notification to ${target} failed for ${field(name)}`);
   }
   let ownerStatus = 'The existing owner alert was triggered. Delivery is unconfirmed.';
-  if (!ownerAlerted) {
-    ownerStatus = await deliver('owner', () => owner(message))
-      ? 'The owner was notified.' : 'Owner notification failed.';
-  }
+  const ownerCovered = ownerAlerted || await deliver('owner', () => owner(message));
+  if (!ownerAlerted) ownerStatus = ownerCovered ? 'The owner was notified.' : 'Owner notification failed.';
   let outcome = 'No rollback was reported.';
   if (rollback === 'succeeded') outcome = `Rolled back to ${restored}.`;
   if (rollback === 'failed') {
@@ -47,7 +45,7 @@ export async function notifyComponentUpgradeFailure({
   }
   const prompt = [
     `Component upgrade failed for ${detail}. ${outcome}`,
-    ownerStatus, 'Do not repeat this notice to the owner unless asked.',
+    ownerStatus, ownerCovered ? 'Do not repeat this notice to the owner unless asked.' : 'Tell the owner about this failure.',
     `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
   ].join('\n');
   await deliver('Agent', async () => {
