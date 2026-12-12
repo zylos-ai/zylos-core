@@ -114,6 +114,8 @@ import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent 
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
+import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
@@ -122,6 +124,7 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { publicAddress } = await loadCoreModule('public-address.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -395,6 +398,9 @@ const workbench = createGroupSnapshot({ zylosDir: config.zylosDir, store, c4Read
 const instanceTimezone = createInstanceTimezone({ zylosDir: config.zylosDir,
   readTimezone: scheduleTz,
   readPm2: async () => ({ processes: JSON.parse(await pm2Collector._execPm2Jlist()) }) });
+const settingsRequests = createSettingsRequests({ zylosDir: config.zylosDir, timezone: instanceTimezone,
+  notify: record => notifySettingsRequest(record, { zylosDir: config.zylosDir,
+    readConfig: () => loadZylosConfig(config.zylosDir) }) });
 const getDetailSnapshot = () => workbench.getCachedSnapshot() ?? workbench.getSnapshot();
 const groupRuns = createRuns({ store, getSnapshot: getDetailSnapshot });
 const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
@@ -496,7 +502,7 @@ function buildInstancePayload() {
   const resources = getSystemMetrics();
   const { avatar, ...identity } = config.agent;
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
-    tz: instanceTz(),
+    tz: instanceTz(), public_address: publicAddress(zylosConfig),
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -976,6 +982,7 @@ function sandboxInternalHandlers() {
     health: reuse,
     healthReady: reuse,
     instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
+    ...settingsRequestHandlers(settingsRequests),
     resources: reuse,
     groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
     groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),

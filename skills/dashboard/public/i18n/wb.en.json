@@ -1681,6 +1681,8 @@
   "wb.cs.sbx.sensitiveTag": "Sensitive",
   "wb.cs.sbx.api.instance.read": "Read instance status",
   "wb.cs.sbx.api.groups.counts": "Read conversation counts",
+  "wb.cs.sbx.api.instance.settings.request": "Request instance setting changes",
+  "wb.cs.sbx.apiNote.instance.settings.request.allow": "Request a change to the instance time zone or public address and read the status of its own requests. Each change requires owner approval.",
   "wb.cs.sbx.api.groups.control": "Control own-channel conversations",
   "wb.cs.sbx.api.groups.read": "Read conversations",
   "wb.cs.sbx.api.schedules.read": "Read scheduled tasks",

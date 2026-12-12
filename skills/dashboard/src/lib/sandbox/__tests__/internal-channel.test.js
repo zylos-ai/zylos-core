@@ -209,6 +209,7 @@ test('the instance view keeps only the listed fields', () => {
   const view = sandboxInstanceView({
     agent: { name: 'felix', color: '#123456', avatar_version: 'v1', hash: 7, hue: 1, avatar: 'secret.png' },
     tz: 'UTC',
+    public_address: { public_url: 'https://example.test', listen: { domain: 'localhost', protocol: 'http', port: 3800, extra: true }, extra: true },
     session_mode: { sessionMode: 'multi', transition: {}, globalGate: {}, blocked: {}, supervisor: 'x', lastCompleted: {}, lastEvents: [1] },
     default_runtime: 'claude', defaults: { model: 'm' }, versions: { zylos: {} }, runtimeHealth: { claude: {} },
     resources: { cpu: 1 }, services: { online: 1 },
@@ -217,6 +218,7 @@ test('the instance view keeps only the listed fields', () => {
   });
   assert.deepEqual(view, {
     agent: { name: 'felix', color: '#123456', avatar_version: 'v1' }, tz: 'UTC', session_mode: { sessionMode: 'multi' },
+    public_address: { public_url: 'https://example.test', listen: { domain: 'localhost', protocol: 'http', port: 3800 } },
     default_runtime: 'claude', defaults: { model: 'm' }, versions: { zylos: {} }, runtimeHealth: { claude: {} },
     resources: { cpu: 1 }, services: { online: 1 },
   });
@@ -399,12 +401,13 @@ test('each shared route agrees across custom keys, the gateway and both componen
     for (const method of methods) for (const target of samplePaths(pattern)) {
       const label = method + ' ' + target;
       assert.ok(pattern.test(target), pattern.source);
-      assert.deepEqual(routePermission(method, target), permission, label);
+      const componentOnly = dashboardApiAction(permission)?.componentOnly === true;
+      assert.deepEqual(routePermission(method, target), componentOnly ? null : permission, label);
       const alternatives = [permission].flat();
       assert.equal(apiKeyRequestDecision('none', method, target).allowed, false, label);
       assert.deepEqual(dashboardRequestDecision(method, target, 'openmax').grant?.key, handler ? permission : undefined, label);
       for (const action of alternatives) {
-        assert.equal(apiKeyRequestDecision(action, method, target).allowed, true, label);
+        assert.equal(apiKeyRequestDecision(action, method, target).allowed, !componentOnly, label);
         const rule = dashboardApiAction(action);
         openmax.splice(0, openmax.length, { action, ...(rule?.scoped && { scope: { channel: 'openmax' } }) });
         assert.equal((await host.send(target, undefined, method)).status, handler ? 200 : 403, label);

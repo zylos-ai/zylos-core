@@ -145,6 +145,7 @@ Example: `GET /api/health/ready` → `{"ok":false,"error":{"code":"supervisor_un
 |---|---|---|
 | `agent` | object | Configured instance identity, including `name:string`, generated color fields, and `avatar_version:string|null`. The version is a SHA-256 hex digest when configured |
 | `tz` | string | Instance time zone used for display and usage calendar windows |
+| `public_address` | object | `{public_url:string\|null,listen:{domain:string\|null,protocol:string\|null,port:number\|null}}`. The recorded public address and listener settings |
 | `session_mode` | object | Core mode and transition state, described below |
 | `default_runtime` | string | Configured default runtime |
 | `operation_in_progress` | object / null | The default-runtime switch or runtime CLI upgrade this Dashboard is running: `{action:"switch-runtime"\|"upgrade-runtime",runtime:string,started_at:string}` (`started_at` is ISO 8601 UTC), or null when none runs. See [one runtime operation at a time](#one-runtime-operation-at-a-time) |
@@ -807,7 +808,8 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 
 | Action | Routes | What the component sees |
 |---|---|---|
-| `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
+| `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `public_address`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
+| `instance.settings.request` | `POST /api/instance/settings/requests`, `GET /api/instance/settings/requests/:requestId` | Tier 2. Submit a setting change for owner approval and poll requests submitted by this component. See [Instance setting requests](#instance-setting-requests). |
 | `groups.counts` | `GET /api/groups/counts` | [Instance-wide aggregate counts](#get-apigroupscounts), including the slot pool when available. The response contains no group identifiers, names, channel labels or message text. Existing profiles need an explicit `groups.counts` grant. |
 | `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. JSON takes a current nonblank string `runId` and an optional nonblank string `sessionId`. Invalid JSON, extra keys and invalid fields return 400 `INVALID_ARGUMENT`; over 4096 bytes returns 413. The regular Dashboard command result includes `submission` and, when applicable, `unknown`. Single-session mode returns 409 `not_multi`. Example: `POST /api/groups/telegram%3Ateam/actions/interrupt` with `{"runId":"<current run ID>"}`. |
 | `groups.counts` (single-session Origin) | `GET /api/groups/origin` (this literal path only), while `~/zylos/.zylos/config.json` is readable and explicitly sets `session_mode` to `"single"` | Origin's metrics view, needing no channel: `id` (`"origin"`), `presence`, `side`, `state` (`kind`, `since`, and `stale`, `sampledAt`, `lastState` when observed), `duration`, `mainAgent`, `contextPct`, `readAt`, `runtimeInfo` (`runtime`, `model`, `effort`, `runningVersion`, `installedVersion`, `update`, `pendingRestart`, and `modelMatches` when observed) and `effective` (`runtime`, `model`, `effort`, `runtimeOverridden`, `modelOverridden`), as in [group detail](#get-apigroupsid). In single-session mode Origin takes every channel's messages, so everything else is left out, including the display name, the message preview, current action, tools, queue, `flags` and `lastActivityAt` (their queued counts and times cover every channel), live and raw message fields, configuration, run identity and fields added later. Any nonempty `include` value is refused with `API_NOT_ALLOWED` (an empty `include=` is accepted); without `groups.counts` the gateway returns 403 `SANDBOX_PERMISSION_DENIED` and records a grantable denied entry that adds `groups.counts`. `sandbox-gateway` reads the mode the same way, on each such request, and maps this path to `groups.counts` only then. Origin's runs, events, backlog and usage, the group list and activity, and Origin control keep the rules of their rows. In multi-session mode, or when the file, the key or its value is missing, invalid or unreadable, this row does not exist and the `groups.read` row below answers: the gateway refuses Origin with `CROSS_CHANNEL_FORBIDDEN` (not grantable) before Dashboard is asked. The mode is read on each such request. Example: `GET /api/groups/origin`. |
@@ -818,13 +820,40 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 
 The gateway disconnects an open stream when a grant used by that stream is withdrawn from the profile. Own-channel `groups.read` does not include aggregate counts or history invalidation.
 
+### Instance setting requests
+
+Components read the instance time zone from `GET /api/instance` (`tz`). The same response includes
+`public_address: { public_url, listen: { domain, protocol, port } }`. Each field is null when unset.
+`public_url` is the recorded public address. Reachability and the current address on managed deployments
+are determined by the hosting platform.
+
+- `POST /api/instance/settings/requests` accepts JSON such as
+  `{"key":"tz","value":"Asia/Shanghai","reason":"Sync with the workspace time zone"}`.
+  Supported keys are `tz` and `public_url`. Time zones follow the Dashboard's selection rules.
+  A public URL is a bare HTTP(S) origin, with an optional port for HTTP. A trailing slash is accepted.
+  The reason must be single-line and contain 1 to 200 characters.
+- A new request returns 202 `{ok:true,requestId,status:"pending",expiresAt}` and expires after 24 hours.
+  An unchanged setting returns 200 `{ok:true,status:"unchanged"}`. A pending request for the same
+  component and setting returns 409 with `error.code: "REQUEST_PENDING"` and the existing `requestId`.
+  Invalid values return 400 with `INVALID_SETTING_KEY`, `INVALID_TIMEZONE`,
+  `TIMEZONE_NOT_ACCEPTED_BY_PLATFORM`, `INVALID_PUBLIC_URL` or `INVALID_REASON`.
+- `GET /api/instance/settings/requests/:requestId` returns
+  `{requestId,key,value,status,createdAt,decidedAt?,error?}`; for example, poll the ID returned by POST.
+  Status is `pending`, `applied`, `declined`, `expired` or `failed`.
+  An unknown ID or a request owned by another component returns 404 `REQUEST_NOT_FOUND`.
+- The owner decides through their assistant. After an explicit decision, the assistant runs
+  `zylos settings-request approve <requestId>` or `zylos settings-request decline <requestId>`.
+  `zylos settings-request list` shows pending requests. Approval compares the current setting
+  with the value recorded at submission. Time zone changes use the Dashboard service restart workflow.
+  Public address changes affect generated Dashboard links and preserve the web listener settings.
+
 ### Host component socket
 
 A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600, no upgrade path; if it cannot be created a log line says so and the rest of Dashboard runs on). Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
 
 **Identity.** The caller names itself in `X-Zylos-Component: <name>`, the `ZYLOS_COMPONENT` value Core starts host component processes with. The name is not a credential (any process of this user can already read the instance); it decides which grants and channel apply, so a component's bugs and mistakes stay within its own grants. Before anything reads the request, the socket drops every `X-Zylos-Sandbox-*` header the caller sent, and `Authorization` and `Cookie`; trusted context is never taken from the caller. Core resolves the name and its grants on every request:
 
-- The grants are the component's saved profile's `dashboardApi` (the default profile's, `instance.read` only, when it has none) plus `groups.counts` and `usage.read` when requested in SKILL.md under `sandbox.dashboard_api`. Sensitive actions (`groups.read`, `groups.control`, `schedules.read`) apply only when the owner grants them in the profile. Nothing is written back to the profile.
+- The grants are the component's saved profile's `dashboardApi` (the default profile's, `instance.read` only, when it has none) plus `groups.counts`, `usage.read` and `instance.settings.request` when requested in SKILL.md under `sandbox.dashboard_api`. Sensitive actions (`groups.read`, `groups.control`, `schedules.read`) apply only when the owner grants them in the profile. Nothing is written back to the profile.
 - A channel-scoped grant applies only to the component's own channel, its name.
 
 **Routes and refusals.** The routes, scope rules, trimmed responses and stream events are those of the [internal channel](#sandbox-internal-channel), and the checks the gateway makes before it forwards a request (route shape, `channel` queries, group ownership) are made here too, with Core's same functions. Refusals are 403 `{ok:false,error:{code,message}}`:

@@ -7,6 +7,7 @@ const ownChannel = Object.freeze({ tier: 2, scoped: true, sensitive: true });
 export const DASHBOARD_PERMISSIONS = Object.freeze({
   'instance.read': Object.freeze({ tier: 1, scoped: false, sensitive: false }),
   'instance.settings': null,
+  'instance.settings.request': Object.freeze({ ...standard, componentOnly: true }),
   'instance.ops': null,
   'groups.counts': standard,
   'groups.read': ownChannel,
@@ -24,7 +25,8 @@ export const DASHBOARD_PERMISSIONS = Object.freeze({
   'fleet.read': null,
 });
 
-export const API_KEY_PERMISSIONS = Object.freeze(Object.keys(DASHBOARD_PERMISSIONS));
+export const API_KEY_PERMISSIONS = Object.freeze(Object.entries(DASHBOARD_PERMISSIONS)
+  .filter(([, entry]) => !entry?.componentOnly).map(([permission]) => permission));
 const groups = new Map();
 for (const permission of API_KEY_PERMISSIONS) {
   const group = permission.split('.')[0];

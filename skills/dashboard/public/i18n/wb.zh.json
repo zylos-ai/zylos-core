@@ -1642,6 +1642,8 @@
   "wb.cs.sbx.sensitiveTag": "敏感",
   "wb.cs.sbx.api.instance.read": "读取实例状态",
   "wb.cs.sbx.api.groups.counts": "读取会话计数",
+  "wb.cs.sbx.api.instance.settings.request": "申请修改实例设置",
+  "wb.cs.sbx.apiNote.instance.settings.request.allow": "申请修改实例时区或对外地址，并查询本组件的申请状态。每次修改均需主人批准。",
   "wb.cs.sbx.api.groups.control": "控制本渠道会话",
   "wb.cs.sbx.api.groups.read": "读取会话",
   "wb.cs.sbx.api.schedules.read": "读取定时任务",

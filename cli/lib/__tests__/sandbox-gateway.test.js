@@ -311,6 +311,42 @@ test('Dashboard group writes forward only authorized own-channel requests within
   assert.equal(requests.length, 1);
 });
 
+test('Dashboard setting requests forward the bounded JSON body only with the request grant', { timeout: 5000 }, async t => {
+  const root = await mkdtemp('/tmp/zg-');
+  const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
+  const requests = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ source: req.headers['x-zylos-sandbox-source'], body: Buffer.concat(chunks).toString() });
+    res.writeHead(202);
+    res.end('{"status":"pending"}');
+  });
+  let gateway;
+  t.after(async () => {
+    await gateway?.close();
+    if (upstream.listening) await new Promise(resolve => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const body = '{"key":"tz","value":"Asia/Shanghai","reason":"Match workspace"}';
+  const post = (chunks = [body]) => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/instance/settings/requests',
+    { method: 'POST', chunks });
+  assert.equal((await post()).status, 403);
+  await save({ ...profile, dashboardApi: [{ action: 'instance.settings.request' }] });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal((await post([' '.repeat(4097)])).status, 413);
+  assert.deepEqual(requests, []);
+  assert.equal((await post()).status, 202);
+  assert.deepEqual(requests, [{ source: 'component:test', body }]);
+});
+
 test('an admitted Dashboard write receives its reply after the setup deadline', { timeout: 1000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const controller = new AbortController();

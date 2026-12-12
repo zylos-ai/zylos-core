@@ -140,6 +140,13 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
     .map(tz => ({ tz, countries: zoneTable.get(tz).countries, search_terms: zoneTable.get(tz).searchTerms }));
 
   function requireWritable() { return readEnvironment(envFile); }
+  function configuredTimezone() { return parse(requireWritable()).TZ ?? null; }
+  function validateRequest(tz) {
+    if (writableSelection(tz, null) && !writableSelection(tz, zoneTable)) {
+      fail('TIMEZONE_NOT_ACCEPTED_BY_PLATFORM', 400);
+    }
+    requireSelectableTimezone(tz, zoneinfoDir, zoneTable);
+  }
   async function candidates() {
     let data;
     try { data = await readPm2(); } catch { data = null; }
@@ -178,7 +185,7 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
       configured_tz_outside_table: Boolean(zoneTable && configuredTz !== undefined && !zoneTable.has(configuredTz)),
       ...await candidates() };
   }
-  async function save(body) {
+  async function save(body, { expected } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'tz')) fail('invalid_timezone', 400);
     requireSelectableTimezone(body.tz, zoneinfoDir, zoneTable);
     let previous = null, changed = false;
@@ -187,6 +194,7 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
       await withConfigLock(envFile, async () => {
         const text = requireWritable();
         const current = parse(text).TZ;
+        if (expected !== undefined && (current ?? null) !== expected) fail('timezone_changed', 409);
         previous = readableTimezone(current) ? current : null;
         changed = current !== body.tz;
         if (changed) await writeEnvironment(envFile, replaceTimezoneValue(text, body.tz, zoneinfoDir, zoneTable));
@@ -256,7 +264,7 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
       return { ok: false, error: 'restart_failed', status: 500, restarted, failed, restart_services: remaining, restart_status: 'unknown' };
     }
   }
-  return { get, save, restart };
+  return { get, save, restart, configuredTimezone, validateRequest };
 }
 
 export async function handleInstanceTimezone(req, res, url, { auth, timezone }) {

@@ -4,6 +4,7 @@ import { writeCorePackageLocation } from '../lib/core-package-location.js';
 import { migrateModelThresholds } from '../lib/model-rotation-thresholds.js';
 import { applyDashboardRoute } from '../lib/dashboard-install.js';
 import { printDashboardInfo, dashboardAccessAddress } from '../lib/dashboard-access.js';
+import { DOMAIN_PATTERN } from '../lib/public-address.js';
 import { provisionDashboardAuth } from '../../skills/dashboard/src/lib/auth-provision.js';
 import { savePm2ProcessList } from '../lib/pm2-save.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from '../lib/pm2-logrotate.js';
@@ -1595,8 +1596,7 @@ export function validateInitOptions(opts, { deferApiFormat = false, zoneTabPath 
 
   // Domain validation (basic hostname check)
   if (opts.domain) {
-    const domainPattern = /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
-    if (!domainPattern.test(opts.domain)) {
+    if (!DOMAIN_PATTERN.test(opts.domain)) {
       return `Invalid domain: "${opts.domain}".\n  Run: zylos init --domain agent.example.com`;
     }
   }

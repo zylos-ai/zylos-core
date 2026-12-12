@@ -2,6 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { SETTINGS_REQUEST_BODY_LIMIT } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
 import { readBody, rpcError } from './gateway-http.js';
 
 function upstreamDashboard(root, request, actions, body, ready) {
@@ -21,12 +22,13 @@ function upstreamDashboard(root, request, actions, body, ready) {
 export function dashboardBackend(root) {
   return async request => {
     const { res, ready } = request;
-    const body = request.key === 'groups.control'
-      ? await readBody(request.req, SANDBOX_GROUP_CONTROL_LIMIT)
-      : undefined;
+    const limit = request.key === 'groups.control' ? SANDBOX_GROUP_CONTROL_LIMIT
+      : request.key === 'instance.settings.request' && request.req.method === 'POST' ? SETTINGS_REQUEST_BODY_LIMIT
+      : null;
+    const body = limit === null ? undefined : await readBody(request.req, limit);
     for (;;) {
       const actions = request.actions();
-      // The setup deadline covers admission and upload. The existing group command bounds its own execution.
+      // The setup deadline covers admission and upload. Forwarded writes have their own deadline.
       if (body) request.req.socket.gatewayReady();
       const response = await new Promise((resolve, reject) => {
         upstreamDashboard(root, request, actions, body, resolve)
