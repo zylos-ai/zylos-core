@@ -496,8 +496,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     });
     const counts = { action: 'groups.counts' }, reads = { action: 'groups.read', scope: { channel: 'telegram' } };
     const admin = (action, data) => gatewayRequest(fixtureRoot, 'POST', '/admin/' + action, data);
-    const save = grants => {
-      fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify(profile(grants)), { mode: 0o600 });
+    const save = (grants, enabled = true) => {
+      fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify({ ...profile(grants), enabled }), { mode: 0o600 });
     };
     const apply = async grants => {
       save(grants);
@@ -604,8 +604,32 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     }
     const allSchedules = { action: 'schedules.read', scope: { channel: '*' } };
     const instance = { action: 'instance.read' };
-    const fullHeaders = trusted('instance.read,schedules.read');
-    fullHeaders['X-Zylos-Sandbox-Grants'] = Buffer.from(JSON.stringify([instance, allSchedules])).toString('base64');
+    const fullHeaders = {
+      ...trusted('instance.read,schedules.read'),
+      'X-Zylos-Sandbox-Grants': Buffer.from(JSON.stringify([instance, allSchedules])).toString('base64'),
+    };
+    await st.test('a disabled saved profile refuses both full access and own-channel access', async () => {
+      save([instance, allSchedules], false);
+      for (const route of ['/api/schedules', '/api/instance']) {
+        const result = await internalJson(route, fullHeaders);
+        assert.deepEqual([result.status, result.body.error?.code], [403, 'API_NOT_ALLOWED'], route);
+      }
+      save([instance, allSchedules]);
+      assert.equal((await internalJson('/api/schedules', fullHeaders)).status, 200);
+      assert.equal((await internalJson('/api/instance', fullHeaders)).status, 200);
+    });
+    await st.test('a forwarded wildcard preserves the saved own-channel scope', async () => {
+      const ownSchedules = { action: 'schedules.read', scope: { channel: 'telegram' } };
+      save([instance, ownSchedules]);
+      const response = await internalJson('/api/schedules', fullHeaders);
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.items.map(item => item.id), ['own']);
+      assert.deepEqual((await internalJson('/api/host/grants', fullHeaders)).body.dashboardApi, [instance, ownSchedules]);
+      save([instance, allSchedules]);
+      const expanded = await internalJson('/api/schedules', fullHeaders);
+      assert.equal(expanded.status, 200);
+      assert.deepEqual(expanded.body.items.map(item => item.id).sort(), ['foreign', 'own']);
+    });
     save([instance]);
     assert.equal((await internalJson('/api/schedules', fullHeaders)).status, 403);
     assert.deepEqual((await internalJson('/api/host/grants', fullHeaders)).body.dashboardApi, [instance]);
