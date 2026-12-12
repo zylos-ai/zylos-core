@@ -767,6 +767,8 @@ test('sandbox CLI checks partial approval support before sending decline options
 });
 
 test('sandbox toggles replace and save only online component services after reload', async t => {
+  const { shellTool } = await import('../../../skills/comm-bridge/scripts/tool-paths.js');
+  const command = shellTool('pm2');
   const { root, profile, save } = await runFixture(t);
   await save({ ...profile, enabled: false });
   const skillDir = path.join(root, 'test-skill');
@@ -826,7 +828,7 @@ test('sandbox toggles replace and save only online component services after relo
       );
     }
     assert.equal(result.status, reloadStatus);
-    assert.deepEqual(calls, expected, JSON.stringify(changes));
+    assert.deepEqual(calls, expected.map(line => line.replace(/^pm2 /, () => command + ' ')), JSON.stringify(changes));
   }
 });
 
