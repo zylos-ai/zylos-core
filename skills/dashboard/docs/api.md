@@ -903,11 +903,14 @@ Dashboard matches the Unix connection to a single holder using Linux `/proc` and
 
 An unavailable or failed check returns HTTP 403. The audit entry includes the reason and any available peer PID and executable. Common reasons and remedies follow.
 
+For entries without an explicit interpreter, Core adds the Node flag to `.js`, `.cjs` and `.mjs` scripts. To use full access from another Node entry, including a TypeScript or extensionless script that PM2 resolves to Node, set the app's interpreter to `node`, regenerate the PM2 configuration and restart the service.
+
 | Reason | What to check |
 | --- | --- |
 | `linux_required`, `ss_or_socket_unavailable`, `process_unverifiable` | Use Linux with readable procfs, `ss` and `getconf`. The check also fails if a tool times out. |
 | `pm2_unavailable`, `single_pm2_node_fork_required`, `not_node` | Check PM2 availability and use one direct Node.js service. Shell wrappers, cluster mode and multiple online apps for the same component cannot use full access. |
 | `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. A child or a shared socket fails the initial check. |
+| `node_entry_requires_interpreter` | Use a `.js`, `.cjs` or `.mjs` entry or set the interpreter explicitly to `node`. Regenerate the PM2 configuration and restart the service. |
 | `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove inspector flags from Node arguments and `NODE_OPTIONS`. |
 
 Dashboard rechecks grants after a profile save. While requests are open it also watches the component

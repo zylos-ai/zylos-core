@@ -93,6 +93,17 @@ test('PM2 process title preserves the marker but cannot override unsafe node_arg
   assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
 });
 
+test('implicit Node entries report how to configure signal protection', linux, async t => {
+  const { socket, app } = await connection(t);
+  for (const script of ['/fixture/service.ts', '/fixture/service']) {
+    app.pm2_env.pm_exec_path = script;
+    app.pm2_env.node_args = [];
+    assert.match((await checker([app]).check(socket, 'demo')).reason, /^node_entry_requires_interpreter:/);
+    app.pm2_env.node_args = [flag];
+    assert.equal((await checker([app]).check(socket, 'demo')).peerMatches, true);
+  }
+});
+
 test('gateway requires its own PM2 identity and handles restart immediately', linux, async t => {
   const first = await connection(t, [flag], '', 'node gateway-service.js');
   const next = await connection(t, [flag], '', 'node gateway-service.js');

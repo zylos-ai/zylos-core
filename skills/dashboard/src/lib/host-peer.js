@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFile, readlink } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, extname } from 'node:path';
 import { promisify } from 'node:util';
 import { processStartTime } from './sandbox/files.js';
 
@@ -54,6 +54,7 @@ function componentProcesses(list) {
     // Do not keep the environment returned by PM2.
     components.set(name, {
       pid, uptime: env.pm_uptime, start: processStartTime(pid),
+      script: typeof env.pm_exec_path === 'string' ? env.pm_exec_path : '',
       args: Array.isArray(env.node_args) ? env.node_args : [],
     });
   }
@@ -63,7 +64,7 @@ function componentProcesses(list) {
 const restart = 'unsafe_node_flags: restart the component (请重启组件)';
 async function checkLaunch(record, executable, run) {
   if (!['node', 'nodejs'].includes(basename(executable))) return 'not_node';
-  const { pid, uptime, start, args } = record;
+  const { pid, uptime, start, args, script } = record;
   // pm_uptime is stamped just before spawn in wall-clock milliseconds.
   // Convert kernel ticks from boot, allowing for spawn delay and tick rounding.
   const [frequency, up, cmd, env] = await Promise.all([
@@ -81,12 +82,18 @@ async function checkLaunch(record, executable, run) {
   const flags = [...args, ...options, cmd].join(' ').replaceAll('_', '-').replace(/["'\\]/g, '');
   const flag = '--disable-sigusr1';
   // PM2 rewrites cmdline. A PROCESS_TITLE marker proves nothing by itself.
-  if (!args.includes(flag) || /--inspect|--no-disable-sigusr1|--debug/.test(flags)) return restart;
+  if (!args.includes(flag)) {
+    if (script && !['.js', '.cjs', '.mjs'].includes(extname(script))) {
+      return 'node_entry_requires_interpreter: use a .js/.cjs/.mjs entry or set interpreter to node, then regenerate the PM2 configuration and restart (请配置 Node 入口后重启)';
+    }
+    return restart;
+  }
+  if (/--inspect|--no-disable-sigusr1|--debug/.test(flags)) return restart;
   return null;
 }
 
 function sameLaunch(a, b) {
-  return a && b && a.pid === b.pid && a.uptime === b.uptime && a.start === b.start &&
+  return a && b && a.pid === b.pid && a.uptime === b.uptime && a.start === b.start && a.script === b.script &&
     JSON.stringify(a.args) === JSON.stringify(b.args);
 }
 
