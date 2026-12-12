@@ -111,6 +111,7 @@ import { createHostComponentHandler, createSandboxInternalHandler, listenHostCom
   sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
 import { readSandboxControlBody } from './lib/workbench/stop-all.js';
+import { hostPeerAvailability } from './lib/peer-platform.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
@@ -437,6 +438,10 @@ const hostComponents = createHostComponentAccess({ zylosDir: config.zylosDir, lo
 const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
   controlTarget: async (...args) => (await loadCoreModule('sandbox/c4-group-scope.js')).resolveControlTarget(...args),
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
+  peerAvailability: () => hostPeerAvailability(async () => {
+    const { stdout } = await sandboxExecute('pm2', ['jlist'], { timeout: 1500, maxBuffer: 16 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  }),
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,
