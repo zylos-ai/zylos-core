@@ -11,7 +11,7 @@ const field = value => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(valu
   ? value : '?';
 
 export async function notifyComponentUpgradeFailure({
-  name, current, latest, code, rollback, restoredVersion, ownerAlerted,
+  name, current, latest, code, rollback, rollbackDetail, restoredVersion, ownerAlerted,
 }, {
   execute = promisify(execFile),
   log = console.error,
@@ -27,19 +27,35 @@ export async function notifyComponentUpgradeFailure({
   });
   async function deliver(target, send) {
     try {
-      if (await send()) return;
+      if (await send()) return true;
     } catch {
       // Receiver errors can include command arguments and private delivery details.
     }
     log(`Upgrade failure notification to ${target} failed for ${field(name)}`);
   }
-  await Promise.all([
-    !ownerAlerted && deliver('owner', () => owner(message)),
-    deliver('Agent', async () => {
-      const { stdout } = await execute(process.execPath, [
-        receive, '--no-reply', '--priority', '2', '--json', '--content', message,
-      ], { env: systemSendEnvironment(), timeout: 30000 });
-      return JSON.parse(stdout)?.action === 'queued';
-    }),
-  ]);
+  let ownerStatus = 'The existing owner alert was triggered. Delivery is unconfirmed.';
+  if (!ownerAlerted) {
+    ownerStatus = await deliver('owner', () => owner(message))
+      ? 'The owner was notified.' : 'Owner notification failed.';
+  }
+  let outcome = 'No rollback was reported.';
+  if (rollback === 'succeeded') outcome = `Rolled back to ${restored}.`;
+  if (rollback === 'failed') {
+    outcome = 'Rollback failed.';
+    if (rollbackDetail === 'hook_failed') outcome += ' The rollback hook failed but files were restored.';
+    if (rollbackDetail === 'pending') outcome += ' Recovery is pending.';
+  }
+  const prompt = [
+    `Component upgrade failed for ${detail}. ${outcome}`,
+    ownerStatus, 'Do not repeat this notice to the owner unless asked.',
+    `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
+  ].join('\n');
+  await deliver('Agent', async () => {
+    const { stdout } = await execute(process.execPath, [
+      receive, '--no-reply', '--priority', '2', '--json', '--content', prompt,
+    ], { env: systemSendEnvironment(), timeout: 30000 });
+    return JSON.parse(stdout)?.action === 'queued';
+  });
 }
+
+export { field as formatUpgradeField };

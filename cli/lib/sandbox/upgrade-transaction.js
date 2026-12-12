@@ -428,10 +428,12 @@ export async function commitComponentUpgrade(root, name, {
         closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);
         await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps);
       } catch (failure) {
+        recovery.rollbackDetail = 'pending';
         deps.alert('Component upgrade recovery required for ' + name + ': ' + failure.message);
         throw new AggregateError([error, failure], 'Component upgrade failed and recovery is pending');
       }
-      if (!hookFailed) recovery.rollback = 'succeeded';
+      if (hookFailed) recovery.rollbackDetail = 'hook_failed';
+      else recovery.rollback = 'succeeded';
       throw error;
     }
     closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
