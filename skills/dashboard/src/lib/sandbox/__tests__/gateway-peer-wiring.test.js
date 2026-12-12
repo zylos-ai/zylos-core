@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { realPeerSkip } from '../../__tests__/helpers/host-peer-prerequisites.js';
 
 const execute = promisify(childProcess.execFile);
 
 test('the internal socket uses the real gateway identity check for full access', {
-  skip: process.platform !== 'linux', timeout: 10000,
+  skip: realPeerSkip, timeout: 10000,
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'gw-peer-'));
   const grants = [{ action: 'schedules.read', scope: { channel: '*' } }];

@@ -58,9 +58,10 @@ test('changes are split into channel grants and launch boundary', () => {
     { channel: [], boundary: [] });
 });
 
-test('the schema refuses tier 3, unknown actions, missing scopes and malformed values', () => {
+test('the schema refuses forbidden or unknown actions, invalid scopes and malformed values', () => {
   const bad = [
-    profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'memory.read' }] }),
+    profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'terminal.control' }] }),
+    profile({ dashboardApi: [{ action: 'unknown.action' }] }),
     profile({ dashboardApi: [{ action: 'instance.read', scope: { channel: 'x' } }] }),
     profile({ dashboardApi: [{ action: 'schedules.read', scope: 'own_channel' }] }),
     profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'instance.read' }] }),
@@ -72,7 +73,11 @@ test('the schema refuses tier 3, unknown actions, missing scopes and malformed v
     { ...profile(), schemaVersion: 2 },
   ];
   for (const value of bad) assert.throws(() => validateProfile(value, { name: 'pages' }), /Invalid sandbox profile/, JSON.stringify(value));
-  const good = profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'pages' } }] });
+  const good = profile({ dashboardApi: [
+    { action: 'instance.read' },
+    { action: 'groups.read', scope: { channel: 'pages' } },
+    { action: 'memory.read' },
+  ] });
   assert.deepEqual(validateProfile(good, { name: 'pages' }), good);
 });
 
