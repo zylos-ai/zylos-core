@@ -9,6 +9,7 @@ import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.j
 import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
 import { createReadinessCheck } from './lib/readiness.js';
@@ -439,7 +440,7 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
   controlTarget: async (...args) => (await loadCoreModule('sandbox/c4-group-scope.js')).resolveControlTarget(...args),
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   peerAvailability: () => hostPeerAvailability(async () => {
-    const { stdout } = await sandboxExecute('pm2', ['jlist'], { timeout: 1500, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await sandboxExecute(toolPath('pm2'), ['jlist'], { timeout: 1500, maxBuffer: 16 * 1024 * 1024 });
     return JSON.parse(stdout);
   }),
   loadCore: async () => loadCoreModule('skill.js'),
