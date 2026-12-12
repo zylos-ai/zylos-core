@@ -55,11 +55,14 @@ function setup(t, overrides = {}) {
     }
     await flush();
   }
-  async function wedge() {
+  async function detectWedge() {
     for (let i = 0; i < 13; i += 1) await tick();
+  }
+  async function wedge() {
+    await detectWedge();
     await advance(100);
   }
-  return { watchdog, dataDir, logDir, logs, exits, shutdowns, tick, advance, wedge,
+  return { watchdog, dataDir, logDir, logs, exits, shutdowns, tick, advance, detectWedge, wedge,
     history: path.join(dataDir, 'threadpool-watchdog.json') };
 }
 
@@ -126,6 +129,33 @@ test('the restart budget suppresses the fourth attempt and expires after one hou
   assert.deepEqual(expired.exits, [1]);
   assert.deepEqual(JSON.parse(fs.readFileSync(expired.history)), [epoch - 2000, epoch - 1000, epoch + 65100]);
   assert.equal(fs.statSync(expired.history).mode & 0o777, 0o600);
+});
+
+test('corrupt restart history suppresses automatic restart and logs the failure', async t => {
+  const s = setup(t);
+  fs.writeFileSync(s.history, '{');
+
+  await s.wedge();
+
+  assert.equal(s.watchdog.snapshot().restart_suppressed, true);
+  assert.deepEqual(s.shutdowns, []);
+  assert.deepEqual(s.exits, []);
+  assert.match(s.logs.join('\n'), /restart history failed \(SyntaxError\)/);
+});
+
+test('stopping during evidence collection leaves the restart budget untouched', async t => {
+  const s = setup(t);
+  await s.detectWedge();
+  assert.equal(s.watchdog.snapshot().ok, false);
+  assert.equal(s.watchdog.snapshot().kind, undefined);
+
+  s.watchdog.stop();
+  await s.advance(100);
+
+  assert.equal(s.watchdog.snapshot().kind, 'not_dispatched');
+  assert.equal(fs.existsSync(s.history), false);
+  assert.deepEqual(s.shutdowns, []);
+  assert.deepEqual(s.exits, []);
 });
 
 test('a hung shutdown forces exit 1 at the referenced 10 second deadline', async t => {
