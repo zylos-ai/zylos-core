@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { rpcError } from './gateway-http.js';
-import { componentOwnsGroup } from './c4-group-scope.js';
+import { resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
@@ -23,7 +23,7 @@ function command(root, action, component, input) {
     env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
 }
 
-export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgrade, notifyOwner } = {}) {
+export function c4HostRoutes(root, { controlTarget = resolveControlTarget, requestUpgrade, notifyOwner } = {}) {
   const routes = new Map([
     ['/c4/receive', async ({ component, data, admit, deny }) => {
       requireArgs(data);
@@ -70,8 +70,9 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
         throw rpcError(400, 'INVALID_ARGS');
       }
       const { noAckSuffix = false, ackDeadline = null } = data;
-      if (!await ownsGroup(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
+      if (!await controlTarget(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
       await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
+      // The worker revalidates the original request before choosing the queue target.
       return command(root, 'control', component, { group: data.group, content: data.content, noAckSuffix, ackDeadline });
     }],
     // A component may look up only its own namespace and session group names, as on the host.

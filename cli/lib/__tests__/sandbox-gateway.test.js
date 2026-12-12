@@ -878,7 +878,9 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   try {
     fixtureData = await runFixture(t, root);
     const gateway = await startSandboxGateway({
-      root, ownsGroup, hostRoutes: c4HostRoutes(root, { ownsGroup }),
+      root, ownsGroup, hostRoutes: c4HostRoutes(root, {
+        controlTarget: async (component, group) => await ownsGroup(component, group) ? group : null,
+      }),
       verify: async () => ({ status: 'live', runner: 'verified' }),
       runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
       dashboard: ({ res }) => res.end('ok'),

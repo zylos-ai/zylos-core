@@ -3,7 +3,7 @@ import { SKILLS_DIR } from '../../../skills/comm-bridge/scripts/c4-config.js';
 import { main as receive } from '../../../skills/comm-bridge/scripts/c4-receive.js';
 import { sendExternal } from '../../../skills/comm-bridge/scripts/c4-send-external.js';
 import { queryComponentSessionGroup } from '../../../skills/comm-bridge/scripts/c4-component-session-group.js';
-import { componentOwnsGroup } from './c4-group-scope.js';
+import { resolveControlTarget } from './c4-group-scope.js';
 
 const [action, component] = process.argv.slice(2);
 try {
@@ -22,10 +22,11 @@ try {
     await sendExternal({ channel: component, endpoint: input.endpoint }, input.message, { api: database, skillsDir: SKILLS_DIR });
     console.log('[C4] Message sent via ' + component);
   } else if (action === 'control') {
-    if (!await componentOwnsGroup(component, input.group)) throw new Error('Control group is unavailable');
+    const sessionGroup = await resolveControlTarget(component, input.group);
+    if (!sessionGroup) throw new Error('Control group is unavailable');
     const createdAt = Math.floor(Date.now() / 1000);
     const record = database.insertControl(input.content, {
-      sessionGroup: input.group, priority: 3, appendAckSuffix: input.noAckSuffix !== true,
+      sessionGroup, priority: 3, appendAckSuffix: input.noAckSuffix !== true,
       ackDeadlineAt: input.ackDeadline ? createdAt + input.ackDeadline : null, createdAt,
     });
     console.log(JSON.stringify({ ok: true, id: record.id }));
