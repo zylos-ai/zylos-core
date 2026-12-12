@@ -114,6 +114,8 @@ import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent 
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
+import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
@@ -122,6 +124,8 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { readComponentProfile } = await loadCoreModule('sandbox/profile.js');
+const { publicAddress } = await loadCoreModule('public-address.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -395,6 +399,9 @@ const workbench = createGroupSnapshot({ zylosDir: config.zylosDir, store, c4Read
 const instanceTimezone = createInstanceTimezone({ zylosDir: config.zylosDir,
   readTimezone: scheduleTz,
   readPm2: async () => ({ processes: JSON.parse(await pm2Collector._execPm2Jlist()) }) });
+const settingsRequests = createSettingsRequests({ zylosDir: config.zylosDir, timezone: instanceTimezone,
+  notify: record => notifySettingsRequest(record, { zylosDir: config.zylosDir,
+    readConfig: () => loadZylosConfig(config.zylosDir) }) });
 const getDetailSnapshot = () => workbench.getCachedSnapshot() ?? workbench.getSnapshot();
 const groupRuns = createRuns({ store, getSnapshot: getDetailSnapshot });
 const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
@@ -427,6 +434,7 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
+  reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),
@@ -496,7 +504,7 @@ function buildInstancePayload() {
   const resources = getSystemMetrics();
   const { avatar, ...identity } = config.agent;
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
-    tz: instanceTz(),
+    tz: instanceTz(), public_address: publicAddress(zylosConfig),
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -975,7 +983,8 @@ function sandboxInternalHandlers() {
   return {
     health: reuse,
     healthReady: reuse,
-    instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
+    instance: read(async ({ res, context }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload(), context.actions.has('instance.accounts')))),
+    ...settingsRequestHandlers(settingsRequests),
     resources: reuse,
     groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
     groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),
@@ -1032,7 +1041,7 @@ function sandboxInternalHandlers() {
       const snapshot = await workbench.getSnapshot();
       // The first events and every later push go through this one projection.
       const project = (eventType, data, source) => {
-        if (eventType === 'instance' && events.instance) return sandboxInstanceView(data);
+        if (eventType === 'instance' && events.instance) return sandboxInstanceView(data, context.actions.has('instance.accounts'));
         if (eventType === 'groups' && events.groups && source) {
           return groupCounts(source, { allowUnreadable: true });
         }
@@ -1247,13 +1256,20 @@ async function handleApi(req, res, pathname, url, history) {
     const apiToken = req._apiToken;
     // Re-checked on every push: a revoked key or one whose scope no longer covers this stream is disconnected.
     let scope;
-    const validator = apiToken ? () => {
-      const context = validateApiSession(apiToken);
+    const component = componentContext(req);
+    const validator = apiToken || component ? () => {
+      const context = component ? refreshComponent(component) : validateApiSession(apiToken);
       scope = context?.scope;
       return !!context && apiKeyRequestDecision(scope, 'GET', '/api/stream').allowed;
     } : null;
     if (validator && !validator()) { sendJson(res, 403, { error: 'insufficient_scope' }); return true; }
-    const project = apiToken ? (eventType, data) => projectApiKeyStreamEvent(scope, eventType, data) : undefined;
+    const project = validator ? (eventType, data) => {
+      const projected = projectApiKeyStreamEvent(scope, eventType, data);
+      if (component && eventType === 'instance' && projected !== undefined) {
+        return sandboxInstanceView(projected, scope.split(',').includes('instance.accounts'));
+      }
+      return projected;
+    } : undefined;
     sse.addClient(res, validator, { project });
     for (const [eventType, data] of [['instance', initialInstance], ['groups', initialCounts]]) {
       const projected = project ? project(eventType, data) : data;
@@ -1500,7 +1516,8 @@ export function createServer() {
     sendHtml(res, 200, html);
   }
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer(serveRequest);
+  async function serveRequest(req, res) {
     // Sandbox context is trusted only on the internal socket; on this listener it is never read or forwarded.
     stripSandboxHeaders(req);
     const started = performance.now();
@@ -1821,7 +1838,7 @@ export function createServer() {
       if (!res.headersSent) workbenchFailure(res, error);
       else if (!res.writableEnded) res.end();
     }
-  });
+  }
   const collect = () => {
     attachments.gc().catch(() => {
       console.error('[chat] Attachment cleanup remains pending.');
@@ -1850,10 +1867,19 @@ export function createServer() {
   watchFleetChat();
   // Served on the host-only sandbox socket (listenSandboxInternal), never on this listener.
   const internalHandlers = sandboxInternalHandlers();
-  server.sandboxInternal = createSandboxInternalHandler(internalHandlers, { singleSession: explicitSingleSession });
+  server.sandboxInternal = createSandboxInternalHandler(internalHandlers, {
+    singleSession: explicitSingleSession, main: serveRequest, root: config.zylosDir,
+    readGrants: name => {
+      const profile = readComponentProfile(config.zylosDir, name);
+      if (!profile.enabled) throw new Error('The sandbox profile is disabled');
+      return profile.dashboardApi;
+    },
+    track: hostComponents.track,
+  });
   // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
   server.hostComponent = createHostComponentHandler(internalHandlers, {
     resolve: hostComponents.resolve, admit: hostComponents.admit, track: hostComponents.track,
+    main: serveRequest, root: config.zylosDir,
     log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
   });
   const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
@@ -2032,3 +2058,4 @@ if (isMain && process.argv.includes('--smoke')) {
     });
   }
 }
+import { componentContext, refreshComponent } from './lib/component-context.js';

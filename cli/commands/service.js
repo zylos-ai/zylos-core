@@ -1,3 +1,4 @@
+import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
 /**
@@ -61,7 +62,7 @@ export async function restartServicesWithDeps({
         saveNeeded = true;
       } catch {
         if (saveNeeded) {
-          savePm2ProcessList({save: () => execSyncFn('pm2 save 2>/dev/null', { stdio: 'inherit' })});
+          savePm2ProcessList({save: () => execSyncFn(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'inherit' })});
         }
         logError(error('Failed to restart services'));
         return false;
@@ -70,7 +71,7 @@ export async function restartServicesWithDeps({
   }
 
   if (saveNeeded) {
-    savePm2ProcessList({save: () => execSyncFn('pm2 save 2>/dev/null', { stdio: 'inherit' })});
+    savePm2ProcessList({save: () => execSyncFn(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'inherit' })});
   }
   if (fallbackServices.length > 0) {
     logSuccess(success(`Services restarted. Plain PM2 fallback used for: ${fallbackServices.join(', ')}.`));
@@ -83,7 +84,7 @@ export async function restartServicesWithDeps({
 export function collectHostStatus({ exec = execFileSync, disk = () => fs.statfsSync(ZYLOS_DIR) } = {}) {
   const result = { services: null, disk: null };
   try {
-    result.services = JSON.parse(exec('pm2', ['jlist'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }))
+    result.services = JSON.parse(exec(toolPath('pm2'), ['jlist'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 }))
       .map(item => ({ name: item.name, status: item.pm2_env?.status ?? 'unknown' }));
   } catch { /* Host data is supplementary to the session projection. */ }
   try {
@@ -171,7 +172,7 @@ export function showLogs(args) {
   };
 
   if (logType === 'pm2') {
-    const pm2 = spawn('pm2', ['logs', '--lines', '50'], { stdio: 'inherit' });
+    const pm2 = spawn(toolPath('pm2'), ['logs', '--lines', '50'], { stdio: 'inherit' });
     pm2.on('close', () => process.exit(0));
     return;
   }
@@ -202,9 +203,9 @@ export async function startServices() {
     try {
       // PM2 merges the old environment when an ecosystem app already exists.
       for (const name of filteredComponentServices(ecosystemPath)) deletePm2Process(name);
-      execSync(`pm2 start "${ecosystemPath}"`, { stdio: 'pipe', env: systemSendEnvironment() });
+      execSync(`${shellTool('pm2')} start "${ecosystemPath}"`, { stdio: 'pipe', env: systemSendEnvironment() });
       await stopSandboxGatewayIfIdle(ZYLOS_DIR, { persist: false });
-      savePm2ProcessList({save: () => execSync('pm2 save 2>/dev/null', { stdio: 'pipe' })});
+      savePm2ProcessList({save: () => execSync(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'pipe' })});
       console.log(`  ${success('Started services from ecosystem.config.cjs')}`);
       console.log(`\n${green('Services started.')} Run ${dim('"zylos status"')} to check.`);
       return;
@@ -233,15 +234,15 @@ export async function startServices() {
     try {
       const envOpts = buildPm2EnvFlags(svc.env);
       const processOpts = svc.name === 'sandbox-gateway' ? '--no-treekill' : '';
-      execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
+      execSync(`${shellTool('pm2')} start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
       console.log(`  ${success(bold(svc.name))}`);
       started++;
     } catch (e) {
       try {
-        try { execSync(`pm2 delete "${svc.name}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
+        try { execSync(`${shellTool('pm2')} delete "${svc.name}" 2>/dev/null`, { stdio: 'pipe' }); } catch {}
         const envOpts = buildPm2EnvFlags(svc.env);
         const processOpts = svc.name === 'sandbox-gateway' ? '--no-treekill' : '';
-        execSync(`pm2 start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
+        execSync(`${shellTool('pm2')} start ${shellQuote(svc.script)} --name ${shellQuote(svc.name)} ${envOpts} ${processOpts} 2>/dev/null`, { stdio: 'pipe', env: systemSendEnvironment() });
         console.log(`  ${success(`${bold(svc.name)} ${dim('(started after cleanup)')}`)}`);
         started++;
       } catch (e2) {
@@ -251,7 +252,7 @@ export async function startServices() {
   }
 
   if (started > 0 || removedGateway) {
-    savePm2ProcessList({save: () => execSync('pm2 save --force 2>/dev/null', { stdio: 'pipe' })});
+    savePm2ProcessList({save: () => execSync(`${shellTool('pm2')} save --force 2>/dev/null`, { stdio: 'pipe' })});
   }
   if (started > 0) {
     console.log(`\n${green(started + ' services started.')} Run ${dim('"zylos status"')} to check.`);
@@ -264,7 +265,7 @@ export function stopServices() {
   console.log(heading('Stopping Zylos services...'));
   const services = ['sandbox-gateway', 'activity-monitor', 'scheduler', 'c4-dispatcher'];
   try {
-    execSync(`pm2 stop ${services.join(' ')} 2>/dev/null || true`, { stdio: 'inherit' });
+    execSync(`${shellTool('pm2')} stop ${services.join(' ')} 2>/dev/null || true`, { stdio: 'inherit' });
     console.log(success('Services stopped.'));
   } catch (e) {
     console.error(error('Failed to stop services'));

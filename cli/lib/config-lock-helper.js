@@ -11,8 +11,8 @@ function serializeError(error) {
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
 try {
-  const { configFile, update } = JSON.parse(input);
-  const result = updateConfigStore(configFile, update);
+  const { configFile, update, expected } = JSON.parse(input);
+  const result = updateConfigStore(configFile, update, { expected });
   process.stdout.write(JSON.stringify({ ok: true, result }));
 } catch (error) {
   process.stdout.write(JSON.stringify({ ok: false, error: serializeError(error) }));

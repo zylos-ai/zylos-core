@@ -1,3 +1,4 @@
+import { toolPath } from './tool-paths.js';
 import { execFileSync } from 'node:child_process';
 import { TMUX_COMMAND as C, parseTmuxVersion } from './tmux-protocol.js';
 import { tmuxClientArgs } from './tmux-client-args.js';
@@ -12,12 +13,13 @@ export function describeTmuxSendKeys(capability) {
   return `tmux ${capability.version}; send-keys -c ${capability.useClientFlag ? 'enabled (zylos-no-client)' : 'disabled (legacy argv)'}`;
 }
 
-// A factory permits isolated binaries in integration tests; production uses PATH tmux.
-export function createTmuxSender({ binary = 'tmux', prefix = [], exec = execFileSync,
+// A factory permits isolated binaries in integration tests.
+export function createTmuxSender({ binary, prefix = [], exec = execFileSync,
   warn = message => process.stderr.write(`${message}\n`) } = {}) {
   let capability;
   function getCapability() {
     tmuxClientArgs();
+    binary ??= toolPath('tmux');
     if (!capability) {
       try {
         capability = parseTmuxVersion(exec(binary, ['-V'], {

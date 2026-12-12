@@ -660,8 +660,24 @@ function unmark(root, j) {
     fsyncDir(path.dirname(p));
   }
 }
+let retainedTools;
+function retainTools(paths) {
+  retainedTools = Object.freeze({ pm2: paths.pm2, ps: paths.ps });
+}
+
+function workerTool(name) {
+  if (path.basename(__filename) === 'upgrade-maintenance.cjs') {
+    return require('../../skills/comm-bridge/scripts/tool-paths.js').toolPath(name);
+  }
+  if (!retainedTools) retainTools(read(path.join(__dirname, 'journal.json')).toolPaths);
+  const file = retainedTools[name];
+  if (!path.isAbsolute(file)) throw Error('Invalid upgrade tool: ' + name);
+  return file;
+}
+
 function command(bin, args, options = {}) {
-  const r = cp.spawnSync(bin, args, {
+  const executable = bin === 'pm2' || bin === 'ps' ? workerTool(bin) : bin;
+  const r = cp.spawnSync(executable, args, {
     encoding: 'utf8',
     timeout: 30000,
     ...options
@@ -1428,6 +1444,7 @@ function recoverBeforeUpgrade(root, deps = {}) {
   }
 }
 module.exports = {
+  retainTools,
   removeOwnedTree,
   retainRemoval,
   recoverBeforeUpgrade,

@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -139,10 +140,10 @@ export function applyDashboardRegistration({ zylosDir, transactionDir }) {
     catch (error) { return { state: 'failed', error: { code: 'dashboard_migration_failed', message: error.message } }; }
     // Lifecycle output is not part of the finalizer JSON protocol. Never forward
     // it: older hooks may include generated credentials even on stderr.
-    run('pm2', ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir);
-    const processes = JSON.parse(run('pm2', ['jlist'], zylosDir));
+    run(toolPath('pm2'), ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir);
+    const processes = JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir));
     if (!matches(processes, loc)) throw Error('Dashboard PM2 registration did not converge');
-    run('pm2', ['save'], zylosDir);
+    run(toolPath('pm2'), ['save'], zylosDir);
     return { state: 'done' };
   } catch (error) { return { state: 'failed', error: { code: 'registration_failed', message: error.message } }; }
 }
@@ -164,11 +165,11 @@ export function applyDashboardRoute({ zylosDir }) {
 export function restoreDashboardService({ zylosDir }) {
   const loc = locations(zylosDir);
   let startError;
-  try { run('pm2', ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir); }
+  try { run(toolPath('pm2'), ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir); }
   catch (error) { startError = error; }
   try {
-    if (!matches(JSON.parse(run('pm2', ['jlist'], zylosDir)), loc)) throw Error('Dashboard is not online at its managed entry');
-    run('pm2', ['save'], zylosDir);
+    if (!matches(JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir)), loc)) throw Error('Dashboard is not online at its managed entry');
+    run(toolPath('pm2'), ['save'], zylosDir);
     return { state: 'done' };
   } catch (error) { return { state: 'failed', error: { code: 'registration_failed', message: (startError || error).message } }; }
 }
@@ -219,7 +220,7 @@ export async function verifyDashboard({ zylosDir }) {
     const timeout = remaining();
     if (!timeout) break;
     let expectedPid;
-    try { expectedPid = managedPid(JSON.parse(run('pm2', ['jlist'], zylosDir, timeout)), loc); }
+    try { expectedPid = managedPid(JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir, timeout)), loc); }
     catch {}
     try {
       if (expectedPid == null) throw Error('Dashboard managed process is unavailable');

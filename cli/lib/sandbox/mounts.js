@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateMountPath } from './profile.js';
+import { overlaps, validateMountPath } from './profile.js';
 import { systemMountArgs } from './probe.js';
 import { componentStagingPath, stagingRegistry } from './staging.js';
+import { componentSkillDirectory, loadComponents } from '../components.js';
 
 function localDirectory(root, ...parts) {
   const dir = path.join(fs.realpathSync(root), ...parts);
@@ -13,7 +14,18 @@ function localDirectory(root, ...parts) {
   return dir;
 }
 
-export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, node = process.execPath } = {}) {
+export function sandboxComponentCodeDirectory(root, name, stagedCode) {
+  const registry = loadComponents(path.join(root, '.zylos/components.json'));
+  const record = Object.hasOwn(registry, name) ? registry[name] : undefined;
+  const directory = stagedCode ? componentStagingPath(root, name, stagedCode) : componentSkillDirectory(root, name, record);
+  const relative = path.relative(root, directory);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Sandbox component code directory must be inside the Zylos directory');
+  }
+  return localDirectory(root, relative);
+}
+
+export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, codeDirectory, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
@@ -48,13 +60,15 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
     '--ro-bind', clientFile('c4-control-client.mjs'), scripts + '/c4-control-client.mjs',
     '--ro-bind', clientFile('c4-db-client.mjs'), scripts + '/c4-db-client.mjs',
-    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/owner-notice-cli.js', import.meta.url)),
+    scripts + '/owner-notice-cli.js',
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request-cli.js', import.meta.url)),
+    scripts + '/upgrade-request-cli.js',
+    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db', 'c4-owner-notice', 'upgrade-request'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
     scripts + '/c4-receive-options.json');
 
-  const code = stagedCode
-    ? localDirectory(root, path.relative(root, componentStagingPath(root, profile.name, stagedCode)))
-    : localDirectory(root, '.claude/skills', profile.name);
+  const code = codeDirectory ?? sandboxComponentCodeDirectory(root, profile.name, stagedCode);
   const data = localDirectory(root, 'components', profile.name);
   args.push('--ro-bind', code, '/zylos/component', '--bind', data, '/zylos/data',
     '--symlink', '/zylos/component', '/zylos/.claude/skills/' + profile.name,
@@ -70,22 +84,21 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     args.push('--bind', localDirectory(data, 'sandbox-home'), '/home/component');
   } else {
-    args.push('--tmpfs', '/home/component');
+    args.push('--tmpfs', '/home/component',
+      '--ro-bind', fileURLToPath(new URL('./README-TEMPORARY', import.meta.url)), '/home/component/README-TEMPORARY');
   }
   for (const [flag, mounts] of [
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],
   ]) {
     for (const mount of mounts) {
-      validateMountPath(mount, { root });
+      validateMountPath(mount, { root, writable: flag === '--bind' });
       const canonical = fs.realpathSync(mount);
-      validateMountPath(canonical, { root: fs.realpathSync(root) });
       if (canonical !== mount) throw new Error('Sandbox mount must be canonical: ' + mount);
-      if ((hook || stagedCode) && flag === '--bind' &&
-          (mount === code || code.startsWith(mount + '/') || mount.startsWith(code + '/'))) {
-        throw new Error('Writable hook mount overlaps component source: ' + mount);
+      if (flag === '--bind' && overlaps(canonical, code)) {
+        throw new Error('Writable mount overlaps component source: ' + mount);
       }
       // Preserve the runner's mounts and keep host kernel filesystems outside
-      // the sandbox. Profile validation itself only reserves the control plane and the host component sockets.
+      // the sandbox.
       const runtimePaths = ['/zylos', '/proc', '/sys', '/dev', '/tmp', '/home/component',
         '/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ssl/certs'];
       if (runtimePaths.some(file => mount === file || mount.startsWith(file + '/') || file.startsWith(mount + '/'))) {

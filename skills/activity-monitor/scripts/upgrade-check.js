@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 /**
  * Standalone upgrade check — spawned by activity-monitor to avoid blocking
  * the main loop. Checks zylos-core and installed components for newer
@@ -62,7 +63,7 @@ function compareSemver(a, b) {
 function getLatestTag(repo, currentVersion) {
   let output;
   try {
-    output = execFileSync('git', [
+    output = execFileSync(toolPath('git'), [
       'ls-remote', '--tags', `https://github.com/${repo}.git`
     ], { encoding: 'utf8', stdio: 'pipe', timeout: 15000 }).trim();
   } catch (err) {

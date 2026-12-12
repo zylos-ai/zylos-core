@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * PM2 log rotation for every PM2-managed Zylos process.
  *
@@ -98,7 +99,7 @@ function npmInstallEnvironment(env) {
  * Runs `pm2 <args>` in its own process group so a timeout also stops npm
  * started by `pm2 install`. Resolves {ok, code, signal, timedOut, stdout, stderr}.
  */
-export function runPm2(args, { timeoutMs, env = process.env, command = 'pm2' } = {}) {
+export function runPm2(args, { timeoutMs, env = process.env, command = toolPath('pm2') } = {}) {
   return new Promise(resolve => {
     let child;
     let settled = false;

@@ -1,11 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { rpcError } from './gateway-http.js';
-import { componentOwnsGroup } from './c4-group-scope.js';
+import { resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
-import { readC4Envelope } from '../../../skills/comm-bridge/scripts/c4-content-schema.js';
-import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
+import { componentNotice } from '../../../skills/comm-bridge/scripts/component-notice.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
 // Sandboxed controls may ask for acknowledgment, with a deadline of at most one hour.
@@ -23,7 +22,7 @@ function command(root, action, component, input) {
     env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
 }
 
-export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgrade, notifyOwner } = {}) {
+export function c4HostRoutes(root, { controlTarget = resolveControlTarget, requestUpgrade, notifyOwner } = {}) {
   const routes = new Map([
     ['/c4/receive', async ({ component, data, admit, deny }) => {
       requireArgs(data);
@@ -70,8 +69,9 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
         throw rpcError(400, 'INVALID_ARGS');
       }
       const { noAckSuffix = false, ackDeadline = null } = data;
-      if (!await ownsGroup(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
+      if (!await controlTarget(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
       await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
+      // The worker revalidates the original request before choosing the queue target.
       return command(root, 'control', component, { group: data.group, content: data.content, noAckSuffix, ackDeadline });
     }],
     // A component may look up only its own namespace and session group names, as on the host.
@@ -88,17 +88,13 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
   ]);
   if (notifyOwner) {
     routes.set('/c4/owner-notice', async ({ component, data, admit }) => {
-      const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text || Object.keys(data).length !== 1 || text.includes('\0') || readC4Envelope(text).kind !== 'text') {
+      const message = componentNotice(component, data.text);
+      if (!message || Object.keys(data).length !== 1) {
         throw rpcError(400, 'INVALID_ARGS');
       }
       await admit({ source: 'ownerNotice', key: 'owner-notice' }, 'c4.owner-notice');
-      const source = renderProgramNotice({
-        zh: `组件通知（来源：${component}）`,
-        en: `Component notice from ${component}`,
-      }, { legacy: ['en'] });
       return async ({ signal }) => {
-        if (!await notifyOwner(`${source}\n${text}`, { signal, timeout: 15000 })) {
+        if (!await notifyOwner(message, { signal, timeout: 15000 })) {
           throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
         }
       };
@@ -107,7 +103,12 @@ export function c4HostRoutes(root, { ownsGroup = componentOwnsGroup, requestUpgr
   if (requestUpgrade) {
     routes.set('/component/upgrade-request', async ({ component, data, admit }) => {
       if (Object.keys(data).length !== 0) throw rpcError(400, 'INVALID_ARGS');
-      await admit({ source: 'autoUpgrade', key: 'upgrade' }, 'component.upgrade');
+      try {
+        await admit({ source: 'autoUpgrade', key: 'upgrade' }, 'component.upgrade');
+      } catch (error) {
+        if (error.code === 'SANDBOX_PERMISSION_DENIED') throw rpcError(403, 'AUTO_UPGRADE_DISABLED');
+        throw error;
+      }
       return () => requestUpgrade(component, { automatic: true });
     });
   }

@@ -28,6 +28,7 @@ it('installed Codex hooks connect native payloads to group activity; removal fai
     fs.copyFileSync(path.join(root, 'skills/activity-monitor/scripts/is-main-module.js'), path.join(scriptsDir, 'is-main-module.js'));
     const bridgeDir = path.join(zylosDir, '.claude', 'skills', 'comm-bridge', 'scripts');
     fs.mkdirSync(bridgeDir, { recursive: true });
+    fs.copyFileSync(path.join(root, 'skills/comm-bridge/scripts/tool-paths.js'), path.join(bridgeDir, 'tool-paths.js'));
     fs.copyFileSync(path.join(root, 'skills/comm-bridge/scripts/core-config-loader.js'), path.join(bridgeDir, 'core-config-loader.js'));
     fs.writeFileSync(path.join(zylosDir, 'package.json'), '{"type":"module"}\n');
     installCoreCodexHook({ zylosDir });

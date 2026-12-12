@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
@@ -20,6 +23,15 @@ function fixture(t) {
 
 test('sandbox probe returns actionable codes and preserves unknown diagnostics', () => {
   const find = () => '/usr/bin/bwrap';
+  const unsupported = probeSandboxSupport({
+    platform: 'linux', find, read: () => null,
+    spawn: (_, args) => {
+      assert.deepEqual(args.slice(-4), ['--remount-ro', '/', '--', '/bin/true']);
+      return { status: 1, stderr: 'unsupported --remount-ro' };
+    },
+  });
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.stderr, 'unsupported --remount-ro');
   const blocked = () => ({ status: 1, stderr: 'bwrap: Operation not permitted\n' });
   assert.equal(probeSandboxSupport({ platform: 'linux', find: () => null }).code, 'BWRAP_NOT_FOUND');
   assert.equal(probeSandboxSupport({ platform: 'linux', find, read: () => '0', spawn: assert.fail }).code, 'USERNS_DISABLED');
@@ -107,6 +119,152 @@ test('profile parser rejects unknown keys, wrong types, and mounts overlapping p
     invalid({ ...profile, mount: { ...profile.mount, extraReadOnly: [file] } });
   }
   assert.equal(hashComponentProfile(profile), hashComponentProfile({ autoUpgrade: false, ...profile }));
+});
+
+test('Core enforces mount restrictions for both access modes and canonical paths', t => {
+  const root = fixture(t);
+  const external = fixture(t);
+  const pm2 = path.join(root, 'pm2-state');
+  const runtime = path.join(external, 'user-runtime');
+  const previous = { PM2_HOME: process.env.PM2_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  delete process.env.PM2_HOME;
+  delete process.env.XDG_RUNTIME_DIR;
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const validate = (field, file) => validateComponentProfile({
+    ...profile, mount: { ...profile.mount, [field]: [file] },
+  }, { root });
+  const refuse = (field, file) => assert.throws(() => validate(field, file), error =>
+    error.code === 'INVALID_SANDBOX_PROFILE' && error.message.includes(file));
+
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    for (const file of [path.join(os.homedir(), '.pm2'), '/var/run/docker.sock', '/run/docker.sock', `/run/user/${process.getuid()}`,
+      ...['activity-monitor', 'comm-bridge', 'scheduler', 'web-console', 'components/dashboard']
+        .map(dir => path.join(root, dir))]) refuse(field, file);
+    assert.doesNotThrow(() => validate(field, runtime));
+  }
+
+  fs.mkdirSync(pm2);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(pm2, alias);
+  process.env.PM2_HOME = alias;
+  process.env.XDG_RUNTIME_DIR = runtime;
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    for (const file of [pm2, path.join(alias, 'child'), runtime]) refuse(field, file);
+  }
+  assert.doesNotThrow(() => validate('extraReadWrite', path.join(external, 'data')));
+
+  const packageRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+  t.mock.method(os, 'homedir', () => path.dirname(packageRoot));
+  assert.equal(isSensitiveMount(packageRoot, { root, home: os.homedir() }), false);
+  for (const file of [packageRoot, path.join(packageRoot, 'cli'),
+    ...['.claude', '.claude/skills/sample', '.env', 'pm2', 'bin', 'components/sample'].map(dir => path.join(root, dir))]) {
+    refuse('extraReadWrite', file);
+    assert.doesNotThrow(() => validate('extraReadOnly', file));
+  }
+});
+
+test('a saved profile with a protected mount blocks startup and remains on disk', async t => {
+  const root = fixture(t);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  profile.enabled = true;
+  const blocked = path.join(root, 'activity-monitor');
+  profile.mount.extraReadWrite = [blocked];
+  const dir = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'sample.json');
+  const contents = JSON.stringify(profile);
+  fs.writeFileSync(file, contents, { mode: 0o600 });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    await runComponentSandbox({ root: process.argv[1], name: 'sample', id: 'sample-run', command: 'true' }, {
+      probe: () => ({ ok: true }),
+      alert: message => console.log(message),
+      gateway: () => { throw new Error('Unexpected gateway registration'); },
+    });
+  `, root], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let notice = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { notice += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const { code, error } = await waitForSandboxChild(child);
+  assert.ifError(error);
+  assert.equal(code, 1, stderr);
+  assert.match(notice, /INVALID_SANDBOX_PROFILE/);
+  assert.ok(notice.includes(blocked), stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), contents);
+});
+
+test('only temporary component homes get a notice for services and hooks', t => {
+  const root = fs.realpathSync(fixture(t));
+  for (const dir of ['.claude/skills/sample', 'components/sample']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const home = '/home/component';
+  const notice = home + '/README-TEMPORARY';
+  for (const hook of [false, true]) {
+    profile.mount.persistentHome = false;
+    const temporary = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const index = temporary.indexOf(notice);
+    assert.ok(index >= 4);
+    assert.deepEqual(temporary.slice(index - 4, index - 1), ['--tmpfs', home, '--ro-bind']);
+    assert.equal(path.basename(temporary[index - 1]), 'README-TEMPORARY');
+    assert.ok(fs.statSync(temporary[index - 1]).isFile());
+
+    profile.mount.persistentHome = true;
+    const persistent = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const target = persistent.lastIndexOf(home);
+    assert.deepEqual(persistent.slice(target - 2, target), ['--bind', path.join(root, 'components/sample/sandbox-home')]);
+    assert.ok(!persistent.includes(notice));
+  }
+});
+
+test('ordinary runtime checks component mount boundaries', t => {
+  const root = fs.realpathSync(fixture(t));
+  const code = path.join(root, '.claude/skills/sample');
+  const data = path.join(root, 'components/sample');
+  for (const dir of [code, data]) fs.mkdirSync(dir, { recursive: true });
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const mount = path.join(root, 'sock');
+  profile.mount.extraReadWrite = [code];
+  assert.throws(() => componentMountArgs(root, profile, mount), { code: 'INVALID_SANDBOX_PROFILE' });
+  profile.mount.extraReadWrite = [];
+  assert.doesNotThrow(() => componentMountArgs(root, profile, mount));
+});
+
+test('runner refuses registered code outside the Zylos directory before gateway admission', { skip: process.platform !== 'linux' }, t => {
+  const parent = fs.realpathSync(fixture(t));
+  const root = path.join(parent, 'instance');
+  const code = path.join(parent, 'external-skill');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  for (const dir of [code, profiles, path.join(root, '.zylos'), path.join(root, 'components/sample')]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: code } }));
+  const { profile } = previewComponentProfile(root, 'sample', code);
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    await assert.rejects(runComponentSandbox({
+      root: process.argv[1], id: 'external-code', name: 'sample', command: 'unused',
+    }, {
+      probe: () => ({ ok: true }),
+      gateway: () => assert.fail('Runner reached gateway admission'),
+      alert: () => {},
+    }), /code directory must be inside the Zylos directory/);
+  `, root], { detached: true, encoding: 'utf8', timeout: 5000, env: { ...process.env, ZYLOS_DIR: root } });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(fs.existsSync(path.join(root, 'sandbox/run/external-code.json')), false);
 });
 
 function runFixture(root) {
@@ -229,17 +387,34 @@ test('the detached runner serializes only supported options', async t => {
 
 test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
   const root = fixture(t);
-  const component = path.join(root, '.claude/skills/sample');
+  const component = path.join(root, 'registered/sample');
   const profiles = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(component, { recursive: true });
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, 'components/sample'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.zylos'));
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: component } }));
+  fs.writeFileSync(path.join(component, 'SKILL.md'),
+    '---\nname: sample\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
   const { profile } = previewComponentProfile(root, 'sample', component);
-  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const publicWeb = { enabled: true, routes: ['/sample'] };
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true, publicWeb }), { mode: 0o600 });
 
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
     import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    const mountedAt = process.argv.indexOf('/zylos/component');
+    assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
+    const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
+    assert.notEqual(ingress, -1);
+    assert.equal(process.argv[ingress + 1], '18081');
+    assert.equal(fs.fstatSync(8).isSocket(), true);
+    const end = process.argv.indexOf('--');
+    assert.deepEqual(process.argv.slice(end - 8, end), [
+      '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
+      '--remount-ro', '/',
+    ]);
     fs.writeFileSync(3, JSON.stringify({ 'child-pid': process.pid }));
     fs.closeSync(3);
     for (const fd of [5, 7]) fs.readFileSync(fd);
@@ -345,14 +520,14 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
   const assigned = load();
   assert.equal(assigned.script, process.execPath);
-  assert.match(assigned.args[0], /sandbox\/runner\.js$/);
-  assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
+  assert.equal(assigned.args[0], '--disable-sigusr1');
+  assert.match(assigned.args[1], /sandbox\/runner\.js$/);
   assert.equal(Object.hasOwn(assigned.env, 'ZYLOS_COMPONENT'), false);
-  assert.deepEqual(JSON.parse(assigned.args[1]), {
-    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['/zylos/component/service.js'],
+  assert.deepEqual(JSON.parse(assigned.args[2]), {
+    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['--disable-sigusr1', '/zylos/component/service.js'],
   });
   fs.writeFileSync(file, '{"enabled":false}');
-  assert.match(load().args[0], /sandbox\/runner\.js$/);
+  assert.match(load().args[1], /sandbox\/runner\.js$/);
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: false }));
   assert.equal(load().script, 'legacy.js');
 });

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -42,7 +43,7 @@ export function sanitizePm2Processes(processes) {
 }
 
 export function collectPm2Snapshot(run = spawnSync) {
-  const result = run('pm2', ['jlist'], {
+  const result = run(toolPath('pm2'), ['jlist'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: PM2_TIMEOUT_MS,

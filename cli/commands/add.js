@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 /**
  * zylos add - Install a component
@@ -26,7 +27,7 @@ import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/c
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readComponentProfile } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { execFileSync } from 'node:child_process';
@@ -629,7 +630,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       try {
         const args = ['install', '--omit=dev'];
         if (componentSandboxSelected(ZYLOS_DIR, resolved.name)) args.push('--ignore-scripts');
-        execFileSync('npm', args, {
+        execFileSync(toolPath('npm'), args, {
           cwd: skillDir,
           stdio: jsonOutput ? 'pipe' : 'inherit',
           timeout: 300000,
@@ -692,10 +693,11 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
 
   // Step 5: Apply Caddy routes (if declared)
   const httpRoutes = fm.http_routes || fm['http_routes'];
+  const caddyProfile = readCaddySandboxProfile(ZYLOS_DIR, resolved.name);
   let caddyResult = null;
-  if (!staged && httpRoutes && Array.isArray(httpRoutes) && httpRoutes.length > 0) {
+  if (caddyProfile?.enabled || (!staged && Array.isArray(httpRoutes) && httpRoutes.length > 0)) {
     try {
-      caddyResult = applyCaddyRoutes(resolved.name, httpRoutes);
+      caddyResult = applyCaddyRoutes(resolved.name, httpRoutes, { profile: caddyProfile });
     } catch (err) {
       caddyResult = { success: false, action: 'skipped', error: `Caddy route step skipped: ${err.message}`, portSource: 'default' };
     }

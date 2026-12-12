@@ -11,7 +11,7 @@ const SCRIPT = path.resolve('skills/activity-monitor/scripts/upgrade-check.js');
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-check-result-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const bin = path.join(root, 'bin');
+  const bin = path.join(root, 'fixture-bin');
   for (const dir of [bin, 'activity-monitor', '.zylos', 'tmp', 'pm2', '.claude/skills/comm-bridge/scripts']) {
     fs.mkdirSync(path.resolve(root, dir), { recursive: true });
   }

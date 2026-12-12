@@ -1,16 +1,18 @@
 import path from 'node:path';
 import { readConfigStrict } from '../config-store.js';
 import { dashboardApiAction } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
-import { componentRoute, SANDBOX_ORIGIN_METRICS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
+import { componentRoute, fullComponentGrant, SANDBOX_ORIGIN_METRICS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
 
-function checkedRoute(method, pathname, single) {
+function checkedRoute(method, pathname, single, options = {}) {
   if (!/^\/[a-zA-Z0-9/_.:%-]{1,240}$/.test(pathname)) return null;
   let decoded;
   try { decoded = decodeURIComponent(pathname); } catch { return null; }
   if (decoded.split('/').length !== pathname.split('/').length ||
       !/^\/[a-zA-Z0-9/_.:-]+$/.test(decoded) ||
       decoded.split('/').some(part => part === '.' || part === '..')) return null;
-  return componentRoute(method, pathname, { single });
+  if (method === 'GET' && pathname === '/api/host/grants') return { handler: 'grants' };
+  const full = fullComponentGrant(method, options.url ?? pathname, options.grants ?? []);
+  return full ? { full } : componentRoute(method, pathname, { single });
 }
 
 function routeGrant(key, component) {
@@ -19,7 +21,7 @@ function routeGrant(key, component) {
 
 export function dashboardRouteGrant(method, pathname, component, { single = false } = {}) {
   const route = checkedRoute(method, pathname, single);
-  return route ? routeGrant(route.permission, component) : null;
+  return route?.permission ? routeGrant(route.permission, component) : null;
 }
 
 /**
@@ -35,11 +37,13 @@ export function explicitSingleSession(root) {
  * `singleSession()` is consulted only for `GET /api/groups/origin`: when it returns true, that literal path is
  * Origin's metrics view under the unscoped metrics grant; anything else, a failure included, keeps the group read rules.
  */
-export function dashboardRequestDecision(method, url, component, { singleSession } = {}) {
+export function dashboardRequestDecision(method, url, component, { singleSession, grants } = {}) {
   const [pathname, query = ''] = url.split(/\?(.*)/s, 2);
   const target = method + ' ' + (pathname.startsWith('/') && pathname.length <= 241 ? pathname : '/');
   const originMetrics = method === 'GET' && pathname === SANDBOX_ORIGIN_METRICS.path && confirmed(singleSession);
-  const route = checkedRoute(method, pathname, originMetrics);
+  const route = checkedRoute(method, pathname, originMetrics, { grants, url });
+  if (route?.handler === 'grants') return { target, grant: { source: 'dashboardGrants' } };
+  if (route?.full) return { target, grant: { source: 'dashboardApi', key: route.full.action, scope: route.full.scope } };
   if (!route) return { target, reasonCode: 'API_NOT_REGISTERED' };
   const grant = routeGrant(route.permission, component);
   const params = new URLSearchParams(query);

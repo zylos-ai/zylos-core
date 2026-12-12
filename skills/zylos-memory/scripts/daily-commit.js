@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 /**
  * Daily memory commit helper.
  *
@@ -21,15 +22,15 @@ function ensureGitRepo() {
     return;
   }
   console.log(`Initializing git repo in ${MEMORY_DIR}`);
-  execFileSync('git', ['init'], {
+  execFileSync(toolPath('git'), ['init'], {
     cwd: MEMORY_DIR,
     stdio: ['ignore', 'pipe', 'pipe']
   });
-  execFileSync('git', ['config', 'user.name', 'Zylos'], {
+  execFileSync(toolPath('git'), ['config', 'user.name', 'Zylos'], {
     cwd: MEMORY_DIR,
     stdio: ['ignore', 'pipe', 'pipe']
   });
-  execFileSync('git', ['config', 'user.email', 'zylos@local'], {
+  execFileSync(toolPath('git'), ['config', 'user.email', 'zylos@local'], {
     cwd: MEMORY_DIR,
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -40,7 +41,7 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 /** Paths `git status` reports as changed or untracked (each file inside an untracked directory). */
 function changedPaths() {
-  const output = execFileSync('git', ['status', '--porcelain', '-z', '--untracked-files=all'], {
+  const output = execFileSync(toolPath('git'), ['status', '--porcelain', '-z', '--untracked-files=all'], {
     cwd: MEMORY_DIR,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -81,7 +82,7 @@ function describeSkipped(oversized) {
 
 function hasStagedChanges() {
   try {
-    execFileSync('git', ['diff', '--cached', '--quiet'], { cwd: MEMORY_DIR, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(toolPath('git'), ['diff', '--cached', '--quiet'], { cwd: MEMORY_DIR, stdio: ['ignore', 'pipe', 'pipe'] });
     return false;
   } catch (err) {
     if (err.status === 1) return true;
@@ -110,7 +111,7 @@ function main() {
     const dateStr = dateInTimeZone(new Date(), tz);
     const message = `memory: daily snapshot ${dateStr}`;
 
-    execFileSync('git', ['add', '--', '.', ':(exclude,glob)**/*.tmp', ...oversized.map(file => `:(exclude,literal)${file.path}`)], {
+    execFileSync(toolPath('git'), ['add', '--', '.', ':(exclude,glob)**/*.tmp', ...oversized.map(file => `:(exclude,literal)${file.path}`)], {
       cwd: MEMORY_DIR,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -119,7 +120,7 @@ function main() {
     // index despite the exclude: put it back to its committed state so it is not committed either.
     const excluded = [...oversized.map(file => file.path), ...paths.filter(file => file.endsWith('.tmp'))];
     if (excluded.length > 0) {
-      execFileSync('git', ['reset', '-q', '--', ...new Set(excluded.map(file => `:(literal)${file}`))], {
+      execFileSync(toolPath('git'), ['reset', '-q', '--', ...new Set(excluded.map(file => `:(literal)${file}`))], {
         cwd: MEMORY_DIR,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -128,13 +129,13 @@ function main() {
     // Resetting excluded paths also restores staged tmp deletions in the index.
     // Stage only tracked paths missing from disk, so cleanup can remove old tmp
     // blobs without adding or updating any temporary file content.
-    const deletedTmp = execFileSync('git', ['ls-files', '--deleted', '-z'], {
+    const deletedTmp = execFileSync(toolPath('git'), ['ls-files', '--deleted', '-z'], {
       cwd: MEMORY_DIR,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe']
     }).split('\0').filter(file => file.endsWith('.tmp'));
     if (deletedTmp.length > 0) {
-      execFileSync('git', ['add', '-u', '--', ...deletedTmp.map(file => `:(literal)${file}`)], {
+      execFileSync(toolPath('git'), ['add', '-u', '--', ...deletedTmp.map(file => `:(literal)${file}`)], {
         cwd: MEMORY_DIR,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -145,7 +146,7 @@ function main() {
       return;
     }
 
-    const commitOutput = execFileSync('git', ['commit', '-m', message], {
+    const commitOutput = execFileSync(toolPath('git'), ['commit', '-m', message], {
       cwd: MEMORY_DIR,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe']

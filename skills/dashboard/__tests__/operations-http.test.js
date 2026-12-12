@@ -85,6 +85,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     if ([
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js', 'runtime/agy/usage.js', 'dream-settings.js',
+      'event-log.js', 'public-address.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
@@ -98,6 +99,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     if (name === 'model-rotation-thresholds.js') return { readDefaultModels: () => ({}), loadRuntimeContexts: async () => ({}), readModelWindows: () => ({}), modelThreshold: () => 80, thresholdLimit: () => 100 };
     if (name === 'session-usage-reader.js') return { usageModelFacts: () => ({}) };
     if (['config-lock.js', 'private-file.js'].includes(name)) return {};
+    if (name === 'zone1970.js') return { readZone1970Table: () => null };
     if (name === 'session-state-reader.js') return {
       readLiveIdentity: async () => ({ present: running }),
       readRuntimeHealth: async () => source === 'record' ? { health } : { [source]: true },

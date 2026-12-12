@@ -1,3 +1,4 @@
+import { shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
@@ -60,7 +61,7 @@ export function createPm2Helpers({
   function deletePm2Process(name, { stdio = 'pipe' } = {}) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) throw new Error('Invalid service name');
     try {
-      exec(`pm2 delete "${name}" 2>/dev/null`, { stdio });
+      exec(`${shellTool('pm2')} delete "${name}" 2>/dev/null`, { stdio });
     } catch (error) {
       const list = readPm2List();
       if (list.some(process => process.name === name)) throw error;
@@ -69,7 +70,7 @@ export function createPm2Helpers({
 
   function readPm2List() {
     try {
-      const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+      const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
       const arrayStart = output.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
       if (arrayStart >= 0) return JSON.parse(output.slice(arrayStart));
     } catch {
@@ -93,7 +94,7 @@ export function createPm2Helpers({
       if (replace) {
         deletePm2Process(name, { stdio });
       }
-      exec(`pm2 start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env });
+      exec(`${shellTool('pm2')} start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env });
       if (replace) {
         const list = readPm2List();
         if (!list.some(process => process.name === name)) {
@@ -105,7 +106,7 @@ export function createPm2Helpers({
     // Persist only after every restart succeeded so callers don't save a
     // partially-updated PM2 process list.
     if (save) {
-      savePm2ProcessList({save: () => exec('pm2 save 2>/dev/null', { stdio })});
+      savePm2ProcessList({save: () => exec(`${shellTool('pm2')} save 2>/dev/null`, { stdio })});
     }
   }
 
@@ -128,16 +129,16 @@ export function createPm2Helpers({
         if (!fallbackToPlainRestartOnError) {
           throw err;
         }
-        try { exec(`pm2 delete "${name}" 2>/dev/null`, { stdio }); } catch {}
+        try { exec(`${shellTool('pm2')} delete "${name}" 2>/dev/null`, { stdio }); } catch {}
         restartFromEcosystem([name], { ecosystemPath, stdio, save });
         return;
       }
     }
 
-    exec(`pm2 restart "${name}"${killTimeoutMs === undefined ? '' : ` --kill-timeout ${killTimeoutMs}`} 2>/dev/null`, { stdio });
+    exec(`${shellTool('pm2')} restart "${name}"${killTimeoutMs === undefined ? '' : ` --kill-timeout ${killTimeoutMs}`} 2>/dev/null`, { stdio });
 
     if (save) {
-      savePm2ProcessList({save: () => exec('pm2 save 2>/dev/null', { stdio })});
+      savePm2ProcessList({save: () => exec(`${shellTool('pm2')} save 2>/dev/null`, { stdio })});
     }
   }
 

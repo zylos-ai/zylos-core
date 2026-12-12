@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readConfigStrict } from './config-store.js';
+import { normalizePublicUrl } from './public-address.js';
 import { bold, dim, heading, warn } from './colors.js';
 
 function readConfig(file) {
@@ -12,15 +13,19 @@ export function dashboardAccessAddress({ zylosDir, routed = false }) {
   const config = readConfig(path.join(zylosDir, 'components/dashboard/config.json'));
   const port = config.port ?? 3470;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Dashboard port');
-  if (routed) {
-    const core = readConfig(path.join(zylosDir, '.zylos/config.json'));
-    if (core.domain) {
-      const base = new URL(`${core.port != null ? 'http' : core.protocol || 'https'}://${core.domain}${core.port != null ? ':' + core.port : ''}`);
-      if (base.username || base.password || base.pathname !== '/' || base.search || base.hash || !['http:', 'https:'].includes(base.protocol)) {
-        throw new Error('Invalid Dashboard public URL');
-      }
-      return { url: new URL('/dashboard/', base).href, localOnly: false };
+  const { state, config: core = {} } = readConfigStrict(path.join(zylosDir, '.zylos/config.json'));
+  if (state === 'error' && routed) throw new Error('Dashboard access configuration is unreadable');
+  if (core.public_url != null) {
+    const base = normalizePublicUrl(core.public_url);
+    if (!base) throw new Error('Invalid Dashboard public URL');
+    return { url: new URL('/dashboard/', base).href, localOnly: false };
+  }
+  if (routed && core.domain) {
+    const base = new URL(`${core.port != null ? 'http' : core.protocol || 'https'}://${core.domain}${core.port != null ? ':' + core.port : ''}`);
+    if (base.username || base.password || base.pathname !== '/' || base.search || base.hash || !['http:', 'https:'].includes(base.protocol)) {
+      throw new Error('Invalid Dashboard public URL');
     }
+    return { url: new URL('/dashboard/', base).href, localOnly: false };
   }
   return { url: `http://127.0.0.1:${port}/`, localOnly: true };
 }

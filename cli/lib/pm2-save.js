@@ -1,3 +1,4 @@
+import { shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
 import { ZYLOS_DIR } from './config.js';
@@ -19,7 +20,7 @@ export function pm2SaveIsBlocked(root) {
 
 export function savePm2ProcessList({
   root = ZYLOS_DIR,
-  save = () => execSync('pm2 save', {stdio:'pipe'}),
+  save = () => execSync(`${shellTool('pm2')} save`, {stdio:'pipe'}),
   log = console.warn,
 } = {}) {
   if (pm2SaveIsBlocked(root)) {

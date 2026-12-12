@@ -1,3 +1,4 @@
+import { toolPath } from '../../../comm-bridge/scripts/tool-paths.js';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -228,7 +229,7 @@ export class MemoryBrowser {
     const { rel } = await this.resolvePath(relativePath, { allowRoot: true });
     const root = await this.realRoot();
     try {
-      const { stdout } = await execFileAsync('git', [
+      const { stdout } = await execFileAsync(toolPath('git'), [
         '-C',
         root,
         'log',

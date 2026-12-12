@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * runtime-setup.js — shared runtime setup utilities.
  */
@@ -46,7 +47,7 @@ export function isValidBaseUrl(value) {
  */
 export function installGlobalPackage(pkg) {
   try {
-    execFileSync('npm', ['install', '-g', pkg], { stdio: 'pipe', timeout: 120000 });
+    execFileSync(toolPath('npm'), ['install', '-g', pkg], { stdio: 'pipe', timeout: 120000 });
     return true;
   } catch {
     return false;

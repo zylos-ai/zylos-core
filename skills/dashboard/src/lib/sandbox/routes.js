@@ -3,7 +3,7 @@ import { readJsonBody, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, isSensitiveGrant, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, profileChanges, requestedGrants, validIdentifier, validateProfile,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -82,6 +82,7 @@ function fail(res, status, code, extra = {}) {
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
+  reconcilePublicRoutes = async () => undefined,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -125,7 +126,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       if (!Array.isArray(grants)) return null;
       const own = new Set((profile ?? defaultProfile(name)).dashboardApi.map(grantKey));
       const sandbox = (await frontmatter(name, readComponents(zylosDir)[name]))?.sandbox;
-      const requested = new Set(requestedGrants(sandbox, name).dashboardApi.filter(grant => !isSensitiveGrant(grant)).map(grantKey));
+      const requested = new Set(requestedGrants(sandbox, name).dashboardApi
+        .filter(grant => dashboardApiAction(grant.action)?.hostDefault).map(grantKey));
       return grants.filter(grant => !own.has(grantKey(grant)) || requested.has(grantKey(grant)));
     } catch (error) {
       log(`[sandbox] host grants unreadable for ${name}: ${error.message}`);
@@ -149,7 +151,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
     try { await validateCoreProfile(profile, name); }
     catch (error) {
-      sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null } });
+      sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null,
+        ...(error?.route && { field: 'publicWeb.routes', route: error.route }) } });
       return null;
     }
     return profile;
@@ -183,8 +186,14 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     const changes = profileChanges(before ?? defaultProfile(name), profile);
     const effect = changes.boundary.length ? 'restart_required' : 'immediate';
     const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
+    let caddy;
+    if (changes.boundary.includes('enabled') || changes.boundary.includes('publicWeb')) {
+      try { caddy = await reconcilePublicRoutes(name); }
+      catch (error) { caddy = { success: false, error: error.message }; }
+      if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
+    }
     const payload = { profile, changes, effect, isolation: isolation(name, profile),
-      hostDefaults: await hostDefaults(name, profile), ...extra };
+      hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
       sendJson(res, 409, { ...payload, error: { code: 'UPGRADE_IN_PROGRESS', message: FAILURES.UPGRADE_IN_PROGRESS, saved: true } });
@@ -334,7 +343,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
         isolation: isolation(name, saved.profile),
         hostDefaults: await hostDefaults(name, saved.profile),
-        paths: { root: zylosDir, home },
+        paths: { root: zylosDir, home }, lastUsedAt: lastUsed(zylosDir, name),
       });
       return true;
     }
@@ -381,3 +390,4 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     return true;
   };
 }
+import { lastUsed } from '../host-audit.js';

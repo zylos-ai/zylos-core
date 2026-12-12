@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +13,7 @@ import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
 import { recordedSource } from '../components.js';
+import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { componentSandboxCommand } from './component-command.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { sandboxGatewayRequest } from './gateway.js';
@@ -19,6 +21,7 @@ import { componentProfilePath } from './policy.js';
 import { hashUpgradeProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { ensurePrivateDirectory, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { drainComponentRuns } from './upgrade-drain.js';
+import { reconcilePublicWebRoutes } from './profile-control.js';
 
 const exec = promisify(execFile);
 const active = new Set();
@@ -99,7 +102,7 @@ function readTransaction(root, name, file) {
   return { txn, paths };
 }
 
-const pm2 = (root, ...args) => exec('pm2', args, {
+const pm2 = (root, ...args) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...process.env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 
@@ -226,6 +229,7 @@ function dependencies(overrides) {
     } }),
     findService, stopService, startService, reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
+    reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
     alert: message => {
       console.error(message);
       notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }).catch(console.error);
@@ -298,28 +302,71 @@ async function restore(root, paths, txn, deps) {
   await reloadProfile(root, txn, deps);
 }
 
-async function finishReceipt(root, paths, txn, deps) {
+async function finishRestart(root, paths, txn, deps) {
   // If the operator changed the component after reopening admissions, the
   // restart belongs to the newer state and must no longer be replayed.
-  if (txn.restartService) {
-    let actual;
-    try { actual = hashUpgradeProfile(readComponentProfile(root, txn.name)); }
-    catch (error) { if (!missing(error)) throw error; }
-    if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
-      await deps.startService(root, txn.restartService, txn.name);
+  let actual;
+  try { actual = hashUpgradeProfile(readComponentProfile(root, txn.name)); }
+  catch (error) { if (!missing(error)) throw error; }
+  let caddy;
+  if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
+    try { caddy = await deps.reconcile(root, txn.name); }
+    catch (error) { caddy = { success: false, error: error.message }; }
+    if (caddy?.error || caddy?.notice) {
+      deps.log('Caddy routes for ' + txn.name + ': ' + (caddy.error || caddy.notice));
     }
+    if (txn.restartService) await deps.startService(root, txn.restartService, txn.name);
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
     removeOwnedTree(root, directory);
   }
-  for (const file of [paths.profileBackup, paths.receipt]) {
-    try {
-      fs.unlinkSync(file);
-    } catch (error) {
-      if (!missing(error)) throw error;
+  unlinkIfPresent(paths.profileBackup);
+  return caddy?.action === 'skipped' && caddy.success ? undefined : caddy;
+}
+
+function unlinkIfPresent(file) {
+  try {
+    fs.unlinkSync(file);
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+async function finishReceipt(root, paths, txn, deps) {
+  let caddy;
+  if (txn.rollbackNotice !== 'ready') {
+    caddy = await finishRestart(root, paths, txn, deps);
+    if (txn.rollbackNotice === 'pending') {
+      // Once the restart and cleanup complete, a retry only has to send the notice.
+      txn = { ...txn, rollbackNotice: 'ready' };
+      publishJson(paths.receipt, txn);
     }
   }
-  syncDir(path.dirname(paths.receipt));
+  const acknowledge = () => {
+    unlinkIfPresent(paths.receipt);
+    syncDir(path.dirname(paths.receipt));
+  };
+  if (txn.rollbackNotice !== 'ready') {
+    acknowledge();
+    return caddy;
+  }
+  const current = txn.oldRegistration?.version ?? '?';
+  try {
+    await deps.notifyFailure({
+      name: txn.name, current, latest: txn.newRegistration?.version ?? '?',
+      code: 'UPGRADE_INTERRUPTED', rollback: 'succeeded', restoredVersion: current,
+    });
+    // A crash after delivery but before this acknowledgement can repeat the notice.
+    acknowledge();
+  } catch {
+    deps.log('Upgrade recovery notification or acknowledgement failed for ' + txn.name);
+  }
+  return caddy;
+}
+
+function clearAdmissionMarker(file) {
+  fs.unlinkSync(file);
+  syncDir(path.dirname(file));
 }
 
 function closeTransaction(root, paths, txn, restartService, restartProfileHash, deps) {
@@ -327,15 +374,14 @@ function closeTransaction(root, paths, txn, restartService, restartProfileHash, 
     // A receipt allows the ordinary PM2 entry point to start after the
     // admission marker is cleared, even if the coordinator dies in between.
     publishJson(paths.receipt, { ...txn, restartService, restartProfileHash });
-    fs.unlinkSync(paths.file);
-    syncDir(path.dirname(paths.file));
+    clearAdmissionMarker(paths.file);
   });
 }
 
 export async function commitComponentUpgrade(root, name, {
   opId, stagingDir, targetProfile, checkEligibility, preUpgrade, postUpgrade, rollback,
   serviceScript, serviceName = serviceScript ? 'zylos-' + name : null, previousServiceName = serviceName,
-  version, source, downloadResult,
+  version, source, downloadResult, recovery = {},
 }, overrides) {
   root = path.resolve(root);
   const deps = dependencies(overrides);
@@ -410,6 +456,8 @@ export async function commitComponentUpgrade(root, name, {
         deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
       }
     } catch (error) {
+      recovery.rollback = 'failed';
+      let hookFailed = false;
       if (rollback && ['post_upgrade', 'probing'].includes(txn.phase)) {
         try {
           // Revoke the failed run's admission before draining it and admitting rollback.
@@ -417,6 +465,7 @@ export async function commitComponentUpgrade(root, name, {
           await deps.drain(root, name);
           await runHook(root, paths, txn, deps, 'rollback', rollback);
         } catch (failure) {
+          hookFailed = true;
           deps.alert('Component rollback hook failed for ' + name + ': ' + failure.message);
         }
       }
@@ -425,18 +474,22 @@ export async function commitComponentUpgrade(root, name, {
         closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);
         await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps);
       } catch (failure) {
+        recovery.rollbackDetail = 'pending';
         deps.alert('Component upgrade recovery required for ' + name + ': ' + failure.message);
         throw new AggregateError([error, failure], 'Component upgrade failed and recovery is pending');
       }
+      if (hookFailed) recovery.rollbackDetail = 'hook_failed';
+      else recovery.rollback = 'succeeded';
       throw error;
     }
     closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
-    try { await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
+    let caddy;
+    try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
     catch (error) {
       deps.alert('Component upgrade committed, but its service restart or cleanup is pending for ' + name + ': ' + error.message);
       return { opId, status: 'restart_pending' };
     }
-    return { opId, status: 'upgraded' };
+    return { opId, status: 'upgraded', ...(caddy && { caddy }) };
   } finally {
     active.delete(paths.file);
   }
@@ -460,9 +513,16 @@ export async function recoverComponentUpgrades(root, overrides) {
     active.add(file);
     try {
       if (exists(file)) {
-        const { txn, paths } = deps.admission(root, name, () => {
+        const { txn, paths, closed } = deps.admission(root, name, () => {
           const snapshot = readTransaction(root, name, file);
           if (snapshot.txn.ownerPid !== process.pid && deps.ownerIsLive(snapshot.txn)) return {};
+          if (exists(snapshot.paths.receipt)) {
+            const receipt = readTransaction(root, name, snapshot.paths.receipt);
+            if (receipt.txn.opId !== snapshot.txn.opId) throw new Error('Component upgrade receipt belongs to another operation');
+            // The receipt was published before the coordinator could clear admission.
+            clearAdmissionMarker(file);
+            return { closed: true };
+          }
           const claimed = {
             ...snapshot.txn, bootId: deps.boot(), ownerPid: process.pid,
             ownerPidStartTime: deps.stat(process.pid).startTime,
@@ -470,9 +530,12 @@ export async function recoverComponentUpgrades(root, overrides) {
           publishJson(file, claimed);
           return { txn: claimed, paths: snapshot.paths };
         });
-        if (!txn) continue;
-        await restore(root, paths, txn, deps);
-        closeTransaction(root, paths, txn, txn.wasRunning ? txn.previousServiceName : null, txn.oldProfileHash, deps);
+        if (!txn && !closed) continue;
+        if (!closed) {
+          await restore(root, paths, txn, deps);
+          closeTransaction(root, paths, { ...txn, rollbackNotice: 'pending' },
+            txn.wasRunning ? txn.previousServiceName : null, txn.oldProfileHash, deps);
+        }
       }
       const receipt = path.join(directory, name + '.restart');
       if (exists(receipt)) {

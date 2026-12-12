@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isLocked } from '../lock.js';
+import { formatUpgradeField } from '../upgrade-failure.js';
 import { Worker } from 'node:worker_threads';
 import { assertComponentAdmission } from './admission.js';
 import { rpcError } from './gateway-http.js';
@@ -35,9 +36,7 @@ const permissionGroups = [
 export async function notifyComponentUpgradeApproval(preview, { execute, notifyOwner }) {
   const { name, current, latest, opId, approval: { reasons, items } } = preview;
   const describeReasons = locale => reasons.map(reason => approvalReasons[reason][locale]).join(' ');
-  const formatVersion = version => /^[\w.+-]{1,128}$/.test(version ?? '') && !/[0-9a-f]{64}/i.test(version)
-    ? version : '?';
-  const transition = `${formatVersion(current)} → ${formatVersion(latest)}`;
+  const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
   const permissions = items.map(({ id, kind, value }) => {
     const { label } = permissionGroups.find(group => group.kind === kind);
     const description = kind === 'dashboard'
@@ -209,6 +208,7 @@ export function createComponentUpgrades(root, {
   install = installStagedDependencies,
   commit = commitComponentUpgrade,
   notify = async () => {},
+  notifyFailure,
   log = console.error,
   now = Date.now,
 } = {}) {
@@ -262,9 +262,9 @@ export function createComponentUpgrades(root, {
   }
 
   function publicState(job) {
-    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt } = job;
+    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy } = job;
     return {
-      name, opId, phase, failure, current, latest, binding, expiresAt,
+      name, opId, phase, failure, current, latest, binding, expiresAt, ...(caddy && { caddy }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,
         declined: job.declined,
         service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
@@ -315,28 +315,39 @@ export function createComponentUpgrades(root, {
     if (!isDeepStrictEqual(actual, job.binding)) throw rpcError(409, 'UPGRADE_DIGEST_CHANGED');
   }
 
-  function fail(job, error) {
+  function fail(job, error, recovery) {
     const code = error.code || 'COMPONENT_UPGRADE_FAILED';
     log('Component upgrade failed for ' + job.name + ' (' + code + ')');
     finish(job, 'failed', code);
+    if (!recovery || !notifyFailure || code === 'UPGRADE_IN_PROGRESS') return;
+    const { rollback = 'none', rollbackDetail } = recovery;
+    const failureCode = error.code || error.errors?.[0]?.code || code;
+    const { name, current, latest } = job;
+    Promise.resolve().then(() => notifyFailure({
+      name, current, latest, code: failureCode, rollback, rollbackDetail, ownerAlerted: rollback === 'failed',
+      restoredVersion: rollback === 'succeeded' ? current : undefined,
+    })).catch(() => log('Upgrade failure notification failed for ' + name));
   }
 
   async function apply(job) {
+    let recovery;
     job.phase = 'installing';
     try {
       assertComponentAdmission(root, job.name);
       checkEligibility(job);
+      recovery = {};
       await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
       const result = await commit(root, job.name, {
-        opId: job.opId, stagingDir: job.staged.directory,
+        opId: job.opId, stagingDir: job.staged.directory, recovery,
         targetProfile: job.plan.targetProfile, checkEligibility: () => checkEligibility(job),
         preUpgrade: job.plan.preUpgrade, postUpgrade: job.plan.postUpgrade, rollback: job.plan.rollback,
         serviceScript: job.plan.serviceScript,
         serviceName: job.plan.serviceName, previousServiceName: job.plan.previousServiceName,
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
+      job.caddy = result?.caddy;
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
-    } catch (error) { fail(job, error); }
+    } catch (error) { fail(job, error, recovery); }
   }
 
   async function start(job, options) {

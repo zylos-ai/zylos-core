@@ -1,9 +1,11 @@
+import { optionalToolPath, toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, findRuntime, getRuntime, runtimeDisplayName, runtimeInstallPolicy } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { writeCorePackageLocation } from '../lib/core-package-location.js';
 import { migrateModelThresholds } from '../lib/model-rotation-thresholds.js';
 import { applyDashboardRoute } from '../lib/dashboard-install.js';
 import { printDashboardInfo, dashboardAccessAddress } from '../lib/dashboard-access.js';
+import { DOMAIN_PATTERN } from '../lib/public-address.js';
 import { provisionDashboardAuth } from '../../skills/dashboard/src/lib/auth-provision.js';
 import { savePm2ProcessList } from '../lib/pm2-save.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from '../lib/pm2-logrotate.js';
@@ -14,6 +16,7 @@ import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
 import { githubUrl } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
+import { readZone1970Table } from '../lib/zone1970.js';
 export { verifyApiKey, verifyCodexApiKey } from '../lib/init-api-auth.js';
 /**
  * zylos init - Initialize Zylos environment
@@ -30,6 +33,7 @@ import { parse as parseDotEnv } from 'dotenv';
 import { createRequire } from 'node:module';
 import { execSync, execFileSync, spawnSync, spawn } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, CONFIG_DIR, COMPONENTS_DIR, LOCKS_DIR, COMPONENTS_FILE, BIN_DIR, HTTP_DIR, CADDYFILE, CADDY_BIN, getZylosConfig, readZylosConfigOrThrow, readSessionMode, updateZylosConfigLocked } from '../lib/config.js';
+import { installationModes } from '../lib/installation-modes.js';
 import { writeEnvFile } from '../lib/env.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
 import { prompt, promptYesNo, promptChoice, promptSecret } from '../lib/prompts.js';
@@ -370,7 +374,7 @@ function writeEnvTimezone(tz) {
  * @param {string|null} resolvedTz - Timezone from CLI flag or env var (already validated)
  * @param {boolean} quiet - Suppress output (--quiet flag)
  */
-async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet = false) {
+export async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet = false, { zoneTabPath } = {}) {
   // CLI flag or env var provided — use directly
   if (resolvedTz) {
     writeEnvTimezone(resolvedTz);
@@ -386,46 +390,49 @@ async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet
     return;
   }
 
-  // Non-interactive mode: use detected timezone
+  const zoneTable = readZone1970Table(zoneTabPath);
+  const detected = detectSystemTimezone();
+  const selectable = !zoneTable || isSelectableTimezone(detected, zoneTable);
   if (skipConfirm) {
-    const detected = detectSystemTimezone();
-    writeEnvTimezone(detected);
-    if (!quiet) console.log(`  ${success(`Timezone: ${bold(detected)}`)}`);
+    const tz = selectable ? detected : 'UTC';
+    if (!selectable && !quiet) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list. Using UTC.`)}`);
+    writeEnvTimezone(tz);
+    if (!quiet) console.log(`  ${success(`Timezone: ${bold(tz)}`)}`);
     return;
   }
 
-  const detected = detectSystemTimezone();
-  const useDetected = await promptYesNo(`  Detected timezone: ${bold(detected)}. Is this correct? [Y/n]: `, true);
-
+  const useDetected = selectable && await promptYesNo(`  Detected timezone: ${bold(detected)}. Is this correct? [Y/n]: `, true);
   if (useDetected) {
     writeEnvTimezone(detected);
     console.log(`  ${success(`Timezone: ${bold(detected)}`)}`);
     return;
   }
 
-  // Show common timezone list
+  if (!selectable) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list.`)}`);
+  const common = COMMON_TIMEZONES.filter(({ value }) => !zoneTable || isSelectableTimezone(value, zoneTable));
+  const manualChoice = common.length + 1;
   console.log(`\n  ${heading('Select timezone:')}`);
-  for (let i = 0; i < COMMON_TIMEZONES.length; i++) {
-    console.log(`    ${i + 1}) ${COMMON_TIMEZONES[i].label}`);
+  for (const [index, { label }] of common.entries()) {
+    console.log(`    ${index + 1}) ${label}`);
   }
-  console.log(`    ${COMMON_TIMEZONES.length + 1}) Other (enter manually)`);
+  console.log(`    ${manualChoice}) Other (enter manually)`);
 
   while (true) {
-    const choice = await prompt(`\n  Enter number [1-${COMMON_TIMEZONES.length + 1}]: `);
+    const choice = await prompt(`\n  Enter number [1-${manualChoice}]: `);
     const num = parseInt(choice, 10);
 
-    if (num >= 1 && num <= COMMON_TIMEZONES.length) {
-      const tz = COMMON_TIMEZONES[num - 1].value;
+    if (num >= 1 && num <= common.length) {
+      const tz = common[num - 1].value;
       writeEnvTimezone(tz);
       console.log(`  ${success(`Timezone: ${bold(tz)}`)}`);
       return;
     }
 
-    if (num === COMMON_TIMEZONES.length + 1) {
+    if (num === manualChoice) {
       while (true) {
         const manual = await prompt('  Enter IANA timezone (e.g., America/Denver): ');
         if (!manual) continue;
-        if (isValidTimezone(manual)) {
+        if (isSelectableTimezone(manual, zoneTable)) {
           writeEnvTimezone(manual);
           console.log(`  ${success(`Timezone: ${bold(manual)}`)}`);
           return;
@@ -434,7 +441,7 @@ async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet
       }
     }
 
-    console.log(`  Please enter a number between 1 and ${COMMON_TIMEZONES.length + 1}.`);
+    console.log(`  Please enter a number between 1 and ${manualChoice}.`);
   }
 }
 
@@ -594,7 +601,7 @@ export function resetManagedState() {
     console.warn('Warning: Could not read the Core service list; skipping pm2 delete and continuing managed-state cleanup.');
   }
   for (const name of serviceNames) {
-    try { execSync(`pm2 delete "${name}" 2>/dev/null`, { stdio: 'pipe' }); } catch { /* */ }
+    try { execSync(`${shellTool('pm2')} delete "${name}" 2>/dev/null`, { stdio: 'pipe' }); } catch { /* */ }
   }
 
   // Remove managed directories
@@ -609,6 +616,10 @@ export function resetManagedState() {
 // ── Directory structure ─────────────────────────────────────────
 
 function createDirectoryStructure() {
+  fs.mkdirSync(ZYLOS_DIR, { recursive: true, mode: 0o700 });
+  for (const { file } of installationModes(ZYLOS_DIR, { fix: true })) {
+    console.warn(`Check permissions on ${file}`);
+  }
   const dirs = [
     ZYLOS_DIR,
     SKILLS_DIR,
@@ -676,7 +687,7 @@ export async function deployTemplates({ freshInstall = false } = {}) {
   const envSrc = path.join(TEMPLATES_SRC, '.env.example');
   const envDest = path.join(ZYLOS_DIR, '.env');
   if (fs.existsSync(envSrc) && !fs.existsSync(envDest)) {
-    fs.copyFileSync(envSrc, envDest); // saveSystemPath below rewrites it owner-only
+    writeEnvFile(envDest, fs.readFileSync(envSrc, 'utf8'));
     console.log(`  ${success('Created .env from template')}`);
   }
 
@@ -756,6 +767,8 @@ export function syncCoreSkills() {
   const updated = [];
 
   const entries = fs.readdirSync(CORE_SKILLS_SRC, { withFileTypes: true });
+  // Publish shared modules before any of their consumers.
+  entries.sort((a, b) => Number(b.name === 'comm-bridge') - Number(a.name === 'comm-bridge'));
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
 
@@ -798,7 +811,7 @@ function installSkillDependencies() {
       if (!pkg.dependencies || Object.keys(pkg.dependencies).length === 0) continue;
 
       console.log(`  ${cyan(`Installing ${bold(entry.name)} dependencies...`)}`);
-      execSync('npm install --production', {
+      execSync(`${shellTool('npm')} install --production`, {
         cwd: skillDir,
         stdio: 'inherit',
         timeout: 300000,
@@ -917,10 +930,10 @@ export async function startCoreServices(dashboardAccess = null) {
     // (--update-env does NOT re-execute the JS, so env changes like SYSTEM_PATH won't apply)
     const serviceNames = getCoreServiceNames();
     for (const name of serviceNames) {
-      try { execSync(`pm2 delete "${name}"`, { stdio: 'pipe' }); } catch {}
+      try { execSync(`${shellTool('pm2')} delete "${name}"`, { stdio: 'pipe' }); } catch {}
     }
-    execSync(`pm2 start "${ecosystemPath}"`, { stdio: 'pipe', timeout: 30000, env: systemSendEnvironment() });
-    savePm2ProcessList({save: () => execSync('pm2 save', { stdio: 'pipe' })});
+    execSync(`${shellTool('pm2')} start "${ecosystemPath}"`, { stdio: 'pipe', timeout: 30000, env: systemSendEnvironment() });
+    savePm2ProcessList({save: () => execSync(`${shellTool('pm2')} save`, { stdio: 'pipe' })});
   } catch (err) {
     console.log(`  ${warn(`Failed to start services: ${err.message}`)}`);
     return 0;
@@ -929,7 +942,7 @@ export async function startCoreServices(dashboardAccess = null) {
   // Report status of core services only
   try {
     const serviceNames = getCoreServiceNames();
-    const list = execSync('pm2 jlist', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    const list = execSync(`${shellTool('pm2')} jlist`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
     const procs = JSON.parse(list);
     let started = 0;
     for (const proc of procs) {
@@ -953,18 +966,7 @@ export async function startCoreServices(dashboardAccess = null) {
  * Find the absolute path of the pm2 binary.
  */
 function findPm2Binary() {
-  // Check adjacent to the current node binary first (most reliable for nvm setups)
-  const adjacent = path.join(path.dirname(process.execPath), 'pm2');
-  try {
-    fs.accessSync(adjacent, fs.constants.X_OK);
-    return adjacent;
-  } catch {
-    // Fall through
-  }
-  // Search PATH
-  const result = spawnSync('which', ['pm2'], { encoding: 'utf8', stdio: 'pipe' });
-  if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
-  return 'pm2';
+  return toolPath('pm2');
 }
 
 /**
@@ -1002,7 +1004,7 @@ WantedBy=multi-user.target
  * On macOS this generates a launchd plist which is reliable.
  */
 function setupPm2StartupViaCommand() {
-  const result = spawnSync('pm2', ['startup'], {
+  const result = spawnSync(toolPath('pm2'), ['startup'], {
     encoding: 'utf8',
     stdio: 'pipe',
     timeout: 15000,
@@ -1544,7 +1546,11 @@ export async function resolveFromEnv(opts, { root = ZYLOS_DIR, log = console.log
   // The auto-detect in configureTimezone() will handle the default case.
 }
 
-export function validateInitOptions(opts, { deferApiFormat = false } = {}) {
+function isSelectableTimezone(tz, zoneTable) {
+  return isValidTimezone(tz) && (!zoneTable || zoneTable.has(tz));
+}
+
+export function validateInitOptions(opts, { deferApiFormat = false, zoneTabPath } = {}) {
   if ([opts.setupToken, opts.apiKey, opts.authToken].filter(Boolean).length > 1) {
     return '--setup-token, --api-key and --auth-token are mutually exclusive.\n  Choose one Claude credential.';
   }
@@ -1571,8 +1577,11 @@ export function validateInitOptions(opts, { deferApiFormat = false } = {}) {
   }
 
   // Timezone validation
-  if (opts.timezone && !isValidTimezone(opts.timezone)) {
-    return `Invalid timezone: "${opts.timezone}".\n  Run: zylos init --timezone Asia/Shanghai`;
+  if (opts.timezone) {
+    const zoneTable = readZone1970Table(zoneTabPath);
+    if (!isSelectableTimezone(opts.timezone, zoneTable)) {
+      return `Invalid timezone: "${opts.timezone}".\n  Run: zylos init --timezone Asia/Shanghai`;
+    }
   }
 
   if (opts.baseUrl && !isValidBaseUrl(opts.baseUrl)) {
@@ -1584,8 +1593,7 @@ export function validateInitOptions(opts, { deferApiFormat = false } = {}) {
 
   // Domain validation (basic hostname check)
   if (opts.domain) {
-    const domainPattern = /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$/;
-    if (!domainPattern.test(opts.domain)) {
+    if (!DOMAIN_PATTERN.test(opts.domain)) {
       return `Invalid domain: "${opts.domain}".\n  Run: zylos init --domain agent.example.com`;
     }
   }
@@ -1859,7 +1867,7 @@ async function runInit(args, opts, existingConfig) {
   if (!quiet) console.log(`  ${success(`Node.js ${nodeCheck.version}`)}`);
 
   // Step 2: Check/install tmux
-  if (commandExists('tmux')) {
+  if (optionalToolPath('tmux')) {
     if (!quiet) console.log(`  ${success('tmux installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('tmux not found')}`);
@@ -1874,7 +1882,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 3: Check/install git
-  if (commandExists('git')) {
+  if (optionalToolPath('git')) {
     if (!quiet) console.log(`  ${success('git installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('git not found')}`);
@@ -1889,7 +1897,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 4: Check/install PM2
-  if (commandExists('pm2')) {
+  if (optionalToolPath('pm2')) {
     if (!quiet) console.log(`  ${success('PM2 installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('PM2 not found')}`);

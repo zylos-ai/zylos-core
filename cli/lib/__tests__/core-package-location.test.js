@@ -47,6 +47,27 @@ test('location publication validates package identity and atomically retains the
 
 const synced = () => ({ synced: [], added: [], merged: [], deleted: [], preserved: [], conflicts: [], errors: [], pendingBaselines: [] });
 
+test('skill sync tightens installation modes at the selected upgrade root', t => {
+  const f = fixture(t);
+  const env = path.join(f.zylosDir, '.env');
+  const db = path.join(f.zylosDir, 'components/dashboard/dashboard.db');
+  const ctxRoot = path.join(f.root, 'different-root');
+  const mode = file => fs.statSync(file).mode & 0o777;
+  fs.mkdirSync(path.dirname(db), { recursive: true });
+  fs.mkdirSync(ctxRoot);
+  for (const dir of [f.zylosDir, ctxRoot]) fs.chmodSync(dir, 0o755);
+  for (const file of [env, db]) {
+    fs.writeFileSync(file, 'fixture');
+    fs.chmodSync(file, 0o644);
+  }
+
+  const ctx = { zylosDir: ctxRoot, packageRoot: f.packageRoot, tempDir: f.tempDir, mode: 'merge' };
+  const result = step5_syncCoreSkills(ctx, { zylosDir: f.zylosDir, syncCoreSkills: synced });
+  assert.equal(result.status, 'done');
+  assert.deepEqual([f.zylosDir, env, db].map(mode), [0o700, 0o600, 0o600]);
+  assert.equal(mode(ctxRoot), 0o755);
+});
+
 // Integration boundary: real installed-package writer plus the real sync step,
 // with only skill copying injected. Run for publication timing/root changes;
 // skip unrelated runtime changes. Private files only; no installer/services.

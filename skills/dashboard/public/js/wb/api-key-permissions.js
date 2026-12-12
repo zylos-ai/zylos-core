@@ -2,29 +2,35 @@
 // Labels live in i18n under wb.settings.keys.perm.<name> and wb.settings.keys.permGroup.<group>.
 const standard = Object.freeze({ tier: 2, scoped: false, sensitive: false });
 const ownChannel = Object.freeze({ tier: 2, scoped: true, sensitive: true });
+const sensitive = Object.freeze({ ...standard, sensitive: true });
+const high = Object.freeze({ ...sensitive, highSensitive: true });
+const automatic = Object.freeze({ ...standard, hostDefault: true });
 
 // Never reuse the retired names conversations.write or stream.read: stored scopes may still contain them.
 export const DASHBOARD_PERMISSIONS = Object.freeze({
   'instance.read': Object.freeze({ tier: 1, scoped: false, sensitive: false }),
-  'instance.settings': null,
-  'instance.ops': null,
-  'groups.counts': standard,
+  'instance.accounts': Object.freeze({ ...standard, componentOnly: true }),
+  'instance.settings.request': Object.freeze({ ...automatic, componentOnly: true }),
+  'instance.settings': sensitive,
+  'instance.ops': sensitive,
+  'groups.counts': automatic,
   'groups.read': ownChannel,
   'groups.control': ownChannel,
-  'groups.settings': null,
-  'usage.read': standard,
-  'memory.list': null,
-  'memory.read': null,
-  'memory.write': null,
+  'groups.settings': sensitive,
+  'usage.read': automatic,
+  'memory.list': standard,
+  'memory.read': sensitive,
+  'memory.write': high,
   'schedules.read': ownChannel,
-  'schedules.write': null,
-  'conversations.read': null,
-  'terminal.read': null,
+  'schedules.write': high,
+  'conversations.read': sensitive,
+  'terminal.read': sensitive,
   'terminal.control': false, // Permanently unavailable to components.
-  'fleet.read': null,
+  'fleet.read': standard,
 });
 
-export const API_KEY_PERMISSIONS = Object.freeze(Object.keys(DASHBOARD_PERMISSIONS));
+export const API_KEY_PERMISSIONS = Object.freeze(Object.entries(DASHBOARD_PERMISSIONS)
+  .filter(([, entry]) => !entry?.componentOnly).map(([permission]) => permission));
 const groups = new Map();
 for (const permission of API_KEY_PERMISSIONS) {
   const group = permission.split('.')[0];

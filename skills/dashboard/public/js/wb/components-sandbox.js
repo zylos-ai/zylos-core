@@ -1,7 +1,7 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, deniedGrant, grantKey,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant, grantKey,
   isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
@@ -13,6 +13,10 @@ import {
 export const ISOLATION_STATES = ['unisolated', 'sandboxed', 'pending_restart', 'blocked'];
 export const RELOAD_REASONS = ['GATEWAY_APPLY_FAILED', 'GATEWAY_UNREACHABLE', 'GATEWAY_RELOAD_TIMEOUT'];
 const PROBE_CODES = ['BWRAP_NOT_FOUND', 'APPARMOR_BLOCKED', 'USERNS_DISABLED', 'NODE_VERSION_UNSUPPORTED', 'UNKNOWN'];
+const READ_PRESET = new Set(['instance.read', 'instance.accounts', 'groups.counts', 'groups.read',
+  'usage.read', 'memory.list', 'schedules.read', 'fleet.read']);
+const WRITE_ACTIONS = new Set(['instance.settings', 'instance.settings.request', 'instance.ops', 'groups.control', 'groups.settings',
+  'memory.write', 'schedules.write']);
 
 /** The reload failure in a 503 answer, or null. */
 export function reloadFailure(body) {
@@ -33,7 +37,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (failure) return t(`wb.cs.sbx.reload.${failure.reason}`);
     const error = body?.error;
     const code = typeof error === 'object' ? error?.code : error;
-    if (code === 'invalid_profile') return t('wb.cs.sbx.err.invalid', { field: error.field ?? '', detail: error.message ?? '' });
+    if (code === 'invalid_profile') {
+      const detail = error.message ?? '';
+      return error.field ? t('wb.cs.sbx.err.invalid', { field: error.field, detail }) :
+        t('wb.cs.sbx.err.invalidDetail', { detail });
+    }
     if (code && t(`wb.cs.sbx.err.${code}`) !== `wb.cs.sbx.err.${code}`) return t(`wb.cs.sbx.err.${code}`);
     return (typeof error === 'object' && error?.message) || t('wb.cs.err.generic');
   };
@@ -195,10 +203,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return t('wb.cs.sbx.grant.api', { name, value: apiLabel(grant.value) });
   }
 
-  function capabilityDetails(action, domain) {
-    const control = action === 'groups.control' || domain !== undefined;
+  function capabilityDetails(action, domain, allChannels = false) {
+    const control = WRITE_ACTIONS.has(action) || domain !== undefined;
     const details = node('div', undefined, 'cs-sbx-capability cs-sbx-note');
-    const copy = domain === undefined ? `wb.cs.sbx.apiNote.${action}` : 'wb.cs.sbx.grant.network';
+    const copy = domain === undefined ? `wb.cs.sbx.apiNote.${action}${allChannels ? '.all' : ''}` : 'wb.cs.sbx.grant.network';
     for (const key of ['allow', 'deny']) {
       const row = node('p');
       row.append(node('b', t(`wb.cs.sbx.capability.${control ? 'do' : 'see'}.${key}`)), ' ',
@@ -260,7 +268,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return new Promise(resolve => {
       let answered = false;
       const done = value => { if (!answered) { answered = true; resolve(value); } };
-      const dlg = modal({ titleText: title, danger: true, build: ({ content, ok }) => {
+      const dlg = modal({ titleText: title, build: ({ content, ok }) => {
         ok.textContent = t('wb.cs.sbx.sensitive.confirm');
         const warn = sensitiveWarning(text);
         content.replaceChildren(warn.box);
@@ -277,7 +285,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const base = t(`wb.cs.sbx.api.${grant.action}`);
     return grant.scope?.channel ? `${base} · ${grant.scope.channel}` : base;
   };
-  const apiWarning = (action, name) => t(`wb.cs.sbx.sensitive.${action}`, { name });
+  const apiWarning = (action, name, allChannels = false) =>
+    t(`wb.cs.sbx.sensitive.${action}${allChannels ? '.all' : ''}`, { name });
 
   async function openComponent(name, { keepNotice = false } = {}) {
     const notice = keepNotice && current?.name === name ? current.notice : null;
@@ -354,9 +363,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   async function saveProfile(profile) {
     const name = current.name, at = epoch;
     current.busy = true; renderSide();
-    const answer = await put(`/api/sandbox/components/${encoded(name)}`, profile);
+    const answer = await put(`/api/sandbox/components/${encoded(name)}`,
+      { ...profile, dashboardApi: canonicalGrants(profile.dashboardApi) });
     if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
+    current.publicWebError = answer.body?.error?.field === 'publicWeb.routes' ? errorText(answer.body) : null;
+    current.publicWebNotice = answer.body?.caddy?.error ?? answer.body?.caddy?.notice;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
       current.detail = { ...current.detail, profile: answer.body.profile, isolation: answer.body.isolation ?? current.detail.isolation,
@@ -364,7 +376,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       current.draft = structuredClone(answer.body.profile);
       current.failure = failure;
       current.notice = failure ? null : answer.body.effect === 'restart_required' ? 'savedRestart' : 'savedNow';
-    } else current.notice = { error: errorText(answer.body) };
+    } else current.notice = current.publicWebError ? null : { error: errorText(answer.body) };
     renderSide(); loadStates();
     return { ...answer, failure };
   }
@@ -394,12 +406,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (base.messaging.outboundChannels.includes(name)) allowed(t('wb.cs.sbx.assign.send', { value: name }));
       nodes.push(defaults);
       const picks = [];
-      const pick = (label, apply, warning = null, tag = null) => {
+      const pick = (label, apply, warning = null) => {
         const row = node('label', undefined, 'cs-check cs-sbx-pick');
         const box = node('input'); box.type = 'checkbox';
         row.append(box, node('span', label));
         if (warning) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        if (tag) row.append(node('span', tag, 'wb-tag'));
         picks.push({ box, apply, warning });
         return row;
       };
@@ -416,7 +427,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (requested.publicWeb.length) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb', { value: requested.publicWeb.join(', ') }), p => {
         p.publicWeb.enabled = true;
         for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
-      }, null, t('wb.cs.sbx.publicWeb.inactiveTag')));
+      }));
       const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
       for (const message of warnings.keys()) {
         const warn = sensitiveWarning(message);
@@ -536,46 +547,101 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return field;
   }
 
+  function accessPresets(draft, grants, onHost) {
+    const { name } = current;
+    const controls = node('div', undefined, 'cs-sbx-acts');
+    for (const id of ['readOnly', 'all']) {
+      const title = t(`wb.cs.sbx.preset.${id}`);
+      const select = button(title);
+      const additions = Object.values(DASHBOARD_API_TIERS).flat().filter(entry =>
+        !entry.highSensitive && (id === 'all' || READ_PRESET.has(entry.action)) &&
+        !onHost.some(item => item.action === entry.action) &&
+        !grants.some(item => item.action === entry.action && (!entry.scoped || item.scope?.channel === '*')));
+      select.disabled = current.busy || !additions.length;
+      select.dataset.preset = id;
+      select.dataset.grantControl = id;
+      select.addEventListener('click', async () => {
+        const sensitive = additions.filter(entry => entry.sensitive);
+        if (sensitive.length) {
+          const details = sensitive.map(entry => apiWarning(entry.action, name, entry.scoped));
+          if (!await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: title }), details.join('\n\n'))) return;
+        }
+        if (current?.draft !== draft || current.busy) return;
+        const extra = additions.map(({ action, scoped }) => scoped ? { action, scope: { channel: '*' } } : { action });
+        draft.dashboardApi = canonicalGrants([...grants, ...extra]);
+        renderSide();
+      });
+      controls.append(select);
+    }
+    return controls;
+  }
+
   function apiTiers(draft) {
     const { name } = current;
     const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
     wrap.append(node('div', t('wb.cs.sbx.field.dashboardApi'), 'cs-sbx-label'));
+    const grants = canonicalGrants(draft.dashboardApi);
+    const last = Date.parse(current.detail.lastUsedAt ?? '');
+    const time = Number.isFinite(last) ? formatZoned(new Date(last), undefined, {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }) : t('wb.cs.sbx.noRecord');
     const onHost = hostDefaults();
+    wrap.append(node('p', t('wb.cs.sbx.lastUsed', { time }), 'cs-sbx-note'),
+      accessPresets(draft, grants, onHost), node('p', t('wb.cs.sbx.preset.note'), 'cs-sbx-note'));
+    if (!draft.enabled) wrap.append(node('p', t('wb.cs.sbx.localRisk'), 'cs-sbx-note cs-sbx-risk'));
     if (onHost.length) wrap.append(node('p', t('wb.cs.sbx.hostDefault.note'), 'cs-sbx-note'));
     for (const tier of [1, 2]) {
       const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
       block.append(node('div', t(`wb.cs.sbx.tier.${tier}`), 'cs-sbx-tier-h'));
       for (const entry of DASHBOARD_API_TIERS[tier]) {
-        const matches = item => item.action === entry.action && (entry.scoped ? item.scope?.channel === name : !item.scope);
-        const grant = draft.dashboardApi.find(matches);
+        const matches = item => item.action === entry.action;
+        const grant = grants.find(matches);
+        const allChannels = grant?.scope?.channel === '*';
         // In force on the host whatever the profile says, ticked or not: shown as on and not editable until the
         // component is in the sandbox, since unticking it would not take it away on the host.
         const fixed = onHost.some(matches);
         const row = node('div', undefined, 'cs-sbx-api-row');
+        row.dataset.action = entry.action;
         const label = node('label', undefined, 'cs-check');
         const box = node('input'); box.type = 'checkbox'; box.checked = Boolean(grant) || fixed; box.disabled = current.busy || fixed;
+        box.dataset.grantControl = entry.action;
         label.append(box, node('span', t(`wb.cs.sbx.api.${entry.action}`)));
         row.append(label);
         if (fixed) row.dataset.hostDefault = 'true';
         if (fixed) row.append(node('span', t('wb.cs.sbx.hostDefault.tag'), 'wb-tag'));
-        if (entry.sensitive) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        if (entry.scoped) {
-          row.append(node('span', t('wb.cs.sbx.ownChannel', { name }), 'wb-tag cs-sbx-scope'));
-        }
-        row.append(capabilityDetails(entry.action));
-        box.addEventListener('change', async () => {
-          if (box.checked) {
-            if (entry.sensitive && !(await confirmSensitive(t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) }), apiWarning(entry.action, name)))) {
-              box.checked = false; return;
+        if (entry.sensitive) row.append(node('span', t(entry.highSensitive ? 'wb.cs.sbx.highTag' :
+          'wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
+        async function change(checked, channel) {
+          if (fixed || current?.draft !== draft || current.busy) return;
+          const expanding = checked && (!grant || (!allChannels && channel === '*'));
+          if (expanding && entry.sensitive) {
+            const title = t('wb.cs.sbx.sensitive.apiTitle', { name: t(`wb.cs.sbx.api.${entry.action}`) });
+            if (!await confirmSensitive(title, apiWarning(entry.action, name, channel === '*'))) {
+              box.checked = Boolean(grant); return;
             }
-            if (current?.draft !== draft) return;
-            draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
-            draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: name } } : { action: entry.action });
-          } else {
-            draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
           }
+          if (current?.draft !== draft || current.busy) return;
+          draft.dashboardApi = draft.dashboardApi.filter(item => !matches(item));
+          if (checked) draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel } } : { action: entry.action });
           renderSide();
-        });
+        }
+        box.addEventListener('change', () => change(box.checked, name));
+        if (entry.scoped) {
+          const scope = node('div', undefined, 'wb-seg cs-sbx-scope');
+          scope.setAttribute('role', 'group');
+          scope.setAttribute('aria-label', t(`wb.cs.sbx.api.${entry.action}`));
+          for (const channel of [name, '*']) {
+            const option = button(t(channel === '*' ? 'wb.cs.sbx.allChannels' : 'wb.cs.sbx.ownChannel'), '');
+            option.dataset.channel = channel;
+            option.dataset.grantControl = entry.action + (channel === '*' ? '-all' : '-own');
+            option.setAttribute('aria-pressed', String(grant?.scope?.channel === channel));
+            option.disabled = current.busy || fixed;
+            option.addEventListener('click', () => change(true, channel));
+            scope.append(option);
+          }
+          row.append(scope);
+        }
+        row.append(capabilityDetails(entry.action, undefined, allChannels));
         block.append(row);
       }
       wrap.append(block);
@@ -637,9 +703,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       stringList(draft, ['mount', 'extraReadWrite'], { label: t('wb.cs.sbx.field.readWrite'), placeholder: '/srv/cache', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
       toggle(t('wb.cs.sbx.field.persistentHome'), draft.mount.persistentHome, value => { draft.mount.persistentHome = value; renderSide(); }),
       stringList(draft, ['env', 'allowNames'], { label: t('wb.cs.sbx.field.env'), placeholder: 'API_TOKEN', valid: validEnvName }),
-      toggle(t('wb.cs.sbx.field.publicWeb'), draft.publicWeb.enabled, value => { draft.publicWeb.enabled = value; renderSide(); },
-        node('p', t('wb.cs.sbx.publicWeb.inactive'), 'cs-sbx-note')),
-      ...(draft.publicWeb.enabled ? [stringList(draft, ['publicWeb', 'routes'], { label: t('wb.cs.sbx.field.routes'), placeholder: '/', valid: value => value === '/' || isNormalizedPath(value), invalidKey: 'wb.cs.sbx.invalidPath' })] : []),
+      toggle(t('wb.cs.sbx.field.publicWeb'), draft.publicWeb.enabled, value => { draft.publicWeb.enabled = value; current.publicWebError = null; renderSide(); }),
+      ...(draft.publicWeb.enabled ? [stringList(draft, ['publicWeb', 'routes'], { label: t('wb.cs.sbx.field.routes'), placeholder: '/' + current.name, valid: value => value === '/' || isNormalizedPath(value), invalidKey: 'wb.cs.sbx.invalidPath' })] : []),
+      ...(current.publicWebError || current.publicWebNotice ? [status(current.publicWebError || current.publicWebNotice, 'cs-sbx-note cs-error')] : []),
       chipList({ label: t('wb.cs.sbx.field.hooks'), values: draft.hooks.approved, readOnly: true, valid: () => false }));
     return [channel, boundary];
   }

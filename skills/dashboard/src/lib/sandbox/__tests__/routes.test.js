@@ -11,6 +11,7 @@ import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const COOKIE = 'c'.repeat(64);
@@ -76,7 +77,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   const handler = createSandboxRoutes({
     auth: gate, zylosDir, home: '/home/owner', log: () => {}, gateway,
     loadCore: async () => ({ parseSkillMd: () => ({ frontmatter: skill }) }),
-    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
+    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name, zylosDir); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
     restartService: async name => { calls.restarts.push(name); events.push('restart'); },
     gatewayNeeded: async () => true,
@@ -242,6 +243,36 @@ test('a valid profile is written and reloaded for its component', async t => {
   assert.deepEqual(channelOnly.body.changes, { channel: ['network'], boundary: [] });
 });
 
+test('public web profile saves validate the route and align Caddy after gateway reload', async t => {
+  const events = [];
+  const { serve, readSaved } = harness(t, {
+    events,
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { root, name, checkPublicWeb: true }),
+    lifecycle: {
+      async reconcilePublicRoutes(name) {
+        assert.equal(name, 'pages');
+        assert.equal(readSaved(name).publicWeb.enabled, true);
+        events.push('caddy');
+        return { success: true, action: 'updated' };
+      },
+    },
+  });
+  const route = '/api/sandbox/components/pages';
+  const withRoute = pathname => ({ ...enabled(), publicWeb: { enabled: true, routes: [pathname] } });
+  const allowed = await serve(request('PUT', route, owner, withRoute('/pages/site')));
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.body.effect, 'restart_required');
+  assert.deepEqual(allowed.body.caddy, { success: true, action: 'updated' });
+  assert.deepEqual(events, ['reload', 'caddy']);
+
+  const refused = await serve(request('PUT', route, owner, withRoute('/elsewhere')));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.field, 'publicWeb.routes');
+  assert.equal(refused.body.error.route, '/elsewhere');
+  assert.deepEqual(readSaved('pages').publicWeb.routes, ['/pages/site']);
+  assert.deepEqual(events, ['reload', 'caddy']);
+});
+
 test('unknown fields and raw bwrap arguments are refused with 400 and nothing is written', async t => {
   const { serve, calls, profileFile } = harness(t);
   for (const body of [
@@ -266,6 +297,32 @@ test('Core profile validation can reject the write', async t => {
   assert.equal(res.status, 400);
   assert.equal(res.body.error.reason, 'INVALID_SANDBOX_PROFILE');
   assert.equal(fs.existsSync(refused.profileFile('pages')), false);
+});
+
+test('the owner can remove a rejected mount from a stored profile and save', async t => {
+  const { serve, zylosDir, profileFile, readSaved } = harness(t, {
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
+  });
+  const route = '/api/sandbox/components/pages';
+  const profile = enabled();
+  const blocked = path.join(zylosDir, '.env');
+  profile.mount.extraReadWrite = [blocked];
+  const refused = await serve(request('PUT', route, owner, profile));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.reason, 'INVALID_SANDBOX_PROFILE');
+  assert.ok(refused.body.error.message.includes(blocked));
+  assert.match(refused.body.error.message, /reserved for read-only access/);
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+
+  fs.mkdirSync(path.dirname(profileFile('pages')), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(profileFile('pages'), JSON.stringify(profile), { mode: 0o600 });
+  const opened = await serve(request('GET', route, owner));
+  assert.equal(opened.status, 200);
+  assert.deepEqual(opened.body.profile, profile);
+  opened.body.profile.mount.extraReadWrite = [];
+  const saved = await serve(request('PUT', route, owner, opened.body.profile));
+  assert.equal(saved.status, 200);
+  assert.deepEqual(readSaved('pages').mount.extraReadWrite, []);
 });
 
 test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {
@@ -341,7 +398,9 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
 
 test('a refused Dashboard API read is granted through the grant route table, scoped to the own channel', async t => {
   const { serve, calls, readSaved, writeDenied } = harness(t);
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  const before = enabled();
+  before.dashboardApi.push({ action: 'schedules.read', scope: { channel: '*' } });
+  assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, before))).status, 200);
   calls.reload.length = 0;
   writeDenied([
     { id: 'usage', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/usage/series', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
@@ -350,10 +409,11 @@ test('a refused Dashboard API read is granted through the grant route table, sco
   const usage = await serve(request('POST', '/api/sandbox/denied/usage/grant', owner));
   assert.equal(usage.status, 200);
   assert.deepEqual(usage.body.granted, { id: 'usage', field: 'dashboardApi', value: { action: 'usage.read' } });
+  assert.deepEqual(readSaved('pages').dashboardApi, [...before.dashboardApi, { action: 'usage.read' }]);
   const group = await serve(request('POST', '/api/sandbox/denied/group/grant', owner));
   assert.equal(group.status, 200);
   assert.deepEqual(readSaved('pages').dashboardApi,
-    [{ action: 'instance.read' }, { action: 'usage.read' }, { action: 'groups.read', scope: { channel: 'pages' } }]);
+    [...before.dashboardApi, { action: 'usage.read' }, { action: 'groups.read', scope: { channel: 'pages' } }]);
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }, { source: 'component:pages' }]);
 });
 

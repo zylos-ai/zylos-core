@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { chmod, lstat, unlink } from 'node:fs/promises';
+import { lstat, unlink } from 'node:fs/promises';
+import { listenPrivate } from '../private-socket.js';
 import { createConnection } from 'node:net';
 
 export const bodyLimit = 32 * 1024;
@@ -32,21 +33,23 @@ export function rpcError(status, code) {
   return Object.assign(new Error(code), { status, code });
 }
 
-export function makeServer(handler, { admit = () => true, connect } = {}) {
+export function makeServer(handler, {
+  admit = () => true, connect, upgrade, keepAlive = false, bodyTimeout = requestTimeout,
+} = {}) {
   const sockets = new Set();
   const server = http.createServer({
     headersTimeout: requestTimeout,
-    requestTimeout,
+    requestTimeout: bodyTimeout,
     connectionsCheckingInterval: 1000,
     maxHeaderSize: 8192,
-    keepAliveTimeout: 1000,
+    keepAliveTimeout: keepAlive ? 5000 : 1000,
   }, (req, res) => {
     if (!req.socket.gatewayReady) return;
     Promise.resolve().then(() => handler(req, res)).catch(error => {
       json(res, error.status ?? 500, { code: error.status ? error.code : 'GATEWAY_ERROR' });
     });
   });
-  server.maxRequestsPerSocket = 1;
+  if (!keepAlive) server.maxRequestsPerSocket = 1;
   server.on('connection', socket => {
     if (!admit(socket)) {
       socket.setTimeout(250, () => socket.destroy());
@@ -63,7 +66,7 @@ export function makeServer(handler, { admit = () => true, connect } = {}) {
     socket.gatewayReady = () => clearTimeout(deadline);
   });
   server.on('connect', (req, socket, head) => socket.gatewayReady && connect ? connect(req, socket, head) : socket.end());
-  server.on('upgrade', (req, socket) => socket.destroy());
+  server.on('upgrade', (req, socket, head) => socket.gatewayReady && upgrade ? upgrade(req, socket, head) : socket.destroy());
   return {
     server,
     async close() {
@@ -91,14 +94,7 @@ export async function listen(server, file) {
     });
     await unlink(file);
   }
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(file, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-  await chmod(file, 0o600);
+  await listenPrivate(server, file);
 }
 
 export function tunnel(client, upstream, head, response) {

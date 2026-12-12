@@ -7,6 +7,7 @@ import { UNSUPPORTED } from '../contract.js';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const toolGuard = fileURLToPath(new URL('./dream-tool-guard.js', import.meta.url));
+const toolEvidence = cwd => path.join(cwd, 'dream-tool-access.jsonl');
 
 export const dream = Object.freeze({
   // The effort level is part of the Antigravity model name.
@@ -21,6 +22,32 @@ export const dream = Object.freeze({
     }
     const answer = terminal.result.structured_output ?? terminal.result.response;
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? null);
+  },
+  async inspectToolAccess({ cwd, toolCalls }) {
+    let handle;
+    try { handle = await fs.promises.open(toolEvidence(cwd), 'r'); }
+    catch (error) {
+      if (error.code === 'ENOENT') return {};
+      throw error;
+    }
+    const guardDenials = Object.create(null);
+    let memoryAllowed = false;
+    let memoryDenied = false;
+    try {
+      for await (const line of handle.readLines({ autoClose: false })) {
+        const { reason, memoryTool, waitedMs } = JSON.parse(line);
+        if (reason) {
+          guardDenials[reason] = waitedMs;
+          if (memoryTool) memoryDenied = true;
+        } else if (memoryTool) memoryAllowed = true;
+      }
+    } finally {
+      await handle.close();
+    }
+    return {
+      ...(Object.keys(guardDenials).length ? { guardDenials } : {}),
+      ...(memoryDenied && !memoryAllowed && toolCalls === 0 ? { allMemoryToolsDenied: true } : {}),
+    };
   },
   prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model }) {
     const home = path.join(fs.realpathSync(cwd), 'home');
@@ -46,7 +73,10 @@ export const dream = Object.freeze({
     write(config.settings, { ...settings, userDataCollectionForceDisabled: true });
     write(config.onboarding, { consumerOnboardingComplete: true, onboardingComplete: true });
     write(config.hooks, { dreaming: { PreToolUse: [{ matcher: '.*', hooks: [{
-      type: 'command', command: [process.execPath, toolGuard, ...(tools ? ['memory', descriptions, brain] : [])].map(quote).join(' '), timeout: 5,
+      type: 'command',
+      command: [process.execPath, toolGuard, ...(tools ? ['memory', descriptions, brain, toolEvidence(cwd)] : [])].map(quote).join(' '),
+      // The input deadline starts inside the hook, after process startup.
+      timeout: 30,
     }] }] } });
     write(config.mcp, { mcpServers: tools ? { dream: { command: process.execPath, args: [server], env: serverEnv } } : {} });
     const args = ['--settings', JSON.stringify(settings), '--model', model,

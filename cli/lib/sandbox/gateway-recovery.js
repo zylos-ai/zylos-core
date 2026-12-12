@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { readSandboxRun, socketNames } from './run-record.js';
+import { readSandboxRun, runSocketNames } from './run-record.js';
 
 const missingProcess = error => error.code === 'ENOENT' || error.code === 'ESRCH';
 const decodeMount = value => value?.replace(/\\([0-7]{3})/g,
@@ -67,7 +67,7 @@ export async function recoverSandboxRuns({ root, verify, register,
       if (await exists(record.socketDir)) {
         const stat = await lstat(record.socketDir);
         if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) continue;
-        for (const name of socketNames) {
+        for (const name of runSocketNames) {
           const socket = path.join(record.socketDir, name);
           if (await exists(socket)) {
             const info = await lstat(socket);

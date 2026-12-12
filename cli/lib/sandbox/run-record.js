@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { validateSandboxName } from './profile.js';
 
 export const socketNames = ['egress.sock', 'dashboard.sock', 'host.sock'];
+export const ingressSocketName = 'ingress.sock';
+export const ingressBindName = '.in.sock';
+export const runSocketNames = [...socketNames, ingressSocketName, ingressBindName];
 
 export function sandboxSocketDir(root, id) {
   return path.join(root, 'sandbox/sockets', validateSandboxName(id));
@@ -64,6 +67,11 @@ function validateRecord(root, id, record) {
   }
   validateSandboxName(record.target.slice('component:'.length));
   if (record.opId !== undefined) validateSandboxName(record.opId);
+  if (record.publicWebRoutes !== undefined &&
+      (record.staging || !Array.isArray(record.publicWebRoutes) ||
+       record.publicWebRoutes.some(route => typeof route !== 'string'))) {
+    throw new Error('Invalid public web routes in sandbox run record for ' + id);
+  }
   if (record.staging !== undefined &&
       (typeof record.staging !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(record.staging) ||
        !record.staging.startsWith(record.target.slice('component:'.length) + '-') || record.opId !== undefined)) {
@@ -106,7 +114,7 @@ export function writeSandboxRun(root, record, { create = false } = {}) {
 }
 
 export function removeSandboxRun(root, record) {
-  for (const name of socketNames) {
+  for (const name of runSocketNames) {
     const file = path.join(record.socketDir, name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (stat?.isSocket()) {

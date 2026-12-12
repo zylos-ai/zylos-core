@@ -29,6 +29,10 @@ export function loadComponents(file = COMPONENTS_FILE) {
   return {};
 }
 
+export function componentSkillDirectory(root, name, record) {
+  return record?.skillDir || path.join(root, '.claude/skills', name);
+}
+
 /**
  * The `source` to record in components.json after an install or upgrade succeeded: where the code now on this
  * machine came from, not where the component was first installed from.

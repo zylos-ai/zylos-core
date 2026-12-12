@@ -98,7 +98,7 @@ export function configLockArgs(capability, waitMs, command) {
     : ['-e', PERL_LOCK_SCRIPT, String(waitMs), ...command];
 }
 
-export function updateConfigWithLock({ configFile, lockFile, update, waitMs = 2000 }, {
+export function updateConfigWithLock({ configFile, lockFile, update, expected, waitMs = 2000 }, {
   capability = detectConfigLockCapability(),
   helper = HELPER,
   spawn = spawnSync,
@@ -111,6 +111,7 @@ export function updateConfigWithLock({ configFile, lockFile, update, waitMs = 20
   const budget = Number.isFinite(waitMs) && waitMs >= 0 ? waitMs : 2000;
   if (budget <= 0) throw lockTimeout();
   if (!capability) {
+    if (expected !== undefined) throw Object.assign(new Error('Config lock unavailable'), { code: 'CONFIG_LOCK_FAILED' });
     writeStderr(CONFIG_LOCK_FALLBACK_WARNING);
     return fallbackStore(configFile, update);
   }
@@ -121,7 +122,7 @@ export function updateConfigWithLock({ configFile, lockFile, update, waitMs = 20
   try {
     const args = configLockArgs(capability, budget, [process.execPath, helper]);
     child = spawn(capability.executable, args, {
-      input: JSON.stringify({ configFile, update }),
+      input: JSON.stringify({ configFile, update, expected }),
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe', lockFd],
       env: process.env,

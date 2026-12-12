@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * Caddy route management for zylos components.
  *
@@ -20,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { CADDYFILE, CADDY_BIN, getZylosConfig } from './config.js';
+import { CADDYFILE, CADDY_BIN, ZYLOS_DIR, getZylosConfig } from './config.js';
 
 /**
  * Check if Caddy is available (binary + Caddyfile exist).
@@ -40,7 +41,7 @@ export function isCaddyAvailable(zylosDir) {
  * @param {Array} httpRoutes - Array of { path, type, target, strip_prefix? }
  * @returns {string} Caddy configuration block (indented for domain block)
  */
-export function generateRouteBlocks(httpRoutes) {
+export function generateRouteBlocks(httpRoutes, publicWeb) {
   const lines = [];
   for (const route of httpRoutes) {
     if (route.type === 'reverse_proxy') {
@@ -53,9 +54,10 @@ export function generateRouteBlocks(httpRoutes) {
       if (route.strip_prefix) {
         lines.push(`        uri strip_prefix ${route.strip_prefix}`);
       }
-      if (route.strip_prefix) {
+      if (route.strip_prefix || publicWeb) {
         lines.push(`        reverse_proxy ${route.target} {`);
-        lines.push(`            header_up X-Forwarded-Prefix ${route.strip_prefix}`);
+        if (route.strip_prefix) lines.push(`            header_up X-Forwarded-Prefix ${route.strip_prefix}`);
+        if (publicWeb) lines.push(`            header_up X-Zylos-Public-Route ${route.publicGrant}`);
         lines.push('        }');
       } else {
         lines.push(`        reverse_proxy ${route.target}`);
@@ -74,10 +76,10 @@ export function generateRouteBlocks(httpRoutes) {
  * @param {Array} httpRoutes - Array of { path, type, target, strip_prefix? }
  * @returns {string} Caddy configuration snippet with zylos markers
  */
-export function generateManualRouteSnippet(componentName, httpRoutes) {
+export function generateManualRouteSnippet(componentName, httpRoutes, publicWeb) {
   return [
     `    # BEGIN zylos-component:${componentName}`,
-    generateRouteBlocks(httpRoutes),
+    generateRouteBlocks(httpRoutes, publicWeb),
     `    # END zylos-component:${componentName}`,
   ].join('\n');
 }
@@ -136,6 +138,79 @@ function parseTargetPort(target) {
   if (!match) return null;
   const port = Number(match[1]);
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+const reservedPaths = ['/health', '/console', '/dashboard', '/sandbox'];
+const coversPath = (parent, child) => parent === '/' || child === parent || child.startsWith(parent + '/');
+const overlapsPath = (a, b) => coversPath(a, b) || coversPath(b, a);
+const literalPath = /^\/(?:[a-z0-9._~-]+\/)*[a-z0-9._~-]+$/i;
+
+export function publicWebRouteConflict(component, route, caddyfile = '') {
+  if (route === '/' || reservedPaths.some(reserved => coversPath(reserved, route.toLowerCase()))) {
+    return `Public web route ${route} is reserved.`;
+  }
+  if (!coversPath('/' + component, route)) return `Public web route ${route} must be under /${component}.`;
+  if (!literalPath.test(route) || route.split('/').some(part => part === '.' || part === '..')) {
+    return `Public web route ${route} must be a literal URL path.`;
+  }
+  const wanted = route.toLowerCase();
+  let owner;
+  for (const line of caddyfile.split('\n')) {
+    const marker = /^\s*# (BEGIN|END) zylos-component:(\S+)\s*$/.exec(line);
+    if (marker) {
+      owner = marker[1] === 'BEGIN' ? marker[2] : undefined;
+      continue;
+    }
+    if (!owner || owner === component) continue;
+    const [directive, ...tokens] = line.trim().split(/\s+/);
+    if (directive !== 'handle' && directive !== 'handle_path' && directive !== 'redir') continue;
+    const matcher = tokens[0]?.replace(/^"(.*)"$/, '$1').toLowerCase();
+    if (!matcher?.startsWith('/')) continue;
+    const star = matcher.indexOf('*');
+    const base = (star === -1 ? matcher : matcher.slice(0, star)).replace(/\/$/, '') || '/';
+    if (overlapsPath(base, wanted) || (star !== -1 && !matcher.slice(0, star).endsWith('/') && wanted.startsWith(base))) {
+      return `Public web route ${route} overlaps a route for ${owner}.`;
+    }
+  }
+}
+
+export function publicWebSocket(root = ZYLOS_DIR, name) {
+  return path.join(root, 'sandbox/web', name + '.sock');
+}
+
+export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '') {
+  const routes = [];
+  const notices = [];
+  const ports = new Set();
+  if (!profile?.enabled || !profile.publicWeb?.enabled) return { routes, notices };
+  const grants = [...profile.publicWeb.routes].sort((a, b) => b.length - a.length);
+  for (const route of httpRoutes) {
+    if (route?.type !== 'reverse_proxy' || typeof route.path !== 'string') continue;
+    const pathname = route.path.replace(/\/\*$/, '');
+    const grant = grants.find(grant => coversPath(grant, pathname));
+    if (!grant) continue;
+    const conflict = publicWebRouteConflict(name, grant, caddyfile) || publicWebRouteConflict(name, pathname, caddyfile);
+    if (conflict) {
+      notices.push(conflict);
+      continue;
+    }
+    if (route.strip_prefix && (!literalPath.test(route.strip_prefix) || !coversPath(route.strip_prefix, pathname))) {
+      notices.push(`Public web route ${route.path} has an invalid strip prefix.`);
+      continue;
+    }
+    const port = parseTargetPort(route.target);
+    if (!port) {
+      notices.push(`Public web route ${route.path} needs a valid port.`);
+      continue;
+    }
+    ports.add(port);
+    routes.push({ ...route, publicGrant: grant });
+  }
+  if (ports.size > 1) {
+    notices.push('Public web routes must use the same port.');
+    return { routes: [], notices };
+  }
+  return { routes, notices, port: [...ports][0] };
 }
 
 /** Read only the handle/reverse_proxy structure within this component's blocks. */
@@ -337,15 +412,20 @@ function findPrimaryBlockEnd(content) {
  * @returns {{ success: boolean, action: string, error?: string }}
  */
 export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
-  if (!httpRoutes || !Array.isArray(httpRoutes) || httpRoutes.length === 0) {
+  const { root, profile } = deps;
+  const caddyfile = root ? path.join(root, 'http/Caddyfile') : CADDYFILE;
+  const caddyBin = root ? path.join(root, 'bin/caddy') : CADDY_BIN;
+  const sandboxed = profile?.enabled === true;
+  if (!sandboxed && (!Array.isArray(httpRoutes) || httpRoutes.length === 0)) {
     return { success: true, action: 'skipped' };
   }
 
-  const isAvailable = deps.isCaddyAvailable || isCaddyAvailable;
+  const isAvailable = deps.isCaddyAvailable || (() => isCaddyAvailable(root));
+  const deploy = deps.validateAndDeploy || ((next, previous) => validateAndDeploy(next, previous, { caddyfile, caddyBin }));
   let original;
   let readError;
   try {
-    original = (deps.readFileSync || fs.readFileSync)(CADDYFILE, 'utf8');
+    original = (deps.readFileSync || fs.readFileSync)(caddyfile, 'utf8');
   } catch (err) {
     readError = err;
   }
@@ -356,7 +436,19 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
   if (!inspection.success) return { success: false, action: 'skipped', error: inspection.error };
 
   let resolved;
-  try {
+  if (sandboxed) {
+    const selected = selectPublicWebRoutes(componentName, Array.isArray(httpRoutes) ? httpRoutes : [], profile, original);
+    if (!selected.routes.length) {
+      const result = removeCaddyRoutes(componentName, deps);
+      return { ...result, notice: [...selected.notices, result.notice].filter(Boolean).join(' ') || undefined };
+    }
+    const target = JSON.stringify('unix/' + publicWebSocket(root, componentName));
+    resolved = {
+      routes: selected.routes.map(route => ({ ...route, target })),
+      notice: selected.notices.join(' ') || undefined,
+      portSource: 'default',
+    };
+  } else try {
     resolved = resolveCaddyRoutePorts(componentName, httpRoutes, inspection.blocks);
   } catch (err) {
     resolved = {
@@ -375,9 +467,9 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
         success: false,
         action: 'manual_required',
         error: 'caddy_not_available',
-        caddyfile: CADDYFILE,
-        caddyBin: CADDY_BIN,
-        manualConfig: generateManualRouteSnippet(componentName, resolved.routes),
+        caddyfile,
+        caddyBin,
+        manualConfig: generateManualRouteSnippet(componentName, resolved.routes, sandboxed),
         manualConfigPlacement: 'inside_primary_site_block',
         message: 'Zylos-managed Caddy is not available. HTTP routes were not configured automatically.',
         notice: routeNotice(resolved, 'manual'),
@@ -392,7 +484,7 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
     // content through EOF or touch another component's marker prefix.
     const content = stripMarkerBlocks(original, inspection.blocks);
     const isUpdate = inspection.blocks.length > 0;
-    const markedBlock = generateManualRouteSnippet(componentName, resolved.routes);
+    const markedBlock = generateManualRouteSnippet(componentName, resolved.routes, sandboxed);
 
     // Insert into the first (Zylos-managed) site block.
     const primaryBrace = findPrimaryBlockEnd(content);
@@ -403,7 +495,7 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
     const before = content.slice(0, primaryBrace).trimEnd();
     const after = content.slice(primaryBrace);
     const newContent = `${before}\n\n${markedBlock}\n${after}`;
-    const result = (deps.validateAndDeploy || validateAndDeploy)(newContent, original);
+    const result = newContent === original ? { success: true } : deploy(newContent, original);
     if (!result.success) {
       return { success: false, action: isUpdate ? 'updated' : 'added', error: result.error, ...resolvedMetadata(resolved, 'unmerged') };
     }
@@ -431,13 +523,16 @@ function resolvedMetadata(resolved, outcome) {
  * @returns {{ success: boolean, action: string, error?: string }}
  */
 export function removeCaddyRoutes(componentName, deps = {}) {
-  if (!(deps.isCaddyAvailable || isCaddyAvailable)()) {
+  const { root } = deps;
+  const caddyfile = root ? path.join(root, 'http/Caddyfile') : CADDYFILE;
+  const caddyBin = root ? path.join(root, 'bin/caddy') : CADDY_BIN;
+  if (!(deps.isCaddyAvailable || (() => isCaddyAvailable(root)))()) {
     return { success: true, action: 'not_found' };
   }
 
   let original;
   try {
-    original = (deps.readFileSync || fs.readFileSync)(CADDYFILE, 'utf8');
+    original = (deps.readFileSync || fs.readFileSync)(caddyfile, 'utf8');
   } catch (err) {
     return { success: false, action: 'not_found', error: `Cannot read Caddyfile: ${err.message}` };
   }
@@ -450,7 +545,9 @@ export function removeCaddyRoutes(componentName, deps = {}) {
 
   const newContent = stripMarkerBlocks(original, inspection.blocks);
 
-  const result = (deps.validateAndDeploy || validateAndDeploy)(newContent, original);
+  const result = deps.validateAndDeploy
+    ? deps.validateAndDeploy(newContent, original)
+    : validateAndDeploy(newContent, original, { caddyfile, caddyBin });
   if (!result.success) {
     return { success: false, action: 'removed', error: result.error };
   }
@@ -471,7 +568,7 @@ export function validateAndDeploy(newContent, originalContent, {
   caddyfile = CADDYFILE,
   caddyBin = CADDY_BIN,
   validate = file => execFileSync(caddyBin, ['validate', '--config', file, '--adapter', 'caddyfile'], {stdio:'pipe', timeout:10000}),
-  reload = () => execFileSync('pm2', ['reload', 'caddy'], {stdio:'pipe', timeout:10000}),
+  reload = () => execFileSync(toolPath('pm2'), ['reload', 'caddy'], {stdio:'pipe', timeout:10000}),
 } = {}) {
   let temporary;
   let replaced = false;
@@ -503,6 +600,9 @@ export function validateAndDeploy(newContent, originalContent, {
     const stat = fs.lstatSync(target);
     originalStat = stat;
     if (!stat.isFile()) return {success:false, error:'Caddyfile must be a regular file; unchanged.'};
+    if (fs.readFileSync(target, 'utf8') !== originalContent) {
+      return { success: false, error: 'Caddyfile changed before validation; retry the route update.' };
+    }
     stage(newContent, stat);
     try { validate(temporary); }
     catch (error) {

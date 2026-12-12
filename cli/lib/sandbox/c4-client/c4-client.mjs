@@ -1,9 +1,13 @@
 import http from 'node:http';
 
 export async function callHost(action, data) {
+  return callHostRoute('/c4/' + action, data);
+}
+
+export async function callHostRoute(route, data) {
   const input = JSON.stringify(data);
   const request = http.request({
-    socketPath: '/zylos/sock/host.sock', path: '/c4/' + action, method: 'POST', agent: false,
+    socketPath: '/zylos/sock/host.sock', path: route, method: 'POST', agent: false,
     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(input) },
     signal: AbortSignal.timeout(40000),
   });

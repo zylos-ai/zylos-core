@@ -18,6 +18,6 @@ Communication channel for `zylos shell` — the CLI interactive mode.
 
 ## Socket Protocol
 
-- Socket path is passed as the endpoint (e.g., `/tmp/zylos-shell-<pid>.sock`)
+- The endpoint is the socket path inside a private session directory, such as `/tmp/zylos-shell-<suffix>/shell.sock`
 - `send.js` connects, writes the full message as UTF-8, then closes the connection
 - The REPL reassembles the message from socket data events

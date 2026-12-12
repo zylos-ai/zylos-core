@@ -66,6 +66,23 @@ function withTmpDir(fn) {
 // -- basic behavior --
 
 describe('c4-session-init', () => {
+  for (const [target, expected] of [
+    [undefined, /Alert target: not set;.*ask once and recommend sending alerts to that chat\./],
+    ['telegram:123', /Alert target: telegram:123\. System alerts go there; change it only if the owner asks\./],
+    ['default', /Alert target: default .* Do not ask again\./],
+    ['invalid', /Alert target: invalid value; system alerts fall back to the pinned Origin conversation in Dashboard\./],
+  ]) {
+    it(`shows startup alert target guidance for ${target ?? 'an unset target'}`, () => {
+      withTmpDir(({ tmpDir, env }) => {
+        fs.mkdirSync(path.join(tmpDir, '.zylos'));
+        fs.writeFileSync(path.join(tmpDir, '.zylos/config.json'), JSON.stringify({ alert_target: target }));
+
+        const { stdout, stderr, status } = cli([], env);
+        assert.equal(status, 0, stderr);
+        assert.match(stdout, expected);
+      });
+    });
+  }
 
   // Actual multi-session CLI scope/path selection, with the opposite root-file
   // condition as a decoy. Run for handoff/scope changes; unrelated UI may skip.

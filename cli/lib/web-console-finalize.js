@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -50,13 +51,13 @@ export async function finalizeWebConsoleRemoval({zylosDir, noCaddy = false, dash
     catch { warnings.push(`${name} could not be completed. Review this step manually and rerun zylos init.`); }
   };
   await step('Web Console PM2 cleanup', () => {
-    const processes = webConsoleProcesses(run('pm2', ['jlist'], {encoding:'utf8', stdio:'pipe', timeout:10000}),
+    const processes = webConsoleProcesses(run(toolPath('pm2'), ['jlist'], {encoding:'utf8', stdio:'pipe', timeout:10000}),
       path.join(zylosDir, '.claude/skills'));
     for (const row of processes) {
       residue = true;
       try {
         beforePm2Delete();
-        run('pm2', ['delete', String(row.pm_id)], {stdio:'pipe', timeout:10000});
+        run(toolPath('pm2'), ['delete', String(row.pm_id)], {stdio:'pipe', timeout:10000});
         pm2Changed = true;
         warnings.push(`Removed this instance's Web Console PM2 record (${row.pm_id}).`);
       } catch { warnings.push(`Remove this instance's Web Console PM2 record manually: pm2 delete ${row.pm_id}.`); }

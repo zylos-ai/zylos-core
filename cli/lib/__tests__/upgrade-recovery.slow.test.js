@@ -13,6 +13,7 @@ import {SUPPORTED_SCHEMA_VERSION as SCHEDULER_VERSION} from '../../../skills/sch
 import {SUPPORTED_SCHEMA_VERSION as WEB_VERSION} from './fixtures/legacy-web-console-schema.js';
 import {installLegacyWebConsoleSchema} from './helpers/legacy-web-console.js';
 import {createReleasedSnapshotFixture} from './helpers/released-snapshot.js';
+import {toolPath} from '../../../skills/comm-bridge/scripts/tool-paths.js';
 
 const require=createRequire(import.meta.url);
 const automaticRecovery = require('../upgrade-maintenance.cjs').canRecognizeProcesses();
@@ -56,7 +57,7 @@ async function fixture(t,{missing=false,wal=false,formatVersion=3,dashboard=fals
   fs.copyFileSync(path.resolve('skills',item.owner,'scripts',migration),path.join(owner,'scripts',migration));
   if(item.owner==='scheduler')for(const file of ['migrations-v2.js','migrations-v3.js','migrations-v4.js'])fs.copyFileSync(path.resolve('skills/scheduler/scripts',file),path.join(owner,'scripts',file));
  }
- for(const file of ['sqlite-schema.js','c4-migrations-v2.js','c4-migrations-v3.js','c4-migrations-v4.js','c4-migrations-v5.js','c4-migrations-v6.js','c4-migrations-v7.js','core-config-loader.js','upgrade-admission.js']) fs.copyFileSync(path.resolve('skills/comm-bridge/scripts',file),path.join(skillsDir,'comm-bridge/scripts',file));
+ for(const file of ['sqlite-schema.js','c4-migrations-v2.js','c4-migrations-v3.js','c4-migrations-v4.js','c4-migrations-v5.js','c4-migrations-v6.js','c4-migrations-v7.js','core-config-loader.js','tool-paths.js','upgrade-admission.js']) fs.copyFileSync(path.resolve('skills/comm-bridge/scripts',file),path.join(skillsDir,'comm-bridge/scripts',file));
  const loader=await import(pathToFileURL(path.join(skillsDir,'comm-bridge/scripts/core-config-loader.js')));
  assert.equal(loader.resolveCoreConfigModule(),path.resolve('cli/lib/config.js'));
  assert.equal(await loader.loadCoreConfig(),await import(pathToFileURL(path.resolve('cli/lib/config.js'))));
@@ -97,6 +98,7 @@ async function fixture(t,{missing=false,wal=false,formatVersion=3,dashboard=fals
  const j={formatVersion:1,from:sourceVersion,firstTakeover:!dashboard,dashboardOwnerManaged:false,transactionId:'tx',zylosDir:root,skillsDir,nodePath:process.execPath,phase:'installing',installationIntent:true,installerStarted:true,installerStage:'install',installerExitConfirmed:true,dbBackupDir:snapshotResult.dbBackupDir,snapshotManifestHash:m.hash(path.join(snapshotResult.dbBackupDir,'manifest.json')),coreManifest,originalServices:[],initialIdentity:{nodePath:process.execPath,packageJson,packageHash:m.hash(packageJson),cliRoot:originalCli,cliHash:m.treeHash(originalCli),workerPath:closure.workerPath,workerHash:m.hash(closure.workerPath),ecosystemHash:null,databases:m.databasePaths(2).map(source=>({source,exists:fs.existsSync(path.join(root,source))}))}};
  // Package restoration has already completed in this database recovery fixture;
  // dedicated package tests exercise replacement and verification failures.
+ j.toolPaths={pm2:process.execPath,ps:toolPath('ps')};
  const originalSnapshot=path.join(dir,'code/original-package');fs.cpSync(installedRoot,originalSnapshot,{recursive:true,verbatimSymlinks:true});
  fs.chmodSync(originalSnapshot,fs.statSync(installedRoot).mode);
  fs.chmodSync(path.join(originalSnapshot,'cli'),fs.statSync(originalCli).mode);
@@ -232,7 +234,7 @@ test('orphan installer with durable identity is quiesced before compensation',{t
  }
  await exited;
  assert.equal(result.completed,true,JSON.stringify(result));assert.equal(f.load().installerExitConfirmed,true);assert.equal(f.load().installerExitUnconfirmed,false);
- assert.equal(require(path.join(f.dir,'installer.cjs')).members(child.pid).length,0);assert.ok(f.calls.includes('start'));
+ assert.equal(require(path.join(f.dir,'installer.cjs')).members(child.pid,f.load()).length,0);assert.ok(f.calls.includes('start'));
 });
 
 

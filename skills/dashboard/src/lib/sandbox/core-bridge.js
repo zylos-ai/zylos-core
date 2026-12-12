@@ -1,3 +1,4 @@
+import { toolPath } from '../../../../comm-bridge/scripts/tool-paths.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GATEWAY_SERVICE } from './gateway.js';
@@ -15,7 +16,12 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   const module = name => path.join(coreDirectory(), 'sandbox', name);
   async function validateCoreProfile(profile, name) {
     const { validateComponentProfile } = await import(pathToFileURL(module('profile.js')).href);
-    validateComponentProfile(profile, { root: zylosDir, name });
+    validateComponentProfile(profile, { root: zylosDir, name, checkPublicWeb: true });
+  }
+
+  async function reconcilePublicRoutes(name) {
+    const { reconcilePublicWebRoutes } = await import(pathToFileURL(module('profile-control.js')).href);
+    return reconcilePublicWebRoutes(zylosDir, name);
   }
 
   async function probe() {
@@ -36,7 +42,7 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     });
   }
 
-  return { validateCoreProfile, probe, withAdmission };
+  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes };
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {
@@ -44,7 +50,7 @@ export function createPm2Control({ execute, zylosDir, coreDirectory }) {
 
   return {
     async gatewayStatus() {
-      const { stdout } = await execute('pm2', ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+      const { stdout } = await execute(toolPath('pm2'), ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
       const processes = JSON.parse(String(stdout));
       if (!Array.isArray(processes)) throw new Error('pm2 jlist did not return a list');
       return processes.find(item => item?.name === GATEWAY_SERVICE)?.pm2_env?.status ?? null;

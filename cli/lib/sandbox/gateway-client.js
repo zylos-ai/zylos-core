@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
@@ -9,7 +10,7 @@ const unavailable = reason => ({ status: 503, error: 'GATEWAY_RELOAD_FAILED', re
 
 export async function gatewayExited() {
   try {
-    const { stdout } = await exec('pm2', ['jlist'], { timeout: 1000, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout } = await exec(toolPath('pm2'), ['jlist'], { timeout: 1000, maxBuffer: 2 * 1024 * 1024 });
     const matches = JSON.parse(stdout).filter(row => row.name === service);
     return matches.length === 1 && matches[0].pid === 0 && ['stopped', 'errored'].includes(matches[0].pm2_env?.status);
   } catch {

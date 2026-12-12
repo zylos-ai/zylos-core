@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -24,6 +25,7 @@ import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { bindIngressSocket } from '../sandbox/runner.js';
 
 function deferred() {
   let resolve;
@@ -143,6 +145,130 @@ async function runFixture(t, root) {
   const admin = (action, data) => gatewayRequest(root, 'POST', '/admin/' + action, data);
   return { root, sockets, save, profile, record, running, admin };
 }
+
+test('a child can accept the published ingress socket after the host releases its listener', { timeout: 6000 }, async t => {
+  const dir = await fixture(t);
+  const listener = await bindIngressSocket(dir);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { createServer } from 'node:net';
+    const server = createServer(socket => { socket.end('fd-ok'); server.close(); });
+    server.listen({ fd: 3 }, () => console.log('ready'));
+  `], { stdio: ['ignore', 'pipe', 'inherit', listener.fd] });
+  const exited = once(child, 'exit');
+  t.after(() => child.kill());
+  listener.close();
+  await once(child.stdout, 'data');
+  const address = path.join(dir, 'ingress.sock');
+  assert.equal((await lstat(address)).mode & 0o777, 0o600);
+  const client = createConnection(address);
+  const [message] = await once(client, 'data');
+  assert.equal(message.toString(), 'fd-ok');
+  assert.deepEqual(await exited, [0, null]);
+});
+
+test('public web checks keep-alive requests, disconnects WebSockets on revoke and closes on failed reload', { timeout: 8000 }, async t => {
+  const root = await mkdtemp('/tmp/zg-');
+  let gateway;
+  t.after(async () => {
+    await gateway?.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
+  const publicWeb = { enabled: true, routes: ['/test/web'] };
+  await save({ ...profile, publicWeb });
+  record.publicWebRoutes = [...publicWeb.routes];
+  record.profileHash = hashComponentProfile({ ...profile, publicWeb });
+  writeSandboxRun(root, record);
+  const upstream = http.createServer((req, res) => {
+    res.end(JSON.stringify({ url: req.url, grant: req.headers['x-zylos-public-route'] ?? null }));
+  });
+  const ingressPath = path.join(sockets, 'ingress.sock');
+  const upgraded = new Set();
+  upstream.on('upgrade', (_req, socket) => {
+    upgraded.add(socket);
+    socket.once('close', () => upgraded.delete(socket));
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  });
+  await listen(upstream, ingressPath);
+  t.after(() => {
+    for (const socket of upgraded) socket.destroy();
+    upstream.close();
+  });
+  const socketPath = path.join(root, 'sandbox/web/test.sock');
+  const nativeListen = http.Server.prototype.listen;
+  let publicTimeouts;
+  t.mock.method(http.Server.prototype, 'listen', function (address, ...args) {
+    if (address === socketPath) publicTimeouts = [this.headersTimeout, this.requestTimeout];
+    return nativeListen.call(this, address, ...args);
+  });
+  const nativeRequest = http.request;
+  const upstreamTimeouts = [];
+  t.mock.method(http, 'request', (options, ...args) => {
+    const req = nativeRequest(options, ...args);
+    if (options.socketPath === ingressPath) {
+      const setTimeout = req.setTimeout;
+      t.mock.method(req, 'setTimeout', function (timeout, ...args) {
+        upstreamTimeouts.push(timeout);
+        return setTimeout.call(this, timeout, ...args);
+      });
+    }
+    return req;
+  });
+  gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+  assert.deepEqual(publicTimeouts, [requestTimeout, 0]);
+  const publicDirectory = await lstat(path.dirname(socketPath));
+  const publicSocket = await lstat(socketPath);
+  assert.equal(publicDirectory.uid, process.getuid());
+  assert.equal(publicDirectory.mode & 0o777, 0o700);
+  assert.equal(publicSocket.uid, process.getuid());
+  assert.equal(publicSocket.mode & 0o777, 0o600);
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const request = (key, requestPath = '/item?q=1') => new Promise((resolve, reject) => {
+    const headers = { 'x-zylos-public-route': key };
+    const req = http.get({ path: requestPath, socketPath, headers, agent }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { body += chunk; });
+      response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(body), reused: req.reusedSocket }));
+    });
+    req.once('error', reject);
+  });
+  assert.equal((await request('/test/web')).status, 503);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const absolute = await request('/test/web', 'http://example.invalid/item?q=%2F');
+  assert.equal(absolute.status, 200);
+  assert.deepEqual(absolute.body, { url: '/item?q=%2F', grant: null });
+  for (const target of ['*', '//example.invalid/item', 'http://example.invalid//item']) {
+    assert.equal((await request('/test/web', target)).status, 400, target);
+  }
+  assert.deepEqual(upstreamTimeouts, []);
+  assert.deepEqual((await request('/test/web')).body, { url: '/item?q=1', grant: null });
+  await new Promise(resolve => setImmediate(resolve));
+  const rejected = await request('/test/ungranted');
+  assert.equal(rejected.reused, true);
+  assert.equal(rejected.status, 404);
+
+  const client = createConnection(socketPath);
+  const closed = once(client, 'close');
+  client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Zylos-Public-Route: /test/web\r\n\r\n');
+  assert.match((await once(client, 'data'))[0].toString(), /^HTTP\/1\.1 101/);
+  await save({ ...profile, publicWeb: { ...publicWeb, routes: [] } });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  await closed;
+  assert.equal((await request('/test/web')).status, 404);
+
+  await save({ ...profile, publicWeb });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal((await request('/test/web')).status, 200);
+  assert.equal((await admin('unregister', { id: record.id })).status, 200);
+  assert.equal((await request('/test/web')).status, 503);
+
+  await writeFile(path.join(root, 'sandbox/profiles/components/test.json'), 'invalid JSON');
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 503);
+  await assert.rejects(lstat(socketPath), { code: 'ENOENT' });
+});
 
 
 test('register publishes private sockets, reload blocks an in-flight dial, and disable prunes denied rows', { timeout: 5000 }, async t => {
@@ -311,6 +437,69 @@ test('Dashboard group writes forward only authorized own-channel requests within
   assert.equal(requests.length, 1);
 });
 
+test('full-access memory writes forward exactly 2 MiB + 64 KiB and reject one byte more', { timeout: 10000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  await save({ ...profile, dashboardApi: [{ action: 'memory.write' }] });
+  const forwarded = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    forwarded.push(Buffer.concat(chunks));
+    res.end('{}');
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const put = chunks => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/memory/file?path=state.md',
+    { method: 'PUT', chunks });
+  const body = Buffer.from('{"text":"test"}'.padEnd(2 * 1024 * 1024 + 64 * 1024));
+  assert.equal((await put([body])).status, 200);
+  assert.equal((await put([body, ' '])).status, 413);
+  assert.deepEqual(forwarded, [body]);
+});
+
+test('Dashboard setting requests forward the bounded JSON body only with the request grant', { timeout: 5000 }, async t => {
+  const root = await mkdtemp('/tmp/zg-');
+  const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
+  const requests = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ source: req.headers['x-zylos-sandbox-source'], body: Buffer.concat(chunks).toString() });
+    res.writeHead(202);
+    res.end('{"status":"pending"}');
+  });
+  let gateway;
+  t.after(async () => {
+    await gateway?.close();
+    if (upstream.listening) await new Promise(resolve => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const body = '{"key":"tz","value":"Asia/Shanghai","reason":"Match workspace"}';
+  const post = (chunks = [body]) => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/instance/settings/requests',
+    { method: 'POST', chunks });
+  assert.equal((await post()).status, 403);
+  await save({ ...profile, dashboardApi: [{ action: 'instance.settings.request' }] });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal((await post([' '.repeat(4097)])).status, 413);
+  assert.deepEqual(requests, []);
+  assert.equal((await post()).status, 202);
+  assert.deepEqual(requests, [{ source: 'component:test', body }]);
+});
+
 test('an admitted Dashboard write receives its reply after the setup deadline', { timeout: 1000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const controller = new AbortController();
@@ -438,7 +627,8 @@ for (const revoked of ['instance.read', 'groups.counts', 'usage.read']) {
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
-      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-source']);
+      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-grants', 'x-zylos-sandbox-source']);
+    assert.deepEqual(JSON.parse(Buffer.from(headers['x-zylos-sandbox-grants'], 'base64')), grants);
 
     const closed = new Promise(resolve => stream.once('close', resolve));
     const kept = grants.filter(grant => grant.action !== revoked);
@@ -660,7 +850,9 @@ test('host RPC permits eight active jobs and sixteen queued jobs per source', { 
 });
 
 test('sandbox CLI reads status, profiles and denials and applies profile and gateway operations', async t => {
-  const { root, record } = await runFixture(t);
+  const { root, record, profile, save } = await runFixture(t);
+  const grants = [{ action: 'schedules.read', scope: { channel: '*' } }];
+  await save({ ...profile, dashboardApi: grants });
   writeSandboxRun(root, { ...record, bootId: readBootId() });
   const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   t.after(gateway.close);
@@ -678,8 +870,14 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.equal((await run('status')).gateway.status, 200);
   assert.equal((await run('profile', 'test')).enabled, true);
   assert.deepEqual((await run('denied')).entries, []);
-  assert.equal((await run('disable', 'test')).profile.enabled, false);
-  assert.equal((await run('enable', 'test')).profile.enabled, true);
+  for (const [command, ...args] of [['disable', 'test'], ['enable', 'test'], ['auto-upgrade', 'test', 'on'],
+    ['auto-upgrade', 'test', 'off']]) {
+    assert.equal((await run(command, ...args)).status, 200);
+    const saved = await run('profile', 'test');
+    assert.equal(saved.enabled, command !== 'disable');
+    assert.equal(saved.autoUpgrade, args[1] === 'on');
+    assert.deepEqual(saved.dashboardApi, grants, command);
+  }
   assert.equal((await run('reload', 'test')).sources[0].source, 'component:test');
   assert.equal((await run('reload')).status, 200);
   assert.equal((await run('gateway', 'restart')).status, 200);
@@ -731,6 +929,8 @@ test('sandbox CLI checks partial approval support before sending decline options
 });
 
 test('sandbox toggles replace and save only online component services after reload', async t => {
+  const { shellTool } = await import('../../../skills/comm-bridge/scripts/tool-paths.js');
+  const command = shellTool('pm2');
   const { root, profile, save } = await runFixture(t);
   await save({ ...profile, enabled: false });
   const skillDir = path.join(root, 'test-skill');
@@ -768,6 +968,12 @@ test('sandbox toggles replace and save only online component services after relo
       ensure: async () => {},
       health: async () => ({ status: 200 }),
       stopIfIdle: async () => false,
+      async reconcile(target, name) {
+        assert.equal(target, root);
+        assert.equal(name, 'test');
+        calls.push('caddy');
+        return { success: true, action: 'updated' };
+      },
       async reload(target, source) {
         assert.equal(target, root);
         assert.equal(source, 'component:test');
@@ -778,6 +984,7 @@ test('sandbox toggles replace and save only online component services after relo
       },
     });
     const expected = ['reload'];
+    if (Object.hasOwn(changes, 'enabled')) expected.push('caddy');
     if (declaration && reloadStatus === 200 && Object.hasOwn(changes, 'enabled')) {
       expected.push('pm2 jlist 2>/dev/null');
     }
@@ -790,7 +997,7 @@ test('sandbox toggles replace and save only online component services after relo
       );
     }
     assert.equal(result.status, reloadStatus);
-    assert.deepEqual(calls, expected, JSON.stringify(changes));
+    assert.deepEqual(calls, expected.map(line => line.replace(/^pm2 /, () => command + ' ')), JSON.stringify(changes));
   }
 });
 
@@ -878,7 +1085,9 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   try {
     fixtureData = await runFixture(t, root);
     const gateway = await startSandboxGateway({
-      root, ownsGroup, hostRoutes: c4HostRoutes(root, { ownsGroup }),
+      root, ownsGroup, hostRoutes: c4HostRoutes(root, {
+        controlTarget: async (component, group) => await ownsGroup(component, group) ? group : null,
+      }),
       verify: async () => ({ status: 'live', runner: 'verified' }),
       runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
       dashboard: ({ res }) => res.end('ok'),
@@ -1076,7 +1285,9 @@ test('host upgrade requests honor opt-in, component identity, and duplicate admi
   const request = data => unixHttp(path.join(sockets, 'host.sock'), '/component/upgrade-request', {
     method: 'POST', chunks: [JSON.stringify(data)],
   });
-  assert.equal((await request({})).status, 403);
+  const disabled = await request({});
+  assert.equal(disabled.status, 403);
+  assert.equal(JSON.parse(disabled.body).code, 'AUTO_UPGRADE_DISABLED');
   assert.equal(requests, 0);
   await save({ ...profile, autoUpgrade: true });
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);

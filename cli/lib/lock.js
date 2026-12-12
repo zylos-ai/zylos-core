@@ -40,7 +40,7 @@ function isProcessRunning(pid) {
 /**
  * Acquire a lock for a component
  * @param {string} component - Component name
- * @returns {{ success: boolean, error?: string, existingPid?: number }}
+ * @returns {{ success: boolean, error?: string, code?: string, existingPid?: number }}
  */
 export function acquireLock(component) {
   ensureLocksDir();
@@ -60,6 +60,7 @@ export function acquireLock(component) {
         // Valid lock exists
         return {
           success: false,
+          code: 'UPGRADE_IN_PROGRESS',
           error: `Component "${component}" is being upgraded by PID ${lockData.pid}`,
           existingPid: lockData.pid,
         };
@@ -86,6 +87,7 @@ export function acquireLock(component) {
       // Race condition: another process created the lock
       return {
         success: false,
+        code: 'UPGRADE_IN_PROGRESS',
         error: `Component "${component}" lock acquired by another process`,
       };
     }

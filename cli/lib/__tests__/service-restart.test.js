@@ -1,3 +1,6 @@
+import './helpers/pm2-path.js';
+import { shellTool } from '../../../skills/comm-bridge/scripts/tool-paths.js';
+const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -29,7 +32,7 @@ describe('restartServicesWithDeps', () => {
 
     assert.equal(ok, false);
     assert.deepStrictEqual(execCalls, [{
-      cmd: 'pm2 save 2>/dev/null',
+      cmd: `${pm2Command} save 2>/dev/null`,
       opts: { stdio: 'inherit' },
     }]);
     assert.equal(messages.some((msg) => String(msg).includes('Failed to restart services')), true);

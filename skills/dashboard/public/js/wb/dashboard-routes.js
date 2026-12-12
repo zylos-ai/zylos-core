@@ -1,10 +1,43 @@
-import { API_KEY_PERMISSIONS } from './api-key-permissions.js';
+import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
+
+export function componentBodyLimit(permission) {
+  if (permission === 'instance.settings.request') return SETTINGS_REQUEST_BODY_LIMIT;
+  if (permission === 'memory.write') return 2 * 1024 * 1024 + 65536;
+  if (permission === 'schedules.write') return 65536;
+  if (permission === 'instance.settings' || permission === 'groups.settings') return 16384;
+  return 4096;
+}
+
+export function unrestrictedActions(grants) {
+  return grants.filter(({ action, scope }) => {
+    const entry = Object.hasOwn(DASHBOARD_PERMISSIONS, action) && DASHBOARD_PERMISSIONS[action];
+    return entry && (entry.scoped ? scope?.channel === '*' : !scope);
+  }).map(g => g.action);
+}
+
+// Preserve existing projections for instance data, metrics and the legacy event stream.
+export function fullComponentGrant(method, url, grants) {
+  const [pathname, query] = url.split(/\?(.*)/s, 2);
+  const action = routePermission(method, pathname, new URLSearchParams(query));
+  const full = unrestrictedActions(grants);
+  if (Array.isArray(action)) {
+    if (!full.some(p => action.includes(p) || p === 'groups.read') ||
+        !full.some(p => !['instance.read', 'groups.counts', 'usage.read', 'instance.accounts', 'instance.settings.request'].includes(p))) return null;
+    return grants.find(g => action.includes(g.action)) ?? grants.find(g => g.action === 'groups.read' && g.scope?.channel === '*');
+  }
+  if (action === 'groups.counts' && !full.includes(action)) {
+    return grants.find(g => g.action === 'groups.read' && g.scope?.channel === '*');
+  }
+  if (!full.includes(action) || ['instance.read', 'groups.counts', 'usage.read'].includes(action)) return null;
+  return grants.find(g => g.action === action && (!g.scope || g.scope.channel === '*'));
+}
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const GROUP = '[^/]+';
 export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.counts']);
 export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin', action: 'groups.counts' });
 export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
+export const SETTINGS_REQUEST_BODY_LIMIT = 4096;
 
 /**
  * Which permission a custom key needs for each request: [methods, path pattern, permission]. HEAD and OPTIONS are
@@ -14,6 +47,8 @@ export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(r
  */
 export const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/instance$/, 'instance.read', 'instance'],
+  [['POST'], /^\/api\/instance\/settings\/requests$/, 'instance.settings.request', 'settingsRequestCreate'],
+  [['GET'], /^\/api\/instance\/settings\/requests\/([^/]+)$/, 'instance.settings.request', 'settingsRequestStatus'],
   [['GET'], /^\/api\/instance\/resources$/, 'instance.read', 'resources'],
   [['GET'], /^\/api\/instance\/(?:runtime-options|core-update|avatar)$/, 'instance.read'],
   [['GET'], /^\/api\/health$/, 'instance.read', 'health'],
@@ -60,7 +95,7 @@ export const ROUTE_PERMISSIONS = [
 
 for (const [, , required] of ROUTE_PERMISSIONS) {
   for (const permission of [required].flat()) {
-    if (!API_KEY_PERMISSIONS.includes(permission)) throw new Error(`Unknown API key permission in route table: ${permission}`);
+    if (!Object.hasOwn(DASHBOARD_PERMISSIONS, permission)) throw new Error(`Unknown Dashboard permission in route table: ${permission}`);
   }
 }
 
@@ -74,7 +109,9 @@ export function routePermission(method, pathname, searchParams = null) {
   const lookup = READ_METHODS.has(method) ? 'GET' : method;
   if (pathname === '/api/stream' && lookup === 'GET' && searchParams?.has('chat')) return 'conversations.read';
   for (const [methods, pattern, permission] of ROUTE_PERMISSIONS) {
-    if (methods.includes(lookup) && pattern.test(pathname)) return permission;
+    if (methods.includes(lookup) && pattern.test(pathname)) {
+      return DASHBOARD_PERMISSIONS[permission]?.componentOnly ? null : permission;
+    }
   }
   return null;
 }

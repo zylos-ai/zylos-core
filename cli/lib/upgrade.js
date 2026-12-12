@@ -1,3 +1,4 @@
+import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
  * Core upgrade logic for components.
@@ -25,6 +26,7 @@ import { fetchLatestTag, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
+import { readCaddySandboxProfile } from './sandbox/profile.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { resolvePm2Home } from './pm2-logrotate.js';
@@ -406,9 +408,9 @@ function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}
 
 function stopPm2Service(serviceName, execFile = execFileSync) {
   try {
-    execFile('pm2', ['stop', serviceName], { stdio: 'pipe' });
+    execFile(toolPath('pm2'), ['stop', serviceName], { stdio: 'pipe' });
   } catch {
-    const output = execFile('pm2', ['jlist'], { encoding: 'utf8' });
+    const output = execFile(toolPath('pm2'), ['jlist'], { encoding: 'utf8' });
     const services = JSON.parse(output);
     if (services.some(service => service.name === serviceName && service.pm2_env?.status !== 'stopped')) {
       throw new Error(`Could not verify PM2 service is stopped: ${serviceName}`);
@@ -429,7 +431,7 @@ function readSavedProcessList(file) {
 
 function runPm2Save(args = ['save']) {
   try {
-    execFileSync('pm2', args, { stdio: 'pipe' });
+    execFileSync(toolPath('pm2'), args, { stdio: 'pipe' });
   } catch (err) {
     const detail = String(err.stderr ?? '').split('\n').find(line => line.trim()) || err.message.split('\n')[0];
     throw new Error(`pm2 ${args.join(' ')} failed: ${detail.trim()}`);
@@ -465,12 +467,12 @@ function startComponentService(ctx, service, deps = {}) {
     if (!exists(script)) throw new Error('Component service entry not found');
     deletePm2Process(serviceName);
     const execFile = deps.execFileSync ?? execFileSync;
-    execFile('pm2', ['start', script, '--name', serviceName], {
+    execFile(toolPath('pm2'), ['start', script, '--name', serviceName], {
       stdio: 'pipe', env: hostComponentPm2Environment(ctx.component), cwd: ctx.skillDir,
     });
   } else {
     // Older service declarations lack an entry and rely on a saved PM2 definition.
-    exec(`pm2 restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
+    exec(`${shellTool('pm2')} restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
   }
 }
 
@@ -527,7 +529,7 @@ export function step1_stopService(ctx, deps = {}) {
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
   try {
-    const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+    const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
     const processes = JSON.parse(output);
     const service = processes.find(p => p.name === serviceName);
 
@@ -639,7 +641,7 @@ function step4_npmInstall(ctx) {
     // npm lifecycle scripts for an assigned component.
     const args = ['install', '--omit=dev'];
     if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
-    execFileSync('npm', args, {
+    execFileSync(toolPath('npm'), args, {
       cwd: ctx.skillDir,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -689,12 +691,13 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: 'SKILL.md metadata unavailable', duration: Date.now() - startTime };
     }
     const httpRoutes = parsed?.frontmatter?.http_routes;
-    if (httpRoutes != null && !Array.isArray(httpRoutes)) {
+    const profile = (deps.readCaddySandboxProfile || readCaddySandboxProfile)(ZYLOS_DIR, ctx.component);
+    if (!profile?.enabled && httpRoutes != null && !Array.isArray(httpRoutes)) {
       const notice = `Could not reconcile Caddy routes for ${ctx.component}: http_routes must be an array.`;
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: 'invalid http_routes', notice, caddy: { action: 'skipped', notice }, duration: Date.now() - startTime };
     }
 
-    if (!httpRoutes || httpRoutes.length === 0) {
+    if (!profile?.enabled && (!httpRoutes || httpRoutes.length === 0)) {
       const inspection = (deps.checkCaddyRouteMarkers || checkCaddyRouteMarkers)(ctx.component);
       if (inspection.readError) {
         const notice = `Could not inspect Caddyfile (${inspection.readError}); remove any old managed routes for ${ctx.component} manually.`;
@@ -724,7 +727,8 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: removed.error, caddy: { ...removed, action: 'skipped', notice }, notice, duration: Date.now() - startTime };
     }
 
-    const result = (deps.applyCaddyRoutes || applyCaddyRoutes)(ctx.component, httpRoutes);
+    const apply = deps.applyCaddyRoutes || applyCaddyRoutes;
+    const result = profile?.enabled ? apply(ctx.component, httpRoutes, { profile }) : apply(ctx.component, httpRoutes);
     if (result.success) {
       return { step: 6, name: 'caddy_routes', status: 'done', message: result.action, caddy: result, notice: result.notice, duration: Date.now() - startTime };
     }
@@ -928,7 +932,7 @@ export function rollback(ctx, deps = {}) {
       try {
         const args = ['install', '--omit=dev'];
         if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
-        execFileSync('npm', args, {
+        execFileSync(toolPath('npm'), args, {
           cwd: ctx.skillDir,
           stdio: ['pipe', 'pipe', 'pipe'],
         });

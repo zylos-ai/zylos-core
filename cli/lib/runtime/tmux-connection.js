@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import { spawn } from 'node:child_process';
 import { tmuxClientArgs, tmuxClientEnvironment } from './tmux-client-args.js';
 import { tmuxError, validateTmuxArgv as validateArgv, noServer, TMUX_COMMAND as C,
@@ -6,7 +7,7 @@ import { tmuxError, validateTmuxArgv as validateArgv, noServer, TMUX_COMMAND as 
 export { tmuxError } from './tmux-protocol.js';
 
 /** One ordinary client; timeout/cancellation waits for its exit and releases pipes. */
-export function runTmuxCommand(argv, { socketPath, socketName, binary = 'tmux', configFile,
+export function runTmuxCommand(argv, { socketPath, socketName, binary = toolPath('tmux'), configFile,
   timeoutMs = 3000, noServerStart = true, signal } = {}) {
   validateArgv(argv);
   const args = [...tmuxClientArgs({ socketPath, socketName }), ...(noServerStart ? ['-N'] : []),

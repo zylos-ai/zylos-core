@@ -1,0 +1,6 @@
+# country codes	coordinates	zone name	comments
+DE,DK,NL,NO,SE,SJ	+5230+01322	Europe/Berlin	most of Germany
+CN	+3114+12128	Asia/Shanghai	Beijing Time
+SG,MY	+0117+10351	Asia/Singapore
+MY,BN	+0133+11020	Asia/Kuching
+ZZ	+0000+00000	Etc/Future_City

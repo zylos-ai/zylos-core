@@ -1,10 +1,14 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
+import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
  */
 
-import { requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { reloadSandboxGateway, requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { readCaddySandboxProfile } from '../lib/sandbox/profile.js';
+import { authorizeHostUpgrade } from '../lib/sandbox/host-upgrade-request.js';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -689,16 +693,23 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
  *
  * Returns the result for single and batch callers to render or aggregate.
  */
-async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false }) {
+export function runAutomaticHostUpgrade(component) {
+  return handleUpgradeFlow(component, { jsonOutput: true, skipConfirm: true, skipEval: true, automaticHost: true });
+}
+
+async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false }) {
   const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
   if (!skipConfirm && !process.stdin.isTTY) {
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
     return { ...failure('confirmation_required', message), requiresConfirmation: true };
   }
-  try { assertComponentAdmission(ZYLOS_DIR, component); }
+  try {
+    if (automaticHost) authorizeHostUpgrade(component);
+    else assertComponentAdmission(ZYLOS_DIR, component);
+  }
   catch (error) { return failure(error.code, error.message); }
 
-  if (componentSandboxSelected(ZYLOS_DIR, component)) {
+  if (!automaticHost && componentSandboxSelected(ZYLOS_DIR, component)) {
     if (!skipConfirm && !await promptYesNo('Proceed with sandbox upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout)) {
       if (!jsonOutput) console.log('Upgrade cancelled.');
       return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
@@ -717,7 +728,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
   let tempDir = null;
 
   const lockResult = acquireLock(component);
-  if (!lockResult.success) return failure(lockResult.error, lockResult.error);
+  if (!lockResult.success) {
+    if (automaticHost) return failure(lockResult.code ?? 'UPGRADE_LOCK_FAILED', lockResult.error);
+    return failure(lockResult.error, lockResult.error);
+  }
 
   try {
     const check = await checkForUpdates(component, { beta, branch, localPath, gitUrl, batch });
@@ -747,6 +761,11 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       dlResult = { success: false, error: err.message };
     }
     if (!dlResult.success) {
+      if (automaticHost) {
+        return reportComponentFailure('upgrade', component, {
+          error: dlResult.errorCode ?? 'download_failed', current: check.current, latest: check.latest,
+        }, jsonOutput);
+      }
       if (check.source) return failure('download_failed', dlResult.error);
       const message = formatComponentSourceError(dlResult.error, dlResult.errorCode);
       const diagnostic = dlResult.errorCode ? { error: dlResult.errorCode, message } : { error: message };
@@ -832,6 +851,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     try {
       const checkAdmission = () => {
+        if (automaticHost) {
+          authorizeHostUpgrade(component);
+          return;
+        }
         assertComponentAdmission(ZYLOS_DIR, component);
         if (componentSandboxSelected(ZYLOS_DIR, component)) {
           throw Object.assign(new Error('Sandbox profile changed. Retry the upgrade.'), { code: 'SANDBOX_PROFILE_CHANGED' });
@@ -839,7 +862,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       };
       if (process.platform === 'linux' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(component)) withComponentAdmission(ZYLOS_DIR, component, checkAdmission);
       else checkAdmission();
-    } catch (error) { return failure(error.code, error.message); }
+    } catch (error) {
+      const rejected = failure(error.code, error.message);
+      return automaticHost ? { ...rejected, latest: check.latest } : rejected;
+    }
 
     // Execute the shared upgrade pipeline and show progress in real time.
     const result = runUpgrade(component, {
@@ -893,6 +919,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     if (jsonOutput) {
       return {
         ...result,
+        ...(automaticHost && !result.success ? { latest: check.latest } : {}),
         ...(changelog ? { changelog } : {}),
         ...(evalResult ? { evaluation: evalResult } : {}),
         reply: formatC4Reply('upgrade', { component, ...result, changelog }),
@@ -1637,15 +1664,20 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
 
   const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
   const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
+  let reloadPublicWeb = false;
   const remove = () => {
     assertComponentAdmission(ZYLOS_DIR, target);
     const current = loadComponents();
     const comp = current[target];
     if (!comp) return;
+    reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled === true;
+    if (resetUninstalledProfile(ZYLOS_DIR, target)) {
+      steps.push({ action: 'Component profile reset', success: true });
+    }
     // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
     try {
-      try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
-      execFileSync('pm2', ['delete', serviceName], { stdio: 'pipe' });
+      try { execFileSync(toolPath('pm2'), ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
+      execFileSync(toolPath('pm2'), ['delete', serviceName], { stdio: 'pipe' });
       steps.push({ action: 'PM2 service removed', success: true });
       if (!jsonOutput) console.log(`  ${success(`PM2 service "${serviceName}" removed`)}`);
     } catch {
@@ -1720,6 +1752,13 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     remove();
   }
 
+  if (reloadPublicWeb) {
+    const result = await reloadSandboxGateway(ZYLOS_DIR, 'component:' + target);
+    if (result.status !== 200 && result.reason !== 'GATEWAY_UNREACHABLE') {
+      steps.push({ action: 'Sandbox web routes reload failed', success: false, error: result.reason });
+      if (!jsonOutput) console.warn('Could not reload sandbox web routes after uninstall.');
+    }
+  }
   try { await stopSandboxGatewayIfIdle(ZYLOS_DIR); }
   catch { console.error('Could not reclaim the idle sandbox gateway'); }
 
@@ -1774,7 +1813,7 @@ export async function infoComponent(args) {
   // PM2 status
   let pm2Status = null;
   try {
-    const pm2Json = execFileSync('pm2', ['jlist'], { encoding: 'utf8' });
+    const pm2Json = execFileSync(toolPath('pm2'), ['jlist'], { encoding: 'utf8' });
     const processes = JSON.parse(pm2Json);
     const proc = processes.find(p => p.name === serviceName);
     if (proc) {
