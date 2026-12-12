@@ -4,8 +4,7 @@ import { resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
-import { readC4Envelope } from '../../../skills/comm-bridge/scripts/c4-content-schema.js';
-import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
+import { componentNotice } from '../../../skills/comm-bridge/scripts/component-notice.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
 // Sandboxed controls may ask for acknowledgment, with a deadline of at most one hour.
@@ -89,17 +88,13 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
   ]);
   if (notifyOwner) {
     routes.set('/c4/owner-notice', async ({ component, data, admit }) => {
-      const text = typeof data.text === 'string' ? data.text.trim() : '';
-      if (!text || Object.keys(data).length !== 1 || text.includes('\0') || readC4Envelope(text).kind !== 'text') {
+      const message = componentNotice(component, data.text);
+      if (!message || Object.keys(data).length !== 1) {
         throw rpcError(400, 'INVALID_ARGS');
       }
       await admit({ source: 'ownerNotice', key: 'owner-notice' }, 'c4.owner-notice');
-      const source = renderProgramNotice({
-        zh: `组件通知（来源：${component}）`,
-        en: `Component notice from ${component}`,
-      }, { legacy: ['en'] });
       return async ({ signal }) => {
-        if (!await notifyOwner(`${source}\n${text}`, { signal, timeout: 15000 })) {
+        if (!await notifyOwner(message, { signal, timeout: 15000 })) {
           throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
         }
       };
