@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile, readlink } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { promisify } from 'node:util';
+import { toolPath } from '../../../comm-bridge/scripts/tool-paths.js';
 import { processStartTime } from './sandbox/files.js';
 import { peerPlatform } from './peer-platform.js';
 
@@ -119,7 +120,8 @@ export function createHostPeerCheck({ run = runTool, now = () => performance.now
     if (!pending && time - (refreshed.get(name) ?? -Infinity) < 5000) return;
     const initial = processes === undefined;
     if (!pending) {
-      pending = run('pm2', ['jlist'], 3000)
+      pending = Promise.resolve()
+        .then(() => run(toolPath('pm2'), ['jlist'], 3000))
         .then(output => componentProcesses(JSON.parse(output)))
         .catch(() => null)
         .then(value => { processes = value; pending = null; });
