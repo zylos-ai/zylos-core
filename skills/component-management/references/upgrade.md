@@ -38,6 +38,9 @@ In CLI mode (`zylos upgrade`), conflicts are reported with backup paths. The use
 
 ## Session Mode — Component Upgrade
 
+For requests to change the automatic upgrade setting, follow
+[Automatic Upgrades](../SKILL.md#automatic-upgrades).
+
 When user asks to upgrade a component:
 
 **If component is not installed, inform user and suggest using add instead.**
@@ -254,6 +257,9 @@ Deploy templates according to the decisions made in Step 2:
 4. Read `warnings` in the result JSON. After the upgrade completes, carry out every entry starting with `Agent action required:`, then report what you did and the result. Each `serviceWarnings` entry names a service that is not online after the upgrade (for example one that had exited on an older database): restart it with `pm2 restart <name>`, confirm it is online, and report it.
 
 ## C4 Mode — Component Upgrade
+
+For requests to change the automatic upgrade setting, follow
+[Automatic Upgrades](../SKILL.md#automatic-upgrades).
 
 **Upgrades ALWAYS use two-step confirmation. NEVER skip step 1 and go directly to step 2.**
 **Even if the user says "帮我升级", "please upgrade", or any variation — always do step 1 first.**

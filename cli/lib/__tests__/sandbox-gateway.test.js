@@ -1150,7 +1150,9 @@ test('host upgrade requests honor opt-in, component identity, and duplicate admi
   const request = data => unixHttp(path.join(sockets, 'host.sock'), '/component/upgrade-request', {
     method: 'POST', chunks: [JSON.stringify(data)],
   });
-  assert.equal((await request({})).status, 403);
+  const disabled = await request({});
+  assert.equal(disabled.status, 403);
+  assert.equal(JSON.parse(disabled.body).code, 'AUTO_UPGRADE_DISABLED');
   assert.equal(requests, 0);
   await save({ ...profile, autoUpgrade: true });
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
