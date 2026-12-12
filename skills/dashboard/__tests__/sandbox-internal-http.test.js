@@ -166,7 +166,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(status, 403, route);
     assert.equal(body.error.code, code, route);
   };
-  const streamEvents = async (route, headers, initialCount, onInitial) => {
+  const streamEvents = async (route, headers, initialCount, onInitial, isLastEvent) => {
     const res = await open(route, headers);
     streams.push(res);
     assert.equal(res.statusCode, 200, route);
@@ -188,7 +188,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         const data = JSON.parse(/^data: (.*)$/m.exec(frame)[1]);
         events.push({ name, data });
         if (events.length === initialCount) onInitial();
-        if (name === 'instance' && data.agent?.name === 'Updated fixture') reached();
+        if (isLastEvent(name, data)) reached();
       }
     });
     try {
@@ -210,14 +210,14 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   await t.test('TCP requests with forged sandbox headers still need a session', async () => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     const res = await fetch(origin + '/api/instance', { signal: AbortSignal.timeout(3000), headers: trusted(
-      'instance.read,groups.read,usage.read,schedules.read,stream.read') });
+      'instance.read,groups.read,usage.read,schedules.read') });
     assert.equal(res.status, 401);
     await res.arrayBuffer();
   });
 
   // The route table itself is covered by internal-channel.test.js; the chat refusal lives in the server's stream handler.
   await t.test('the stream handler refuses chat subscriptions', async () => {
-    await refusedWith('/api/stream?chat=1', trusted('instance.read,stream.read'), 'API_NOT_ALLOWED');
+    await refusedWith('/api/stream?chat=1', trusted('instance.read'), 'API_NOT_ALLOWED');
   });
 
   await t.test('instance reads return only the whitelisted view', async () => {
@@ -285,21 +285,28 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(body.running.states.working, 1);
     assert.equal(body.running.states.idle, 1);
     assert.deepEqual(body.pool, { used: 2, capacity: 4 });
+    const metric = { metric_name: 'fixture_usage', value: 7 };
     let initialClients = 0;
     const onInitial = () => {
-      if (++initialClients !== 2) return;
+      if (++initialClients !== 3) return;
       const updated = { ...snapshot, rows: [snapshot.rows[0], { ...snapshot.rows[1], working: { on: false } }] };
       hub.broadcast('groups', null, updated);
+      hub.broadcast('metric_update', metric);
+      hub.broadcast('history_changed', {});
       hub.broadcast('instance', { agent: { name: 'Updated fixture' } });
     };
-    const [instanceOnly, both] = await Promise.all([
-      streamEvents('/api/stream', trusted('instance.read,groups.read,stream.read'), 1, onInitial),
-      streamEvents('/api/stream', trusted('instance.read,groups.counts,stream.read'), 2, onInitial),
+    const updatedInstance = (name, data) => name === 'instance' && data.agent?.name === 'Updated fixture';
+    const [instanceOnly, withUsage, countsOnly] = await Promise.all([
+      streamEvents('/api/stream', trusted('instance.read,groups.read'), 1, onInitial, updatedInstance),
+      streamEvents('/api/stream', trusted('instance.read,groups.counts,usage.read'), 2, onInitial, updatedInstance),
+      streamEvents('/api/stream', trusted('groups.counts'), 1, onInitial, name => name === 'history_changed'),
     ]);
     assert.deepEqual(names(instanceOnly), ['instance']);
-    assert.deepEqual(names(both), ['groups', 'instance']);
-    for (const event of [...instanceOnly, ...both].filter(event => event.name === 'instance')) assertInstanceView(event.data);
-    const groupEvents = both.filter(event => event.name === 'groups').map(event => event.data);
+    assert.deepEqual(names(withUsage), ['groups', 'history_changed', 'instance', 'metric_update']);
+    assert.deepEqual(names(countsOnly), ['groups', 'history_changed']);
+    assert.deepEqual(withUsage.find(event => event.name === 'metric_update')?.data, metric);
+    for (const event of [...instanceOnly, ...withUsage].filter(event => event.name === 'instance')) assertInstanceView(event.data);
+    const groupEvents = withUsage.filter(event => event.name === 'groups').map(event => event.data);
     assert.deepEqual(groupEvents[0], body);
     assert.deepEqual(groupEvents.at(-1), { ...body, running: { ...body.running,
       states: { ...body.running.states, idle: 2, working: 0 } } });
@@ -553,7 +560,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
 
     // S2: sandbox headers sent by the caller grant nothing on the host socket.
     const forged = await viaHost('/api/usage/summary', { 'X-Zylos-Component': 'telegram',
-      ...trusted('instance.read,groups.read,usage.read,schedules.read,stream.read') });
+      ...trusted('instance.read,groups.read,usage.read,schedules.read') });
     assert.equal(forged.status, 403);
     assert.equal(forged.body.error.code, 'API_NOT_ALLOWED');
 

@@ -19,9 +19,14 @@ function scopeCell(document, scope, t) {
     cell.append(element(document, 'span', t(scope === 'admin' ? 'fleet_manage.scope_admin' : 'fleet_manage.scope_read'), 'wb-scope-b' + (scope === 'admin' ? ' admin' : '')));
     return cell;
   }
+  const labels = customScopeLabels(scope, t);
+  if (!labels.length) {
+    cell.append(element(document, 'span', t('wb.settings.keys.scopeNone'), 'wb-scope-b custom'));
+    return cell;
+  }
   cell.append(element(document, 'span', t('wb.settings.keys.scopeCustom'), 'wb-scope-b custom'));
   const perms = element(document, 'div', customScopeSummary(scope, t), 'api-key-perm-summary');
-  perms.title = customScopeLabels(scope, t).join(t('wb.settings.keys.permSeparator'));
+  perms.title = labels.join(t('wb.settings.keys.permSeparator'));
   cell.append(perms);
   return cell;
 }

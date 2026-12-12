@@ -1,7 +1,7 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, STREAM_CARRIERS, deniedGrant, grantKey,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, deniedGrant, grantKey,
   isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
@@ -439,9 +439,6 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         const profile = structuredClone(base);
         profile.enabled = true;
         for (const item of picks) if (item.box.checked) item.apply(profile);
-        if (profile.dashboardApi.some(grant => grant.action === 'stream.read') && !profile.dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
-          profile.dashboardApi.unshift({ action: 'instance.read' });
-        }
         const saved = await saveProfile(profile);
         ok.removeAttribute('aria-busy');
         if (!saved.ok) {
@@ -544,8 +541,6 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
     wrap.append(node('div', t('wb.cs.sbx.field.dashboardApi'), 'cs-sbx-label'));
     const onHost = hostDefaults();
-    // The profile must carry the stream on its own (validateProfile): grants held only on the host do not count.
-    const carriesStream = () => draft.dashboardApi.some(grant => !grant.scope && STREAM_CARRIERS.includes(grant.action));
     if (onHost.length) wrap.append(node('p', t('wb.cs.sbx.hostDefault.note'), 'cs-sbx-note'));
     for (const tier of [1, 2]) {
       const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
@@ -578,13 +573,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
             draft.dashboardApi.push(entry.scoped ? { action: entry.action, scope: { channel: name } } : { action: entry.action });
           } else {
             draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== entry.action);
-            if (!carriesStream()) {
-              draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== 'stream.read');
-            }
           }
           renderSide();
         });
-        if (entry.action === 'stream.read' && !carriesStream() && !fixed) box.disabled = true;
         block.append(row);
       }
       wrap.append(block);

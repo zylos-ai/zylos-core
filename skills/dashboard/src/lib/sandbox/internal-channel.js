@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import {
-  DASHBOARD_API_ACTIONS, SANDBOX_GROUP_CONTROL_ROUTE, SANDBOX_ORIGIN_METRICS, STREAM_CARRIERS, validIdentifier,
-} from '../../../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_ACTIONS, dashboardApiAction, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
+import { componentRoute, ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_EVENT_PERMISSIONS } from '../../../public/js/wb/dashboard-routes.js';
 import { sendJson } from '../http.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
@@ -56,32 +55,11 @@ export function sandboxContext(headers) {
   return { source, component, channel: channel ?? null, actions: new Set(names.filter(name => KNOWN_ACTIONS.has(name))) };
 }
 
-/**
- * The only routes a sandboxed component can reach, each bound to the handler that serves it. A path matching no
- * row is refused, so API keys, the sandbox control plane, token exchange, conversations, group messages, component
- * lifecycle, Observer, Fleet and unlisted writes stay closed whatever a profile says. Order matters: fixed group paths
- * come before the group detail pattern. A `singleSession` row exists only while the instance is explicitly in
- * single-session mode; otherwise the request goes on to the next matching row, exactly as if the row were absent.
- */
+/** Component handlers required by the shared routing table. */
 export const SANDBOX_ROUTES = Object.freeze([
-  { path: /^\/api\/health$/, action: 'instance.read', handler: 'health' },
-  { path: /^\/api\/health\/ready$/, action: 'instance.read', handler: 'healthReady' },
-  { path: /^\/api\/instance$/, action: 'instance.read', handler: 'instance' },
-  { path: /^\/api\/instance\/resources$/, action: 'instance.read', handler: 'resources' },
-  { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },
-  { path: /^\/api\/groups\/counts$/, action: 'groups.counts', handler: 'groupCounts' },
-  { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
-  { path: /^\/api\/groups\/origin$/, action: SANDBOX_ORIGIN_METRICS.action, singleSession: true, handler: 'originMetrics' },
-  { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
-  { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
-  { method: 'POST', path: SANDBOX_GROUP_CONTROL_ROUTE, action: 'groups.control', scoped: true, handler: 'groupControl' },
-  { path: /^\/api\/usage\/summary$/, action: 'usage.read', handler: 'usageSummary' },
-  { path: /^\/api\/usage\/series$/, action: 'usage.read', handler: 'usageSeries' },
-  { path: /^\/api\/schedules$/, action: 'schedules.read', scoped: true, handler: 'scheduleList' },
-  { path: /^\/api\/schedules\/([^/]+)$/, action: 'schedules.read', scoped: true, handler: 'schedule' },
-  { path: /^\/api\/schedules\/([^/]+)\/history$/, action: 'schedules.read', scoped: true, handler: 'scheduleHistory' },
-  { path: /^\/api\/stream$/, action: 'stream.read', carriers: STREAM_CARRIERS, handler: 'stream' },
-].map(route => Object.freeze(route)));
+  ...ROUTE_PERMISSIONS.flatMap(([, , , handler]) => handler ? [Object.freeze({ handler })] : []),
+  Object.freeze({ handler: 'originMetrics' }),
+]);
 
 /**
  * The instance fields a sandboxed component may read: one projection shared by GET /api/instance and every
@@ -144,20 +122,18 @@ export function refuse(res, code, message = 'The sandbox grant does not cover th
   sendJson(res, 403, { ok: false, error: { code, message } });
 }
 
-/** Which stream events a context receives: `instance` with instance.read, `groups` with groups.counts. */
+/** Which stream events a component receives under the permissions it holds. */
 export function streamEvents(context) {
-  return {
-    instance: context.actions.has('instance.read'),
-    groups: context.actions.has('groups.counts'),
-  };
+  return Object.fromEntries(Object.entries(STREAM_EVENT_PERMISSIONS)
+    .map(([event, permission]) => [event, context.actions.has(permission)]));
 }
 
 function routeTable(handlers) {
-  return SANDBOX_ROUTES.map(route => {
+  return new Map(SANDBOX_ROUTES.map(route => {
     const run = handlers[route.handler];
     if (typeof run !== 'function') throw new Error(`Missing sandbox route handler: ${route.handler}`);
-    return { ...route, run };
-  });
+    return [route.handler, run];
+  }));
 }
 
 // Credentials never reach a route handler on either socket. Returns the parsed URL, or null when it cannot be parsed.
@@ -171,38 +147,30 @@ function prepare(req, res) {
   return url;
 }
 
-// Whether the `singleSession` rows apply to this request. `singleSession()` is read only when such a row matches the
-// method and path; anything but `true` (a failure included) keeps the rows out.
-async function singleSessionFor(routes, req, url, singleSession) {
-  if (!url || !routes.some(entry => entry.singleSession && req.method === (entry.method ?? 'GET') && entry.path.test(url.pathname))) {
-    return false;
-  }
+async function singleSessionFor(req, url, singleSession) {
+  if (req.method !== 'GET' || url?.pathname !== SANDBOX_ORIGIN_METRICS.path) return false;
   return Promise.resolve().then(singleSession).then(value => value === true, () => false);
 }
 
-// Awaits nothing before `admitted`: a caller that checked something just before can rely on it still holding there.
+// Awaits nothing before admitted: a caller that checked something just before can rely on it still holding there.
 async function dispatch(routes, req, res, url, context, { single, admitted = () => {} }) {
-  if (!url) { refuse(res, 'API_NOT_REGISTERED'); return; }
-  let params = null;
-  const route = routes.find(entry => req.method === (entry.method ?? 'GET') && (!entry.singleSession || single)
-    && (params = entry.path.exec(url.pathname)));
+  const route = url && componentRoute(req.method, url.pathname, { single });
   if (!route) { refuse(res, 'API_NOT_REGISTERED'); return; }
-  res.apiWrite = route.method === 'POST';
-  if (!context.actions.has(route.action)) { refuse(res, 'API_NOT_ALLOWED'); return; }
-  if (route.scoped && context.channel === null) { refuse(res, 'SANDBOX_CHANNEL_REQUIRED', 'This request needs a channel scope'); return; }
-  if (route.carriers) {
-    const events = streamEvents(context);
-    if (!events.instance && !events.groups) { refuse(res, 'API_NOT_ALLOWED'); return; }
+  const { permission, handler, params } = route;
+  res.apiWrite = req.method === 'POST';
+  if (![permission].flat().some(name => context.actions.has(name))) { refuse(res, 'API_NOT_ALLOWED'); return; }
+  if (dashboardApiAction(permission)?.scoped && context.channel === null) {
+    refuse(res, 'SANDBOX_CHANNEL_REQUIRED', 'This request needs a channel scope'); return;
   }
   admitted(route);
-  await route.run({ req, res, url, params: params.slice(1), context });
+  await routes.get(handler)({ req, res, url, params, context });
 }
 
 /**
  * The request handler of the internal socket. `handlers` supplies one function per SANDBOX_ROUTES handler name;
  * each receives `{req,res,url,params,context}` only after its own route's grant was checked. `singleSession()`
- * says whether the instance is explicitly in single-session mode; it is read only for a request a `singleSession`
- * row matches, and anything but `true` (including a failure) keeps that row out.
+ * says whether the instance is explicitly in single-session mode. It is read only for the literal Origin metrics
+ * path, and only `true` enables the metrics view.
  */
 export function createSandboxInternalHandler(handlers, { singleSession = async () => false } = {}) {
   const routes = routeTable(handlers);
@@ -210,7 +178,7 @@ export function createSandboxInternalHandler(handlers, { singleSession = async (
     const url = prepare(req, res);
     const context = sandboxContext(req.headers);
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
-    await dispatch(routes, req, res, url, context, { single: await singleSessionFor(routes, req, url, singleSession) });
+    await dispatch(routes, req, res, url, context, { single: await singleSessionFor(req, url, singleSession) });
   };
 }
 
@@ -248,7 +216,7 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
     }
     // Read once, before admission: the gateway pre-checks and the route table see the same answer, and nothing is
     // awaited between the staleness check and `track` below.
-    const single = await singleSessionFor(routes, req, url, singleSession);
+    const single = await singleSessionFor(req, url, singleSession);
     let context;
     try {
       // Grants that changed while this request was being admitted are read again, so the route runs and is tracked
@@ -269,7 +237,7 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
     }
     // Nothing is awaited from the staleness check above to `track`: the grants checked are the grants tracked.
     await dispatch(routes, req, res, url, context, { single, admitted: route => track({ component: context.component,
-      res, action: route.action, events: route.carriers ? streamEvents(context) : null }) });
+      res, action: route.permission, events: route.handler === 'stream' ? streamEvents(context) : null }) });
   };
 }
 
@@ -279,9 +247,8 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
  * closes such connections when a profile changes; the host entry does the same.
  */
 export function hostGrantsLost(entry, actions) {
-  if (!actions.has(entry.action)) return true;
-  if (!entry.events) return false;
-  return (entry.events.instance && !actions.has('instance.read')) || (entry.events.groups && !actions.has('groups.counts'));
+  if (!entry.events) return !actions.has(entry.action);
+  return Object.entries(STREAM_EVENT_PERMISSIONS).some(([event, permission]) => entry.events[event] && !actions.has(permission));
 }
 
 function ownerOnlyDirectory(directory) {

@@ -5,7 +5,8 @@ import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../src/lib/store.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../src/lib/schema.js';
 import { generateApiKey, hashApiKey } from '../src/lib/auth.js';
-import { API_KEY_PERMISSIONS, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
+import { API_KEY_PERMISSIONS, isCustomScope, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
+import { customScopePermissions } from '../public/js/wb/api-key-permissions.js';
 import { notifyApiKeyComponent, resolveApiKeyComponent } from './api-key-component.js';
 
 const DATA_DIR = process.env.ZYLOS_DATA_DIR
@@ -172,7 +173,8 @@ if (command === 'generate') {
     for (const k of keys) {
       const status = k.revoked_at ? `revoked ${k.revoked_at}` : 'active';
       const lastUsed = k.last_used_at || 'never';
-      console.log(`  ${k.name}  scope=${k.scope}  status=${status}  last_used=${lastUsed}  created=${k.created_at}`);
+      const scope = isCustomScope(k.scope) ? customScopePermissions(k.scope).join(',') || '(no permissions)' : k.scope;
+      console.log(`  ${k.name}  scope=${scope}  status=${status}  last_used=${lastUsed}  created=${k.created_at}`);
     }
   }
 

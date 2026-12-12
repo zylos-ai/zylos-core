@@ -9,6 +9,8 @@ import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../src/lib/store.js';
 import { dashboardSchemaOwner as owner } from '../src/lib/schema-owner.js';
 import { apiKeysPage } from '../src/lib/api-key-list.js';
+import { apiKeyRequestDecision } from '../src/lib/api-key-scope.js';
+import { AuthGate, exchangeApiKeyForToken, generateApiKey, hashApiKey } from '../src/lib/auth.js';
 import { ENFORCE_COMPONENT_KEY_REFUSAL, notifyApiKeyComponent, resolveApiKeyComponent } from '../scripts/api-key-component.js';
 
 test('the three key mutations resolve host identities and can be disabled together', async () => {
@@ -48,7 +50,7 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   const db = new Database(file);
   owner.migrate(db);
   db.exec(`ALTER TABLE api_keys DROP COLUMN last_component;
-    DELETE FROM schema_migrations WHERE version = 33;
+    DELETE FROM schema_migrations WHERE version >= 33;
     INSERT INTO api_keys(name, key_hash, scope) VALUES ('old', 'old-hash', 'read');`);
   const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
   const incompatible = spawnSync(process.execPath, [cli, 'list'], {
@@ -73,6 +75,42 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   assert.equal(items.find(key => key.name === 'reader').last_component, 'openmax');
   assert.equal(items.find(key => key.name === 'old').last_component, null);
   assert.ok(items.every(key => !Object.hasOwn(key, 'key_hash')));
+});
+
+test('legacy custom keys retain stored scopes and expose only effective permissions', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-key-scope-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'dashboard.db');
+  const store = new Store(file);
+  t.after(() => store.close());
+  const writerKey = generateApiKey();
+  const mixedKey = generateApiKey();
+  const mixedScope = 'conversations.write,groups.read';
+  store.insertApiKey({ name: 'writer', keyHash: hashApiKey(writerKey), scope: 'conversations.write' });
+  const { lastInsertRowid } = store.insertApiKey({ name: 'mixed', keyHash: hashApiKey(mixedKey), scope: mixedScope });
+  store.insertApiSession({ tokenHash: 'old-token', apiKeyId: lastInsertRowid, scope: mixedScope, createdAt: 1, expiresAt: 2 });
+  const auth = new AuthGate({ auth: { password: 'fixture' } }, store);
+  t.after(() => clearInterval(auth._cleanupTimer));
+  assert.equal(exchangeApiKeyForToken(writerKey), null);
+  assert.equal(exchangeApiKeyForToken(mixedKey)?.scope, mixedScope);
+  const session = store.getApiSession('old-token');
+  assert.equal(session.key_scope, mixedScope);
+  assert.equal(apiKeyRequestDecision(session.key_scope, 'GET', '/api/groups/counts').allowed, true);
+  assert.deepEqual(apiKeyRequestDecision(session.key_scope, 'POST', '/api/conversations/drafts'),
+    { allowed: false, required: 'admin' });
+  assert.equal(store.getApiKeyByName('writer').scope, 'conversations.write');
+  const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    env: { ...process.env, ZYLOS_DATA_DIR: directory }, encoding: 'utf8', timeout: 5000,
+  });
+  const listed = run('list');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /writer\s+scope=\(no permissions\)/);
+  assert.match(listed.stdout, /mixed\s+scope=groups\.read\s/);
+  const refused = run('set-scope', 'mixed', 'conversations.write');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /scope/i);
+  assert.equal(store.getApiKeyByName('mixed').scope, mixedScope);
 });
 
 test('api-key CLI records each component mutation and sends an owner notice', t => {

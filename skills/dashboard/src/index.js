@@ -110,7 +110,7 @@ import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js'
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
-import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scope.js';
+import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
@@ -1036,6 +1036,7 @@ function sandboxInternalHandlers() {
         if (eventType === 'groups' && events.groups && source) {
           return groupCounts(source, { allowUnreadable: true });
         }
+        if (eventType === 'history_changed' || eventType === 'metric_update') return events[eventType] ? data : undefined;
         return undefined;
       };
       if (res.destroyed) return;
@@ -1245,13 +1246,21 @@ async function handleApi(req, res, pathname, url, history) {
     const initialInstance = buildInstancePayload();
     const apiToken = req._apiToken;
     // Re-checked on every push: a revoked key or one whose scope no longer covers this stream is disconnected.
+    let scope;
     const validator = apiToken ? () => {
       const context = validateApiSession(apiToken);
-      return !!context && apiKeyRequestDecision(context.scope, 'GET', '/api/stream').allowed;
+      scope = context?.scope;
+      return !!context && apiKeyRequestDecision(scope, 'GET', '/api/stream').allowed;
     } : null;
-    sse.addClient(res, validator);
-    res.write(`event: instance\ndata: ${JSON.stringify(projectEventTimestamps('instance', initialInstance))}\n\n`);
-    res.write(`event: groups\ndata: ${JSON.stringify(projectEventTimestamps('groups', initialCounts))}\n\n`);
+    if (validator && !validator()) { sendJson(res, 403, { error: 'insufficient_scope' }); return true; }
+    const project = apiToken ? (eventType, data) => projectApiKeyStreamEvent(scope, eventType, data) : undefined;
+    sse.addClient(res, validator, { project });
+    for (const [eventType, data] of [['instance', initialInstance], ['groups', initialCounts]]) {
+      const projected = project ? project(eventType, data) : data;
+      if (projected !== undefined) {
+        res.write(`event: ${eventType}\ndata: ${JSON.stringify(projectEventTimestamps(eventType, projected))}\n\n`);
+      }
+    }
     return true;
   }
 

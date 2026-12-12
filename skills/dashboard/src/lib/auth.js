@@ -1,4 +1,5 @@
 import { apiKeyRequestDecision, hasPermission, insufficientScopeBody } from './api-key-scope.js';
+import { customScopePermissions } from '../../public/js/wb/api-key-permissions.js';
 import { isRetiredApiPath } from './api-routes.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -348,7 +349,7 @@ export function exchangeApiKeyForToken(apiKey) {
   if (!_store || !apiKey) return null;
   const candidates = _store.listActiveApiKeys();
   const row = candidates.find(k => verifyPassword(apiKey, k.key_hash));
-  if (!row) return null;
+  if (!row || (row.scope !== 'read' && row.scope !== 'admin' && !customScopePermissions(row.scope).length)) return null;
   _store.touchApiKey(row.id);
   const token = generateSessionToken();
   const now = Date.now();

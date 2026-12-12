@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
 
+### Changed
+- **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by permission. A custom key with only `instance.read` no longer receives session count events. Add `groups.counts` for count updates, `fleet.read` for Fleet updates, and `usage.read` for usage updates. Dashboard conversation writes require a browser administrator session or an admin API key. Dashboard ignores the retired `conversations.write` in saved custom scopes. Keys with no recognized permissions appear as “No permissions”. Component streams open with `instance.read` or `groups.counts`.
+
 ## [1.1.0-beta.5] - 2026-12-09
 
 ### Fixed

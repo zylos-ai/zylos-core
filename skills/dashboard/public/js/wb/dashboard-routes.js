@@ -1,0 +1,107 @@
+import { API_KEY_PERMISSIONS } from './api-key-permissions.js';
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const GROUP = '[^/]+';
+export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.counts']);
+export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin', action: 'groups.counts' });
+export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
+
+/**
+ * Which permission a custom key needs for each request: [methods, path pattern, permission]. HEAD and OPTIONS are
+ * looked up as GET. A request that matches no row is refused to every custom key, so a new route stays closed to
+ * them until it is added here. API key management, the remote-access switch, Fleet machine registration, session
+ * hosts, deletion and the /fleet/<name>/ proxy are deliberately absent.
+ */
+export const ROUTE_PERMISSIONS = [
+  [['GET'], /^\/api\/instance$/, 'instance.read', 'instance'],
+  [['GET'], /^\/api\/instance\/resources$/, 'instance.read', 'resources'],
+  [['GET'], /^\/api\/instance\/(?:runtime-options|core-update|avatar)$/, 'instance.read'],
+  [['GET'], /^\/api\/health$/, 'instance.read', 'health'],
+  [['GET'], /^\/api\/health\/ready$/, 'instance.read', 'healthReady'],
+  [['GET'], /^\/api\/settings\/(?:timezone|pricing|chat)$/, 'instance.read'],
+  [['PUT'], /^\/api\/instance\/(?:defaults|name)$/, 'instance.settings'],
+  [['PUT'], /^\/api\/settings\/(?:pricing|timezone)$/, 'instance.settings'],
+  [['POST'], /^\/api\/instance\/actions\/(?:recheck-runtime-cli|check-runtime-auth)$/, 'instance.settings'],
+  [['POST'], /^\/api\/instance\/actions\/(?:switch-mode|switch-runtime|upgrade-runtime)$/, 'instance.ops'],
+  [['POST'], /^\/api\/settings\/timezone\/actions\/restart-services$/, 'instance.ops'],
+  [['GET'], /^\/api\/groups$/, 'groups.read', 'groupList'],
+  [['GET'], /^\/api\/groups\/counts$/, 'groups.counts', 'groupCounts'],
+  [['GET'], /^\/api\/groups\/activity$/, 'groups.read', 'groupActivity'],
+  [['GET'], /^\/api\/groups\/([^/]+)$/, 'groups.read', 'group'],
+  [['GET'], /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, 'groups.read', 'groupPart'],
+  [['GET'], /^\/api\/groups\/[^/]+\/messages$/, 'groups.read'],
+  [['GET'], new RegExp(`^/api/groups/${GROUP}/restarts/${GROUP}$`), 'groups.read'],
+  [['POST'], SANDBOX_GROUP_CONTROL_ROUTE, 'groups.control', 'groupControl'],
+  [['POST'], /^\/api\/groups\/[^/]+\/actions\/start$/, 'groups.control'],
+  [['PUT'], new RegExp(`^/api/groups/${GROUP}/config$`), 'groups.settings'],
+  [['PUT', 'DELETE'], new RegExp(`^/api/groups/${GROUP}/name$`), 'groups.settings'],
+  [['POST'], /^\/api\/groups\/naming-prompt$/, 'groups.settings'],
+  [['GET'], /^\/api\/usage\/summary$/, 'usage.read', 'usageSummary'],
+  [['GET'], /^\/api\/usage\/series$/, 'usage.read', 'usageSeries'],
+  [['GET'], /^\/api\/usage\/pricing$/, 'usage.read'],
+  [['GET'], /^\/api\/memory\/(?:entries|backlog)$/, 'memory.list'],
+  [['GET'], /^\/api\/memory\/(?:file|git)$/, 'memory.read'],
+  [['PUT'], /^\/api\/memory\/file$/, 'memory.write'],
+  [['GET'], /^\/api\/schedules$/, 'schedules.read', 'scheduleList'],
+  [['GET'], /^\/api\/schedules\/([^/]+)$/, 'schedules.read', 'schedule'],
+  [['GET'], /^\/api\/schedules\/([^/]+)\/history$/, 'schedules.read', 'scheduleHistory'],
+  [['POST'], new RegExp(`^/api/schedules(?:/${GROUP}/actions/(?:pause|resume))?$`), 'schedules.write'],
+  [['PUT', 'DELETE'], new RegExp(`^/api/schedules/${GROUP}$`), 'schedules.write'],
+  // A draft's deletion preview (GET .../drafts/<id>/deletion) is a deletion route, not conversation data.
+  [['GET'], /^\/api\/conversations(?!\/drafts\/[^/]+\/deletion$)(?:\/.*)?$/, 'conversations.read'],
+  [['GET'], /^\/api\/stream$/, STREAM_CARRIERS, 'stream'],
+  [['GET'], /^\/api\/observer\/(?:status|history\/.+)$/, 'terminal.read'],
+  [['GET'], /^\/observer\/(?:frame|stream)$/, 'terminal.control'],
+  [['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], /^\/api\/observer\/leases(?:\/.*)?$/, 'terminal.control'],
+  [['POST'], /^\/api\/observer\/(?:agent-size|install|enable|disable)$/, 'terminal.control'],
+  [['DELETE'], /^\/api\/observer\/install$/, 'terminal.control'],
+  [['GET'], /^\/api\/fleet$/, 'fleet.read'],
+];
+
+for (const [, , required] of ROUTE_PERMISSIONS) {
+  for (const permission of [required].flat()) {
+    if (!API_KEY_PERMISSIONS.includes(permission)) throw new Error(`Unknown API key permission in route table: ${permission}`);
+  }
+}
+
+export function normalizePath(pathname) {
+  return String(pathname || '').replace(/\/{2,}/g, '/');
+}
+
+/** The permission a custom key needs, an array of alternatives, or null when no custom key may use the route. */
+export function routePermission(method, pathname, searchParams = null) {
+  pathname = normalizePath(pathname);
+  const lookup = READ_METHODS.has(method) ? 'GET' : method;
+  if (pathname === '/api/stream' && lookup === 'GET' && searchParams?.has('chat')) return 'conversations.read';
+  for (const [methods, pattern, permission] of ROUTE_PERMISSIONS) {
+    if (methods.includes(lookup) && pattern.test(pathname)) return permission;
+  }
+  return null;
+}
+
+/** Component routes use the shared permission, with a metrics-only exception for single-session Origin. */
+export function componentRoute(method, pathname, { single = false } = {}) {
+  for (const [methods, pattern, permission, handler] of ROUTE_PERMISSIONS) {
+    if (!methods.includes(method)) continue;
+    const params = pattern.exec(pathname);
+    if (!params) continue;
+    if (!handler) return null;
+    if (single && pathname === SANDBOX_ORIGIN_METRICS.path && method === 'GET') {
+      return { permission: SANDBOX_ORIGIN_METRICS.action, handler: 'originMetrics', params: [] };
+    }
+    return { permission, handler, params: params.slice(1) };
+  }
+  return null;
+}
+
+export const STREAM_EVENT_PERMISSIONS = Object.freeze({
+  instance: 'instance.read',
+  groups: 'groups.counts',
+  history_changed: 'groups.counts',
+  fleet: 'fleet.read',
+  metric_update: 'usage.read',
+});
+
+export function dashboardStreamEventAllowed(eventType, hasPermission) {
+  return Object.hasOwn(STREAM_EVENT_PERMISSIONS, eventType) && hasPermission(STREAM_EVENT_PERMISSIONS[eventType]);
+}

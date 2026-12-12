@@ -72,7 +72,7 @@ test('the schema refuses tier 3, unknown actions, missing scopes and malformed v
     { ...profile(), schemaVersion: 2 },
   ];
   for (const value of bad) assert.throws(() => validateProfile(value, { name: 'pages' }), /Invalid sandbox profile/, JSON.stringify(value));
-  const good = profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'pages' } }, { action: 'stream.read' }] });
+  const good = profile({ dashboardApi: [{ action: 'instance.read' }, { action: 'groups.read', scope: { channel: 'pages' } }] });
   assert.deepEqual(validateProfile(good, { name: 'pages' }), good);
 });
 

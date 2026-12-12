@@ -1,18 +1,38 @@
-// The permissions a custom API key can hold, grouped by the asset they cover. The server checks requests against
-// these names (src/lib/api-key-scope.js) and the settings page draws its checkboxes from the same list.
+// Dashboard permissions, grouped by the asset they cover. Component tiers also define the current profile limits.
 // Labels live in i18n under wb.settings.keys.perm.<name> and wb.settings.keys.permGroup.<group>.
-export const API_KEY_PERMISSION_GROUPS = Object.freeze([
-  { group: 'instance', permissions: ['instance.read', 'instance.settings', 'instance.ops'] },
-  { group: 'groups', permissions: ['groups.read', 'groups.control', 'groups.settings'] },
-  { group: 'usage', permissions: ['usage.read'] },
-  { group: 'memory', permissions: ['memory.list', 'memory.read', 'memory.write'] },
-  { group: 'schedules', permissions: ['schedules.read', 'schedules.write'] },
-  { group: 'conversations', permissions: ['conversations.read', 'conversations.write'] },
-  { group: 'terminal', permissions: ['terminal.read', 'terminal.control'] },
-  { group: 'fleet', permissions: ['fleet.read'] },
-].map(entry => Object.freeze({ ...entry, permissions: Object.freeze(entry.permissions) })));
+const standard = Object.freeze({ tier: 2, scoped: false, sensitive: false });
+const ownChannel = Object.freeze({ tier: 2, scoped: true, sensitive: true });
 
-export const API_KEY_PERMISSIONS = Object.freeze(API_KEY_PERMISSION_GROUPS.flatMap(entry => entry.permissions));
+// Never reuse the retired names conversations.write or stream.read: stored scopes may still contain them.
+export const DASHBOARD_PERMISSIONS = Object.freeze({
+  'instance.read': Object.freeze({ tier: 1, scoped: false, sensitive: false }),
+  'instance.settings': null,
+  'instance.ops': null,
+  'groups.counts': standard,
+  'groups.read': ownChannel,
+  'groups.control': ownChannel,
+  'groups.settings': null,
+  'usage.read': standard,
+  'memory.list': null,
+  'memory.read': null,
+  'memory.write': null,
+  'schedules.read': ownChannel,
+  'schedules.write': null,
+  'conversations.read': null,
+  'terminal.read': null,
+  'terminal.control': false, // Permanently unavailable to components.
+  'fleet.read': null,
+});
+
+export const API_KEY_PERMISSIONS = Object.freeze(Object.keys(DASHBOARD_PERMISSIONS));
+const groups = new Map();
+for (const permission of API_KEY_PERMISSIONS) {
+  const group = permission.split('.')[0];
+  if (!groups.has(group)) groups.set(group, []);
+  groups.get(group).push(permission);
+}
+export const API_KEY_PERMISSION_GROUPS = Object.freeze([...groups].map(([group, permissions]) =>
+  Object.freeze({ group, permissions: Object.freeze(permissions) })));
 
 const KNOWN = new Set(API_KEY_PERMISSIONS);
 
@@ -29,9 +49,7 @@ export function normalizeApiKeyScope(value) {
   return [...new Set(names)].sort().join(',');
 }
 
-/** The permission names of a stored custom scope; empty for "read", "admin" and unreadable values. */
+/** Recognized permissions in a stored custom scope. Presets are handled by callers. */
 export function customScopePermissions(scope) {
-  if (typeof scope !== 'string' || scope === 'read' || scope === 'admin') return [];
-  const names = scope.split(',');
-  return names.every(name => KNOWN.has(name)) ? names : [];
+  return typeof scope === 'string' ? scope.split(',').filter(name => KNOWN.has(name)) : [];
 }

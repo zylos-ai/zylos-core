@@ -5,7 +5,10 @@ import { Readable } from 'node:stream';
 import { AuthGate } from '../src/lib/auth.js';
 import { createApiKeyRoutes } from '../src/lib/api-key-routes.js';
 import { Store } from '../src/lib/store.js';
-import { API_KEY_PERMISSIONS, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
+import { API_KEY_PERMISSIONS, normalizeApiKeyScope, projectApiKeyStreamEvent } from '../src/lib/api-key-scope.js';
+import { SseHub } from '../src/lib/sse.js';
+import { EventEmitter } from 'node:events';
+import { DASHBOARD_PERMISSIONS } from '../public/js/wb/api-key-permissions.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -32,9 +35,19 @@ test('a custom scope is stored as its known permission names, deduplicated and s
   assert.equal(normalizeApiKeyScope(' groups.read, groups.control ,groups.read'), 'groups.control,groups.read');
   assert.equal(normalizeApiKeyScope('read'), 'read');
   assert.equal(normalizeApiKeyScope('admin'), 'admin');
-  for (const invalid of ['', ' ', 'groups.read,', 'groups.read,unknown', 'read,groups.read', 'admin,groups.read', null, ['groups.read']]) {
+  for (const retired of ['conversations.write', 'stream.read']) assert.equal(Object.hasOwn(DASHBOARD_PERMISSIONS, retired), false);
+  for (const invalid of ['', ' ', 'conversations.write', 'groups.read,', 'groups.read,unknown', 'read,groups.read', 'admin,groups.read', null, ['groups.read']]) {
     assert.equal(normalizeApiKeyScope(invalid), null, String(invalid));
   }
+});
+
+test('stored preset names in mixed scopes confer no preset privileges', async t => {
+  const { key, send } = gateWithKey(t, 'read,conversations.write');
+  assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
+  key.scope = 'admin,conversations.write,groups.read';
+  assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
+  assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
+  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'admin' });
 });
 
 test('a custom key reaches only the routes its permissions name', async t => {
@@ -44,6 +57,7 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'instance.settings': ['PUT', '/api/instance/defaults'],
     'instance.ops': ['POST', '/api/instance/actions/switch-runtime'],
     'groups.read': ['GET', '/api/groups/origin/messages'],
+    'groups.counts': ['GET', '/api/groups/counts'],
     'groups.control': ['POST', '/api/groups/origin/actions/restart'],
     'groups.settings': ['PUT', '/api/groups/origin/config'],
     'usage.read': ['HEAD', '/api/usage/series'],
@@ -53,7 +67,6 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'schedules.read': ['GET', '/api/schedules/task-1/history'],
     'schedules.write': ['DELETE', '/api/schedules/task-1'],
     'conversations.read': ['GET', '/api/stream?chat=1'],
-    'conversations.write': ['POST', '/api/conversations/g%3A6F/send'],
     'terminal.read': ['GET', '/api/observer/history/sessions'],
     'terminal.control': ['POST', '/api/observer/leases'],
     'fleet.read': ['GET', '/api/fleet'],
@@ -62,7 +75,7 @@ test('a custom key reaches only the routes its permissions name', async t => {
   const { key, send } = gateWithKey(t, 'groups.read');
   for (const permission of API_KEY_PERMISSIONS) {
     const [method, path] = routes[permission];
-    key.scope = permission === 'groups.read' ? 'groups.control' : 'groups.read';
+    key.scope = ['groups.read', 'groups.counts'].includes(permission) ? 'groups.control' : 'groups.read';
     assert.deepEqual(await send(method, path), { status: 403, required: permission }, `${method} ${path} without ${permission}`);
     key.scope = normalizeApiKeyScope(`${permission},groups.read`);
     assert.deepEqual(await send(method, path), { status: 'pass' }, `${method} ${path} with ${permission}`);
@@ -70,6 +83,10 @@ test('a custom key reaches only the routes its permissions name', async t => {
   // Even every permission at once opens nothing outside the table: key management, the remote switch, Fleet
   // registration, session hosts, deletion, the Fleet proxy and routes the table does not name.
   key.scope = API_KEY_PERMISSIONS.join(',');
+  for (const [method, route] of [['POST', '/api/conversations/example/send'],
+    ['PUT', '/api/conversations/example/read'], ['PATCH', '/api/conversations/example']]) {
+    assert.deepEqual(await send(method, route), { status: 403, required: 'admin' });
+  }
   for (const [method, path] of [['GET', '/api/keys'], ['PATCH', '/api/keys/reader'], ['PUT', '/api/settings/chat'],
     ['POST', '/api/fleet/agents'], ['GET', '/api/session-hosts'], ['GET', '/api/groups/g1/deletion-preview'],
     ['DELETE', '/api/groups/g1'], ['GET', '/api/conversations/drafts/d1/deletion'], ['GET', '/fleet/Remote/api/groups'],
@@ -77,6 +94,42 @@ test('a custom key reaches only the routes its permissions name', async t => {
     ['POST', '/api/schedules/task-1/actions/run-now']]) {
     assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `${method} ${path}`);
   }
+});
+
+test('group reads retain aggregate counts and either carrier admits the ordinary stream', async t => {
+  const { key, send } = gateWithKey(t, 'groups.read');
+  for (const scope of ['groups.read', 'groups.counts', 'instance.read']) {
+    key.scope = scope;
+    assert.deepEqual(await send('GET', '/api/stream'), { status: 'pass' });
+    assert.deepEqual(await send('GET', '/api/stream?chat=1'), { status: 403, required: 'conversations.read' });
+    if (scope !== 'instance.read') assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
+  }
+  key.scope = 'usage.read,fleet.read';
+  assert.deepEqual(await send('GET', '/api/stream'), { status: 403, required: 'instance.read' });
+});
+
+test('stream broadcasts respect custom scopes and preserve the two preset streams', t => {
+  const hub = new SseHub();
+  t.after(() => hub.closeAll());
+  const clients = new Map();
+  for (const scope of ['groups.counts', 'groups.read', 'instance.read', 'fleet.read,instance.read,usage.read', 'read', 'admin']) {
+    const res = new EventEmitter();
+    const received = [];
+    res.writeHead = () => {};
+    res.write = chunk => { received.push(chunk); return true; };
+    clients.set(scope, received);
+    hub.addClient(res, null, { project: (event, data) => projectApiKeyStreamEvent(scope, event, data) });
+  }
+  const all = ['instance', 'groups', 'fleet', 'metric_update', 'history_changed'];
+  for (const event of all) hub.broadcast(event, event === 'instance' ? { accounts: { retained: true } } : {});
+  const events = scope => clients.get(scope).flatMap(chunk => chunk.match(/event: (\w+)/)?.[1] ?? []);
+  assert.deepEqual(events('groups.counts'), ['groups', 'history_changed']);
+  assert.deepEqual(events('groups.read'), ['groups', 'history_changed']);
+  assert.deepEqual(events('instance.read'), ['instance']);
+  assert.match(clients.get('instance.read').join(''), /"accounts":\{"retained":true\}/);
+  assert.deepEqual(events('fleet.read,instance.read,usage.read'), ['instance', 'fleet', 'metric_update']);
+  assert.deepEqual(events('read'), all);
+  assert.deepEqual(events('admin'), all);
 });
 
 test('group start uses the group control scope and requires the API session in the Authorization header', async t => {
@@ -133,6 +186,19 @@ function keyRoutes(t) {
   };
   return { store, send };
 }
+
+test('editing a legacy key stores only valid permissions and refuses retired grants', async t => {
+  const { store, send } = keyRoutes(t);
+  const scope = 'conversations.write,groups.read';
+  store.insertApiKey({ name: 'legacy', keyHash: 'fixture-legacy', scope });
+  const edit = scope => send('cookie', 'PATCH', '/api/keys/legacy', { scope });
+  const refused = await edit(scope);
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.code, 'invalid_scope');
+  assert.equal(store.getApiKeyByName('legacy').scope, scope);
+  assert.equal((await edit('groups.read')).status, 200);
+  assert.equal(store.getApiKeyByName('legacy').scope, 'groups.read');
+});
 
 test('only a password session may mutate administrator keys', async t => {
   const { store, send } = keyRoutes(t);

@@ -11,7 +11,7 @@ test('registered Dashboard API requests map to their grant action', () => {
     'GET /api/groups/telegram/usage': 'groups.read',
     'GET /api/usage/summary': 'usage.read', 'GET /api/usage/series': 'usage.read',
     'GET /api/schedules': 'schedules.read', 'GET /api/schedules/42': 'schedules.read', 'GET /api/schedules/42/history': 'schedules.read',
-    'GET /api/stream': 'stream.read',
+    'GET /api/stream': 'instance.read',
     // Grantable only in single-session mode, where the metrics view is the route; multi-session refusals are not grantable.
     'GET /api/groups/origin': 'groups.counts', 'GET /api/groups/origin/usage': 'groups.read',
     'POST /api/groups/telegram%3Ateam/actions/restart': 'groups.control',
@@ -40,16 +40,12 @@ test('Dashboard accepts a public wildcard only as a profile rule', () => {
   }
 });
 
-test('aggregate counts can be the only carrier for a Dashboard stream', () => {
+test('legacy stream and terminal control permissions cannot be granted to components', () => {
   const profile = defaultProfile('pages');
-  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.counts' }];
-  assert.deepEqual(validateProfile(profile).dashboardApi, profile.dashboardApi);
-});
-
-test('channel-scoped group details cannot carry a Dashboard stream', () => {
-  const profile = defaultProfile('pages');
-  profile.dashboardApi = [{ action: 'stream.read' }, { action: 'groups.read', scope: { channel: 'pages' } }];
-  assert.throws(() => validateProfile(profile), { field: 'dashboardApi', code: 'stream_requires_read' });
+  for (const action of ['stream.read', 'terminal.control']) {
+    profile.dashboardApi = [{ action }];
+    assert.throws(() => validateProfile(profile), { field: 'dashboardApi[0].action', code: 'forbidden_dashboard_api' });
+  }
 });
 
 test('denied entries turn into a profile rule only where a grant rule exists', () => {

@@ -152,7 +152,7 @@ const approvalPreview = {
       { id: 'domain:example.org', kind: 'domain', value: 'example.org' },
       { id: 'route:/channel', kind: 'route', value: '/channel' },
       { id: 'dashboard:messages.read@channel', kind: 'dashboard', value: { action: 'messages.read', scope: { channel: name } } },
-      { id: 'dashboard:stream.read', kind: 'dashboard', value: { action: 'stream.read' } },
+      { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
     ],
   },
 };
@@ -177,7 +177,6 @@ test('a queued upgrade approval sends the agent a summary and skips the owner fa
     assert.ok(prompt.split('\n').some(line => line.startsWith('- ') && line.endsWith(`[${id}]`)), id);
   }
   assert.match(prompt, /messages\.read \(channel channel\)/);
-  assert.match(prompt, /must include instance\.read or groups\.counts to grant stream\.read/);
   assert.match(prompt, /--decline <id> once for every permission/);
   assert.match(prompt, /Never infer consent/);
   assert.match(prompt, /Declaration changes and hooks.*cannot be declined individually/);
@@ -194,25 +193,24 @@ const twoDashboardGrants = 'sandbox:\n' + scopedDashboard + '    - groups.counts
 const declineSchedule = ['dashboard:schedules.read@channel'];
 const approveRoute = '/admin/upgrade/approve';
 
-test('partial approval can be retried after declining the sole Dashboard read required by stream.read', async t => {
+test('partial approval accepts groups.counts after rejecting a decline for retired stream.read', async t => {
   const { jobs, status, effects } = fixture(t, {
-    after: 'sandbox:\n  dashboard_api: [stream.read, groups.counts]\n',
+    after: 'sandbox:\n  dashboard_api: [groups.counts, usage.read]\n',
   });
   const admin = componentUpgradeAdmin(jobs);
   jobs.request(name);
   const pending = await status('awaiting_approval');
   const request = { name, opId: pending.opId };
-  const declineCounts = 'dashboard:groups.counts';
-  assert.throws(() => admin(approveRoute, { ...request, decline: [declineCounts] }),
-    { status: 400, code: 'INVALID_SANDBOX_PROFILE' });
+  const decline = ['dashboard:usage.read'];
+  assert.throws(() => admin(approveRoute, { ...request, decline: [...decline, 'dashboard:stream.read'] }),
+    { status: 400, code: 'UPGRADE_DECLINE_UNKNOWN' });
   assert.deepEqual(jobs.status(name), pending);
   assert.equal(effects.installs, 0);
 
-  const decline = [declineCounts, 'dashboard:stream.read'];
   assert.equal(admin(approveRoute, { ...request, decline }).status, 202);
   const { approval } = await status('upgraded');
   assert.deepEqual(approval.declined, decline);
-  assert.deepEqual(effects.targetProfile.dashboardApi, []);
+  assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
 });
 
 test('partial approval commits only accepted Dashboard grants and binds the resulting profile', async t => {
