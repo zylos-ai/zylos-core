@@ -33,7 +33,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (failure) return t(`wb.cs.sbx.reload.${failure.reason}`);
     const error = body?.error;
     const code = typeof error === 'object' ? error?.code : error;
-    if (code === 'invalid_profile') return t('wb.cs.sbx.err.invalid', { field: error.field ?? '', detail: error.message ?? '' });
+    if (code === 'invalid_profile') {
+      const detail = error.message ?? '';
+      return error.field ? t('wb.cs.sbx.err.invalid', { field: error.field, detail }) :
+        t('wb.cs.sbx.err.invalidDetail', { detail });
+    }
     if (code && t(`wb.cs.sbx.err.${code}`) !== `wb.cs.sbx.err.${code}`) return t(`wb.cs.sbx.err.${code}`);
     return (typeof error === 'object' && error?.message) || t('wb.cs.err.generic');
   };

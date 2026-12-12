@@ -11,6 +11,7 @@ import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const COOKIE = 'c'.repeat(64);
@@ -76,7 +77,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   const handler = createSandboxRoutes({
     auth: gate, zylosDir, home: '/home/owner', log: () => {}, gateway,
     loadCore: async () => ({ parseSkillMd: () => ({ frontmatter: skill }) }),
-    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
+    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name, zylosDir); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
     restartService: async name => { calls.restarts.push(name); events.push('restart'); },
     gatewayNeeded: async () => true,
@@ -266,6 +267,32 @@ test('Core profile validation can reject the write', async t => {
   assert.equal(res.status, 400);
   assert.equal(res.body.error.reason, 'INVALID_SANDBOX_PROFILE');
   assert.equal(fs.existsSync(refused.profileFile('pages')), false);
+});
+
+test('the owner can remove a rejected mount from a stored profile and save', async t => {
+  const { serve, zylosDir, profileFile, readSaved } = harness(t, {
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
+  });
+  const route = '/api/sandbox/components/pages';
+  const profile = enabled();
+  const blocked = path.join(zylosDir, '.env');
+  profile.mount.extraReadWrite = [blocked];
+  const refused = await serve(request('PUT', route, owner, profile));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.reason, 'INVALID_SANDBOX_PROFILE');
+  assert.ok(refused.body.error.message.includes(blocked));
+  assert.match(refused.body.error.message, /reserved for read-only access/);
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+
+  fs.mkdirSync(path.dirname(profileFile('pages')), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(profileFile('pages'), JSON.stringify(profile), { mode: 0o600 });
+  const opened = await serve(request('GET', route, owner));
+  assert.equal(opened.status, 200);
+  assert.deepEqual(opened.body.profile, profile);
+  opened.body.profile.mount.extraReadWrite = [];
+  const saved = await serve(request('PUT', route, owner, opened.body.profile));
+  assert.equal(saved.status, 200);
+  assert.deepEqual(readSaved('pages').mount.extraReadWrite, []);
 });
 
 test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {

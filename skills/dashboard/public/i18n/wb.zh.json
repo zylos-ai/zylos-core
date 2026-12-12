@@ -1742,6 +1742,7 @@
   "wb.cs.sbx.unassign.denied": "网关会清除它的被拒请求记录。",
   "wb.cs.sbx.unassign.confirm": "移出并重启",
   "wb.cs.sbx.err.invalid": "档案没有保存：{field} 不符合要求。{detail}",
+  "wb.cs.sbx.err.invalidDetail": "档案没有保存。{detail}",
   "wb.cs.sbx.err.sandbox_core_unavailable": "当前 Core 版本不包含组件沙箱。",
   "wb.cs.sbx.err.components_unreadable": "无法读取已安装的组件。",
   "wb.cs.sbx.err.profile_unreadable": "无法读取已保存的沙箱档案。",

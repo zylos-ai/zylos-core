@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { parseSkillMd } from '../skill.js';
 import { defaultProfile, isNormalizedPath, ProfileError, requestedGrants, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
@@ -15,15 +17,51 @@ export function validateSandboxName(name) {
   return name;
 }
 
-const covers = (parent, child) => child === parent || child.startsWith(parent + '/');
-const overlaps = (a, b) => covers(a, b) || covers(b, a);
+const covers = (parent, child) => child === parent || child.startsWith(parent === '/' ? '/' : parent + '/');
+export const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
-// The sandbox control plane, and the host components' sockets that trust the caller's own word for its name.
-const UNMOUNTABLE = ['sandbox', 'sock'];
+const CONTROL_DIRECTORIES = [
+  'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
+];
+const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
-export function validateMountPath(file, { root } = {}) {
-  if (!isNormalizedPath(file) || (root && UNMOUNTABLE.some(dir => overlaps(path.resolve(root, dir), file)))) {
-    invalid('mount path ' + file);
+// Resolve the existing prefix so profiles can also be checked before a path is created.
+function canonicalPath(file) {
+  try { return fs.realpathSync(file); }
+  catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    return path.join(canonicalPath(path.dirname(file)), path.basename(file));
+  }
+}
+
+function mountError(file, reason) {
+  throw Object.assign(new Error(`Mount ${file} is forbidden because it ${reason}.`), { code: 'INVALID_SANDBOX_PROFILE' });
+}
+
+export function validateMountPath(file, { root, writable = false } = {}) {
+  if (!isNormalizedPath(file)) invalid('mount path ' + file);
+  const protectedPaths = [
+    ...(root ? CONTROL_DIRECTORIES.map(dir => path.resolve(root, dir)) : []),
+    path.resolve(process.env.PM2_HOME || path.join(os.homedir(), '.pm2')),
+    '/var/run/docker.sock', '/run/docker.sock',
+  ];
+  if (process.env.XDG_RUNTIME_DIR) protectedPaths.push(path.resolve(process.env.XDG_RUNTIME_DIR));
+
+  const candidates = [file, canonicalPath(file)];
+  const overlapsProtectedPath = protectedPath => {
+    if (candidates.some(candidate => overlaps(candidate, protectedPath))) return true;
+    const canonical = canonicalPath(protectedPath);
+    return candidates.some(candidate => overlaps(candidate, canonical));
+  };
+  if (protectedPaths.some(overlapsProtectedPath)) mountError(file, 'overlaps a control-plane path');
+
+  if (writable) {
+    const protectedFiles = [PACKAGE_ROOT];
+    if (root) protectedFiles.push(path.resolve(root, '.claude/skills'), path.resolve(root, '.env'));
+    if (protectedFiles.some(overlapsProtectedPath) || (root && candidates.some(candidate =>
+      covers(candidate, path.resolve(root)) || covers(candidate, canonicalPath(path.resolve(root)))))) {
+      mountError(file, 'overlaps a path reserved for read-only access');
+    }
   }
 }
 
@@ -33,10 +71,13 @@ export function validateComponentProfile(profile, { root, name = profile?.name }
     if (!(error instanceof ProfileError)) throw error;
     invalid(error.field);
   }
-  const mounts = [...profile.mount.extraReadOnly, ...profile.mount.extraReadWrite];
-  for (const [index, mount] of mounts.entries()) {
-    validateMountPath(mount, { root });
-    if (mounts.slice(0, index).some(previous => overlaps(previous, mount))) invalid('overlapping mounts');
+  const mounts = [];
+  for (const [paths, writable] of [[profile.mount.extraReadOnly, false], [profile.mount.extraReadWrite, true]]) {
+    for (const mount of paths) {
+      validateMountPath(mount, { root, writable });
+      if (mounts.some(previous => overlaps(previous, mount))) invalid('overlapping mounts');
+      mounts.push(mount);
+    }
   }
   return profile;
 }

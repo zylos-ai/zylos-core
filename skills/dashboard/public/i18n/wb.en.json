@@ -1781,6 +1781,7 @@
   "wb.cs.sbx.unassign.denied": "The gateway clears its denied requests.",
   "wb.cs.sbx.unassign.confirm": "Remove and restart",
   "wb.cs.sbx.err.invalid": "The profile was not saved: {field} is not valid. {detail}",
+  "wb.cs.sbx.err.invalidDetail": "The profile was not saved. {detail}",
   "wb.cs.sbx.err.sandbox_core_unavailable": "This Core version does not include the component sandbox.",
   "wb.cs.sbx.err.components_unreadable": "Could not read the installed components.",
   "wb.cs.sbx.err.profile_unreadable": "The saved sandbox profile could not be read.",

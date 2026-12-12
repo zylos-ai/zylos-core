@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
@@ -107,6 +110,98 @@ test('profile parser rejects unknown keys, wrong types, and mounts overlapping p
     invalid({ ...profile, mount: { ...profile.mount, extraReadOnly: [file] } });
   }
   assert.equal(hashComponentProfile(profile), hashComponentProfile({ autoUpgrade: false, ...profile }));
+});
+
+test('Core enforces mount restrictions for both access modes and canonical paths', t => {
+  const root = fixture(t);
+  const pm2 = path.join(root, 'pm2-state');
+  const runtime = path.join(root, 'user-runtime');
+  const previous = { PM2_HOME: process.env.PM2_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  delete process.env.PM2_HOME;
+  delete process.env.XDG_RUNTIME_DIR;
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const validate = (field, file) => validateComponentProfile({
+    ...profile, mount: { ...profile.mount, [field]: [file] },
+  }, { root });
+  const refuse = (field, file) => assert.throws(() => validate(field, file), error =>
+    error.code === 'INVALID_SANDBOX_PROFILE' && error.message.includes(file));
+
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    for (const file of [path.join(os.homedir(), '.pm2'), '/var/run/docker.sock', '/run/docker.sock',
+      ...['activity-monitor', 'comm-bridge', 'scheduler', 'web-console', 'components/dashboard']
+        .map(dir => path.join(root, dir))]) refuse(field, file);
+    assert.doesNotThrow(() => validate(field, runtime));
+  }
+
+  fs.mkdirSync(pm2);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(pm2, alias);
+  process.env.PM2_HOME = alias;
+  process.env.XDG_RUNTIME_DIR = runtime;
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    for (const file of [pm2, path.join(alias, 'child'), runtime]) refuse(field, file);
+    assert.doesNotThrow(() => validate(field, path.join(root, 'components/sample')));
+  }
+
+  const packageRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+  t.mock.method(os, 'homedir', () => path.dirname(packageRoot));
+  assert.equal(isSensitiveMount(packageRoot, { root, home: os.homedir() }), false);
+  for (const file of [packageRoot, path.join(packageRoot, 'cli'), path.join(root, '.env'),
+    path.join(root, '.claude/skills/sample')]) {
+    refuse('extraReadWrite', file);
+    assert.doesNotThrow(() => validate('extraReadOnly', file));
+  }
+});
+
+test('a saved profile with a protected mount blocks startup and remains on disk', async t => {
+  const root = fixture(t);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  profile.enabled = true;
+  const blocked = path.join(root, 'activity-monitor');
+  profile.mount.extraReadWrite = [blocked];
+  const dir = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'sample.json');
+  const contents = JSON.stringify(profile);
+  fs.writeFileSync(file, contents, { mode: 0o600 });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    await runComponentSandbox({ root: process.argv[1], name: 'sample', id: 'sample-run', command: 'true' }, {
+      probe: () => ({ ok: true }),
+      alert: message => console.log(message),
+      gateway: () => { throw new Error('Unexpected gateway registration'); },
+    });
+  `, root], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let notice = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { notice += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const { code, error } = await waitForSandboxChild(child);
+  assert.ifError(error);
+  assert.equal(code, 1, stderr);
+  assert.match(notice, /INVALID_SANDBOX_PROFILE/);
+  assert.ok(notice.includes(blocked), stderr);
+  assert.equal(fs.readFileSync(file, 'utf8'), contents);
+});
+
+test('ordinary runtime checks component mount boundaries', t => {
+  const root = fs.realpathSync(fixture(t));
+  const code = path.join(root, '.claude/skills/sample');
+  const data = path.join(root, 'components/sample');
+  for (const dir of [code, data]) fs.mkdirSync(dir, { recursive: true });
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const mount = path.join(root, 'sock');
+  profile.mount.extraReadWrite = [code];
+  assert.throws(() => componentMountArgs(root, profile, mount), { code: 'INVALID_SANDBOX_PROFILE' });
+  profile.mount.extraReadWrite = [];
+  assert.doesNotThrow(() => componentMountArgs(root, profile, mount));
 });
 
 function runFixture(root) {
