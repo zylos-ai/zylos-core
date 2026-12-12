@@ -1,4 +1,4 @@
-import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
+import { optionalToolPath, toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * zylos uninstall --self — Remove zylos entirely from the system.
  *
@@ -22,7 +22,6 @@ import { getRuntime, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { bold, dim, green, red, cyan, success, warn, heading } from '../lib/colors.js';
 import { promptYesNo } from '../lib/prompts.js';
-import { commandExists } from '../lib/shell-utils.js';
 import { TMUX_COMMAND as C } from '../lib/runtime/tmux-protocol.js';
 import { tmuxClientArgs, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
 
@@ -70,8 +69,9 @@ export async function selfUninstall(args) {
   // ── Phase 1: Stop Services ───────────────────────────
   console.log(heading('Phase 1: Stopping services'));
 
+  const pm2 = optionalToolPath('pm2');
   killTmuxSession();
-  stopZylosPm2Services();
+  stopZylosPm2Services(pm2);
 
   console.log(success('Services stopped'));
   console.log();
@@ -85,7 +85,7 @@ export async function selfUninstall(args) {
     console.log(dim('These tools were installed for zylos but may be used by other software.'));
     console.log();
 
-    if (commandExists('pm2')) {
+    if (pm2) {
       removePm2 = await promptYesNo(
         `  Remove PM2? ${dim('(npm uninstall -g pm2 + remove ~/.pm2)')} [y/N] `
       );
@@ -193,15 +193,15 @@ function killTmuxSession() {
  * falls under ~/zylos/.
  * @returns {boolean} true if PM2 was available and services were cleaned
  */
-function stopZylosPm2Services() {
-  if (!commandExists('pm2')) {
+function stopZylosPm2Services(pm2) {
+  if (!pm2) {
     console.log(`  ${dim('PM2 not found, skipping')}`);
     return false;
   }
 
   let processes;
   try {
-    const result = spawnSync(toolPath('pm2'), ['jlist'], { encoding: 'utf8', stdio: 'pipe' });
+    const result = spawnSync(pm2, ['jlist'], { encoding: 'utf8', stdio: 'pipe' });
     const parsed = JSON.parse(result.stdout);
     if (!Array.isArray(parsed)) throw new Error('not an array');
     processes = parsed;
@@ -223,7 +223,7 @@ function stopZylosPm2Services() {
 
   for (const p of zylosProcesses) {
     try {
-      execFileSync(toolPath('pm2'), ['delete', p.name], { stdio: 'pipe' });
+      execFileSync(pm2, ['delete', p.name], { stdio: 'pipe' });
       console.log(`  Removed PM2 service ${dim(p.name)}`);
     } catch {
       console.log(`  ${dim(`Could not remove ${p.name}`)}`);
@@ -233,7 +233,7 @@ function stopZylosPm2Services() {
   // Save so pm2 resurrect won't restore them.
   // --force is needed because pm2 refuses to save an empty process list by default.
   try {
-    savePm2ProcessList({save: () => execFileSync(toolPath('pm2'), ['save', '--force'], { stdio: 'pipe' })});
+    savePm2ProcessList({save: () => execFileSync(pm2, ['save', '--force'], { stdio: 'pipe' })});
   } catch {
     // non-fatal
   }

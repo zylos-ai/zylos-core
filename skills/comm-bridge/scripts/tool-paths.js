@@ -21,6 +21,29 @@ export function validateToolPath(key, value, uid = process.getuid()) {
   }
 }
 
+function searchPath(name) {
+  const excluded = new Set();
+  for (const dir of ['bin', '.claude/skills', 'components']) {
+    const location = path.join(root, dir);
+    excluded.add(location);
+    if (fs.existsSync(location)) excluded.add(fs.realpathSync(location));
+  }
+  const blocked = file => [...excluded].some(dir => file === dir || file.startsWith(dir + path.sep));
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute);
+  for (const dir of dirs) {
+    try {
+      if (blocked(path.resolve(dir))) continue;
+      const parent = fs.realpathSync(dir);
+      if (blocked(parent)) continue;
+      const file = fs.realpathSync(path.join(parent, name));
+      if (blocked(file) || !fs.statSync(file).isFile()) continue;
+      fs.accessSync(file, fs.constants.X_OK);
+      return path.join(dir, name);
+    } catch { /* next PATH entry */ }
+  }
+  return null;
+}
+
 function loadPaths() {
   let config = {};
   try {
@@ -31,14 +54,6 @@ function loadPaths() {
       return new Map(names.map(name => [name, failure]));
     }
   }
-  const excluded = new Set();
-  for (const dir of ['bin', '.claude/skills', 'components']) {
-    const location = path.join(root, dir);
-    excluded.add(location);
-    if (fs.existsSync(location)) excluded.add(fs.realpathSync(location));
-  }
-  const blocked = file => [...excluded].some(dir => file === dir || file.startsWith(dir + path.sep));
-  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute);
   const paths = new Map();
   for (const name of names) {
     const key = 'tool_path_' + name;
@@ -51,27 +66,28 @@ function loadPaths() {
       }
       continue;
     }
-    for (const dir of dirs) {
-      try {
-        if (blocked(path.resolve(dir))) continue;
-        const parent = fs.realpathSync(dir);
-        if (blocked(parent)) continue;
-        const file = fs.realpathSync(path.join(parent, name));
-        if (blocked(file) || !fs.statSync(file).isFile()) continue;
-        fs.accessSync(file, fs.constants.X_OK);
-        paths.set(name, path.join(dir, name));
-        break;
-      } catch { /* next PATH entry */ }
-    }
+    const file = searchPath(name);
+    if (file) paths.set(name, file);
   }
   return paths;
 }
 
 const paths = loadPaths();
 
+export function optionalToolPath(name) {
+  const cached = paths.get(name);
+  if (cached instanceof Error) throw cached;
+  if (cached) return cached;
+  if (!names.includes(name)) return null;
+
+  // Init can install a missing helper while this process is running.
+  const file = searchPath(name);
+  if (file) paths.set(name, file);
+  return file;
+}
+
 export function toolPath(name) {
-  const file = paths.get(name);
-  if (file instanceof Error) throw file;
+  const file = optionalToolPath(name);
   if (!file) throw Object.assign(new Error(name + ' not found on supported PATH'), { code: 'ENOENT' });
   return file;
 }

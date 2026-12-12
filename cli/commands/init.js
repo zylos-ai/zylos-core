@@ -1,4 +1,4 @@
-import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
+import { optionalToolPath, toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, findRuntime, getRuntime, runtimeDisplayName, runtimeInstallPolicy } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { writeCorePackageLocation } from '../lib/core-package-location.js';
@@ -1862,7 +1862,7 @@ async function runInit(args, opts, existingConfig) {
   if (!quiet) console.log(`  ${success(`Node.js ${nodeCheck.version}`)}`);
 
   // Step 2: Check/install tmux
-  if (commandExists('tmux')) {
+  if (optionalToolPath('tmux')) {
     if (!quiet) console.log(`  ${success('tmux installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('tmux not found')}`);
@@ -1877,7 +1877,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 3: Check/install git
-  if (commandExists('git')) {
+  if (optionalToolPath('git')) {
     if (!quiet) console.log(`  ${success('git installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('git not found')}`);
@@ -1892,7 +1892,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 4: Check/install PM2
-  if (commandExists('pm2')) {
+  if (optionalToolPath('pm2')) {
     if (!quiet) console.log(`  ${success('PM2 installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('PM2 not found')}`);

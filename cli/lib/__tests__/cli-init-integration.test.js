@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 const initUrl = new URL('../../commands/init.js', import.meta.url).href;
+const toolsUrl = new URL('../../../skills/comm-bridge/scripts/tool-paths.js', import.meta.url).href;
+const runtimeSetupUrl = new URL('../runtime-setup.js', import.meta.url).href;
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'p6-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -56,6 +58,41 @@ test('default init imports real migration ensure and preserves unreadable record
       assert.deepEqual(result.warnings, []);
     }
   }
+});
+
+test('init starts services with PM2 installed in the same process', t => {
+  const context = fixture(t);
+  const bin = path.join(context.home, 'empty-bin');
+  const calls = path.join(context.home, 'pm2-calls');
+  const pm2Fixture = path.join(context.home, 'pm2-fixture');
+  fs.mkdirSync(path.join(context.root, '.claude', 'skills'), { recursive: true });
+  fs.mkdirSync(path.join(context.root, 'pm2'));
+  fs.writeFileSync(path.join(context.root, 'pm2', 'ecosystem.config.cjs'),
+    'module.exports = { apps: [{ name: "test-service" }] };\n');
+  fs.writeFileSync(pm2Fixture, `
+#!/bin/sh
+echo "$1" >> "${calls}"
+if [ "$1" = jlist ]; then
+  echo '[{"name":"test-service","pm2_env":{"status":"online"}}]'
+fi
+`.trimStart(), { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'npm'), `
+#!/bin/sh
+[ "$*" = 'install -g pm2' ] || exit 1
+exec /bin/cp "${pm2Fixture}" "${path.join(bin, 'pm2')}"
+`.trimStart(), { mode: 0o755 });
+
+  const result = run(context, `
+    import assert from 'node:assert/strict';
+    import { startCoreServices } from ${JSON.stringify(initUrl)};
+    import { optionalToolPath } from ${JSON.stringify(toolsUrl)};
+    import { installGlobalPackage } from ${JSON.stringify(runtimeSetupUrl)};
+    assert.equal(optionalToolPath('pm2'), null);
+    assert.equal(installGlobalPackage('pm2'), true);
+    console.log(JSON.stringify({ started: await startCoreServices({ noCaddy: true }) }));
+  `, { PM2_HOME: path.join(context.home, 'pm2-home') });
+  assert.equal(result.started, 1);
+  assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['delete', 'start', 'save', 'jlist']);
 });
 
 // Real init asset/hook generation with private HOME/ZYLOS_DIR and an empty PATH;

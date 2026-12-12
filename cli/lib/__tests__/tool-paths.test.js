@@ -33,6 +33,25 @@ test('selects the first supported directory once', () => {
   process.env.PATH = dirs.join(path.delimiter);
 });
 
+test('retries missing helpers after installation and keeps the selected path', () => {
+  const selected = path.join(system, 'tmux');
+  assert.equal(fs.existsSync(selected), false);
+  assert.throws(() => toolPath('tmux'), { code: 'ENOENT' });
+  fs.writeFileSync(selected, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(toolPath('tmux'), selected);
+
+  const earlier = path.join(home, 'earlier');
+  fs.mkdirSync(earlier);
+  fs.writeFileSync(path.join(earlier, 'tmux'), '#!/bin/sh\n', { mode: 0o755 });
+  const original = process.env.PATH;
+  try {
+    process.env.PATH = [earlier, original].join(path.delimiter);
+    assert.equal(toolPath('tmux'), selected);
+  } finally {
+    process.env.PATH = original;
+  }
+});
+
 test('checks configured executable', t => {
   const check = value => validateToolPath('tool_path_pm2', value);
   assert.equal(check(file), file);
