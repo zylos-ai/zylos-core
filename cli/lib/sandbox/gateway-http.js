@@ -32,21 +32,21 @@ export function rpcError(status, code) {
   return Object.assign(new Error(code), { status, code });
 }
 
-export function makeServer(handler, { admit = () => true, connect } = {}) {
+export function makeServer(handler, { admit = () => true, connect, upgrade, keepAlive = false } = {}) {
   const sockets = new Set();
   const server = http.createServer({
     headersTimeout: requestTimeout,
     requestTimeout,
     connectionsCheckingInterval: 1000,
     maxHeaderSize: 8192,
-    keepAliveTimeout: 1000,
+    keepAliveTimeout: keepAlive ? 5000 : 1000,
   }, (req, res) => {
     if (!req.socket.gatewayReady) return;
     Promise.resolve().then(() => handler(req, res)).catch(error => {
       json(res, error.status ?? 500, { code: error.status ? error.code : 'GATEWAY_ERROR' });
     });
   });
-  server.maxRequestsPerSocket = 1;
+  if (!keepAlive) server.maxRequestsPerSocket = 1;
   server.on('connection', socket => {
     if (!admit(socket)) {
       socket.setTimeout(250, () => socket.destroy());
@@ -63,7 +63,7 @@ export function makeServer(handler, { admit = () => true, connect } = {}) {
     socket.gatewayReady = () => clearTimeout(deadline);
   });
   server.on('connect', (req, socket, head) => socket.gatewayReady && connect ? connect(req, socket, head) : socket.end());
-  server.on('upgrade', (req, socket) => socket.destroy());
+  server.on('upgrade', (req, socket, head) => socket.gatewayReady && upgrade ? upgrade(req, socket, head) : socket.destroy());
   return {
     server,
     async close() {

@@ -433,6 +433,7 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
+  reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),

@@ -4,7 +4,8 @@ import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission }
  * Component management commands
  */
 
-import { requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { reloadSandboxGateway, requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
+import { readCaddySandboxProfile } from '../lib/sandbox/profile.js';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -1637,6 +1638,7 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
 
   const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
   const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
+  const reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled;
   const remove = () => {
     assertComponentAdmission(ZYLOS_DIR, target);
     const current = loadComponents();
@@ -1720,6 +1722,13 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     remove();
   }
 
+  if (reloadPublicWeb) {
+    const result = await reloadSandboxGateway(ZYLOS_DIR, 'component:' + target);
+    if (result.status !== 200 && result.reason !== 'GATEWAY_UNREACHABLE') {
+      steps.push({ action: 'Sandbox web routes reload failed', success: false, error: result.reason });
+      if (!jsonOutput) console.warn('Could not reload sandbox web routes after uninstall.');
+    }
+  }
   try { await stopSandboxGatewayIfIdle(ZYLOS_DIR); }
   catch { console.error('Could not reclaim the idle sandbox gateway'); }
 

@@ -82,6 +82,7 @@ function fail(res, status, code, extra = {}) {
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
+  reconcilePublicRoutes = async () => undefined,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -149,7 +150,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
     try { await validateCoreProfile(profile, name); }
     catch (error) {
-      sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null } });
+      sendJson(res, 400, { error: { code: 'invalid_profile', message: String(error?.message ?? 'Invalid sandbox profile'), reason: error?.code ?? null,
+        ...(error?.route && { field: 'publicWeb.routes', route: error.route }) } });
       return null;
     }
     return profile;
@@ -183,8 +185,14 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     const changes = profileChanges(before ?? defaultProfile(name), profile);
     const effect = changes.boundary.length ? 'restart_required' : 'immediate';
     const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
+    let caddy;
+    if (changes.boundary.includes('enabled') || changes.boundary.includes('publicWeb')) {
+      try { caddy = await reconcilePublicRoutes(name); }
+      catch (error) { caddy = { success: false, error: error.message }; }
+      if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
+    }
     const payload = { profile, changes, effect, isolation: isolation(name, profile),
-      hostDefaults: await hostDefaults(name, profile), ...extra };
+      hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
       sendJson(res, 409, { ...payload, error: { code: 'UPGRADE_IN_PROGRESS', message: FAILURES.UPGRADE_IN_PROGRESS, saved: true } });

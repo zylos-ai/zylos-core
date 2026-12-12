@@ -15,7 +15,12 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   const module = name => path.join(coreDirectory(), 'sandbox', name);
   async function validateCoreProfile(profile, name) {
     const { validateComponentProfile } = await import(pathToFileURL(module('profile.js')).href);
-    validateComponentProfile(profile, { root: zylosDir, name });
+    validateComponentProfile(profile, { root: zylosDir, name, checkPublicWeb: true });
+  }
+
+  async function reconcilePublicRoutes(name) {
+    const { reconcilePublicWebRoutes } = await import(pathToFileURL(module('profile-control.js')).href);
+    return reconcilePublicWebRoutes(zylosDir, name);
   }
 
   async function probe() {
@@ -36,7 +41,7 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     });
   }
 
-  return { validateCoreProfile, probe, withAdmission };
+  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes };
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {

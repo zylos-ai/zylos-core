@@ -45,6 +45,8 @@ export function allows(profile, grant) {
   if (!profile?.enabled || !grant) return false;
   const { source, key, scope } = grant;
   switch (source) {
+    case 'publicWeb':
+      return profile.publicWeb?.enabled === true && profile.publicWeb.routes.includes(key);
     case 'network':
       return profile.network.allowDomains.some(value => {
         const rule = value.toLowerCase();

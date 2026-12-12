@@ -361,6 +361,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const answer = await put(`/api/sandbox/components/${encoded(name)}`, profile);
     if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
+    current.publicWebError = answer.body?.error?.field === 'publicWeb.routes' ? errorText(answer.body) : null;
+    current.publicWebNotice = answer.body?.caddy?.error ?? answer.body?.caddy?.notice;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
       current.detail = { ...current.detail, profile: answer.body.profile, isolation: answer.body.isolation ?? current.detail.isolation,
@@ -368,7 +370,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       current.draft = structuredClone(answer.body.profile);
       current.failure = failure;
       current.notice = failure ? null : answer.body.effect === 'restart_required' ? 'savedRestart' : 'savedNow';
-    } else current.notice = { error: errorText(answer.body) };
+    } else current.notice = current.publicWebError ? null : { error: errorText(answer.body) };
     renderSide(); loadStates();
     return { ...answer, failure };
   }
@@ -398,12 +400,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (base.messaging.outboundChannels.includes(name)) allowed(t('wb.cs.sbx.assign.send', { value: name }));
       nodes.push(defaults);
       const picks = [];
-      const pick = (label, apply, warning = null, tag = null) => {
+      const pick = (label, apply, warning = null) => {
         const row = node('label', undefined, 'cs-check cs-sbx-pick');
         const box = node('input'); box.type = 'checkbox';
         row.append(box, node('span', label));
         if (warning) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        if (tag) row.append(node('span', tag, 'wb-tag'));
         picks.push({ box, apply, warning });
         return row;
       };
@@ -420,7 +421,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (requested.publicWeb.length) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb', { value: requested.publicWeb.join(', ') }), p => {
         p.publicWeb.enabled = true;
         for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
-      }, null, t('wb.cs.sbx.publicWeb.inactiveTag')));
+      }));
       const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
       for (const message of warnings.keys()) {
         const warn = sensitiveWarning(message);
@@ -641,9 +642,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       stringList(draft, ['mount', 'extraReadWrite'], { label: t('wb.cs.sbx.field.readWrite'), placeholder: '/srv/cache', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
       toggle(t('wb.cs.sbx.field.persistentHome'), draft.mount.persistentHome, value => { draft.mount.persistentHome = value; renderSide(); }),
       stringList(draft, ['env', 'allowNames'], { label: t('wb.cs.sbx.field.env'), placeholder: 'API_TOKEN', valid: validEnvName }),
-      toggle(t('wb.cs.sbx.field.publicWeb'), draft.publicWeb.enabled, value => { draft.publicWeb.enabled = value; renderSide(); },
-        node('p', t('wb.cs.sbx.publicWeb.inactive'), 'cs-sbx-note')),
-      ...(draft.publicWeb.enabled ? [stringList(draft, ['publicWeb', 'routes'], { label: t('wb.cs.sbx.field.routes'), placeholder: '/', valid: value => value === '/' || isNormalizedPath(value), invalidKey: 'wb.cs.sbx.invalidPath' })] : []),
+      toggle(t('wb.cs.sbx.field.publicWeb'), draft.publicWeb.enabled, value => { draft.publicWeb.enabled = value; current.publicWebError = null; renderSide(); }),
+      ...(draft.publicWeb.enabled ? [stringList(draft, ['publicWeb', 'routes'], { label: t('wb.cs.sbx.field.routes'), placeholder: '/' + current.name, valid: value => value === '/' || isNormalizedPath(value), invalidKey: 'wb.cs.sbx.invalidPath' })] : []),
+      ...(current.publicWebError || current.publicWebNotice ? [status(current.publicWebError || current.publicWebNotice, 'cs-sbx-note cs-error')] : []),
       chipList({ label: t('wb.cs.sbx.field.hooks'), values: draft.hooks.approved, readOnly: true, valid: () => false }));
     return [channel, boundary];
   }

@@ -1776,8 +1776,6 @@
   "wb.cs.sbx.assign.env": "Environment variable {value}",
   "wb.cs.sbx.assign.domain": "Connect to {value}",
   "wb.cs.sbx.assign.publicWeb": "Serve public web pages: {value}",
-  "wb.cs.sbx.publicWeb.inactiveTag": "Not in effect yet",
-  "wb.cs.sbx.publicWeb.inactive": "Not in effect yet: a sandboxed component cannot serve public web pages yet, so turning this on changes nothing.",
   "wb.cs.sbx.assign.confirm": "Put in sandbox and restart",
   "wb.cs.sbx.unassign.title": "Remove {name} from the sandbox",
   "wb.cs.sbx.unassign.lead": "{name} restarts without a sandbox and can reach everything the agent can.",

@@ -9,6 +9,8 @@ import {
   removeCaddyRoutes,
 } from '../caddy.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
+import { validateComponentProfile } from '../sandbox/profile.js';
+import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const route = (path, port, extra = {}) => ({
   path, type: 'reverse_proxy', target: `127.0.0.1:${port}`, ...extra,
@@ -16,6 +18,57 @@ const route = (path, port, extra = {}) => ({
 const site = (...blocks) => `example.com {\n    respond /health 200\n${blocks.join('\n')}\n}\n`;
 const block = (name, routes) => generateManualRouteSnippet(name, routes);
 const parsed = (name, content) => inspectCaddyRouteMarkers(content, name).blocks;
+
+const webProfile = (name, routes) => ({
+  ...defaultProfile(name), enabled: true, publicWeb: { enabled: true, routes },
+});
+
+test('sandbox routes only publish authorized declarations to the gateway and preserve prefix semantics', () => {
+  const root = '/tmp/test-zylos';
+  const legacy = site(block('web', [route('/web/allowed/*', 3000)]));
+  const routes = [route('/web/allowed/*', 3000, { strip_prefix: '/web/allowed' }), route('/web/private/*', 3000)];
+  let deployed;
+  const deps = {
+    root,
+    isCaddyAvailable: () => true,
+    readFileSync: () => legacy,
+    validateAndDeploy: content => { deployed = content; return { success: true }; },
+  };
+  assert.equal(applyCaddyRoutes('web', routes, { ...deps, profile: webProfile('web', []) }).action, 'removed');
+  assert.equal(parsed('web', deployed).length, 0);
+  assert.equal(applyCaddyRoutes('web', routes, { ...deps, profile: webProfile('web', ['/web/allowed']) }).success, true);
+  assert.match(deployed, /reverse_proxy "unix\/\/tmp\/test-zylos\/sandbox\/web\/web\.sock"/);
+  assert.match(deployed, /header_up X-Zylos-Public-Route \/web\/allowed\n/);
+  assert.match(deployed, /uri strip_prefix \/web\/allowed\n/);
+  assert.match(deployed, /header_up X-Forwarded-Prefix \/web\/allowed\n/);
+  assert.doesNotMatch(deployed, /127\.0\.0\.1|\/web\/private/);
+  assert.equal(applyCaddyRoutes('web', [...routes, route('/web/allowed/assets/*', 3001)], {
+    ...deps, profile: webProfile('web', ['/web/allowed']),
+  }).action, 'removed');
+  assert.equal(parsed('web', deployed).length, 0);
+});
+
+test('authorization and Caddy both reject conflicting sandbox routes', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-web-check-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'http'));
+  const original = site(block('other', [route('/web/conflict/item/*', 3000)]));
+  fs.writeFileSync(path.join(root, 'http/Caddyfile'), original);
+  for (const [name, pathname, reason] of [
+    ['web', '/', /reserved/], ['dashboard', '/dashboard/test', /reserved/],
+    ['sandbox', '/sandbox', /reserved/], ['web', '/other', /must be under/],
+    ['web', '/web/conflict', /overlaps/], ['web', '/web/conflict/item/assets', /overlaps/],
+  ]) {
+    const profile = webProfile(name, [pathname]);
+    assert.throws(() => validateComponentProfile(profile, { root, name, checkPublicWeb: true }), reason);
+    const result = applyCaddyRoutes(name, [route(pathname, 3000)], {
+      root, profile, isCaddyAvailable: () => true,
+      validateAndDeploy: () => assert.fail('Conflict reached Caddy deployment'),
+    });
+    assert.equal(result.action, 'not_found', pathname);
+    assert.match(result.notice, reason, pathname);
+  }
+});
 
 test('upgrade keeps a deployed port while regenerating all other route settings', () => {
   const old = site(block('dashboard', [route('/dashboard/*', 3471, { strip_prefix: '/dashboard' })]));

@@ -243,6 +243,36 @@ test('a valid profile is written and reloaded for its component', async t => {
   assert.deepEqual(channelOnly.body.changes, { channel: ['network'], boundary: [] });
 });
 
+test('public web profile saves validate the route and align Caddy after gateway reload', async t => {
+  const events = [];
+  const { serve, readSaved } = harness(t, {
+    events,
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { root, name, checkPublicWeb: true }),
+    lifecycle: {
+      async reconcilePublicRoutes(name) {
+        assert.equal(name, 'pages');
+        assert.equal(readSaved(name).publicWeb.enabled, true);
+        events.push('caddy');
+        return { success: true, action: 'updated' };
+      },
+    },
+  });
+  const route = '/api/sandbox/components/pages';
+  const withRoute = pathname => ({ ...enabled(), publicWeb: { enabled: true, routes: [pathname] } });
+  const allowed = await serve(request('PUT', route, owner, withRoute('/pages/site')));
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.body.effect, 'restart_required');
+  assert.deepEqual(allowed.body.caddy, { success: true, action: 'updated' });
+  assert.deepEqual(events, ['reload', 'caddy']);
+
+  const refused = await serve(request('PUT', route, owner, withRoute('/elsewhere')));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.field, 'publicWeb.routes');
+  assert.equal(refused.body.error.route, '/elsewhere');
+  assert.deepEqual(readSaved('pages').publicWeb.routes, ['/pages/site']);
+  assert.deepEqual(events, ['reload', 'caddy']);
+});
+
 test('unknown fields and raw bwrap arguments are refused with 400 and nothing is written', async t => {
   const { serve, calls, profileFile } = harness(t);
   for (const body of [

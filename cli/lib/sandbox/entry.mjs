@@ -10,8 +10,8 @@ const ports = staging ? { 'egress.sock': 18080 } : { 'egress.sock': 18080, 'dash
 const servers = [];
 const connections = new Set();
 
-function forward(socket, unixPath) {
-  const upstream = net.createConnection({ path: unixPath, allowHalfOpen: true });
+function forward(socket, address) {
+  const upstream = net.createConnection({ ...address, allowHalfOpen: true });
   for (const [source, peer] of [[socket, upstream], [upstream, socket]]) {
     connections.add(source);
     source.on('error', () => peer.destroy());
@@ -36,12 +36,20 @@ let gateOpen = true;
 try {
   // The files are synthesized by the wrapper and the command has not started.
   const env = { ...JSON.parse(fs.readFileSync('/zylos/environment.json', 'utf8')), ...process.env };
+  const ingressPort = Number(process.env.ZYLOS_INGRESS_PORT);
+  delete env.ZYLOS_INGRESS_PORT;
   for (const name of Object.keys(ports)) await probe(sockets + name);
   if (!staging) await probe(sockets + 'host.sock');
   for (const [name, port] of Object.entries(ports)) {
-    const server = net.createServer({ allowHalfOpen: true }, socket => forward(socket, sockets + name));
+    const server = net.createServer({ allowHalfOpen: true }, socket => forward(socket, { path: sockets + name }));
     servers.push(server);
     server.listen({ host: '127.0.0.1', port, exclusive: true });
+    await once(server, 'listening');
+  }
+  if (ingressPort) {
+    const server = net.createServer({ allowHalfOpen: true }, socket => forward(socket, { host: '127.0.0.1', port: ingressPort }));
+    servers.push(server);
+    server.listen({ fd: 8 });
     await once(server, 'listening');
   }
   fs.writeSync(4, 'R');
