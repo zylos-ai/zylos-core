@@ -18,7 +18,11 @@ export function sandboxComponentCodeDirectory(root, name, stagedCode) {
   const registry = loadComponents(path.join(root, '.zylos/components.json'));
   const record = Object.hasOwn(registry, name) ? registry[name] : undefined;
   const directory = stagedCode ? componentStagingPath(root, name, stagedCode) : componentSkillDirectory(root, name, record);
-  return localDirectory(root, path.relative(root, directory));
+  const relative = path.relative(root, directory);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Sandbox component code directory must be inside the Zylos directory');
+  }
+  return localDirectory(root, relative);
 }
 
 export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, codeDirectory, node = process.execPath } = {}) {

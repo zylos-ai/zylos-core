@@ -205,6 +205,34 @@ test('ordinary runtime checks component mount boundaries', t => {
   assert.doesNotThrow(() => componentMountArgs(root, profile, mount));
 });
 
+test('runner refuses registered code outside the Zylos directory before gateway admission', { skip: process.platform !== 'linux' }, t => {
+  const parent = fs.realpathSync(fixture(t));
+  const root = path.join(parent, 'instance');
+  const code = path.join(parent, 'external-skill');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  for (const dir of [code, profiles, path.join(root, '.zylos'), path.join(root, 'components/sample')]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: code } }));
+  const { profile } = previewComponentProfile(root, 'sample', code);
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    await assert.rejects(runComponentSandbox({
+      root: process.argv[1], id: 'external-code', name: 'sample', command: 'unused',
+    }, {
+      probe: () => ({ ok: true }),
+      gateway: () => assert.fail('Runner reached gateway admission'),
+      alert: () => {},
+    }), /code directory must be inside the Zylos directory/);
+  `, root], { detached: true, encoding: 'utf8', timeout: 5000, env: { ...process.env, ZYLOS_DIR: root } });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(fs.existsSync(path.join(root, 'sandbox/run/external-code.json')), false);
+});
+
 function runFixture(root) {
   return {
     id: 'sample-one', state: 'admitted', kind: 'component', target: 'component:sample',

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { generateManualRouteSnippet, inspectCaddyRouteMarkers } from '../cli/lib/caddy.js';
+import { startSandboxGateway } from '../cli/lib/sandbox/host-gateway.js';
 import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const site = (...blocks) => `example.com {\n    respond /health 200\n${blocks.join('\n')}\n}\n`;
@@ -18,14 +20,16 @@ function sandboxCaddyFixture(t) {
   const name = 'example';
   const caddyfile = path.join(root, 'http/Caddyfile');
   const source = path.join(root, 'source');
-  fs.writeFileSync(path.join(root, 'sandbox/profiles/components/example.json'), JSON.stringify({ ...defaultProfile(name), enabled: true, publicWeb: { enabled: true, routes: [] } }), { mode: 0o600 });
+  const profileFile = path.join(root, 'sandbox/profiles/components/example.json');
+  const profile = { ...defaultProfile(name), enabled: true, publicWeb: { enabled: true, routes: [] } };
+  fs.writeFileSync(profileFile, JSON.stringify(profile), { mode: 0o600 });
   fs.writeFileSync(path.join(source, 'SKILL.md'),
     '---\nname: example\nversion: 1.0.0\nhttp_routes:\n  - path: /example/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
   for (const executable of ['caddy', 'pm2']) {
     fs.writeFileSync(path.join(root, 'bin', executable), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
   const env = { ...process.env, ZYLOS_DIR: root, PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH };
-  return { name, caddyfile, source, env };
+  return { root, name, caddyfile, source, env, profile, profileFile };
 }
 
 test('installing a sandbox component does not publish a route without a grant', t => {
@@ -44,8 +48,7 @@ test('installing a sandbox component does not publish a route without a grant', 
   assert.equal(fs.readFileSync(caddyfile, 'utf8'), original);
 });
 
-test('upgrade route reconciliation removes a sandbox route without a grant', t => {
-  const { name, caddyfile, source, env } = sandboxCaddyFixture(t);
+function reconcileExistingRoute({ name, caddyfile, source, env }) {
   fs.writeFileSync(caddyfile, site(generateManualRouteSnippet(name, [
     { path: '/example/*', type: 'reverse_proxy', target: '127.0.0.1:18081' },
   ])));
@@ -54,6 +57,41 @@ test('upgrade route reconciliation removes a sandbox route without a grant', t =
     import { step6_updateCaddyRoutes } from ${JSON.stringify(module)};
     console.log(JSON.stringify(step6_updateCaddyRoutes({ component: process.argv[1], skillDir: process.argv[2] })));
   `, name, source], { env, encoding: 'utf8', timeout: 10000 });
-  assert.equal(JSON.parse(result).caddy.action, 'removed');
-  assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(caddyfile, 'utf8'), name).blocks.length, 0);
+  return JSON.parse(result);
+}
+
+for (const invalidProfile of [false, true]) {
+  test(invalidProfile ? 'upgrade removes managed routes when the sandbox profile is unreadable' :
+    'upgrade route reconciliation removes a sandbox route without a grant', t => {
+    const fixture = sandboxCaddyFixture(t);
+    if (invalidProfile) fs.writeFileSync(fixture.profileFile, '{');
+    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'removed');
+    assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(fixture.caddyfile, 'utf8'), fixture.name).blocks.length, 0);
+  });
+}
+
+test('uninstall closes the authorized public web listener', { timeout: 15000 }, async t => {
+  const { root, name, caddyfile, source, env, profileFile, profile } = sandboxCaddyFixture(t);
+  const skillDir = path.join(root, '.claude/skills', name);
+  fs.mkdirSync(path.dirname(skillDir), { recursive: true });
+  fs.renameSync(source, skillDir);
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ [name]: { skillDir } }));
+  fs.writeFileSync(profileFile, JSON.stringify({ ...profile, publicWeb: { enabled: true, routes: ['/' + name] } }));
+  const listener = path.join(root, 'sandbox/web', name + '.sock');
+  fs.writeFileSync(caddyfile, site(generateManualRouteSnippet(name, [
+    { path: '/example/*', type: 'reverse_proxy', target: 'unix/' + listener },
+  ])));
+  const gateway = await startSandboxGateway({ root });
+  try {
+    assert.equal(fs.lstatSync(listener).isSocket(), true);
+    const cli = new URL('../cli/zylos.js', import.meta.url);
+    const { stdout } = await promisify(execFile)(process.execPath, [cli.pathname, 'uninstall', name, '--yes', '--json'], {
+      env, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(JSON.parse(stdout).success, true);
+    assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(caddyfile, 'utf8'), name).blocks.length, 0);
+    assert.equal(fs.existsSync(listener), false);
+  } finally {
+    await gateway.close();
+  }
 });
