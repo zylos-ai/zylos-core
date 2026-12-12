@@ -23,7 +23,7 @@ export function resolveUpgradeNpmCli() {
   // Protected installs invoke Node with the script, not the npm launcher.
   const file = fs.realpathSync(toolPath('npm'));
   if (path.basename(file) === 'npm-cli.js') return file;
-  throw new Error('trusted npm-cli.js entry is unavailable');
+  throw new Error('trusted npm-cli.js entry is unavailable. Use zylos config set tool_path_npm /absolute/path/to/npm-cli.js');
 }
 
 export function validateUpgradeNpmPrefix(ctx) {

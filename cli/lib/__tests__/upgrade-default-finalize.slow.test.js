@@ -1,4 +1,6 @@
 // covers: cli/lib/self-upgrade.js cli/lib/upgrade-entry.js cli/lib/upgrade-protection.js cli/lib/core-db-backup.js cli/lib/upgrade-runtime-preparation.js cli/lib/upgrade-post-cutoff.js cli/lib/upgrade-cutoff.js cli/lib/upgrade-resume.js skills/comm-bridge/scripts/sqlite-schema.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js cli/lib/upgrade-maintenance.cjs cli/lib/core-db-backup-worker.js cli/lib/__tests__/fixtures/legacy-web-console-schema.js cli/lib/__tests__/helpers/legacy-web-console.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/
+import { selectPm2Fixture } from './helpers/pm2-path.js';
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,6 +36,7 @@ function fixture(t, { protectedUpgrade = true, temporaryBase = os.tmpdir(), firs
   const bin = path.join(home, 'bin'), pm2Calls = path.join(home, 'pm2-calls');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'pm2'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(pm2Calls)}, JSON.stringify(process.argv.slice(2))+'\\n');process.stderr.write('unexpected fixture PM2 invocation');process.exit(91);\n`, {mode:0o700});
+  selectPm2Fixture(path.join(bin, 'pm2'));
   process.env.PATH = bin + path.delimiter + previousPath;
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
@@ -97,6 +100,8 @@ function fixture(t, { protectedUpgrade = true, temporaryBase = os.tmpdir(), firs
   fs.mkdirSync(stable, { recursive: true });
   fs.copyFileSync(path.join(packageRoot, 'cli/lib/upgrade-maintenance.cjs'), path.join(stable, 'maintenance.cjs'));fs.copyFileSync(path.resolve('skills/comm-bridge/scripts/remove-owned-tree.js'),path.join(path.dirname(path.join(stable, 'maintenance.cjs')),'remove-owned-tree.mjs'));
   const m = require(path.join(stable, 'maintenance.cjs'));
+  const toolPaths = { pm2: toolPath('pm2'), ps: toolPath('ps') };
+  m.retainTools(toolPaths);
   const calls = [];
   m.stop = () => calls.push('stop');
   m.runInstaller = () => { calls.push('npm'); return ''; };
@@ -120,7 +125,7 @@ function fixture(t, { protectedUpgrade = true, temporaryBase = os.tmpdir(), firs
     const packageJson = path.join(home, 'old-package.json'), cliRoot = path.join(home, 'old-cli');
     const workerPath = closure?.workerPath ?? path.join(packageRoot,'cli/lib/core-db-backup-worker.js');
     fs.writeFileSync(packageJson, '{}'); fs.mkdirSync(cliRoot);
-    journal = { formatVersion: 1, transactionId: 'tx', zylosDir: root, skillsDir,
+    journal = { formatVersion: 1, transactionId: 'tx', zylosDir: root, skillsDir, toolPaths,
       nodePath: process.execPath, phase: prepareAtEntry ? 'code_saved' : 'installing', installationIntent: !prepareAtEntry,
       databaseMode, firstTakeover, dashboardOwnerManaged:false,
       ...(snapshot && {dbBackupDir:snapshot.dbBackupDir,snapshotManifestHash:m.hash(path.join(snapshot.dbBackupDir,'manifest.json'))}),
@@ -196,7 +201,7 @@ function assertDataPreserved(f, stateMigrated = true) {
 
 test('default finalizer fixture PM2 shim cannot launch a daemon', t => {
   const f = fixture(t);
-  const out = spawnSync('pm2', ['jlist'], {encoding:'utf8'});
+  const out = spawnSync(toolPath('pm2'), ['jlist'], {encoding:'utf8'});
   assert.equal(out.status, 91);
   assert.match(out.stderr, /unexpected fixture PM2 invocation/);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.pm2Calls, 'utf8').trim()), ['jlist']);

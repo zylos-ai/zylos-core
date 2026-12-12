@@ -1,4 +1,5 @@
 // covers: cli/lib/self-upgrade.js cli/lib/dashboard-install.js skills/comm-bridge/scripts/sqlite-driver.js skills/dashboard/src/lib/store.js skills/dashboard/src/lib/schema.js
+import { selectPm2Fixture } from './helpers/pm2-path.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +21,6 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const maintenance = createRequire(import.meta.url)('../upgrade-maintenance.cjs');
 const secret = 'synthetic-dashboard-password-do-not-forward';
 
-import { selectPm2Fixture } from './helpers/pm2-path.js';
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-finalizer-'));
   const code = path.join(root, '.claude/skills/dashboard');
