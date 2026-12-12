@@ -106,15 +106,17 @@ const pm2 = (root, ...args) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...process.env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 
-async function findService(root, service, name) {
-  const { stdout } = await pm2(root, 'jlist');
+export async function findService(root, service, name, runPm2 = pm2) {
+  const { stdout } = await runPm2(root, 'jlist');
   const matches = JSON.parse(stdout).filter(row => row.name === service);
   if (!matches.length) return;
   const [match] = matches;
-  const [script, options] = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
+  const args = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
+  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
+  const [script, options] = args.slice(runnerIndex);
   let command;
   try { command = JSON.parse(options); } catch { /* Reject an unrelated service below. */ }
-  if (matches.length !== 1 || !script?.endsWith('/cli/lib/sandbox/runner.js') ||
+  if (matches.length !== 1 || typeof script !== 'string' || !script.endsWith('/cli/lib/sandbox/runner.js') ||
       command?.name !== name || command.root !== root || command.opId !== undefined) {
     throw new Error('PM2 service name belongs to another process: ' + service);
   }

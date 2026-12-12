@@ -7,18 +7,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-beta.6] - 2026-12-13
+
+Host components gain the same identity, Dashboard access, owner notices and upgrade requests as
+sandboxed components. External channels can send file attachments with `c4-send.js --attach`.
+Inbound messages now wait in the queue while a runtime is unavailable or signed out, and session
+delivery failures back off instead of using up retries. Local sockets and installation data
+become owner-only.
+
+### Upgrade notes
+- Beta prerelease: run `zylos upgrade --self --beta` (or `--version 1.1.0-beta.6`). In Docker, run
+  it inside the container.
+- The Dashboard database migrates from schema 32 to 33. The migration adds the nullable column
+  `api_keys.last_component` and can be replayed safely (#1940). The C4 database schema is
+  unchanged (v7).
+- **Owner-only permissions (#1966).** Init and self-upgrade remove group and other access from
+  the installation root (default `~/zylos`, at most 0700), `.env` and
+  `components/dashboard/dashboard.db` (at most 0600). Core socket directories become 0700. This
+  can affect installations shared with other users. Rolling back the version does not restore
+  the old modes. Before upgrading, record each path's mode and any ACLs if you need to revert.
+  To revert, stop the services, restore the previous Core, then restore each recorded mode with
+  `chmod` (not recursively) and restart the services. `zylos doctor` reports the installation
+  root and database permissions.
+- **Host component upgrades (#1932).** Core regenerates the PM2 configuration and restarts
+  previously online managed services. Full access needs Linux, `ss` from iproute2 and a restart
+  with the updated configuration. A host component still running without `--disable-sigusr1`
+  receives HTTP 403 on full-access requests. Restart that component from the regenerated
+  configuration.
+- **Component sandbox profiles (#1939).** The upgrade removes unsupported, duplicate or
+  ineffective grants from component sandbox profiles. Core keeps a profile it cannot repair
+  unchanged and sends the owner a notice naming the file and the next step.
+- **Before rolling back (#1932).** For earlier 1.1.0 betas, revoke full access and remove grants
+  those versions do not recognize, including every `"channel":"*"` entry. Older betas reject
+  these profiles and affected components may fail to start. For 1.0.5, remove `groups.counts`
+  from custom API keys in Settings before downgrading so the keys keep working.
+
 ### Added
 - **Public support bot skill**: Adds a `support-bot` skill with a deterministic troubleshooting lookup and a knowledge base for services, Dashboard access, channel delivery, installation, upgrades, database schema checks, runtime authentication and session recovery. A shared support instance can use it without access to the user's own agent (#268).
-- **Component Dashboard access (#1932)**. Owners can grant selected Dashboard actions across all channels from Components or `zylos component access`, inspect recent use and revoke access. Grant task and memory writes individually. Removing a component clears its grants even when you keep its data. A local program that can impersonate the component process can use its grants.
-- **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
+- **Component Dashboard access (#1932).** Owners can grant selected Dashboard actions across all
+  channels from Components or `zylos component access`, inspect recent use and revoke access.
+  Grant task and memory writes individually. Removing a component clears its grants even when
+  you keep its data. A local program that can impersonate the component process can use its
+  grants (#1945, #1961).
+- **Host component identity and entry points.** Core's PM2 configuration gives every host
+  component process its component name (#1919). Host components can then:
+  - read Dashboard data over their own socket, limited to their grants and their own channel
+    (#1920);
+  - notify the owner with the shared `c4-owner-notice.js` command, which also works in the
+    sandbox (#1873, #1963);
+  - request their own upgrade with the shared `upgrade-request.js` command, which also works in
+    the sandbox and applies the component's auto-upgrade permission (#1923).
+- **API key changes by components.** When a host component generates, rotates or rescopes an
+  API key, Core records the component and notifies the owner. Settings shows "Created or modified
+  by component <name>" under the key. Notices never include the secret (#1940).
+- **File attachments on external channels.** `c4-send.js <channel> <endpoint> --attach <absolute
+  path>` sends up to 10 files with optional text from stdin. Every file is checked before anything
+  is sent, and an invalid file stops the whole message. Dashboard conversations also accept
+  `--attach`. The one-line `[MEDIA:]` form still works and prints a hint (#1897, #1913, #1926).
+- **Component requests for instance settings.** Components can request a time zone or public
+  address change. The owner approves or declines each request, and Core keeps an audit record.
+  Dashboard links use the recorded public address (#1957).
+- **Partial sandbox upgrade approval.** Owners can decline individual new permission requests
+  and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with
+  repeatable `--decline <id>` options (#1943).
+- **Sandboxed component capabilities.**
+  - Add a `c4-control.js` client in the sandbox. The caller chooses whether the agent
+    acknowledges the control (#1886).
+  - `c4-db.js` lets a sandboxed component look up its own C4 namespace (#1894).
+  - Add an optional own-channel `groups.control` grant (off by default) for restart, chop-chop
+    and interrupt (#1888).
+  - Add an optional `groups.counts` grant for aggregate counts. `schedules.read` now includes
+    scheduled task history (#1878).
+  - In single-session mode, sandboxed components can read Origin metrics (#1915).
+  - Caddy serves the web routes a component declares in `SKILL.md` once the owner authorizes
+    them. Revoking a route also closes its open HTTP and WebSocket connections (#1967).
+  - A component can request all public domains with `sandbox.domains: ["*"]`. Owners can keep
+    the previous domain grants with `--decline 'domain:*'` (#1978).
+- **Helper program paths.** `zylos config set tool_path_pm2|tmux|git|npm|ps <absolute path>`
+  chooses which helper programs Core uses, including during self-upgrade. Doctor reports invalid
+  component command links (#1964).
+- **Time zone picker.** The Dashboard time zone field lists the host's zone table, grouped by
+  region. You can search it by zone name, country code or city (#1956).
 
 ### Changed
-- **Host component upgrades (#1932)**. Core regenerates the PM2 configuration and restarts previously online managed services. Full access needs Linux, `ss` from iproute2 and a restart with the updated configuration. A host component still running without `--disable-sigusr1` receives HTTP 403 on full-access requests. Restart that component from the regenerated configuration.
-- **Before rolling back (#1932)**. For earlier 1.1.0 betas, revoke full access and remove grants those versions do not recognize, including every `"channel":"*"` entry. Older betas reject these profiles and affected components may fail to start. For 1.0.5, remove `groups.counts` from custom API keys in Settings before downgrading so the keys keep working.
-- **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by permission. A custom key with only `instance.read` no longer receives session count events. Add `groups.counts` for count updates, `fleet.read` for Fleet updates, and `usage.read` for usage updates. Dashboard conversation writes require a browser administrator session or an admin API key. Dashboard ignores the retired `conversations.write` in saved custom scopes. Keys with no recognized permissions appear as “No permissions”. Component streams open with `instance.read` or `groups.counts`.
+- **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session
+  counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by
+  permission. A custom key with only `instance.read` no longer receives session count events. Add
+  `groups.counts` for count updates, `fleet.read` for Fleet updates, and `usage.read` for usage
+  updates. Dashboard conversation writes require a browser administrator session or an admin API
+  key. Dashboard ignores the retired `conversations.write` in saved custom scopes. Keys with no
+  recognized permissions appear as “No permissions”. Component streams open with
+  `instance.read` or `groups.counts` (#1945).
+- **Inbound messages wait in the queue.** While a runtime is unavailable or fails sign-in, inbound
+  messages stay queued instead of failing. Each channel conversation receives at most one queue
+  notice every ten minutes. The owner gets one backlog alert per outage (#1937, #1944).
+- **Session delivery backoff.** Delivery failures before the paste step no longer use up retries.
+  Core retries each conversation after 60, 300, 1500 and then 3600 seconds, and notifies the owner
+  once after the second consecutive failure (#1948).
+- **Host component sends.** `c4-send.js` checks a host component's sends against its own channel.
+  In 1.1.0, sends to other channels are logged but not refused. Core refuses a component identity
+  it cannot resolve (#1921).
+- **Sandbox upgrade notices.** Approval requests go to the agent, which confirms with the owner.
+  If the agent cannot be reached, the owner receives a summary (#1870). The owner and the agent are
+  notified when a sandboxed component upgrade fails or an interrupted upgrade rolls back (#1965,
+  #1969). In single-session mode, sandbox control notices go to Origin (#1955).
+- **Alert target suggestion.** When no alert target is set, Zylos recommends the owner's current
+  private chat. Declining keeps alerts in Dashboard Origin (#1949).
+- **Sandbox permissions in the Dashboard.** The console explains what each permission includes
+  and excludes, shows separate confirmations for reads and controls, and shows more context in the
+  denied-request dialog (#1895). The `groups.read` description now states that it includes
+  message excerpts (#1918).
+- **Sandbox mounts.** Core rejects extra mounts that overlap protected Core paths, and writable
+  mounts that overlap the instance directory or the installed Core package. The sandbox root is
+  read-only once mounting finishes. The Dashboard drawer shows validation errors (#1954, #1962).
+- **Docker image.** The image is now based on Node.js 24.24.0 and installs the current glibc
+  security update and `ss` (iproute2). A separate `dev` build target adds a C compiler for test
+  runners and is not meant for deployment (#1914, #1928).
+- **Documentation.** The Observer guide states that Live views show the terminal without
+  redaction (#1872). The skill docs no longer say attachment blocks are unsupported (#1903). In the
+  CLI help, `doctor --check` appears directly under `doctor` (#1960).
+
+### Fixed
+- Sandbox start failure and upgrade alerts now go to the configured `alert_target` instead of
+  always going to Origin (#1899).
+- A running sandboxed command or service now returns its real exit status (#1896).
+- On Claude Code versions that report a 200K window for a model listed as 1M, the measured window
+  now sets the default rotation threshold. Sessions no longer rotate in a loop (#1904).
+- Antigravity delivery recovers when the CLI shows its feedback survey in place of the input box
+  (#1931).
+- Copying, backup and rollback keep relative symlinks relative. Rollback succeeds when the skill
+  directory has top-level symlinks (#1933, #1936).
+- Dream memory coverage no longer advances when memory tool calls were denied (#1950).
+- `zylos shell` removes socket directories left behind by killed shells (#1971).
+- Sandboxed component upgrades recognize both current and legacy PM2 runner argument layouts
+  (#1976).
+- Hourly Dashboard data cleanup works in small batches and no longer blocks the Dashboard for long
+  periods on busy disks (#1887).
+- Dashboard and Core read a component's `sandbox.public_web` routes the same way (#1892).
 
 ### Deprecated
-- The OpenMax keys `openmax-groups` and `openmax-metrics` will retire in a future release. This version keeps both keys. The removal version is still undecided.
+- The OpenMax keys `openmax-groups` and `openmax-metrics` will retire in a future release. This
+  version keeps both keys. The removal version is still undecided.
 
 ## [1.1.0-beta.5] - 2026-12-09
 

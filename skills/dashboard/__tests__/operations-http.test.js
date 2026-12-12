@@ -11,6 +11,7 @@ import { Store } from '../src/lib/store.js';
 import { C4Reader } from '../src/lib/c4-reader.js';
 import { AuthGate, generateApiKey, hashApiKey } from '../src/lib/auth.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
+import { ThreadpoolWatchdog } from '../src/lib/threadpool-watchdog.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { nudgeSession } from '../../../cli/lib/session-nudge.js';
 import { collectStatus } from '../../../cli/lib/status-view.js';
@@ -32,6 +33,9 @@ const nullableString = value => assert.ok(value === null || typeof value === 'st
 // must isolate HOME/ZYLOS_DIR/PM2_HOME/short TMPDIR. All requests are bounded;
 // teardown closes owned listeners, timers, readers and private SQLite stores.
 test('operations HTTP contracts retain observations and scoped Origin actions in both modes', { timeout: 30_000 }, async t => {
+  const wedgedThreadpool = { ok: false, probe_pending_ms: 60100, last_ok_at: null,
+    wedged_at: 100000, kind: 'not_dispatched', restart_suppressed: true };
+  t.mock.method(ThreadpoolWatchdog.prototype, 'snapshot', () => wedgedThreadpool);
   assert.notEqual(fs.realpathSync(process.env.HOME), fs.realpathSync(os.userInfo().homedir));
   const runnerRoot = path.dirname(process.env.HOME);
   for (const key of ['ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) assert.ok(process.env[key].startsWith(runnerRoot + path.sep), key);
@@ -85,7 +89,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     if ([
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js', 'runtime/agy/usage.js', 'dream-settings.js',
-      'event-log.js', 'public-address.js',
+      'event-log.js', 'public-address.js', 'sandbox/profile.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
@@ -223,6 +227,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       const live = await request('/api/health', token);
       assert.equal(live.status, 200); assert.equal(live.body.ok, true);
       assert.equal(live.body.service, 'zylos-dashboard'); assert.equal(typeof live.body.bootId, 'string');
+      if (token) assert.deepEqual(live.body.threadpool, wedgedThreadpool);
+      else assert.deepEqual(live.body, { ok: true, service: 'zylos-dashboard', bootId: live.body.bootId });
       const ready = await request('/api/health/ready', token);
       assert.equal(ready.status, 200); assert.equal(ready.body.ready, true); assert.equal(ready.body.reason, null);
       assert.equal(ready.body.session_mode, mode);
@@ -387,7 +393,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   assert.deepEqual([readOnly.writable, readOnly.read_only_reason], [false, 'read_only_access'], 'instance.read alone cannot write the timezone');
   assert.equal((await timezone(settings)).writable, true, 'instance.settings makes the timezone writable');
   assert.equal(typeof (await call(statusOnly.token, 'GET', '/api/health')).json.startedAt, 'string', 'instance.read sees health details');
-  assert.equal('startedAt' in (await call(groupsOnly.token, 'GET', '/api/health')).json, false, 'without instance.read only public health fields');
+  const publicHealth = (await call(groupsOnly.token, 'GET', '/api/health')).json;
+  assert.deepEqual(publicHealth, { ok: true, service: 'zylos-dashboard', bootId: publicHealth.bootId }, 'without instance.read only public health fields');
   // Pushes: a stream whose key loses instance.read is closed at the next push; one that keeps it receives the push.
   const openStream = async token => {
     const controller = new AbortController();

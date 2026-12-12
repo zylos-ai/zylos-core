@@ -7,9 +7,10 @@ import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHostPeerCheck } from '../host-peer.js';
+import { linuxProcSkip, realPeerSkip } from './helpers/host-peer-prerequisites.js';
 
 const flag = '--disable-sigusr1';
-const linux = { skip: process.platform !== 'linux', timeout: 15000 };
+const realPeer = { skip: realPeerSkip, timeout: 15000 };
 
 let serial = 0;
 async function connection(t, flags = [flag], options = '', title = '') {
@@ -59,7 +60,7 @@ function checker(apps, errors = {}, beforeLaunch) {
   return { check, calls, expire: () => { clock += 5001; } };
 }
 
-test('real socket accepts one Node owner, caches it and rechecks after PM2 changes', linux, async t => {
+test('real socket accepts one Node owner, caches it and rechecks after PM2 changes', realPeer, async t => {
   const { socket, app, child } = await connection(t);
   const { check, calls, expire } = checker([app]);
   const result = await check(socket, 'demo');
@@ -85,7 +86,7 @@ test('real socket accepts one Node owner, caches it and rechecks after PM2 chang
   assert.equal((await once(child, 'message'))[0], 'off');
 });
 
-test('matches both ends of a real connection when ss prints signed inodes', linux, async t => {
+test('matches both ends of a real connection when ss prints signed inodes', realPeer, async t => {
   const { socket, app, child } = await connection(t);
   const readlink = fsPromises.readlink;
   const local = (await readlink('/proc/self/fd/' + socket._handle.fd)).match(/^socket:\[(\d+)\]$/)[1];
@@ -116,7 +117,7 @@ test('matches both ends of a real connection when ss prints signed inodes', linu
   assert.equal(result.peerPid, child.pid);
 });
 
-test('PM2 process title preserves the marker but cannot override unsafe node_args', linux, async t => {
+test('PM2 process title preserves the marker but cannot override unsafe node_args', realPeer, async t => {
   const { socket, app } = await connection(t, [flag], '', 'node --disable-sigusr1 demo');
   assert.equal((await checker([app]).check(socket, 'demo')).peerMatches, true);
   app.pm2_env.node_args = [];
@@ -125,7 +126,7 @@ test('PM2 process title preserves the marker but cannot override unsafe node_arg
   assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
 });
 
-test('implicit Node entries report how to configure signal protection', linux, async t => {
+test('implicit Node entries report how to configure signal protection', realPeer, async t => {
   const { socket, app } = await connection(t);
   for (const script of ['/fixture/service.ts', '/fixture/service']) {
     app.pm2_env.pm_exec_path = script;
@@ -136,7 +137,7 @@ test('implicit Node entries report how to configure signal protection', linux, a
   }
 });
 
-test('gateway requires its own PM2 identity and handles restart immediately', linux, async t => {
+test('gateway requires its own PM2 identity and handles restart immediately', realPeer, async t => {
   const first = await connection(t, [flag], '', 'node gateway-service.js');
   const next = await connection(t, [flag], '', 'node gateway-service.js');
   for (const { app } of [first, next]) {
@@ -157,7 +158,7 @@ test('gateway requires its own PM2 identity and handles restart immediately', li
   }
 });
 
-test('PM2 misses are rate limited per identity and recover after five seconds', linux, async t => {
+test('PM2 misses are rate limited per identity and recover after five seconds', realPeer, async t => {
   const { socket, app } = await connection(t);
   const apps = [];
   const { check, calls, expire } = checker(apps);
@@ -171,7 +172,7 @@ test('PM2 misses are rate limited per identity and recover after five seconds', 
   assert.equal(calls.pm2, 3);
 });
 
-test('a concurrent refresh only invalidates a changed launch', linux, async t => {
+test('a concurrent refresh only invalidates a changed launch', realPeer, async t => {
   const { socket, app } = await connection(t);
   const other = await connection(t);
   other.app.pm2_env.ZYLOS_COMPONENT = 'other';
@@ -190,7 +191,7 @@ test('a concurrent refresh only invalidates a changed launch', linux, async t =>
   }
 });
 
-test('a backward wall clock step is tolerated but a later process needs a restart', linux, async t => {
+test('a backward wall clock step is tolerated but a later process needs a restart', realPeer, async t => {
   const { socket, app } = await connection(t);
   app.pm2_env.pm_uptime += 10000;
   assert.equal((await checker([app]).check(socket, 'demo')).peerMatches, true);
@@ -198,7 +199,7 @@ test('a backward wall clock step is tolerated but a later process needs a restar
   assert.match((await checker([app]).check(socket, 'demo')).reason, /start_time_mismatch.*restart the component/);
 });
 
-test('reject a socket held by a second process', linux, async t => {
+test('reject a socket held by a second process', realPeer, async t => {
   const { socket, app, child } = await connection(t);
   child.send('share');
   const [, duplicate] = await once(child, 'message');
@@ -206,12 +207,11 @@ test('reject a socket held by a second process', linux, async t => {
   assert.equal((await checker([app]).check(socket, 'demo')).reason, 'single_peer_required');
 });
 
-test('reject mismatched start, cluster, shell, ambiguous and unavailable process data', linux, async t => {
+test('reject mismatched start, cluster, shell, ambiguous and unavailable process data', realPeer, async t => {
   const { socket, app } = await connection(t);
   for (const [apps, errors, reason] of [
     [[], {}, 'single_pm2_node_fork_required'],
     [[app, app], {}, 'single_pm2_node_fork_required'],
-    [[app], { ss: true }, 'ss_or_socket_unavailable'],
     [[app], { pm2: true }, 'pm2_unavailable'],
   ]) assert.equal((await checker(apps, errors).check(socket, 'demo')).reason, reason);
   for (const [change, reason] of [
@@ -223,11 +223,22 @@ test('reject mismatched start, cluster, shell, ambiguous and unavailable process
   }
 });
 
+test('refuses peer verification when the ss command fails', {
+  skip: process.platform === 'linux' && linuxProcSkip, timeout: 15000,
+}, async t => {
+  const { socket, app } = await connection(t);
+  const { check, calls } = checker([app], { ss: true });
+  const result = await check(socket, 'demo');
+  assert.equal(result.peerMatches, false);
+  assert.equal(result.reason, process.platform === 'linux' ? 'ss_or_socket_unavailable' : 'linux_required');
+  assert.equal(calls.ss ?? 0, process.platform === 'linux' ? 1 : 0);
+});
+
 for (const [name, flags, options] of [
   ['old process', [], ''], ['inspector', [flag, '--inspect=0'], ''],
   ['NODE_OPTIONS', [flag], '--inspect-port=0'],
 ]) {
-  test('reject ' + name, linux, async t => {
+  test('reject ' + name, realPeer, async t => {
     const { socket, app } = await connection(t, flags, options);
     assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
   });
