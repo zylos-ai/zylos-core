@@ -261,8 +261,12 @@ function sandboxGatewayNeeded() {
 
 function protectNodeService(app) {
   const interpreter = app.interpreter || app.exec_interpreter;
-  if (interpreter ? !['node', 'nodejs'].includes(path.basename(interpreter))
-    : app.name === 'caddy' || /\.(sh|py|rb|php)$/.test(app.script)) return app;
+  // PM2 maps .ts/.tsx to Bun and other extensions to their own interpreters.
+  // For ambiguous entries (including binaries), require an explicit Node interpreter.
+  const isNode = interpreter
+    ? /^(node|nodejs|node@[^/]+)$/.test(path.basename(interpreter))
+    : ['.js', '.cjs', '.mjs'].includes(path.extname(app.script || ''));
+  if (!isNode) return app;
   const flag = '--disable-sigusr1';
   const args = app.node_args ?? app.interpreter_args ?? [];
   // Leave PM2's string argument parsing intact.

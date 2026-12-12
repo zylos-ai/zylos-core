@@ -58,6 +58,38 @@ test('Core filters host component apps and preserves explicitly configured envir
   assert.equal(customApp.env.COMPONENT_SETTING, 'enabled');
 });
 
+test('only Node interpreters receive the signal flag and host process title', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-pm2-interpreters-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const custom = path.join(root, 'custom');
+  fs.mkdirSync(custom);
+  fs.mkdirSync(path.join(root, '.zylos'));
+  fs.writeFileSync(path.join(root, '.zylos', 'components.json'), JSON.stringify({ custom: { skillDir: custom } }));
+  const others = ['ts', 'pl', 'tsx', 'coffee', 'ls', 'sh', 'py', 'rb', 'php'].map(ext =>
+    ({ name: 'custom-' + ext, script: 'service.' + ext }));
+  others.push({ name: 'custom-bun', script: 'service.js', exec_interpreter: 'bun' });
+  const node = [
+    { name: 'custom-mjs', script: 'service.mjs' },
+    { name: 'custom-cjs', script: 'service.cjs' },
+    { name: 'custom-explicit', script: 'service.ts', interpreter: '/usr/bin/node' },
+  ];
+  fs.writeFileSync(path.join(custom, 'ecosystem.config.cjs'), `module.exports = ${JSON.stringify({ apps: [...others, ...node] })};`);
+  const apps = JSON.parse(execFileSync(process.execPath, ['--input-type=commonjs', '-e', `
+    const { apps } = require('./templates/pm2/ecosystem.config.cjs');
+    process.stdout.write(JSON.stringify(apps.filter(app => app.env.ZYLOS_COMPONENT === 'custom')));
+  `], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SANDBOX_GATEWAY: '1' },
+    encoding: 'utf8', timeout: 5000,
+  }));
+  assert.equal(apps.length, others.length + node.length);
+  for (const app of apps) {
+    const isNode = node.some(item => item.name === app.name);
+    assert.deepEqual(app.node_args, isNode ? ['--disable-sigusr1'] : undefined, app.script);
+    assert.equal(app.env.PROCESS_TITLE, isNode ? 'node --disable-sigusr1 ' + app.name : undefined, app.script);
+  }
+});
+
 test('Core gives every host component app its component identity and Core services an empty one', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-pm2-identity-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
