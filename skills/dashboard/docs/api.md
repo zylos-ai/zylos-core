@@ -873,8 +873,11 @@ Example: `curl --unix-socket ~/zylos/sock/dashboard.sock -H 'X-Zylos-Component: 
 
 #### Effective grants and full access
 
-On either component socket, `GET /api/host/grants` returns the caller's effective grants with HTTP 200.
-Example response: `{"component":"example","dashboardApi":[{"action":"schedules.read","scope":{"channel":"*"}}]}`.
+On either component socket, `GET /api/host/grants` returns the caller's effective grants and the current
+connection's peer check with HTTP 200. The host entry checks the component and the internal entry checks the
+gateway. A failed peer check is reported as `peer: {verified:false, reason:<reason>}` and does not refuse the
+grants request. A successful check returns `peer: {verified:true, reason:null}`.
+Example response: `{"component":"example","dashboardApi":[{"action":"schedules.read","scope":{"channel":"*"}}],"peer":{"verified":true,"reason":null}}`.
 An empty list is valid. Only host profiles inherit requested `groups.counts`, `usage.read` and
 `instance.settings.request`. A request still needs owner approval before it can change a setting.
 The owner can grant `groups.read`, `groups.control` and `schedules.read` for the component's own channel or
@@ -978,7 +981,16 @@ The API key routes return `last_component` (string or null) on each listed
 item and each `key` metadata object. It names the most recent host component
 to create, rotate, or change the key's scope via `api-key.js`. Owner scope
 changes and rotations retain the mark. Revoking the marked key and creating a
-replacement as the owner gives the replacement an empty mark.
+replacement as the owner gives the replacement an empty mark. On Linux with executable
+`ss` in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin`, the CLI refuses component
+calls to `generate`, `rotate` and `set-scope`. Components use owner-granted
+Dashboard socket permissions. macOS and Linux without system `ss` keep
+attributed CLI access and send the owner a compatibility notice for each
+successful mutation. Full socket access is unavailable on those hosts. Component
+detail (`GET /api/sandbox/components/:name`) returns `peerAvailability: {available, reason}`.
+The drawer shows the reason when full access is selected. A PM2 lookup failure
+can also make peer verification unavailable. It does not change the CLI policy.
+Successful local CLI commands without a component identity notify the owner with the command and key name.
 
 ## Conversations
 

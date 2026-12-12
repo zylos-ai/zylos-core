@@ -1,5 +1,6 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
+import { unrestrictedActions } from './dashboard-routes.js';
 import {
   DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant, grantKey,
   isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
@@ -17,6 +18,8 @@ const READ_PRESET = new Set(['instance.read', 'instance.accounts', 'groups.count
   'usage.read', 'memory.list', 'schedules.read', 'fleet.read']);
 const WRITE_ACTIONS = new Set(['instance.settings', 'instance.settings.request', 'instance.ops', 'groups.control', 'groups.settings',
   'memory.write', 'schedules.write']);
+const PROJECTED_ACTIONS = new Set(['instance.read', 'instance.accounts', 'groups.counts', 'usage.read']);
+const PEER_UNAVAILABLE_REASONS = new Set(['linux_required', 'ss_or_socket_unavailable', 'pm2_unavailable']);
 
 /** The reload failure in a 503 answer, or null. */
 export function reloadFailure(body) {
@@ -590,6 +593,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       accessPresets(draft, grants, onHost), node('p', t('wb.cs.sbx.preset.note'), 'cs-sbx-note'));
     if (!draft.enabled) wrap.append(node('p', t('wb.cs.sbx.localRisk'), 'cs-sbx-note cs-sbx-risk'));
     if (onHost.length) wrap.append(node('p', t('wb.cs.sbx.hostDefault.note'), 'cs-sbx-note'));
+    const peer = current.detail.peerAvailability;
+    if (peer?.available === false && unrestrictedActions(grants).some(action => !PROJECTED_ACTIONS.has(action))) {
+      const reason = PEER_UNAVAILABLE_REASONS.has(peer.reason) ? peer.reason : 'unknown';
+      wrap.append(status(t('wb.cs.sbx.peerUnavailable', { reason: t(`wb.cs.sbx.peerReason.${reason}`) }), 'cs-sbx-note cs-sbx-risk'));
+    }
     for (const tier of [1, 2]) {
       const block = node('div', undefined, `cs-sbx-tier cs-sbx-tier${tier}`);
       block.append(node('div', t(`wb.cs.sbx.tier.${tier}`), 'cs-sbx-tier-h'));
