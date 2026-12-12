@@ -1,3 +1,5 @@
+import { UNSUPPORTED } from '../contract.js';
+
 export const dream = Object.freeze({
   decodeOutput(stdout) {
     const output = JSON.parse(stdout);
@@ -8,6 +10,7 @@ export const dream = Object.freeze({
     if (typeof output.result === 'string') return output.result;
     throw new Error('Claude did not return dream model output');
   },
+  inspectToolAccess: UNSUPPORTED,
   defaultModel: 'claude-sonnet-5-5',
   defaultEffort: 'medium',
   prepare({ instructions, input, tools, env, server, serverEnv, schema, model, effort }) {

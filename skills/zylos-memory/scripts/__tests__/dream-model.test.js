@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createDreamModel } from '../dream-model.js';
+import { UNSUPPORTED } from '../../../../cli/lib/runtime/contract.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { dreamSettingUpdate } from '../../../../cli/lib/dream-settings.js';
 import { evaluateConfigUpdate } from '../../../../cli/lib/config-store.js';
@@ -85,4 +86,29 @@ process.stdin.on('end', () => {
   const args = await launchArgs(config, { stage: 'stage2', tools: true, token });
   const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
   assert.equal(mcpServers.dream.env.ZYLOS_MEMORY_DREAM_TOKEN, token);
+});
+
+test('reports tool stats when the runtime does not support inspecting tool access', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-stats-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const program = path.join(root, 'runtime-cli');
+  fs.writeFileSync(path.join(root, '.env'), `ZYLOS_TMUX_ENV=CLAUDE_BIN\nCLAUDE_BIN=${JSON.stringify(program)}\n`);
+  fs.writeFileSync(program, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
+fs.writeFileSync(mcpServers.dream.env.ZYLOS_MEMORY_DREAM_TOOL_STATS, '12\\n');
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+`, { mode: 0o755 });
+
+  const errors = t.mock.method(console, 'error', () => {});
+  const reports = [];
+  const model = await createDreamModel(root, { runtime: 'claude' });
+  assert.equal(await model({
+    stage: 'stage2', instructions: 'System prompt', input: 'Dream input', tools: true,
+    reportToolStats: stats => reports.push(stats),
+  }), 'ok');
+  assert.deepEqual(reports, [{ toolCalls: 1, toolResultBytes: 12, maxToolResultBytes: 12 }]);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), []);
+  assert.equal((await getRuntime('claude')).dream.inspectToolAccess, UNSUPPORTED);
 });
