@@ -57,10 +57,9 @@ export function validateMountPath(file, { root, writable = false } = {}) {
   if (protectedPaths.some(overlapsProtectedPath)) mountError(file, 'overlaps a control-plane path');
 
   if (writable) {
-    const protectedFiles = [PACKAGE_ROOT];
-    if (root) protectedFiles.push(path.resolve(root, '.claude/skills'), path.resolve(root, '.env'));
-    if (protectedFiles.some(overlapsProtectedPath) || (root && candidates.some(candidate =>
-      covers(candidate, path.resolve(root)) || covers(candidate, canonicalPath(path.resolve(root)))))) {
+    const readOnlyPaths = [PACKAGE_ROOT];
+    if (root) readOnlyPaths.push(path.resolve(root));
+    if (readOnlyPaths.some(overlapsProtectedPath)) {
       mountError(file, 'overlaps a path reserved for read-only access');
     }
   }

@@ -114,8 +114,9 @@ test('profile parser rejects unknown keys, wrong types, and mounts overlapping p
 
 test('Core enforces mount restrictions for both access modes and canonical paths', t => {
   const root = fixture(t);
+  const external = fixture(t);
   const pm2 = path.join(root, 'pm2-state');
-  const runtime = path.join(root, 'user-runtime');
+  const runtime = path.join(external, 'user-runtime');
   const previous = { PM2_HOME: process.env.PM2_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -146,14 +147,14 @@ test('Core enforces mount restrictions for both access modes and canonical paths
   process.env.XDG_RUNTIME_DIR = runtime;
   for (const field of ['extraReadOnly', 'extraReadWrite']) {
     for (const file of [pm2, path.join(alias, 'child'), runtime]) refuse(field, file);
-    assert.doesNotThrow(() => validate(field, path.join(root, 'components/sample')));
   }
+  assert.doesNotThrow(() => validate('extraReadWrite', path.join(external, 'data')));
 
   const packageRoot = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
   t.mock.method(os, 'homedir', () => path.dirname(packageRoot));
   assert.equal(isSensitiveMount(packageRoot, { root, home: os.homedir() }), false);
-  for (const file of [packageRoot, path.join(packageRoot, 'cli'), path.join(root, '.env'),
-    path.join(root, '.claude/skills/sample')]) {
+  for (const file of [packageRoot, path.join(packageRoot, 'cli'),
+    ...['.claude', '.claude/skills/sample', '.env', 'pm2', 'bin', 'components/sample'].map(dir => path.join(root, dir))]) {
     refuse('extraReadWrite', file);
     assert.doesNotThrow(() => validate('extraReadOnly', file));
   }
