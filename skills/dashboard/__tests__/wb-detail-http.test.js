@@ -117,6 +117,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   t.mock.module('../src/lib/core-modules.js', { namedExports: {
     resolveCoreDirectory: () => `${root}/no-core`,
     loadCoreModule: async name => {
+      if (name === 'zone1970.js') return { readZone1970Table: () => null };
       if (['runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js', 'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
       if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'group-start.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
       if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: 'multi' }) };
