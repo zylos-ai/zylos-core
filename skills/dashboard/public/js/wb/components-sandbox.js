@@ -420,7 +420,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
       else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
       for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
-      for (const domain of requested.domains) nodes.push(pick(t('wb.cs.sbx.assign.domain', { value: domain }), p => { if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain); }));
+      for (const domain of requested.domains) {
+        const label = domain === '*' ? t('wb.cs.sbx.assign.allPublicDomains') : t('wb.cs.sbx.assign.domain', { value: domain });
+        nodes.push(pick(label, p => {
+          if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain);
+        }));
+      }
       for (const grant of apiRequests) nodes.push(pick(apiLabel(grant), p => {
         if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
       }, isSensitiveGrant(grant) ? apiWarning(grant.action, name) : null));

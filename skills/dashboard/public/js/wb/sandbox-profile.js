@@ -244,7 +244,7 @@ export function requestedGrants(sandbox, name) {
   if (!isPlain(sandbox)) return out;
   const strings = (value, check) => (Array.isArray(value) ? [...new Set(value.filter(check))] : []);
   out.env = strings(sandbox.env, validEnvName);
-  out.domains = strings(sandbox.domains, isDomainPattern).map(domain => domain.toLowerCase());
+  out.domains = strings(sandbox.domains, validDomain).map(domain => domain.toLowerCase());
   out.publicWeb = strings(sandbox.public_web?.routes, route => route === '/' || isNormalizedPath(route));
   for (const entry of Array.isArray(sandbox.dashboard_api) ? sandbox.dashboard_api : []) {
     const raw = typeof entry === 'string' ? { action: entry } : entry;
