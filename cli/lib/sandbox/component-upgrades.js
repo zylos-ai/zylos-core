@@ -209,6 +209,7 @@ export function createComponentUpgrades(root, {
   install = installStagedDependencies,
   commit = commitComponentUpgrade,
   notify = async () => {},
+  notifyFailure,
   log = console.error,
   now = Date.now,
 } = {}) {
@@ -315,20 +316,27 @@ export function createComponentUpgrades(root, {
     if (!isDeepStrictEqual(actual, job.binding)) throw rpcError(409, 'UPGRADE_DIGEST_CHANGED');
   }
 
-  function fail(job, error) {
+  function fail(job, error, { rollback = 'none' } = {}) {
     const code = error.code || 'COMPONENT_UPGRADE_FAILED';
     log('Component upgrade failed for ' + job.name + ' (' + code + ')');
     finish(job, 'failed', code);
+    if (!notifyFailure || code === 'UPGRADE_IN_PROGRESS') return;
+    const { name, current, latest } = job;
+    Promise.resolve().then(() => notifyFailure({
+      name, current, latest, code, rollback, ownerAlerted: rollback === 'failed',
+      restoredVersion: rollback === 'succeeded' ? current : undefined,
+    })).catch(() => log('Upgrade failure notification failed for ' + name));
   }
 
   async function apply(job) {
+    const recovery = {};
     job.phase = 'installing';
     try {
       assertComponentAdmission(root, job.name);
       checkEligibility(job);
       await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
       const result = await commit(root, job.name, {
-        opId: job.opId, stagingDir: job.staged.directory,
+        opId: job.opId, stagingDir: job.staged.directory, recovery,
         targetProfile: job.plan.targetProfile, checkEligibility: () => checkEligibility(job),
         preUpgrade: job.plan.preUpgrade, postUpgrade: job.plan.postUpgrade, rollback: job.plan.rollback,
         serviceScript: job.plan.serviceScript,
@@ -336,7 +344,7 @@ export function createComponentUpgrades(root, {
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
-    } catch (error) { fail(job, error); }
+    } catch (error) { fail(job, error, recovery); }
   }
 
   async function start(job, options) {

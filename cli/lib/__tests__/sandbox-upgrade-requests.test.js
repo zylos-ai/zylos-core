@@ -9,12 +9,13 @@ import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeA
 import { hashUpgradeProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
+import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 
 const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
-function fixture(t, { before = '', after = before, install, now, notify, transaction, beforeCommit } = {}) {
+function fixture(t, { before = '', after = before, install, now, notify, notifyFailure, log = () => {}, transaction, beforeCommit } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zu-')));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -39,7 +40,7 @@ function fixture(t, { before = '', after = before, install, now, notify, transac
   saveProfile();
   const effects = { installs: 0, commits: 0 };
   const jobs = createComponentUpgrades(root, {
-    now, notify, log() {},
+    now, notify, notifyFailure, log,
     prepare: async (root, name, opId) => {
       const staged = await prepareComponentStaging({ root, name, opId }, {
         acquire: async (_source, directory) => {
@@ -365,6 +366,75 @@ test('an approved upgrade starts a newly declared service on a component that ha
   jobs.approve(name, opId);
   await status('upgraded');
   assert.deepEqual(events, ['probed', 'zylos-channel']);
+});
+
+for (const failedHook of [false, true]) {
+  test('probe failure notifies once per recipient with rollback hook failure = ' + failedHook, async t => {
+    const alerts = [], owners = [], agents = [], logs = [];
+    const { jobs, status } = fixture(t, {
+      after: 'lifecycle:\n  hooks:\n    rollback: upgrade.js\n  service:\n    name: zylos-channel\n    entry: upgrade.js\n',
+      transaction: {
+        findService: async () => null, stopService: async () => {}, drain: async () => {},
+        alert: message => alerts.push(message),
+        reload: async () => ({ status: 200 }),
+        spawnRun: (_root, txn) => {
+          if (txn.phase === 'rollback' && failedHook) throw new Error('hook failed');
+          return { closed: Promise.resolve({ code: 0 }) };
+        },
+        probe: async () => { throw Object.assign(new Error('private'), { code: 'PROBE_FAILED' }); },
+      },
+      notifyFailure: info => notifyComponentUpgradeFailure(info, {
+        owner: message => owners.push(message),
+        execute: async (_node, args) => {
+          agents.push(args);
+          return { stdout: '{"action":"queued"}' };
+        },
+        log: line => logs.push(line),
+      }),
+    });
+    jobs.request(name, { automatic: true });
+    jobs.approve(name, (await status('awaiting_approval')).opId);
+    assert.equal((await status('failed')).failure, 'PROBE_FAILED');
+    assert.deepEqual(logs, []);
+    assert.equal(alerts.length, failedHook ? 1 : 0);
+    if (failedHook) assert.match(alerts[0], /rollback hook failed/);
+    assert.equal(owners.length, failedHook ? 0 : 1);
+    assert.equal(agents.length, 1);
+    assert.ok(agents[0].includes('--no-reply'));
+    const text = agents[0].at(-1);
+    assert.match(text, /channel.*1\.0\.0.*1\.0\.1.*PROBE_FAILED/);
+    assert.doesNotMatch(text, /private/);
+    assert.match(text, failedHook ? /Rollback failed|回滚失败/ : /(?:Rolled back to |已回滚到 )1\.0\.0/);
+    if (!failedHook) assert.equal(owners[0], text);
+  });
+}
+
+test('a throwing notifier observes an already finished job and cannot replace the error', async t => {
+  const logs = [];
+  let observed;
+  const { jobs, status } = fixture(t, {
+    install() { throw Object.assign(new Error(), { code: 'INSTALL_FAILED' }); },
+    notifyFailure() {
+      observed = jobs.status(name);
+      throw new Error('private');
+    },
+    log: line => logs.push(line),
+  });
+  jobs.request(name, { automatic: true });
+  assert.deepEqual(await status('failed'), observed);
+  assert.equal(observed.failure, 'INSTALL_FAILED');
+  assert.match(logs.at(-1), /notification failed for channel/);
+});
+
+test('delivery failures are logged independently without exposing receiver errors', async () => {
+  const logs = [];
+  await notifyComponentUpgradeFailure({ name, code: 'FAILED' }, {
+    owner() { throw new Error('private'); },
+    execute: async () => ({ stdout: '{"action":"rejected"}' }),
+    log: line => logs.push(line),
+  });
+  assert.equal(logs.length, 2);
+  assert.doesNotMatch(logs.join(), /private/);
 });
 
 const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';
