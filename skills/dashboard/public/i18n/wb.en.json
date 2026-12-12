@@ -1341,7 +1341,6 @@
   "wb.settings.timezone.title": "Instance time zone",
   "wb.settings.timezone.label": "Time zone",
   "wb.settings.timezone.help": "Choose an IANA time zone grouped by region. All Dashboard dates and times follow this instance setting.",
-  "wb.settings.timezone.search": "Search time zones",
   "wb.settings.timezone.choose": "Choose a time zone",
   "wb.settings.timezone.noMatches": "No matching time zones",
   "wb.settings.timezone.outsideTable": "The configured time zone is outside this host’s list. On a managed instance, the platform will remove it on the next container restart. Choose a time zone from the list.",
