@@ -219,7 +219,10 @@ the wait and when the message was received in the instance time zone.
 After submitting a message with this note, the dispatcher holds the same
 session's queue for five seconds. On dispatcher restart, interrupted
 deliveries return to the queue if they have retry attempts remaining,
-regardless of when the message was received.
+regardless of when the message was received. Launch errors, readiness
+timeouts, and delivery errors before paste return messages to the queue
+without consuming retry attempts. The dispatcher backs off only the affected
+conversation and clears the delay after delivery or runtime recovery.
 
 ## Keystroke Delivery
 

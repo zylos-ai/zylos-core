@@ -3,6 +3,11 @@
 Terminal delivery failures leave the original conversation `failed`; they do
 not replay it. Historical failed messages are not backfilled.
 
+Launch errors, readiness timeouts, and errors before paste keep the message
+pending without consuming its retry budget or sending a terminal notice.
+Errors after paste starts and interrupted running rows can still exhaust
+their retry budget and become terminal.
+
 ## Investigating an alert
 
 1. Resolve an unclear short owner reply using

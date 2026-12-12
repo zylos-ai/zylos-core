@@ -347,17 +347,20 @@ export function createActivationManager(context) {
       return;
     }
     releaseSlot(activation);
-    if (activation.message) {
-      const reason = activation.launchError ? 'launch_failed' : 'ready_timeout';
-      const transition = deps.db.failDelivery(activation.message.id, { maxRetries: options.maxRetries, reason });
-      if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(activation.message, reason);
+    const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
+      : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };
+    // Origin leaves its queue unclaimed until READY so it can choose the
+    // highest-priority message after startup.
+    const waitingOnOrigin = activation.resident && deps.db.getNextPending({
+      sessionMode: state.mode, ...(state.mode === 'multi' ? { sessionGroups: [group] } : {}),
+    });
+    if (waitingOnOrigin || (activation.message && deps.db.requeueConversation(activation.message.id))) {
+      context.deliveryBackoff.failed(group, activation.launchConfig.runtime, 'could_not_restart', reason);
     }
     state.activations.delete(group);
     state.live.delete(group); // Observation must be refreshed, never fabricate READY.
     if (activation.resident) state.resident.absentSince = now();
-    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId,
-      activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
-        : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) });
+    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId, reason);
     diagnostic(activation.launchError ? 'activate_failed' : 'activate_timeout', {
       session_group: group, runId: activation.runId, conversation_id: activation.message?.id ?? null,
       reason: activation.launchError?.code ?? 'ready_timeout',

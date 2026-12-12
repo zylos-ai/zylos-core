@@ -224,12 +224,62 @@ test('agy dismisses the survey before pasting an eligible message', async t => {
 
 test('paste failure uses atomic failDelivery: second failure is terminal and false has no backoff', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async () => { throw error('PASTE_FAILED'); };
+  const alerts = [];
+  f.deps.sendFailureAlert = (row, reason) => alerts.push([row.id, reason]);
   const d = f.create(); await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 1); assert.equal(f.row(row.id).status, 'pending'); assert(f.sleeps.includes(500));
   f.store.claimConversation(row.id); f.sleeps.length = 0; await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 2); assert.equal(f.row(row.id).status, 'failed'); assert.deepEqual(f.sleeps, []);
+  assert.deepEqual(alerts, [[row.id, 'delivery_failed']]);
   await d.deliverConversation(row); assert.equal(f.row(row.id).retry_count, 2); assert.deepEqual(f.sleeps, []);
 });
+
+for (const mode of ['single', 'multi']) {
+  test(`a connection failure before paste backs off the ${mode} delivery lane without a terminal notice`, async t => {
+    const router = routerFixture(t, { mode });
+    const group = mode === 'single' ? 'origin' : 'a';
+    router.put('origin');
+    if (mode === 'multi') router.put(group);
+    const f = setup(t, {}, { db: router.sqlite, store: router.store });
+    const row = router.add(mode === 'single' ? 'system' : group);
+    const open = f.deps.openTmuxConnection;
+    let attempts = 0;
+    let fail = true;
+    f.deps.getSessionMode = () => mode;
+    f.deps.now = router.now;
+    f.deps.openTmuxConnection = async (...args) => {
+      attempts++;
+      if (fail) throw error('CONNECTION_FAILED');
+      return open(...args);
+    };
+    const alerts = [];
+    f.deps.sendFailureAlert = (...args) => alerts.push(args);
+    const delivery = f.create();
+    t.after(() => delivery.stop());
+    router.deps.deliverConversation = delivery.deliverConversation;
+    await router.create().initialize();
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    assert.equal(router.row(row.id).status, 'pending');
+    assert.equal(router.row(row.id).retry_count, 0);
+    assert.equal(router.sqlite.prepare("SELECT count(*) AS count FROM conversations WHERE delivery_action='failure_receipt'").get().count, 0);
+    assert.deepEqual(alerts, []);
+    assert.deepEqual(f.sleeps, []);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.advance(59000);
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    router.advance(1000);
+    await router.rounds(3);
+    assert.equal(attempts, 2);
+    assert.ok(router.calls.some(([kind, event, fields]) => kind === 'alert' && event === 'delivery_backoff' &&
+      fields.noticeCode === 'could_not_receive' && fields.sessionGroup === group && fields.reason.code === 'CONNECTION_FAILED'));
+    fail = false;
+    router.advance(300000);
+    await router.rounds(3);
+    assert.equal(router.row(row.id).status, 'delivered');
+  });
+}
 
 test('lost markDelivered stays final without a second paste', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async args => { f.calls.push(['paste', args]); f.db.markDelivered(row.id, { sessionId: 'other' }); };

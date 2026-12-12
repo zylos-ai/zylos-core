@@ -69,20 +69,30 @@ export function createLane(context, group) {
       return result.delivered;
     }
     if (control) return (await sendControl(control, live)).delivered;
+    if (!context.deliveryBackoff.mayAttempt(group)) return;
     const activation = state.activations.get(group);
     if (activation) {
       // A settled delivery failure must not replay an already-pasted trigger.
       // If its DB write threw, the row remains running for startup recovery.
       if (activation.message && deps.canAttemptDelivery?.(activation.message, 'conversation') === false) return;
       try {
-        if (activation.message) return (await deps.deliverConversation(activation.message, live))?.delivered === true;
+        if (activation.message) return await deliverConversation(activation.message, live);
       } finally { state.activations.delete(group); }
       return;
     }
     const row = deps.db.getNextPending(conversationFilter);
     if (row && deps.canAttemptDelivery?.(row, 'conversation') !== false && deps.db.claimConversation(row.id, modeOptions)) {
-      return (await deps.deliverConversation(row, live))?.delivered === true;
+      return deliverConversation(row, live);
     }
+  }
+  async function deliverConversation(row, live) {
+    const result = await deps.deliverConversation(row, live);
+    if (result?.delivered) context.deliveryBackoff.delivered(group);
+    else if (result?.retryBeforePaste) {
+      const { runtime, code } = result.retryBeforePaste;
+      context.deliveryBackoff.failed(group, runtime ?? live.runtime, 'could_not_receive', { code });
+    }
+    return result?.delivered === true;
   }
   async function step() {
     const activation = state.activations.get(group);
@@ -118,12 +128,15 @@ export function createLane(context, group) {
       state.resident.readySince = null;
       state.resident.absentSince ??= now();
       const row = deps.db.getNextPending(conversationFilter);
+      if (row && !context.deliveryBackoff.mayAttempt(group)) return;
       if (!row) {
         const need = deps.db.getOriginNeed(Math.floor(now() / 1000), { sessionMode: state.mode });
         if (need.controls.count === 0 && !need.continuation?.pending) return;
       }
       const delay = Math.min(5 * 2 ** Math.min(state.resident.failures, 4), 60) * 1000;
-      if (now() - state.resident.absentSince >= delay) await context.activation.begin(group, null);
+      if ((row && context.deliveryBackoff.hasRetry(group)) || now() - state.resident.absentSince >= delay) {
+        await context.activation.begin(group, null);
+      }
       return;
     }
     const row = deps.db.getNextPending(conversationFilter);
@@ -132,6 +145,7 @@ export function createLane(context, group) {
       else context.capacityWaits.clear(group);
       return;
     }
+    if (!context.deliveryBackoff.mayAttempt(group)) { context.capacityWaits.clear(group); return; }
     if (context.availableCapacity() <= 0 && state.slots.get(group)?.state !== 'held') {
       if (deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) {
         context.capacityWaits.clear(group); return;
