@@ -133,7 +133,7 @@ test('Core enforces mount restrictions for both access modes and canonical paths
     error.code === 'INVALID_SANDBOX_PROFILE' && error.message.includes(file));
 
   for (const field of ['extraReadOnly', 'extraReadWrite']) {
-    for (const file of [path.join(os.homedir(), '.pm2'), '/var/run/docker.sock', '/run/docker.sock',
+    for (const file of [path.join(os.homedir(), '.pm2'), '/var/run/docker.sock', '/run/docker.sock', `/run/user/${process.getuid()}`,
       ...['activity-monitor', 'comm-bridge', 'scheduler', 'web-console', 'components/dashboard']
         .map(dir => path.join(root, dir))]) refuse(field, file);
     assert.doesNotThrow(() => validate(field, runtime));

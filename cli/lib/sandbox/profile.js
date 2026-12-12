@@ -45,6 +45,7 @@ export function validateMountPath(file, { root, writable = false } = {}) {
     path.resolve(process.env.PM2_HOME || path.join(os.homedir(), '.pm2')),
     '/var/run/docker.sock', '/run/docker.sock',
   ];
+  if (process.getuid) protectedPaths.push(`/run/user/${process.getuid()}`);
   if (process.env.XDG_RUNTIME_DIR) protectedPaths.push(path.resolve(process.env.XDG_RUNTIME_DIR));
 
   const candidates = [file, canonicalPath(file)];
