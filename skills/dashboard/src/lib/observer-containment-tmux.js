@@ -1,3 +1,4 @@
+import { toolPath } from '../../../comm-bridge/scripts/tool-paths.js';
 import { sameObserverTarget, validObserverBinding } from './observer-target.js';
 import { OBSERVER_SIZE_LIMITS, validObserverSize } from '../../public/js/observer-size.js';
 import { readObserverGeometry } from './observer-size-monitor.js';
@@ -47,7 +48,7 @@ async function socketsUnder(root, budget = { count: 0 }) {
 }
 
 export class TmuxObserverContainment extends EventEmitter {
-  constructor({ dataDir, resolveOrigin, resolveTarget, tmuxPath = 'tmux', tmuxSocket = null, zellijConfig = defaultConfig,
+  constructor({ dataDir, resolveOrigin, resolveTarget, tmuxPath = toolPath('tmux'), tmuxSocket = null, zellijConfig = defaultConfig,
     platform = process.platform, arch = process.arch, exec = command, spawnImpl = spawn,
     startupTimeoutMs = 20000, cleanupTimeoutMs = 20000, phase = async () => {}, choosePort = freePort, observe = identity, snapshot = processSnapshot, signal = (pid, name) => process.kill(pid, name) } = {}) {
     super();

@@ -1,3 +1,4 @@
+import { toolPath } from './tool-paths.js';
 import { execFileSync } from 'node:child_process';
 import { TMUX_COMMAND as C, parseTmuxVersion } from './tmux-protocol.js';
 import { tmuxClientArgs } from './tmux-client-args.js';
@@ -13,7 +14,7 @@ export function describeTmuxSendKeys(capability) {
 }
 
 // A factory permits isolated binaries in integration tests; production uses PATH tmux.
-export function createTmuxSender({ binary = 'tmux', prefix = [], exec = execFileSync,
+export function createTmuxSender({ binary = toolPath('tmux'), prefix = [], exec = execFileSync,
   warn = message => process.stderr.write(`${message}\n`) } = {}) {
   let capability;
   function getCapability() {

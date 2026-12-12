@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 /**
  * Read-only report of how the hook entry classifies the runtime this command
  * runs under. Run it from a session's shell tool:
@@ -22,7 +23,7 @@ import { tmuxClientArgs } from '../../comm-bridge/scripts/tmux-client-args.js';
 function readTmuxPanePid(target, exec, env) {
   const args = tmuxClientArgs({}, env);
   try {
-    const out = exec('tmux', [...args, 'display-message', '-p', '-t', target, TMUX_FORMAT.panePid], {
+    const out = exec(toolPath('tmux'), [...args, 'display-message', '-p', '-t', target, TMUX_FORMAT.panePid], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3000,
     }).trim();
     return /^\d+$/.test(out) ? { panePid: Number(out) } : { panePid: null, error: 'unexpected tmux output' };

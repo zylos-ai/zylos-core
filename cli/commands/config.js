@@ -135,7 +135,11 @@ async function getConfig(key) {
   }
 }
 
+import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
+
 async function setConfig(key, value) {
+  if (toolKeys.includes(key)) validateToolPath(key, value);
+  else if (key.startsWith('tool_path_')) throw Object.assign(new Error('Unsupported tool key'), { code: 'CONFIG_VALUE_INVALID' });
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, value);
   if (Object.hasOwn(THRESHOLD_RUNTIME, key)) {
     const runtime = THRESHOLD_RUNTIME[key];
@@ -196,7 +200,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', 'language', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS)]);
+const UNSETTABLE = new Set(['alert_target', 'language', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);

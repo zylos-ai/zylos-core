@@ -86,7 +86,11 @@ export function sandboxGatewayHealth(root, request = gatewayRequest) {
   return request(root, 'GET', '/admin/health', undefined, { timeoutMs: 500, exited: () => false });
 }
 
-export async function ensureSandboxGateway(root, { restart = false, runPm2 = exec, request = gatewayRequest } = {}) {
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
+
+const executeTool = (name, ...args) => exec(toolPath(name), ...args);
+
+export async function ensureSandboxGateway(root, { restart = false, runPm2 = executeTool, request = gatewayRequest } = {}) {
   const releaseUse = await acquireSandboxGatewayUse(root);
   try {
     let health = await sandboxGatewayHealth(root, request);
@@ -127,7 +131,7 @@ export async function ensureSandboxGateway(root, { restart = false, runPm2 = exe
 }
 
 export async function stopSandboxGatewayIfIdle(root, {
-  runPm2 = exec, persist = true, duringCoreUpgrade = false, needed = sandboxGatewayNeeded,
+  runPm2 = executeTool, persist = true, duringCoreUpgrade = false, needed = sandboxGatewayNeeded,
 } = {}) {
   if (!duringCoreUpgrade && pm2SaveIsBlocked(root)) return false;
   if (await needed(root)) return false;

@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -183,7 +184,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       if (hook.legacy) args.push('legacy');
     }
     if (staging && command === undefined) {
-      command = 'npm';
+      command = toolPath('npm');
       args = ['install'];
     }
     if (typeof command !== 'string' || !command || !Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {

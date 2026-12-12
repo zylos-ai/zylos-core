@@ -1,7 +1,8 @@
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 import { execFile } from 'node:child_process';
 
 function pm2(args, timeoutMs) {
-  return new Promise((resolve, reject) => execFile('pm2', args, { timeout: Math.max(1, timeoutMs), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+  return new Promise((resolve, reject) => execFile(toolPath('pm2'), args, { timeout: Math.max(1, timeoutMs), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
     (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
 

@@ -1,3 +1,4 @@
+import { toolPath } from '../../../../comm-bridge/scripts/tool-paths.js';
 import { execFile } from 'node:child_process';
 import { loadCoreModule } from '../core-modules.js';
 
@@ -105,7 +106,7 @@ export class PM2Collector {
 
   _execPm2Jlist() {
     return new Promise((resolve, reject) => {
-      execFile('pm2', ['jlist'], { timeout: 10_000 }, (err, stdout) => {
+      execFile(toolPath('pm2'), ['jlist'], { timeout: 10_000 }, (err, stdout) => {
         if (err) return reject(err);
         resolve(stdout);
       });

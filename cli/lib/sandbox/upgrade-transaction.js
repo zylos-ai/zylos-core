@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -99,7 +100,7 @@ function readTransaction(root, name, file) {
   return { txn, paths };
 }
 
-const pm2 = (root, ...args) => exec('pm2', args, {
+const pm2 = (root, ...args) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...process.env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 

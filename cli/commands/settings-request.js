@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ZYLOS_DIR } from '../lib/config.js';
@@ -20,7 +21,7 @@ export async function settingsRequestCommand(args, { zylosDir = ZYLOS_DIR } = {}
     return;
   }
   const timezone = createInstanceTimezone({ zylosDir, readPm2: async () => {
-    const { stdout } = await execute('pm2', ['jlist'], { timeout: 5000 });
+    const { stdout } = await execute(toolPath('pm2'), ['jlist'], { timeout: 5000 });
     return { processes: JSON.parse(stdout) };
   } });
   const requests = createSettingsRequests({ zylosDir, timezone });

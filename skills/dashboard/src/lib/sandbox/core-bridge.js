@@ -1,3 +1,4 @@
+import { toolPath } from '../../../../comm-bridge/scripts/tool-paths.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GATEWAY_SERVICE } from './gateway.js';
@@ -44,7 +45,7 @@ export function createPm2Control({ execute, zylosDir, coreDirectory }) {
 
   return {
     async gatewayStatus() {
-      const { stdout } = await execute('pm2', ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+      const { stdout } = await execute(toolPath('pm2'), ['jlist'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
       const processes = JSON.parse(String(stdout));
       if (!Array.isArray(processes)) throw new Error('pm2 jlist did not return a list');
       return processes.find(item => item?.name === GATEWAY_SERVICE)?.pm2_env?.status ?? null;

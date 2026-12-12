@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 /**
  * zylos add - Install a component
@@ -629,7 +630,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       try {
         const args = ['install', '--omit=dev'];
         if (componentSandboxSelected(ZYLOS_DIR, resolved.name)) args.push('--ignore-scripts');
-        execFileSync('npm', args, {
+        execFileSync(toolPath('npm'), args, {
           cwd: skillDir,
           stdio: jsonOutput ? 'pipe' : 'inherit',
           timeout: 300000,

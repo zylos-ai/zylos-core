@@ -1,3 +1,4 @@
+import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { sandboxGatewayNeeded, sandboxGatewayHealth, stopSandboxGatewayIfIdle } from './sandbox/gateway-lifecycle.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { writeCorePackageLocation } from './core-package-location.js';
@@ -695,7 +696,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
       }
       // A timed-out PM2 command may have committed its start before it died.
       try {
-        const processes=JSON.parse(exec('pm2 jlist 2>/dev/null',{encoding:'utf8',stdio:'pipe'}));
+        const processes=JSON.parse(exec(`${shellTool('pm2')} jlist 2>/dev/null`,{encoding:'utf8',stdio:'pipe'}));
         if(processes.some(item=>item.name===name && item.pm2_env?.status==='online')) started.push(name);
         else failed.push(name);
       } catch { failed.push(name); }
@@ -708,7 +709,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
 
   if (started.includes('activity-monitor')) {
     const verifyActivityMonitorEnv = deps.verifyActivityMonitorEnv ?? (() => {
-      const output = exec('pm2 jlist 2>/dev/null', {
+      const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, {
         encoding: 'utf8',
         stdio: 'pipe',
       });
@@ -733,12 +734,12 @@ export async function step11_startCoreServices(ctx, deps = {}) {
       const removed = await stopIfIdle(zylosDir, {
         persist: false,
         duringCoreUpgrade: true,
-        runPm2: (_command, args) => ({ stdout: exec('pm2 ' + args.join(' ') + ' 2>/dev/null', { encoding: 'utf8', stdio: 'pipe' }) }),
+        runPm2: (_command, args) => ({ stdout: exec(`${shellTool('pm2')} ` + args.join(' ') + ' 2>/dev/null', { encoding: 'utf8', stdio: 'pipe' }) }),
       });
       if (!started.length && !removed) {
         return { step: 11, name: 'start_core_services', status: 'skipped', message: 'no services to restart', duration: Date.now() - startTime };
       }
-      exec(removed ? 'pm2 save --force 2>/dev/null' : 'pm2 save 2>/dev/null', { stdio: 'pipe' });
+      exec(`${shellTool('pm2')} save${removed ? ' --force' : ''} 2>/dev/null`, { stdio: 'pipe' });
     }
   } catch {
     return { step: 11, name: 'start_core_services', status: 'failed', error: 'failed to save PM2 process list after core restart', duration: Date.now() - startTime };
@@ -789,7 +790,7 @@ export async function step12_verifyServices(ctx, deps = {}) {
     } catch (error) { return {step:12,name:'verify_services',status:'failed',error:error.message,duration:Date.now()-startTime}; }
 
     try {
-      const output = execute('pm2 jlist 2>/dev/null', { encoding: 'utf8',timeout:30000 });
+      const output = execute(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8',timeout:30000 });
       const processes = JSON.parse(output);
 
       const notOnline = required.filter(name => {
@@ -810,7 +811,7 @@ export async function step12_verifyServices(ctx, deps = {}) {
           ctx.journal.serviceWarnings = warnings;
           if (ctx.transactionDir) maintenance.update(ctx.transactionDir, ctx.journal, {serviceWarnings:warnings});
         }
-        if (ctx.gatewayNeeded) execute('pm2 save 2>/dev/null', { stdio: 'pipe', timeout: 30000 });
+        if (ctx.gatewayNeeded) execute(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'pipe', timeout: 30000 });
         return { step: 12, name: 'verify_services', status: 'done', duration: Date.now() - startTime };
       }
 
@@ -874,7 +875,7 @@ export function restartErroredServices(ctx, deps = {}) {
   for (const name of started) if (!online.has(name)) warnings.push(warning(name));
   const restored = started.filter(name => online.has(name));
   if (restored.length) {
-    try { execute('pm2 save 2>/dev/null', {stdio:'pipe', timeout:30000}); } catch {}
+    try { execute(`${shellTool('pm2')} save 2>/dev/null`, {stdio:'pipe', timeout:30000}); } catch {}
   }
   return finish(warnings, restored, [...skipped, ...started.filter(name => !online.has(name))]);
   function finish(added, restoredNames, missed) {
@@ -1174,7 +1175,7 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
   completion.install='done';
   ctx.completion=completion;
   if (pm2SavePending) try {
-    await (deps.savePm2ProcessList || (()=>execFileSync('pm2',['save'],{stdio:'pipe',timeout:10000})))();
+    await (deps.savePm2ProcessList || (()=>execFileSync(toolPath('pm2'),['save'],{stdio:'pipe',timeout:10000})))();
     setPm2SavePending(false);
   } catch {
     (ctx.runtimeWarnings ||= []).push('Could not save the PM2 startup list. Run pm2 save so Web Console is not resurrected.');

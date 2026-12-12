@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /** Shared session-group paths and strict, reversible tmux group names. */
 import path from 'node:path';
 import os from 'node:os';
@@ -104,7 +105,7 @@ function execTmuxFile(binary, args, { timeout, ...options }) {
 }
 
 /** One read only; missing tmux binary, permissions and malformed output are errors. */
-export async function listGroupTmuxSessions({ exec = execTmuxFile, socketPath, socketName, binary = 'tmux' } = {}) {
+export async function listGroupTmuxSessions({ exec = execTmuxFile, socketPath, socketName, binary = toolPath('tmux') } = {}) {
   const args = [...tmuxClientArgs({ socketPath, socketName }), C.listSessions, '-F', F.sessions];
   let output;
   try {

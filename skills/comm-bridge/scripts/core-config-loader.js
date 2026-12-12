@@ -1,3 +1,4 @@
+import { toolPath } from './tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -70,7 +71,7 @@ function findCoreConfigModule() {
   if (installed) return installed;
   if (npmFallback) return npmFallback;
   try {
-    const npmRoot = execFileSync('npm', ['root', '-g'], {
+    const npmRoot = execFileSync(toolPath('npm'), ['root', '-g'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 5000,

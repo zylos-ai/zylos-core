@@ -1,3 +1,4 @@
+import { shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * PM2 service management for components
  */
@@ -54,13 +55,13 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
     // Start service — prefer ecosystem.config.cjs if available
     const ecosystemPath = path.join(skillDir, 'ecosystem.config.cjs');
     if (exists(ecosystemPath)) {
-      exec(`pm2 start "${ecosystemPath}"`, {
+      exec(`${shellTool('pm2')} start "${ecosystemPath}"`, {
         stdio: 'pipe',
         timeout: 30000,
         env: hostComponentPm2Environment(name),
       });
     } else {
-      exec(`pm2 start "${scriptPath}" --name "${serviceName}"`, {
+      exec(`${shellTool('pm2')} start "${scriptPath}" --name "${serviceName}"`, {
         stdio: 'pipe',
         timeout: 30000,
         env: hostComponentPm2Environment(name),
@@ -68,7 +69,7 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
     }
 
     // Save PM2 process list
-    savePm2ProcessList({save: () => exec('pm2 save 2>/dev/null', { stdio: 'pipe' })});
+    savePm2ProcessList({save: () => exec(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'pipe' })});
 
     return { success: true };
   } catch (err) {
