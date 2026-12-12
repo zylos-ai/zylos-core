@@ -266,6 +266,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
         ...(staging ? ['--setenv', 'ZYLOS_NPM_STAGING', '1'] : []),
         ...(ingress ? ['--setenv', 'ZYLOS_INGRESS_PORT', String(port)] : []),
         '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
+        '--remount-ro', '/',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe',
         ...(ingress ? [ingress.fd] : [])] });

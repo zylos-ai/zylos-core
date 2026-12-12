@@ -1,0 +1,5 @@
+This home directory is writable. Its contents are discarded when the sandbox exits.
+
+Store persistent data in $ZYLOS_DIR/components/<component-name>/.
+If a tool needs to keep files in $HOME across runs, ask the owner to enable
+persistentHome for this component.

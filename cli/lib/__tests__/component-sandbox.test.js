@@ -23,6 +23,15 @@ function fixture(t) {
 
 test('sandbox probe returns actionable codes and preserves unknown diagnostics', () => {
   const find = () => '/usr/bin/bwrap';
+  const unsupported = probeSandboxSupport({
+    platform: 'linux', find, read: () => null,
+    spawn: (_, args) => {
+      assert.deepEqual(args.slice(-4), ['--remount-ro', '/', '--', '/bin/true']);
+      return { status: 1, stderr: 'unsupported --remount-ro' };
+    },
+  });
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.stderr, 'unsupported --remount-ro');
   const blocked = () => ({ status: 1, stderr: 'bwrap: Operation not permitted\n' });
   assert.equal(probeSandboxSupport({ platform: 'linux', find: () => null }).code, 'BWRAP_NOT_FOUND');
   assert.equal(probeSandboxSupport({ platform: 'linux', find, read: () => '0', spawn: assert.fail }).code, 'USERNS_DISABLED');
@@ -190,6 +199,31 @@ test('a saved profile with a protected mount blocks startup and remains on disk'
   assert.match(notice, /INVALID_SANDBOX_PROFILE/);
   assert.ok(notice.includes(blocked), stderr);
   assert.equal(fs.readFileSync(file, 'utf8'), contents);
+});
+
+test('only temporary component homes get a notice for services and hooks', t => {
+  const root = fs.realpathSync(fixture(t));
+  for (const dir of ['.claude/skills/sample', 'components/sample']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const home = '/home/component';
+  const notice = home + '/README-TEMPORARY';
+  for (const hook of [false, true]) {
+    profile.mount.persistentHome = false;
+    const temporary = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const index = temporary.indexOf(notice);
+    assert.ok(index >= 4);
+    assert.deepEqual(temporary.slice(index - 4, index - 1), ['--tmpfs', home, '--ro-bind']);
+    assert.equal(path.basename(temporary[index - 1]), 'README-TEMPORARY');
+    assert.ok(fs.statSync(temporary[index - 1]).isFile());
+
+    profile.mount.persistentHome = true;
+    const persistent = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const target = persistent.lastIndexOf(home);
+    assert.deepEqual(persistent.slice(target - 2, target), ['--bind', path.join(root, 'components/sample/sandbox-home')]);
+    assert.ok(!persistent.includes(notice));
+  }
 });
 
 test('ordinary runtime checks component mount boundaries', t => {
@@ -376,6 +410,11 @@ test('a running PM2 service exits through both runners and releases its record',
     assert.notEqual(ingress, -1);
     assert.equal(process.argv[ingress + 1], '18081');
     assert.equal(fs.fstatSync(8).isSocket(), true);
+    const end = process.argv.indexOf('--');
+    assert.deepEqual(process.argv.slice(end - 8, end), [
+      '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
+      '--remount-ro', '/',
+    ]);
     fs.writeFileSync(3, JSON.stringify({ 'child-pid': process.pid }));
     fs.closeSync(3);
     for (const fd of [5, 7]) fs.readFileSync(fd);

@@ -13,6 +13,7 @@ import { c4HostRoutes } from './c4-host-routes.js';
 import { componentOwnsGroup } from './c4-group-scope.js';
 import { createComponentUpgrades, componentUpgradeAdmin, notifyComponentUpgradeApproval } from './component-upgrades.js';
 import { sandboxGatewayNeeded } from './gateway-lifecycle.js';
+import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { recoverComponentUpgrades } from './upgrade-transaction.js';
 import { notifyOwner, sendOwnerAlert } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
@@ -28,7 +29,7 @@ try {
     execute: (file, args) => execute(file, args, { env: systemSendEnvironment(), timeout: 30000 }),
     notifyOwner: message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   });
-  const upgrades = createComponentUpgrades(ZYLOS_DIR, { notify });
+  const upgrades = createComponentUpgrades(ZYLOS_DIR, { notify, notifyFailure: notifyComponentUpgradeFailure });
   const gateway = await startSandboxGateway({
     root: ZYLOS_DIR,
     proxy: parseUpstreamProxy(settings.PROXY ?? process.env.PROXY),

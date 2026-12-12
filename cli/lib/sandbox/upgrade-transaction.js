@@ -342,7 +342,7 @@ function closeTransaction(root, paths, txn, restartService, restartProfileHash, 
 export async function commitComponentUpgrade(root, name, {
   opId, stagingDir, targetProfile, checkEligibility, preUpgrade, postUpgrade, rollback,
   serviceScript, serviceName = serviceScript ? 'zylos-' + name : null, previousServiceName = serviceName,
-  version, source, downloadResult,
+  version, source, downloadResult, recovery = {},
 }, overrides) {
   root = path.resolve(root);
   const deps = dependencies(overrides);
@@ -417,6 +417,8 @@ export async function commitComponentUpgrade(root, name, {
         deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
       }
     } catch (error) {
+      recovery.rollback = 'failed';
+      let hookFailed = false;
       if (rollback && ['post_upgrade', 'probing'].includes(txn.phase)) {
         try {
           // Revoke the failed run's admission before draining it and admitting rollback.
@@ -424,6 +426,7 @@ export async function commitComponentUpgrade(root, name, {
           await deps.drain(root, name);
           await runHook(root, paths, txn, deps, 'rollback', rollback);
         } catch (failure) {
+          hookFailed = true;
           deps.alert('Component rollback hook failed for ' + name + ': ' + failure.message);
         }
       }
@@ -432,9 +435,12 @@ export async function commitComponentUpgrade(root, name, {
         closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);
         await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps);
       } catch (failure) {
+        recovery.rollbackDetail = 'pending';
         deps.alert('Component upgrade recovery required for ' + name + ': ' + failure.message);
         throw new AggregateError([error, failure], 'Component upgrade failed and recovery is pending');
       }
+      if (hookFailed) recovery.rollbackDetail = 'hook_failed';
+      else recovery.rollback = 'succeeded';
       throw error;
     }
     closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
