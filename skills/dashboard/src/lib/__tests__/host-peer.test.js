@@ -6,6 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { toolPath } from '../../../../comm-bridge/scripts/tool-paths.js';
 import { createHostPeerCheck } from '../host-peer.js';
 import { linuxProcSkip, realPeerSkip } from './helpers/host-peer-prerequisites.js';
 
@@ -50,9 +51,10 @@ function checker(apps, errors = {}, beforeLaunch) {
   const check = createHostPeerCheck({
     now: () => clock,
     run: async (file, args, timeout) => {
-      calls[file] = (calls[file] || 0) + 1;
-      if (errors[file]) throw new Error('unavailable');
-      if (file === 'pm2') return JSON.stringify(apps);
+      const tool = file === toolPath('pm2') ? 'pm2' : file;
+      calls[tool] = (calls[tool] || 0) + 1;
+      if (errors[tool]) throw new Error('unavailable');
+      if (tool === 'pm2') return JSON.stringify(apps);
       if (file === 'getconf') await beforeLaunch?.();
       return execFileSync(file, args, { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 });
     },
@@ -109,7 +111,7 @@ test('matches both ends of a real connection when ss prints signed inodes', real
   const { createHostPeerCheck } = await import('../host-peer.js?signed-inodes');
   const check = createHostPeerCheck({ run: async (file, args) => {
     if (file === 'ss') return signedRows;
-    if (file === 'pm2') return JSON.stringify([app]);
+    if (file === toolPath('pm2')) return JSON.stringify([app]);
     return execFileSync(file, args, { encoding: 'utf8' });
   } });
   const result = await check(socket, 'demo');
