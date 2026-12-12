@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { allNodes, createDocument, tick } from './fixtures/workbench-dom.js';
-import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_TIERS, defaultProfile } from '../public/js/wb/sandbox-profile.js';
 
 // The page's runtime descriptors are generated at install time; the source module stands in for them.
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
@@ -55,6 +56,33 @@ const hostDetail = (overrides = {}) => ({
   hostDefaults: [{ action: 'groups.counts' }, { action: 'usage.read' }],
   paths: { root: '/home/owner/zylos', home: '/home/owner' },
   ...overrides,
+});
+
+test('both locales explain every grant and every all-channel scope', () => {
+  const missing = [];
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    for (const { action, scoped } of Object.values(DASHBOARD_API_TIERS).flat()) {
+      for (const suffix of scoped ? ['', '.all'] : ['']) {
+        for (const kind of ['allow', 'deny']) {
+          const key = `wb.cs.sbx.apiNote.${action}${suffix}.${kind}`;
+          if (!messages[key]?.trim()) missing.push(`${lang}: ${key}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('the host setting request explains which actions the component can take', async () => {
+  const action = 'instance.settings.request';
+  const { ui, apiRow } = drawer(hostDetail({ hostDefaults: [{ action }] }));
+  await ui.openComponent('openmax');
+  const row = apiRow(action);
+  assert.equal(row.dataset.hostDefault, 'true');
+  for (const kind of ['allow', 'deny']) {
+    assert.ok(row.textContent.includes(`wb.cs.sbx.capability.do.${kind}`), row.textContent);
+  }
 });
 
 test('a host component without a profile gets the editor, with its host defaults shown as on and fixed', async () => {

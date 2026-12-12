@@ -15,7 +15,7 @@ export const RELOAD_REASONS = ['GATEWAY_APPLY_FAILED', 'GATEWAY_UNREACHABLE', 'G
 const PROBE_CODES = ['BWRAP_NOT_FOUND', 'APPARMOR_BLOCKED', 'USERNS_DISABLED', 'NODE_VERSION_UNSUPPORTED', 'UNKNOWN'];
 const READ_PRESET = new Set(['instance.read', 'instance.accounts', 'groups.counts', 'groups.read',
   'usage.read', 'memory.list', 'schedules.read', 'fleet.read']);
-const WRITE_ACTIONS = new Set(['instance.settings', 'instance.ops', 'groups.control', 'groups.settings',
+const WRITE_ACTIONS = new Set(['instance.settings', 'instance.settings.request', 'instance.ops', 'groups.control', 'groups.settings',
   'memory.write', 'schedules.write']);
 
 /** The reload failure in a 503 answer, or null. */
