@@ -1834,6 +1834,7 @@
   "wb.cs.sbx.assign.none": "It does not request anything else.",
   "wb.cs.sbx.assign.env": "Environment variable {value}",
   "wb.cs.sbx.assign.domain": "Connect to {value}",
+  "wb.cs.sbx.assign.allPublicDomains": "Connect to all public domains (*)",
   "wb.cs.sbx.assign.publicWeb": "Serve public web pages: {value}",
   "wb.cs.sbx.assign.confirm": "Put in sandbox and restart",
   "wb.cs.sbx.unassign.title": "Remove {name} from the sandbox",
