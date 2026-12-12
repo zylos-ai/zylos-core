@@ -123,6 +123,8 @@ Returns `ok:boolean` (true), `service:string` (`zylos-dashboard`) and `bootId:st
 
 **Errors:** 404 `not_found` for the retired `probe` query. Readiness is available only at `/api/health/ready`.
 
+Callers with access to health details also receive `threadpool`. Its `ok` flag is false after the asynchronous I/O watchdog detects a stall. `probe_pending_ms` is the current probe age in milliseconds, or zero if idle. `last_ok_at` is the Unix timestamp in milliseconds of the latest probe response, or `null` before the first response. After a stall, `wedged_at` records detection time in the same format, `kind` may include the observed marker outcome (`completion_lost` or `not_dispatched`), and `restart_suppressed` is present when automatic restart was suppressed. The endpoint still returns HTTP 200 for stall diagnostics.
+
 Example: `GET /api/health` → `{"ok":true,"service":"zylos-dashboard","bootId":"example-boot"}`.
 
 ### GET /api/health/ready
