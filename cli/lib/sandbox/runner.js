@@ -239,6 +239,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
         ...namespaceArgs, ...mounts, '--info-fd', '3',
         ...(staging ? ['--setenv', 'ZYLOS_NPM_STAGING', '1'] : []),
         '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
+        '--remount-ro', '/',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe'] });
       closed = waitForSandboxChild(child);

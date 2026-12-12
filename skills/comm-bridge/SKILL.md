@@ -82,6 +82,24 @@ describes; plain `[MEDIA:...]` text does not register or copy files there. Use
 Dashboard's same-conversation `resolve` command to read a previously
 registered private copy.
 
+## Component owner notices
+
+Components can send a plain-text notice without a permission declaration.
+Use the same command on the host and in the sandbox.
+
+```bash
+printf '%s\n' 'Sync paused until quota resets.' | node "$ZYLOS_DIR/.claude/skills/comm-bridge/scripts/c4-owner-notice.js"
+```
+
+Pass no arguments. Supply up to 65,536 bytes on stdin including the newline.
+Core trims whitespace, labels the notice with the source component and uses
+the owner's configured alert target. The host resolves the injected
+`ZYLOS_COMPONENT`. The sandbox gateway identifies the caller from its socket.
+Success exits 0 silently. Failure exits 1 with `INVALID_ARGS` (including empty,
+NUL or structured input), `COMPONENT_IDENTITY_REQUIRED` (missing host identity),
+`COMPONENT_IDENTITY_INVALID` (invalid host identity), or
+`OWNER_NOTICE_SEND_FAILED` (gateway or delivery failure) on stderr.
+
 ## Short Replies to Owner Alerts
 
 Before responding to an unclear short reply such as “需要” / “yes, please”,

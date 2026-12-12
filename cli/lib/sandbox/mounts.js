@@ -48,9 +48,11 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--ro-bind', clientFile('c4-client.mjs'), scripts + '/c4-client.mjs',
     '--ro-bind', clientFile('c4-control-client.mjs'), scripts + '/c4-control-client.mjs',
     '--ro-bind', clientFile('c4-db-client.mjs'), scripts + '/c4-db-client.mjs',
-    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db', 'upgrade-request'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
+    '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/owner-notice-cli.js', import.meta.url)),
+    scripts + '/owner-notice-cli.js',
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request-cli.js', import.meta.url)),
     scripts + '/upgrade-request-cli.js',
+    ...['c4-send', 'c4-receive', 'c4-control', 'c4-db', 'c4-owner-notice', 'upgrade-request'].flatMap(name => ['--ro-bind', clientFile(name + '.mjs'), scripts + '/' + name + '.js']),
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
     scripts + '/c4-receive-options.json');
 
@@ -72,7 +74,8 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     args.push('--bind', localDirectory(data, 'sandbox-home'), '/home/component');
   } else {
-    args.push('--tmpfs', '/home/component');
+    args.push('--tmpfs', '/home/component',
+      '--ro-bind', fileURLToPath(new URL('./README-TEMPORARY', import.meta.url)), '/home/component/README-TEMPORARY');
   }
   for (const [flag, mounts] of [
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],
