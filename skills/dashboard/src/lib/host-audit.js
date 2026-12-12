@@ -4,21 +4,32 @@ import path from 'node:path';
 const limit = 10 * 1024 * 1024;
 const file = root => path.join(root, 'sandbox', 'host-access.log');
 let warned = false;
+const history = new Map();
 
 export function lastUsed(root, component) {
   for (const name of [file(root), file(root) + '.1']) {
     try {
       const stat = fs.lstatSync(name);
-      if (!stat.isFile() || stat.size > limit + 8192) continue;
-      const lines = fs.readFileSync(name, 'utf8').split('\n');
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (!lines[i]) continue;
-        try {
-          const row = JSON.parse(lines[i]);
-          if (row.component === component && row.status < 400 && row.time) return row.time;
-        } catch { /* Skip an incomplete line. */ }
+      if (!stat.isFile() || stat.size > limit + 8192) {
+        history.delete(name);
+        continue;
       }
-    } catch { /* No readable history yet. */ }
+      const version = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+      let entry = history.get(name);
+      if (entry?.version !== version) {
+        const used = new Map();
+        for (const line of fs.readFileSync(name, 'utf8').split('\n')) {
+          if (!line) continue;
+          try {
+            const row = JSON.parse(line);
+            if (row.status < 400 && row.time) used.set(row.component, row.time);
+          } catch { /* Skip an incomplete line. */ }
+        }
+        entry = { version, used };
+        history.set(name, entry);
+      }
+      if (entry.used.has(component)) return entry.used.get(component);
+    } catch { history.delete(name); }
   }
   return null;
 }

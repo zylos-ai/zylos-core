@@ -87,3 +87,22 @@ test('access records omit queries, rotate once and cannot block the caller', () 
   auditAccess(file, { url: '/' }, response, {});
   assert.doesNotThrow(() => response.emit('close'));
 });
+
+test('last-used lookups reuse unchanged history and pick up new successful requests', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-cache-'));
+  const file = path.join(root, 'sandbox/host-access.log');
+  fs.mkdirSync(path.dirname(file));
+  const row = (component, time, status = 200) => JSON.stringify({ component, time, status }) + '\n';
+  fs.writeFileSync(file, row('one', 'old') + row('two', 'other'));
+  const read = t.mock.method(fs, 'readFileSync');
+  assert.equal(lastUsed(root, 'one'), 'old');
+  assert.equal(lastUsed(root, 'two'), 'other');
+  assert.equal(read.mock.callCount(), 1);
+  fs.appendFileSync(file, row('one', 'new') + row('one', 'refused', 403));
+  assert.equal(lastUsed(root, 'one'), 'new');
+  assert.equal(read.mock.callCount(), 2);
+  fs.renameSync(file, file + '.1');
+  fs.writeFileSync(file, row('two', 'rotated'));
+  assert.equal(lastUsed(root, 'one'), 'new');
+  assert.equal(lastUsed(root, 'two'), 'rotated');
+});
