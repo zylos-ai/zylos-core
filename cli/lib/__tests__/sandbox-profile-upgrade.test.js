@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultProfile, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
-import { readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
+import { previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { repairComponentProfiles } from '../sandbox/profile-upgrade.js';
 import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
@@ -18,7 +18,9 @@ test('Core and Dashboard enforce the same profile schema', () => {
     { dashboardApi: [{ action: 'terminal.control' }] },
     { dashboardApi: [{ action: 'groups.read' }] },
     { dashboardApi: [{ action: 'groups.read', scope: { channel: 'another' } }] },
-    { dashboardApi: [{ action: 'groups.read', scope: { channel: '*' } }] },
+    { dashboardApi: [{ action: 'usage.read', scope: { channel: '*' } }] },
+    { messaging: { outboundChannels: ['*'] } },
+    { name: '*' },
     { dashboardApi: [...valid.dashboardApi, ...valid.dashboardApi] },
     { env: { allowNames: ['TOKEN', 'TOKEN'] } },
     { enabled: 0 },
@@ -26,6 +28,22 @@ test('Core and Dashboard enforce the same profile schema', () => {
     const profile = { ...valid, ...changes };
     assert.throws(() => validateProfile(profile));
     assert.throws(() => validateComponentProfile(profile), { code: 'INVALID_SANDBOX_PROFILE' });
+  }
+});
+
+test('owners may grant all channels, but a skill can request its own channel only', () => {
+  for (const action of ['groups.read', 'groups.control', 'schedules.read']) {
+    const wildcard = { action, scope: { channel: '*' } };
+    const valid = { ...defaultProfile('example'), dashboardApi: [wildcard] };
+    assert.deepEqual(validateComponentProfile(valid), validateProfile(valid));
+    const skill = { frontmatter: { sandbox: { dashboard_api: [
+      wildcard, { action, scope: { channel: 'other' } }, { action, scope: 'own_channel' },
+    ] } } };
+    const preview = previewComponentProfile('/unused', 'example', '/unused', skill);
+    assert.deepEqual(preview.profile.dashboardApi, [{ action: 'instance.read' }]);
+    assert.deepEqual(preview.dashboardApi.filter(entry => entry.requested), [
+      { action, scope: { channel: 'example' }, selected: false, requested: true },
+    ]);
   }
 });
 
@@ -37,12 +55,13 @@ test('upgrade repairs only ineffective or repeated grants and leaves malformed f
   const file = path.join(directory, 'example.json');
   const broken = path.join(directory, 'broken.json');
   const orphan = path.join(directory, 'orphan.json');
-  const kept = [{ action: 'groups.counts' }, { action: 'groups.read', scope: { channel: 'example' } }];
+  const kept = [{ action: 'groups.counts' }, { action: 'groups.read', scope: { channel: 'example' } },
+    { action: 'groups.read', scope: { channel: '*' } }];
   fs.writeFileSync(file, JSON.stringify({ ...defaultProfile('example'), enabled: true, dashboardApi: [
     ...kept, kept[0], { action: 'foo.bar' }, { action: 'groups.read' },
     { action: 'stream.read' },
     { action: 'schedules.read', scope: { channel: 'different' } },
-    { action: 'groups.read', scope: { channel: '*' } },
+    { action: 'groups.read', scope: { channel: '**' } },
     { action: 'schedules.read', scope: { channel: 'invalid channel' } },
     { action: 'groups.counts', scope: { channel: 'example' } },
   ] }));
@@ -65,6 +84,7 @@ test('upgrade repairs only ineffective or repeated grants and leaves malformed f
   const inode = fs.statSync(file).ino;
   await repairComponentProfiles(root, options);
   assert.equal(fs.statSync(file).ino, inode);
+  assert.deepEqual(readComponentProfile(root, 'example').dashboardApi, kept);
   assert.equal(logs.filter(message => message.includes('removed dashboardApi')).length, 9);
   await assert.rejects(updateSandboxProfile(root, 'example', { dashboardApi: [{ action: 'groups.read' }] }),
     { code: 'INVALID_SANDBOX_PROFILE' });

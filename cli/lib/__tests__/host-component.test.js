@@ -109,6 +109,6 @@ test('which requested actions are granted follows the Dashboard API tier definit
   const requests = actions.map(({ action, scoped }) => scoped ? `    - action: ${action}\n      scope: own_channel\n` : `    - ${action}\n`);
   writeSkill(root, 'openmax', 'sandbox:\n  dashboard_api:\n' + requests.join(''));
   const granted = hostComponentGrants(resolveHostComponent('openmax', { root }), { root }).dashboardApi.map(grant => grant.action);
-  assert.deepEqual(granted.sort(), actions.filter(entry => !entry.sensitive).map(entry => entry.action).sort());
+  assert.deepEqual(granted.sort(), ['groups.counts', 'instance.read', 'instance.settings.request', 'usage.read']);
   assert.ok(actions.some(entry => entry.sensitive), 'the tier table must contain a sensitive action for this test to mean anything');
 });

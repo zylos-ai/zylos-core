@@ -6,12 +6,13 @@ import path from 'node:path';
 import * as childProcess from 'node:child_process';
 import test from 'node:test';
 import Database from '../../comm-bridge/scripts/sqlite-driver.js';
-import { hashPassword } from '../src/lib/auth.js';
+import { createHash } from 'node:crypto';
+import { hashApiKey, hashPassword } from '../src/lib/auth.js';
+import { componentAccess } from '../../../cli/commands/component-access.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
 import { SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
-import { listenHostComponent, listenSandboxInternal } from '../src/lib/sandbox/internal-channel.js';
 import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
 import { SupervisorAdmission } from '../../activity-monitor/scripts/supervisor-admission.js';
@@ -38,6 +39,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   const previousRoot = process.env.ZYLOS_DIR;
   const group = 'telegram:own';
   const controls = [];
+  const writes = [];
+  let peerMatches = true;
+  t.mock.module('../src/lib/host-peer.js', { namedExports: {
+    checkHostPeer: async () => ({ peerMatches, peerPid: 42, executable: '/fixture/node',
+      reason: peerMatches ? null : 'peer_pid_mismatch' }),
+    checkGatewayPeer: async () => ({ peerMatches, peerPid: 42, executable: '/fixture/node',
+      reason: peerMatches ? null : 'peer_pid_mismatch' }),
+  } });
+  const { listenHostComponent, listenSandboxInternal } = await import('../src/lib/sandbox/internal-channel.js');
   let currentRunId = 'run-1', restartRequests = [], mode = 'multi';
   const readMode = () => ({ mode });
   const admission = new SupervisorAdmission({
@@ -104,8 +114,21 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
     createGroupSnapshot: () => ({ getSnapshot: async () => current, getCachedSnapshot: () => current }),
   } });
+  t.mock.module('../src/lib/workbench/group-config.js', { namedExports: {
+    createGroupConfig: () => ({ submit: async (key, body) => {
+      writes.push(['config', key, body]);
+      return { ok: true };
+    } }),
+  } });
+  const recordStarts = submit => (key, action, body) => {
+    if (action === 'start') {
+      writes.push(['start', key, body]);
+      return { ok: true };
+    }
+    return submit(key, action, body);
+  };
   t.mock.module('../src/lib/workbench/group-actions.js', { namedExports: {
-    createGroupActions: options => createGroupActions({
+    createGroupActions: options => recordStarts(createGroupActions({
       ...options,
       loadCoreModule: async name => {
         if (name === 'config.js') return { ZYLOS_DIR: fixtureRoot, readSessionMode: readMode };
@@ -132,7 +155,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         return { stdout: JSON.stringify({ ok: true, data: { id: controls.length } }) };
       },
       onInterrupt: () => {},
-    }),
+    })),
   } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
@@ -148,15 +171,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     ...(channel ? { 'X-Zylos-Sandbox-Channel': channel } : {}),
     ...(actions === null ? {} : { 'X-Zylos-Sandbox-Actions': actions }),
   });
-  const open = (route, headers, body, via = socketPath) => new Promise((resolve, reject) => {
+  const open = (route, headers, body, via = socketPath, method) => new Promise((resolve, reject) => {
     const req = http.request({ socketPath: via, path: route, headers, timeout: 3000,
-      method: body === undefined ? 'GET' : 'POST' }, resolve);
+      method: method ?? (body === undefined ? 'GET' : 'POST') }, resolve);
     req.once('timeout', () => req.destroy(new Error('request timed out: ' + route)));
-    req.once('error', reject);
+    req.once('error', error => reject(new Error(req.method + ' ' + route + ': ' + error.message, { cause: error })));
     req.end(body);
   });
-  const internalJson = async (route, headers, payload, via) => {
-    const res = await open(route, headers, payload, via);
+  const internalJson = async (route, headers, payload, via, method) => {
+    const res = await open(route, headers, payload, via, method);
     let body = '';
     for await (const chunk of res) body += chunk;
     return { status: res.statusCode, body: JSON.parse(body) };
@@ -166,8 +189,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(status, 403, route);
     assert.equal(body.error.code, code, route);
   };
-  const streamEvents = async (route, headers, initialCount, onInitial, isLastEvent) => {
-    const res = await open(route, headers);
+  const streamEvents = async (route, headers, initialCount, onInitial, isLastEvent, via) => {
+    const res = await open(route, headers, undefined, via);
     streams.push(res);
     assert.equal(res.statusCode, 200, route);
     const events = [];
@@ -200,6 +223,21 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     }
   };
   const names = events => [...new Set(events.map(event => event.name))].sort();
+  const checkAccounts = async (via, headers, accounts) => {
+    const response = await internalJson('/api/instance', headers, undefined, via);
+    assert.equal(response.status, 200);
+    const events = await streamEvents('/api/stream', headers, 1, () => {
+      hub.broadcast('instance', { agent: { name: 'Account fixture' }, accounts: { quota: 123 },
+        supervisorPaused: true, autoRestarts: [1], operation_in_progress: true });
+    }, (name, data) => name === 'instance' && data.agent?.name === 'Account fixture', via);
+    for (const payload of [response.body, events.at(-1).data]) {
+      assert.equal(Object.hasOwn(payload, 'accounts'), accounts, JSON.stringify(payload));
+      for (const key of ['supervisorPaused', 'autoRestarts', 'operation_in_progress']) {
+        assert.equal(Object.hasOwn(payload, key), false, key);
+      }
+    }
+    if (accounts) assert.deepEqual(events.at(-1).data.accounts, { quota: 123 });
+  };
   const assertInstanceView = data => {
     assert.deepEqual(Object.keys(data).sort(), ['agent', 'default_runtime', 'defaults', 'public_address', 'resources', 'runtimeHealth',
       'services', 'session_mode', 'tz', 'versions']);
@@ -209,12 +247,27 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.deepEqual(Object.keys(data.session_mode), ['sessionMode']);
   };
 
-  await t.test('TCP requests with forged sandbox headers still need a session', async () => {
+  await t.test('TCP ignores forged sandbox and component headers with or without a read key', async () => {
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const res = await fetch(origin + '/api/instance', { signal: AbortSignal.timeout(3000), headers: trusted(
-      'instance.read,groups.read,usage.read,schedules.read') });
+    const headers = { ...trusted('instance.read,groups.read,usage.read,schedules.read'),
+      'X-Zylos-Component': 'telegram' };
+    const res = await fetch(origin + '/api/instance', { signal: AbortSignal.timeout(3000), headers });
     assert.equal(res.status, 401);
     await res.arrayBuffer();
+    const token = 'zylos_st_' + '7'.repeat(64);
+    const key = engine.store.insertApiKey({ name: 'fixture-reader', scope: 'read',
+      keyHash: hashApiKey('zylos_ak_' + '8'.repeat(64)) });
+    engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), scope: 'read',
+      tokenHash: createHash('sha256').update(token).digest('hex'), createdAt: Date.now(), expiresAt: Date.now() + 60000 });
+    headers.Authorization = 'Bearer ' + token;
+    const read = await fetch(origin + '/api/instance', { signal: AbortSignal.timeout(3000), headers });
+    assert.equal(read.status, 200);
+    assert.ok(Object.hasOwn(await read.json(), 'accounts'));
+    const write = await fetch(origin + '/api/groups/telegram%3Aown/actions/start',
+      { signal: AbortSignal.timeout(3000), headers, method: 'POST' });
+    assert.equal(write.status, 403);
+    await write.arrayBuffer();
+    assert.deepEqual(writes, []);
   });
 
   // The route table itself is covered by internal-channel.test.js; the chat refusal lives in the server's stream handler.
@@ -324,6 +377,14 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         CREATE TABLE task_history (id INTEGER PRIMARY KEY, task_id TEXT, status TEXT, executed_at INTEGER,
           completed_at INTEGER, duration_ms INTEGER, error TEXT);
         INSERT INTO tasks VALUES ('own', 'telegram', 'own', NULL), ('foreign', 'openmax', 'foreign', NULL);
+        ALTER TABLE tasks ADD name TEXT DEFAULT 'fixture';
+        ALTER TABLE tasks ADD priority INTEGER DEFAULT 1;
+        ALTER TABLE tasks ADD status TEXT DEFAULT 'pending';
+        ALTER TABLE tasks ADD type TEXT DEFAULT 'once';
+        ALTER TABLE tasks ADD cron_expression TEXT;
+        ALTER TABLE tasks ADD interval_seconds INTEGER;
+        ALTER TABLE tasks ADD next_run_at INTEGER DEFAULT 1234;
+        ALTER TABLE tasks ADD updated_at INTEGER DEFAULT 1234;
         INSERT INTO task_history VALUES (1, 'own', 'completed', 1, 2, 1000, NULL),
           (2, 'foreign', 'failed', 1, 2, 1000, 'foreign history');
       `);
@@ -435,8 +496,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     });
     const counts = { action: 'groups.counts' }, reads = { action: 'groups.read', scope: { channel: 'telegram' } };
     const admin = (action, data) => gatewayRequest(fixtureRoot, 'POST', '/admin/' + action, data);
+    const save = (grants, enabled = true) => {
+      fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify({ ...profile(grants), enabled }), { mode: 0o600 });
+    };
     const apply = async grants => {
-      fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify(profile(grants)), { mode: 0o600 });
+      save(grants);
       assert.equal((await admin('reload', { source: 'component:telegram' })).status, 200);
     };
     // openmax's real profile: the metrics grant without group reads.
@@ -525,6 +589,67 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     origin = originRows();
     assert.deepEqual(origin.filter(row => row.grantable), []);
     assert.ok(origin.some(row => !row.grantable && row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'));
+    const via = path.join(sockets, 'dashboard.sock');
+    for (const accounts of [false, true]) {
+      await apply([{ action: 'instance.read' }, ...(accounts ? [{ action: 'instance.accounts' }] : [])]);
+      await checkAccounts(via, {}, accounts);
+    }
+    for (const channel of ['telegram', '*']) {
+      const dashboardApi = [{ action: 'schedules.read', scope: { channel } }];
+      await apply(dashboardApi);
+      assert.deepEqual((await component('/api/host/grants')).body, { component: 'telegram', dashboardApi });
+      const list = await component('/api/schedules');
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      assert.deepEqual(list.body.items.map(item => item.id).sort(), channel === '*' ? ['foreign', 'own'] : ['own']);
+    }
+    const allSchedules = { action: 'schedules.read', scope: { channel: '*' } };
+    const instance = { action: 'instance.read' };
+    const fullHeaders = {
+      ...trusted('instance.read,schedules.read'),
+      'X-Zylos-Sandbox-Grants': Buffer.from(JSON.stringify([instance, allSchedules])).toString('base64'),
+    };
+    await st.test('a disabled saved profile refuses both full access and own-channel access', async () => {
+      save([instance, allSchedules], false);
+      for (const route of ['/api/schedules', '/api/instance']) {
+        const result = await internalJson(route, fullHeaders);
+        assert.deepEqual([result.status, result.body.error?.code], [403, 'API_NOT_ALLOWED'], route);
+      }
+      save([instance, allSchedules]);
+      assert.equal((await internalJson('/api/schedules', fullHeaders)).status, 200);
+      assert.equal((await internalJson('/api/instance', fullHeaders)).status, 200);
+    });
+    await st.test('a forwarded wildcard preserves the saved own-channel scope', async () => {
+      const ownSchedules = { action: 'schedules.read', scope: { channel: 'telegram' } };
+      save([instance, ownSchedules]);
+      const response = await internalJson('/api/schedules', fullHeaders);
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.items.map(item => item.id), ['own']);
+      assert.deepEqual((await internalJson('/api/host/grants', fullHeaders)).body.dashboardApi, [instance, ownSchedules]);
+      save([instance, allSchedules]);
+      const expanded = await internalJson('/api/schedules', fullHeaders);
+      assert.equal(expanded.status, 200);
+      assert.deepEqual(expanded.body.items.map(item => item.id).sort(), ['foreign', 'own']);
+    });
+    save([instance]);
+    assert.equal((await internalJson('/api/schedules', fullHeaders)).status, 403);
+    assert.deepEqual((await internalJson('/api/host/grants', fullHeaders)).body.dashboardApi, [instance]);
+    await apply([instance, allSchedules]);
+    peerMatches = false;
+    try {
+      assert.equal((await component('/api/schedules')).status, 403);
+    } finally { peerMatches = true; }
+    assert.equal((await component('/api/schedules')).status, 200);
+    const stream = await open('/api/stream', fullHeaders);
+    streams.push(stream);
+    assert.equal(stream.statusCode, 200);
+    stream.resume();
+    const disconnected = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Dashboard did not close the revoked stream')), 1800);
+      stream.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+    save([instance]);
+    await disconnected;
+    assert.equal((await component('/api/schedules')).status, 403);
     await gateway.close();
     closed = true;
   });
@@ -574,6 +699,64 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       assert.equal(refused.body.error.code, code, JSON.stringify(headers));
     }
     assert.equal((await viaHost('/api/schedules/own/history')).body.error.code, 'API_NOT_ALLOWED');
+    const headers = { 'X-Zylos-Component': 'telegram' };
+    const target = '/api/groups/openmax%3Aforeign';
+    const write = (suffix, method) => internalJson(target + suffix, headers, '{}', hostSocket, method);
+    const save = (...dashboardApi) => writeProfile({ ...defaultProfile('telegram'), dashboardApi });
+    const read = { action: 'instance.read' };
+    const allSchedules = { action: 'schedules.read', scope: { channel: '*' } };
+    const audit = () => fs.readFileSync(path.join(fixtureRoot, 'sandbox/host-access.log'), 'utf8')
+      .trim().split('\n').map(row => JSON.parse(row)).filter(row => !row.sandbox);
+    const expectClosed = async revoke => {
+      const stream = await open('/api/stream', headers, undefined, hostSocket);
+      streams.push(stream);
+      assert.equal(stream.statusCode, 200);
+      stream.resume();
+      const closed = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('revocation left stream open')), 1800);
+        stream.once('close', () => { clearTimeout(timer); resolve(); });
+      });
+      await revoke();
+      await closed;
+      assert.equal((await viaHost('/api/schedules')).status, 403);
+    };
+    // #1932 S1. Only the default grant and requested ordinary grant are active.
+    assert.deepEqual((await viaHost('/api/host/grants')).body.dashboardApi.map(g => g.action).sort(),
+      ['groups.counts', 'instance.read']);
+    assert.equal((await viaHost('/api/schedules')).status, 403);
+    assert.equal((await write('/actions/start', 'POST')).status, 403);
+    await checkAccounts(hostSocket, headers, false);
+    save(read, { action: 'instance.accounts' });
+    await checkAccounts(hostSocket, headers, true);
+    // #1932 S2. Full reads see both channels. Peer refusal and successful use are audited.
+    save(read, allSchedules, { action: 'instance.accounts' }, { action: 'groups.read', scope: { channel: '*' } });
+    peerMatches = false;
+    const denied = await viaHost('/api/schedules');
+    assert.equal(denied.status, 403, JSON.stringify(denied.body));
+    assert.equal(denied.body.error.code, 'COMPONENT_PEER_MISMATCH');
+    assert.equal(audit().at(-1).peerMatches, false);
+    peerMatches = true;
+    const before = audit().length;
+    const schedules = await viaHost('/api/schedules');
+    assert.equal(schedules.status, 200, JSON.stringify(schedules.body));
+    assert.deepEqual(schedules.body.items.map(item => item.id).sort(), ['foreign', 'own']);
+    assert.deepEqual(audit().slice(before).map(row => [row.permission, row.status]), [['schedules.read', 200]]);
+    assert.equal((await write('/config', 'PUT')).status, 403);
+    await checkAccounts(hostSocket, headers, true);
+    // #1932 S3. Only the explicit write grants can reach command submission.
+    save(read, allSchedules, { action: 'groups.control', scope: { channel: '*' } }, { action: 'groups.settings' });
+    assert.equal((await write('/actions/start', 'POST')).status, 200);
+    assert.equal((await write('/config', 'PUT')).status, 200);
+    assert.equal((await internalJson(target, headers, undefined, hostSocket, 'DELETE')).status, 403);
+    assert.deepEqual(writes, [['start', 'openmax:foreign', {}], ['config', 'openmax:foreign', {}]]);
+    // #1932 S4 and S6. File edits and Core's real profile writer both revoke the live stream.
+    await expectClosed(() => save(read));
+    const access = (verb, ...args) => componentAccess(fixtureRoot, 'telegram', verb, args,
+      { needed: async () => false, health: async () => ({ status: 'idle' }) });
+    await access('grant', 'schedules.read', '--yes');
+    assert.equal((await viaHost('/api/schedules')).status, 200);
+    await assert.rejects(access('grant', 'memory.write'), /requires --yes/);
+    await expectClosed(() => access('revoke', '--all'));
 
     // Origin's single-session metrics view (#1915) follows the same rule here: the counts grant reads it only while
     // the instance is explicitly in single-session mode; any include value and every other mode stay refused.

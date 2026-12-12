@@ -368,7 +368,9 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
 
 test('a refused Dashboard API read is granted through the grant route table, scoped to the own channel', async t => {
   const { serve, calls, readSaved, writeDenied } = harness(t);
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  const before = enabled();
+  before.dashboardApi.push({ action: 'schedules.read', scope: { channel: '*' } });
+  assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, before))).status, 200);
   calls.reload.length = 0;
   writeDenied([
     { id: 'usage', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/usage/series', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
@@ -377,10 +379,11 @@ test('a refused Dashboard API read is granted through the grant route table, sco
   const usage = await serve(request('POST', '/api/sandbox/denied/usage/grant', owner));
   assert.equal(usage.status, 200);
   assert.deepEqual(usage.body.granted, { id: 'usage', field: 'dashboardApi', value: { action: 'usage.read' } });
+  assert.deepEqual(readSaved('pages').dashboardApi, [...before.dashboardApi, { action: 'usage.read' }]);
   const group = await serve(request('POST', '/api/sandbox/denied/group/grant', owner));
   assert.equal(group.status, 200);
   assert.deepEqual(readSaved('pages').dashboardApi,
-    [{ action: 'instance.read' }, { action: 'usage.read' }, { action: 'groups.read', scope: { channel: 'pages' } }]);
+    [...before.dashboardApi, { action: 'usage.read' }, { action: 'groups.read', scope: { channel: 'pages' } }]);
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }, { source: 'component:pages' }]);
 });
 

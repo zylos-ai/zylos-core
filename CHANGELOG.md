@@ -8,10 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Component Dashboard access (#1932)**. Owners can grant selected Dashboard actions across all channels from Components or `zylos component access`, inspect recent use and revoke access. Grant task and memory writes individually. Removing a component clears its grants even when you keep its data. A local program that can impersonate the component process can use its grants.
 - **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
 
 ### Changed
+- **Host component upgrades (#1932)**. Core regenerates the PM2 configuration and restarts previously online managed services. Full access needs Linux, `ss` from iproute2 and a restart with the updated configuration. A host component still running without `--disable-sigusr1` receives HTTP 403 on full-access requests. Restart that component from the regenerated configuration.
+- **Before rolling back (#1932)**. For earlier 1.1.0 betas, revoke full access and remove grants those versions do not recognize, including every `"channel":"*"` entry. Older betas reject these profiles and affected components may fail to start. For 1.0.5, remove `groups.counts` from custom API keys in Settings before downgrading so the keys keep working.
 - **Dashboard permissions (#1932):** Custom keys can use `groups.counts` for aggregate session counts. Keys with `groups.read` retain counts access. Live Dashboard streams now filter events by permission. A custom key with only `instance.read` no longer receives session count events. Add `groups.counts` for count updates, `fleet.read` for Fleet updates, and `usage.read` for usage updates. Dashboard conversation writes require a browser administrator session or an admin API key. Dashboard ignores the retired `conversations.write` in saved custom scopes. Keys with no recognized permissions appear as “No permissions”. Component streams open with `instance.read` or `groups.counts`.
+
+### Deprecated
+- The OpenMax keys `openmax-groups` and `openmax-metrics` will retire in a future release. This version keeps both keys. The removal version is still undecided.
 
 ## [1.1.0-beta.5] - 2026-12-09
 

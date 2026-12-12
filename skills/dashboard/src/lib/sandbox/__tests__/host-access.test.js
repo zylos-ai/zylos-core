@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { createHostComponentAccess } from '../host-access.js';
-import { SANDBOX_ROUTES, createHostComponentHandler } from '../internal-channel.js';
+import { SANDBOX_ROUTES, createHostComponentHandler, createSandboxInternalHandler } from '../internal-channel.js';
 
 // A promise the test settles by hand, to hold a lookup or a pre-check at a chosen point.
 function gate() {
@@ -108,4 +108,47 @@ test('an older revalidation that finishes last does not close what a newer save 
   state.grants = [{ action: 'instance.read' }];
   await access.revalidate('openmax');
   assert.equal(open.res.destroyed, true);
+});
+
+test('an internal full-access stream closes when its own saved profile is narrowed or disabled', async () => {
+  const { state, access } = host();
+  const instance = { action: 'instance.read' };
+  const allSchedules = { action: 'schedules.read', scope: { channel: '*' } };
+  const grants = [instance, allSchedules];
+  state.grants = grants;
+  const handlers = Object.fromEntries(SANDBOX_ROUTES.map(({ handler }) => [handler, assert.fail]));
+  const profile = { enabled: true, grants };
+  const handle = createSandboxInternalHandler(handlers, {
+    track: access.track,
+    readGrants: () => {
+      if (!profile.enabled) throw new Error('Profile disabled');
+      return profile.grants;
+    },
+    checkPeer: async () => ({ peerMatches: true }),
+    main: (_req, res) => res.writeHead(200),
+  });
+  const req = { method: 'GET', url: '/api/stream', headers: {
+    'x-zylos-sandbox-source': 'component:openmax',
+    'x-zylos-sandbox-channel': 'openmax',
+    'x-zylos-sandbox-actions': 'instance.read',
+    'x-zylos-sandbox-grants': Buffer.from(JSON.stringify(grants)).toString('base64'),
+  } };
+  const narrow = () => { profile.grants = [instance, { ...allSchedules, scope: { channel: 'openmax' } }]; };
+  const disable = () => { profile.enabled = false; };
+  for (const revoke of [narrow, disable]) {
+    Object.assign(profile, { enabled: true, grants });
+    const res = response();
+    try {
+      await handle(req, res);
+      assert.equal(res.status, 200);
+      await access.revalidate('openmax');
+      assert.equal(res.destroyed, false);
+      // Host grants still match the forwarded snapshot. Only the sandbox profile lost access.
+      revoke();
+      await access.revalidate('openmax');
+      assert.equal(res.destroyed, true, revoke.name);
+    } finally {
+      if (!res.destroyed) res.destroy();
+    }
+  }
 });

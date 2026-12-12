@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { allNodes, createDocument, tick } from './fixtures/workbench-dom.js';
-import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_TIERS, defaultProfile } from '../public/js/wb/sandbox-profile.js';
 
 // The page's runtime descriptors are generated at install time; the source module stands in for them.
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
@@ -18,16 +19,25 @@ registerHooks({
 const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
-function drawer(detail, { saveAnswer, t = key => key } = {}) {
+function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false } = {}) {
   const document = createDocument();
   const puts = [];
+  const dialogs = [];
   const ui = createSandboxUi({
     document, t,
     call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detail } :
       { ok: true, status: 200, body: { items: [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
     post: async () => ({ ok: true, status: 200, body: {} }),
-    modal() { throw new Error('no dialog expected'); }, closeDialog() {}, rerender() {}, renderSide() {},
+    modal({ build }) {
+      assert.ok(allowDialogs, 'no dialog expected');
+      const content = document.createElement('div'), ok = document.createElement('button');
+      ok.disabled = true;
+      build({ content, ok });
+      const dialog = { content, ok, close() {} };
+      dialogs.push(dialog);
+      return dialog;
+    }, closeDialog() { dialogs.at(-1).close(); }, rerender() {}, renderSide() {},
   });
   const render = () => ui.drawerSection(detail.name, null);
   const nodes = () => allNodes(render());
@@ -35,7 +45,7 @@ function drawer(detail, { saveAnswer, t = key => key } = {}) {
     node.textContent.includes(`wb.cs.sbx.api.${action}`));
   const checkbox = row => allNodes(row).find(node => node.tagName === 'INPUT');
   const text = () => nodes().map(node => node.text).join('\n');
-  return { ui, puts, nodes, apiRow, checkbox, text };
+  return { ui, puts, nodes, apiRow, checkbox, text, dialogs };
 }
 
 const hostDetail = (overrides = {}) => ({
@@ -46,6 +56,33 @@ const hostDetail = (overrides = {}) => ({
   hostDefaults: [{ action: 'groups.counts' }, { action: 'usage.read' }],
   paths: { root: '/home/owner/zylos', home: '/home/owner' },
   ...overrides,
+});
+
+test('both locales explain every grant and every all-channel scope', () => {
+  const missing = [];
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    for (const { action, scoped } of Object.values(DASHBOARD_API_TIERS).flat()) {
+      for (const suffix of scoped ? ['', '.all'] : ['']) {
+        for (const kind of ['allow', 'deny']) {
+          const key = `wb.cs.sbx.apiNote.${action}${suffix}.${kind}`;
+          if (!messages[key]?.trim()) missing.push(`${lang}: ${key}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('the host setting request explains which actions the component can take', async () => {
+  const action = 'instance.settings.request';
+  const { ui, apiRow } = drawer(hostDetail({ hostDefaults: [{ action }] }));
+  await ui.openComponent('openmax');
+  const row = apiRow(action);
+  assert.equal(row.dataset.hostDefault, 'true');
+  for (const kind of ['allow', 'deny']) {
+    assert.ok(row.textContent.includes(`wb.cs.sbx.capability.do.${kind}`), row.textContent);
+  }
 });
 
 test('a host component without a profile gets the editor, with its host defaults shown as on and fixed', async () => {
@@ -150,4 +187,91 @@ test('a rejected mount shows the Core error in the drawer', async () => {
   nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save').dispatch('click');
   await tick();
   assert.ok(text().includes(message));
+});
+
+async function editable(grants = [{ action: 'instance.read' }]) {
+  const profile = { ...defaultProfile('openmax'), enabled: true, dashboardApi: grants };
+  const fixture = drawer(hostDetail({ profile }), {
+    allowDialogs: true, saveAnswer: body => ({ ok: true, body: { profile: body } }),
+  });
+  const { ui, nodes, dialogs, checkbox, puts } = fixture;
+  await ui.openComponent('openmax');
+  const save = () => nodes().find(el => el.text === 'wb.cs.sbx.save.save');
+  return { ...fixture, save,
+    control: id => nodes().find(el => el.dataset?.grantControl === id),
+    async accept() {
+      const { content, ok } = dialogs.at(-1);
+      assert.equal(ok.disabled, true);
+      const box = checkbox(content);
+      box.checked = true;
+      box.dispatch('change');
+      assert.equal(ok.disabled, false);
+      ok.dispatch('click');
+      await tick();
+    },
+    async saveGrants() {
+      assert.equal(save().disabled, false);
+      save().dispatch('click');
+      await tick();
+      return puts.at(-1).body.dashboardApi;
+    },
+  };
+}
+
+test('presets ask once, leave the draft alone on cancel and omit highly sensitive actions', async () => {
+  const read = ['instance.read', 'instance.accounts', 'groups.counts', 'groups.read', 'usage.read',
+    'memory.list', 'schedules.read', 'fleet.read'];
+  const extra = ['instance.ops', 'instance.settings', 'instance.settings.request', 'groups.control', 'groups.settings',
+    'memory.read', 'conversations.read', 'terminal.read'];
+  for (const id of ['readOnly', 'all']) {
+    const f = await editable();
+    assert.equal(f.apiRow('terminal.control'), undefined);
+    f.control(id).dispatch('click');
+    f.dialogs.at(-1).close();
+    await tick();
+    assert.equal(f.save().disabled, true);
+    f.control(id).dispatch('click');
+    await f.accept();
+    assert.equal(f.dialogs.length, 2);
+    const grants = await f.saveGrants();
+    assert.deepEqual(grants.map(g => g.action).sort(), (id === 'all' ? [...read, ...extra] : [...read]).sort());
+    for (const grant of grants.filter(item => ['groups.read', 'groups.control', 'schedules.read'].includes(item.action))) {
+      assert.equal(grant.scope.channel, '*');
+    }
+  }
+});
+
+test('scope expansion needs confirmation, narrowing does not and wildcard wins on save', async () => {
+  const group = channel => ({ action: 'groups.read', scope: { channel } });
+  const f = await editable([group('openmax'), group('*')]);
+  assert.equal(f.control('groups.read-all').getAttribute('aria-pressed'), 'true');
+  const read = f.control('instance.read');
+  read.checked = true;
+  read.dispatch('change');
+  assert.deepEqual((await f.saveGrants()).filter(g => g.action === 'groups.read'), [group('*')]);
+  f.control('groups.read-own').dispatch('click');
+  assert.equal(f.dialogs.length, 0);
+  f.control('groups.read-all').dispatch('click');
+  assert.match(f.dialogs.at(-1).content.textContent, /sensitive\.groups\.read\.all/);
+  f.dialogs.at(-1).close();
+  await tick();
+  assert.deepEqual((await f.saveGrants()).filter(g => g.action === 'groups.read'), [group('openmax')]);
+});
+
+test('highly sensitive grants require their own explicit acknowledgements', async () => {
+  for (const action of ['memory.write', 'schedules.write']) {
+    const f = await editable([]);
+    const box = f.control(action);
+    box.checked = true;
+    box.dispatch('change');
+    assert.ok(f.dialogs.at(-1).content.textContent.includes('wb.cs.sbx.sensitive.' + action));
+    f.dialogs.at(-1).close();
+    await tick();
+    assert.equal(box.checked, false);
+    assert.equal(f.save().disabled, true);
+    box.checked = true;
+    box.dispatch('change');
+    await f.accept();
+    assert.deepEqual(await f.saveGrants(), [{ action }]);
+  }
 });

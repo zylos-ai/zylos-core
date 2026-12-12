@@ -51,6 +51,8 @@ export function allows(profile, grant) {
         if (rule === '*') return true;
         return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
       });
+    case 'dashboardGrants':
+      return true;
     case 'dashboardApi':
       return profile.dashboardApi.some(grant => [key].flat().includes(grant.action) &&
         (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
