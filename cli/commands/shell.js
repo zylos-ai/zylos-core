@@ -16,6 +16,7 @@ import { bold, dim, cyan } from '../lib/colors.js';
 
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 const C4_RECEIVE = path.join(ZYLOS_DIR, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-receive.js');
+const SHELL_SOCKET_NAME = 'shell.sock';
 
 export async function shellCommand() {
   // Clean up stale socket files from previous sessions (e.g. kill -9)
@@ -49,8 +50,8 @@ export async function shellCommand() {
     });
   });
 
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-shell-'));
-  const socketPath = path.join(directory, 'shell.sock');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), `zylos-shell-${process.pid}-`));
+  const socketPath = path.join(directory, SHELL_SOCKET_NAME);
   try {
     await listenPrivate(server, socketPath);
   } catch (err) {
@@ -191,22 +192,58 @@ function formatResponse(text) {
 }
 
 function cleanStaleSockets() {
-  const tmpDir = os.tmpdir();
+  let tmpDir;
+  let names;
+  const uid = process.getuid();
   try {
-    const files = fs.readdirSync(tmpDir);
-    for (const file of files) {
-      const match = file.match(/^zylos-shell-(\d+)\.sock$/);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      // Check if the process is still running
-      try {
-        process.kill(pid, 0);
-      } catch {
-        // Process doesn't exist — clean up stale socket
-        try { fs.unlinkSync(path.join(tmpDir, file)); } catch {}
+    tmpDir = fs.realpathSync(os.tmpdir());
+    const parent = fs.statSync(tmpDir);
+    // A shared parent needs the sticky bit to protect entries from replacement.
+    if (parent.uid !== uid && parent.uid !== 0) return;
+    if ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0) return;
+    names = fs.readdirSync(tmpDir);
+  } catch {
+    return;
+  }
+
+  for (const name of names) {
+    const directory = name.match(/^zylos-shell-([1-9]\d*)-[a-zA-Z0-9]{6}$/);
+    const legacy = name.match(/^zylos-shell-([1-9]\d*)\.sock$/);
+    const match = directory || legacy;
+    if (!match || !processIsGone(Number(match[1]))) continue;
+
+    const entry = path.join(tmpDir, name);
+    try {
+      const stat = fs.lstatSync(entry);
+      if (stat.uid !== uid) continue;
+      if (legacy) {
+        if (stat.isSocket()) fs.unlinkSync(entry);
+        continue;
       }
+      if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) continue;
+      const contents = fs.readdirSync(entry);
+      if (contents.length > 0) {
+        if (contents.length !== 1 || contents[0] !== SHELL_SOCKET_NAME) continue;
+        const socket = path.join(entry, SHELL_SOCKET_NAME);
+        const socketStat = fs.lstatSync(socket);
+        if (!socketStat.isSocket() || socketStat.uid !== uid) continue;
+        fs.unlinkSync(socket);
+      }
+      fs.rmdirSync(entry);
+    } catch {
+      // Another shell may already have removed this entry.
     }
-  } catch {}
+  }
+}
+
+function processIsGone(pid) {
+  if (!Number.isSafeInteger(pid) || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
 }
 
 function printHelp() {
