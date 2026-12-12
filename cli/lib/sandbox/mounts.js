@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateMountPath } from './profile.js';
+import { overlaps, validateMountPath } from './profile.js';
 import { systemMountArgs } from './probe.js';
 import { componentStagingPath, stagingRegistry } from './staging.js';
 
@@ -78,16 +78,14 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],
   ]) {
     for (const mount of mounts) {
-      validateMountPath(mount, { root });
+      validateMountPath(mount, { root, writable: flag === '--bind' });
       const canonical = fs.realpathSync(mount);
-      validateMountPath(canonical, { root: fs.realpathSync(root) });
       if (canonical !== mount) throw new Error('Sandbox mount must be canonical: ' + mount);
-      if ((hook || stagedCode) && flag === '--bind' &&
-          (mount === code || code.startsWith(mount + '/') || mount.startsWith(code + '/'))) {
-        throw new Error('Writable hook mount overlaps component source: ' + mount);
+      if (flag === '--bind' && overlaps(canonical, code)) {
+        throw new Error('Writable mount overlaps component source: ' + mount);
       }
       // Preserve the runner's mounts and keep host kernel filesystems outside
-      // the sandbox. Profile validation itself only reserves the control plane.
+      // the sandbox.
       const runtimePaths = ['/zylos', '/proc', '/sys', '/dev', '/tmp', '/home/component',
         '/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ssl/certs'];
       if (runtimePaths.some(file => mount === file || mount.startsWith(file + '/') || file.startsWith(mount + '/'))) {

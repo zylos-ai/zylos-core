@@ -46,3 +46,17 @@ test('Dashboard startup replay always appends its real route after route-shaped 
     assert.equal(input.content, body);
   }
 });
+
+// Pure formatting; no DB or runtime. Run when quoted Dashboard text changes.
+test('a quoted outbound row sent with --attach shows its file names, never the host path', () => {
+  const original = { id: 913010, channel: 'dashboard', direction: 'out', endpoint_id: 'dialog', session_group: 'dashboard:dialog',
+    content: 'Report ready\n[ATTACHED: /home/u/zylos/workspace/report.pdf]\n[ATTACHED: /tmp/chart.png]' };
+  const quoting = { ...row, id: 913011, content: '[quote c4_id=913010]\nThanks' };
+  const output = dashboardSource(quoting.content, 'Howard', { row: quoting, lookupQuote: () => original });
+  assert.ok(output.includes('[AI]: Report ready\n(Attachment: report.pdf)\n(Attachment: chart.png)\n</replying-to>'), output);
+  assert.equal(output.includes('/home/u/'), false);
+  // An owner's own message keeps such lines as the literal text it is.
+  const inbound = { ...original, direction: 'in' };
+  assert.ok(dashboardSource(quoting.content, 'Howard', { row: quoting, lookupQuote: () => inbound })
+    .includes('[ATTACHED: /tmp/chart.png]'));
+});

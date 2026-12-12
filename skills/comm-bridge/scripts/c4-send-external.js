@@ -11,12 +11,18 @@ import { queryComponentSessionGroup, fixedAddressSessionGroup } from './c4-compo
 import { assertOutboundSession, isNativeSingle, originReplyAllowed, readConfiguredSessionMode } from './c4-outbound-session.js';
 import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.js';
 import { composeSessionGroup } from './c4-session-group.js';
+import { prepareOutboundMedia } from './c4-outbound-media.js';
+
+/** Dashboard has its own registered attachment envelope; plain MEDIA text stays text there. */
+export function parsesOutboundMedia(channel) {
+  return channel !== 'dashboard';
+}
 
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
 
 const { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
-const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
+const { componentSandboxCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
 
 const upgradeBlocked = () => sendError(UPGRADE_IN_PROGRESS, 'Component upgrade in progress. Message not sent (UPGRADE_IN_PROGRESS)');
 
@@ -56,8 +62,13 @@ export function assertEndpointPassable(endpoint, id) {
   }
 }
 
-export async function sendExternal(request, message, { api, skillsDir, env = process.env,
-  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn } = {}) {
+/**
+ * Check everything about an outbound address before any hook runs or anything
+ * is recorded: channel, admission, sender script, endpoint and which session
+ * owns the address. The returned target runs the BeforeSend hook and delivers.
+ */
+export async function openExternalSend(request, { api, skillsDir, env = process.env,
+  readSessionMode = readConfiguredSessionMode, runHook } = {}) {
   const { channel, endpoint } = request;
   if (typeof channel !== 'string' || !channel || channel.includes('..') || /[/\\\0]/.test(channel)) {
     throw sendError('INVALID_ARGS', 'Invalid channel');
@@ -111,19 +122,54 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
   }
   checkAdmission();
   const stdinDelivery = readChannelHookMetadata(channel, { skillsDir })?.delivery === 'stdin';
+  const bundledDashboard = channel === 'dashboard';
   const hookGroup = senderGroup ?? (single ? 'origin' : fixed || composeSessionGroup(channel, groupName));
-  let hook;
-  try {
-    hook = await runBeforeSendHook({ ...request, ...route }, message, {
-      skillsDir, env, group: hookGroup, bundledDashboard: channel === 'dashboard', run: runHook,
+  /** Run the BeforeSend hook on one message and return the content to send. */
+  const applyHook = async content => {
+    let hook;
+    try {
+      hook = await runBeforeSendHook({ ...request, ...route }, content, {
+        skillsDir, env, group: hookGroup, bundledDashboard, run: runHook,
+      });
+    } catch (error) {
+      if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked();
+      throw error;
+    }
+    checkAdmission();
+    return hook?.content ?? content;
+  };
+  return { request, channel, endpoint, root, script, route, recordGroup, stdinDelivery, checkAdmission, applyHook };
+}
+
+/**
+ * `stageMedia` is set only by the host `c4-send.js` entry: it checks a
+ * first-line `[MEDIA:]` attachment and copies it into a sandboxed target's
+ * data directory. Other callers, including the sandbox gateway, pass content
+ * through unchanged.
+ */
+export async function sendExternal(request, message, { api, skillsDir, env = process.env,
+  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false, mediaTmpRoot } = {}) {
+  const target = await openExternalSend(request, { api, skillsDir, env, readSessionMode, runHook });
+  const { root, channel, checkAdmission } = target;
+  message = await target.applyHook(message);
+  let delivered = message;
+  if (stageMedia && parsesOutboundMedia(channel)) {
+    delivered = await prepareOutboundMedia(message, {
+      root, component: channel, stage: componentSandboxSelected(root, channel), tmpRoot: mediaTmpRoot,
     });
-  } catch (error) {
-    if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked();
-    throw error;
+    checkAdmission();
   }
-  checkAdmission();
-  message = hook?.content ?? message;
-  const record = api.insertConversation('out', channel, endpoint, message,
+  return deliverExternal(target, message, delivered, { api, env, spawnSender });
+}
+
+/**
+ * Record one outbound message and run the component sender. `recorded` is the
+ * audit text; `delivered` is what the sender receives, with `attachments` in
+ * the stdin packet when the component declared it takes them.
+ */
+export function deliverExternal(target, recorded, delivered, { api, env = process.env, spawnSender = spawn, attachments } = {}) {
+  const { channel, endpoint, root, script, route, recordGroup, stdinDelivery } = target;
+  const record = api.insertConversation('out', channel, endpoint, recorded,
     { status: 'delivered', ...route, ...(recordGroup ? { recordGroup } : {}), sessionId: senderSessionId(env),
       ...(env.ZYLOS_SYSTEM_SEND === '1' ? { deliveryAction: 'system_notice' } : {}) });
   return new Promise((resolve, reject) => {
@@ -143,7 +189,7 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
     };
     const spawnFailed = error => fail('spawn_failed', sendError('COMPONENT_SPAWN_FAILED',
       `Component did not start (${error.code || 'UNKNOWN'}); audit retained; not sent`));
-    const args = stdinDelivery ? [script] : [script, ...(endpoint === null ? [] : [endpoint]), message];
+    const args = stdinDelivery ? [script] : [script, ...(endpoint === null ? [] : [endpoint]), delivered];
     let sandbox;
     try {
       sandbox = componentSandboxCommand(root, channel, path.dirname(path.dirname(script)), script, args.slice(1));
@@ -182,7 +228,8 @@ export async function sendExternal(request, message, { api, skillsDir, env = pro
     if (stdinDelivery) {
       child.stdin.on('error', error => { inputError = error; });
       child.stdin.end(JSON.stringify({ version: 1, c4_id: record.id, channel: record.channel,
-        endpoint_id: record.endpoint_id, session_group: record.session_group, content: message }));
+        endpoint_id: record.endpoint_id, session_group: record.session_group, content: delivered,
+        ...(attachments ? { attachments } : {}) }));
     }
   });
 }

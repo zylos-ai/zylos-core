@@ -41,6 +41,7 @@ function listMcpServerNames(env, cwd) {
 
 export const dream = Object.freeze({
   decodeOutput: UNSUPPORTED,
+  inspectToolAccess: UNSUPPORTED,
   defaultModel: 'gpt-6.1-terra',
   defaultEffort: 'medium',
   prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort }) {

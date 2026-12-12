@@ -34,7 +34,9 @@ export function deniedGrant({ action, target, source }) {
   }
   if (action === 'dashboard.api') {
     const [method, pathname] = target.split(' ', 2);
-    return dashboardRouteGrant(method, pathname, source.slice('component:'.length));
+    // A grantable Origin refusal exists only in single-session mode (elsewhere the ownership check refuses first, not
+    // grantable), so the grant it lacks is the metrics grant, as on Dashboard's side.
+    return dashboardRouteGrant(method, pathname, source.slice('component:'.length), { single: true });
   }
   return null;
 }
@@ -50,7 +52,8 @@ export function allows(profile, grant) {
         return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
       });
     case 'dashboardApi':
-      return profile.dashboardApi.some(grant => grant.action === key && (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
+      return profile.dashboardApi.some(grant => [key].flat().includes(grant.action) &&
+        (scope === undefined ? grant.scope === undefined : grant.scope?.channel === scope.channel));
     case 'inbound':
       return key === 'receive';
     case 'ownerNotice':

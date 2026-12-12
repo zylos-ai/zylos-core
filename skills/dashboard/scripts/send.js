@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import { acceptDelivery } from '../src/lib/chat/channel.js';
+import { acceptAttachments, acceptDelivery } from '../src/lib/chat/channel.js';
 import { wakePushTargets } from '../src/lib/push-targets.js';
 import { isMainModule } from '../../comm-bridge/scripts/is-main-module.js';
 
@@ -9,8 +9,16 @@ export async function runSend({
 } = {}) {
   let row;
   try {
-    row = acceptDelivery(JSON.parse(input()), { env });
+    const packet = JSON.parse(input());
+    row = acceptDelivery(packet, { env });
+    await acceptAttachments(packet, row, { env });
   } catch (error) {
+    if (error.storedCopyFailure === true) {
+      // The text is stored and shown; only its files are missing.
+      stderr.write(`Error [${error.code}]: ${error.message}\n`);
+      await wakePushTargets(row, { ...pushOptions, env, stderr });
+      return 1;
+    }
     const stored = error.storedControlFailure === true || error.storedAttachmentFailure === true
       || error.code?.startsWith('QUESTION_') || error.code === 'INVALID_CONTENT';
     const message = stored

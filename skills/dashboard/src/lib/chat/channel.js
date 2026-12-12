@@ -4,7 +4,7 @@ import path from 'node:path';
 import { registerQuestion } from './questions.js';
 import { recordQuestionControl } from './question-controls.js';
 import { parseC4Content, validateDeliveryPacket } from '../../../../comm-bridge/scripts/c4-content-schema.js';
-import { withChatAttachments } from './attachments.js';
+import { withChatAttachments, withWritableChatAttachments } from './attachments.js';
 import { requestConversationName } from './auto-name.js';
 
 const mismatch = () => Object.assign(new Error('Dashboard delivery does not match an authoritative outbound row.'), { code: 'DELIVERY_MISMATCH' });
@@ -45,4 +45,33 @@ export function acceptDelivery(packet, { env = process.env } = {}) {
     console.error('[chat] Conversation naming is unavailable; reply delivery succeeded.');
   }
   return row;
+}
+
+const copyFailure = (error, limitBytes) => {
+  const file = error.file ? ` ${error.file}` : ' the files';
+  const reason = {
+    chat_attachment_too_large: `it is larger than Dashboard's ${Math.floor(limitBytes / 1048576)} MiB limit (DASHBOARD_MAX_UPLOAD_MB)`,
+    chat_attachment_source_forbidden: 'its path is not allowed',
+    chat_attachment_source_unreadable: 'it could not be read',
+    chat_attachment_changed: 'it changed after it was checked',
+  }[error.code] ?? 'Dashboard attachment storage failed';
+  return Object.assign(new Error(`Dashboard could not attach${file}: ${reason}. The text is stored in C4 and shown ` +
+    'without its files. Do not resend the text; send the files again with --attach once the cause is fixed.'),
+  { code: 'ATTACHMENT_COPY_FAILED', storedCopyFailure: true });
+};
+
+/**
+ * Copy and link the files of a message Core delivered with --attach. Run after
+ * acceptDelivery verified the packet against its row.
+ */
+export async function acceptAttachments(packet, row, { env = process.env } = {}) {
+  if (!Object.hasOwn(packet, 'attachments')) return;
+  const zylosDir = env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
+  let limit = 0;
+  try {
+    await withWritableChatAttachments(zylosDir, async service => {
+      limit = service.maxUploadBytes;
+      await service.attachDelivered(row, packet.attachments);
+    });
+  } catch (error) { throw copyFailure(error, limit); }
 }

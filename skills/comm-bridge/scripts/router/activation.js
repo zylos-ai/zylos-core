@@ -293,7 +293,6 @@ export function createActivationManager(context) {
       ...timing,
       ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: options.readyTimeoutMs,
         total_ms: performance.now() - activation.monotonicStartedAt } : {}),
-      attempt: (activation.message?.retry_count ?? 0) + 1,
       run_id: activation.runId, conversation_id: activation.message?.id ?? null,
       session_group: activation.group,
       cause: readyTimeout ? 'ready_timeout' : activation.launchError.cause === 'timeout' ? 'timeout'
@@ -347,17 +346,15 @@ export function createActivationManager(context) {
       return;
     }
     releaseSlot(activation);
-    if (activation.message) {
-      const reason = activation.launchError ? 'launch_failed' : 'ready_timeout';
-      const transition = deps.db.failDelivery(activation.message.id, { maxRetries: options.maxRetries, reason });
-      if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(activation.message, reason);
+    const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
+      : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };
+    if (activation.message && deps.db.requeueConversation(activation.message.id)) {
+      context.deliveryBackoff.failed(group, activation.launchConfig.runtime, 'could_not_restart', reason);
     }
     state.activations.delete(group);
     state.live.delete(group); // Observation must be refreshed, never fabricate READY.
     if (activation.resident) state.resident.absentSince = now();
-    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId,
-      activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
-        : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) });
+    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId, reason);
     diagnostic(activation.launchError ? 'activate_failed' : 'activate_timeout', {
       session_group: group, runId: activation.runId, conversation_id: activation.message?.id ?? null,
       reason: activation.launchError?.code ?? 'ready_timeout',

@@ -4,26 +4,17 @@ import { pathToFileURL } from 'node:url';
 import { resolveCoreConfigModule } from './core-config-loader.js';
 import { ACTIVITY_MONITOR_DIR } from './c4-config.js';
 import { getModeTransition } from './c4-db.js';
-import { messageForStatus } from './status-notice-templates.js';
 
 const { resolveTargetRuntime, readRuntimeHealth } = await import(
   pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'session-state-reader.js')).href);
 
 export function validRouteResponse(response, request) {
   if (!response || response.version !== 2 || response.type !== request.type || response.requestId !== request.requestId ||
-      typeof response.recovered !== 'boolean' || typeof response.runtime !== 'string' || !response.runtime ||
+      response.recovered !== true || response.decision !== 'pending' ||
+      typeof response.runtime !== 'string' || !response.runtime ||
       !['ok', 'rate_limited', 'auth_failed', 'unavailable'].includes(response.health) ||
       typeof response.reason !== 'string' || typeof response.transitionHold !== 'boolean') return false;
-  if (response.decision !== undefined && !['pending', 'auth_rejected'].includes(response.decision)) return false;
-  if (response.transitionHold && response.decision !== 'pending') return false;
-  if (response.decision === 'pending' && response.recovered !== true) return false;
-  if (response.auth !== undefined && response.decision !== 'auth_rejected') return false;
-  if (response.decision === 'auth_rejected') {
-    if (response.recovered !== false || response.health !== 'auth_failed' || !['failed', 'unconfirmed'].includes(response.auth?.result) || typeof response.auth?.detail !== 'string') return false;
-  }
-  if (response.decision === undefined && response.recovered !== false) return false;
-  if (response.decision !== 'pending' && !request.noReply && (typeof response.userMessage !== 'string' || !response.userMessage)) return false;
-  return true;
+  return response.auth === undefined;
 }
 
 export function ipcRoute(request, { socketPath = path.join(ACTIVITY_MONITOR_DIR, 'am.sock'), timeoutMs = 30000 } = {}) {
@@ -70,16 +61,10 @@ export async function fallbackFileRoute(request, dependencies = {}) {
     return pending(runtime, { observation: 'health_record_missing' });
   }
   const health = status.publicHealth;
-  const reason = status.reason || health || 'unavailable';
-  if (['ok', 'rate_limited'].includes(health)) return pending(runtime, { health, reason });
-  if (health === 'auth_failed' && (request.coreSide || !request.componentName)) return pending(runtime, { health, reason });
-  const route = { runtime, recovered: false, health: health || 'unavailable', reason, transitionHold: false, fallback: true };
-  if (health === 'auth_failed') Object.assign(route, { decision: 'auth_rejected', reason: 'router_unavailable',
-    auth: { result: 'unconfirmed', detail: 'router_unavailable: health record auth_failed' } });
-  route.userMessage = messageForStatus({ health: route.health, reason: route.reason,
-    noticeCode: status.health_notice?.noticeCode, resetAt: status.health_notice?.resetAt,
-    quotaPools: status.health_notice?.quotaPools });
-  return route;
+  if (!['ok', 'rate_limited', 'auth_failed', 'unavailable'].includes(health)) {
+    return pending(runtime, { observation: 'health_record_unknown' });
+  }
+  return pending(runtime, { health, reason: status.reason || health });
 }
 
 export async function queryRoute(request, dependencies = {}) {

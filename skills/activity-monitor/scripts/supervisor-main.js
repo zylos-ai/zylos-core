@@ -118,12 +118,12 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     let message;
     if (event.event === 'repeated_unexpected_run_end') {
       message = messageForStatus({context:'repeated_failure',noticeCode:'ended_unexpectedly',group:event.sessionGroup ?? event.session_group,count:event.count},statusNotices);
-    } else if (event.event === 'origin_auth_blocked') {
+    } else if (event.event === 'runtime_backlog') {
       message = messageForStatus({
         context: 'repeated_failure',
-        noticeCode: 'origin_auth_blocked',
+        noticeCode: event.health === 'auth_failed' ? 'runtime_backlog_auth_failed' : 'runtime_backlog',
         runtime: runtimeDisplayName(event.runtime),
-        oldestAt: event.oldest_at * 1000,
+        oldestAt: event.oldestAt,
       }, statusNotices);
     } else if (event.event === 'group_fence_backlog') {
       message = messageForStatus({

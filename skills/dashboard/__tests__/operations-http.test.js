@@ -85,6 +85,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     if ([
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js', 'runtime/agy/usage.js', 'dream-settings.js',
+      'event-log.js', 'public-address.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
@@ -98,6 +99,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     if (name === 'model-rotation-thresholds.js') return { readDefaultModels: () => ({}), loadRuntimeContexts: async () => ({}), readModelWindows: () => ({}), modelThreshold: () => 80, thresholdLimit: () => 100 };
     if (name === 'session-usage-reader.js') return { usageModelFacts: () => ({}) };
     if (['config-lock.js', 'private-file.js'].includes(name)) return {};
+    if (name === 'zone1970.js') return { readZone1970Table: () => null };
     if (name === 'session-state-reader.js') return {
       readLiveIdentity: async () => ({ present: running }),
       readRuntimeHealth: async () => source === 'record' ? { health } : { [source]: true },
@@ -173,6 +175,13 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   };
   assert.equal((await request('/api/instance')).status, 401);
   assert.equal((await request('/api/auth/token', 'zylos_ak_invalid', {})).status, 401);
+  for (const scope of ['conversations.write', 'read,conversations.write']) {
+    const key = generateApiKey();
+    store.insertApiKey({ name: `legacy-${scope}`, keyHash: hashApiKey(key), scope });
+    const exchange = await request('/api/auth/token', key, {});
+    assert.equal(exchange.status, 401);
+    assert.equal(exchange.body.error.code, 'invalid_api_key');
+  }
   const tokens = {};
   for (const scope of ['read', 'admin']) {
     const key = generateApiKey();
@@ -358,8 +367,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   };
   // [permission, the other permission the refused key holds, method, route, body, headers, answer past every check]
   const handlerChecks = [
-    ['conversations.read', 'conversations.write', 'GET', '/api/conversations', undefined, {}, [503, 'unavailable']],
-    ['conversations.write', 'conversations.read', 'POST', '/api/conversations/drafts', '{', {}, [400, 'invalid_json']],
+    ['conversations.read', 'groups.counts', 'GET', '/api/conversations', undefined, {}, [503, 'unavailable']],
     ['terminal.read', 'terminal.control', 'GET', '/api/observer/history/sessions', undefined, {}, [404, 'observer_disabled']],
     // A well-formed lease id reaches the observer manager's own principal check before the lease lookup.
     ['terminal.control', 'terminal.read', 'GET', '/observer/frame', undefined, { 'X-Observer-Lease': 'L'.repeat(32) }, [404, 'lease_not_found']],
@@ -403,8 +411,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   const losing = await keyWith('instance.read'), keeping = await keyWith('instance.read');
   const dropped = await openStream(losing.token), kept = await openStream(keeping.token);
   t.after(() => { dropped.close(); kept.close(); });
-  for (const stream of [dropped, kept]) assert.ok(await stream.until(s => s.text.includes('event: groups')), 'initial events');
-  assert.equal((await send('PATCH', `/api/keys/${losing.name}`, tokens.admin, { scope: 'groups.read' })).status, 200);
+  for (const stream of [dropped, kept]) assert.ok(await stream.until(s => s.text.includes('event: instance')), 'initial instance event');
+  assert.equal((await send('PATCH', `/api/keys/${losing.name}`, tokens.admin, { scope: 'usage.read' })).status, 200);
   await switchRemote(true); // republishes the instance state: the next push
   const pushed = s => /id: \d+\nevent: /.test(s.text);
   assert.ok(await dropped.until(s => s.ended), 'the stream whose key lost instance.read is closed at the next push');

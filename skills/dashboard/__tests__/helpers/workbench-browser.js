@@ -23,7 +23,7 @@ const MEMORY_SHARE = 0.81;
 
 // The real page, stylesheets and modules, served the way the dashboard serves them, with fixed API answers
 // (fixtures/workbench-browser-api.js). Dashboard actions are recorded and answered as done; nothing runs.
-export async function startPage(sandbox) {
+export async function startPage(sandbox, { timezoneSettings } = {}) {
   const actions = [], unserved = new Set(), reads = new Map();
   // Automatic naming's answer, or a promise of it to hold the reply; a case sets it before confirming.
   const naming = { answer: { ok: true, controlId: 41, sessionGroup: 'origin' } };
@@ -51,7 +51,9 @@ export async function startPage(sandbox) {
       if (url.pathname.startsWith('/api/')) {
         if (offlineHold && url.pathname === '/api/groups' && url.searchParams.get('side') === 'offline' && !url.searchParams.has('cursor')) { offlineHold.started(); await offlineHold.promise; }
         if (req.method === 'GET') reads.set(url.pathname, (reads.get(url.pathname) ?? 0) + 1);
-        const value = req.method === 'GET' ? workbenchAnswer(url, now) : undefined;
+        const value = req.method === 'GET'
+          ? (url.pathname === '/api/settings/timezone' && timezoneSettings ? timezoneSettings : workbenchAnswer(url, now))
+          : undefined;
         if (value === undefined) unserved.add(`${req.method} ${url.pathname}`);
         sendJson(res, value === undefined ? 404 : 200, value ?? { error: 'not_found' }); return;
       }

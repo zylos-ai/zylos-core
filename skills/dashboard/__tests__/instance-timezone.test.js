@@ -22,12 +22,69 @@ function fixture(t, options = {}) {
   });
   const restarted = [], logs = [];
   const timezone = createInstanceTimezone({ zylosDir: root,
+    zoneTabPath: path.join(root, 'missing-zone1970.tab'),
     readTimezone: () => parse(fs.readFileSync(envFile)).TZ || 'UTC',
     readPm2: async () => ({ processes }), restartService: async (...args) => { restarted.push(args); },
     log: message => logs.push(message), ...options.dependencies });
   return { root, envFile, processes, restarted, logs, timezone,
  };
 }
+
+const zoneTabPath = new URL('./fixtures/zone1970.tab', import.meta.url);
+function tableFixture(t) {
+  const zoneinfoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'instance-zoneinfo-'));
+  t.after(() => fs.rmSync(zoneinfoDir, { recursive: true, force: true }));
+  for (const tz of ['Europe/Stockholm', 'Europe/Berlin', 'Asia/Shanghai', 'UTC', 'Etc/Future_City']) {
+    const file = path.join(zoneinfoDir, tz);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'TZif');
+  }
+  return fixture(t, { text: 'TZ=Europe/Stockholm\n', dependencies: { zoneTabPath, zoneinfoDir } });
+}
+
+test('Dashboard rejects an installed zone outside the host selection table', async t => {
+  const f = tableFixture(t);
+  await assert.rejects(f.timezone.save({ tz: 'Europe/Stockholm' }), { code: 'invalid_timezone', status: 400 });
+  assert.equal(fs.readFileSync(f.envFile, 'utf8'), 'TZ=Europe/Stockholm\n');
+});
+
+for (const tz of ['Asia/Shanghai', 'Europe/Berlin', 'UTC']) {
+  test(`Dashboard accepts ${tz} from the host selection table`, async t => {
+    const f = tableFixture(t);
+    const result = await f.timezone.save({ tz });
+    assert.equal(result.tz, tz);
+    assert.equal(fs.readFileSync(f.envFile, 'utf8'), `TZ=${tz}\n`);
+    assert.equal(result.configured_tz_outside_table, false);
+  });
+}
+
+test('Dashboard reports the host choices and an existing out-of-table setting', async t => {
+  const f = tableFixture(t);
+  const result = await f.timezone.get();
+  assert.equal(result.tz, 'Europe/Stockholm');
+  assert.equal(result.configured_tz_outside_table, true);
+  assert.deepEqual(result.timezone_options, [
+    { tz: 'Asia/Kuching', countries: ['MY', 'BN'], search_terms: ['Kuala Lumpur'] },
+    { tz: 'Asia/Shanghai', countries: ['CN'], search_terms: [] },
+    { tz: 'Asia/Singapore', countries: ['SG', 'MY'], search_terms: ['Kuala Lumpur'] },
+    { tz: 'Europe/Berlin', countries: ['DE', 'DK', 'NL', 'NO', 'SE', 'SJ'], search_terms: ['Amsterdam', 'Copenhagen', 'Oslo', 'Stockholm'] },
+    { tz: 'UTC', countries: [], search_terms: [] },
+  ]);
+});
+
+test('Dashboard refuses an installed table entry the runtime cannot read', async t => {
+  const f = tableFixture(t);
+  await assert.rejects(f.timezone.save({ tz: 'Etc/Future_City' }), { code: 'invalid_timezone', status: 400 });
+  assert.equal(fs.readFileSync(f.envFile, 'utf8'), 'TZ=Europe/Stockholm\n');
+});
+
+test('Dashboard falls back to the existing choices without a readable table', async t => {
+  const f = fixture(t, { dependencies: { zoneinfoDir: null } });
+  const result = await f.timezone.save({ tz: 'Europe/Stockholm' });
+  assert.equal(result.tz, 'Europe/Stockholm');
+  assert.equal(result.timezone_options, null);
+  assert.equal(result.configured_tz_outside_table, false);
+});
 
 test('invalid timezone and unknown fields cannot change the environment', async t => {
   const f = fixture(t, { dependencies: { zoneinfoDir: null } }), original = fs.readFileSync(f.envFile, 'utf8');

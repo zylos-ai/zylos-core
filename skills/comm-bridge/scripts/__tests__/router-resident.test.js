@@ -24,9 +24,9 @@ test('legacy waits idle, sends exit once, confirms disappearance; busy target fo
 // Upgrade records as the router reads them: the marker that identified the
 // upgrade at discovery, and that transaction's journal.
 
-test('failed Origin launches retain the five ten twenty forty sixty second backoff', async t => {
-  const f = routerFixture(t);
-  f.db.insertControl('Needed work', { sessionGroup: 'origin', appendAckSuffix: false });
+test('failed Origin launches retain the resident restart schedule with queued work', async t => {
+  const f = routerFixture(t, { mode: 'single' });
+  const message = f.add('system');
   f.deps.session = {
     launch: async input => { f.calls.push(['launch', input]); throw new Error('launch failed'); },
     stop: async input => { f.calls.push(['stop', input]); },
@@ -38,5 +38,8 @@ test('failed Origin launches retain the five ten twenty forty sixty second backo
     f.advance(1); await f.rounds(2);
     assert.equal(f.calls.filter(row => row[0] === 'launch').length, index + 1);
     assert.equal(router.state.resident.failures, index + 1);
+    assert.equal(f.row(message.id).status, 'pending');
+    assert.equal(f.row(message.id).retry_count, 0);
+    assert.ok(!f.calls.some(([kind, event]) => kind === 'alert' && event === 'delivery_backoff'));
   }
 });

@@ -2,15 +2,23 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
-import { DASHBOARD_API_ACTIONS, SANDBOX_GROUP_CONTROL_ROUTE, STREAM_CARRIERS, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
+import { DASHBOARD_API_ACTIONS, dashboardApiAction, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
+import { componentRoute, ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_EVENT_PERMISSIONS } from '../../../public/js/wb/dashboard-routes.js';
 import { sendJson } from '../http.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
 // socket carry trusted context: the gateway replaces the component's own headers with X-Zylos-Sandbox-Source,
 // -Channel and -Actions. The socket lives in the owner-only ~/zylos/sandbox directory, which is never mounted into a
 // sandbox. The TCP listener removes these headers before anything reads them.
+//
+// Host components (not sandboxed) use a second socket, ~/zylos/sock/dashboard.sock: the same routes and handlers,
+// with the caller naming itself in X-Zylos-Component and Core supplying its grants. Any X-Zylos-Sandbox-* header a
+// caller sends there is dropped. Core never mounts ~/zylos/sock into a sandbox.
 
 export const INTERNAL_SOCKET = 'dashboard-internal.sock';
+/** The host component entry, at the same name a sandboxed component finds in its /zylos/sock. */
+export const HOST_SOCKET = 'dashboard.sock';
+const COMPONENT_HEADER = 'x-zylos-component';
 const HEADER_PREFIX = 'x-zylos-sandbox-';
 const ACTION = /^[a-z][a-zA-Z0-9]*(?:[._-][a-zA-Z0-9]+)*$/;
 const KNOWN_ACTIONS = new Set(DASHBOARD_API_ACTIONS);
@@ -47,30 +55,11 @@ export function sandboxContext(headers) {
   return { source, component, channel: channel ?? null, actions: new Set(names.filter(name => KNOWN_ACTIONS.has(name))) };
 }
 
-/**
- * The only routes a sandboxed component can reach, each bound to the handler that serves it. A path matching no
- * row is refused, so API keys, the sandbox control plane, token exchange, conversations, group messages, component
- * lifecycle, Observer, Fleet and unlisted writes stay closed whatever a profile says. Order matters: fixed group paths
- * come before the group detail pattern.
- */
+/** Component handlers required by the shared routing table. */
 export const SANDBOX_ROUTES = Object.freeze([
-  { path: /^\/api\/health$/, action: 'instance.read', handler: 'health' },
-  { path: /^\/api\/health\/ready$/, action: 'instance.read', handler: 'healthReady' },
-  { path: /^\/api\/instance$/, action: 'instance.read', handler: 'instance' },
-  { path: /^\/api\/instance\/resources$/, action: 'instance.read', handler: 'resources' },
-  { path: /^\/api\/groups$/, action: 'groups.read', scoped: true, handler: 'groupList' },
-  { path: /^\/api\/groups\/counts$/, action: 'groups.counts', handler: 'groupCounts' },
-  { path: /^\/api\/groups\/activity$/, action: 'groups.read', scoped: true, handler: 'groupActivity' },
-  { path: /^\/api\/groups\/([^/]+)$/, action: 'groups.read', scoped: true, handler: 'group' },
-  { path: /^\/api\/groups\/([^/]+)\/(runs|events|backlog|usage)$/, action: 'groups.read', scoped: true, handler: 'groupPart' },
-  { method: 'POST', path: SANDBOX_GROUP_CONTROL_ROUTE, action: 'groups.control', scoped: true, handler: 'groupControl' },
-  { path: /^\/api\/usage\/summary$/, action: 'usage.read', handler: 'usageSummary' },
-  { path: /^\/api\/usage\/series$/, action: 'usage.read', handler: 'usageSeries' },
-  { path: /^\/api\/schedules$/, action: 'schedules.read', scoped: true, handler: 'scheduleList' },
-  { path: /^\/api\/schedules\/([^/]+)$/, action: 'schedules.read', scoped: true, handler: 'schedule' },
-  { path: /^\/api\/schedules\/([^/]+)\/history$/, action: 'schedules.read', scoped: true, handler: 'scheduleHistory' },
-  { path: /^\/api\/stream$/, action: 'stream.read', carriers: STREAM_CARRIERS, handler: 'stream' },
-].map(route => Object.freeze(route)));
+  ...ROUTE_PERMISSIONS.flatMap(([, , , handler]) => handler ? [Object.freeze({ handler })] : []),
+  Object.freeze({ handler: 'originMetrics' }),
+]);
 
 /**
  * The instance fields a sandboxed component may read: one projection shared by GET /api/instance and every
@@ -79,9 +68,14 @@ export const SANDBOX_ROUTES = Object.freeze([
  */
 export function sandboxInstanceView(payload) {
   const agent = payload?.agent ?? {};
+  const address = payload?.public_address;
   return {
     agent: { name: agent.name ?? null, color: agent.color ?? null, avatar_version: agent.avatar_version ?? null },
     tz: payload?.tz ?? null,
+    public_address: {
+      public_url: address?.public_url ?? null,
+      listen: { domain: address?.listen?.domain ?? null, protocol: address?.listen?.protocol ?? null, port: address?.listen?.port ?? null },
+    },
     session_mode: { sessionMode: payload?.session_mode?.sessionMode ?? null },
     default_runtime: payload?.default_runtime ?? null,
     defaults: payload?.defaults ?? null,
@@ -92,50 +86,174 @@ export function sandboxInstanceView(payload) {
   };
 }
 
+/**
+ * The Origin fields a component may read in single-session mode: one projection of the Origin group detail. There
+ * Origin takes every channel's messages, so its display name, message preview, current action, running tools, queue,
+ * flags (queued counts and times aggregate every channel), last activity time, raw message start, configuration and
+ * run identity are left out, including fields added to the detail later.
+ */
+export function sandboxOriginMetricsView(detail) {
+  const state = detail?.state ?? {};
+  const info = detail?.runtimeInfo ?? {};
+  const effective = detail?.effective ?? {};
+  return {
+    id: 'origin',
+    presence: detail?.presence ?? null,
+    side: detail?.side ?? null,
+    state: {
+      kind: state.kind ?? null, since: state.since ?? null,
+      ...(state.stale ? { stale: true } : {}),
+      ...(Object.hasOwn(state, 'sampledAt') ? { sampledAt: state.sampledAt } : {}),
+      ...(Object.hasOwn(state, 'lastState') ? { lastState: state.lastState } : {}),
+    },
+    duration: detail?.duration ?? null,
+    mainAgent: detail?.mainAgent ?? null,
+    contextPct: detail?.contextPct ?? null,
+    readAt: detail?.readAt ?? null,
+    runtimeInfo: {
+      runtime: info.runtime ?? null, model: info.model ?? null, effort: info.effort ?? null,
+      runningVersion: info.runningVersion ?? null, installedVersion: info.installedVersion ?? null,
+      update: info.update ?? null, pendingRestart: info.pendingRestart ?? null,
+      ...(Object.hasOwn(info, 'modelMatches') ? { modelMatches: info.modelMatches } : {}),
+    },
+    effective: {
+      runtime: effective.runtime ?? null, model: effective.model ?? null, effort: effective.effort ?? null,
+      runtimeOverridden: effective.runtimeOverridden ?? null, modelOverridden: effective.modelOverridden ?? null,
+    },
+  };
+}
+
 export function refuse(res, code, message = 'The sandbox grant does not cover this request') {
   sendJson(res, 403, { ok: false, error: { code, message } });
 }
 
-/** Which stream events a context receives: `instance` with instance.read, `groups` with groups.counts. */
+/** Which stream events a component receives under the permissions it holds. */
 export function streamEvents(context) {
-  return {
-    instance: context.actions.has('instance.read'),
-    groups: context.actions.has('groups.counts'),
-  };
+  return Object.fromEntries(Object.entries(STREAM_EVENT_PERMISSIONS)
+    .map(([event, permission]) => [event, context.actions.has(permission)]));
+}
+
+function routeTable(handlers) {
+  return new Map(SANDBOX_ROUTES.map(route => {
+    const run = handlers[route.handler];
+    if (typeof run !== 'function') throw new Error(`Missing sandbox route handler: ${route.handler}`);
+    return [route.handler, run];
+  }));
+}
+
+// Credentials never reach a route handler on either socket. Returns the parsed URL, or null when it cannot be parsed.
+function prepare(req, res) {
+  delete req.headers.authorization;
+  delete req.headers.cookie;
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
+  res.apiPath = url?.pathname ?? '-';
+  res.apiWrite = false;
+  return url;
+}
+
+async function singleSessionFor(req, url, singleSession) {
+  if (req.method !== 'GET' || url?.pathname !== SANDBOX_ORIGIN_METRICS.path) return false;
+  return Promise.resolve().then(singleSession).then(value => value === true, () => false);
+}
+
+// Awaits nothing before admitted: a caller that checked something just before can rely on it still holding there.
+async function dispatch(routes, req, res, url, context, { single, admitted = () => {} }) {
+  const route = url && componentRoute(req.method, url.pathname, { single });
+  if (!route) { refuse(res, 'API_NOT_REGISTERED'); return; }
+  const { permission, handler, params } = route;
+  res.apiWrite = req.method === 'POST';
+  if (![permission].flat().some(name => context.actions.has(name))) { refuse(res, 'API_NOT_ALLOWED'); return; }
+  if (dashboardApiAction(permission)?.scoped && context.channel === null) {
+    refuse(res, 'SANDBOX_CHANNEL_REQUIRED', 'This request needs a channel scope'); return;
+  }
+  admitted(route);
+  await routes.get(handler)({ req, res, url, params, context });
 }
 
 /**
  * The request handler of the internal socket. `handlers` supplies one function per SANDBOX_ROUTES handler name;
- * each receives `{req,res,url,params,context}` only after its own route's grant was checked.
+ * each receives `{req,res,url,params,context}` only after its own route's grant was checked. `singleSession()`
+ * says whether the instance is explicitly in single-session mode. It is read only for the literal Origin metrics
+ * path, and only `true` enables the metrics view.
  */
-export function createSandboxInternalHandler(handlers) {
-  const routes = SANDBOX_ROUTES.map(route => {
-    const run = handlers[route.handler];
-    if (typeof run !== 'function') throw new Error(`Missing sandbox route handler: ${route.handler}`);
-    return { ...route, run };
-  });
+export function createSandboxInternalHandler(handlers, { singleSession = async () => false } = {}) {
+  const routes = routeTable(handlers);
   return async (req, res) => {
-    delete req.headers.authorization;
-    delete req.headers.cookie;
-    let url;
-    try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
-    res.apiPath = url?.pathname ?? '-';
-    res.apiWrite = false;
+    const url = prepare(req, res);
     const context = sandboxContext(req.headers);
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
-    if (!url) { refuse(res, 'API_NOT_REGISTERED'); return; }
-    let params = null;
-    const route = routes.find(entry => req.method === (entry.method ?? 'GET') && (params = entry.path.exec(url.pathname)));
-    if (!route) { refuse(res, 'API_NOT_REGISTERED'); return; }
-    res.apiWrite = route.method === 'POST';
-    if (!context.actions.has(route.action)) { refuse(res, 'API_NOT_ALLOWED'); return; }
-    if (route.scoped && context.channel === null) { refuse(res, 'SANDBOX_CHANNEL_REQUIRED', 'This request needs a channel scope'); return; }
-    if (route.carriers) {
-      const events = streamEvents(context);
-      if (!events.instance && !events.groups) { refuse(res, 'API_NOT_ALLOWED'); return; }
-    }
-    await route.run({ req, res, url, params: params.slice(1), context });
+    await dispatch(routes, req, res, url, context, { single: await singleSessionFor(req, url, singleSession) });
   };
+}
+
+// Refusals the host entry passes on as they are; any other failure while looking up the caller also refuses.
+const MAX_GRANT_READS = 3;
+const HOST_REFUSALS = new Set(['COMPONENT_IDENTITY_INVALID', 'INVALID_SANDBOX_PROFILE', 'API_NOT_REGISTERED',
+  'CROSS_CHANNEL_FORBIDDEN']);
+
+/** The granted action names a host component's dashboardApi gives it, scoped grants only for its own channel. */
+export function hostContext(name, dashboardApi) {
+  const actions = dashboardApi.filter(grant => !grant.scope || grant.scope.channel === name).map(grant => grant.action);
+  return { source: 'component:' + name, component: name, channel: name,
+    actions: new Set(actions.filter(action => KNOWN_ACTIONS.has(action))) };
+}
+
+/**
+ * The request handler of the host component socket: the same routes and handlers as the internal socket, with the
+ * caller named by X-Zylos-Component instead of trusted gateway headers. `resolve(value)` returns `null` for no
+ * identity or `{ name, dashboardApi, stale }`, and throws a coded error for an invalid identity or profile;
+ * `stale()` turns true once the component's grants may have changed since they were read. `admit(req, name, { single })`
+ * applies the checks the sandbox gateway makes before it forwards a request (route shape, `channel` queries and group
+ * ownership) and returns a refusal code or null; `single` is this request's one reading of `singleSession()`. `track({ component, res, action, events })` is told about each
+ * request that passed every check, so a later grant change can close it (see hostGrantsLost).
+ */
+export function createHostComponentHandler(handlers, { resolve, admit, track = () => {}, log = () => {},
+  singleSession = async () => false }) {
+  const routes = routeTable(handlers);
+  return async (req, res) => {
+    const value = req.headers[COMPONENT_HEADER];
+    stripSandboxHeaders(req);
+    const url = prepare(req, res);
+    if (value === undefined || value === '') {
+      refuse(res, 'COMPONENT_IDENTITY_REQUIRED', 'The request does not name its component');
+      return;
+    }
+    // Read once, before admission: the gateway pre-checks and the route table see the same answer, and nothing is
+    // awaited between the staleness check and `track` below.
+    const single = await singleSessionFor(req, url, singleSession);
+    let context;
+    try {
+      // Grants that changed while this request was being admitted are read again, so the route runs and is tracked
+      // under grants no later than the last revalidation. Only a profile saved again and again keeps them changing.
+      for (let reads = 1; ; reads++) {
+        const identity = await resolve(value);
+        if (!identity) { refuse(res, 'COMPONENT_IDENTITY_REQUIRED', 'The request does not name its component'); return; }
+        const refusal = url ? await admit(req, identity.name, { single }) : 'API_NOT_REGISTERED';
+        if (refusal) { refuse(res, refusal); return; }
+        if (!identity.stale?.()) { context = hostContext(identity.name, identity.dashboardApi); break; }
+        if (reads === MAX_GRANT_READS) throw Object.assign(new Error('grants kept changing'), { code: 'GRANTS_UNSETTLED' });
+      }
+    } catch (error) {
+      if (!HOST_REFUSALS.has(error?.code)) log(`[sandbox] host component lookup failed: ${error?.code || error?.message}`);
+      refuse(res, HOST_REFUSALS.has(error?.code) ? error.code : 'COMPONENT_IDENTITY_INVALID',
+        'The component identity could not be confirmed');
+      return;
+    }
+    // Nothing is awaited from the staleness check above to `track`: the grants checked are the grants tracked.
+    await dispatch(routes, req, res, url, context, { single, admitted: route => track({ component: context.component,
+      res, action: route.permission, events: route.handler === 'stream' ? streamEvents(context) : null }) });
+  };
+}
+
+/**
+ * Whether a request admitted under `entry` (from `track`) has lost a grant it relies on now that the component's
+ * actions are `actions`: its route's action, or for a stream an event kind it was receiving. The sandbox gateway
+ * closes such connections when a profile changes; the host entry does the same.
+ */
+export function hostGrantsLost(entry, actions) {
+  if (!entry.events) return !actions.has(entry.action);
+  return Object.entries(STREAM_EVENT_PERMISSIONS).some(([event, permission]) => entry.events[event] && !actions.has(permission));
 }
 
 function ownerOnlyDirectory(directory) {
@@ -143,7 +261,7 @@ function ownerOnlyDirectory(directory) {
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const stat = fs.lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) {
-    throw Object.assign(new Error('The sandbox directory is not owner-only'), { code: 'unsafe_directory' });
+    throw Object.assign(new Error('The socket directory is not owner-only'), { code: 'unsafe_directory' });
   }
 }
 
@@ -167,13 +285,7 @@ async function clearStaleSocket(file) {
   fs.unlinkSync(file);
 }
 
-/**
- * Listen on ~/zylos/sandbox/dashboard-internal.sock (directory 0700, socket 0600). Only `handler` serves it; the
- * server has no upgrade path. Resolves to the server once it accepts connections.
- */
-export async function listenSandboxInternal(zylosDir, handler) {
-  const directory = path.join(zylosDir, 'sandbox');
-  const file = path.join(directory, INTERNAL_SOCKET);
+async function listenOwnerSocket(directory, file, handler) {
   if (Buffer.byteLength(file) > 107) throw Object.assign(new Error('The internal socket path is too long'), { code: 'socket_path_too_long' });
   ownerOnlyDirectory(directory);
   await clearStaleSocket(file);
@@ -198,4 +310,22 @@ export async function listenSandboxInternal(zylosDir, handler) {
     throw error;
   }
   return server;
+}
+
+/**
+ * Listen on ~/zylos/sandbox/dashboard-internal.sock (directory 0700, socket 0600). Only `handler` serves it; the
+ * server has no upgrade path. Resolves to the server once it accepts connections.
+ */
+export function listenSandboxInternal(zylosDir, handler) {
+  const directory = path.join(zylosDir, 'sandbox');
+  return listenOwnerSocket(directory, path.join(directory, INTERNAL_SOCKET), handler);
+}
+
+/**
+ * Listen on ~/zylos/sock/dashboard.sock for host components, on the same terms as the internal socket. Core never
+ * mounts this directory into a sandbox (validateMountPath), so only host processes reach it.
+ */
+export function listenHostComponent(zylosDir, handler) {
+  const directory = path.join(zylosDir, 'sock');
+  return listenOwnerSocket(directory, path.join(directory, HOST_SOCKET), handler);
 }

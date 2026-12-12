@@ -1,0 +1,40 @@
+────────────────────────────────────────────────────────────
+> q9
+
+⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status:
+INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com
+metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage
+locale:en-US message:API key not valid. Please pass a valid API key.]]
+Error ID: f408b54f-1f3c-430c-986d-25ab412bd949-17
+
+────────────────────────────────────────────────────────────
+> q10
+
+⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status:
+INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com
+metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage
+locale:en-US message:API key not valid. Please pass a valid API key.]]
+Error ID: f408b54f-1f3c-430c-986d-25ab412bd949-19
+
+────────────────────────────────────────────────────────────
+> q11
+
+⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status:
+INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com
+metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage
+locale:en-US message:API key not valid. Please pass a valid API key.]]
+Error ID: f408b54f-1f3c-430c-986d-25ab412bd949-21
+
+────────────────────────────────────────────────────────────
+> q12
+
+⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status:
+INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com
+metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage
+locale:en-US message:API key not valid. Please pass a valid API key.]]
+Error ID: f408b54f-1f3c-430c-986d-25ab412bd949-23
+
+ How's the CLI experience so far? Help us improve:
+ [1] Good  [2] Fine  [3] Bad  [0] Skip
+
+? for shortcuts                                                                                                         Gemini 3.1 Pro · low

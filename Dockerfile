@@ -3,18 +3,24 @@
 #
 # Build:  docker build -t zylos .
 # Run:    docker compose up -d   (see docker-compose.yml)
+# Dev:    docker build --target dev -t zylos:dev .   (tests only, see below)
 #
 # The image supplies the runtime environment. Zylos and agent tools live in
 # the persistent home volume and are installed when it is first used.
 # ────────────────────────────────────────────────────────────────────────────
 
-FROM node:24.23.0-slim
+FROM node:24.24.0-slim AS product
 
 LABEL org.opencontainers.image.source="https://github.com/zylos-ai/zylos-core"
 LABEL org.opencontainers.image.description="Zylos — autonomous AI agent infrastructure"
 
 # ── System packages ───────────────────────────────────────────────────────────
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The Node.js base image can lag behind Debian's glibc security updates, so
+# take the current libc6 and libc-bin from the archive first. Not pinned: the
+# security archive keeps only the newest version.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
+    && apt-get install -y --no-install-recommends \
       git \
       curl \
       tmux \
@@ -54,3 +60,21 @@ EXPOSE 3470
 EXPOSE 8080
 
 ENTRYPOINT ["/usr/local/lib/zylos/start.sh"]
+
+# ── Development/test image ────────────────────────────────────────────────────
+# The product image plus a C compiler. Some integration tests compile small
+# native stand-ins for the runtime process with `cc` (from gcc). Published only
+# as the `dev` tag for test runners; never deployed to users.
+FROM product AS dev
+LABEL org.opencontainers.image.description="Zylos development/test image (product image plus a C compiler); not for deployment"
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gcc \
+      libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+USER zylos
+
+# ── Default target ────────────────────────────────────────────────────────────
+# Keep the product image as the last stage so a plain `docker build` and the
+# release workflow never produce the development image.
+FROM product

@@ -77,27 +77,22 @@ export class MessageRouter {
     // No eligible scene means no probe took place. Keep input acceleration
     // available for the dispatcher to register a launch in its next scheduling round.
     if (gate.eligible && !probe?.noTarget) this.writeNegativeCache(runtime, health, reason);
-    return this.decision(request, runtime, { health, reason, ...(health === 'rate_limited' ? { decision: 'pending' } : { recovered: false }), ...(gate.code === 'probe_cache' ? { cacheHit: true } : {}) });
+    return this.decision(request, runtime, { health, reason, decision: 'pending', ...(gate.code === 'probe_cache' ? { cacheHit: true } : {}) });
   }
   async authDecision(request, runtime, state) {
     const health = 'auth_failed'; const reason = this.reason(state);
-    if (request.coreSide || (request.noReply && !request.componentName)) return this.decision(request, runtime, { health, reason, decision: 'pending' });
-    const action = this.checkAuth?.(runtime);
-    const result = await this.awaitBudget(Promise.resolve(action ?? { result: 'uncertain', reason: 'authentication check unavailable' }));
-    if (result?.result === 'success' || result?.status === 'success') return this.decision(request, runtime, { health, reason, decision: 'pending' });
-    const failed = result?.result === 'failure' || result?.status === 'failure';
-    const detail = String(result?.reason ?? (result?.timedOut ? 'authentication check timed out' : 'authentication check unconfirmed')).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 500);
-    return this.decision(request, runtime, { health, reason, decision: 'auth_rejected', auth: { result: failed ? 'failed' : 'unconfirmed', detail } });
+    if (request.type === 'auth_completed') {
+      await this.awaitBudget(Promise.resolve(this.checkAuth?.(runtime)));
+    } else if (!request.coreSide && (!request.noReply || request.componentName)) {
+      void Promise.resolve().then(() => this.checkAuth?.(runtime, { background: true }))
+        .catch(error => this.log(`MessageRouter: authentication check failed: ${error.message}`));
+    }
+    return this.decision(request, runtime, { health, reason, decision: 'pending' });
   }
   reason(state) { return state.reason || normalizeHealth(state.health); }
   decision(request, runtime, result) {
-    const recovered = result.decision === 'pending';
-    const answer = { version: request.version, type: 'route', requestId: request.requestId, runtime,
-      health: result.health, reason: result.reason || normalizeHealth(result.health), recovered, transitionHold: false, ...result };
-    if (!answer.recovered && !request.noReply) {
-      answer.userMessage = messageForStatus({ health: answer.health, reason: answer.reason });
-    }
-    return answer;
+    return { version: request.version, type: 'route', requestId: request.requestId, runtime,
+      health: result.health, reason: result.reason || normalizeHealth(result.health), recovered: true, transitionHold: false, ...result };
   }
   async awaitBudget(promise) {
     let timer;

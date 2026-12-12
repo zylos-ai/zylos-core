@@ -8,6 +8,7 @@ export function apiKeyPayload(key) {
     created_at: key.created_at,
     last_used_at: key.last_used_at,
     revoked_at: key.revoked_at,
+    last_component: key.last_component ?? null,
     status: key.revoked_at ? 'revoked' : 'active'
   };
 }

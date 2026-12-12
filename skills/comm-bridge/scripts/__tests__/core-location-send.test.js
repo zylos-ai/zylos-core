@@ -10,10 +10,16 @@ import Database from '../sqlite-driver.js';
 const packageRoot = path.resolve(import.meta.dirname, '../../../..');
 const coreRequire = createRequire(path.join(packageRoot, 'package.json'));
 const skipped = new Set(['node_modules', '__tests__', 'test', '.git', 'public']);
+// Core imports these browser-shared modules for component policy.
+const keptPublic = ['sandbox-profile.js', 'api-key-permissions.js', 'dashboard-routes.js']
+  .map(file => path.join('dashboard', 'public', 'js', 'wb', file));
 
 function copyProduction(from, to) {
-  fs.cpSync(from, to, { recursive: true,
-    filter: source => !path.relative(from, source).split(path.sep).some(part => skipped.has(part)) });
+  fs.cpSync(from, to, { recursive: true, filter: source => {
+    const relative = path.relative(from, source);
+    if (keptPublic.some(file => file === relative || file.startsWith(relative + path.sep))) return true;
+    return !relative.split(path.sep).some(part => skipped.has(part));
+  } });
 }
 
 function dependencyRoot(name) {

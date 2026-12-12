@@ -4,13 +4,15 @@ import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, res
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import { loadComponents } from '../lib/components.js';
 import { readComponentHook } from '../lib/component-hook-declarations.js';
 import { approveComponentHook, describeComponentHook } from '../lib/component-hook-approvals.js';
 import { legacyComponentHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
 const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart\n' +
-  '       zylos sandbox auto-upgrade <name> on|off | upgrade <name> | upgrade-status <name> | upgrade-approve <name> <opId>' + '\n' +
+  '       zylos sandbox auto-upgrade <name> on|off | upgrade <name> | upgrade-status <name>\n' +
+  '       zylos sandbox upgrade-approve <name> <opId> [--decline <id>]...\n' +
   '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [all|session-group ...]]';
 const component = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 
@@ -62,8 +64,17 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       result = await requestSandboxUpgrade(root, name);
     } else if (args.length === 2 && component.test(name) && action === 'upgrade-status') {
       result = await sandboxUpgradeStatus(root, name);
-    } else if (args.length === 3 && component.test(name) && action === 'upgrade-approve') {
-      result = await approveSandboxUpgrade(root, name, value);
+    } else if (args.length >= 3 && component.test(name) && action === 'upgrade-approve') {
+      const { values: { decline } } = parseArgs({
+        args: args.slice(3), options: { decline: { type: 'string', multiple: true } },
+      });
+      if (decline?.length) {
+        const status = await sandboxUpgradeStatus(root, name);
+        if (!Array.isArray(status.approval?.items)) {
+          throw new Error('Cannot verify partial approval support for this upgrade. Check upgrade-status and restart an outdated gateway with zylos sandbox gateway restart.');
+        }
+      }
+      result = await approveSandboxUpgrade(root, name, value, decline);
     } else throw new Error(usage);
     console.log(JSON.stringify(result, null, 2));
     if (![200, 202, 'idle'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;

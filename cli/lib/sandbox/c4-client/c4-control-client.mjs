@@ -1,10 +1,9 @@
 import { callHost } from './c4-client.mjs';
 
-// Sandbox counterpart of skills/comm-bridge/scripts/c4-control.js. The host gateway accepts
-// only a plain notice for one of the component's own groups, always at priority 3. As on
-// the host, the caller decides whether the agent acknowledges it (--no-ack-suffix or
-// --ack-deadline). This client accepts only the arguments that mean the same thing on both
-// sides and rejects the rest before any host request is made.
+// The sandbox gateway queues notices at priority 3. In native single-session mode,
+// origin and any group in the caller's namespace route to Origin. In multi-session
+// mode, the target must be an existing, unhosted group owned by the caller.
+// The caller chooses acknowledgment with --no-ack-suffix or --ack-deadline.
 const MAX_ACK_DEADLINE = 3600;
 const VALUES = new Set(['--content', '--priority', '--group', '--ack-deadline']);
 const FLAGS = new Set(['--no-ack-suffix', '--json']);
@@ -14,8 +13,9 @@ const HOST_ONLY = new Set([
 ]);
 
 export const USAGE = [
-  'Usage: c4-control.js enqueue --content "<text>" --group <own group> [--no-ack-suffix] [--ack-deadline <seconds>] [--priority <n>] [--json]',
-  '  Component sandbox client: only enqueue is available, for the component\'s own groups.',
+  'Usage: c4-control.js enqueue --content "<text>" --group <target> [--no-ack-suffix] [--ack-deadline <seconds>] [--priority <n>] [--json]',
+  '  Native single-session mode: origin or any group in your namespace routes to Origin, even if the group does not exist.',
+  '  Multi-session mode: use an existing, unhosted group in your namespace.',
   '  Without --no-ack-suffix the agent acknowledges the control, which needs --ack-deadline (1-' + MAX_ACK_DEADLINE + ' seconds).',
   '  --priority is accepted and ignored: sandbox controls always use priority 3.',
   '  get, ack, expire and the other host options are not available in a sandbox.',

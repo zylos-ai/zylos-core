@@ -47,6 +47,9 @@ export const RUNTIME_CONTRACT = Object.freeze({
   dream: Object.freeze({ required: true, members: Object.freeze({
     prepare: 'required',
     decodeOutput: 'optional',
+    // Inspect invocation-local evidence. allMemoryToolsDenied requires a confirmed
+    // memory-tool denial and evidence that no memory tool was allowed or reached its server.
+    inspectToolAccess: 'optional',
     defaultModel: 'required',
     defaultEffort: 'optional',
   }) }),
@@ -61,6 +64,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     requireEmptyBeforePaste: 'required',
     pasteCharThreshold: 'required',
     dismissOverlay: 'optional',
+    dismissBeforePaste: 'optional', // Recognize a blocking screen with indeterminate input before paste.
   }) }),
   busy: Object.freeze({ required: true, members: Object.freeze({
     source: 'required',

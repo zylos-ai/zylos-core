@@ -15,7 +15,7 @@ after(() => environment.cleanup());
 // HOME/ZYLOS_DIR/PM2_HOME before product imports and cleans it after the router.
 // Only CLI and SQLite are real here; launch/scene are deterministic boundaries.
 // No tmux or channel transport is contacted. Real runtime startup is a separate gate.
-test('real internal send receives one terminal receipt and later work can deliver', { timeout: 10000 }, async t => {
+test('real internal send remains queued across launch failures and delivers in order after recovery', { timeout: 10000 }, async t => {
   const root = process.env.ZYLOS_DIR;
   assert.ok(root && path.isAbsolute(root), 'runner must isolate ZYLOS_DIR');
   const outsideHome = path.relative(os.userInfo().homedir, fs.realpathSync(root));
@@ -47,35 +47,42 @@ test('real internal send receives one terminal receipt and later work can delive
   assert.ok(original);
   f.sqlite.prepare("UPDATE conversations SET timestamp=datetime(?,'unixepoch') WHERE id=?").run(f.now() / 1000, original.id);
   let failing = true;
+  let attempts = 0;
+  const terminalAlerts = [];
+  f.deps.sendFailureAlert = (...args) => terminalAlerts.push(args);
   const base = f.deps.session;
   f.deps.session = { ...base, launch: async input => {
-    if (failing && input.sessionGroup === 'chat:target') throw Object.assign(Error('private exception'), {
+    if (input.sessionGroup === 'chat:target') attempts++;
+    if (failing && input.sessionGroup === 'chat:target') throw Object.assign(Error('injected launch timeout'), {
       code: 'LAUNCH_FAILED', cause: 'timeout', launchTiming: { new_session_ms: 10001, executor_init_ms: 0,
         exec_confirm_ms: 0, cleanup_ms: 0, total_ms: 10001, timeout_ms: 10000, last_phase: 'new_session' },
     });
     return base.launch(input);
   } };
   await f.create().initialize();
-  await f.rounds(6);
-  assert.equal(f.row(original.id).status, 'failed');
-  assert.equal(f.row(original.id).retry_count, 2);
+  await f.rounds(4);
+  assert.equal(attempts, 1);
+  f.advance(59999);
+  await f.rounds(3);
+  assert.equal(attempts, 1);
+  f.advance(1);
+  await f.rounds(3);
+  assert.equal(attempts, 2);
+  assert.equal(f.row(original.id).status, 'pending');
+  assert.equal(f.row(original.id).retry_count, 0);
   const receiptRows = () => f.sqlite.prepare("SELECT * FROM conversations WHERE delivery_action='failure_receipt'").all();
-  assert.equal(receiptRows().length, 1);
-  const receipt = receiptRows()[0];
-  assert.equal(receipt.session_group, 'chat:sender');
-  assert.equal(receipt.status, 'delivered');
-  assert.match(receipt.content, new RegExp(`消息 #${original.id}`));
-  assert.match(receipt.content, /chat:target/);
-  assert.doesNotMatch(receipt.content, /private original|private exception/);
-  assert.equal(f.calls.some(call => call[0] === 'alert'), false);
+  assert.equal(receiptRows().length, 0);
+  assert.deepEqual(terminalAlerts, []);
+  assert.equal(f.calls.filter(([kind, event]) => kind === 'alert' && event === 'delivery_backoff').length, 1);
   const timings = f.events.filter(event => event.event === 'session_launch_failed');
   assert.equal(timings.length, 2);
-  assert.deepEqual(timings.map(event => event.attempt), [1, 2]);
   assert.ok(timings.every(event => event.conversation_id === original.id && event.run_id && event.cause === 'timeout'));
   failing = false;
-  const fresh = f.db.insertConversation('in', 'chat', 'target-chat', 'new work', { groupName: 'target' });
+  const fresh = f.add('chat', { groupName: 'target' });
+  f.advance(300000);
   await f.rounds(5);
+  assert.equal(f.row(original.id).status, 'delivered');
   assert.equal(f.row(fresh.id).status, 'delivered');
-  assert.equal(receiptRows().length, 1);
-  t.diagnostic(JSON.stringify({ originalId: original.id, retries: 2, receipts: 1, laterDelivered: fresh.id }));
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'conversation').map(([, id]) => id), [original.id, fresh.id]);
+  assert.equal(receiptRows().length, 0);
 });

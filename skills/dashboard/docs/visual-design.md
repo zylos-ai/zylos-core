@@ -362,6 +362,8 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Current] AI settings labels a missing version “版本未知” / “Version unknown”. If the runtime supports installation on demand, the note beside the regular “设为默认” / “Set as default” action explains that continuing installs the engine first if needed. An engine known to be signed out shows the sign-in guidance and its default action is disabled, including when the version is unknown. The existing affected-session confirmation describes the switch and its restarts. The operation line describes a switch in progress. After an interrupted reply, the result reports the observed default and version.
 
+[Current] The time zone card uses one editable dropdown beside Save, at the same control height. Opening the dropdown shows regions and the countries covered by each time zone. Typing filters by time zone name, country code, or legacy city. Exact country-code matches appear first, with regional grouping in both sets of results. Arrow keys move through results, Enter selects, and Escape or leaving the field closes the list and restores the selected value. The list scrolls within the available viewport space. Hosts without a selection table use the same dropdown with the existing fallback names. An out-of-table saved time zone remains visible when it can be read, with a note explaining what happens on the next managed container restart.
+
 ## 8. Review Checklist and Browser Gates
 
 [Approved] Read this document before every visual change, check delivery against all eight sections, and update affected rules. The approved requirements in the decision list govern the 22 decisions; historical values help locate migrations. Documentation-only changes do not introduce product mechanisms or site-wide tests.
@@ -399,7 +401,12 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 ### Component sandbox permissions
 
-The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox.
+The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A component that runs on the host gets the same editor under a one-line note on which settings apply there; a Dashboard API grant it holds on the host whatever the profile says shows as a checked, disabled row with a passive 「宿主机上默认生效」 tag, also when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
+
+### API keys in Settings
+
+Component attribution appears below the key name and wraps within the name
+column, including long component names. The scope badge stays in its own column and displays “No permissions” when a custom key has no recognized permissions.
 
 ### Session hosting in Settings
 

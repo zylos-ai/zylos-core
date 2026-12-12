@@ -95,6 +95,7 @@ test('draft migration can be replayed without replacing registrations or names',
   const db = new Database(file); t.after(() => db.close());
   db.exec(`INSERT INTO chat_conversations(local_id,display_name,created_at,updated_at) VALUES('saved','Saved draft',1,1);
     INSERT INTO group_display_names(session_group,display_name,source) VALUES('dashboard:old','Human name','human');
+    ALTER TABLE api_keys DROP COLUMN last_component;
     DELETE FROM schema_migrations WHERE version>=24;`);
   assert.deepEqual(owner.migrate(db), { currentVersion: TARGET_SCHEMA_VERSION, targetVersion: TARGET_SCHEMA_VERSION, needsMigration: false });
   assert.equal(db.prepare('SELECT display_name FROM chat_conversations WHERE local_id=?').get('saved').display_name, 'Saved draft');
@@ -141,6 +142,7 @@ test('schema 28 migration adds an empty pin order and preserves conversations, d
   const store = new Store(file);
   store.db.exec(`
     DROP TABLE chat_pins;
+    ALTER TABLE api_keys DROP COLUMN last_component;
     DELETE FROM schema_migrations WHERE version >= 29;
     INSERT INTO chat_conversations(local_id,namespace,state,created_at,updated_at,first_content)
       VALUES ('active','dashboard','active',1,2,'first message');
@@ -195,6 +197,7 @@ test('schema 31 creates push targets both on empty databases and when upgrading 
 
   // Version 31 adds only this table. Revert it to the v30 layout before upgrading.
   fresh.db.exec(`DROP TABLE push_targets;
+    ALTER TABLE api_keys DROP COLUMN last_component;
     DELETE FROM schema_migrations WHERE version>=31;
     INSERT INTO auth_sessions VALUES ('kept-login',1,2,1);
     INSERT INTO chat_read_positions VALUES ('kept-conversation',42);
@@ -238,6 +241,7 @@ test('usage transcript migration preserves old mappings and admits any nonempty 
     CREATE INDEX operator_note_idx ON usage_transcripts(operator_note);
     INSERT INTO usage_transcripts(transcript_path,runtime,session_id,byte_offset,kind)
       VALUES('/old/one.jsonl','claude','one',75,'session'),('/old/two.jsonl','codex','two',99,'child');
+    ALTER TABLE api_keys DROP COLUMN last_component;
     DELETE FROM schema_migrations WHERE version>31;
   `);
   const before = db.prepare('SELECT rowid, * FROM usage_transcripts ORDER BY rowid').all();

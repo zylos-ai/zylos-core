@@ -9,10 +9,11 @@ import { sameSourceFile } from '../source-file-identity.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../schema.js';
 import {
   MAX_ATTACHMENTS, sanitizedExtension, uploadKind,
-  resolveAllowedPathSync, sniffImage, readUploadLimit,
+  resolveAllowedPathSync, openAllowedFile, sniffImage, readUploadLimit,
 } from '../../../scripts/attachment-utils.js';
 import { sanitizeDisplayName, parseAttachmentAnnotation } from '../../../../comm-bridge/scripts/attachment-annotations.js';
-import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
+import { parseC4Content, splitAttachedLines } from '../../../../comm-bridge/scripts/c4-content-schema.js';
+import { detectMediaKind, mediaSourceRoots, openMediaSource, sensitiveMediaRule } from '../../../../comm-bridge/scripts/c4-outbound-media.js';
 import { validateGroupName, validNamespace } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { ORIGIN, isOriginRecord } from './origin.js';
 import { listFailure } from '../list-query.js';
@@ -190,26 +191,18 @@ export class ChatAttachments {
       throw fail('invalid_chat_attachment');
     }
     const roots = [this.mediaDir, path.join(this.zylosDir, 'workspace'), '/tmp'];
-    const resolved = resolveAllowedPathSync(sourcePath, roots);
-    if (!resolved) throw fail('chat_attachment_source_forbidden', 403);
-    const watermark = this._watermark();
-    let handle;
+    let opened;
+    try { opened = await openAllowedFile(sourcePath, roots); }
+    catch (error) {
+      throw error.reason === 'unreadable'
+        ? fail('chat_attachment_source_unreadable', 404)
+        : fail('chat_attachment_source_forbidden', 403);
+    }
+    const { handle, stat } = opened;
     try {
-      handle = await fs.promises.open(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      const stat = await handle.stat();
-      if (!stat.isFile()) throw fail('chat_attachment_source_forbidden', 403);
-      if (process.platform === 'linux') {
-        const openedPath = await fs.promises.realpath(`/proc/self/fd/${handle.fd}`);
-        if (resolveAllowedPathSync(openedPath, roots) !== openedPath) throw fail('chat_attachment_source_forbidden', 403);
-      } else {
-        // Platforms without procfs must still prove that the allowed path
-        // resolves to the same file opened above after traversing its parents.
-        const current = resolveAllowedPathSync(resolved, roots);
-        const currentStat = current && await fs.promises.stat(current);
-        if (!currentStat || currentStat.dev !== stat.dev || currentStat.ino !== stat.ino) {
-          throw fail('chat_attachment_source_forbidden', 403);
-        }
-      }
+      // The same credential and key rules as files sent with --attach.
+      if (sensitiveMediaRule(opened.path)) throw fail('chat_attachment_source_forbidden', 403);
+      const watermark = this._watermark();
       if (stat.size > this.maxUploadBytes) throw fail('chat_attachment_too_large', 413);
       const result = await this._copy(group, { name: path.basename(sourcePath), mime: 'application/octet-stream',
         kind, source: 'agent', principal: null, stream: handle.createReadStream({ autoClose: false }), watermark });
@@ -217,7 +210,68 @@ export class ChatAttachments {
     } catch (error) {
       if (error.statusCode) throw error;
       throw fail('chat_attachment_source_unreadable', 404);
-    } finally { await handle?.close().catch(() => {}); }
+    } finally { await handle.close().catch(() => {}); }
+  }
+
+  /**
+   * Copy the files of a message Core delivered with --attach and link them to
+   * its row. Core checked each path before recording; this opens it again under
+   * the same roots and rules, because the copy is what the browser will serve.
+   * All files are linked together or none is kept.
+   */
+  async attachDelivered(row, files) {
+    const group = this._conversation(dashboardConversationId(row.endpoint_id), { recover: true });
+    const rowId = Number(row.id);
+    if (!Number.isSafeInteger(rowId) || rowId < 1 || !Array.isArray(files) || !files.length) throw fail('invalid_chat_attachments');
+    const count = this.db.prepare('SELECT COUNT(*) FROM chat_attachment_messages WHERE c4_id=?').pluck();
+    // A repeated delivery of the same row finds its files already linked.
+    const alreadyLinked = () => {
+      const linked = count.get(rowId);
+      if (linked && linked !== files.length) throw fail('invalid_chat_attachments');
+      return linked > 0;
+    };
+    if (alreadyLinked()) return;
+    const roots = mediaSourceRoots(this.zylosDir);
+    const created = [];
+    try {
+      for (const file of files) {
+        let opened;
+        try { opened = await openMediaSource(file.path, roots); }
+        catch (error) {
+          throw Object.assign(fail(error.code === 'MEDIA_SOURCE_FORBIDDEN' ? 'chat_attachment_source_forbidden'
+            : 'chat_attachment_source_unreadable'), { file: file.name });
+        }
+        try {
+          // The copy itself enforces DASHBOARD_MAX_UPLOAD_MB.
+          if (await detectMediaKind(opened.handle) !== file.kind) throw fail('chat_attachment_changed');
+          created.push(await this._copy(group, { name: file.name, mime: 'application/octet-stream', kind: file.kind,
+            source: 'agent', principal: null, stream: opened.handle.createReadStream({ autoClose: false, start: 0 }),
+            watermark: rowId - 1 }));
+        } catch (error) {
+          throw Object.assign(error, { file: file.name });
+        } finally { await opened.handle.close().catch(() => {}); }
+      }
+      const link = this.db.prepare('INSERT INTO chat_attachment_messages(attachment_id,c4_id) VALUES(?,?)');
+      // Two deliveries of the same row may both copy before either links. The
+      // check is repeated under the writer lock: the batch linked first stays,
+      // and this one's copies are removed below.
+      const linkedHere = this.db.transaction(() => {
+        if (alreadyLinked()) return false;
+        for (const record of created) link.run(record.id, rowId);
+        return true;
+      }).immediate();
+      if (!linkedHere) await this._discard(created);
+    } catch (error) {
+      await this._discard(created);
+      throw error;
+    }
+  }
+
+  async _discard(records) {
+    for (const record of records) {
+      const stored = this.db.prepare('SELECT * FROM chat_attachments WHERE id=?').get(record.id);
+      if (stored) await this._remove(stored).catch(() => {});
+    }
   }
 
   resolve(conversation, id) { return this._file(this._record(id, conversation)); }
@@ -279,6 +333,11 @@ export class ChatAttachments {
         .map(attachment => ({ ...attachment, storageName: this._storageName(attachment.path) }));
     }
     const parsed = parseC4Content(row.content);
+    // A message sent with --attach names its files in [ATTACHED:] lines; only
+    // the links written when Dashboard copied them tie a file to the row.
+    if (parsed.kind === 'text') {
+      return splitAttachedLines(row.content).files.map(file => ({ attached: true, name: sanitizeDisplayName(file.name), kind: null }));
+    }
     if (parsed.kind !== 'envelope' || parsed.envelope.kind !== 'message') return [];
     return parsed.envelope.blocks.filter(block => ['x-zylos.image', 'x-zylos.file'].includes(block.type))
       .slice(0, MAX_ATTACHMENTS).map(block => ({ id: block.data.attachmentId,
@@ -297,6 +356,11 @@ export class ChatAttachments {
   // endpoint), whichever group recorded it: in single mode rows of every
   // conversation are recorded under `origin`.
   _matches(record, row, reference) {
+    if (reference.attached) {
+      return row.channel === 'dashboard' && row.direction === 'out' && dashboardConversationId(row.endpoint_id) === record.local_id
+        && row.id > record.c4_watermark && record.source === 'agent' && reference.name === record.name
+        && !!this.db.prepare('SELECT 1 FROM chat_attachment_messages WHERE attachment_id=? AND c4_id=?').get(record.id, row.id);
+    }
     return row.channel === 'dashboard' && dashboardConversationId(row.endpoint_id) === record.local_id
       && row.id > record.c4_watermark && reference.kind === record.kind
       && (row.direction === 'in' ? reference.storageName === record.storage_name && (record.source === 'user' || record.linked)
@@ -318,7 +382,7 @@ export class ChatAttachments {
         || !Number.isSafeInteger(Number(row.id)) || Number(row.id) < 1)) {
       throw fail('invalid_chat_message_ids');
     }
-    const unavailable = reference => ({ name: reference.name, kind: reference.kind, available: false });
+    const unavailable = reference => ({ name: reference.name, kind: reference.kind ?? 'file', available: false });
     let actual;
     try { actual = this._authoritativeRows(rows); }
     catch { return new Map(rows.map(row => [Number(row.id), this._references(row).map(unavailable)])); }
@@ -327,19 +391,37 @@ export class ChatAttachments {
     for (const item of references) result.set(item.row.id, item.references.map(unavailable));
     const ids = [...new Set(references.flatMap(item => item.references.map(reference => reference.id).filter(validId)))];
     const names = [...new Set(references.flatMap(item => item.references.map(reference => reference.storageName).filter(Boolean)))];
-    if (!ids.length && !names.length) return result;
+    const attachedRows = references.filter(item => item.references.some(reference => reference.attached)).map(item => item.row.id);
+    if (!ids.length && !names.length && !attachedRows.length) return result;
     const conditions = [ids.length && `a.id IN (${placeholders(ids)})`, names.length && `a.storage_name IN (${placeholders(names)})`].filter(Boolean);
-    let records, insert;
+    let records = [], insert, attachedRecords = [];
     try {
-      records = this.db.prepare(`SELECT a.*, EXISTS(SELECT 1 FROM chat_attachment_messages m
-        WHERE m.attachment_id=a.id) AS linked FROM chat_attachments a WHERE ${conditions.join(' OR ')}`).all(...ids, ...names);
+      if (conditions.length) {
+        records = this.db.prepare(`SELECT a.*, EXISTS(SELECT 1 FROM chat_attachment_messages m
+          WHERE m.attachment_id=a.id) AS linked FROM chat_attachments a WHERE ${conditions.join(' OR ')}`).all(...ids, ...names);
+      }
+      if (attachedRows.length) {
+        attachedRecords = this.db.prepare(`SELECT a.*, 1 AS linked, m.c4_id AS link_row FROM chat_attachments a
+          JOIN chat_attachment_messages m ON m.attachment_id=a.id WHERE m.c4_id IN (${placeholders(attachedRows)})
+          ORDER BY m.c4_id, a.rowid`).all(...attachedRows);
+      }
       insert = this.db.prepare('INSERT OR IGNORE INTO chat_attachment_messages(attachment_id,c4_id) VALUES(?,?)');
     } catch { return result; }
     const byId = new Map(records.map(record => [record.id, record]));
     const byName = new Map(records.map(record => [record.storage_name, record]));
     for (const { row, references: refs } of references) {
       const items = [];
+      const used = new Set();
       for (const reference of refs) {
+        if (reference.attached) {
+          // Files are linked in the order of their lines; a name appears once per file.
+          const record = attachedRecords.find(item => item.link_row === row.id && !used.has(item.id) && item.name === reference.name);
+          if (!record || !this._matches(record, row, reference)) { items.push(unavailable(reference)); continue; }
+          used.add(record.id);
+          try { this._file(record); items.push({ ...this._public(record), available: true }); }
+          catch { items.push(unavailable(reference)); }
+          continue;
+        }
         const record = reference.id ? byId.get(reference.id) : byName.get(reference.storageName);
         if (!record || !this._matches(record, row, reference)) { items.push(unavailable(reference)); continue; }
         try {
@@ -511,17 +593,35 @@ export class ChatAttachments {
   }
 }
 
+function openStorage(zylosDir, readonly) {
+  const db = new Database(path.join(zylosDir, 'components', 'dashboard', 'dashboard.db'), { readonly, fileMustExist: true });
+  let compatible = false;
+  try { compatible = inspectDatabase(db).currentVersion === TARGET_SCHEMA_VERSION; }
+  catch { /* Unsupported schema metadata or layout is a service failure. */ }
+  if (!compatible) { db.close(); throw fail('chat_attachment_schema_unavailable', 502); }
+  return db;
+}
+
 /** Open existing attachment storage without initialization or migration. */
 export function withChatAttachments(zylosDir, { readonly = false } = {}, callback) {
   let db, reader;
   try {
-    db = new Database(path.join(zylosDir, 'components', 'dashboard', 'dashboard.db'), { readonly, fileMustExist: true });
-    let compatible = false;
-    try { compatible = inspectDatabase(db).currentVersion === TARGET_SCHEMA_VERSION; }
-    catch { /* Unsupported schema metadata or layout is a service failure. */ }
-    if (!compatible) throw fail('chat_attachment_schema_unavailable', 502);
+    db = openStorage(zylosDir, readonly);
     reader = new C4Reader(zylosDir);
     return callback(new ChatAttachments({ db, c4Reader: reader, zylosDir, readonly: true }));
+  } finally {
+    reader?.close();
+    db?.close();
+  }
+}
+
+/** The same storage for an awaited callback that writes copies (creating the media directory if needed). */
+export async function withWritableChatAttachments(zylosDir, callback) {
+  let db, reader;
+  try {
+    db = openStorage(zylosDir, false);
+    reader = new C4Reader(zylosDir);
+    return await callback(new ChatAttachments({ db, c4Reader: reader, zylosDir }));
   } finally {
     reader?.close();
     db?.close();

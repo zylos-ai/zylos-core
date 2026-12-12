@@ -142,6 +142,7 @@ function writeFailure(error, phase, persisted) {
 }
 
 export function updateConfigStore(configFile, update, {
+  expected = {},
   mkdirSync = fs.mkdirSync,
   openSync = fs.openSync,
   writeFileSync = fs.writeFileSync,
@@ -155,7 +156,11 @@ export function updateConfigStore(configFile, update, {
 } = {}) {
   const strict = read(configFile);
   if (strict.state === 'error') throw configUnreadable(strict.error);
-  const result = evaluateConfigUpdate(strict.state === 'ok' ? strict.config : {}, update);
+  const current = strict.config ?? {};
+  if (Object.entries(expected).some(([key, value]) => !Object.is(current[key] ?? null, value))) {
+    throw Object.assign(new Error('Configuration changed since it was read'), { code: 'CONFIG_VALUE_CHANGED' });
+  }
+  const result = evaluateConfigUpdate(current, update);
   if (!result.changed) return result;
 
   const configDir = path.dirname(configFile);

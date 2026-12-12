@@ -5,7 +5,9 @@ import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../src/lib/store.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../src/lib/schema.js';
 import { generateApiKey, hashApiKey } from '../src/lib/auth.js';
-import { API_KEY_PERMISSIONS, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
+import { API_KEY_PERMISSIONS, isCustomScope, normalizeApiKeyScope } from '../src/lib/api-key-scope.js';
+import { customScopePermissions } from '../public/js/wb/api-key-permissions.js';
+import { notifyApiKeyComponent, resolveApiKeyComponent } from './api-key-component.js';
 
 const DATA_DIR = process.env.ZYLOS_DATA_DIR
   || path.join(process.env.HOME, 'zylos/components/dashboard');
@@ -40,11 +42,20 @@ Commands:
   list                          List all API keys
 
 Scope: read, admin, or a comma-separated list of permissions:
-  ${API_KEY_PERMISSIONS.join(', ')}`;
+  ${API_KEY_PERMISSIONS.join(', ')}
+
+Host component calls to generate, set-scope, and rotate record the component on
+the key and notify the owner. The next release will refuse these calls.`;
 
 const SCOPE_ERROR = `Scope must be "read", "admin" or a comma-separated list of: ${API_KEY_PERMISSIONS.join(', ')}`;
 
 const [,, command, ...args] = process.argv;
+let component;
+try { component = await resolveApiKeyComponent(command); }
+catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
 
 if (command === 'generate') {
   const name = args[0];
@@ -60,7 +71,7 @@ if (command === 'generate') {
   const store = openStore();
   const key = generateApiKey();
   try {
-    store.insertApiKey({ name, keyHash: hashApiKey(key), scope });
+    store.insertApiKey({ name, keyHash: hashApiKey(key), scope, component });
   } catch (err) {
     if (/UNIQUE constraint failed/.test(String(err?.message || ''))) {
       console.error(`An active API key named "${name}" already exists. Revoke it first, or use rotate.`);
@@ -71,6 +82,7 @@ if (command === 'generate') {
   console.log(`API key created: ${name} (scope: ${scope})`);
   console.log(`Key: ${key}`);
   console.log('Store this key securely — it cannot be retrieved later.');
+  await notifyApiKeyComponent(component, command, name);
 
 } else if (command === 'set-scope') {
   const name = args[0];
@@ -84,12 +96,13 @@ if (command === 'generate') {
     process.exit(1);
   }
   const store = openStore();
-  const updated = store.setApiKeyScope(name, scope);
+  const updated = store.setApiKeyScope(name, scope, component);
   if (!updated) {
     console.error(`No active API key found: "${name}"`);
     process.exit(1);
   }
   console.log(`API key scope changed: ${name} (scope: ${updated.scope})`);
+  await notifyApiKeyComponent(component, command, name);
 
 } else if (command === 'rotate') {
   const name = args[0];
@@ -99,7 +112,7 @@ if (command === 'generate') {
   }
   const store = openStore();
   const key = generateApiKey();
-  const rotated = store.rotateApiKey(name, hashApiKey(key));
+  const rotated = store.rotateApiKey(name, hashApiKey(key), component);
   if (!rotated) {
     console.error(`No active API key found: "${name}"`);
     process.exit(1);
@@ -108,6 +121,7 @@ if (command === 'generate') {
   console.log(`New key: ${key}`);
   console.log('Previous key and its sessions have been invalidated.');
   console.log('Store this key securely — it cannot be retrieved later.');
+  await notifyApiKeyComponent(component, command, name);
 
 } else if (command === 'revoke') {
   const name = args[0];
@@ -159,7 +173,8 @@ if (command === 'generate') {
     for (const k of keys) {
       const status = k.revoked_at ? `revoked ${k.revoked_at}` : 'active';
       const lastUsed = k.last_used_at || 'never';
-      console.log(`  ${k.name}  scope=${k.scope}  status=${status}  last_used=${lastUsed}  created=${k.created_at}`);
+      const scope = isCustomScope(k.scope) ? customScopePermissions(k.scope).join(',') || '(no permissions)' : k.scope;
+      console.log(`  ${k.name}  scope=${scope}  status=${status}  last_used=${lastUsed}  created=${k.created_at}`);
     }
   }
 

@@ -103,16 +103,19 @@ import { createSandboxRoutes } from './lib/sandbox/routes.js';
 import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
-import { createSandboxInternalHandler, listenSandboxInternal, refuse, sandboxInstanceView, streamEvents,
-  stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
+  sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+import { createHostComponentAccess } from './lib/sandbox/host-access.js';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
-import { apiKeyRequestDecision, insufficientScopeBody } from './lib/api-key-scope.js';
+import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
+import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { isNewerVersion } from './lib/version-utils.js';
@@ -121,6 +124,7 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { publicAddress } = await loadCoreModule('public-address.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -394,6 +398,9 @@ const workbench = createGroupSnapshot({ zylosDir: config.zylosDir, store, c4Read
 const instanceTimezone = createInstanceTimezone({ zylosDir: config.zylosDir,
   readTimezone: scheduleTz,
   readPm2: async () => ({ processes: JSON.parse(await pm2Collector._execPm2Jlist()) }) });
+const settingsRequests = createSettingsRequests({ zylosDir: config.zylosDir, timezone: instanceTimezone,
+  notify: record => notifySettingsRequest(record, { zylosDir: config.zylosDir,
+    readConfig: () => loadZylosConfig(config.zylosDir) }) });
 const getDetailSnapshot = () => workbench.getCachedSnapshot() ?? workbench.getSnapshot();
 const groupRuns = createRuns({ store, getSnapshot: getDetailSnapshot });
 const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
@@ -420,7 +427,10 @@ const sandboxExecute = promisify(execFile);
 const sandboxPm2 = createPm2Control({ execute: sandboxExecute, zylosDir: config.zylosDir, coreDirectory: resolveCoreDirectory });
 const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sandboxExecute,
   coreDirectory: resolveCoreDirectory });
-const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir,
+// Host components reach Dashboard on ~/zylos/sock/dashboard.sock; Core names the caller and its grants.
+const hostComponents = createHostComponentAccess({ zylosDir: config.zylosDir, loadCoreModule });
+const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
+  hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
@@ -492,7 +502,7 @@ function buildInstancePayload() {
   const resources = getSystemMetrics();
   const { avatar, ...identity } = config.agent;
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
-    tz: instanceTz(),
+    tz: instanceTz(), public_address: publicAddress(zylosConfig),
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -509,6 +519,15 @@ function readFleetSessionMode() {
   if (result.state !== 'ok') return 'unreadable';
   if (!Object.hasOwn(result.config, 'session_mode')) return 'single';
   return ['single', 'multi'].includes(result.config.session_mode) ? result.config.session_mode : 'unreadable';
+}
+
+/**
+ * True only when config.json is readable and explicitly says `session_mode: "single"`. A missing file or key,
+ * `multi`, an invalid value or an unreadable file keeps the multi-session rules.
+ */
+function explicitSingleSession() {
+  const result = readConfigStrict(path.join(config.zylosDir, '.zylos', 'config.json'));
+  return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
 }
 
 async function refreshDashboardState({ fresh = false } = {}) {
@@ -963,6 +982,7 @@ function sandboxInternalHandlers() {
     health: reuse,
     healthReady: reuse,
     instance: read(async ({ res }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload()))),
+    ...settingsRequestHandlers(settingsRequests),
     resources: reuse,
     groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
     groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),
@@ -975,6 +995,15 @@ function sandboxInternalHandlers() {
         return;
       }
       await reuse(request);
+    }),
+    // Single-session mode only (the route is absent otherwise): Origin then takes every channel's messages, so a
+    // component reads its metrics view and nothing that carries message content.
+    originMetrics: read(async ({ res, url }) => {
+      if (url.searchParams.getAll('include').some(value => value !== '')) {
+        refuse(res, 'API_NOT_ALLOWED', 'Origin is readable as metrics only');
+        return;
+      }
+      sendJson(res, 200, sandboxOriginMetricsView(await groupsApi.detail('origin', new URLSearchParams({ include: '' }))));
     }),
     groupPart: read(async request => {
       await ownGroup(request.params[0], request.context.channel);
@@ -1014,6 +1043,7 @@ function sandboxInternalHandlers() {
         if (eventType === 'groups' && events.groups && source) {
           return groupCounts(source, { allowUnreadable: true });
         }
+        if (eventType === 'history_changed' || eventType === 'metric_update') return events[eventType] ? data : undefined;
         return undefined;
       };
       if (res.destroyed) return;
@@ -1223,13 +1253,21 @@ async function handleApi(req, res, pathname, url, history) {
     const initialInstance = buildInstancePayload();
     const apiToken = req._apiToken;
     // Re-checked on every push: a revoked key or one whose scope no longer covers this stream is disconnected.
+    let scope;
     const validator = apiToken ? () => {
       const context = validateApiSession(apiToken);
-      return !!context && apiKeyRequestDecision(context.scope, 'GET', '/api/stream').allowed;
+      scope = context?.scope;
+      return !!context && apiKeyRequestDecision(scope, 'GET', '/api/stream').allowed;
     } : null;
-    sse.addClient(res, validator);
-    res.write(`event: instance\ndata: ${JSON.stringify(projectEventTimestamps('instance', initialInstance))}\n\n`);
-    res.write(`event: groups\ndata: ${JSON.stringify(projectEventTimestamps('groups', initialCounts))}\n\n`);
+    if (validator && !validator()) { sendJson(res, 403, { error: 'insufficient_scope' }); return true; }
+    const project = apiToken ? (eventType, data) => projectApiKeyStreamEvent(scope, eventType, data) : undefined;
+    sse.addClient(res, validator, { project });
+    for (const [eventType, data] of [['instance', initialInstance], ['groups', initialCounts]]) {
+      const projected = project ? project(eventType, data) : data;
+      if (projected !== undefined) {
+        res.write(`event: ${eventType}\ndata: ${JSON.stringify(projectEventTimestamps(eventType, projected))}\n\n`);
+      }
+    }
     return true;
   }
 
@@ -1818,7 +1856,13 @@ export function createServer() {
   });
   watchFleetChat();
   // Served on the host-only sandbox socket (listenSandboxInternal), never on this listener.
-  server.sandboxInternal = createSandboxInternalHandler(sandboxInternalHandlers());
+  const internalHandlers = sandboxInternalHandlers();
+  server.sandboxInternal = createSandboxInternalHandler(internalHandlers, { singleSession: explicitSingleSession });
+  // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
+  server.hostComponent = createHostComponentHandler(internalHandlers, {
+    resolve: hostComponents.resolve, admit: hostComponents.admit, track: hostComponents.track,
+    log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
+  });
   const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
   namingTimer.unref();
   let attachmentClose = null;
@@ -1901,6 +1945,13 @@ if (isMain && process.argv.includes('--smoke')) {
   }).catch(error => {
     process.stderr.write(`[sandbox] internal channel unavailable: ${error.code || 'listen_failed'}\n`);
   });
+  let hostServer = null;
+  // Without this socket host components get no Dashboard data over it; the rest of Dashboard is unaffected.
+  const hostReady = listenHostComponent(config.zylosDir, server.hostComponent).then(listener => {
+    hostServer = listener;
+  }).catch(error => {
+    process.stderr.write(`[sandbox] host component channel unavailable: ${error.code || 'listen_failed'}\n`);
+  });
   server.listen(config.port, config.host, () => {
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
@@ -1960,6 +2011,9 @@ if (isMain && process.argv.includes('--smoke')) {
       await internalReady;
       internalServer?.closeAllConnections();
       internalServer?.close();
+      await hostReady;
+      hostServer?.closeAllConnections();
+      hostServer?.close();
       workbenchReads.close();
       let exitCode = 0;
       const shutdown = await shutdownDashboardTransports({

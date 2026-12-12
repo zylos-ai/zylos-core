@@ -2,14 +2,15 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { ATTACHMENTS_DIR } from '../c4-config.js';
+import { ATTACHMENTS_DIR, PENDING_MAX_AGE_SECONDS } from '../c4-config.js';
 import { createDelivery } from '../router/delivery.js';
 import { formatConversation } from '../router/format.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { fixture } from './c4-v2-test-helpers.js';
+import { routerFixture } from './helpers/router-fixture.js';
 const error = code => Object.assign(new Error(code), { code });
-function setup(t, options = {}) {
-  const f = fixture(t), calls = [], sleeps = [];
+function setup(t, options = {}, f = fixture(t)) {
+  const calls = [], sleeps = [];
   const target = { ready: true, runtime: 'codex', runId: 'r1', sessionId: '$1', paneId: '%1', serverGeneration: '1:1', runtimeSessionId: 's1' };
   let time = 100000;
   const state = { state: 'idle', idle_seconds: 4, health: 'ok', proc: { alive: true }, active_tools: 0, last_api_activity: 100 };
@@ -21,6 +22,7 @@ function setup(t, options = {}) {
   };
   const controls = new Map();
   const db = { ...f.store,
+    getControlById: id => controls.get(id),
     requeueControl: id => { calls.push(['requeueControl', id]); controls.get(id).status = 'pending'; },
     ackControl: id => { calls.push(['ackControl', id]); controls.get(id).status = 'done'; },
     retryOrFailControl: id => { calls.push(['retryControl', id]); controls.get(id).status = 'pending'; },
@@ -50,6 +52,42 @@ function setup(t, options = {}) {
   return { ...f, target, state, connection, adapter, deps, db, calls, sleeps, message, control,
     row: id => f.db.prepare('SELECT * FROM conversations WHERE id=?').get(id),
     create: override => createDelivery(deps, { periodicEnabled: false, ...options, ...override }) };
+}
+
+for (const group of ['origin', 'a']) {
+  test(`runtime outage holds ${group} messages until healthy and ready, then delivers in order`, async t => {
+    const router = routerFixture(t);
+    const f = setup(t, {}, { db: router.sqlite, store: router.store });
+    router.put('origin');
+    if (group !== 'origin') router.put(group);
+    const ids = [router.add(group).id, router.add(group).id, router.add(group).id];
+    const statuses = () => ids.map(id => router.row(id).status);
+    let health = 'unavailable';
+    f.deps.now = router.now;
+    f.deps.readRuntimeHealth = () => ({ health });
+    f.deps.formatConversation = (row, options) => formatConversation(row, { ...options, now: router.now() });
+    const delivery = f.create();
+    t.after(() => delivery.stop());
+    router.deps.deliverConversation = delivery.deliverConversation;
+
+    await router.create().initialize();
+    await router.rounds(4);
+    assert.deepEqual(statuses(), ['pending', 'pending', 'pending']);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.advance((PENDING_MAX_AGE_SECONDS + 1) * 1000);
+    health = 'ok';
+    router.put(group, { ready: false });
+    f.target.ready = false;
+    await router.rounds(4);
+    assert.deepEqual(statuses(), ['pending', 'pending', 'pending']);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.put(group);
+    f.target.ready = true;
+    await router.rounds(6);
+    assert.deepEqual(f.calls.filter(([kind]) => kind === 'notify').map(([, data]) => data.conversationId), ids);
+    for (const [, { text }] of f.calls.filter(([kind]) => kind === 'paste')) assert.match(text, /waited in the queue for/);
+    assert.deepEqual(statuses(), ['delivered', 'delivered', 'delivered']);
+  });
 }
 
 // actual conditional ledger with bound I/O fixture.
@@ -117,19 +155,163 @@ test('non-bypass runtime/session health and require_idle gates requeue without r
   });
 });
 
+test('agy dismisses the survey before pasting an eligible message', async t => {
+  const fixtureUrl = name => new URL(`../../../../cli/lib/runtime/__tests__/fixtures/agy-feedback-survey/${name}.txt`, import.meta.url);
+  const [survey, restored] = await Promise.all(['survey', 'after-escape'].map(name => fs.readFile(fixtureUrl(name), 'utf8')));
+  for (const scenario of ['resumes', 'busy', 'session unhealthy', 'runtime unhealthy', 'idle too short',
+    'draft', 'no survey', 'usage only', 'still blocked', 'survey reappears during verify',
+    'conversation resumes', 'conversation busy', 'bypass session unhealthy', 'bypass runtime unhealthy']) {
+    await t.test(scenario, async t => {
+      const f = setup(t, { verifyWaitMs: 37, verifyAttempts: 2 });
+      f.target.runtime = 'agy';
+      const conversation = scenario.startsWith('conversation ');
+      const bypass = scenario.startsWith('bypass ');
+      const row = conversation ? f.message() : bypass ? f.control('plain', { bypass_state: 1 })
+        : f.control('Continue', { require_idle: 1, target_binding: {
+        expectedRunId: f.target.runId,
+        expectedSessionId: f.target.runtimeSessionId,
+        tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId },
+      } });
+      let screen = survey;
+      let [x, y] = [15, 39];
+      const showPrompt = value => { screen = value; [x, y] = [2, 37]; };
+      if (scenario.endsWith('busy')) f.state.state = 'busy';
+      if (scenario.endsWith('session unhealthy')) f.state.health = 'recovering';
+      if (scenario.endsWith('runtime unhealthy')) f.deps.readRuntimeHealth = () => ({ health: 'unavailable' });
+      if (scenario === 'idle too short') f.state.idle_seconds = 2;
+      if (scenario === 'draft') showPrompt(restored.replace(/^>$/m, '> draft'));
+      if (scenario === 'no survey') screen = 'A different prompt';
+      if (scenario === 'usage only') screen = 'Settings: Status Config Usage\nEsc to cancel';
+      f.connection.command = async args => String(args.at(-1) === '#{cursor_x}' ? x : y);
+      f.adapter.captureScreen = async () => screen;
+      const sendKeys = f.adapter.sendKeys;
+      let repaintPending = false;
+      f.adapter.sendKeys = async args => {
+        await sendKeys(args);
+        if (args.keys[0] === 'Escape' && scenario !== 'still blocked') repaintPending = true;
+        if (args.keys[0] === 'Enter' && scenario === 'survey reappears during verify') {
+          screen = survey;
+          [x, y] = [15, 39];
+        }
+      };
+      const sleep = f.deps.sleep;
+      f.deps.sleep = async ms => {
+        await sleep(ms);
+        if (repaintPending && ms === 37) {
+          repaintPending = false;
+          showPrompt(restored);
+        }
+      };
+      const delivery = f.create();
+      const result = conversation ? await delivery.deliverConversation(row) : await delivery.deliverControl(row);
+      const status = conversation ? f.row(row.id).status : row.status;
+      const writes = f.calls.filter(([kind]) => kind === 'keys' || kind === 'paste')
+        .map(([kind, args]) => kind === 'keys' ? args.keys[0] : args.text);
+      if (scenario.endsWith('resumes') || scenario === 'survey reappears during verify') {
+        assert.deepEqual(writes, ['Escape', conversation ? 'safe:hi' : 'Continue', 'Enter']);
+        if (scenario.endsWith('resumes')) {
+          assert.equal(result.delivered, true);
+          assert.equal(status, conversation ? 'delivered' : 'done');
+        }
+      } else {
+        assert.deepEqual(writes, scenario === 'still blocked' ? ['Escape'] : []);
+        assert.equal(result.blocked, true);
+        assert.equal(status, 'pending');
+      }
+    });
+  }
+});
+
 test('paste failure uses atomic failDelivery: second failure is terminal and false has no backoff', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async () => { throw error('PASTE_FAILED'); };
+  const alerts = [];
+  f.deps.sendFailureAlert = (row, reason) => alerts.push([row.id, reason]);
   const d = f.create(); await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 1); assert.equal(f.row(row.id).status, 'pending'); assert(f.sleeps.includes(500));
   f.store.claimConversation(row.id); f.sleeps.length = 0; await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 2); assert.equal(f.row(row.id).status, 'failed'); assert.deepEqual(f.sleeps, []);
+  assert.deepEqual(alerts, [[row.id, 'delivery_failed']]);
   await d.deliverConversation(row); assert.equal(f.row(row.id).retry_count, 2); assert.deepEqual(f.sleeps, []);
 });
+
+for (const mode of ['single', 'multi']) {
+  test(`a connection failure before paste backs off the ${mode} delivery lane without a terminal notice`, async t => {
+    const router = routerFixture(t, { mode });
+    const group = mode === 'single' ? 'origin' : 'a';
+    router.put('origin');
+    if (mode === 'multi') router.put(group);
+    const f = setup(t, {}, { db: router.sqlite, store: router.store });
+    const row = router.add(mode === 'single' ? 'system' : group);
+    const open = f.deps.openTmuxConnection;
+    let attempts = 0;
+    let fail = true;
+    f.deps.getSessionMode = () => mode;
+    f.deps.now = router.now;
+    f.deps.openTmuxConnection = async (...args) => {
+      attempts++;
+      if (fail) throw error('CONNECTION_FAILED');
+      return open(...args);
+    };
+    const alerts = [];
+    f.deps.sendFailureAlert = (...args) => alerts.push(args);
+    const delivery = f.create();
+    t.after(() => delivery.stop());
+    router.deps.deliverConversation = delivery.deliverConversation;
+    await router.create().initialize();
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    assert.equal(router.row(row.id).status, 'pending');
+    assert.equal(router.row(row.id).retry_count, 0);
+    assert.equal(router.sqlite.prepare("SELECT count(*) AS count FROM conversations WHERE delivery_action='failure_receipt'").get().count, 0);
+    assert.deepEqual(alerts, []);
+    assert.deepEqual(f.sleeps, []);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.advance(59000);
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    router.advance(1000);
+    await router.rounds(3);
+    assert.equal(attempts, 2);
+    assert.ok(router.calls.some(([kind, event, fields]) => kind === 'alert' && event === 'delivery_backoff' &&
+      fields.noticeCode === 'could_not_receive' && fields.sessionGroup === group && fields.reason.code === 'CONNECTION_FAILED'));
+    fail = false;
+    router.advance(300000);
+    await router.rounds(3);
+    assert.equal(router.row(row.id).status, 'delivered');
+  });
+}
 
 test('lost markDelivered stays final without a second paste', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async args => { f.calls.push(['paste', args]); f.db.markDelivered(row.id, { sessionId: 'other' }); };
   await f.create().deliverConversation(row); assert.equal(f.row(row.id).session_id, 'other'); assert.equal(f.calls.filter(c => c[0] === 'paste').length, 1);
   assert(f.calls.some(c => c[0] === 'diagnostic' && c[1] === 'mark_delivered_stale'));
+});
+
+test('stale identities and initial tmux unavailability requeue without a pre-paste delay', async t => {
+  const f = setup(t);
+  const open = f.deps.openTmuxConnection;
+  const resolve = f.deps.resolveSessionTarget;
+  let fault;
+  f.deps.openTmuxConnection = async (...args) => {
+    if (fault === 'TMUX_UNAVAILABLE') throw error(fault);
+    return open(...args);
+  };
+  f.deps.resolveSessionTarget = async (...args) => {
+    if (fault) throw error(fault);
+    return resolve(...args);
+  };
+  const delivery = f.create();
+  for (const code of ['TARGET_GONE', 'GENERATION_CHANGED', 'RUNID_MISMATCH', 'TMUX_UNAVAILABLE']) {
+    const row = f.message();
+    fault = code;
+    const result = await delivery.deliverConversation(row);
+    assert.equal(result.retryBeforePaste, undefined, code);
+    assert.equal(f.row(row.id).status, 'pending', code);
+    assert.equal(f.row(row.id).retry_count, 0, code);
+    fault = undefined;
+    assert.equal(f.store.claimConversation(row.id), true);
+    assert.equal((await delivery.deliverConversation(row)).delivered, true, code);
+  }
 });
 
 test('normal active heartbeat autoacks, recovery and post_restart reach runtime', async t => {

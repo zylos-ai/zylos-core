@@ -26,6 +26,7 @@ const { DB_PATH } = await import('../skills/comm-bridge/scripts/c4-config.js');
 const { createStore } = await import('../skills/comm-bridge/scripts/c4-v2-store.js');
 const { createDelivery } = await import('../skills/comm-bridge/scripts/router/delivery.js');
 const { createLane } = await import('../skills/comm-bridge/scripts/router/lane.js');
+const { createDeliveryBackoff } = await import('../skills/comm-bridge/scripts/router/delivery-backoff.js');
 const { handleHookActivity } = await import('../skills/activity-monitor/scripts/hook-activity.js');
 const { OPEN_TURN_INACTIVITY_TIMEOUT_MS } = await import('../skills/activity-monitor/scripts/session-activity.js');
 const { createSupervisor } = await import('../skills/activity-monitor/scripts/supervisor.js');
@@ -217,10 +218,15 @@ for (const runtime of ['claude', 'codex']) test(`${runtime} queued inactivity Es
   f.advance(1000); f.output(); f.read();
   const message = f.store.insertConversation('in', 'telegram', 'isolated', 'keep this message');
   const state = { mode: 'single', stopped: false, live: new Map([[f.scene.sessionGroup, { present: true, ready: true, runId: f.scene.runId, sessionId: f.scene.sessionId }]]), activations: new Map() };
-  const lane = createLane({ state, inFlightControls: new Set(), now: f.now, diagnostic() {}, capacityWaits: { clear() {} }, deps: {
+  const deps = {
     db: f.store, readCurrentSession: async () => ({ runId: f.scene.runId, sessionId: f.scene.sessionId, startupControlIds: [] }),
+    readRuntimeHealth: () => ({ health: 'ok' }),
     deliverConversation: f.delivery.deliverConversation, deliverControl: f.delivery.deliverControl,
-  } }, f.scene.sessionGroup);
+  };
+  const diagnostic = () => {};
+  const deliveryBackoff = createDeliveryBackoff({ deps, now: f.now, diagnostic });
+  const lane = createLane({ state, inFlightControls: new Set(), now: f.now, diagnostic,
+    capacityWaits: { clear() {} }, deps, deliveryBackoff }, f.scene.sessionGroup);
   t.after(() => lane.stop());
   const running = lane.kick();
   try {

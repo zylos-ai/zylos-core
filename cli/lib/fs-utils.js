@@ -56,6 +56,7 @@ function cpSyncFiltered(src, dest, excludes) {
   fs.cpSync(src, dest, {
     recursive: true,
     force: true,
+    verbatimSymlinks: true,
     filter: (source) => {
       const rel = path.relative(src, source);
       if (!rel) return true; // root directory itself
@@ -89,7 +90,7 @@ export function copyTree(src, dest, { excludes = [] } = {}) {
     try {
       cpSyncFiltered(resolvedSrc, tmpDest, excludes);
       // Move from temp to real dest
-      fs.cpSync(tmpDest, resolvedDest, { recursive: true, force: true });
+      fs.cpSync(tmpDest, resolvedDest, { recursive: true, force: true, verbatimSymlinks: true });
     } finally {
       removeOwnedTree(path.dirname(tmpDest), tmpDest);
     }
@@ -104,8 +105,9 @@ export function copyTree(src, dest, { excludes = [] } = {}) {
  * Equivalent to: rsync -a --delete --exclude=... src/ dest/
  *
  * Steps:
- * 1. Remove non-excluded entries in dest that will be overwritten
- * 2. Copy from src (excluding specified entries)
+ * 1. Check non-excluded top-level destination entries and destination access
+ * 2. Remove those entries, unlinking symlinks without following them
+ * 3. Copy from src (excluding specified entries)
  *
  * @param {string} src - Source directory
  * @param {string} dest - Destination directory
@@ -119,18 +121,30 @@ export function syncTree(src, dest, { excludes = [] } = {}) {
   if (resolvedSrc === resolvedDest) {
     throw new Error(`Refusing to sync identical paths: ${src} -> ${dest}`);
   }
+  if (resolvedDest === path.parse(resolvedDest).root) {
+    throw Object.assign(new Error('Refusing to sync into a filesystem root'), {
+      code: 'OWNED_TREE_PATH_INVALID',
+    });
+  }
 
-  // Remove non-excluded entries in dest (equivalent to rsync --delete)
-  const normalized = excludes.map(e => e.replace(/\/+$/, ''));
-  for (const entry of fs.readdirSync(dest)) {
-    if (normalized.includes(entry)) continue;
-    removeOwnedTree(resolvedDest, path.join(resolvedDest, entry));
+  const entries = fs.readdirSync(resolvedDest)
+    .filter(entry => !isExcluded(entry, excludes))
+    .map(entry => {
+      const target = path.join(resolvedDest, entry);
+      return { target, isLink: fs.lstatSync(target).isSymbolicLink() };
+    });
+  fs.accessSync(resolvedDest, fs.constants.W_OK | fs.constants.X_OK);
+
+  for (const { target, isLink } of entries) {
+    if (isLink) fs.unlinkSync(target);
+    else removeOwnedTree(resolvedDest, target);
   }
 
   // Copy from src, skipping excluded entries
   fs.cpSync(resolvedSrc, resolvedDest, {
     recursive: true,
     force: true,
+    verbatimSymlinks: true,
     filter: (source) => {
       const rel = path.relative(resolvedSrc, source);
       if (!rel) return true;

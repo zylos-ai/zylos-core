@@ -11,6 +11,7 @@ import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const COOKIE = 'c'.repeat(64);
@@ -76,7 +77,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   const handler = createSandboxRoutes({
     auth: gate, zylosDir, home: '/home/owner', log: () => {}, gateway,
     loadCore: async () => ({ parseSkillMd: () => ({ frontmatter: skill }) }),
-    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name); },
+    validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name, zylosDir); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
     restartService: async name => { calls.restarts.push(name); events.push('restart'); },
     gatewayNeeded: async () => true,
@@ -268,6 +269,32 @@ test('Core profile validation can reject the write', async t => {
   assert.equal(fs.existsSync(refused.profileFile('pages')), false);
 });
 
+test('the owner can remove a rejected mount from a stored profile and save', async t => {
+  const { serve, zylosDir, profileFile, readSaved } = harness(t, {
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
+  });
+  const route = '/api/sandbox/components/pages';
+  const profile = enabled();
+  const blocked = path.join(zylosDir, '.env');
+  profile.mount.extraReadWrite = [blocked];
+  const refused = await serve(request('PUT', route, owner, profile));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.reason, 'INVALID_SANDBOX_PROFILE');
+  assert.ok(refused.body.error.message.includes(blocked));
+  assert.match(refused.body.error.message, /reserved for read-only access/);
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+
+  fs.mkdirSync(path.dirname(profileFile('pages')), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(profileFile('pages'), JSON.stringify(profile), { mode: 0o600 });
+  const opened = await serve(request('GET', route, owner));
+  assert.equal(opened.status, 200);
+  assert.deepEqual(opened.body.profile, profile);
+  opened.body.profile.mount.extraReadWrite = [];
+  const saved = await serve(request('PUT', route, owner, opened.body.profile));
+  assert.equal(saved.status, 200);
+  assert.deepEqual(readSaved('pages').mount.extraReadWrite, []);
+});
+
 test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {
   const cases = [
     ['gateway answered with a failure', { gatewayAnswer: { kind: 'response', status: 500, body: { error: 'apply_failed', reason: 'GATEWAY_APPLY_FAILED', message: 'bad rule' } } }, 'GATEWAY_APPLY_FAILED'],
@@ -404,6 +431,47 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.match(after.body.isolation.lastError, /uid map/);
   const list = await serve(request('GET', '/api/sandbox/components', owner));
   assert.deepEqual(list.body.items.map(item => [item.name, item.state]), [['pages', 'blocked'], ['telegram', 'unisolated']]);
+});
+
+test('a host component reports the grants it holds without its profile, and saving one reapplies them', async t => {
+  const saved = [];
+  let failing = false;
+  let zylosDir;
+  // Core's rule, as a stub: the saved (or default) profile's grants plus the non-sensitive actions SKILL.md requests.
+  const hostGrants = async name => {
+    if (failing) throw new Error('components.json unreadable');
+    const file = path.join(zylosDir, 'sandbox', 'profiles', 'components', `${name}.json`);
+    const profile = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : defaultProfile(name);
+    const grants = [...profile.dashboardApi];
+    for (const action of ['groups.counts', 'usage.read']) if (!grants.some(grant => grant.action === action)) grants.push({ action });
+    return grants;
+  };
+  const fixture = harness(t, {
+    skill: { sandbox: { dashboard_api: ['groups.counts', 'usage.read', { action: 'groups.read', scope: 'own_channel' }] } },
+    lifecycle: { hostGrants, profileSaved: async name => { saved.push(name); } },
+  });
+  ({ zylosDir } = fixture);
+  const { serve } = fixture;
+  const detail = async () => (await serve(request('GET', '/api/sandbox/components/pages', owner))).body.hostDefaults;
+  assert.deepEqual(await detail(), [{ action: 'groups.counts' }, { action: 'usage.read' }]);
+
+  // An owner grant of a requested non-sensitive action still holds on the host if it is unchecked later; a sensitive
+  // one holds only through the profile.
+  const own = { ...defaultProfile('pages'), dashboardApi: [{ action: 'instance.read' }, { action: 'groups.counts' },
+    { action: 'groups.read', scope: { channel: 'pages' } }] };
+  const put = await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  assert.equal(put.status, 200);
+  assert.deepEqual(put.body.hostDefaults, [{ action: 'groups.counts' }, { action: 'usage.read' }]);
+  assert.deepEqual(saved, ['pages']);
+
+  const assigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, { ...own, enabled: true }));
+  assert.equal(assigned.body.hostDefaults, null);
+  assert.equal(await detail(), null);
+  assert.deepEqual(saved, ['pages', 'pages']);
+
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  failing = true;
+  assert.equal(await detail(), null);
 });
 
 test('restart restarts only the component service; unknown components and components without one are refused', async t => {

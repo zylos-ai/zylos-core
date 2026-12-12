@@ -67,13 +67,19 @@ EOF
 Always pipe messages via stdin heredoc — never pass as CLI arguments. See [c4-send](references/c4-send.md) for full reference.
 Treat the heredoc wrapper as fixed shell syntax: only the message body goes between the start line and the closing terminator line, and the terminator itself must never be copied into the actual outgoing message.
 
-For Dashboard image/file replies, first read the attachment commands in
-`skills/dashboard/SKILL.md`. Register the source on the target instance, then
-put its returned ID in an `x-zylos.image` or `x-zylos.file` block. Send the complete
-envelope on stdin through the original reply-via command unchanged, preserving
-its absorbed-reply form. Plain `[MEDIA:...]` text does not
-register or copy files. Use Dashboard's same-conversation `resolve` command to
-read a previously registered private copy.
+To send files, add `--attach <absolute path>` once per
+file (up to 10) and put any text on stdin as usual. The files must be in
+`~/zylos/workspace`, `/tmp` or a component's `media` directory, and credential
+files are refused; see [c4-send](references/c4-send.md#attachments) for the
+rules and errors. If a channel's own documentation shows the older `[MEDIA:]`
+form, use `--attach` as described here instead.
+
+Dashboard replies take `--attach` the same way. Only to place an image inside a
+structured Dashboard message, register the file and reference its ID in an
+`x-zylos.image` or `x-zylos.file` block as `skills/dashboard/SKILL.md`
+describes; plain `[MEDIA:...]` text does not register or copy files there. Use
+Dashboard's same-conversation `resolve` command to read a previously
+registered private copy.
 
 ## Short Replies to Owner Alerts
 
@@ -199,9 +205,12 @@ The activity monitor writes `~/zylos/activity-monitor/agent-status.json` which i
 | `recovering` | Legacy persisted liveness state; normalized to unavailable at runtime |
 | `down` | Legacy persisted liveness state; normalized to unavailable at runtime |
 
-**Fail-open semantics**: If the status file is missing or malformed, health is assumed `ok` — intake is never blocked by a read failure.
-
-`c4-receive.js` asks the activity monitor for a route before committing inbound work. An explicit pending decision queues the message. Authentication rejection and unavailable routes create terminal failed rows, including when replies are suppressed or disabled. Status replies do not mean the inbound work was delivered. If IPC is unavailable, the entry reads only the target runtime's health record; a missing or unreadable record leaves work pending.
+`c4-receive.js` asks the activity monitor for a route before committing
+inbound work to the queue. When the target runtime has lost authentication
+or is unavailable, a sender with a reply address gets a generic queue notice
+at most once per cooldown period. If IPC is unavailable, the entry reads only
+the target runtime's health record. A missing, unreadable or unrecognized
+record leaves work pending.
 
 Accepted inbound conversations remain eligible for delivery regardless of
 queue age. After more than 30 minutes in the queue (or the existing
@@ -210,7 +219,11 @@ the wait and when the message was received in the instance time zone.
 After submitting a message with this note, the dispatcher holds the same
 session's queue for five seconds. On dispatcher restart, interrupted
 deliveries return to the queue if they have retry attempts remaining,
-regardless of when the message was received.
+regardless of when the message was received. Group activation errors and
+readiness timeouts keep messages queued, as do pre-paste errors that would
+otherwise consume a retry. The dispatcher backs off
+only the affected conversation and clears the delay after delivery or runtime
+recovery. Origin uses its resident restart schedule for startup.
 
 ## Keystroke Delivery
 

@@ -27,8 +27,12 @@ const CAPACITY_TEMPLATES = {
 };
 const REPEATED_FAILURE_TEMPLATES = {
   could_not_restart: {
-    zh: '对话「{group}」连续 {count} 次没能重启。最后一次的原因：{reason}。系统会继续重试；已在排队的消息可能在恢复前失败。',
-    en: 'Conversation "{group}" could not restart: {count} attempts failed in a row. Last failure: {reason}. It keeps retrying. Messages already queued for this conversation can fail before it recovers.',
+    zh: '对话「{group}」连续 {count} 次没能重启。最后一次的原因：{reason}。系统会继续重试。',
+    en: 'Conversation "{group}" could not restart: {count} attempts failed in a row. Last failure: {reason}. It keeps retrying.',
+  },
+  could_not_receive: {
+    zh: '对话「{group}」连续 {count} 次没能接收消息。最后一次的错误代码：{code}。消息仍在队列中，系统会按间隔重试。',
+    en: 'Conversation "{group}" could not receive messages on {count} consecutive attempts. Last error code: {code}. Messages remain queued and delivery will retry.',
   },
   could_not_restart_others: { zh: '另有 {others} 个对话也重启失败。', en: '{others} other conversations are failing too.' },
   could_not_restart_launch_error: { zh: '启动报错（{code}）', en: 'launch error ({code})' },
@@ -41,9 +45,19 @@ const REPEATED_FAILURE_TEMPLATES = {
     zh: '会话组 {group} 正被挡住（原因 {reason}），从 {oldestAt} 起有 {count} 条消息还没处理，请检查这个组。',
     en: 'Session group {group} is blocked (reason {reason}) and has had {count} unprocessed messages since {oldestAt}. Please check this group.',
   },
-  origin_auth_blocked: {
-    zh: '{runtime} 登录失效，Origin 从 {oldestAt} 起有消息还没处理。系统在自动重试，登录恢复后会接着处理；如果一直不恢复，请检查 {runtime} 的登录。',
-    en: '{runtime} sign-in has failed, and Origin has had unprocessed messages since {oldestAt}. The system keeps retrying and will continue once sign-in is restored. If it does not recover, check the {runtime} login.',
+  runtime_backlog: {
+    zh: '{runtime} 暂时无法处理消息，最早一条待处理消息从 {oldestAt} 起排队。恢复后会继续投递。请检查 {runtime} 的状态。',
+    en: '{runtime} cannot process messages right now. The oldest message has been queued since {oldestAt}. Delivery will resume after recovery. Please check the status of {runtime}.',
+  },
+  runtime_backlog_auth_failed: {
+    zh: '{runtime} 登录失效，最早一条待处理消息从 {oldestAt} 起排队。请重新登录 {runtime}，恢复后会继续投递。',
+    en: '{runtime} sign-in has failed. The oldest message has been queued since {oldestAt}. Sign in to {runtime} again to resume delivery.',
+  },
+};
+const QUEUED_NOTICE = {
+  queued: {
+    zh: '消息已收到，正在排队，恢复后会自动处理，不需要重发。',
+    en: 'Your message was received and is queued. It will be processed automatically after recovery. You do not need to resend it.',
   },
 };
 const SUFFIXES = {
@@ -113,6 +127,7 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
   return renderNotice(locale => {
+    if (context === 'queued') return `[${brand}] ${QUEUED_NOTICE.queued[locale]}`;
     if (mode === 'repeated_failure') {
       const render = (id, values) => {
         const override = config.templates?.repeated_failure?.[id]?.[locale];
@@ -122,6 +137,7 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
       };
       const values = { group, count, others, runtime, oldestAt: oldestText };
       if (noticeCode === 'group_fence_backlog') values.reason = reason;
+      if (noticeCode === 'could_not_receive') values.code = /^[A-Z][A-Z0-9_]{0,59}$/.test(reason?.code ?? '') ? reason.code : 'unknown';
       if (noticeCode === 'could_not_restart') {
         values.reason = reason?.kind === 'timeout'
           ? render('could_not_restart_timeout', { seconds: reason.seconds })
@@ -152,4 +168,4 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
   }, { language });
 }
 
-export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];
+export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, QUEUED_NOTICE, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];

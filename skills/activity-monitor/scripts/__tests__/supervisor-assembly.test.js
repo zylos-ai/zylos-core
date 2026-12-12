@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createSupervisor } from '../supervisor.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../../comm-bridge/scripts/c4-config.js';
 import { RestartRequestStore } from '../restart-request-store.js';
+import { fixture as c4Fixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi'}),resolveLaunchConfig=()=>({runtime:'claude',mode:'default'}),consumeHealthEvents,readConfiguration=async()=>({mode:'multi',runtime:'claude',capacity:2}),checkAuth=async()=>({status:'uncertain'}),alert,now=Date.now,database={},prepareReferenceReorg,prompts,resolveTargetRuntime=async()=> 'claude'}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'supervisor-assembly-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const file=path.join(root,'requests.json');if(badRequests)fs.writeFileSync(file,'broken');
@@ -18,6 +19,117 @@ function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi
 
 // Exercise the real Supervisor assembly and socket dispatch, with private paths
 // and live-run scene data supplied by the existing isolated fixture.
+
+test('runtime backlog alerts once at the threshold and resets after recovery', async t => {
+  const { db, store } = c4Fixture(t);
+  const oldestAt = 1800000000;
+  const threshold = PENDING_MAX_AGE_SECONDS - 300;
+  let now = (oldestAt + threshold - 1) * 1000;
+  const alerts = [];
+  const f = fixture(t, {
+    now: () => now,
+    alert: event => alerts.push(event),
+    database: { listOldPendingInboundGroups: store.listOldPendingInboundGroups },
+    resolveTargetRuntime: async group => group === 'codex-group' ? 'codex' : 'claude',
+  });
+  for (const [group, age, status] of [
+    ['origin', 60, 'pending'], ['claude-group', 0, 'pending'],
+    ['codex-group', -60, 'pending'], ['claude-group', -120, 'failed'],
+  ]) {
+    const row = store.insertConversation('in', group, 'endpoint', 'test', { status });
+    db.prepare("UPDATE conversations SET session_group = ?, timestamp = datetime(?, 'unixepoch') WHERE id = ?")
+      .run(group, oldestAt + age, row.id);
+  }
+  const setHealth = (runtime, health) => {
+    const store = f.supervisor.health.store(runtime);
+    store.write({ ...store.read(), health });
+  };
+  const { loop } = f.supervisor;
+  await loop.deps.readConfiguration();
+  const tick = () => loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  setHealth('claude', 'unavailable');
+  setHealth('codex', 'ok');
+  await tick();
+  assert.deepEqual(alerts, []);
+  now += 1000;
+  await tick();
+  const expected = { event: 'runtime_backlog', runtime: 'claude', health: 'unavailable', oldestAt: oldestAt * 1000 };
+  assert.deepEqual(alerts, [expected]);
+  now += 1000;
+  await tick();
+  assert.deepEqual(alerts, [expected], 'a continuing outage does not alert again');
+  setHealth('claude', 'rate_limited');
+  await tick();
+  assert.deepEqual(alerts, [expected]);
+  setHealth('claude', 'ok');
+  await tick();
+  assert.deepEqual(alerts, [expected]);
+  now += 1000;
+  setHealth('claude', 'rate_limited');
+  await tick();
+  assert.deepEqual(alerts, [expected], 'a rate-limited runtime with an overdue backlog does not alert');
+  setHealth('claude', 'unavailable');
+  await tick();
+  assert.deepEqual(alerts, [expected, expected]);
+  setHealth('claude', 'auth_failed');
+  await tick();
+  assert.deepEqual(alerts, [expected, expected], 'a change in cause within the outage does not alert again');
+  setHealth('codex', 'auth_failed');
+  await tick();
+  assert.deepEqual(alerts, [expected, expected, {
+    event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: (oldestAt - 60) * 1000,
+  }]);
+});
+
+test('authentication failure does not advance the alert threshold for another unavailable runtime', async t => {
+  const oldestAt = 1800000000;
+  let now = oldestAt * 1000;
+  const alerts = [];
+  const groups = ['claude-group', 'codex-group'].map(sessionGroup => ({ sessionGroup, oldestAt }));
+  const { supervisor } = fixture(t, {
+    now: () => now,
+    alert: event => alerts.push(event),
+    database: { listOldPendingInboundGroups: cutoff => groups.filter(group => group.oldestAt <= cutoff) },
+    resolveTargetRuntime: group => group === 'codex-group' ? 'codex' : 'claude',
+  });
+  for (const [runtime, health] of [['claude', 'auth_failed'], ['codex', 'unavailable']]) {
+    const store = supervisor.health.store(runtime);
+    store.write({ ...store.read(), health });
+  }
+  const tick = () => supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  await supervisor.loop.deps.readConfiguration();
+  await tick();
+  const authAlert = { event: 'runtime_backlog', runtime: 'claude', health: 'auth_failed', oldestAt: oldestAt * 1000 };
+  const unavailableAlert = { ...authAlert, runtime: 'codex', health: 'unavailable' };
+  assert.deepEqual(alerts, [authAlert]);
+  now += (PENDING_MAX_AGE_SECONDS - 300) * 1000 - 1000;
+  await tick();
+  assert.deepEqual(alerts, [authAlert]);
+  now += 1000;
+  await tick();
+  assert.deepEqual(alerts, [authAlert, unavailableAlert]);
+});
+
+test('a hosted pending group alerts for the host runtime', async t => {
+  const oldestAt = 1800000000;
+  const alerts = [];
+  const { supervisor } = fixture(t, {
+    now: () => oldestAt * 1000,
+    alert: event => alerts.push(event),
+    database: {
+      listOldPendingInboundGroups: cutoff => cutoff >= oldestAt ? [{ sessionGroup: 'chat:guest', oldestAt }] : [],
+      getSessionHost: group => group === 'chat:guest' ? 'chat:host' : null,
+    },
+    resolveTargetRuntime: group => group === 'chat:host' ? 'codex' : 'claude',
+  });
+  const store = supervisor.health.store('codex');
+  store.write({ ...store.read(), health: 'auth_failed' });
+  await supervisor.loop.deps.readConfiguration();
+  await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  assert.deepEqual(alerts, [
+    { event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: oldestAt * 1000 },
+  ]);
+});
 
 test('shutdown: accepted lifecycle mutation finishes before Supervisor stop resolves',async t=>{
  const {supervisor}=fixture(t);supervisor.admission.openEntry();
@@ -119,4 +231,15 @@ test('supervisor alerts once per group fence when pending inbound work reaches t
   assert.deepEqual(alerts, [{
     event: 'group_fence_backlog', sessionGroup: fence.sessionGroup, reason: fence.reason, count: 2, oldestAt,
   }]);
+});
+
+test('supervisor maintenance removes expired outbound media copies', async t => {
+  const now = 1_800_000_000_000;
+  const { supervisor, root } = fixture(t, { now: () => now });
+  const expired = path.join(root, 'components', 'demo', '.c4-outbound', 'a'.repeat(32));
+  fs.mkdirSync(expired, { recursive: true });
+  fs.utimesSync(expired, (now - 3_600_001) / 1000, (now - 3_600_001) / 1000);
+  await supervisor.loop.deps.readConfiguration();
+  await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
+  assert.equal(fs.existsSync(expired), false);
 });

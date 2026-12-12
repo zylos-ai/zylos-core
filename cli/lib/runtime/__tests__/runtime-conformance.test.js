@@ -104,6 +104,7 @@ for (const id of SUPPORTED_RUNTIMES) {
     assert.ok(Number.isInteger(input.pasteCharThreshold) && input.pasteCharThreshold > 0,
       'input.pasteCharThreshold must be a positive integer');
     if (input.dismissOverlay !== UNSUPPORTED) assert.equal(typeof input.dismissOverlay, 'function');
+    if (input.dismissBeforePaste !== UNSUPPORTED) assert.equal(typeof input.dismissBeforePaste, 'function');
     assert.ok(['/clear', '/exit'].includes(sessionSwitch.command));
     assert.equal(typeof sessionSwitch.exitsProcess, 'boolean');
     if (sessionSwitch.clearFiresSessionStart !== UNSUPPORTED || !sessionSwitch.exitsProcess) {

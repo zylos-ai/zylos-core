@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, ZYLOS_DIR } from '../cli/lib/config.js';
+import { resolveControlTarget } from '../cli/lib/sandbox/c4-group-scope.js';
+import { c4HostRoutes } from '../cli/lib/sandbox/c4-host-routes.js';
+import { rpcError } from '../cli/lib/sandbox/gateway-http.js';
 import { SKILLS_DIR } from '../skills/comm-bridge/scripts/c4-config.js';
-import { close, getDb, insertConversation, registerChannelNamespace } from '../skills/comm-bridge/scripts/c4-db.js';
+import {
+  attachSessionHost, close, getDb, getNextPendingControl, insertConversation, registerChannelNamespace,
+} from '../skills/comm-bridge/scripts/c4-db.js';
 
 const worker = fileURLToPath(new URL('../cli/lib/sandbox/c4-host-worker.js', import.meta.url));
 
@@ -66,5 +72,121 @@ test('sandbox control worker queues a notice for its own group with the acknowle
   const both = queued(enqueue('fixture:group', { noAckSuffix: true, ackDeadline: 60 }));
   assert.deepEqual(row(both), {
     session_group: 'fixture:group', raw_content: content, content, priority: 3, status: 'pending', window: 60,
+  });
+});
+
+test('sandbox control routes and worker resolve targets by session mode', async t => {
+  t.after(close);
+  mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+  const configure = mode => writeFileSync(CONFIG_FILE, mode);
+  configure('{"session_mode":"multi"}');
+  // Use a namespace whose name differs from the sandbox component's name.
+  const component = 'notify';
+  for (const [name, namespace] of [[component, 'mapped'], ['external', 'foreign']]) {
+    mkdirSync(path.join(SKILLS_DIR, name), { recursive: true });
+    registerChannelNamespace(name, namespace);
+  }
+  insertConversation('in', component, 'fixture', 'known group', { groupName: 'own', status: 'failed' });
+  insertConversation('in', component, 'fixture', 'hosted group', { groupName: 'hosted', status: 'failed' });
+  insertConversation('in', 'external', 'other', 'foreign group', { groupName: 'known', status: 'failed' });
+  attachSessionHost('mapped:hosted', 'foreign:known', 'origin');
+
+  const route = c4HostRoutes(ZYLOS_DIR).get('/c4/control');
+  const content = 'Sandbox control target test';
+  const request = (group, overrides = {}, admit = async (grant, action) => {
+    assert.deepEqual(grant, { source: 'control', key: 'enqueue' });
+    assert.equal(action, 'c4.control');
+  }) => route({
+    component,
+    data: { action: 'enqueue', group, content, noAckSuffix: true, ...overrides },
+    deny: (action, code) => {
+      assert.equal(action, 'c4.control');
+      throw rpcError(403, code);
+    },
+    admit,
+  });
+  const run = spec => spawnSync(spec.file, spec.args, {
+    input: spec.input, env: spec.env, encoding: 'utf8', timeout: 5000,
+  });
+  const count = () => getDb().prepare('SELECT count(*) AS count FROM control_queue').get().count;
+  const disallowed = () => assert.fail('A rejected request must not reach admission');
+  async function allowed(group, target) {
+    assert.equal(await resolveControlTarget(component, group), target);
+    const spec = await request(group);
+    assert.equal(JSON.parse(spec.input).group, group);
+    const result = run(spec);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const { ok, id } = JSON.parse(result.stdout);
+    assert.equal(ok, true);
+    const queued = getNextPendingControl(undefined, { sessionGroups: [target] });
+    assert.equal(queued?.id, id);
+    assert.equal(queued.session_group, target);
+    assert.equal(queued.content, content);
+  }
+  async function denied(group, previousSpec) {
+    const before = count();
+    assert.equal(await resolveControlTarget(component, group), null);
+    await assert.rejects(request(group, {}, disallowed), { status: 403, code: 'CROSS_CHANNEL_FORBIDDEN' });
+    // Invoke the worker directly, or replay a route-approved request after a mode change.
+    const result = run(previousSpec ?? {
+      file: process.execPath, args: [worker, 'control', component],
+      input: JSON.stringify({ group, content, noAckSuffix: true }), env: process.env,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /SANDBOX_RPC_FAILED/);
+    assert.equal(count(), before);
+  }
+
+  configure('{"session_mode":"single"}');
+  await t.test('explicit Origin is queued for Origin', async () => {
+    await allowed('origin', 'origin');
+  });
+  await t.test('a new group in the mapped namespace is queued for Origin', async () => {
+    await allowed('mapped:new', 'origin');
+  });
+  await t.test('foreign namespaces and invalid targets are refused', async () => {
+    await denied('foreign:known');
+    await denied('notify:new');
+    await denied('mapped:');
+  });
+  await t.test('only ordinary enqueue controls are allowed', async () => {
+    const before = count();
+    for (const overrides of [{ content: ' [KEYSTROKE]Enter' }, { action: 'list' }]) {
+      await assert.rejects(request('origin', overrides, disallowed), { status: 403, code: 'CONTROL_ACTION_FORBIDDEN' });
+    }
+    assert.equal(count(), before);
+  });
+  await t.test('admission rejects forbidden or rate-limited requests', async () => {
+    const before = count();
+    for (const [status, code] of [[403, 'SANDBOX_PERMISSION_DENIED'], [429, 'SANDBOX_RPC_LIMIT']]) {
+      await assert.rejects(request('origin', {}, async (grant, action) => {
+        assert.deepEqual(grant, { source: 'control', key: 'enqueue' });
+        assert.equal(action, 'c4.control');
+        throw rpcError(status, code);
+      }), { status, code });
+    }
+    assert.equal(count(), before);
+  });
+
+  const approvedInSingle = await request('origin');
+  configure('{"session_mode":"multi"}');
+  await t.test('a previously approved Origin request is refused in multi mode', async () => {
+    await denied('origin', approvedInSingle);
+  });
+  await t.test('multi mode queues for the existing owned group', async () => {
+    await allowed('mapped:own', 'mapped:own');
+  });
+  await t.test('multi mode refuses foreign, unknown and hosted groups', async () => {
+    for (const group of ['foreign:known', 'mapped:new', 'mapped:hosted']) await denied(group);
+  });
+
+  await t.test('missing or unreadable mode keeps multi-mode restrictions', async () => {
+    for (const config of ['{}', '{']) {
+      configure(config);
+      await allowed('mapped:own', 'mapped:own');
+      for (const group of ['origin', 'foreign:known', 'mapped:new', 'mapped:hosted']) await denied(group);
+    }
   });
 });

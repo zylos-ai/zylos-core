@@ -152,6 +152,11 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     catch (error) { return { failedBatches, failed: true, stageTwoError: error.message, warnings }; }
     signal?.throwIfAborted();
     const { answer, fail } = invocation;
+    if (invocation.allMemoryToolsDenied) {
+      const error = new Error('All attempted memory tools were denied during Stage 2');
+      fail(error);
+      return { failedBatches, failed: true, stageTwoError: error.message, warnings };
+    }
     try {
       result = parseDreamResult('stage2', answer);
       for (const key of Object.keys(stats.stage2)) stats.stage2[key] = result[key].length;

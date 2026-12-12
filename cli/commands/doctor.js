@@ -564,8 +564,7 @@ export function discoverChannels(pm2Procs, env, tmuxSession, components, { zylos
   }
 
   const caddy = pm2Procs.find(p => p.name === 'caddy');
-  // Dashboard — built-in, check PM2. The address is the one init prints: the public route when Caddy runs,
-  // otherwise the local port.
+  // Dashboard uses the same advertised address as init, with Caddy and the local port as fallbacks.
   const dashboard = pm2Procs.find(p => p.name === 'zylos-dashboard');
   if (dashboard) {
     let action, warning = null;

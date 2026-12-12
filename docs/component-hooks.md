@@ -21,6 +21,35 @@ files in the component source. `message_deliver: null` reserves the event
 without registering a handler. `delivery: stdin` is the existing channel
 delivery setting and remains independent of hooks.
 
+## Attachment capability
+
+A channel that can deliver text and files together declares it at the top
+level of the frontmatter, outside `c4:` so that older Core ignores it:
+
+```yaml
+c4:
+  delivery: stdin
+c4_capabilities:
+  attachments: true
+```
+
+Files sent with `c4-send.js --attach` then arrive in the stdin packet's
+`attachments` list described in the
+[delivery contract](c4-content-protocol.md#post-storage-stdin-delivery).
+Without the declaration Core sends the text and then one `[MEDIA:<type>]<path>`
+message per file. `c4_capabilities` must be a mapping, `attachments` must be a
+boolean, and `attachments: true` requires `delivery: stdin`; otherwise a send
+with `--attach` fails `CHANNEL_CAPABILITY_INVALID` before anything is recorded.
+Unknown keys under `c4_capabilities` are ignored. BeforeSend sees only the text
+of such a message, never the attachment list, and its rewrite of that text must
+not open `[MEDIA:` (`MEDIA_FORMAT_INVALID`). For a channel without the
+declaration, BeforeSend runs on the text and on each file's `[MEDIA:]` message
+before anything is sent. It may rewrite the text, subject to the same rule, but
+may only pass or abort a file's message: any rewrite fails `HOOK_INVALID_OUTPUT`
+and nothing is sent or recorded. Component documentation should
+tell agents to send files as comm-bridge describes and not show `--attach`
+itself, because an older Core would send the flag as text.
+
 ## Owner approval
 
 Review the declaration and source, then pass the digest returned by inspection

@@ -6,6 +6,9 @@ type: communication
 c4:
   delivery: stdin
 
+c4_capabilities:
+  attachments: true
+
 lifecycle:
   npm: true
   service:
@@ -243,7 +246,23 @@ unchanged; the full rules are in the C4 content protocol's "Host View" section.
 
 ### Sending and reading attachments
 
-On the target instance, prepare a private copy before sending an image or file:
+To send files with a reply, add `--attach <absolute path>` to the original
+reply-via command, once per file (up to 10), with any text on stdin as usual;
+see comm-bridge's c4-send reference for the path rules. This is the normal way
+to send an image or file. The text must be plain: a `[C4-JSON]` message cannot
+take `--attach` (`INVALID_ARGS`).
+
+Dashboard copies each file into its private storage after Core records the
+message, and the browser shows them as cards after the text. Each file is
+limited to `DASHBOARD_MAX_UPLOAD_MB` (below). If a copy fails, for example a
+file over that limit, the send exits nonzero with `ATTACHMENT_COPY_FAILED`
+naming the file and the cause: the text is already stored and shown without
+its files. Do not resend the text; fix the cause and send the files again with
+`--attach`.
+
+Register a file and reference it in a block only to place an image inside a
+structured message, for example in a `metadata.view` layout. On the target
+instance, prepare a private copy first:
 
 ```bash
 node <skills-dir>/dashboard/scripts/attachments.js register --conversation <local-id> --kind file --path /absolute/path/to/report.pdf
@@ -485,3 +504,12 @@ host panel.
 Each issue is reported once until 30 minutes of continuous normal samples.
 Dashboard stores the active alert keys in its data directory across restarts.
 Disable alerting with `zylos config set health_check_enabled false`.
+
+### Component API key attribution
+
+In 1.1.0, Dashboard records the host component on any API key that the component
+creates, rotates, or changes via `scripts/api-key.js`. The owner receives a notice
+without the secret, and Settings shows the most recent component to change that
+key. Owner operations retain this history. To replace a marked key with an
+unmarked one, revoke it and have the owner generate a new key. The next release
+will refuse these three commands from host components.

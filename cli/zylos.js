@@ -32,6 +32,7 @@ const commands = {
   upstream: upstreamCommand,
   config: configCommand,
   dashboard: async (...args) => (await import('./commands/dashboard.js')).dashboardCommand(...args),
+  'settings-request': async (...args) => (await import('./commands/settings-request.js')).settingsRequestCommand(...args),
   attach: async (...args) => (await import('./commands/attach.js')).attachCommand(...args),
   doctor: async (...args) => (await import('./commands/doctor.js')).doctorCommand(...args),
   shell: shellCommand,
@@ -162,9 +163,10 @@ Setup:
   config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
   attach              Attach to the Claude tmux session
   doctor              Diagnose and repair Zylos installation
-  sandbox             Inspect and reload component sandbox policy
                       --check   Diagnose only, no repair run
                                 (an own .env is still set to 0600)
+  sandbox             Inspect and reload component sandbox policy
+  settings-request    List, approve or decline instance setting requests
   shell               Interactive CLI mode (REPL)
   runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
   runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions

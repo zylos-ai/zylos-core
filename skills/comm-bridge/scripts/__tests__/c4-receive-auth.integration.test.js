@@ -20,7 +20,7 @@ const receiver = fileURLToPath(new URL('../c4-receive.js', import.meta.url));
 // every child also gets private HOME/ZYLOS_DIR/PM2_HOME and short TMPDIR/socket.
 // No live tmux, PM2, network or credential is used. execFile has a timeout and
 // output cap; teardown destroys owned sockets and closes the server/database.
-async function fixture(t) {
+async function fixture(t, { health = 'auth_failed', useSocket = true } = {}) {
   const root = await fs.mkdtemp('/tmp/c4-auth-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (const directory of ['home', 'tmp', 'pm2', 'tmux', '.zylos', 'activity-monitor',
@@ -34,7 +34,9 @@ async function fixture(t) {
   const now = 1792000000000;
   const coordinator = new RuntimeHealthCoordinator({ zylosDir: root, now: () => now });
   const store = coordinator.store('claude'), state = store.read();
-  state.health = 'auth_failed'; state.reason = 'authentication_failed'; store.write(state);
+  state.health = health;
+  state.reason = health === 'auth_failed' ? 'authentication_failed' : 'heartbeat_timeout';
+  store.write(state);
   const requests = []; let checks = 0;
   const router = new MessageRouter({ healthCoordinator: coordinator, resolveTargetRuntime: () => 'claude',
     cacheDirectory: path.join(root, 'cache'), now: () => now,
@@ -61,11 +63,11 @@ async function fixture(t) {
       } catch (error) { if (!errors.length) errors.push(error); socket.destroy(); }
     });
   });
-  t.after(async () => {
+  if (useSocket) t.after(async () => {
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => server.close(resolve));
   });
-  await new Promise((resolve, reject) => {
+  if (useSocket) await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(path.join(root, 'activity-monitor/am.sock'), resolve);
   });
@@ -83,6 +85,20 @@ async function fixture(t) {
     } };
 }
 
+for (const useSocket of [true, false]) {
+  test(`CLI queues channel and scheduler input during an outage (socket=${useSocket})`, async t => {
+    const f = await fixture(t, { health: 'unavailable', useSocket });
+    for (const args of [['--channel', 'telegram', '--endpoint', 'ep1'],
+      ['--no-reply', '--core-source', 'scheduler']]) {
+      const { result, row } = await f.receive(args);
+      assert.equal(result.action, 'queued');
+      assert.equal(row.status, 'pending');
+    }
+    assert.equal(f.requests.length, useSocket ? 2 : 0);
+    assert.equal(f.errors.length, 0);
+  });
+}
+
 test('channel-less internal no-reply input queues during authentication failure without checking credentials', async t => {
   const f = await fixture(t);
   const { result, row } = await f.receive(['--no-reply']);
@@ -94,11 +110,11 @@ test('channel-less internal no-reply input queues during authentication failure 
 
 for (const args of [['--channel', 'telegram', '--endpoint', 'ep1'],
   ['--channel', 'telegram', '--no-reply'], ['--channel', 'system', '--no-reply']]) {
-  test(`explicit channel input remains authentication rejected: ${args.join(' ')}`, async t => {
+  test(`explicit channel input queues during authentication failure: ${args.join(' ')}`, async t => {
     const f = await fixture(t);
     const { result, row } = await f.receive(args);
-    assert.equal(result.action, 'auth_rejected'); assert.equal(row.status, 'failed');
-    assert.equal(row.delivery_action, 'auth_rejected');
+    assert.equal(result.action, 'queued'); assert.equal(row.status, 'pending');
+    assert.equal(row.delivery_action, null);
     assert.equal(f.requests.length, 1); assert.equal(f.requests[0].componentName, args[1]);
     assert.equal(f.checks(), 1); assert.equal(f.errors.length, 0);
   });

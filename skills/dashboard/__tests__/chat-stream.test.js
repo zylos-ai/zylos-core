@@ -6,6 +6,7 @@ import { AuthGate } from '../src/lib/auth.js';
 import { SseHub } from '../src/lib/sse.js';
 import { ChatChangeObserver } from '../src/lib/chat/change-observer.js';
 import { handleChatStream } from '../src/lib/chat/stream.js';
+import { requireChatWritePreflight } from '../src/lib/chat/access.js';
 
 // Handler/auth/transport units: real product modules and fixture-only sessions,
 // no DB, HTTP, PM2 or tmux. Official runner owns all environment paths.
@@ -22,7 +23,8 @@ function fixture(t) {
   let revoked = false, reads = 0, touches = 0, deletes = 0, fault = null, version = 1, generation = 1;
   const session = { created_at: Date.now(), last_activity_at: Date.now() };
   const cookie = 'isolated-chat-stream-session', secondCookie = 'second-isolated-chat-stream-session';
-  const tokens = { read: 'zylos_st_' + 'a'.repeat(64), admin: 'zylos_st_' + 'b'.repeat(64) };
+  const tokens = { read: 'zylos_st_' + 'a'.repeat(64), admin: 'zylos_st_' + 'b'.repeat(64),
+    'conversations.read': 'zylos_st_' + 'c'.repeat(64) };
   const store = {
     getSession: hash => !revoked && [cookie, secondCookie].some(value => hash === digest(value)) ? session : null,
     touchSession(_hash, at) { touches++; session.last_activity_at = at; }, deleteSession() { deletes++; revoked = true; }, cleanupSessions() {}, cleanupExpiredApiSessions() {},
@@ -45,7 +47,7 @@ function fixture(t) {
     const handled = handleChatStream(req, res, new URL('/api/stream' + search, 'http://fixture'), { auth, config, hub, observer });
     return { req, res, handled };
   };
-  return { request, config, hub, observer, session, touches: () => touches, deletes: () => deletes, reads: () => reads,
+  return { request, config, auth, hub, observer, session, touches: () => touches, deletes: () => deletes, reads: () => reads,
     fail: (value = 'database') => { if (fault === 'database' && value !== 'database') generation++; fault = value; version++; },
     replace: () => { generation++; version++; },
     revoke: () => { revoked = true; }, tick: () => { const pending = task; task = null; pending?.(); } };
@@ -55,13 +57,31 @@ test('chat stream uses actual cookie and API chat admission before any snapshot'
   const f = fixture(t);
   for (const allowRemote of [false, true]) {
     f.config.chat.allowRemote = allowRemote;
-    for (const identity of ['none', 'read', 'admin', 'cookie']) {
+    for (const identity of ['none', 'read', 'admin', 'conversations.read', 'cookie']) {
       const before = f.reads(), { res } = f.request(identity);
-      const allowed = identity === 'cookie' || identity === 'admin' && allowRemote;
+      const allowed = identity === 'cookie' || ['admin', 'conversations.read'].includes(identity) && allowRemote;
       assert.equal(res.status, allowed ? 200 : 403, identity);
       assert.equal(res.text().includes('chat_ready'), allowed);
       if (!allowed) { assert.equal(f.reads(), before); assert.doesNotMatch(res.text(), /conversationId|chat_ready|chat_messages_changed/); }
       res.end();
+    }
+  }
+});
+
+test('conversation writes keep the owner and admin access checks', t => {
+  const { request, config, auth } = fixture(t);
+  config.chat.allowRemote = true;
+  for (const method of ['POST', 'PUT', 'PATCH']) {
+    for (const scope of ['cookie', 'admin', 'conversations.read']) {
+      const { req } = request(scope, '', method);
+      req.headers.host = 'fixture';
+      req.headers.origin = 'http://fixture';
+      const denied = requireChatWritePreflight(req, auth, config);
+      if (scope === 'conversations.read') {
+        assert.deepEqual(denied, { status: 403, error: 'insufficient_scope', required: 'admin' });
+      } else {
+        assert.equal(denied, null);
+      }
     }
   }
 });

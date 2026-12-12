@@ -39,6 +39,22 @@ function deps(calls, extras={}) {
     ...extras,
   };
 }
+test('tail repairs component profiles after verifying publication and before starting services', async t => {
+  const ctx = fixture(t);
+  const order = [];
+  const result = await completeUpgradeFinalization(ctx, deps([], {
+    verifyPublicationForServices: () => { order.push('publication'); },
+    repairComponentProfiles: async root => {
+      assert.equal(root, ctx.zylosDir);
+      await Promise.resolve();
+      order.push('repair');
+    },
+    startServices: () => { order.push('start'); return { status: 'done' }; },
+  }));
+  assert.equal(result.success, true);
+  assert.deepEqual(order, ['publication', 'repair', 'start']);
+});
+
 test('tail archives both inbox layouts before starting services',async t=>{
   const ctx=fixture(t),calls=[];
   const memory=path.join(ctx.zylosDir,'memory');

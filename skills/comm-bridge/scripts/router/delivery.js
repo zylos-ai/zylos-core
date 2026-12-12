@@ -172,6 +172,7 @@ export function createDelivery(deps, configuration = {}) {
     const periodic = groupPeriodic(group, fields);
     let connection, target, runtime, timer, draining = false, queue = Promise.resolve();
     let result = 'blocked', gateCode, gateReason, error, state = { state: 'offline' }, initial = true, sessionId = null, entered = false, pastedAt = null;
+    let pasteStarted = false;
     // A control typed into the session as a message (not a key, a slash command or an auto-acknowledged heartbeat) is
     // input the agent works on, delivered like a conversation message.
     let typed = false;
@@ -303,11 +304,28 @@ export function createDelivery(deps, configuration = {}) {
         const bypass = isBypassState(item);
         const health = deps.readRuntimeHealth(target.runtime);
         const publicHealth = health.missing ? 'ok' : health.unreadable ? 'unavailable' : (health.publicHealth ?? health.health);
-        const inputReady = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) || await inputState() === 'empty';
-        if (!inputReady || (!bypass && (offline(state.state) || (state.health ?? 'ok') !== 'ok' || publicHealth !== 'ok')) ||
-          (row.require_idle === 1 && (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS)))) {
+        const sessionHealthy = (state.health ?? 'ok') === 'ok';
+        const idleRequired = row.require_idle === 1 &&
+          (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS));
+        const deliveryBlocked = (!bypass && (offline(state.state) || !sessionHealthy || publicHealth !== 'ok')) || idleRequired;
+        let verdict = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) ? 'empty' : await inputState();
+        if (verdict === 'indeterminate' && !deliveryBlocked && state.state === 'idle' && sessionHealthy &&
+            publicHealth === 'ok' && typeof runtime.input.dismissBeforePaste === 'function') {
+          const dismissed = await io(async () => {
+            const key = runtime.input.dismissBeforePaste(await captureScreen());
+            if (!key) return false;
+            await deps.session.sendKeys({ ...bound(), keys: [key] });
+            return true;
+          });
+          if (dismissed) {
+            await sleep(options.verifyWaitMs);
+            verdict = await inputState();
+          }
+        }
+        const inputReady = verdict === 'empty';
+        if (!inputReady || deliveryBlocked) {
           gateCode = !inputReady ? 'input_not_empty' : !bypass && offline(state.state) ? 'session_offline'
-            : !bypass && (state.health ?? 'ok') !== 'ok' ? 'session_unhealthy'
+            : !bypass && !sessionHealthy ? 'session_unhealthy'
             : !bypass && publicHealth !== 'ok' ? 'runtime_unavailable' : 'require_idle';
           gateReason = gateCode === 'session_unhealthy' ? `session_${state.health}`
             : gateCode === 'runtime_unavailable' ? `runtime_${publicHealth}` : gateCode;
@@ -338,6 +356,7 @@ export function createDelivery(deps, configuration = {}) {
             }
             await io(async () => {
               if(continuation && deps.db.getControlById(row.id)?.status!=='running')throw failure('CONTROL_NOT_ACTIVE');
+              pasteStarted = true;
               return deps.session.sendText({ ...bound(), runtime: target.runtime, text: sanitized, bracketedPaste: BRACKETED_PASTE_ENABLED });
             });
             pastedAt = now();
@@ -397,7 +416,11 @@ export function createDelivery(deps, configuration = {}) {
         else if (type === 'control') deps.db.requeueControl(row.id, code);
         else deps.db.requeueConversation(row.id);
       } else if (type === 'control') deps.db.retryOrFailControl(row.id, code, CONTROL_MAX_RETRIES);
-      else {
+      else if (!pasteStarted) {
+        const requeued = deps.db.requeueConversation(row.id);
+        return { delivered: false, blocked: true, state: state.state,
+          ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
+      } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
         if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);

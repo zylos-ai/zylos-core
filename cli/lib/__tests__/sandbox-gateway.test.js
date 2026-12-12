@@ -12,12 +12,13 @@ import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAd
 import { openDeniedStore } from '../sandbox/denied-store.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
-import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
+import { dashboardRequestDecision, explicitSingleSession } from '../sandbox/dashboard-policy.js';
 import { dashboardBackend } from '../sandbox/gateway-backends.js';
 import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
 import { guardHostRpc } from '../sandbox/host-rpc.js';
 import { makeServer, listen, requestTimeout } from '../sandbox/gateway-http.js';
 import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import { deniedGrant } from '../sandbox/policy.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
@@ -209,6 +210,45 @@ test('Dashboard routes derive a source scope and exclude chat, messages, and enc
   assert.equal(decision('/api/health', 'POST').grant, undefined);
 });
 
+test('Origin is the metrics grant only while single-session mode is explicitly confirmed', async t => {
+  const root = await fixture(t);
+  const decision = (url, singleSession, method = 'GET') => dashboardRequestDecision(method, url, 'openmax', { singleSession });
+  const metrics = { source: 'dashboardApi', key: 'groups.counts' };
+  for (const url of ['/api/groups/origin', '/api/groups/origin?include=']) {
+    assert.deepEqual(decision(url, () => true), { target: 'GET /api/groups/origin', grant: metrics });
+  }
+  // Anything but true, a failure included, keeps the group read rule, whose Origin ownership check always refuses.
+  for (const reader of [undefined, () => false, () => 'single', () => { throw new Error('unreadable'); }]) {
+    const { grant, groups } = decision('/api/groups/origin', reader);
+    assert.deepEqual(grant, { source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' } });
+    assert.deepEqual(groups, ['origin']);
+  }
+  // Only the literal GET path asks for the mode.
+  let reads = 0;
+  const counting = () => { reads += 1; return true; };
+  for (const url of ['/api/groups/%6Frigin', '/api/groups/origin/usage', '/api/groups/openmax%3Aa']) {
+    assert.equal(decision(url, counting).grant.key, 'groups.read', url);
+  }
+  assert.equal(decision('/api/groups/origin', counting, 'POST').reasonCode, 'API_NOT_REGISTERED');
+  assert.equal(reads, 0);
+  // Reload prunes a grantable Origin refusal against the metrics grant; other group refusals keep the group read.
+  const refusal = target => deniedGrant({ action: 'dashboard.api', target, source: 'component:openmax' });
+  assert.deepEqual(refusal('GET /api/groups/origin'), metrics);
+  for (const target of ['GET /api/groups/origin/usage', 'GET /api/groups/openmax%3Aa']) {
+    assert.deepEqual(refusal(target), { source: 'dashboardApi', key: 'groups.read', scope: { channel: 'openmax' } }, target);
+  }
+
+  const file = path.join(root, '.zylos/config.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  for (const [text, expected, mode] of [[null, false], ['{}', false], ['{"session_mode":"multi"}', false],
+    ['{"session_mode":"bogus"}', false], ['{', false], ['{"session_mode":"single"}', false, 0o000],
+    ['{"session_mode":"single"}', true]]) {
+    await rm(file, { force: true });
+    if (text !== null) await writeFile(file, text, { mode: mode ?? 0o600 });
+    assert.equal(explicitSingleSession(root), expected, `${text} ${mode ?? ''}`);
+  }
+});
+
 test('Dashboard group writes forward only authorized own-channel requests within the body limit', { timeout: 5000 }, async t => {
   const root = await mkdtemp('/tmp/zg-');
   const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
@@ -271,6 +311,42 @@ test('Dashboard group writes forward only authorized own-channel requests within
   assert.equal(requests.length, 1);
 });
 
+test('Dashboard setting requests forward the bounded JSON body only with the request grant', { timeout: 5000 }, async t => {
+  const root = await mkdtemp('/tmp/zg-');
+  const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
+  const requests = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({ source: req.headers['x-zylos-sandbox-source'], body: Buffer.concat(chunks).toString() });
+    res.writeHead(202);
+    res.end('{"status":"pending"}');
+  });
+  let gateway;
+  t.after(async () => {
+    await gateway?.close();
+    if (upstream.listening) await new Promise(resolve => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const body = '{"key":"tz","value":"Asia/Shanghai","reason":"Match workspace"}';
+  const post = (chunks = [body]) => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/instance/settings/requests',
+    { method: 'POST', chunks });
+  assert.equal((await post()).status, 403);
+  await save({ ...profile, dashboardApi: [{ action: 'instance.settings.request' }] });
+  assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal((await post([' '.repeat(4097)])).status, 413);
+  assert.deepEqual(requests, []);
+  assert.equal((await post()).status, 202);
+  assert.deepEqual(requests, [{ source: 'component:test', body }]);
+});
+
 test('an admitted Dashboard write receives its reply after the setup deadline', { timeout: 1000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const controller = new AbortController();
@@ -315,10 +391,9 @@ test('an admitted Dashboard write receives its reply after the setup deadline', 
 
 test('Dashboard SSE uses trusted identity and disconnects after a dependency is revoked', { timeout: 5000 }, async t => {
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
-  const grant = { action: 'stream.read' };
   const instance = { action: 'instance.read' };
   const groups = { action: 'groups.counts' };
-  await save({ ...profile, dashboardApi: [grant, instance, groups] });
+  await save({ ...profile, dashboardApi: [instance, groups] });
   const upstreamClosed = deferred();
   const upstreamRequest = deferred();
   const upstream = http.createServer((req, res) => {
@@ -345,12 +420,12 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   const headers = await upstreamRequest.promise;
   assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
   assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
+  assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read');
   assert.equal(headers.authorization, undefined);
 
   const closed = new Promise(resolve => stream.once('close', resolve));
   stream.on('error', () => {});
-  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [grant, instance] });
+  const result = await updateSandboxProfile(root, 'test', { dashboardApi: [instance] });
   assert.equal(result.status, 200);
   await Promise.all([closed, upstreamClosed.promise]);
 
@@ -358,11 +433,11 @@ test('Dashboard SSE uses trusted identity and disconnects after a dependency is 
   assert.equal((await reloadSandboxGateway(root, 'component:test')).reason, 'GATEWAY_APPLY_FAILED');
 });
 
-for (const revoked of ['stream.read', 'instance.read', 'groups.counts']) {
+for (const revoked of ['instance.read', 'groups.counts', 'usage.read']) {
   test(`Dashboard SSE forwards only authoritative headers and closes when ${revoked} is revoked`, { timeout: 5000 }, async t => {
     const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
     const grants = [
-      { action: 'stream.read' }, { action: 'instance.read' }, { action: 'groups.counts' },
+      { action: 'instance.read' }, { action: 'groups.counts' }, { action: 'usage.read' },
     ];
     await save({ ...profile, dashboardApi: grants });
     const upstreamClosed = deferred();
@@ -395,7 +470,7 @@ for (const revoked of ['stream.read', 'instance.read', 'groups.counts']) {
     const headers = await upstreamRequest.promise;
     assert.equal(headers['x-zylos-sandbox-source'], 'component:test');
     assert.equal(headers['x-zylos-sandbox-channel'], 'test');
-    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,stream.read');
+    assert.equal(headers['x-zylos-sandbox-actions'], 'groups.counts,instance.read,usage.read');
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
@@ -647,6 +722,50 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.deepEqual(await reloadSandboxGateway(root, 'invalid'), { status: 400, error: 'INVALID_SANDBOX_SOURCE' });
 });
 
+test('sandbox CLI checks partial approval support before sending decline options', async t => {
+  const root = await fixture(t);
+  await mkdir(path.join(root, 'sandbox'));
+  const calls = [];
+  let approval = { grants: {} };
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    calls.push([request.url, JSON.parse(body)]);
+    const isStatus = request.url === '/admin/upgrade/status';
+    response.writeHead(isStatus ? 200 : 202);
+    response.end(JSON.stringify(isStatus ? { phase: 'awaiting_approval', approval } : { phase: 'installing' }));
+  });
+  await listen(server, path.join(root, 'sandbox/admin.sock'));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const error = t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'log', () => {});
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  const approve = (...flags) => sandboxCommand(['upgrade-approve', 'test', 'op', ...flags], { root });
+  const statusCall = ['/admin/upgrade/status', { name: 'test' }];
+  const approveCall = ['/admin/upgrade/approve', { name: 'test', opId: 'op' }];
+  const decline = ['env:DROP_ENV', 'route:/drop'];
+  const flags = decline.flatMap(id => ['--decline', id]);
+
+  await approve(...flags);
+  assert.equal(process.exitCode, 1);
+  assert.match(error.mock.calls[0].arguments[0], /zylos sandbox gateway restart/);
+  assert.deepEqual(calls.splice(0), [statusCall]);
+  process.exitCode = previousExitCode;
+
+  await approve();
+  assert.deepEqual(calls.splice(0), [approveCall]);
+
+  approval = { items: decline.map(id => ({ id })) };
+  await approve(...flags);
+  assert.equal(process.exitCode, previousExitCode);
+  assert.deepEqual(calls.splice(0), [statusCall, [approveCall[0], { ...approveCall[1], decline }]]);
+
+  await approve('--decline');
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(calls, []);
+});
+
 test('sandbox toggles replace and save only online component services after reload', async t => {
   const { root, profile, save } = await runFixture(t);
   await save({ ...profile, enabled: false });
@@ -795,7 +914,9 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   try {
     fixtureData = await runFixture(t, root);
     const gateway = await startSandboxGateway({
-      root, ownsGroup, hostRoutes: c4HostRoutes(root, { ownsGroup }),
+      root, ownsGroup, hostRoutes: c4HostRoutes(root, {
+        controlTarget: async (component, group) => await ownsGroup(component, group) ? group : null,
+      }),
       verify: async () => ({ status: 'live', runner: 'verified' }),
       runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
       dashboard: ({ res }) => res.end('ok'),

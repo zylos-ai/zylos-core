@@ -41,7 +41,15 @@ export async function createDreamModel(root, config) {
       return typeof decode === 'function' ? decode(stdout) : stdout;
     } finally {
       if (toolStats && reportToolStats) {
-        try { reportToolStats(await readToolStats(toolStats)); }
+        try {
+          const metrics = await readToolStats(toolStats);
+          reportToolStats(metrics);
+          const inspect = runtime.dream.inspectToolAccess;
+          if (typeof inspect === 'function') {
+            const access = await inspect({ cwd, toolCalls: metrics.toolCalls });
+            if (access) reportToolStats(access);
+          }
+        }
         catch (error) { console.error(`Dream tool stats unavailable: ${error.code ?? error.message}`); }
       }
       removeOwnedTree(temporaryRoot, cwd);

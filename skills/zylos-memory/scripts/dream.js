@@ -102,7 +102,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           const answer = await (await model)({ ...options, reportToolStats: metrics => Object.assign(attempt, metrics) });
           attempt.outputBytes = Buffer.byteLength(answer);
           attempt.ok = true;
-          return { answer, fail };
+          return { answer, fail, allMemoryToolsDenied: attempt.allMemoryToolsDenied };
         } catch (error) {
           fail(error);
           throw error;

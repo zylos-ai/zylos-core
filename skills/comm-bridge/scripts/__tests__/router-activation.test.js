@@ -56,7 +56,8 @@ for (const ready of [false, true]) {
     launch.resolve(); await router.idle();
     assert.equal(reads, 1);
     assert.equal(calls(f, 'stop').length, ready ? 0 : 1);
-    assert.equal(f.row(row.id).retry_count, ready ? 0 : 1);
+    assert.equal(f.row(row.id).retry_count, 0);
+    assert.equal(f.row(row.id).status, ready ? 'running' : 'pending');
     assert.equal(router.state.activations.has('a'), ready);
   });
 }

@@ -1,3 +1,6 @@
+import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
+import { componentRoute } from './dashboard-routes.js';
+
 // Component sandbox profiles (~/zylos/sandbox/profiles/components/<name>.json): the shape, the field groups and the
 // Dashboard API tiers. The server validates writes with these rules (src/lib/sandbox/) and the components page draws
 // the profile drawer from the same lists, so the two cannot disagree.
@@ -14,22 +17,15 @@ export const BOUNDARY_FIELDS = Object.freeze(['enabled', 'mount', 'env', 'public
  * Dashboard API grants in three tiers. Tier 1 is selected by default; tier 2 is off until the owner ticks it, and the
  * sensitive ones need a second confirmation; tier 3 can never be granted and is only listed so the owner sees it.
  */
+const componentActions = Object.entries(DASHBOARD_PERMISSIONS).flatMap(([action, entry]) =>
+  entry ? [Object.freeze({ action, ...entry })] : []);
 export const DASHBOARD_API_TIERS = Object.freeze({
-  1: Object.freeze([{ action: 'instance.read', scoped: false, sensitive: false }]),
-  2: Object.freeze([
-    { action: 'groups.counts', scoped: false, sensitive: false },
-    { action: 'groups.read', scoped: true, sensitive: true },
-    { action: 'groups.control', scoped: true, sensitive: true },
-    { action: 'schedules.read', scoped: true, sensitive: true },
-    { action: 'usage.read', scoped: false, sensitive: false },
-    { action: 'stream.read', scoped: false, sensitive: false },
-  ]),
+  1: Object.freeze(componentActions.filter(entry => entry.tier === 1)),
+  2: Object.freeze(componentActions.filter(entry => entry.tier === 2)),
 });
 export const DASHBOARD_API_FORBIDDEN = Object.freeze(['/api/sandbox/*', '/api/keys/*', '/api/auth/token']);
-const API_ACTIONS = new Map(Object.values(DASHBOARD_API_TIERS).flat().map(entry => [entry.action, entry]));
+const API_ACTIONS = new Map(componentActions.map(entry => [entry.action, entry]));
 export const DASHBOARD_API_ACTIONS = Object.freeze([...API_ACTIONS.keys()]);
-/** stream.read requires an instance read or aggregate session counts grant. */
-export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.counts']);
 
 export function dashboardApiAction(action) {
   return API_ACTIONS.get(action) ?? null;
@@ -108,14 +104,37 @@ function bool(value, field) {
   if (typeof value !== 'boolean') throw new ProfileError(field);
 }
 
-function dashboardGrant(grant, field) {
+function dashboardGrant(grant, field, { name, removed } = {}) {
   shape(grant, field, ['action', 'scope'], ['scope']);
+  if (!validAction(grant.action)) throw new ProfileError(`${field}.action`);
   const known = dashboardApiAction(grant.action);
-  if (!known) throw new ProfileError(`${field}.action`, 'forbidden_dashboard_api');
+  if (!known) {
+    if (removed) {
+      if (Object.hasOwn(grant, 'scope')) {
+        shape(grant.scope, `${field}.scope`, ['channel']);
+        if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+      }
+      return 'unknown action';
+    }
+    throw new ProfileError(`${field}.action`, 'forbidden_dashboard_api');
+  }
   if (known.scoped) {
-    shape(grant.scope, `${field}.scope`, ['channel']);
-    if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+    if (removed && !Object.hasOwn(grant, 'scope')) return 'missing channel scope';
+    shape(grant.scope, `${field}.scope`, ['channel'], removed ? ['channel'] : []);
+    if (removed && !Object.hasOwn(grant.scope, 'channel')) return 'missing channel scope';
+    if (!validIdentifier(grant.scope.channel)) {
+      if (removed && typeof grant.scope.channel === 'string') return 'invalid channel scope';
+      throw new ProfileError(`${field}.scope.channel`);
+    }
+    if (name !== undefined && grant.scope.channel !== name) {
+      if (removed) return 'different channel scope';
+      throw new ProfileError(`${field}.scope.channel`);
+    }
   } else if (Object.hasOwn(grant, 'scope')) {
+    if (removed) {
+      shape(grant.scope, `${field}.scope`, ['channel']);
+      if (typeof grant.scope.channel === 'string') return 'unexpected channel scope';
+    }
     throw new ProfileError(`${field}.scope`);
   }
 }
@@ -127,6 +146,15 @@ function dashboardGrant(grant, field) {
  * Returns the profile with autoUpgrade defaulted to false.
  */
 export function validateProfile(profile, { name } = {}) {
+  return checkProfile(profile, name);
+}
+
+export function repairDashboardGrants(profile, { name } = {}) {
+  const removed = [];
+  return { profile: checkProfile(profile, name, removed), removed };
+}
+
+function checkProfile(profile, name, removed) {
   shape(profile, 'profile', PROFILE_FIELDS, ['autoUpgrade']);
   if (profile.schemaVersion !== 1) throw new ProfileError('schemaVersion');
   if (profile.kind !== 'component') throw new ProfileError('kind');
@@ -143,14 +171,19 @@ export function validateProfile(profile, { name } = {}) {
   list(profile.network.allowDomains, 'network.allowDomains', validDomain);
 
   if (!Array.isArray(profile.dashboardApi) || profile.dashboardApi.length > MAX_LIST) throw new ProfileError('dashboardApi');
-  profile.dashboardApi.forEach((grant, index) => dashboardGrant(grant, `dashboardApi[${index}]`));
-  const keys = profile.dashboardApi.map(grantKey);
-  if (new Set(keys).size !== keys.length) throw new ProfileError('dashboardApi', 'duplicate_entry');
-  if (profile.dashboardApi.some(grant => grant.action === 'stream.read') &&
-      !profile.dashboardApi.some(grant => STREAM_CARRIERS.includes(grant.action))) {
-    throw new ProfileError('dashboardApi', 'stream_requires_read');
-  }
-
+  const keys = new Set();
+  const retained = [];
+  profile.dashboardApi.forEach((grant, index) => {
+    const reason = dashboardGrant(grant, `dashboardApi[${index}]`, { name: profile.name, removed });
+    const key = grantKey(grant);
+    if (reason || keys.has(key)) {
+      if (!removed) throw new ProfileError('dashboardApi', 'duplicate_entry');
+      removed.push({ index, action: grant.action, reason: reason || 'duplicate grant' });
+      return;
+    }
+    keys.add(key);
+    retained.push(grant);
+  });
   shape(profile.messaging, 'messaging', ['outboundChannels']);
   list(profile.messaging.outboundChannels, 'messaging.outboundChannels', validIdentifier);
   shape(profile.control, 'control', ['allowActions']);
@@ -160,7 +193,7 @@ export function validateProfile(profile, { name } = {}) {
   list(profile.publicWeb.routes, 'publicWeb.routes', value => value === '/' || isNormalizedPath(value));
   shape(profile.hooks, 'hooks', ['approved']);
   list(profile.hooks.approved, 'hooks.approved', validAction);
-  return { ...profile, autoUpgrade: profile.autoUpgrade ?? false };
+  return { ...profile, dashboardApi: retained, autoUpgrade: profile.autoUpgrade ?? false };
 }
 
 /** The profile a component gets before the owner changes anything: off, nothing extra, instance.read, and sending to its own channel. */
@@ -212,43 +245,27 @@ export function requestedGrants(sandbox, name) {
     let grant = { action: raw.action };
     if (known.scoped) {
       const channel = raw.scope === 'own_channel' ? name : raw.scope?.channel;
-      if (!validIdentifier(channel)) continue;
       grant = { action: raw.action, scope: { channel } };
     }
+    try { dashboardGrant(grant, 'sandbox.dashboardApi', { name }); }
+    catch { continue; }
     if (!out.dashboardApi.some(item => grantKey(item) === grantKey(grant))) out.dashboardApi.push(grant);
   }
   return out;
 }
 
-// Grant route table for refused Dashboard API calls: the gateway reports a refusal as "<METHOD> <pathname>" and only
-// only registered reads and group actions map to a grant.
-export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
 export const SANDBOX_GROUP_CONTROL_LIMIT = 4096;
-const GROUP_PAGE = '/api/groups/[^/]+';
-const API_ROUTES = [
-  [/^\/api\/(?:health(?:\/ready)?|instance|instance\/resources)$/, 'instance.read'],
-  [/^\/api\/groups\/counts$/, 'groups.counts'],
-  [new RegExp(`^/api/groups(?:/activity)?$|^${GROUP_PAGE}(?:/runs|/events|/backlog|/usage)?$`), 'groups.read'],
-  [/^\/api\/usage\/(?:summary|series)$/, 'usage.read'],
-  [/^\/api\/schedules(?:\/[^/]+(?:\/history)?)?$/, 'schedules.read'],
-  [/^\/api\/stream$/, 'stream.read'],
-];
-const RESERVED_GROUP_PAGES = new Set(['counts', 'activity']);
 
-/** The Dashboard API action a refused "<METHOD> <pathname>" target maps to, or null when it has no grant. */
+/** The Dashboard API action a refused "<METHOD> <pathname>" maps to, or null when it has no grant. */
 export function dashboardApiRoute(target) {
   const match = /^([A-Z]+) (\/\S*)$/.exec(String(target ?? '').trim());
   if (!match) return null;
-  const pathname = match[2];
+  const [, method, pathname] = match;
   if (pathname.split('/').some(part => part === '.' || part === '..')) return null;
-  if (match[1] === 'POST') return SANDBOX_GROUP_CONTROL_ROUTE.test(pathname) ? 'groups.control' : null;
-  if (match[1] !== 'GET') return null;
-  for (const [pattern, action] of API_ROUTES) {
-    if (!pattern.test(pathname)) continue;
-    if (action === 'groups.read' && RESERVED_GROUP_PAGES.has(pathname.split('/')[3]) && pathname.split('/').length > 4) return null;
-    return action;
-  }
-  return null;
+  const route = componentRoute(method, pathname, { single: true });
+  if (route?.handler === 'groupPart' && ['counts', 'activity'].includes(route.params[0])) return null;
+  // Grantable Origin refusals exist only in single-session mode. For streams, offer the default carrier.
+  return [route?.permission].flat()[0] ?? null;
 }
 
 /**

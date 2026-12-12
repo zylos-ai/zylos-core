@@ -1,5 +1,4 @@
-// Fault-only child: force retryable/unknown receipts and termination that the
-// real receive success/rejection/committed-notice tests cannot deterministically produce.
+// Fault-only child for non-success receipts and termination cases.
 import fs from 'node:fs';
 const mode = process.env.RECEIVE_FIXTURE_MODE;
 if (mode === 'timeout') {

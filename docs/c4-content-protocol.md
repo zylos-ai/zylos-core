@@ -122,7 +122,9 @@ Interaction states retain upstream semantics: open (default), resolved, expired,
 
 ## Host attachments
 
-Register a private copy on the target instance using Dashboard's attachment CLI,
+Agents send ordinary files to Dashboard with `c4-send.js --attach` (next
+paragraphs); registration and blocks remain for placing an image inside a
+structured message. Register a private copy on the target instance using Dashboard's attachment CLI,
 then send its returned ID through the original reply route. Both block and message
 fallbacks should contain the filename and the ID needed for later same-group
 `resolve`. An ID is a reference, never download authorization.
@@ -158,6 +160,42 @@ envelope, including existing history after rollback; stopping production does
 not repair those old readers. When that reader supports invalid-result fallback text, it displays a qualified whole-message `fallbackText` literally with the invalid-content notice/marker, without rendering any blocks or actions. Otherwise it keeps its existing error display. The static component list continues to include
 only renderers shipped by that Core. Attachment rendering belongs to the new
 conversation page.
+
+### Dashboard and `--attach`
+
+Dashboard declares `c4_capabilities.attachments`, so a send with `--attach`
+reaches it as one packet with `attachments` (see "Post-storage stdin delivery").
+`c4-send.js` refuses `--attach` with `INVALID_ARGS` when the text, before or
+after the BeforeSend hook, starts with `[C4-JSON]`, for every channel: the
+`[ATTACHED:]` lines would follow the envelope and invalidate it. The hook sees
+only the text, as for any channel.
+
+After `acceptDelivery` verifies the packet against the row, Dashboard opens each
+`path` again with Core's `openMediaSource` under Core's `mediaSourceRoots`, so
+the same allowed directories and credential rules apply; checks the size against
+`DASHBOARD_MAX_UPLOAD_MB` and that the file's first bytes still give the packet's
+`kind`; and copies it into private storage as an agent attachment. Only after
+every file is copied does one transaction link all copies to the row in
+`chat_attachment_messages`; any failure removes the copies made so far. These
+links are written only here: history reads and GC never link a file to such a
+row, and a row without its links shows each named file as unavailable. A
+repeated delivery of a row that already has its links does nothing. Two
+deliveries of the same row may copy at the same time; the link transaction
+checks again, keeps the batch linked first and removes the other copies.
+
+A failed copy cannot undo the stored row. `send.js` then exits 1 with
+`ATTACHMENT_COPY_FAILED`, naming the file and the cause and telling the agent
+not to resend the text but to send the files again once the cause is fixed. The
+text stays visible without its files. The hook cannot catch a file over
+Dashboard's limit beforehand because it does not see attachments.
+
+Dashboard splits an outbound text row with `splitAttachedLines(content)` from
+the schema module, which returns `{text, files:[{path,name}]}` for the trailing
+`[ATTACHED:]` lines (at most ten), on the server: the history response carries
+the text as the message's `content` and the files by name, never the host path,
+and previews, search and quotes do the same. On Dashboard rows the files are
+the linked copies, in line order; on rows of other channels they are
+unavailable name cards.
 
 ## Host View and conditional forms
 
@@ -250,7 +288,17 @@ Core maps a successful abort to `HOOK_ABORTED` and a missing or stale approval t
 {"version":1,"c4_id":123,"channel":"dashboard","endpoint_id":"conversation_a","session_group":"dashboard:conversation_a","content":"original content"}
 ```
 
-All six fields are required; no extras. c4_id is a positive safe integer or canonical positive decimal string up to SQLite signed 64-bit max. The channel reads the authoritative row by c4_id and verifies id, channel, endpoint_id (string/null), session_group and original content **exactly** before registration. `validateDeliveryPacket(packet,row)` is a pure comparison; no C4 connection, lookup, mutation or question registration. A mismatch in any field returns false. Compare the raw stored content including any known suffix; do not compare a reserialized or projected value. No row means no registration. Existing channels' argv delivery is untouched by this module.
+All six fields are required; the only optional extra is `attachments`, described below. c4_id is a positive safe integer or canonical positive decimal string up to SQLite signed 64-bit max. A channel that runs on the host, such as Dashboard, reads the authoritative row by c4_id and verifies id, channel, endpoint_id (string/null), session_group and original content **exactly** before registration. A sandboxed channel cannot: its sandbox offers no C4 row lookup and does not mount this module. It relies on the packet Core wrote to the stdin of the sender Core started, and may still use c4_id as a key. `validateDeliveryPacket(packet,row)` is a pure comparison; no C4 connection, lookup, mutation or question registration. A mismatch in any field returns false. Compare the raw stored content including any known suffix; do not compare a reserialized or projected value. No row means no registration. Existing channels' argv delivery is untouched by this module.
+
+A channel that declares `c4_capabilities.attachments` (see [component hooks](component-hooks.md#attachment-capability)) receives files sent with `c4-send.js --attach` in the same packet:
+
+```json
+{"version":1,"c4_id":124,"channel":"example","endpoint_id":"peer","session_group":"example:peer","content":"Here is the report.","attachments":[{"kind":"file","path":"/zylos/data/.c4-outbound/<id>/report.pdf","name":"report.pdf"}]}
+```
+
+`attachments` holds 1–10 closed objects `{kind,path,name}` in the order the files were given: `kind` is `image` or `file`; `path` is the normalized absolute path (no empty, `.` or `..` segment) of the file the component can open (the staged copy for a sandboxed component, otherwise the checked host file with links resolved); `name` is the file name of the path the caller passed, never containing `/` (for a link this is the link's name, which can differ from the resolved file's). `content` is the text alone, possibly empty. The stored row is that text, then a line break if the text is not empty, then one `[ATTACHED: <host path as the caller passed it>]` line per attachment in the same order, so the row never shows a staged path and the recipient never sees a host path.
+
+With `attachments` present, `validateDeliveryPacket` compares the row against exactly that shape instead of comparing `content` directly, and also checks each attachment against its `[ATTACHED:]` line: the last path segment of the line equals `name`, and a path inside the staging directory `/zylos/data/.c4-outbound/` must be exactly a copy's path, `/zylos/data/.c4-outbound/<32 lowercase hex>/<name>`. Without `attachments`, the comparison is unchanged. Being a pure comparison, it cannot tell whether an unstaged `path` holds the file the row names, since links were resolved before delivery. A component that publishes the file (turns it into a public URL or route) or registers it to serve later must first open `path` itself and check it against its own allowed locations. A component that only uploads the file to its platform needs no such check.
 
 ## Browser delivery and consumers
 
