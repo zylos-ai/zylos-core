@@ -163,10 +163,10 @@ Setup:
   config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
   attach              Attach to the Claude tmux session
   doctor              Diagnose and repair Zylos installation
-  sandbox             Inspect and reload component sandbox policy
-  settings-request    List, approve or decline instance setting requests
                       --check   Diagnose only, no repair run
                                 (an own .env is still set to 0600)
+  sandbox             Inspect and reload component sandbox policy
+  settings-request    List, approve or decline instance setting requests
   shell               Interactive CLI mode (REPL)
   runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
   runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
