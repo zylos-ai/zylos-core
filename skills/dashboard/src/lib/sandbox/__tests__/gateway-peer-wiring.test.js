@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { toolPath } from '../../../../../comm-bridge/scripts/tool-paths.js';
 import { realPeerSkip } from '../../__tests__/helpers/host-peer-prerequisites.js';
 
 const execute = promisify(childProcess.execFile);
@@ -24,7 +25,7 @@ test('the internal socket uses the real gateway identity check for full access',
   const execWithPm2Fixture = Object.assign((...args) => childProcess.execFile(...args), {
     [promisify.custom]: async (file, args, options) => {
       if (args[0] === '-xpnH') ssExecutables.push(file);
-      if (file !== 'pm2') return execute(file, args, options);
+      if (file !== toolPath('pm2')) return execute(file, args, options);
       assert.deepEqual(args, ['jlist']);
       return { stdout: JSON.stringify([gateway]) };
     },
