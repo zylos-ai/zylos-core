@@ -1,3 +1,4 @@
+import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, readModelWindows, setModelThreshold } from '../lib/model-rotation-thresholds.js';
 /**
  * zylos config - View and update Zylos configuration
@@ -134,8 +135,6 @@ async function getConfig(key) {
     process.exit(1);
   }
 }
-
-import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 
 async function setConfig(key, value) {
   if (toolKeys.includes(key)) validateToolPath(key, value);

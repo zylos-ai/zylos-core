@@ -15,7 +15,7 @@ export function validateToolPath(key, value, uid = process.getuid()) {
     if (stat.uid !== 0 && stat.uid !== uid) throw new Error('invalid owner');
     if (stat.mode & 0o022) throw new Error('group or other writable');
     fs.accessSync(file, fs.constants.X_OK);
-    return file;
+    return value;
   } catch (cause) {
     throw Object.assign(new Error(key + ': ' + cause.message, { cause }), { code: 'CONFIG_VALUE_INVALID' });
   }
@@ -26,7 +26,10 @@ function loadPaths() {
   try {
     config = JSON.parse(fs.readFileSync(path.join(root, '.zylos/config.json'), 'utf8'));
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT') {
+      const failure = Object.assign(new Error('Cannot read Core configuration', { cause: error }), { code: 'CONFIG_UNREADABLE' });
+      return new Map(names.map(name => [name, failure]));
+    }
   }
   const excluded = new Set();
   for (const dir of ['bin', '.claude/skills', 'components']) {
@@ -44,7 +47,6 @@ function loadPaths() {
         paths.set(name, validateToolPath(key, config[key]));
       } catch (error) {
         // Keep config unset usable even when a configured file disappears.
-        console.error(error.message);
         paths.set(name, error);
       }
       continue;
@@ -57,7 +59,7 @@ function loadPaths() {
         const file = fs.realpathSync(path.join(parent, name));
         if (blocked(file) || !fs.statSync(file).isFile()) continue;
         fs.accessSync(file, fs.constants.X_OK);
-        paths.set(name, file);
+        paths.set(name, path.join(dir, name));
         break;
       } catch { /* next PATH entry */ }
     }

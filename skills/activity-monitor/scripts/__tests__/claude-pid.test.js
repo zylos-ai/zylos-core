@@ -1,3 +1,4 @@
+import { toolPath } from '../../../comm-bridge/scripts/tool-paths.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -12,7 +13,7 @@ describe('claude-pid', () => {
       platform: 'darwin',
       shellPid: 222,
       execFileSyncImpl(command, args) {
-        assert.equal(command, 'ps');
+        assert.equal(command, toolPath('ps'));
         assert.deepEqual(args, ['-o', 'ppid=', '-p', '222']);
         return ' 111\n';
       }

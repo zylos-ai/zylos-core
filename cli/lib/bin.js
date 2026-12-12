@@ -107,7 +107,7 @@ export function unlinkBins(binEntries) {
   if (!binEntries || typeof binEntries !== 'object') return;
 
   for (const [name, linkPath] of Object.entries(binEntries)) {
-    if (!/^[a-z0-9][a-z0-9._-]*$/.test(name) || linkPath !== path.join(BIN_DIR, name)) continue;
+    if (typeof linkPath !== 'string' || path.dirname(linkPath) !== BIN_DIR || path.basename(linkPath) !== name) continue;
     try {
       // Only remove if it's actually a symlink (safety check)
       const stat = fs.lstatSync(linkPath);

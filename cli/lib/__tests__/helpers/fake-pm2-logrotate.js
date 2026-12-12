@@ -1,3 +1,4 @@
+import { selectPm2Fixture } from './pm2-path.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,6 +62,7 @@ export function fakePm2(t, { mode = 'success', installPm2 = true } = {}) {
   const childPid = path.join(root, 'child.pid');
   fs.mkdirSync(bin);
   if (installPm2) fs.writeFileSync(path.join(bin, 'pm2'), `#!${process.execPath}\n${SOURCE}`, { mode: 0o755 });
+  selectPm2Fixture(path.join(bin, 'pm2'));
   // The fake directory is the only PM2 on PATH; /usr/bin and /bin supply sleep and sh.
   const env = { HOME: root, ZYLOS_DIR: path.join(root, 'zylos'), TMPDIR: root, PM2_HOME: pm2Home, PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter),
     FAKE_PM2_MODE: mode, FAKE_PM2_LOG: log, FAKE_PM2_CHILD: childPid };

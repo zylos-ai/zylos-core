@@ -1,3 +1,4 @@
+import './helpers/pm2-path.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';

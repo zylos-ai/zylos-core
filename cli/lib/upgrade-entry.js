@@ -2,6 +2,7 @@
 
 // This graph must stay dependency-free until npm has installed the target.
 import fs from 'node:fs';
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -19,16 +20,9 @@ class UpgradeNpmPrefixError extends Error {
 }
 
 export function resolveUpgradeNpmCli() {
-  for (const directory of String(process.env.PATH || '').split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    try {
-      const file = fs.realpathSync(path.join(directory, 'npm'));
-      if (path.basename(file) === 'npm-cli.js' && fs.statSync(file).isFile()) {
-        fs.accessSync(file, fs.constants.R_OK);
-        return file;
-      }
-    } catch {}
-  }
+  // Protected installs invoke Node with the script, not the npm launcher.
+  const file = fs.realpathSync(toolPath('npm'));
+  if (path.basename(file) === 'npm-cli.js') return file;
   throw new Error('trusted npm-cli.js entry is unavailable');
 }
 

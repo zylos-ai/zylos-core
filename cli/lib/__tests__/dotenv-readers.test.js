@@ -59,6 +59,7 @@ for (const deployed of [false, true]) test(`PM2 template reads dotenv from an is
     const skill = path.join(root, '.claude/skills/comm-bridge');
     fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
     fs.mkdirSync(path.join(skill, '.zylos'));
+    fs.copyFileSync(path.join(packageRoot, 'skills/comm-bridge/scripts/tool-paths.js'), path.join(skill, 'scripts/tool-paths.js'));
     fs.copyFileSync(path.join(packageRoot, 'skills/comm-bridge/scripts/core-config-loader.js'), path.join(skill, 'scripts/core-config-loader.js'));
     fs.copyFileSync(path.join(packageRoot, 'skills/comm-bridge/package.json'), path.join(skill, 'package.json'));
     fs.writeFileSync(path.join(skill, '.zylos/core-package.json'), JSON.stringify({ v: 1, packageRoot }));

@@ -20,11 +20,12 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const maintenance = createRequire(import.meta.url)('../upgrade-maintenance.cjs');
 const secret = 'synthetic-dashboard-password-do-not-forward';
 
+import { selectPm2Fixture } from './helpers/pm2-path.js';
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-finalizer-'));
   const code = path.join(root, '.claude/skills/dashboard');
   const data = path.join(root, 'components/dashboard');
-  const bin = path.join(root, 'bin');
+  const bin = path.join(root, 'fixture-bin');
   for (const dir of [path.join(code, 'hooks'), data, bin, path.join(root, 'pm2')]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(code, 'package.json'), '{"type":"module"}');
   for (const item of ['src', 'public', 'node_modules']) fs.symlinkSync(path.join(repo, 'skills/dashboard', item), path.join(code, item), 'dir');
@@ -40,6 +41,7 @@ const args=process.argv.slice(2);
 fs.appendFileSync(path.join(root,'pm2-calls'),JSON.stringify(args)+'\\n');
 if(args[0]==='jlist')console.log(JSON.stringify([{name:'zylos-dashboard',pid:4242,pm2_env:{status:'online',pm_exec_path:path.join(code,'src/index.js'),pm_cwd:code}}]));
 `, { mode: 0o755 });
+  selectPm2Fixture(path.join(bin, 'pm2'));
   for (const item of ['home','pm2-home','tmp']) fs.mkdirSync(path.join(root,item));
   const env = { ...process.env, HOME:path.join(root,'home'), PM2_HOME:path.join(root,'pm2-home'), TMPDIR:path.join(root,'tmp'), ZYLOS_DIR: root, PATH: bin + path.delimiter + process.env.PATH };
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

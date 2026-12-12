@@ -294,6 +294,8 @@ export function syncCoreSkills(newSkillsSrc, backupBase, opts = {}) {
   }
 
   const entries = fs.readdirSync(newSkillsSrc, { withFileTypes: true });
+  // Publish shared modules before any of their consumers.
+  entries.sort((a, b) => Number(b.name === 'comm-bridge') - Number(a.name === 'comm-bridge'));
 
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;

@@ -1,3 +1,4 @@
+import { selectPm2Fixture } from './helpers/pm2-path.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ function fixture(t) {
  for(const key of ['HOME','PM2_HOME','TMPDIR']){process.env[key]=path.join(dir,key.toLowerCase());fs.mkdirSync(process.env[key]);}
  process.env.PATH=bin+path.delimiter+prior.PATH;
  fs.writeFileSync(path.join(bin,'pm2'),`#!${process.execPath}\nimport fs from 'node:fs';import path from 'node:path';const root=process.env.ZYLOS_DIR;const args=process.argv.slice(2);fs.appendFileSync(path.join(root,'pm2-calls'),JSON.stringify(args)+'\\n');if(args[0]==='jlist'){const code=path.join(root,'.claude/skills/dashboard');console.log(JSON.stringify([{name:'zylos-dashboard',pid:${MANAGED_PID},pm2_env:{status:'online',pm_exec_path:path.join(code,'src/index.js'),pm_cwd:code}}]));}`,{mode:0o755});
+ selectPm2Fixture(path.join(bin,'pm2'));
  // A package scope for the fake binaries keeps their syntax unambiguous.
  fs.writeFileSync(path.join(bin,'package.json'),' {"type":"module"}');
  fs.writeFileSync(path.join(bin,'caddy'),`#!${process.execPath}\nprocess.exit(0);`,{mode:0o755});

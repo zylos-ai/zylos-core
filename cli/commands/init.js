@@ -762,6 +762,8 @@ export function syncCoreSkills() {
   const updated = [];
 
   const entries = fs.readdirSync(CORE_SKILLS_SRC, { withFileTypes: true });
+  // Publish shared modules before any of their consumers.
+  entries.sort((a, b) => Number(b.name === 'comm-bridge') - Number(a.name === 'comm-bridge'));
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
 

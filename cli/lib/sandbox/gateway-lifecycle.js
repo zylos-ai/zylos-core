@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -85,8 +86,6 @@ export function acquireSandboxGatewayUse(root) {
 export function sandboxGatewayHealth(root, request = gatewayRequest) {
   return request(root, 'GET', '/admin/health', undefined, { timeoutMs: 500, exited: () => false });
 }
-
-import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 
 const executeTool = (name, ...args) => exec(toolPath(name), ...args);
 

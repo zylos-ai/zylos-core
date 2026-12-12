@@ -1,3 +1,6 @@
+import './helpers/pm2-path.js';
+import { shellTool, toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
+const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,10 +55,10 @@ function fixture(t, { coreEcosystem: core = 'current', componentEcosystem = true
   const deps = {
     execSync(command, opts) {
       record(command, opts);
-      if (command.startsWith('pm2 jlist')) return JSON.stringify([...running].map(name => ({ name })));
+      if (command.startsWith(`${pm2Command} jlist`)) return JSON.stringify([...running].map(name => ({ name })));
       const only = command.match(/--only "([^"]+)"/);
       if (only) running.add(only[1]);
-      const deleted = command.match(/^pm2 delete "([^"]+)"/);
+      const deleted = command.startsWith(pm2Command) && command.slice(pm2Command.length).match(/^ delete "([^"]+)"/);
       if (deleted) running.delete(deleted[1]);
       return '';
     },
@@ -66,18 +69,19 @@ function fixture(t, { coreEcosystem: core = 'current', componentEcosystem = true
   return { skillDir, calls, deps };
 }
 
-const starts = calls => calls.filter(call => /^pm2 start /.test(call.command));
+const starts = calls => calls.filter(call => call.command.startsWith(pm2Command + ' start ') ||
+  call.command.startsWith(toolPath('pm2') + ' start '));
 
 test('zylos add starts every app of a host component from the Core ecosystem', t => {
   const { skillDir, calls, deps } = fixture(t);
   assert.deepEqual(registerService({ name: 'demo', entry: 'service.js', skillDir, type: 'pm2' }, deps), { success: true });
   assert.deepEqual(starts(calls).map(call => call.command), [
-    `pm2 start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`,
-    `pm2 start "${coreEcosystem}" --only "zylos-demo-worker" --update-env 2>/dev/null`,
+    `${pm2Command} start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`,
+    `${pm2Command} start "${coreEcosystem}" --only "zylos-demo-worker" --update-env 2>/dev/null`,
   ]);
   // The identity comes from the generated app definitions, never from the caller's environment.
   assert.ok(starts(calls).every(call => call.component === undefined));
-  assert.ok(calls.some(call => call.command.startsWith('pm2 save')));
+  assert.ok(calls.some(call => call.command.startsWith(`${pm2Command} save`)));
 });
 
 test('zylos add without a Core ecosystem that knows the component passes the identity to PM2 itself', async t => {
@@ -85,13 +89,13 @@ test('zylos add without a Core ecosystem that knows the component passes the ide
     await t.test(`own ecosystem, Core ecosystem ${core ?? 'missing'}`, t => {
       const { skillDir, calls, deps } = fixture(t, { coreEcosystem: core });
       assert.deepEqual(registerService({ name: 'demo', entry: 'service.js', skillDir, type: 'pm2' }, deps), { success: true });
-      assert.deepEqual(starts(calls), [{ command: `pm2 start "${path.join(skillDir, 'ecosystem.config.cjs')}"`, component: 'demo' }]);
+      assert.deepEqual(starts(calls), [{ command: `${pm2Command} start "${path.join(skillDir, 'ecosystem.config.cjs')}"`, component: 'demo' }]);
     });
   }
   await t.test('entry script only', t => {
     const { skillDir, calls, deps } = fixture(t, { coreEcosystem: null, componentEcosystem: false });
     assert.deepEqual(registerService({ name: 'demo', entry: 'service.js', skillDir, type: 'pm2' }, deps), { success: true });
-    assert.deepEqual(starts(calls), [{ command: `pm2 start "${path.join(skillDir, 'service.js')}" --name "zylos-demo"`, component: 'demo' }]);
+    assert.deepEqual(starts(calls), [{ command: `${pm2Command} start "${path.join(skillDir, 'service.js')}" --name "zylos-demo"`, component: 'demo' }]);
   });
 });
 
@@ -99,7 +103,7 @@ test('zylos upgrade restarts a host component service from the Core ecosystem', 
   const { skillDir, calls, deps } = fixture(t);
   const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
   assert.equal(result.status, 'done', result.error);
-  assert.deepEqual(starts(calls).map(call => call.command), [`pm2 start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`]);
+  assert.deepEqual(starts(calls).map(call => call.command), [`${pm2Command} start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`]);
 });
 
 test('zylos upgrade without a Core ecosystem that knows the component passes the identity to PM2 itself', async t => {
@@ -109,7 +113,7 @@ test('zylos upgrade without a Core ecosystem that knows the component passes the
       const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
       assert.equal(result.status, 'done', result.error);
       assert.deepEqual(starts(calls), [{
-        command: `pm2 start "${path.join(skillDir, 'ecosystem.config.cjs')}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo',
+        command: `${pm2Command} start "${path.join(skillDir, 'ecosystem.config.cjs')}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo',
       }]);
     });
   }
@@ -117,12 +121,12 @@ test('zylos upgrade without a Core ecosystem that knows the component passes the
     const { skillDir, calls, deps } = fixture(t, { coreEcosystem: 'legacy-filtered', componentEcosystem: false });
     const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
     assert.equal(result.status, 'done', result.error);
-    assert.deepEqual(starts(calls), [{ command: `pm2 start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo' }]);
+    assert.deepEqual(starts(calls), [{ command: `${pm2Command} start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo' }]);
   });
   await t.test('entry script only', t => {
     const { skillDir, calls, deps } = fixture(t, { coreEcosystem: null, componentEcosystem: false });
     const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
     assert.equal(result.status, 'done', result.error);
-    assert.deepEqual(starts(calls), [{ command: `pm2 start ${path.join(skillDir, 'service.js')} --name zylos-demo`, component: 'demo' }]);
+    assert.deepEqual(starts(calls), [{ command: `${toolPath('pm2')} start ${path.join(skillDir, 'service.js')} --name zylos-demo`, component: 'demo' }]);
   });
 });
