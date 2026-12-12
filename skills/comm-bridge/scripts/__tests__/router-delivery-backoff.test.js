@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { routerFixture } from './helpers/router-fixture.js';
+import { deferred, flush, routerFixture } from './helpers/router-fixture.js';
 
-function setup(t, { mode = 'multi', timeout = false } = {}) {
-  const f = routerFixture(t, { mode, poolSize: 1 });
-  const group = mode === 'single' ? 'origin' : 'a';
-  if (mode === 'multi') f.put('origin');
-  const row = f.add(mode === 'single' ? 'system' : group);
+function setup(t, { timeout = false } = {}) {
+  const f = routerFixture(t, { poolSize: 1 });
+  const group = 'a';
+  f.put('origin');
+  const row = f.add(group);
   const launch = f.deps.session.launch;
   let failing = true;
   f.deps.session.launch = async input => {
@@ -30,7 +30,6 @@ function setup(t, { mode = 'multi', timeout = false } = {}) {
     async start() {
       await f.create().initialize();
       await f.rounds(3);
-      if (mode === 'single') { f.advance(5000); await f.rounds(3); }
     },
     async after(ms) { f.advance(ms); await f.rounds(3); },
   };
@@ -62,55 +61,82 @@ for (const timeout of [false, true]) {
   });
 }
 
-for (const mode of ['multi', 'single']) {
-  test(`${mode} retry delays grow to one hour and delivery resets delay and alert count`, async t => {
-    const f = setup(t, { mode });
-    await f.start();
-    assert.equal(f.launches(), 1);
-    for (const [index, delay] of [60000, 300000, 1500000, 3600000, 3600000].entries()) {
-      await f.after(delay - 1);
-      assert.equal(f.launches(), index + 1);
-      await f.after(1);
-      assert.equal(f.launches(), index + 2);
-      assert.equal(f.alerts().length, 1);
-    }
-    f.setFailing(false);
-    await f.after(3600000);
-    assert.equal(f.row(f.message.id).status, 'delivered');
-    const live = f.scene.get(f.group);
-    f.scene.delete(f.group);
-    await f.after(0);
-    if (mode === 'multi') assert.equal(f.db.releaseSlot(f.group, { runId: live.runId, prior: null }).released, true);
-    const next = f.add(mode === 'single' ? 'system' : f.group);
-    f.setFailing(true);
-    await f.after(0);
-    if (mode === 'single') await f.after(60001);
-    assert.equal(f.launches(), 8, JSON.stringify({ now: f.now(), next: f.row(next.id), events: f.events.slice(-4),
-      live: f.router.state.live.get(f.group), slots: f.db.listSlotOccupancy(), resident: f.router.state.resident }));
-    await f.after(59999);
-    assert.equal(f.launches(), 8);
+test('retry delays grow to one hour and delivery resets delay and alert count', async t => {
+  const f = setup(t);
+  await f.start();
+  assert.equal(f.launches(), 1);
+  for (const [index, delay] of [60000, 300000, 1500000, 3600000, 3600000].entries()) {
+    await f.after(delay - 1);
+    assert.equal(f.launches(), index + 1);
     await f.after(1);
-    assert.equal(f.launches(), 9);
-    assert.deepEqual(f.alerts().map(([, , { failures }]) => failures), [2, 2]);
-  });
-
-  test(`${mode} tries again immediately after runtime health recovers`, async t => {
-    const f = setup(t, { mode });
-    await f.start();
-    for (const delay of [60000, 300000, 1500000]) await f.after(delay);
-    assert.equal(f.launches(), 4);
-    f.health.set('claude', { health: 'auth_failed' });
-    await f.after(1);
-    assert.equal(f.launches(), 4);
-    f.health.set('claude', { health: 'ok' });
-    await f.after(1);
-    assert.equal(f.launches(), 5);
+    assert.equal(f.launches(), index + 2);
     assert.equal(f.alerts().length, 1);
-    await f.after(60000);
-    assert.equal(f.launches(), 6);
-    assert.equal(f.alerts().length, 2);
-  });
-}
+  }
+  f.setFailing(false);
+  await f.after(3600000);
+  assert.equal(f.row(f.message.id).status, 'delivered');
+  const live = f.scene.get(f.group);
+  f.scene.delete(f.group);
+  await f.after(0);
+  assert.equal(f.db.releaseSlot(f.group, { runId: live.runId, prior: null }).released, true);
+  f.add(f.group);
+  f.setFailing(true);
+  await f.after(0);
+  assert.equal(f.launches(), 8);
+  await f.after(59999);
+  assert.equal(f.launches(), 8);
+  await f.after(1);
+  assert.equal(f.launches(), 9);
+  assert.deepEqual(f.alerts().map(([, , { failures }]) => failures), [2, 2]);
+});
+
+test('the group tries again immediately after runtime health recovers', async t => {
+  const f = setup(t);
+  await f.start();
+  for (const delay of [60000, 300000, 1500000]) await f.after(delay);
+  assert.equal(f.launches(), 4);
+  f.health.set('claude', { health: 'auth_failed' });
+  await f.after(1);
+  assert.equal(f.launches(), 4);
+  f.health.set('claude', { health: 'ok' });
+  await f.after(1);
+  assert.equal(f.launches(), 5);
+  assert.equal(f.alerts().length, 1);
+  await f.after(60000);
+  assert.equal(f.launches(), 6);
+  assert.equal(f.alerts().length, 2);
+});
+
+test('an activation claim reaches the delivery health gate when runtime health changes during launch', async t => {
+  const f = setup(t);
+  const launch = f.deps.session.launch;
+  const hold = deferred();
+  f.deps.session.launch = async input => {
+    if (f.launches() === 1) await hold.promise;
+    await launch(input);
+  };
+  let attempts = 0;
+  f.deps.deliverConversation = async row => {
+    attempts++;
+    assert.equal(f.health.get('claude').health, 'auth_failed');
+    f.db.requeueConversation(row.id);
+    return { delivered: false, blocked: true };
+  };
+  await f.start();
+  f.setFailing(false);
+  f.advance(60000);
+  f.router.tick();
+  try {
+    await flush();
+    assert.equal(f.row(f.message.id).status, 'running');
+    f.health.set('claude', { health: 'auth_failed' });
+    f.router.tick();
+  } finally { hold.resolve(); }
+  await f.router.idle();
+  await f.after(0);
+  assert.equal(attempts, 1);
+  assert.equal(f.row(f.message.id).status, 'pending');
+});
 
 test('router restart drops the delay for pending rows and still counts orphan running rows', async t => {
   const f = setup(t);

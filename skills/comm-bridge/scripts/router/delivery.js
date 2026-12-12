@@ -411,17 +411,16 @@ export function createDelivery(deps, configuration = {}) {
       const code = error.code ?? 'ENTER_UNVERIFIED';
       emit('delivery_failed', { reason: code });
       if(code==='CONTROL_NOT_ACTIVE')return {delivered:false,blocked:true,state:state.state};
-      if (type === 'conversation' && !pasteStarted) {
-        const requeued = deps.db.requeueConversation(row.id);
-        return { delivered: false, blocked: true, state: state.state,
-          ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
-      }
       if (isIdentityError(code) || (initial && code === 'TMUX_UNAVAILABLE')) {
         if (type === 'control' && row.target_binding != null && isIdentityError(code)) deps.db.failStaleTargetControl(row.id);
         else if (type === 'control') deps.db.requeueControl(row.id, code);
         else deps.db.requeueConversation(row.id);
       } else if (type === 'control') deps.db.retryOrFailControl(row.id, code, CONTROL_MAX_RETRIES);
-      else {
+      else if (!pasteStarted) {
+        const requeued = deps.db.requeueConversation(row.id);
+        return { delivered: false, blocked: true, state: state.state,
+          ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
+      } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
         if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);

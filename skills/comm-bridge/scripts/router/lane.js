@@ -69,7 +69,6 @@ export function createLane(context, group) {
       return result.delivered;
     }
     if (control) return (await sendControl(control, live)).delivered;
-    if (!context.deliveryBackoff.mayAttempt(group)) return;
     const activation = state.activations.get(group);
     if (activation) {
       // A settled delivery failure must not replay an already-pasted trigger.
@@ -80,6 +79,7 @@ export function createLane(context, group) {
       } finally { state.activations.delete(group); }
       return;
     }
+    if (!context.deliveryBackoff.mayAttempt(group)) return;
     const row = deps.db.getNextPending(conversationFilter);
     if (row && deps.canAttemptDelivery?.(row, 'conversation') !== false && deps.db.claimConversation(row.id, modeOptions)) {
       return deliverConversation(row, live);
@@ -128,15 +128,12 @@ export function createLane(context, group) {
       state.resident.readySince = null;
       state.resident.absentSince ??= now();
       const row = deps.db.getNextPending(conversationFilter);
-      if (row && !context.deliveryBackoff.mayAttempt(group)) return;
       if (!row) {
         const need = deps.db.getOriginNeed(Math.floor(now() / 1000), { sessionMode: state.mode });
         if (need.controls.count === 0 && !need.continuation?.pending) return;
       }
       const delay = Math.min(5 * 2 ** Math.min(state.resident.failures, 4), 60) * 1000;
-      if ((row && context.deliveryBackoff.hasRetry(group)) || now() - state.resident.absentSince >= delay) {
-        await context.activation.begin(group, null);
-      }
+      if (now() - state.resident.absentSince >= delay) await context.activation.begin(group, null);
       return;
     }
     const row = deps.db.getNextPending(conversationFilter);

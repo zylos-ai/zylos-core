@@ -287,6 +287,33 @@ test('lost markDelivered stays final without a second paste', async t => {
   assert(f.calls.some(c => c[0] === 'diagnostic' && c[1] === 'mark_delivered_stale'));
 });
 
+test('stale identities and initial tmux unavailability requeue without a pre-paste delay', async t => {
+  const f = setup(t);
+  const open = f.deps.openTmuxConnection;
+  const resolve = f.deps.resolveSessionTarget;
+  let fault;
+  f.deps.openTmuxConnection = async (...args) => {
+    if (fault === 'TMUX_UNAVAILABLE') throw error(fault);
+    return open(...args);
+  };
+  f.deps.resolveSessionTarget = async (...args) => {
+    if (fault) throw error(fault);
+    return resolve(...args);
+  };
+  const delivery = f.create();
+  for (const code of ['TARGET_GONE', 'GENERATION_CHANGED', 'RUNID_MISMATCH', 'TMUX_UNAVAILABLE']) {
+    const row = f.message();
+    fault = code;
+    const result = await delivery.deliverConversation(row);
+    assert.equal(result.retryBeforePaste, undefined, code);
+    assert.equal(f.row(row.id).status, 'pending', code);
+    assert.equal(f.row(row.id).retry_count, 0, code);
+    fault = undefined;
+    assert.equal(f.store.claimConversation(row.id), true);
+    assert.equal((await delivery.deliverConversation(row)).delivered, true, code);
+  }
+});
+
 test('normal active heartbeat autoacks, recovery and post_restart reach runtime', async t => {
   for (const phase of ['normal', 'recovery', 'post_restart']) await t.test(phase, async t => {
     const f = setup(t); f.state.active_tools = 1; const row = f.control(`Heartbeat check [phase=${phase}] ---- ack via: safe`, { bypass_state: 1 });

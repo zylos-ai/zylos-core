@@ -4,8 +4,7 @@ export function createDeliveryBackoff({ deps, now, diagnostic }) {
   const entries = new Map();
   function refreshHealth() {
     const healthByRuntime = new Map();
-    for (const entry of entries.values()) {
-      if (!entry.failures) continue;
+    for (const [group, entry] of entries) {
       if (!healthByRuntime.has(entry.runtime)) {
         try { healthByRuntime.set(entry.runtime, deps.readRuntimeHealth(entry.runtime)); }
         catch { healthByRuntime.set(entry.runtime, { unreadable: true }); }
@@ -13,12 +12,7 @@ export function createDeliveryBackoff({ deps, now, diagnostic }) {
       const health = healthByRuntime.get(entry.runtime);
       entry.restricted = !health.missing && !health.unreadable && (health.publicHealth ?? health.health) !== 'ok';
       if (entry.restricted) entry.sawRestricted = true;
-      else if (entry.sawRestricted && health.health === 'ok') {
-        // Keep the entry until delivery so Origin still uses this message's
-        // retry schedule instead of the independent resident restart delay.
-        entry.failures = 0;
-        entry.notBefore = 0;
-      }
+      else if (entry.sawRestricted && health.health === 'ok') entries.delete(group);
     }
   }
 
@@ -37,7 +31,6 @@ export function createDeliveryBackoff({ deps, now, diagnostic }) {
   return {
     refreshHealth,
     failed,
-    hasRetry: group => entries.has(group),
     mayAttempt(group) {
       const entry = entries.get(group);
       return !entry || (!entry.restricted && now() >= entry.notBefore);

@@ -293,7 +293,6 @@ export function createActivationManager(context) {
       ...timing,
       ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: options.readyTimeoutMs,
         total_ms: performance.now() - activation.monotonicStartedAt } : {}),
-      attempt: (activation.message?.retry_count ?? 0) + 1,
       run_id: activation.runId, conversation_id: activation.message?.id ?? null,
       session_group: activation.group,
       cause: readyTimeout ? 'ready_timeout' : activation.launchError.cause === 'timeout' ? 'timeout'
@@ -349,12 +348,7 @@ export function createActivationManager(context) {
     releaseSlot(activation);
     const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
       : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };
-    // Origin leaves its queue unclaimed until READY so it can choose the
-    // highest-priority message after startup.
-    const waitingOnOrigin = activation.resident && deps.db.getNextPending({
-      sessionMode: state.mode, ...(state.mode === 'multi' ? { sessionGroups: [group] } : {}),
-    });
-    if (waitingOnOrigin || (activation.message && deps.db.requeueConversation(activation.message.id))) {
+    if (activation.message && deps.db.requeueConversation(activation.message.id)) {
       context.deliveryBackoff.failed(group, activation.launchConfig.runtime, 'could_not_restart', reason);
     }
     state.activations.delete(group);
