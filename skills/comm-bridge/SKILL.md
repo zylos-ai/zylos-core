@@ -33,6 +33,7 @@ Lark        ───┘
 | `c4-fetch.js` | Fetch conversations by id range or time | [c4-fetch](references/c4-fetch.md) |
 | `c4-db.js` | Database module and CLI for querying conversations and checkpoints | [c4-db](references/c4-db.md) |
 | `c4-checkpoint.js` | Inspect conversation coverage checkpoints | [c4-checkpoint](references/c4-checkpoint.md) |
+| `upgrade-request.js` | Request an upgrade for the calling component | [upgrade-request](references/upgrade-request.md) |
 
 ## Sending Messages
 
