@@ -130,11 +130,11 @@ export function createSettingsRequests({ zylosDir, timezone, notify = async () =
       return;
     }
     const saved = await timezone.save({ tz: value }, { expected: from });
-    if (saved.restart_status !== 'known') fail(503, 'SERVICE_DISCOVERY_UNAVAILABLE');
+    if (saved.restart_status !== 'known') return 'RESTART_INCOMPLETE';
     const services = saved.restart_services.map(({ name }) => name);
     if (!services.length) return;
     const restarted = await timezone.restart({ tz: value, confirm: true, services });
-    if (!restarted.ok) fail(502, 'TIMEZONE_RESTART_FAILED');
+    if (!restarted.ok) return 'RESTART_INCOMPLETE';
   }
 
   function decide(id, decision) {
@@ -144,16 +144,18 @@ export function createSettingsRequests({ zylosDir, timezone, notify = async () =
       const found = read(stateFile)[id];
       if (!found) fail(404, 'REQUEST_NOT_FOUND');
       const record = reconcile(found);
+      if (found.status === 'pending' && record.error === 'APPROVAL_INTERRUPTED') return statusView(record);
       if (record.status !== 'pending') fail(409, 'REQUEST_ALREADY_DECIDED');
       if (decision === 'decline') return statusView(finish(record, 'declined'));
       const approved = save({ ...record, approvedAt: timestamp() }, 'approved');
-      let failure;
-      try { await apply(approved); }
+      let warning;
+      try { warning = await apply(approved); }
       catch (error) {
-        if (['CONFIG_VALUE_CHANGED', 'timezone_changed'].includes(error.code)) failure = 'SETTING_CHANGED';
-        else failure = error.status ? error.code : 'SETTING_WRITE_FAILED';
+        const failure = ['CONFIG_VALUE_CHANGED', 'timezone_changed'].includes(error.code) ? 'SETTING_CHANGED'
+          : error.status ? error.code : 'SETTING_WRITE_FAILED';
+        return statusView(finish(approved, 'failed', failure));
       }
-      return statusView(failure ? finish(approved, 'failed', failure) : finish(approved, 'applied'));
+      return statusView(finish(approved, 'applied', warning));
     });
   }
 

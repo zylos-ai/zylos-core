@@ -27,6 +27,9 @@ export async function settingsRequestCommand(args, { zylosDir = ZYLOS_DIR } = {}
   try {
     const result = decision ? await requests.decide(id, command) : await requests.list();
     console.log(JSON.stringify(result, null, 2));
+    if (result.error === 'RESTART_INCOMPLETE') {
+      console.error('The time zone was saved. Restart the scheduler, activity monitor and message dispatcher if they have not picked up the change.');
+    }
     if (result.status === 'failed') process.exitCode = 1;
   } catch (error) {
     console.error(error.code || 'SETTINGS_REQUEST_FAILED');

@@ -841,10 +841,13 @@ are determined by the hosting platform.
   `{requestId,key,value,status,createdAt,decidedAt?,error?}`; for example, poll the ID returned by POST.
   Status is `pending`, `applied`, `declined`, `expired` or `failed`.
   An unknown ID or a request owned by another component returns 404 `REQUEST_NOT_FOUND`.
+  If polling returns 503 `SETTINGS_REQUEST_STORE_UNAVAILABLE` while an approval is in progress, retry after a short delay.
 - The owner decides through their assistant. After an explicit decision, the assistant runs
   `zylos settings-request approve <requestId>` or `zylos settings-request decline <requestId>`.
   `zylos settings-request list` shows pending requests. Approval compares the current setting
   with the value recorded at submission. Time zone changes use the Dashboard service restart workflow.
+  Once the time zone is saved, the request is `applied`. If service discovery or restart does not complete,
+  the response also includes `error: "RESTART_INCOMPLETE"` and the CLI prompts the owner to restart the affected services.
   Public address changes affect generated Dashboard links and preserve the web listener settings.
 
 ### Host component socket

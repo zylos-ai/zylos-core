@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +17,7 @@ const route = '/api/instance/settings/requests';
 const cli = fileURLToPath(new URL('../../../cli/zylos.js', import.meta.url));
 const publicRequest = { key: 'public_url', value: 'HTTPS://Agent.Example.test/', reason: 'Update the published address' };
 
-function fixture(t) {
+function fixture(t, timezoneOptions = {}) {
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-requests-'));
   t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
   const configFile = path.join(zylosDir, '.zylos/config.json');
@@ -43,6 +43,7 @@ function fixture(t) {
   const timezone = createInstanceTimezone({
     zylosDir, zoneinfoDir: null, zoneTabPath: new URL('./fixtures/zone1970.tab', import.meta.url),
     readPm2: () => ({ processes }), restartService: async name => restarted.push(name), log() {},
+    ...timezoneOptions,
   });
   const requests = createSettingsRequests({ zylosDir, timezone, now: () => clock, notify: item => notices.push(item) });
   const handlers = Object.fromEntries(SANDBOX_ROUTES.map(({ handler }) => [handler, () => {}]));
@@ -151,6 +152,56 @@ test('approval fails if a setting changed after submission', async t => {
   assert.equal(parse(fs.readFileSync(f.envFile)).TZ, 'Asia/Shanghai');
   assert.deepEqual(f.restarted, []);
 });
+
+test('the CLI reports a saved time zone when service discovery is unavailable', async t => {
+  const f = fixture(t);
+  f.advance(Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+  const { body: { requestId } } = await f.send('POST', route, { ...publicRequest, key: 'tz', value: 'Asia/Shanghai' });
+  const noPm2Path = path.join(f.zylosDir, 'bin');
+  fs.mkdirSync(noPm2Path);
+  const result = spawnSync(process.execPath, [cli, 'settings-request', 'approve', requestId], {
+    env: { ...process.env, ZYLOS_DIR: f.zylosDir, PATH: noPm2Path, PM2_HOME: path.join(f.zylosDir, 'pm2') },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /The time zone was saved. Restart the scheduler/);
+  const approval = JSON.parse(result.stdout);
+  assert.equal(approval.status, 'applied');
+  assert.equal(approval.error, 'RESTART_INCOMPLETE');
+  assert.equal(parse(fs.readFileSync(f.envFile)).TZ, 'Asia/Shanghai');
+  assert.deepEqual((await f.send('GET', `${route}/${requestId}`)).body, approval);
+});
+
+test('a failed service restart records the saved time zone and warning in the audit log', async t => {
+  const f = fixture(t, { restartService: async name => {
+    if (name === 'scheduler') throw new Error('Restart failed');
+  } });
+  const { body: { requestId } } = await f.send('POST', route, { ...publicRequest, key: 'tz', value: 'Asia/Shanghai' });
+  const result = await f.requests.decide(requestId, 'approve');
+  assert.equal(result.status, 'applied');
+  assert.equal(result.error, 'RESTART_INCOMPLETE');
+  assert.equal(parse(fs.readFileSync(f.envFile)).TZ, 'Asia/Shanghai');
+  const { event, error } = f.audit().at(-1);
+  assert.deepEqual({ event, error }, { event: 'applied', error: 'RESTART_INCOMPLETE' });
+});
+
+for (const operation of ['poll', 'approve']) {
+  test(`an interrupted approval is recovered without writing the setting when components ${operation === 'poll' ? 'poll' : 'retry approval'}`, async t => {
+    const f = fixture(t);
+    const { body: { requestId } } = await f.send('POST', route, publicRequest);
+    const stateFile = path.join(f.zylosDir, 'components/dashboard/settings-requests.json');
+    const state = JSON.parse(fs.readFileSync(stateFile));
+    state[requestId].approvedAt = state[requestId].createdAt;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    const result = operation === 'poll' ? (await f.send('GET', `${route}/${requestId}`)).body
+      : await f.requests.decide(requestId, 'approve');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'APPROVAL_INTERRUPTED');
+    await assert.rejects(f.requests.decide(requestId, 'approve'), { code: 'REQUEST_ALREADY_DECIDED' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.configFile)), f.original);
+    assert.deepEqual(f.audit().map(row => row.event), ['requested', 'failed']);
+  });
+}
 
 test('approval notice asks for an explicit owner decision and falls back if enqueue fails', async () => {
   const record = { component: 'pages', key: 'tz', from: 'UTC', value: 'Asia/Shanghai',
