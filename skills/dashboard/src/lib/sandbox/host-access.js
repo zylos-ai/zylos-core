@@ -52,7 +52,15 @@ export function createHostComponentAccess({ zylosDir, loadCoreModule }) {
     const actions = hostContext(name, grants).actions;
     const full = unrestrictedActions(grants);
     for (const entry of entries) {
-      if (entry.full ? entry.full.some(p => !full.includes(p)) : hostGrantsLost(entry, actions)) entry.res.destroy();
+      if (entry.read) {
+        try {
+          const current = unrestrictedActions(entry.read());
+          if (!entry.full.some(action => !current.includes(action))) continue;
+        } catch { /* The sandbox profile is missing, disabled or invalid. */ }
+        entry.res.destroy();
+      } else if (entry.full ? entry.full.some(p => !full.includes(p)) : hostGrantsLost(entry, actions)) {
+        entry.res.destroy();
+      }
     }
   }
 

@@ -124,6 +124,7 @@ import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runt
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
 
 const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { readComponentProfile } = await loadCoreModule('sandbox/profile.js');
 const { publicAddress } = await loadCoreModule('public-address.js');
 const startedAt = new Date();
 const MEMORY_WRITE_BODY_MAX_BYTES = 2 * 1024 * 1024 + 64 * 1024;
@@ -1867,6 +1868,12 @@ export function createServer() {
   const internalHandlers = sandboxInternalHandlers();
   server.sandboxInternal = createSandboxInternalHandler(internalHandlers, {
     singleSession: explicitSingleSession, main: serveRequest, root: config.zylosDir,
+    readGrants: name => {
+      const profile = readComponentProfile(config.zylosDir, name);
+      if (!profile.enabled) throw new Error('The sandbox profile is disabled');
+      return profile.dashboardApi;
+    },
+    track: hostComponents.track,
   });
   // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
   server.hostComponent = createHostComponentHandler(internalHandlers, {

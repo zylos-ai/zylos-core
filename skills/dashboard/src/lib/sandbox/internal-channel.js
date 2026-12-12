@@ -8,7 +8,7 @@ import { sendJson } from '../http.js';
 import { canonicalGrants } from '../../../public/js/wb/sandbox-profile.js';
 import { fullComponentGrant, unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
 import { attachComponent } from '../component-context.js';
-import { checkHostPeer } from '../host-peer.js';
+import { checkGatewayPeer, checkHostPeer } from '../host-peer.js';
 import { auditAccess } from '../host-audit.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
@@ -183,20 +183,32 @@ async function dispatch(routes, req, res, url, context, { single, admitted = () 
  * says whether the instance is explicitly in single-session mode. It is read only for the literal Origin metrics
  * path, and only `true` enables the metrics view.
  */
-function routeFull(req, res, identity, grant, { main, root, track }, peer) {
-  const { name, dashboardApi, read } = identity;
-  const sandbox = !peer;
+function routeFull(req, res, identity, grant, { main, root, track, sandbox = false }, peer) {
+  const { name, read } = identity;
   auditAccess(root, req, res, { component: name, sandbox, permission: grant.action, ...peer });
   if (peer && !peer.peerMatches) return refuse(res, 'COMPONENT_PEER_MISMATCH', peer.reason);
   let current;
   try { current = read(); } catch { return refuse(res, 'API_NOT_ALLOWED'); }
   if (!main || !fullComponentGrant(req.method, req.url, current)) return refuse(res, 'API_NOT_ALLOWED');
   attachComponent(req, name, current, read);
-  track?.({ component: name, res, full: unrestrictedActions(current) });
+  track?.({ component: name, res, full: unrestrictedActions(current), ...(sandbox && { read }) });
   return main(req, res);
 }
 
-export function createSandboxInternalHandler(handlers, { singleSession = async () => false, main, root, readGrants } = {}) {
+function narrowGrants(saved, forwarded, name) {
+  return canonicalGrants(saved).flatMap(grant => {
+    const sent = forwarded.get(grant.action);
+    if (!sent) return [];
+    if (!grant.scope) return sent.scope ? [] : [grant];
+    const savedChannel = grant.scope.channel;
+    const sentChannel = sent.scope?.channel;
+    if (![name, '*'].includes(savedChannel) || ![name, '*'].includes(sentChannel)) return [];
+    return [sentChannel === name ? { ...grant, scope: { channel: name } } : grant];
+  });
+}
+
+export function createSandboxInternalHandler(handlers, { singleSession = async () => false, main, root,
+  readGrants, track, checkPeer = checkGatewayPeer } = {}) {
   const routes = routeTable(handlers);
   return async (req, res) => {
     const url = prepare(req, res);
@@ -205,15 +217,25 @@ export function createSandboxInternalHandler(handlers, { singleSession = async (
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
     if (encoded) {
       const name = context.component;
-      let dashboardApi;
-      try { dashboardApi = canonicalGrants(JSON.parse(Buffer.from(encoded, 'base64').toString())); }
+      let forwarded;
+      try {
+        const grants = JSON.parse(Buffer.from(encoded, 'base64').toString());
+        if (!Array.isArray(grants)) throw new Error('Invalid forwarded grants');
+        forwarded = new Map(canonicalGrants(grants).map(grant => [grant.action, grant]));
+      }
       catch { return refuse(res, 'SANDBOX_CONTEXT_INVALID'); }
+      const read = () => narrowGrants(readGrants(name), forwarded, name);
+      let dashboardApi;
+      try { dashboardApi = read(); }
+      catch { return refuse(res, 'API_NOT_ALLOWED'); }
       if (req.method === 'GET' && url?.pathname === '/api/host/grants') return sendJson(res, 200, { component: name, dashboardApi });
       const grant = fullComponentGrant(req.method, req.url, dashboardApi);
       if (grant) {
-        const read = () => readGrants ? readGrants(name) : dashboardApi;
-        return routeFull(req, res, { name, dashboardApi, read }, grant, { main, root });
+        const peer = await checkPeer(req.socket);
+        return routeFull(req, res, { name, read }, grant, { main, root, track, sandbox: true }, peer);
       }
+      const allowed = new Set(dashboardApi.map(g => g.action));
+      context.actions = new Set([...context.actions].filter(action => allowed.has(action)));
     }
     await dispatch(routes, req, res, url, context, { single: await singleSessionFor(req, url, singleSession) });
   };

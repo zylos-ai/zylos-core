@@ -44,6 +44,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/host-peer.js', { namedExports: {
     checkHostPeer: async () => ({ peerMatches, peerPid: 42, executable: '/fixture/node',
       reason: peerMatches ? null : 'peer_pid_mismatch' }),
+    checkGatewayPeer: async () => ({ peerMatches, peerPid: 42, executable: '/fixture/node',
+      reason: peerMatches ? null : 'peer_pid_mismatch' }),
   } });
   const { listenHostComponent, listenSandboxInternal } = await import('../src/lib/sandbox/internal-channel.js');
   let currentRunId = 'run-1', restartRequests = [], mode = 'multi';
@@ -494,8 +496,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     });
     const counts = { action: 'groups.counts' }, reads = { action: 'groups.read', scope: { channel: 'telegram' } };
     const admin = (action, data) => gatewayRequest(fixtureRoot, 'POST', '/admin/' + action, data);
-    const apply = async grants => {
+    const save = grants => {
       fs.writeFileSync(path.join(profiles, 'telegram.json'), JSON.stringify(profile(grants)), { mode: 0o600 });
+    };
+    const apply = async grants => {
+      save(grants);
       assert.equal((await admin('reload', { source: 'component:telegram' })).status, 200);
     };
     // openmax's real profile: the metrics grant without group reads.
@@ -597,6 +602,30 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       assert.equal(list.status, 200, JSON.stringify(list.body));
       assert.deepEqual(list.body.items.map(item => item.id).sort(), channel === '*' ? ['foreign', 'own'] : ['own']);
     }
+    const allSchedules = { action: 'schedules.read', scope: { channel: '*' } };
+    const instance = { action: 'instance.read' };
+    const fullHeaders = trusted('instance.read,schedules.read');
+    fullHeaders['X-Zylos-Sandbox-Grants'] = Buffer.from(JSON.stringify([instance, allSchedules])).toString('base64');
+    save([instance]);
+    assert.equal((await internalJson('/api/schedules', fullHeaders)).status, 403);
+    assert.deepEqual((await internalJson('/api/host/grants', fullHeaders)).body.dashboardApi, [instance]);
+    await apply([instance, allSchedules]);
+    peerMatches = false;
+    try {
+      assert.equal((await component('/api/schedules')).status, 403);
+    } finally { peerMatches = true; }
+    assert.equal((await component('/api/schedules')).status, 200);
+    const stream = await open('/api/stream', fullHeaders);
+    streams.push(stream);
+    assert.equal(stream.statusCode, 200);
+    stream.resume();
+    const disconnected = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Dashboard did not close the revoked stream')), 1800);
+      stream.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+    save([instance]);
+    await disconnected;
+    assert.equal((await component('/api/schedules')).status, 403);
     await gateway.close();
     closed = true;
   });

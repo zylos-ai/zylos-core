@@ -793,6 +793,7 @@ A sandboxed component reaches Dashboard only through `sandbox-gateway`, which fo
 | `X-Zylos-Sandbox-Source` | `component:<name>` |
 | `X-Zylos-Sandbox-Channel` | The component's own name; must equal `<name>` when present. |
 | `X-Zylos-Sandbox-Actions` | Comma-separated granted actions, for example `instance.read,groups.counts`. A well-formed action this Dashboard does not know grants nothing. |
+| `X-Zylos-Sandbox-Grants` | Gateway snapshot of action grants and scopes. Dashboard intersects it with the saved, enabled profile. The effective profile grants also drive `/api/host/grants` and full-access stream revalidation. |
 
 The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sandbox-*` header before anything reads it, so such headers there change nothing: the request still needs a session or API key. The internal socket ignores `Authorization` and `Cookie`.
 
@@ -894,11 +895,11 @@ Full requests, including failed peer checks, append one JSON record to `sandbox/
 Streams log start and end. Records omit query strings and include time, component, sandbox flag, method,
 path, permission, status and duration in milliseconds. Rotation at 10 MiB keeps one previous log.
 
-#### Host peer checks for full access
+#### Unix socket peer checks for full access
 
-On the host socket, full-access requests also require a matching local process. Own-channel requests keep their existing checks. The sandbox gateway establishes the component identity separately. A program that can impersonate the component process on this machine can use its grants. A program able to change component code or its launch configuration and restart it remains outside this check.
+Full-access requests require a matching local process. On the host socket the peer is the component. On the internal socket the peer is Core's `sandbox-gateway` PM2 app, which carries an empty `ZYLOS_COMPONENT` value and forwards the sandbox identity. Own-channel requests keep their existing peer-check behavior. A program able to change component code or its launch configuration and restart it remains outside this check.
 
-Dashboard matches the Unix connection to a single holder using Linux `/proc` and `ss -xpnH` (iproute2). The holder must be the one online Node.js process that PM2 runs directly in fork mode with the component's `ZYLOS_COMPONENT`. Dashboard compares kernel start time with PM2's launch time. The generated PM2 template adds `--disable-sigusr1` and keeps a marker in the process title because PM2 rewrites the command line. Dashboard checks the marker, PM2's Node arguments and the process's Node options. It caches successful checks per connection and refreshes PM2 data at most once every five seconds. A change in PID or launch time requires another check.
+Dashboard matches the Unix connection to a single holder using Linux `/proc` and `ss -xpnH` (iproute2). The holder must be a single online Node.js fork-mode PM2 process. Dashboard compares the kernel start time with PM2's launch time and requires `--disable-sigusr1` in PM2's Node arguments. It also checks the current process command line and Node options for inspector flags. PM2 can rewrite the process title, so the title marker is advisory. A missing or mismatched record allows a refresh once per identity every five seconds. Successful peer checks are cached per connection. The sandbox gateway opens a fresh upstream connection for each request.
 
 An unavailable or failed check returns HTTP 403. The audit entry includes the reason and any available peer PID and executable. Common reasons and remedies follow.
 
