@@ -1,6 +1,6 @@
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
@@ -11,6 +11,8 @@ import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../p
 import { parseSkillMd } from '../skill.js';
 import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
+import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
+import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export function reconcilePublicWebRoutes(root, name) {
   return withComponentAdmission(root, name, () => {
@@ -81,6 +83,22 @@ async function restartOnlineComponent(root, name, pm2) {
   });
 }
 
+// Called synchronously inside uninstall's component admission lock. Never start or restart the service here.
+export function resetUninstalledProfile(root, name) {
+  if (!validIdentifier(name)) return false; // Legacy names outside the profile namespace.
+  const file = componentProfilePath(root, name);
+  if (!lstatSync(file, { throwIfNoEntry: false })) return false;
+  for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
+    ensurePrivateDirectorySync(path.join(root, dir));
+  }
+  const { enabled, autoUpgrade } = readComponentProfile(root, name);
+  const profile = { ...defaultProfile(name), enabled, autoUpgrade };
+  const capability = detectConfigLockCapability();
+  if (!capability) throw new Error('Sandbox profile write lock is unavailable');
+  updateConfigWithLock({ configFile: file, lockFile: file + '.lock', update: { set: profile } }, { capability });
+  return true;
+}
+
 export async function updateSandboxProfile(root, name, changes, {
   reload = reloadSandboxGateway,
   ensure = ensureSandboxGateway,
@@ -115,6 +133,8 @@ export async function updateSandboxProfile(root, name, changes, {
       const { skillDir } = installed[name] ?? {};
       defaults = previewComponentProfile(root, name, skillDir || path.join(root, '.claude/skills', name)).profile;
     }
+    // Read-modify-write commands must derive their patch under the same admission lock as the save.
+    if (typeof changes === 'function') changes = changes(existing ?? defaults);
     const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name, checkPublicWeb: true });
     const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
     const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));

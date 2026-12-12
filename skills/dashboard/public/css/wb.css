@@ -2371,12 +2371,16 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-sbx-tier:first-of-type { border-top: 0; padding-top: 0; }
 .cs-sbx-tier-h { margin-bottom: 4px; color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-strong); letter-spacing: .04em; }
 .cs-sbx-api-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0; }
-.cs-sbx-api-row > .cs-check { margin-top: 0; }
+.cs-sbx-api-row > .cs-check { min-height: var(--wb-h); margin-top: 0; }
+.cs-sbx-api .cs-sbx-note { color: var(--c-ink-meta); font-size: var(--fs-small); }
+.cs-sbx-api .cs-sbx-risk { color: var(--c-danger-ink); }
 .cs-sbx-api-row > .cs-sbx-capability { flex: 1 1 100%; margin: 0 0 0 24px; }
 .cs-sbx-capability p { margin: 0; }
 .cs-sbx-capability p + p { margin-top: 2px; }
 .wb-modal .cs-sbx-capability p { font-size: var(--fs-body-sm); line-height: var(--lh-label); }
-.cs-sbx-scope { max-width: 100%; margin-left: auto; white-space: normal; overflow-wrap: anywhere; }
+.cs-sbx-scope { max-width: 100%; margin-left: 24px; }
+.cs-sbx-scope button { padding: 0 8px; }
+.cs-sbx-warn .cs-purge-warn { white-space: pre-line; }
 .cs-sbx-trigger { overflow-wrap: anywhere; }
 .cs-sbx-hot { border-color: var(--c-danger-outline); color: var(--c-danger-ink); }
 .cs-sbx-pick { margin-top: 8px; }

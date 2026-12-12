@@ -32,7 +32,7 @@ const respond = (socket, status) => {
 };
 function streamGrants(profile, grant) {
   if (!Array.isArray(grant?.key)) return [];
-  return [...new Set(Object.values(STREAM_EVENT_PERMISSIONS))].map(key => ({ source: 'dashboardApi', key }))
+  return [...new Set([...Object.values(STREAM_EVENT_PERMISSIONS), 'instance.accounts'])].map(key => ({ source: 'dashboardApi', key }))
     .filter(dependency => allows(profile, dependency));
 }
 
@@ -182,7 +182,8 @@ export async function startSandboxGateway({
   }
 
   async function dashboardOperation(run, req, socket, handler, signal) {
-    const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component, { singleSession });
+    const grants = current(run).profile?.dashboardApi ?? [];
+    const { grant, target, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, run.component, { singleSession, grants });
     const rejection = { action: 'dashboard.api', target };
     if (!grant) {
       if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
@@ -203,12 +204,12 @@ export async function startSandboxGateway({
       const actions = () => [...new Set(check().profile.dashboardApi.filter(grant => !grant.scope ||
         grant.scope.channel === run.component).map(grant => grant.action))].sort();
       await handler({
-        component: run.component, key: grant.key, actions, signal, req, check,
+        component: run.component, key: grant.key, actions, signal, req, check, grants: () => check().profile.dashboardApi,
         ready: sentActions => {
           const state = check();
           if (sentActions.join(',') !== actions().join(',')) return false;
           const op = run.operations.get(socket);
-          op.dependencies = streamGrants(state.profile, grant);
+          op.dependencies = state.profile.dashboardApi.map(({ action, scope }) => ({ source: 'dashboardApi', key: action, scope }));
           op.streaming = true;
           socket.gatewayReady();
           return true;

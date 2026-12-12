@@ -89,6 +89,9 @@ test('uninstall closes the authorized public web listener', { timeout: 15000 }, 
       env, encoding: 'utf8', timeout: 10000,
     });
     assert.equal(JSON.parse(stdout).success, true);
+    const resetProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+    assert.equal(resetProfile.enabled, true);
+    assert.deepEqual(resetProfile.publicWeb, defaultProfile(name).publicWeb);
     assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(caddyfile, 'utf8'), name).blocks.length, 0);
     assert.equal(fs.existsSync(listener), false);
   } finally {

@@ -216,7 +216,12 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   });
   gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   assert.deepEqual(publicTimeouts, [requestTimeout, 0]);
-  assert.equal((await lstat(socketPath)).mode & 0o777, 0o600);
+  const publicDirectory = await lstat(path.dirname(socketPath));
+  const publicSocket = await lstat(socketPath);
+  assert.equal(publicDirectory.uid, process.getuid());
+  assert.equal(publicDirectory.mode & 0o777, 0o700);
+  assert.equal(publicSocket.uid, process.getuid());
+  assert.equal(publicSocket.mode & 0o777, 0o600);
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   t.after(() => agent.destroy());
   const request = (key, requestPath = '/item?q=1') => new Promise((resolve, reject) => {
@@ -432,6 +437,33 @@ test('Dashboard group writes forward only authorized own-channel requests within
   assert.equal(requests.length, 1);
 });
 
+test('full-access memory writes forward exactly 2 MiB + 64 KiB and reject one byte more', { timeout: 10000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  await save({ ...profile, dashboardApi: [{ action: 'memory.write' }] });
+  const forwarded = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    forwarded.push(Buffer.concat(chunks));
+    res.end('{}');
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const put = chunks => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/memory/file?path=state.md',
+    { method: 'PUT', chunks });
+  const body = Buffer.from('{"text":"test"}'.padEnd(2 * 1024 * 1024 + 64 * 1024));
+  assert.equal((await put([body])).status, 200);
+  assert.equal((await put([body, ' '])).status, 413);
+  assert.deepEqual(forwarded, [body]);
+});
+
 test('Dashboard setting requests forward the bounded JSON body only with the request grant', { timeout: 5000 }, async t => {
   const root = await mkdtemp('/tmp/zg-');
   const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
@@ -595,7 +627,8 @@ for (const revoked of ['instance.read', 'groups.counts', 'usage.read']) {
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
-      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-source']);
+      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-grants', 'x-zylos-sandbox-source']);
+    assert.deepEqual(JSON.parse(Buffer.from(headers['x-zylos-sandbox-grants'], 'base64')), grants);
 
     const closed = new Promise(resolve => stream.once('close', resolve));
     const kept = grants.filter(grant => grant.action !== revoked);
@@ -817,7 +850,9 @@ test('host RPC permits eight active jobs and sixteen queued jobs per source', { 
 });
 
 test('sandbox CLI reads status, profiles and denials and applies profile and gateway operations', async t => {
-  const { root, record } = await runFixture(t);
+  const { root, record, profile, save } = await runFixture(t);
+  const grants = [{ action: 'schedules.read', scope: { channel: '*' } }];
+  await save({ ...profile, dashboardApi: grants });
   writeSandboxRun(root, { ...record, bootId: readBootId() });
   const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   t.after(gateway.close);
@@ -835,8 +870,14 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.equal((await run('status')).gateway.status, 200);
   assert.equal((await run('profile', 'test')).enabled, true);
   assert.deepEqual((await run('denied')).entries, []);
-  assert.equal((await run('disable', 'test')).profile.enabled, false);
-  assert.equal((await run('enable', 'test')).profile.enabled, true);
+  for (const [command, ...args] of [['disable', 'test'], ['enable', 'test'], ['auto-upgrade', 'test', 'on'],
+    ['auto-upgrade', 'test', 'off']]) {
+    assert.equal((await run(command, ...args)).status, 200);
+    const saved = await run('profile', 'test');
+    assert.equal(saved.enabled, command !== 'disable');
+    assert.equal(saved.autoUpgrade, args[1] === 'on');
+    assert.deepEqual(saved.dashboardApi, grants, command);
+  }
   assert.equal((await run('reload', 'test')).sources[0].source, 'component:test');
   assert.equal((await run('reload')).status, 200);
   assert.equal((await run('gateway', 'restart')).status, 200);

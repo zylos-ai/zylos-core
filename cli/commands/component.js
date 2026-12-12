@@ -1,4 +1,5 @@
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
+import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
@@ -1638,12 +1639,16 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
 
   const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
   const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
-  const reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled;
+  let reloadPublicWeb = false;
   const remove = () => {
     assertComponentAdmission(ZYLOS_DIR, target);
     const current = loadComponents();
     const comp = current[target];
     if (!comp) return;
+    reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled === true;
+    if (resetUninstalledProfile(ZYLOS_DIR, target)) {
+      steps.push({ action: 'Component profile reset', success: true });
+    }
     // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
     try {
       try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }

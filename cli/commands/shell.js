@@ -11,19 +11,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { listenPrivate } from '../lib/private-socket.js';
 import { bold, dim, cyan } from '../lib/colors.js';
 
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 const C4_RECEIVE = path.join(ZYLOS_DIR, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-receive.js');
 
 export async function shellCommand() {
-  const socketPath = path.join(os.tmpdir(), `zylos-shell-${process.pid}.sock`);
-
   // Clean up stale socket files from previous sessions (e.g. kill -9)
   cleanStaleSockets();
-
-  // Clean up own socket file if it exists
-  try { fs.unlinkSync(socketPath); } catch {}
 
   // Verify c4-receive exists
   if (!fs.existsSync(C4_RECEIVE)) {
@@ -53,17 +49,15 @@ export async function shellCommand() {
     });
   });
 
-  // Set umask before listen to create socket with correct permissions (owner-only)
-  const oldMask = process.umask(0o177);
-  server.listen(socketPath, () => {
-    process.umask(oldMask);
-  });
-
-  server.on('error', (err) => {
-    process.umask(oldMask);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-shell-'));
+  const socketPath = path.join(directory, 'shell.sock');
+  try {
+    await listenPrivate(server, socketPath);
+  } catch (err) {
+    try { fs.rmdirSync(directory); } catch {}
     console.error(`Error: could not start shell server — ${err.message}`);
     process.exit(1);
-  });
+  }
 
   // Cleanup on exit (guard against double invocation)
   let cleaned = false;
@@ -72,6 +66,7 @@ export async function shellCommand() {
     cleaned = true;
     server.close();
     try { fs.unlinkSync(socketPath); } catch {}
+    try { fs.rmdirSync(directory); } catch {}
   }
   process.on('SIGINT', () => { cleanup(); process.exit(0); });
   process.on('SIGTERM', () => { cleanup(); process.exit(0); });

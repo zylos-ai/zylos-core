@@ -520,14 +520,14 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
   const assigned = load();
   assert.equal(assigned.script, process.execPath);
-  assert.match(assigned.args[0], /sandbox\/runner\.js$/);
-  assert.deepEqual(JSON.parse(assigned.args[1]).args, ['/zylos/component/service.js']);
+  assert.equal(assigned.args[0], '--disable-sigusr1');
+  assert.match(assigned.args[1], /sandbox\/runner\.js$/);
   assert.equal(Object.hasOwn(assigned.env, 'ZYLOS_COMPONENT'), false);
-  assert.deepEqual(JSON.parse(assigned.args[1]), {
-    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['/zylos/component/service.js'],
+  assert.deepEqual(JSON.parse(assigned.args[2]), {
+    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['--disable-sigusr1', '/zylos/component/service.js'],
   });
   fs.writeFileSync(file, '{"enabled":false}');
-  assert.match(load().args[0], /sandbox\/runner\.js$/);
+  assert.match(load().args[1], /sandbox\/runner\.js$/);
   fs.writeFileSync(file, JSON.stringify({ ...profile, enabled: false }));
   assert.equal(load().script, 'legacy.js');
 });

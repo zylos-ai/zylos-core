@@ -37,7 +37,12 @@ export class Store {
     const dir = path.dirname(dbPath);
     if (!readonly && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-    this.db = new Database(dbPath, { readonly, fileMustExist: readonly });
+    const mask = readonly ? undefined : process.umask(0o177);
+    try {
+      this.db = new Database(dbPath, { readonly, fileMustExist: readonly });
+    } finally {
+      if (!readonly) process.umask(mask);
+    }
     try {
       // Empty databases can enable pointer maps without rewriting existing data.
       if (!readonly && this.db.pragma('page_count', { simple: true }) === 0) {

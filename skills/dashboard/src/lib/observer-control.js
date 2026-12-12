@@ -133,12 +133,10 @@ export class ObserverControlServer {
             if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, error: error.code || 'control_failed' })}\n`);
           });
         });
-        await new Promise((resolve, reject) => {
-          this.server.once('error', reject);
-          this.server.listen(this.socketPath, resolve);
-        });
+        const { loadCoreModule } = await import('./core-modules.js');
+        const { listenPrivate } = await loadCoreModule('private-socket.js');
+        await listenPrivate(this.server, this.socketPath);
         this._socketPublished = true;
-        await fs.promises.chmod(this.socketPath, 0o600);
       } catch (error) {
         try { this.server?.close(); } catch {}
         this.server = null;
