@@ -1,10 +1,11 @@
-import { API_KEY_PERMISSIONS } from './api-key-permissions.js';
+import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const GROUP = '[^/]+';
 export const STREAM_CARRIERS = Object.freeze(['instance.read', 'groups.counts']);
 export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin', action: 'groups.counts' });
 export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
+export const SETTINGS_REQUEST_BODY_LIMIT = 4096;
 
 /**
  * Which permission a custom key needs for each request: [methods, path pattern, permission]. HEAD and OPTIONS are
@@ -14,6 +15,8 @@ export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(r
  */
 export const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/instance$/, 'instance.read', 'instance'],
+  [['POST'], /^\/api\/instance\/settings\/requests$/, 'instance.settings.request', 'settingsRequestCreate'],
+  [['GET'], /^\/api\/instance\/settings\/requests\/([^/]+)$/, 'instance.settings.request', 'settingsRequestStatus'],
   [['GET'], /^\/api\/instance\/resources$/, 'instance.read', 'resources'],
   [['GET'], /^\/api\/instance\/(?:runtime-options|core-update|avatar)$/, 'instance.read'],
   [['GET'], /^\/api\/health$/, 'instance.read', 'health'],
@@ -60,7 +63,7 @@ export const ROUTE_PERMISSIONS = [
 
 for (const [, , required] of ROUTE_PERMISSIONS) {
   for (const permission of [required].flat()) {
-    if (!API_KEY_PERMISSIONS.includes(permission)) throw new Error(`Unknown API key permission in route table: ${permission}`);
+    if (!Object.hasOwn(DASHBOARD_PERMISSIONS, permission)) throw new Error(`Unknown Dashboard permission in route table: ${permission}`);
   }
 }
 
@@ -74,7 +77,9 @@ export function routePermission(method, pathname, searchParams = null) {
   const lookup = READ_METHODS.has(method) ? 'GET' : method;
   if (pathname === '/api/stream' && lookup === 'GET' && searchParams?.has('chat')) return 'conversations.read';
   for (const [methods, pattern, permission] of ROUTE_PERMISSIONS) {
-    if (methods.includes(lookup) && pattern.test(pathname)) return permission;
+    if (methods.includes(lookup) && pattern.test(pathname)) {
+      return DASHBOARD_PERMISSIONS[permission]?.componentOnly ? null : permission;
+    }
   }
   return null;
 }

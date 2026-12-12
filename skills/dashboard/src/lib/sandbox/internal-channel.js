@@ -68,9 +68,14 @@ export const SANDBOX_ROUTES = Object.freeze([
  */
 export function sandboxInstanceView(payload) {
   const agent = payload?.agent ?? {};
+  const address = payload?.public_address;
   return {
     agent: { name: agent.name ?? null, color: agent.color ?? null, avatar_version: agent.avatar_version ?? null },
     tz: payload?.tz ?? null,
+    public_address: {
+      public_url: address?.public_url ?? null,
+      listen: { domain: address?.listen?.domain ?? null, protocol: address?.listen?.protocol ?? null, port: address?.listen?.port ?? null },
+    },
     session_mode: { sessionMode: payload?.session_mode?.sessionMode ?? null },
     default_runtime: payload?.default_runtime ?? null,
     defaults: payload?.defaults ?? null,

@@ -201,9 +201,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   };
   const names = events => [...new Set(events.map(event => event.name))].sort();
   const assertInstanceView = data => {
-    assert.deepEqual(Object.keys(data).sort(), ['agent', 'default_runtime', 'defaults', 'resources', 'runtimeHealth',
+    assert.deepEqual(Object.keys(data).sort(), ['agent', 'default_runtime', 'defaults', 'public_address', 'resources', 'runtimeHealth',
       'services', 'session_mode', 'tz', 'versions']);
     assert.deepEqual(Object.keys(data.agent).sort(), ['avatar_version', 'color', 'name']);
+    assert.deepEqual(Object.keys(data.public_address).sort(), ['listen', 'public_url']);
+    assert.deepEqual(Object.keys(data.public_address.listen).sort(), ['domain', 'port', 'protocol']);
     assert.deepEqual(Object.keys(data.session_mode), ['sessionMode']);
   };
 
