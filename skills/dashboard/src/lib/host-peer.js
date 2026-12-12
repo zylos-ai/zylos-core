@@ -3,9 +3,14 @@ import { readFile, readlink } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { promisify } from 'node:util';
 import { processStartTime } from './sandbox/files.js';
+import { peerPlatform } from './peer-platform.js';
 
 const execute = promisify(execFile);
 const runTool = async (file, args, timeout) => {
+  if (file === 'ss') {
+    file = peerPlatform().ss;
+    if (!file) throw new Error('ss is unavailable');
+  }
   const { stdout } = await execute(file, args, { timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 });
   return stdout;
 };

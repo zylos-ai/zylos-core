@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Dashboard API key CLI (#1932)**. On Linux with system `ss`, Core refuses component calls to `api-key.js generate`, `set-scope` and `rotate`. Components use owner-granted Dashboard socket permissions. macOS and Linux without system `ss` keep attributed CLI access, and the owner receives a notice on each successful mutation. Full socket access is unavailable on those hosts. The component drawer explains why and `/api/host/grants` reports the current connection's peer check. Successful local CLI mutations without a component identity also notify the owner with the command and key name. Upgrade OpenMax to **[minimum version pending OpenMax #397 release]** before upgrading Core. Older OpenMax versions use the CLI to initialize or rotate their metrics key.
+
 ## [1.1.0] - 2026-12-14
 
 First stable 1.1.0 release. It contains everything from 1.1.0-beta.1 through 1.1.0-beta.6, plus
