@@ -45,9 +45,15 @@ const REPEATED_FAILURE_TEMPLATES = {
     zh: '{runtime} 暂时无法处理消息，最早一条待处理消息从 {oldestAt} 起排队。恢复后会继续投递。请检查 {runtime} 的状态。',
     en: '{runtime} cannot process messages right now. The oldest message has been queued since {oldestAt}. Delivery will resume after recovery. Please check the status of {runtime}.',
   },
-  origin_auth_blocked: {
-    zh: '{runtime} 登录失效，Origin 从 {oldestAt} 起有消息还没处理。系统在自动重试，登录恢复后会接着处理；如果一直不恢复，请检查 {runtime} 的登录。',
-    en: '{runtime} sign-in has failed, and Origin has had unprocessed messages since {oldestAt}. The system keeps retrying and will continue once sign-in is restored. If it does not recover, check the {runtime} login.',
+  runtime_backlog_auth_failed: {
+    zh: '{runtime} 登录失效，最早一条待处理消息从 {oldestAt} 起排队。请重新登录 {runtime}，恢复后会继续投递。',
+    en: '{runtime} sign-in has failed. The oldest message has been queued since {oldestAt}. Sign in to {runtime} again to resume delivery.',
+  },
+};
+const QUEUED_NOTICE = {
+  queued: {
+    zh: '消息已收到，正在排队，恢复后会自动处理，不需要重发。',
+    en: 'Your message was received and is queued. It will be processed automatically after recovery. You do not need to resend it.',
   },
 };
 const SUFFIXES = {
@@ -117,6 +123,7 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
   // Codes and times come from structured, trusted classification. Free-form
   // Health reason text is never used as content or interpreted as a template ID.
   return renderNotice(locale => {
+    if (context === 'queued') return `[${brand}] ${QUEUED_NOTICE.queued[locale]}`;
     if (mode === 'repeated_failure') {
       const render = (id, values) => {
         const override = config.templates?.repeated_failure?.[id]?.[locale];
@@ -156,4 +163,4 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
   }, { language });
 }
 
-export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];
+export const STATUS_NOTICE_TRANSLATIONS = [DEFAULTS, CAPACITY_TEMPLATES, REPEATED_FAILURE_TEMPLATES, QUEUED_NOTICE, SUFFIXES, FAILURE_REASONS, NOTICE_TEMPLATES];

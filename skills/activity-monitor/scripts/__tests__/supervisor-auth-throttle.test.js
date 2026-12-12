@@ -46,3 +46,28 @@ test('pending auth demand retries no more than once per minute per runtime, incl
   assert.equal(f.supervisor.health.store('claude').read().health, 'auth_failed');
 });
 
+test('inbound auth checks coalesce in flight and share the background interval, while completed sign-in bypasses it', async t => {
+  let resolveCheck;
+  const held = new Promise(resolve => { resolveCheck = resolve; });
+  let calls = 0;
+  const f = fixture(t, () => ++calls === 1 ? held : { status: 'failure' });
+  t.after(() => resolveCheck({ status: 'failure' }));
+  const route = () => f.supervisor.router.route({ version: 2, type: 'route', requestId: 'incoming',
+    channel: 'telegram', endpoint: 'message', componentName: 'telegram', sessionGroup: 'chat:pending',
+    noReply: false, receivedAt: f.state.now });
+  assert.deepEqual((await Promise.all([route(), route(), route()])).map(result => result.decision),
+    ['pending', 'pending', 'pending']);
+  assert.equal(calls, 1);
+  resolveCheck({ status: 'failure' });
+  await new Promise(resolve => setImmediate(resolve));
+  f.state.now += AUTH_DEMAND_RETRY_MS - 1;
+  await route();
+  assert.equal(calls, 1);
+  f.state.now++;
+  await route();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  await f.supervisor.router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'login', runtime: 'claude' });
+  assert.equal(calls, 3);
+});
+
