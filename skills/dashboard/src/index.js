@@ -75,6 +75,8 @@ import { ObserverService } from './lib/observer-service.js';
 import { HistoryService } from './lib/history/history-service.js';
 import { rejectObserverUpgrade } from './lib/observer-websocket.js';
 import { shutdownDashboardTransports } from './lib/dashboard-shutdown.js';
+import { ThreadpoolWake } from './lib/threadpool-wake.js';
+import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
 import { avatarFileInfo, handleInstanceAvatar } from './lib/instance-avatar.js';
 import { agentColor } from '../public/js/agent-color.js';
@@ -228,6 +230,7 @@ const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, 
 const eventLoopMonitor = new EventLoopMonitor({
   blockWarnMs: config.observability?.event_loop_warn_ms
 }).start();
+const threadpoolWatchdog = new ThreadpoolWatchdog({ dataDir: config.dataDir });
 
 // Core log import owns activity history. Retain old spool files untouched;
 // they are not replayed into the new source or automatically deleted.
@@ -1075,6 +1078,7 @@ async function handleApi(req, res, pathname, url, history) {
         startedAt: startedAt.toISOString(),
         uptimeSeconds: Math.round(process.uptime()),
         event_loop: eventLoopMonitor.snapshot(),
+        threadpool: threadpoolWatchdog.snapshot(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
@@ -1955,6 +1959,7 @@ if (isMain && process.argv.includes('--smoke')) {
   let retentionTimer = null;
   let retentionRun = null;
   const retentionAbort = new AbortController();
+  const threadpoolWake = new ThreadpoolWake({ dataDir: config.dataDir });
 
   publishHealthProcess(config.dataDir);
   let internalServer = null;
@@ -1972,6 +1977,8 @@ if (isMain && process.argv.includes('--smoke')) {
     process.stderr.write(`[sandbox] host component channel unavailable: ${error.code || 'listen_failed'}\n`);
   });
   server.listen(config.port, config.host, () => {
+    threadpoolWake.start();
+    threadpoolWatchdog.start(shutdownDashboard);
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
     setTimeout(() => {
@@ -2013,49 +2020,51 @@ if (isMain && process.argv.includes('--smoke')) {
 
   let shuttingDown = false;
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.on(signal, async () => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      const shutdownDeadline = performance.now() + 10_000;
-      pm2Collector.stop();
-      systemCollector.stop();
-      for (const { instance } of usageCollectors) instance.stop();
-      stateEngine.stopSnapshotTimer();
-      await coreState.stop();
-      if (retentionTimer) clearInterval(retentionTimer);
-      retentionAbort.abort();
-      await retentionRun;
-      fleetPoller.stop();
-      sse.closeAll();
-      await internalReady;
-      internalServer?.closeAllConnections();
-      internalServer?.close();
-      await hostReady;
-      hostServer?.closeAllConnections();
-      hostServer?.close();
-      workbenchReads.close();
-      let exitCode = 0;
-      const shutdown = await shutdownDashboardTransports({
-        server, observerService, observerControl,
-        deadline: shutdownDeadline,
-      });
-      if (shutdown.http.error || shutdown.http.timedOut) {
-        exitCode = 1;
-        process.stderr.write(`[dashboard] HTTP drain ${shutdown.http.timedOut ? 'timed out' : 'failed'} during shutdown\n`);
-      }
-      if (shutdown.observer.error || shutdown.observer.timedOut) {
-        exitCode = 1;
-        const code = shutdown.observer.error?.code ||
-          (shutdown.observer.timedOut ? 'observer_shutdown_timeout' : 'observer_shutdown_failed');
-        process.stderr.write(`[observer] shutdown failed: ${code}\n`);
-      }
-      await coreLogImporter.stop();
-      await server.closeAttachments();
-      eventLoopMonitor.stop();
-      c4Reader.close();
-      store.close();
-      process.exit(exitCode);
+    process.on(signal, () => shutdownDashboard());
+  }
+  async function shutdownDashboard(exitCode = 0) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const shutdownDeadline = performance.now() + 10_000;
+    threadpoolWake.stop();
+    threadpoolWatchdog.stop();
+    pm2Collector.stop();
+    systemCollector.stop();
+    for (const { instance } of usageCollectors) instance.stop();
+    stateEngine.stopSnapshotTimer();
+    await coreState.stop();
+    if (retentionTimer) clearInterval(retentionTimer);
+    retentionAbort.abort();
+    await retentionRun;
+    fleetPoller.stop();
+    sse.closeAll();
+    await internalReady;
+    internalServer?.closeAllConnections();
+    internalServer?.close();
+    await hostReady;
+    hostServer?.closeAllConnections();
+    hostServer?.close();
+    workbenchReads.close();
+    const shutdown = await shutdownDashboardTransports({
+      server, observerService, observerControl,
+      deadline: shutdownDeadline,
     });
+    if (shutdown.http.error || shutdown.http.timedOut) {
+      exitCode = 1;
+      process.stderr.write(`[dashboard] HTTP drain ${shutdown.http.timedOut ? 'timed out' : 'failed'} during shutdown\n`);
+    }
+    if (shutdown.observer.error || shutdown.observer.timedOut) {
+      exitCode = 1;
+      const code = shutdown.observer.error?.code ||
+        (shutdown.observer.timedOut ? 'observer_shutdown_timeout' : 'observer_shutdown_failed');
+      process.stderr.write(`[observer] shutdown failed: ${code}\n`);
+    }
+    await coreLogImporter.stop();
+    await server.closeAttachments();
+    eventLoopMonitor.stop();
+    c4Reader.close();
+    store.close();
+    process.exit(exitCode);
   }
 }
 import { componentContext, refreshComponent } from './lib/component-context.js';
