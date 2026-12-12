@@ -70,7 +70,8 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     args.push('--bind', localDirectory(data, 'sandbox-home'), '/home/component');
   } else {
-    args.push('--tmpfs', '/home/component');
+    args.push('--tmpfs', '/home/component',
+      '--ro-bind', fileURLToPath(new URL('./README-TEMPORARY', import.meta.url)), '/home/component/README-TEMPORARY');
   }
   for (const [flag, mounts] of [
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],

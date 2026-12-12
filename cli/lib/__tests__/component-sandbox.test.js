@@ -192,6 +192,33 @@ test('a saved profile with a protected mount blocks startup and remains on disk'
   assert.equal(fs.readFileSync(file, 'utf8'), contents);
 });
 
+test('only temporary component homes get a notice for services and hooks', t => {
+  const root = fs.realpathSync(fixture(t));
+  for (const dir of ['.claude/skills/sample', 'components/sample']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const home = '/home/component';
+  const notice = home + '/README-TEMPORARY';
+  for (const hook of [false, true]) {
+    profile.mount.persistentHome = false;
+    const temporary = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const index = temporary.indexOf(notice);
+    assert.ok(index >= 4);
+    assert.deepEqual(temporary.slice(index - 4, index - 1), ['--tmpfs', home, '--ro-bind']);
+    const text = fs.readFileSync(temporary[index - 1], 'utf8');
+    assert.match(text, /discarded when the sandbox exits/);
+    assert.ok(text.includes('$ZYLOS_DIR/components/'));
+    assert.match(text, /persistentHome/);
+
+    profile.mount.persistentHome = true;
+    const persistent = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
+    const target = persistent.lastIndexOf(home);
+    assert.deepEqual(persistent.slice(target - 2, target), ['--bind', path.join(root, 'components/sample/sandbox-home')]);
+    assert.ok(!persistent.includes(notice));
+  }
+});
+
 test('ordinary runtime checks component mount boundaries', t => {
   const root = fs.realpathSync(fixture(t));
   const code = path.join(root, '.claude/skills/sample');
@@ -336,6 +363,12 @@ test('a running PM2 service exits through both runners and releases its record',
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
     import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    const end = process.argv.indexOf('--');
+    assert.deepEqual(process.argv.slice(end - 8, end), [
+      '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
+      '--remount-ro', '/',
+    ]);
     fs.writeFileSync(3, JSON.stringify({ 'child-pid': process.pid }));
     fs.closeSync(3);
     for (const fd of [5, 7]) fs.readFileSync(fd);
