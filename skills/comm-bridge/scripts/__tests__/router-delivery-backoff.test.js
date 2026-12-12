@@ -61,6 +61,30 @@ for (const timeout of [false, true]) {
   });
 }
 
+test('a held slot does not bypass the retry delay after a failed launch', async t => {
+  const f = setup(t);
+  const runId = 'previous-run';
+  assert.equal(f.db.takeSlot(f.group, { runId, k: 1 }).taken, true);
+  f.db.recordRunEnd(f.group, { runId, reason: 'unexpected' });
+  const [held] = f.db.listSlotOccupancy();
+  assert.equal(held.state, 'held');
+  assert.ok(held.heldUntil * 1000 > f.now() + 60000);
+
+  await f.start();
+  assert.equal(f.launches(), 1);
+  assert.deepEqual(f.db.listSlotOccupancy(), [held]);
+  const pending = f.row(f.message.id);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.retry_count, 0);
+
+  await f.after(0);
+  assert.equal(f.launches(), 1, 'a later tick during backoff must not take the held slot');
+  await f.after(59999);
+  assert.equal(f.launches(), 1);
+  await f.after(1);
+  assert.equal(f.launches(), 2);
+});
+
 test('retry delays grow to one hour and delivery resets delay and alert count', async t => {
   const f = setup(t);
   await f.start();
