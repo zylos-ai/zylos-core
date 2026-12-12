@@ -36,13 +36,15 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
   }
   const normalize = text => text.trim().toLowerCase().replaceAll('_', ' ').replace(/\s+/g, ' ');
   function renderOptions(query) {
-    const groups = new Map();
+    const countryGroups = new Map(), partialGroups = new Map();
     choices = [];
     setActive(-1);
     for (const { tz, countries, search_terms = [] } of options) {
-      const matches = normalize(tz).includes(query) || countries.some(code => code.toLowerCase() === query)
+      const countryMatch = countries.some(code => code.toLowerCase() === query);
+      const matches = countryMatch || normalize(tz).includes(query)
         || search_terms.some(term => normalize(term).includes(query));
       if (!matches) continue;
+      const groups = countryMatch ? countryGroups : partialGroups;
       const region = tz.includes('/') ? tz.split('/')[0] : 'UTC';
       if (!groups.has(region)) {
         const group = element(document, 'div');
@@ -65,7 +67,9 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
     }
     const empty = element(document, 'p', t('wb.settings.timezone.noMatches'), 'wb-note');
     empty.setAttribute('role', 'status');
-    popup.replaceChildren(...(groups.size ? groups.values() : [empty]));
+    const groups = [...countryGroups.values(), ...partialGroups.values()];
+    popup.replaceChildren(...(groups.length ? groups : [empty]));
+    choices = Array.from(popup.querySelectorAll('[role="option"]'));
     popup.scrollTop = 0;
   }
   function positionOptions() {
