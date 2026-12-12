@@ -19,9 +19,21 @@ that it identifies an installed host component.
 node /zylos/.claude/skills/comm-bridge/scripts/upgrade-request.js
 ```
 
-The gateway identifies the calling component. Both environments require
-the owner to enable `autoUpgrade` in the component's sandbox profile.
-The default is off.
+The gateway identifies the calling component.
+
+## Enabling requests
+
+Automatic upgrades are off by default for both host and sandboxed components.
+Core returns `AUTO_UPGRADE_DISABLED` until the owner enables `autoUpgrade` in
+the component's sandbox profile.
+
+- In the Dashboard, open **Components & skills**, select the component, then
+  turn on **Upgrade automatically** under **Sandbox profile** and click **Save**.
+- On the host, run `zylos sandbox auto-upgrade <name> on`. Use `off` to disable
+  automatic upgrades again.
+
+For a host component without a sandbox profile, either method creates a profile
+with the sandbox disabled so the component continues running on the host.
 
 ## Output and exit status
 
