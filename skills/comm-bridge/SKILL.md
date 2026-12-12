@@ -95,7 +95,8 @@ Core trims whitespace, labels the notice with the source component and uses
 the owner's configured alert target. The host resolves the injected
 `ZYLOS_COMPONENT`. The sandbox gateway identifies the caller from its socket.
 Success exits 0 silently. Failure exits 1 with `INVALID_ARGS` (including empty,
-NUL or structured input), `COMPONENT_IDENTITY_INVALID` (host identity), or
+NUL or structured input), `COMPONENT_IDENTITY_REQUIRED` (missing host identity),
+`COMPONENT_IDENTITY_INVALID` (invalid host identity), or
 `OWNER_NOTICE_SEND_FAILED` (gateway or delivery failure) on stderr.
 
 ## Short Replies to Owner Alerts

@@ -74,7 +74,10 @@ test('host identifies undeclared components even with a broken profile and repor
 
 test('missing or invalid host identity cannot send', t => {
   const { run, calls } = fixture(t);
-  for (const ZYLOS_COMPONENT of [undefined, 'unknown', '../sample']) {
+  for (const ZYLOS_COMPONENT of [undefined, '']) {
+    assert.equal(run('host', 'notice', { ZYLOS_COMPONENT }), 'COMPONENT_IDENTITY_REQUIRED');
+  }
+  for (const ZYLOS_COMPONENT of ['unknown', '../sample']) {
     assert.equal(run('host', 'notice', { ZYLOS_COMPONENT }), 'COMPONENT_IDENTITY_INVALID');
   }
   assert.deepEqual(calls(), []);
