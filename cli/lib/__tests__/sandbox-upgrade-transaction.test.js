@@ -222,8 +222,18 @@ test('successful hook and probe hold admissions until ready, then launch the per
     return { closed: Promise.resolve({ code: 0 }) };
   };
   f.deps.probe = async () => { assert.equal(read(f.live, 'version'), 'new'); };
-  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), { opId: f.options.opId, status: 'upgraded' });
-  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'start']);
+  f.deps.reconcile = (root, name) => {
+    assert.equal(root, f.root);
+    assert.equal(name, f.name);
+    assert.equal(read(f.live, 'version'), 'new');
+    assertComponentAdmission(root, name);
+    f.events.push('reconcile');
+    return { success: true, action: 'removed' };
+  };
+  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), {
+    opId: f.options.opId, status: 'upgraded', caddy: { success: true, action: 'removed' },
+  });
+  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'reconcile', 'start']);
   assert.equal(fs.existsSync(f.marker), false);
 });
 

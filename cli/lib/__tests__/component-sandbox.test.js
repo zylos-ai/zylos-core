@@ -325,17 +325,29 @@ test('the detached runner serializes only supported options', async t => {
 
 test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
   const root = fixture(t);
-  const component = path.join(root, '.claude/skills/sample');
+  const component = path.join(root, 'registered/sample');
   const profiles = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(component, { recursive: true });
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, 'components/sample'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.zylos'));
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: component } }));
+  fs.writeFileSync(path.join(component, 'SKILL.md'),
+    '---\nname: sample\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
   const { profile } = previewComponentProfile(root, 'sample', component);
-  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const publicWeb = { enabled: true, routes: ['/sample'] };
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true, publicWeb }), { mode: 0o600 });
 
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
     import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    const mountedAt = process.argv.indexOf('/zylos/component');
+    assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
+    const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
+    assert.notEqual(ingress, -1);
+    assert.equal(process.argv[ingress + 1], '18081');
+    assert.equal(fs.fstatSync(8).isSocket(), true);
     fs.writeFileSync(3, JSON.stringify({ 'child-pid': process.pid }));
     fs.closeSync(3);
     for (const fd of [5, 7]) fs.readFileSync(fd);

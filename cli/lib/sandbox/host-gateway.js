@@ -7,7 +7,7 @@ import { openDeniedStore } from './denied-store.js';
 import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
 import { ingressSocketName, readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { publicWebSocket } from '../caddy.js';
-import { forwardPublicWeb } from './public-web.js';
+import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
@@ -329,7 +329,8 @@ export async function startSandboxGateway({
         throw rpcError(status, 'ROUTE_NOT_FOUND');
       }
       status = 503;
-      if (!req.url.startsWith('/') || req.url.startsWith('//')) throw rpcError(400, 'INVALID_REQUEST_TARGET');
+      const requestPath = publicWebRequestPath(req.url);
+      if (requestPath === null) throw rpcError(400, 'INVALID_REQUEST_TARGET');
       const run = [...runs.values()].findLast(run => run.component === component && run.record.publicWebRoutes?.includes(key));
       if (!run) throw rpcError(status, 'SANDBOX_UNAVAILABLE');
       const operation = run.operations.get(socket);
@@ -337,15 +338,14 @@ export async function startSandboxGateway({
         if (operation.grant.key !== key && !operation.dependencies.some(existing => existing.key === key)) {
           operation.dependencies.push(grant);
         }
-      }
-      else {
+      } else {
         track(run, socket, grant);
         Object.assign(run.operations.get(socket), { streaming: true });
       }
       const version = await admitOperation(run, socket, grant, { action: 'publicWeb.request', target: key, grantable: false });
       const check = () => assertCurrent(run, socket, grant, version);
       check();
-      await forwardPublicWeb(req, { res, head, socketPath: path.join(run.record.socketDir, ingressSocketName), check });
+      await forwardPublicWeb(req, { res, head, socketPath: path.join(run.record.socketDir, ingressSocketName), requestPath, check });
     } catch (error) {
       if (error.status === 400) status = 400;
       if (res?.headersSent) res.destroy();
@@ -371,6 +371,7 @@ export async function startSandboxGateway({
     const listener = makeServer((req, res) => requestPublicWeb(component, req, res), {
       admit: socket => accept(component, socket),
       keepAlive: true,
+      bodyTimeout: 0,
       upgrade: (req, socket, head) => {
         if (req.headers.upgrade?.toLowerCase() === 'websocket') void requestPublicWeb(component, req, undefined, head);
         else socket.destroy();

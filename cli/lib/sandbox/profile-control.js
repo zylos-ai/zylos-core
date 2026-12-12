@@ -9,6 +9,7 @@ import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
+import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
 
 export function reconcilePublicWebRoutes(root, name) {
@@ -22,7 +23,7 @@ export function reconcilePublicWebRoutes(root, name) {
     }
     if (!Object.hasOwn(installed, name)) return { success: true, action: 'skipped' };
     const profile = readComponentProfile(root, name);
-    const dir = installed[name]?.skillDir || path.join(root, '.claude/skills', name);
+    const dir = componentSkillDirectory(root, name, installed[name]);
     const httpRoutes = parseSkillMd(dir)?.frontmatter?.http_routes;
     return applyCaddyRoutes(name, httpRoutes, { root, profile });
   });

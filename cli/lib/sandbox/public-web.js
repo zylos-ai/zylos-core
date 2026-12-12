@@ -11,12 +11,25 @@ function forwardHeaders(input) {
   return headers;
 }
 
-export async function forwardPublicWeb(req, { res, head, socketPath, check }) {
+export function publicWebRequestPath(target) {
+  if (target.includes('#') || target.includes('\\')) return null;
+  if (target.startsWith('/')) return target.startsWith('//') ? null : target;
+  const absolute = /^(https?:\/\/[^/?#]+)([/?].*)?$/i.exec(target);
+  if (!absolute) return null;
+  if (!URL.canParse(absolute[1])) return null;
+  const origin = new URL(absolute[1]);
+  if (!origin.hostname || origin.username || origin.password) return null;
+  const suffix = absolute[2] ?? '/';
+  if (suffix.startsWith('//')) return null;
+  return suffix.startsWith('?') ? '/' + suffix : suffix;
+}
+
+export async function forwardPublicWeb(req, { res, head, socketPath, requestPath, check }) {
   const headers = forwardHeaders(req.headers);
   delete headers['x-zylos-public-route'];
   if (head) Object.assign(headers, { connection: 'Upgrade', upgrade: 'websocket' });
   const client = req.socket;
-  const upstream = http.request({ socketPath, method: req.method, path: req.url, headers, agent: false });
+  const upstream = http.request({ socketPath, method: req.method, path: requestPath, headers, agent: false });
   const disconnect = () => upstream.destroy();
   client.once('close', disconnect);
   try {
@@ -52,7 +65,6 @@ export async function forwardPublicWeb(req, { res, head, socketPath, check }) {
       });
       upstream.once('close', resolve);
       client.gatewayReady();
-      upstream.setTimeout(30_000, () => upstream.destroy(new Error('Component response timed out')));
       if (head) upstream.end();
       else req.pipe(upstream);
     });

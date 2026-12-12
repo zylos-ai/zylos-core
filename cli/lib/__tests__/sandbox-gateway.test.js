@@ -182,25 +182,46 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   const upstream = http.createServer((req, res) => {
     res.end(JSON.stringify({ url: req.url, grant: req.headers['x-zylos-public-route'] ?? null }));
   });
+  const ingressPath = path.join(sockets, 'ingress.sock');
   const upgraded = new Set();
   upstream.on('upgrade', (_req, socket) => {
     upgraded.add(socket);
     socket.once('close', () => upgraded.delete(socket));
     socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
   });
-  await listen(upstream, path.join(sockets, 'ingress.sock'));
+  await listen(upstream, ingressPath);
   t.after(() => {
     for (const socket of upgraded) socket.destroy();
     upstream.close();
   });
-  gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   const socketPath = path.join(root, 'sandbox/web/test.sock');
+  const nativeListen = http.Server.prototype.listen;
+  let publicTimeouts;
+  t.mock.method(http.Server.prototype, 'listen', function (address, ...args) {
+    if (address === socketPath) publicTimeouts = [this.headersTimeout, this.requestTimeout];
+    return nativeListen.call(this, address, ...args);
+  });
+  const nativeRequest = http.request;
+  const upstreamTimeouts = [];
+  t.mock.method(http, 'request', (options, ...args) => {
+    const req = nativeRequest(options, ...args);
+    if (options.socketPath === ingressPath) {
+      const setTimeout = req.setTimeout;
+      t.mock.method(req, 'setTimeout', function (timeout, ...args) {
+        upstreamTimeouts.push(timeout);
+        return setTimeout.call(this, timeout, ...args);
+      });
+    }
+    return req;
+  });
+  gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+  assert.deepEqual(publicTimeouts, [requestTimeout, 0]);
   assert.equal((await lstat(socketPath)).mode & 0o777, 0o600);
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   t.after(() => agent.destroy());
-  const request = key => new Promise((resolve, reject) => {
+  const request = (key, requestPath = '/item?q=1') => new Promise((resolve, reject) => {
     const headers = { 'x-zylos-public-route': key };
-    const req = http.get({ path: '/item?q=1', socketPath, headers, agent }, response => {
+    const req = http.get({ path: requestPath, socketPath, headers, agent }, response => {
       let body = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { body += chunk; });
@@ -211,6 +232,13 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   assert.equal((await request('/test/web')).status, 503);
   assert.equal((await admin('register', { id: record.id })).status, 200);
   running();
+  const absolute = await request('/test/web', 'http://example.invalid/item?q=%2F');
+  assert.equal(absolute.status, 200);
+  assert.deepEqual(absolute.body, { url: '/item?q=%2F', grant: null });
+  for (const target of ['*', '//example.invalid/item', 'http://example.invalid//item']) {
+    assert.equal((await request('/test/web', target)).status, 400, target);
+  }
+  assert.deepEqual(upstreamTimeouts, []);
   assert.deepEqual((await request('/test/web')).body, { url: '/item?q=1', grant: null });
   await new Promise(resolve => setImmediate(resolve));
   const rejected = await request('/test/ungranted');

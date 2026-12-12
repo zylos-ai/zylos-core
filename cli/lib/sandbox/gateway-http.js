@@ -32,11 +32,13 @@ export function rpcError(status, code) {
   return Object.assign(new Error(code), { status, code });
 }
 
-export function makeServer(handler, { admit = () => true, connect, upgrade, keepAlive = false } = {}) {
+export function makeServer(handler, {
+  admit = () => true, connect, upgrade, keepAlive = false, bodyTimeout = requestTimeout,
+} = {}) {
   const sockets = new Set();
   const server = http.createServer({
     headersTimeout: requestTimeout,
-    requestTimeout,
+    requestTimeout: bodyTimeout,
     connectionsCheckingInterval: 1000,
     maxHeaderSize: 8192,
     keepAliveTimeout: keepAlive ? 5000 : 1000,

@@ -16,7 +16,7 @@ import { hashComponentProfile, readComponentProfile, validateSandboxName } from 
 import { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
-import { componentMountArgs } from './mounts.js';
+import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
 import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
 
@@ -224,11 +224,11 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       const socketDir = prepareSandboxSocketDir(root, id);
       try {
         const stagedCode = upgrade?.phase === 'pre_upgrade' ? name + '-' + upgrade.opId : undefined;
-        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode });
+        const codeDirectory = staging ? undefined : sandboxComponentCodeDirectory(root, name, stagedCode);
+        const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, codeDirectory });
         const env = projectedEnvironment(root, profile, { staging, hook });
-        const skillDir = path.join(root, '.claude/skills', name);
         const routes = !staging && !hook && profile.publicWeb?.enabled
-          ? parseSkillMd(skillDir)?.frontmatter?.http_routes : undefined;
+          ? parseSkillMd(codeDirectory)?.frontmatter?.http_routes : undefined;
         const { port } = selectPublicWebRoutes(name, Array.isArray(routes) ? routes : [], profile);
         const admitted = {
           id, state: 'admitted', kind: 'component', target: 'component:' + name,
