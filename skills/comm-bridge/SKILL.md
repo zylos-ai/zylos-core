@@ -205,9 +205,12 @@ The activity monitor writes `~/zylos/activity-monitor/agent-status.json` which i
 | `recovering` | Legacy persisted liveness state; normalized to unavailable at runtime |
 | `down` | Legacy persisted liveness state; normalized to unavailable at runtime |
 
-**Fail-open semantics**: If the status file is missing or malformed, health is assumed `ok` — intake is never blocked by a read failure.
-
-`c4-receive.js` asks the activity monitor for a route before committing inbound work. An explicit pending decision queues the message. Authentication rejection and unavailable routes create terminal failed rows, including when replies are suppressed or disabled. Status replies do not mean the inbound work was delivered. If IPC is unavailable, the entry reads only the target runtime's health record; a missing or unreadable record leaves work pending.
+`c4-receive.js` asks the activity monitor for a route before committing
+inbound work to the queue. When the target runtime has lost authentication
+or is unavailable, a sender with a reply address gets a generic queue notice
+at most once per cooldown period. If IPC is unavailable, the entry reads only
+the target runtime's health record. A missing, unreadable or unrecognized
+record leaves work pending.
 
 Accepted inbound conversations remain eligible for delivery regardless of
 queue age. After more than 30 minutes in the queue (or the existing

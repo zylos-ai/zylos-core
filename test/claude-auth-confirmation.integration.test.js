@@ -188,7 +188,7 @@ test('StopFailure confirmation leaves the supervisor free to publish other sessi
         const route = await supervisor.router.route({ version: 2, type: 'route', requestId: 'healthy',
           noReply: false, receivedAt: now, channel: 'telegram', endpoint: healthy.endpoint,
           componentName: 'telegram', sessionGroup: healthy.sessionGroup });
-        assert.equal(route.decision, failed ? 'auth_rejected' : 'pending');
+        assert.equal(route.decision, 'pending');
         assert.equal(supervisor.health.authTargets(runtime).length, 0);
         assert.equal(c4.listDrainFences().length, 0);
         assert.equal(db.prepare('SELECT count(*) FROM control_queue').pluck().get(), 0);

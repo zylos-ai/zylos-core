@@ -686,6 +686,50 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.deepEqual(await reloadSandboxGateway(root, 'invalid'), { status: 400, error: 'INVALID_SANDBOX_SOURCE' });
 });
 
+test('sandbox CLI checks partial approval support before sending decline options', async t => {
+  const root = await fixture(t);
+  await mkdir(path.join(root, 'sandbox'));
+  const calls = [];
+  let approval = { grants: {} };
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    calls.push([request.url, JSON.parse(body)]);
+    const isStatus = request.url === '/admin/upgrade/status';
+    response.writeHead(isStatus ? 200 : 202);
+    response.end(JSON.stringify(isStatus ? { phase: 'awaiting_approval', approval } : { phase: 'installing' }));
+  });
+  await listen(server, path.join(root, 'sandbox/admin.sock'));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const error = t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'log', () => {});
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  const approve = (...flags) => sandboxCommand(['upgrade-approve', 'test', 'op', ...flags], { root });
+  const statusCall = ['/admin/upgrade/status', { name: 'test' }];
+  const approveCall = ['/admin/upgrade/approve', { name: 'test', opId: 'op' }];
+  const decline = ['env:DROP_ENV', 'route:/drop'];
+  const flags = decline.flatMap(id => ['--decline', id]);
+
+  await approve(...flags);
+  assert.equal(process.exitCode, 1);
+  assert.match(error.mock.calls[0].arguments[0], /zylos sandbox gateway restart/);
+  assert.deepEqual(calls.splice(0), [statusCall]);
+  process.exitCode = previousExitCode;
+
+  await approve();
+  assert.deepEqual(calls.splice(0), [approveCall]);
+
+  approval = { items: decline.map(id => ({ id })) };
+  await approve(...flags);
+  assert.equal(process.exitCode, previousExitCode);
+  assert.deepEqual(calls.splice(0), [statusCall, [approveCall[0], { ...approveCall[1], decline }]]);
+
+  await approve('--decline');
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(calls, []);
+});
+
 test('sandbox toggles replace and save only online component services after reload', async t => {
   const { root, profile, save } = await runFixture(t);
   await save({ ...profile, enabled: false });
