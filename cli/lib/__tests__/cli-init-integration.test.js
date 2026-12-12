@@ -95,6 +95,43 @@ exec /bin/cp "${pm2Fixture}" "${path.join(bin, 'pm2')}"
   assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['delete', 'start', 'save', 'jlist']);
 });
 
+test('init recognizes configured tmux and PM2 outside PATH', t => {
+  const context = fixture(t);
+  const bin = path.join(context.home, 'empty-bin');
+  const configDir = path.join(context.root, '.zylos');
+  const tmux = path.join(context.home, 'configured-tmux');
+  const pm2 = path.join(context.home, 'configured-pm2');
+  for (const file of [tmux, pm2, path.join(bin, 'git'), path.join(bin, 'which')]) {
+    fs.writeFileSync(file, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+  fs.mkdirSync(configDir);
+  fs.writeFileSync(path.join(configDir, 'config.json'),
+    JSON.stringify({ tool_path_tmux: tmux, tool_path_pm2: pm2 }));
+
+  const messages = run(context, `
+    import { initCommand } from ${JSON.stringify(initUrl)};
+    const stop = new Error('End after prerequisite checks');
+    const messages = [];
+    const log = console.log;
+    console.log = message => {
+      messages.push(String(message));
+      if (messages.at(-1).includes('PM2 installed')) throw stop;
+    };
+    try {
+      await initCommand(['--yes']);
+      throw new Error('Init did not report PM2 installed');
+    } catch (error) {
+      if (error !== stop) throw error;
+    } finally {
+      console.log = log;
+    }
+    console.log(JSON.stringify(messages));
+  `);
+  assert.ok(messages.some(message => message.includes('tmux installed')));
+  assert.ok(messages.some(message => message.includes('PM2 installed')));
+  assert.doesNotMatch(messages.join('\n'), /Installing tmux|Installing pm2/);
+});
+
 // Real init asset/hook generation with private HOME/ZYLOS_DIR and an empty PATH;
 // Codex is unavailable, with no real runtime, PM2, tmux or database reached.
 // Run for init assets or model-threshold migration changes; unrelated work may
