@@ -18,11 +18,11 @@ registerHooks({
 const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
-function drawer(detail, { saveAnswer } = {}) {
+function drawer(detail, { saveAnswer, t = key => key } = {}) {
   const document = createDocument();
   const puts = [];
   const ui = createSandboxUi({
-    document, t: key => key,
+    document, t,
     call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detail } :
       { ok: true, status: 200, body: { items: [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
@@ -134,4 +134,20 @@ test('host defaults stay fixed and the drawer omits the retired stream permissio
   await tick();
   assert.equal(hostOnly.checkbox(hostOnly.apiRow('groups.counts')).checked, true);
   assert.equal(hostOnly.apiRow('stream.read'), undefined);
+});
+
+test('a rejected mount shows the Core error in the drawer', async () => {
+  const message = 'Mount /srv/example is forbidden because it overlaps a control-plane path.';
+  const { ui, nodes, text, apiRow, checkbox } = drawer(hostDetail(), {
+    t: (key, values) => key === 'wb.cs.sbx.err.invalidDetail' ? values.detail : key,
+    saveAnswer: () => ({ ok: false, status: 400, body: { error: { code: 'invalid_profile', message } } }),
+  });
+  await ui.openComponent('openmax');
+  await tick();
+  const grant = checkbox(apiRow('instance.read'));
+  grant.checked = false;
+  grant.dispatch('change');
+  nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save').dispatch('click');
+  await tick();
+  assert.ok(text().includes(message));
 });
