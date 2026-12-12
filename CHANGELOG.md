@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Public support bot skill**: Adds a `support-bot` skill with a deterministic troubleshooting lookup and a knowledge base for services, Dashboard access, channel delivery, installation, upgrades, database schema checks, runtime authentication and session recovery. A shared support instance can use it without access to the user's own agent (#268).
 - **Partial sandbox upgrade approval**: Owners can decline individual new permission requests and continue the component upgrade using `zylos sandbox upgrade-approve <name> <opId>` with repeatable `--decline <id>` options (#1941).
 
 ### Changed
