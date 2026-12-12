@@ -54,9 +54,13 @@ async function runWithEvidence(t, hookInput) {
   return { result, record, coverage, pending: db.getDreamConversations() };
 }
 
-// Run for guard-evidence, Stage 2 result handling, or checkpoint changes.
-// Skip for prompt- or memory-content-only edits. Use the repository's integration
-// isolation. A stand-in runtime runs the configured hook and injects model output.
+// Run for guard evidence, dream model launcher wiring, Stage 2 result handling,
+// or checkpoint changes. Skip for prompt-only or memory-content-only edits.
+// Use a dedicated system user, isolated HOME, ZYLOS_DIR, PM2_HOME and short TMPDIR,
+// a private tmux socket, a dedicated test database and TZ=Asia/Singapore.
+// Verify paths, targets and a time limit before starting, and confirm test services
+// have stopped before cleanup. A stand-in runtime launches the configured guard
+// and supplies model responses and tool receipt metrics. It starts no live runtime services.
 test('Stage 2 records failure and preserves coverage when every memory tool was denied', async t => {
   const { result, record, coverage, pending } = await runWithEvidence(t, 'missing-eof');
   assert.equal(result.failed, true);
@@ -68,9 +72,13 @@ test('Stage 2 records failure and preserves coverage when every memory tool was 
   assert.ok(attempt.outputBytes > 0, 'the runtime returned a result');
 });
 
-// Run for Stage 2 result handling, denial detection, or checkpoint changes.
-// Skip for prompt- or memory-content-only edits. Use the repository's integration
-// isolation. A stand-in runtime runs the configured hook and injects model output.
+// Run for guard evidence, dream model launcher wiring, Stage 2 result handling,
+// or checkpoint changes. Skip for prompt-only or memory-content-only edits.
+// Use a dedicated system user, isolated HOME, ZYLOS_DIR, PM2_HOME and short TMPDIR,
+// a private tmux socket, a dedicated test database and TZ=Asia/Singapore.
+// Verify paths, targets and a time limit before starting, and confirm test services
+// have stopped before cleanup. A stand-in runtime launches the configured guard
+// and supplies model responses and tool receipt metrics. It starts no live runtime services.
 test('Stage 2 can read memory, make no updates, and advance coverage', async t => {
   const { result, record, coverage, pending } = await runWithEvidence(t, 'complete');
   assert.equal(result.failed, false);

@@ -44,8 +44,11 @@ export async function createDreamModel(root, config) {
         try {
           const metrics = await readToolStats(toolStats);
           reportToolStats(metrics);
-          const access = await runtime.dream.inspectToolAccess?.({ cwd, toolCalls: metrics.toolCalls });
-          if (access) reportToolStats(access);
+          const inspect = runtime.dream.inspectToolAccess;
+          if (typeof inspect === 'function') {
+            const access = await inspect({ cwd, toolCalls: metrics.toolCalls });
+            if (access) reportToolStats(access);
+          }
         }
         catch (error) { console.error(`Dream tool stats unavailable: ${error.code ?? error.message}`); }
       }
