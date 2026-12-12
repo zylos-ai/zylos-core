@@ -725,7 +725,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
   let tempDir = null;
 
   const lockResult = acquireLock(component);
-  if (!lockResult.success) return failure(lockResult.error, lockResult.error);
+  if (!lockResult.success) {
+    if (automaticHost) return failure(lockResult.code ?? 'UPGRADE_LOCK_FAILED', lockResult.error);
+    return failure(lockResult.error, lockResult.error);
+  }
 
   try {
     const check = await checkForUpdates(component, { beta, branch, localPath, gitUrl, batch });
@@ -755,6 +758,11 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       dlResult = { success: false, error: err.message };
     }
     if (!dlResult.success) {
+      if (automaticHost) {
+        return reportComponentFailure('upgrade', component, {
+          error: dlResult.errorCode ?? 'download_failed', current: check.current, latest: check.latest,
+        }, jsonOutput);
+      }
       if (check.source) return failure('download_failed', dlResult.error);
       const message = formatComponentSourceError(dlResult.error, dlResult.errorCode);
       const diagnostic = dlResult.errorCode ? { error: dlResult.errorCode, message } : { error: message };
@@ -851,7 +859,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       };
       if (process.platform === 'linux' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(component)) withComponentAdmission(ZYLOS_DIR, component, checkAdmission);
       else checkAdmission();
-    } catch (error) { return failure(error.code, error.message); }
+    } catch (error) {
+      const rejected = failure(error.code, error.message);
+      return automaticHost ? { ...rejected, latest: check.latest } : rejected;
+    }
 
     // Execute the shared upgrade pipeline and show progress in real time.
     const result = runUpgrade(component, {
@@ -905,6 +916,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     if (jsonOutput) {
       return {
         ...result,
+        ...(automaticHost && !result.success ? { latest: check.latest } : {}),
         ...(changelog ? { changelog } : {}),
         ...(evalResult ? { evaluation: evalResult } : {}),
         reply: formatC4Reply('upgrade', { component, ...result, changelog }),

@@ -76,3 +76,10 @@ The `preparing` receipt gives no final result. Do not repeat an accepted
 request or report a completed upgrade based on the receipt. Core can
 restart a running service on the new version. If installation fails,
 Core may attempt rollback, which can also fail.
+
+Core attempts to notify the owner and Agent if the accepted host upgrade fails,
+including failures before installation. In the sandbox, Core reports failures
+handled by the installation transaction. The notice includes the component,
+known versions, a failure code, and the rollback outcome when available.
+If sandbox recovery already triggered an owner alert, Core reuses that alert.
+A duplicate request for an upgrade already in progress sends no failure notice.

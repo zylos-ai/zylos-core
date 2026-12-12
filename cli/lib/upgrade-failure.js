@@ -11,7 +11,7 @@ const field = value => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(valu
   ? value : '?';
 
 export async function notifyComponentUpgradeFailure({
-  name, current, latest, code, rollback, rollbackDetail, restoredVersion, ownerAlerted,
+  name, current, latest, code, rollback, rollbackDetail, restoredVersion, ownerAlerted, host = false,
 }, {
   execute = promisify(execFile),
   log = console.error,
@@ -46,7 +46,8 @@ export async function notifyComponentUpgradeFailure({
   const prompt = [
     `Component upgrade failed for ${detail}. ${outcome}`,
     ownerStatus, ownerCovered ? 'Do not repeat this notice to the owner unless asked.' : 'Tell the owner about this failure.',
-    `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
+    host ? `Inspect the installed version with zylos info ${field(name)}.`
+      : `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
   ].join('\n');
   await deliver('Agent', async () => {
     const { stdout } = await execute(process.execPath, [

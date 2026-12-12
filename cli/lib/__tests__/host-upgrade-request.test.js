@@ -13,13 +13,37 @@ import { previewComponentProfile } from '../sandbox/profile.js';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
-const upgradeCommand = new URL('../../commands/component.js', import.meta.url).href;
+const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
+const failureNotifier = new URL('../upgrade-failure.js', import.meta.url).href;
+
+async function runWorker(root) {
+  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
+    import { runHostUpgradeWorker } from ${JSON.stringify(worker)};
+    import { notifyComponentUpgradeFailure } from ${JSON.stringify(failureNotifier)};
+    const notices = [];
+    const result = await runHostUpgradeWorker('example', {
+      notify: data => notifyComponentUpgradeFailure(data, {
+        owner: async message => { notices.push(['owner', message]); return true; },
+        execute: async (command, args) => {
+          notices.push(['agent', args.at(-1)]);
+          return { stdout: '{"action":"queued"}' };
+        },
+      }),
+    });
+    console.log(JSON.stringify({ result, notices }));
+  `], {
+    env: { ...process.env, ZYLOS_DIR: root, PATH: root },
+    timeout: 15000,
+  });
+  return JSON.parse(stdout);
+}
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'host-upgrade-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, '.zylos'));
   await fs.writeFile(path.join(root, '.zylos/components.json'), '{"example":{}}');
+  await fs.writeFile(path.join(root, '.zylos/config.json'), '{"language":"en"}');
   const profiles = path.join(root, 'sandbox/profiles/components');
   await fs.mkdir(profiles, { recursive: true, mode: 0o700 });
   const { profile } = previewComponentProfile(root, 'example', root, null);
@@ -175,18 +199,56 @@ test('the host upgrade completes after its request process exits', { timeout: 30
 test('a failed host upgrade restores the installed component', async t => {
   const { root, registration, installed, source } = await upgradeFixture(t, '');
   await fs.writeFile(path.join(source, 'package.json'), '{"name":"example","version":"1.1.0"}');
-  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
-    import { runAutomaticHostUpgrade } from ${JSON.stringify(upgradeCommand)};
-    console.log(JSON.stringify(await runAutomaticHostUpgrade('example')));
-  `], {
-    env: { ...process.env, ZYLOS_DIR: root, PATH: root },
-    timeout: 15000,
-  });
-  const result = JSON.parse(stdout);
+  const { result, notices } = await runWorker(root);
   assert.equal(result.success, false);
   assert.equal(result.failedStep, 4);
   assert.equal(result.rollback.performed, true);
   assert.ok(result.rollback.steps.every(step => step.success));
   assert.equal(JSON.parse(await fs.readFile(registration, 'utf8')).example.version, '1.0.0');
   assert.match(await fs.readFile(path.join(installed, 'SKILL.md'), 'utf8'), /version: 1\.0\.0/);
+  assert.deepEqual(notices.map(([target]) => target), ['owner', 'agent']);
+  assert.match(notices[0][1], /example \(1\.0\.0 → 1\.1\.0, /);
+  assert.match(notices[0][1], /Rolled back to 1\.0\.0/);
+  assert.match(notices[1][1], /zylos info example/);
+});
+
+test('the worker notifies both destinations when upgrade preparation throws', async t => {
+  const { root } = await upgradeFixture(t, '');
+  await fs.symlink(path.join(root, 'missing-lock-directory'), path.join(root, '.zylos/locks'));
+  const { result, notices } = await runWorker(root);
+  assert.equal(result.success, false);
+  assert.deepEqual(notices.map(([target]) => target), ['owner', 'agent']);
+  assert.match(notices[0][1], /example \(1\.0\.0 → \?, ENOENT\)/);
+  assert.match(notices[1][1], /No rollback was reported/);
+});
+
+test('the worker reports a failed rollback hook even when component files were restored', async t => {
+  const { root, source } = await upgradeFixture(t, '');
+  await fs.writeFile(path.join(root, 'pm2'), '#!/bin/sh\n[ "$1" = jlist ] && { echo "[]"; exit 0; }\nexit 1\n',
+    { mode: 0o755 });
+  await fs.writeFile(path.join(source, 'package.json'), '{"name":"example","version":"1.1.0"}');
+  await fs.writeFile(path.join(source, 'SKILL.md'),
+    '---\nname: example\nversion: 1.1.0\nlifecycle:\n  hooks:\n    rollback: rollback.js\n---\n');
+  await fs.writeFile(path.join(source, 'rollback.js'), 'process.exit(1);');
+  const { result, notices } = await runWorker(root);
+  assert.equal(result.success, false);
+  assert.deepEqual(notices.map(([target]) => target), ['owner', 'agent']);
+  assert.match(notices[0][1], /Rollback failed/);
+  assert.match(notices[1][1], /The rollback hook failed but files were restored/);
+});
+
+test('the worker suppresses failure notices for contention and successful installs', async t => {
+  const { root } = await upgradeFixture(t, '');
+  const locks = path.join(root, '.zylos/locks');
+  await fs.mkdir(locks);
+  const lockFile = path.join(locks, 'example.lock');
+  await fs.writeFile(lockFile, JSON.stringify({ pid: process.pid, timestamp: Date.now() }));
+  const concurrent = await runWorker(root);
+  assert.equal(concurrent.result.error, 'UPGRADE_IN_PROGRESS');
+  assert.deepEqual(concurrent.notices, []);
+  await fs.unlink(lockFile);
+  const upgraded = await runWorker(root);
+  assert.equal(upgraded.result.success, true);
+  assert.equal(upgraded.result.to, '1.1.0');
+  assert.deepEqual(upgraded.notices, []);
 });
