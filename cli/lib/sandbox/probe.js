@@ -67,7 +67,7 @@ export function probeSandboxSupport({
   const restricted = read('/proc/sys/kernel/apparmor_restrict_unprivileged_userns') === '1';
   const result = spawn(executable, [
     ...namespaceArgs, ...systemMountArgs, '--proc', '/proc', '--dev', '/dev',
-    '--tmpfs', '/tmp', '--', '/bin/true',
+    '--tmpfs', '/tmp', '--remount-ro', '/', '--', '/bin/true',
   ], { env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, encoding: 'utf8', timeout: 5000 });
   if (result.status === 0) return { ok: true, executable };
   const stderr = result.stderr || result.error?.message || '';

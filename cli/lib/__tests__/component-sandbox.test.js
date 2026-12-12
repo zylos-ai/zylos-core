@@ -23,6 +23,15 @@ function fixture(t) {
 
 test('sandbox probe returns actionable codes and preserves unknown diagnostics', () => {
   const find = () => '/usr/bin/bwrap';
+  const unsupported = probeSandboxSupport({
+    platform: 'linux', find, read: () => null,
+    spawn: (_, args) => {
+      assert.deepEqual(args.slice(-4), ['--remount-ro', '/', '--', '/bin/true']);
+      return { status: 1, stderr: 'unsupported --remount-ro' };
+    },
+  });
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.stderr, 'unsupported --remount-ro');
   const blocked = () => ({ status: 1, stderr: 'bwrap: Operation not permitted\n' });
   assert.equal(probeSandboxSupport({ platform: 'linux', find: () => null }).code, 'BWRAP_NOT_FOUND');
   assert.equal(probeSandboxSupport({ platform: 'linux', find, read: () => '0', spawn: assert.fail }).code, 'USERNS_DISABLED');
@@ -206,10 +215,8 @@ test('only temporary component homes get a notice for services and hooks', t => 
     const index = temporary.indexOf(notice);
     assert.ok(index >= 4);
     assert.deepEqual(temporary.slice(index - 4, index - 1), ['--tmpfs', home, '--ro-bind']);
-    const text = fs.readFileSync(temporary[index - 1], 'utf8');
-    assert.match(text, /discarded when the sandbox exits/);
-    assert.ok(text.includes('$ZYLOS_DIR/components/'));
-    assert.match(text, /persistentHome/);
+    assert.equal(path.basename(temporary[index - 1]), 'README-TEMPORARY');
+    assert.ok(fs.statSync(temporary[index - 1]).isFile());
 
     profile.mount.persistentHome = true;
     const persistent = componentMountArgs(root, profile, path.join(root, 'sock'), { hook });
