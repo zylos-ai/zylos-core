@@ -208,6 +208,15 @@ function narrowGrants(saved, forwarded, name) {
   });
 }
 
+async function peerStatus(check) {
+  try {
+    const { peerMatches, reason } = await check();
+    return { verified: peerMatches === true, reason: reason ?? null };
+  } catch {
+    return { verified: false, reason: 'process_unverifiable' };
+  }
+}
+
 export function createSandboxInternalHandler(handlers, { singleSession = async () => false, main, root,
   readGrants, track, checkPeer = checkGatewayPeer } = {}) {
   const routes = routeTable(handlers);
@@ -229,7 +238,12 @@ export function createSandboxInternalHandler(handlers, { singleSession = async (
       let dashboardApi;
       try { dashboardApi = read(); }
       catch { return refuse(res, 'API_NOT_ALLOWED'); }
-      if (req.method === 'GET' && url?.pathname === '/api/host/grants') return sendJson(res, 200, { component: name, dashboardApi });
+      if (req.method === 'GET' && url?.pathname === '/api/host/grants') {
+        const peer = await peerStatus(() => checkPeer(req.socket));
+        try { dashboardApi = read(); }
+        catch { return refuse(res, 'API_NOT_ALLOWED'); }
+        return sendJson(res, 200, { component: name, dashboardApi, peer });
+      }
       const grant = fullComponentGrant(req.method, req.url, dashboardApi);
       if (grant) {
         const peer = await checkPeer(req.socket);
@@ -288,7 +302,8 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
         const refusal = url ? await admit(req, identity.name, { single, grants }) : 'API_NOT_REGISTERED';
         if (refusal) { refuse(res, refusal); return; }
         if (req.method === 'GET' && url.pathname === '/api/host/grants') {
-          return sendJson(res, 200, { component: identity.name, dashboardApi: grants });
+          const peer = await peerStatus(() => checkPeer(req.socket, identity.name));
+          if (!identity.stale?.()) return sendJson(res, 200, { component: identity.name, dashboardApi: grants, peer });
         }
         const grant = fullComponentGrant(req.method, req.url, grants);
         if (grant) {

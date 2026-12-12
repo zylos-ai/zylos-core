@@ -597,7 +597,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     for (const channel of ['telegram', '*']) {
       const dashboardApi = [{ action: 'schedules.read', scope: { channel } }];
       await apply(dashboardApi);
-      assert.deepEqual((await component('/api/host/grants')).body, { component: 'telegram', dashboardApi });
+      assert.deepEqual((await component('/api/host/grants')).body,
+        { component: 'telegram', dashboardApi, peer: { verified: true, reason: null } });
       const list = await component('/api/schedules');
       assert.equal(list.status, 200, JSON.stringify(list.body));
       assert.deepEqual(list.body.items.map(item => item.id).sort(), channel === '*' ? ['foreign', 'own'] : ['own']);
@@ -636,6 +637,9 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     await apply([instance, allSchedules]);
     peerMatches = false;
     try {
+      const reported = await component('/api/host/grants');
+      assert.equal(reported.status, 200);
+      assert.deepEqual(reported.body.peer, { verified: false, reason: 'peer_pid_mismatch' });
       assert.equal((await component('/api/schedules')).status, 403);
     } finally { peerMatches = true; }
     assert.equal((await component('/api/schedules')).status, 200);
@@ -731,11 +735,15 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     // #1932 S2. Full reads see both channels. Peer refusal and successful use are audited.
     save(read, allSchedules, { action: 'instance.accounts' }, { action: 'groups.read', scope: { channel: '*' } });
     peerMatches = false;
+    const reported = await viaHost('/api/host/grants');
+    assert.equal(reported.status, 200);
+    assert.deepEqual(reported.body.peer, { verified: false, reason: 'peer_pid_mismatch' });
     const denied = await viaHost('/api/schedules');
     assert.equal(denied.status, 403, JSON.stringify(denied.body));
     assert.equal(denied.body.error.code, 'COMPONENT_PEER_MISMATCH');
     assert.equal(audit().at(-1).peerMatches, false);
     peerMatches = true;
+    assert.deepEqual((await viaHost('/api/host/grants')).body.peer, { verified: true, reason: null });
     const before = audit().length;
     const schedules = await viaHost('/api/schedules');
     assert.equal(schedules.status, 200, JSON.stringify(schedules.body));
