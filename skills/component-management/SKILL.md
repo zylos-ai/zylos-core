@@ -67,10 +67,15 @@ zylos sandbox profile <name>  # Shows the current autoUpgrade value
 
 - The command applies to installed host and sandboxed components. For a host
   component without a profile, it creates one with the sandbox disabled.
-- Only the owner may request either change. Before enabling the setting,
-  explain that updates within the component's existing grants can install
-  without review and run with those grants. Wait for the owner's confirmation
+- Only the owner may request either change. Before enabling the setting, explain
+  the risk for the component's current mode and wait for the owner's confirmation
   for that component. The owner's request to turn it off is sufficient.
+  - A host component can install a new version without a permission comparison
+    or owner review. The new code runs on the host with the same account access
+    as Zylos.
+  - A sandboxed component can install a new version without review when the
+    upgrade needs no approval. Requests for additional grants, changes to
+    declarations, or script hooks can require owner approval before installation.
 - In the Dashboard, the owner can open **Components & skills**, select the
   component, then change **Upgrade automatically** under **Sandbox profile**
   and click **Save**.
