@@ -84,6 +84,15 @@ const result={};for(const rel of ${JSON.stringify(['comm-bridge/c4.db','schedule
     return JSON.parse(run(process.execPath, ['-e', script]).stdout);
   }
   async function build() {
+    const tag = 'v0.9.2';
+    const tagCheck = run('git', ['show-ref', '--verify', '--quiet', `refs/tags/${tag}`], {
+      cwd: repository,
+      allowFailure: true,
+    });
+    if (tagCheck.status === 1) {
+      throw new Error(`Missing local Git tag ${tag}. Run git fetch origin tag ${tag} from the Core checkout and rerun this test.`);
+    }
+    assert.equal(tagCheck.status, 0, `Could not check Git tag ${tag}: ${tagCheck.error || tagCheck.stderr}`);
     fs.mkdirSync(root, { recursive: true });
     for (const name of ['memory/sessions', '.zylos', '.claude', 'pm2']) fs.mkdirSync(path.join(zylos, name), { recursive: true });
     write(path.join(zylos, '.zylos/config.json'), '{"runtime":"claude"}\n');
@@ -92,7 +101,7 @@ const result={};for(const rel of ${JSON.stringify(['comm-bridge/c4.db','schedule
     fakes();
     const source = path.join(root, 'historical-v0.9.2-as-0.9.3');
     fs.mkdirSync(source);
-    const archive = run('git', ['archive', 'v0.9.2'], { cwd: repository, encoding: null }).stdout;
+    const archive = run('git', ['archive', `refs/tags/${tag}`], { cwd: repository, encoding: null }).stdout;
     run('tar', ['-x', '-C', source], { input: archive });
     const file = path.join(source, 'package.json'), pkg = JSON.parse(fs.readFileSync(file));
     pkg.version = '0.9.3';

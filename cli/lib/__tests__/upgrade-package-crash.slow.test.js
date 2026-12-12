@@ -6,10 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { createProtectedPackageCrashFixture } from './helpers/protected-package-crash.js';
 
+// The fixture peaks near 460 MiB with the historical install and target copies.
+const minShmFreeBytes = 640 * 1024 * 1024;
+
 function createFixtureRoot() {
   if (process.platform === 'linux') {
-    try { return fs.mkdtempSync('/dev/shm/pkg-crash-'); }
-    catch (error) {
+    try {
+      const { bavail, bsize } = fs.statfsSync('/dev/shm');
+      if (bavail * bsize >= minShmFreeBytes) return fs.mkdtempSync('/dev/shm/pkg-crash-');
+    } catch (error) {
       if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC'].includes(error.code)) throw error;
     }
   }
