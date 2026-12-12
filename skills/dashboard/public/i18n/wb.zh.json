@@ -1795,6 +1795,7 @@
   "wb.cs.sbx.assign.none": "它没有申请其他权限。",
   "wb.cs.sbx.assign.env": "环境变量 {value}",
   "wb.cs.sbx.assign.domain": "连接 {value}",
+  "wb.cs.sbx.assign.allPublicDomains": "连接所有公网域名（*）",
   "wb.cs.sbx.assign.publicWeb": "提供公开网页：{value}",
   "wb.cs.sbx.assign.confirm": "放入沙箱并重启",
   "wb.cs.sbx.unassign.title": "把 {name} 移出沙箱",

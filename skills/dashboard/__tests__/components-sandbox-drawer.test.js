@@ -74,6 +74,31 @@ test('both locales explain every grant and every all-channel scope', () => {
   assert.deepEqual(missing, []);
 });
 
+test('assigning a component grants all public domains only when selected', async () => {
+  for (const [lang, label] of [['en', 'Connect to all public domains (*)'], ['zh', '连接所有公网域名（*）']]) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    for (const selected of [false, true]) {
+      const detail = hostDetail();
+      detail.preview.requested.domains = ['*'];
+      const { ui, nodes, dialogs, checkbox, puts } = drawer(detail, {
+        allowDialogs: true, t: key => messages[key] ?? key, saveAnswer: body => ({ ok: true, body: { profile: body } }),
+      });
+      await ui.openComponent(detail.name);
+      nodes().find(el => el.tagName === 'BUTTON' && el.textContent === messages['wb.cs.sbx.action.assign']).dispatch('click');
+      const { content, ok } = dialogs.at(-1);
+      const row = allNodes(content).find(el => el.tagName === 'LABEL' && el.textContent === label);
+      assert.ok(row, label);
+      const box = checkbox(row);
+      assert.equal(Boolean(box.checked), false);
+      box.checked = selected;
+      box.dispatch('change');
+      ok.dispatch('click');
+      await tick();
+      assert.deepEqual(puts[0].body.network.allowDomains, selected ? ['*'] : []);
+    }
+  }
+});
+
 test('the host setting request explains which actions the component can take', async () => {
   const action = 'instance.settings.request';
   const { ui, apiRow } = drawer(hostDetail({ hostDefaults: [{ action }] }));

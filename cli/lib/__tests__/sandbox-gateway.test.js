@@ -906,7 +906,7 @@ test('sandbox CLI checks partial approval support before sending decline options
   const approve = (...flags) => sandboxCommand(['upgrade-approve', 'test', 'op', ...flags], { root });
   const statusCall = ['/admin/upgrade/status', { name: 'test' }];
   const approveCall = ['/admin/upgrade/approve', { name: 'test', opId: 'op' }];
-  const decline = ['env:DROP_ENV', 'route:/drop'];
+  const decline = ['env:DROP_ENV', 'domain:*'];
   const flags = decline.flatMap(id => ['--decline', id]);
 
   await approve(...flags);

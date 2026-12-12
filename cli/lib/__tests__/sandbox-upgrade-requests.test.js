@@ -143,6 +143,23 @@ for (const [reason, after] of [
   });
 }
 
+test('an upgrade can accept or decline a newly requested public wildcard', async t => {
+  const before = 'sandbox:\n  domains: [example.org]\n';
+  const after = 'sandbox:\n  domains: [example.org, "*"]\n';
+  for (const decline of [[], ['domain:*']]) {
+    const { jobs, status, effects, saveProfile } = fixture(t, { before, after });
+    saveProfile({ network: { allowDomains: ['example.org'] } });
+    jobs.request(name, { automatic: true });
+    const { opId, approval } = await status('awaiting_approval');
+    assert.deepEqual(approval.reasons, ['permissions_added']);
+    assert.deepEqual(approval.items, [{ id: 'domain:*', kind: 'domain', value: '*' }]);
+    assert.equal(effects.installs, 0);
+    jobs.approve(name, opId, { decline });
+    await status('upgraded');
+    assert.deepEqual(effects.targetProfile.network.allowDomains, decline.length ? ['example.org'] : ['example.org', '*']);
+  }
+});
+
 const approvalPreview = {
   name, current: '1.0.0', latest: '1.0.1', opId: 'upgrade-operation',
   binding: { artifactSha256: 'a'.repeat(64) },
@@ -151,6 +168,7 @@ const approvalPreview = {
     items: [
       { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN' },
       { id: 'domain:example.org', kind: 'domain', value: 'example.org' },
+      { id: 'domain:*', kind: 'domain', value: '*' },
       { id: 'route:/channel', kind: 'route', value: '/channel' },
       { id: 'dashboard:messages.read@channel', kind: 'dashboard', value: { action: 'messages.read', scope: { channel: name } } },
       { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
@@ -178,6 +196,7 @@ test('a queued upgrade approval sends the agent a summary and skips the owner fa
     assert.ok(prompt.split('\n').some(line => line.startsWith('- ') && line.endsWith(`[${id}]`)), id);
   }
   assert.match(prompt, /messages\.read \(channel channel\)/);
+  assert.match(prompt, /all public domains .*\[domain:\*\]/);
   assert.match(prompt, /--decline <id> once for every permission/);
   assert.match(prompt, /Never infer consent/);
   assert.match(prompt, /Declaration changes and hooks.*cannot be declined individually/);

@@ -31,7 +31,7 @@ test('unlisted reads and writes have no grant', () => {
   }
 });
 
-test('Dashboard accepts a public wildcard only as a profile rule', () => {
+test('Dashboard accepts a public wildcard in a profile and limits denial grants to specific hosts', () => {
   const profile = defaultProfile('pages');
   profile.network.allowDomains = ['*'];
   assert.equal(validateProfile(profile).network.allowDomains[0], '*');
