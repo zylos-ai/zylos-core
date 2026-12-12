@@ -21,7 +21,6 @@ import { binWarnings } from '../lib/bin.js';
 import { fetchLatestTagAsync, compareSemverDesc } from '../lib/github.js';
 import { fetchLatestGitTag } from '../lib/git-source.js';
 import { getCurrentVersion } from '../lib/self-upgrade.js';
-import { commandExists } from '../lib/shell-utils.js';
 import { parseSkillMd } from '../lib/skill.js';
 import { bold, dim, green, red, yellow, heading } from '../lib/colors.js';
 import { getTmuxCapability, describeTmuxSendKeys } from '../lib/tmux-send-keys.js';
@@ -113,15 +112,24 @@ async function concurrentMap(items, fn, limit = 3) {
 // ── Check implementations ────────────────────────────────────────
 
 function checkTmuxInstalled() {
-  if (!commandExists('tmux')) return { installed: false };
+  try {
+    toolPath('tmux');
+  } catch (error) {
+    return unavailableTool(error);
+  }
   return { installed: true, ...getTmuxCapability() };
 }
 
 function checkPm2Installed() {
-  if (!commandExists('pm2')) return { installed: false };
+  let binary;
+  try {
+    binary = toolPath('pm2');
+  } catch (error) {
+    return unavailableTool(error);
+  }
   let version = 'unknown';
   try {
-    const output = execFileSync(toolPath('pm2'), ['--version'], {
+    const output = execFileSync(binary, ['--version'], {
       encoding: 'utf8', timeout: 30000, stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
     // PM2 prints ASCII banner on first daemon spawn; extract the semver line
@@ -129,6 +137,15 @@ function checkPm2Installed() {
     if (match) version = match[1];
   } catch {}
   return { installed: true, version };
+}
+
+function unavailableTool(error) {
+  if (error.code === 'ENOENT') return { installed: false };
+  return { installed: false, reason: error.message };
+}
+
+function toolIssue(name, info) {
+  return info.reason ? `${name} unavailable: ${info.reason}` : `${name} not installed`;
 }
 
 /** PM2 uses ps to discover descendants when stopping or restarting processes. */
@@ -300,10 +317,10 @@ export function buildDiagnosticJson(diag, coreVersion) {
   }
 
   if (!diag.system.tmux.installed) {
-    issues.push({ id: 'tmux_missing', label: 'tmux not installed', hint: 'Run zylos init' });
+    issues.push({ id: 'tmux_missing', label: toolIssue('tmux', diag.system.tmux), hint: 'Run zylos init' });
   }
   if (!diag.system.pm2.installed) {
-    issues.push({ id: 'pm2_missing', label: 'PM2 not installed', hint: 'Run zylos init' });
+    issues.push({ id: 'pm2_missing', label: toolIssue('PM2', diag.system.pm2), hint: 'Run zylos init' });
   }
   if (diag.runtime === 'unknown') {
     issues.push({ id: 'runtime_unknown', label: 'Runtime identity unavailable', hint: 'Inspect the session launch identity before runtime-specific checks' });
@@ -421,13 +438,13 @@ function displaySystemGroup(diag, jsonGroup) {
   if (tmux.installed) {
     checks.push(describeTmuxSendKeys(tmux));
   } else {
-    checks.push(red('tmux not installed'));
+    checks.push(red(toolIssue('tmux', tmux)));
   }
 
   if (pm2Info.installed) {
     checks.push(`PM2 ${dim(`v${pm2Info.version}`)}`);
   } else {
-    checks.push(red('PM2 not installed'));
+    checks.push(red(toolIssue('PM2', pm2Info)));
   }
 
   const sandbox = jsonGroup.checks.sandbox;
