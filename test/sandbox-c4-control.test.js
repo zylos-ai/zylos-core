@@ -140,25 +140,25 @@ test('sandbox control routes and worker resolve targets by session mode', async 
   }
 
   configure('{"session_mode":"single"}');
-  await t.test('B1: explicit Origin is queued for Origin', async () => {
+  await t.test('explicit Origin is queued for Origin', async () => {
     await allowed('origin', 'origin');
   });
-  await t.test('B2: a new group in the mapped namespace is queued for Origin', async () => {
+  await t.test('a new group in the mapped namespace is queued for Origin', async () => {
     await allowed('mapped:new', 'origin');
   });
-  await t.test('B3: foreign namespaces and invalid targets are refused', async () => {
+  await t.test('foreign namespaces and invalid targets are refused', async () => {
     await denied('foreign:known');
     await denied('notify:new');
     await denied('mapped:');
   });
-  await t.test('B4: only ordinary enqueue controls are allowed', async () => {
+  await t.test('only ordinary enqueue controls are allowed', async () => {
     const before = count();
     for (const overrides of [{ content: ' [KEYSTROKE]Enter' }, { action: 'list' }]) {
       await assert.rejects(request('origin', overrides, disallowed), { status: 403, code: 'CONTROL_ACTION_FORBIDDEN' });
     }
     assert.equal(count(), before);
   });
-  await t.test('B9: admission rejects forbidden or rate-limited requests', async () => {
+  await t.test('admission rejects forbidden or rate-limited requests', async () => {
     const before = count();
     for (const [status, code] of [[403, 'SANDBOX_PERMISSION_DENIED'], [429, 'SANDBOX_RPC_LIMIT']]) {
       await assert.rejects(request('origin', {}, async (grant, action) => {
@@ -172,17 +172,17 @@ test('sandbox control routes and worker resolve targets by session mode', async 
 
   const approvedInSingle = await request('origin');
   configure('{"session_mode":"multi"}');
-  await t.test('B5: a previously approved Origin request is refused in multi mode', async () => {
+  await t.test('a previously approved Origin request is refused in multi mode', async () => {
     await denied('origin', approvedInSingle);
   });
-  await t.test('B6: multi mode queues for the existing owned group', async () => {
+  await t.test('multi mode queues for the existing owned group', async () => {
     await allowed('mapped:own', 'mapped:own');
   });
-  await t.test('B7: multi mode refuses foreign, unknown and hosted groups', async () => {
+  await t.test('multi mode refuses foreign, unknown and hosted groups', async () => {
     for (const group of ['foreign:known', 'mapped:new', 'mapped:hosted']) await denied(group);
   });
 
-  await t.test('B8: missing or unreadable mode keeps multi-mode restrictions', async () => {
+  await t.test('missing or unreadable mode keeps multi-mode restrictions', async () => {
     for (const config of ['{}', '{']) {
       configure(config);
       await allowed('mapped:own', 'mapped:own');
