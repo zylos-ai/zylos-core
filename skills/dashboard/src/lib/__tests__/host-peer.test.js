@@ -10,8 +10,9 @@ import { createHostPeerCheck } from '../host-peer.js';
 const flag = '--disable-sigusr1';
 const linux = { skip: process.platform !== 'linux', timeout: 15000 };
 
+let serial = 0;
 async function connection(t, flags = [flag], options = '', title = '') {
-  const pathname = join(tmpdir(), 'peer-' + process.pid + '.sock');
+  const pathname = join(tmpdir(), 'peer-' + process.pid + '-' + ++serial + '.sock');
   const server = net.createServer().listen(pathname);
   await once(server, 'listening');
   t.after(() => server.close());
@@ -41,7 +42,7 @@ async function connection(t, flags = [flag], options = '', title = '') {
   return { app, socket, child };
 }
 
-function checker(apps, errors = {}) {
+function checker(apps, errors = {}, beforeLaunch) {
   const calls = {};
   let clock = 0;
   const check = createHostPeerCheck({
@@ -50,6 +51,7 @@ function checker(apps, errors = {}) {
       calls[file] = (calls[file] || 0) + 1;
       if (errors[file]) throw new Error('unavailable');
       if (file === 'pm2') return JSON.stringify(apps);
+      if (file === 'getconf') await beforeLaunch?.();
       return execFileSync(file, args, { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 });
     },
   });
@@ -64,8 +66,13 @@ test('real socket accepts one Node owner, caches it and rechecks after PM2 chang
   assert.equal(result.peerPid, child.pid);
   assert.deepEqual(await check(socket, 'demo'), result);
   assert.equal(calls.ss, 1);
-  app.pid = process.pid;
   expire();
+  assert.equal((await check(socket, 'demo')).peerMatches, true);
+  assert.equal(calls.pm2, 1, 'idle time alone must not trigger a PM2 query');
+  const replacement = await connection(t);
+  app.pid = replacement.app.pid;
+  app.pm2_env = replacement.app.pm2_env;
+  assert.equal((await check(replacement.socket, 'demo')).peerMatches, true);
   for (let i = 0; i < 3; i++) {
     const rejected = await check(socket, 'demo');
     assert.equal(rejected.reason, 'peer_pid_mismatch');
@@ -80,8 +87,72 @@ test('real socket accepts one Node owner, caches it and rechecks after PM2 chang
 test('PM2 process title preserves the marker but cannot override unsafe node_args', linux, async t => {
   const { socket, app } = await connection(t, [flag], '', 'node --disable-sigusr1 demo');
   assert.equal((await checker([app]).check(socket, 'demo')).peerMatches, true);
+  app.pm2_env.node_args = [];
+  assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
   app.pm2_env.node_args = [flag, '--inspect=0'];
   assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
+});
+
+test('gateway requires its own PM2 identity and handles restart immediately', linux, async t => {
+  const first = await connection(t, [flag], '', 'node gateway-service.js');
+  const next = await connection(t, [flag], '', 'node gateway-service.js');
+  for (const { app } of [first, next]) {
+    app.name = 'sandbox-gateway';
+    app.pm2_env.ZYLOS_COMPONENT = '';
+  }
+  const apps = [first.app];
+  const { check, calls } = checker(apps);
+  assert.equal((await check(first.socket, null)).peerMatches, true);
+  apps[0] = next.app;
+  assert.equal((await check(next.socket, null)).peerMatches, true);
+  assert.equal((await check(first.socket, null)).reason, 'peer_pid_mismatch');
+  assert.equal(calls.pm2, 2);
+  assert.equal((await check(next.socket, 'sandbox-gateway')).peerMatches, false);
+  for (const [name, component] of [['scheduler', ''], ['sandbox-gateway', 'demo'], ['sandbox-gateway', undefined]]) {
+    const app = { ...next.app, name, pm2_env: { ...next.app.pm2_env, ZYLOS_COMPONENT: component } };
+    assert.equal((await checker([app]).check(next.socket, null)).peerMatches, false);
+  }
+});
+
+test('PM2 misses are rate limited per identity and recover after five seconds', linux, async t => {
+  const { socket, app } = await connection(t);
+  const apps = [];
+  const { check, calls, expire } = checker(apps);
+  for (let i = 0; i < 3; i++) assert.equal((await check(socket, 'other')).peerMatches, false);
+  assert.equal(calls.pm2, 1);
+  apps.push(app);
+  assert.equal((await check(socket, 'demo')).peerMatches, true);
+  assert.equal(calls.pm2, 2);
+  expire();
+  assert.equal((await check(socket, 'other')).peerMatches, false);
+  assert.equal(calls.pm2, 3);
+});
+
+test('a concurrent refresh only invalidates a changed launch', linux, async t => {
+  const { socket, app } = await connection(t);
+  const other = await connection(t);
+  other.app.pm2_env.ZYLOS_COMPONENT = 'other';
+  for (const changed of [false, true]) {
+    const apps = [structuredClone(app)];
+    const { check, calls, expire } = checker(apps, {}, async () => {
+      if (calls.getconf > 1) return;
+      apps.push(other.app);
+      if (changed) apps[0].pm2_env.pm_uptime++;
+      expire();
+      await check(other.socket, 'other');
+    });
+    const result = await check(socket, 'demo');
+    assert.equal(calls.pm2, 2);
+    assert.equal(result.reason, changed ? 'peer_changed' : null);
+  }
+});
+
+test('a backward wall clock step is tolerated but a later process needs a restart', linux, async t => {
+  const { socket, app } = await connection(t);
+  app.pm2_env.pm_uptime += 10000;
+  assert.equal((await checker([app]).check(socket, 'demo')).peerMatches, true);
+  app.pm2_env.pm_uptime -= 20000;
+  assert.match((await checker([app]).check(socket, 'demo')).reason, /start_time_mismatch.*restart the component/);
 });
 
 test('reject a socket held by a second process', linux, async t => {
@@ -103,7 +174,6 @@ test('reject mismatched start, cluster, shell, ambiguous and unavailable process
   for (const [change, reason] of [
     [{ exec_mode: 'cluster_mode' }, 'single_pm2_node_fork_required'],
     [{ exec_interpreter: 'bash' }, 'single_pm2_node_fork_required'],
-    [{ pm_uptime: 1 }, 'start_time_mismatch'],
   ]) {
     const fake = { ...app, pm2_env: { ...app.pm2_env, ...change } };
     assert.equal((await checker([fake]).check(socket, 'demo')).reason, reason);
@@ -116,7 +186,6 @@ for (const [name, flags, options] of [
 ]) {
   test('reject ' + name, linux, async t => {
     const { socket, app } = await connection(t, flags, options);
-    app.pm2_env.node_args = [flag];
     assert.match((await checker([app]).check(socket, 'demo')).reason, /restart the component/);
   });
 }

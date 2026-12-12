@@ -39,9 +39,12 @@ async function peerOwner(socket, run) {
 
 function componentProcesses(list) {
   const components = new Map();
-  for (const { pid, pm2_env: env } of list) {
-    const name = env?.ZYLOS_COMPONENT;
-    if (!name || env.status !== 'online') continue;
+  for (const { pid, name: app, pm2_env: env } of list) {
+    if (env?.status !== 'online') continue;
+    // null is reserved for Core's gateway. Component names never select it.
+    const gateway = app === 'sandbox-gateway' && env.ZYLOS_COMPONENT === '';
+    if (!gateway && !env.ZYLOS_COMPONENT) continue;
+    const name = gateway ? null : env.ZYLOS_COMPONENT;
     if (components.has(name) || env.exec_mode !== 'fork_mode' ||
         !['node', 'nodejs'].includes(basename(env.exec_interpreter || '')) ||
         !Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(env.pm_uptime)) {
@@ -70,33 +73,42 @@ async function checkLaunch(record, executable, run) {
     readFile('/proc/' + pid + '/environ', 'utf8'),
   ]);
   const delta = Date.now() - (Number(up.split(' ')[0]) - Number(start) / Number(frequency)) * 1000 - uptime;
-  if (!start || !Number.isFinite(delta) || delta < -100 || delta > 2000 ||
-      processStartTime(pid) !== start) return 'start_time_mismatch';
+  // A wall clock correction can make delta negative. PID reuse produces
+  // a later launch, and exact kernel ticks must still match the snapshot.
+  if (!start || !Number.isFinite(delta) || delta > 2000 ||
+      processStartTime(pid) !== start) return 'start_time_mismatch: restart the component (请重启组件)';
   const options = env.split('\0').filter(value => /^(?:PM2_)?NODE_OPTIONS=/.test(value));
   const flags = [...args, ...options, cmd].join(' ').replaceAll('_', '-').replace(/["'\\]/g, '');
   const flag = '--disable-sigusr1';
-  if (!args.includes(flag) || !cmd.split(/[\s\0]+/).includes(flag) ||
-      /--inspect|--no-disable-sigusr1|--debug/.test(flags)) return restart;
+  // PM2 rewrites cmdline. A PROCESS_TITLE marker proves nothing by itself.
+  if (!args.includes(flag) || /--inspect|--no-disable-sigusr1|--debug/.test(flags)) return restart;
   return null;
+}
+
+function sameLaunch(a, b) {
+  return a && b && a.pid === b.pid && a.uptime === b.uptime && a.start === b.start &&
+    JSON.stringify(a.args) === JSON.stringify(b.args);
 }
 
 export function createHostPeerCheck({ run = runTool, now = () => performance.now() } = {}) {
   const connections = new WeakMap();
-  let updated = -Infinity;
+  const refreshed = new Map();
   let processes;
   let pending;
-  // jlist covers every component. Coalesce concurrent refreshes and bound
-  // misses globally so changing the claimed component cannot increase load.
-  async function snapshot() {
-    if (!pending && now() - updated >= 5000) {
-      updated = now();
+  // Share in-flight jlist calls. The initial successful lookup does not
+  // consume a component's refresh, so a prompt restart can succeed.
+  async function refresh(name, pid) {
+    const time = now();
+    if (!pending && time - (refreshed.get(name) ?? -Infinity) < 5000) return;
+    const initial = processes === undefined;
+    if (!pending) {
       pending = run('pm2', ['jlist'], 3000)
         .then(output => componentProcesses(JSON.parse(output)))
         .catch(() => null)
         .then(value => { processes = value; pending = null; });
     }
     await pending;
-    return processes;
+    if (!initial || processes?.get(name)?.pid !== pid) refreshed.set(name, time);
   }
   return async function checkHostPeer(socket, name) {
     let peerPid = null;
@@ -104,13 +116,10 @@ export function createHostPeerCheck({ run = runTool, now = () => performance.now
     const result = reason => ({ peerMatches: !reason, peerPid, executable, reason });
     if (process.platform !== 'linux') return result('linux_required');
     try {
-      const list = await snapshot();
-      const record = list?.get(name);
+      const previous = processes?.get(name);
       const cached = connections.get(socket);
-      if (record && cached?.name === name && cached.pid === record.pid &&
-          cached.uptime === record.uptime && cached.start === record.start &&
-          record.start && processStartTime(record.pid) === record.start &&
-          cached.args === JSON.stringify(record.args) && !socket.destroyed) return cached.result;
+      if (cached?.name === name && sameLaunch(cached?.record, previous) && previous.start &&
+          processStartTime(previous.pid) === previous.start && !socket.destroyed) return cached.result;
       connections.delete(socket);
       try {
         peerPid = await peerOwner(socket, run);
@@ -119,14 +128,19 @@ export function createHostPeerCheck({ run = runTool, now = () => performance.now
       }
       if (!peerPid) return result('single_peer_required');
       executable = await readlink('/proc/' + peerPid + '/exe');
-      if (!list) return result('pm2_unavailable');
+      const current = processes?.get(name);
+      if (current?.pid !== peerPid || !current.start || current.start !== processStartTime(peerPid)) {
+        await refresh(name, peerPid);
+      }
+      if (!processes) return result('pm2_unavailable');
+      const record = processes.get(name);
       if (!record) return result('single_pm2_node_fork_required');
       if (record.pid !== peerPid) return result('peer_pid_mismatch');
       const reason = await checkLaunch(record, executable, run);
       if (reason) return result(reason);
-      if (socket.destroyed || processes !== list) return result('peer_changed');
+      if (socket.destroyed || !sameLaunch(record, processes?.get(name))) return result('peer_changed');
       const verified = result(null);
-      connections.set(socket, { name, ...record, args: JSON.stringify(record.args), result: verified });
+      connections.set(socket, { name, record, result: verified });
       return verified;
     } catch {
       return result('process_unverifiable');
@@ -135,3 +149,4 @@ export function createHostPeerCheck({ run = runTool, now = () => performance.now
 }
 
 export const checkHostPeer = createHostPeerCheck();
+export const checkGatewayPeer = socket => checkHostPeer(socket, null);
