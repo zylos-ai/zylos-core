@@ -8,6 +8,7 @@ import { Store } from '../src/lib/store.js';
 import { API_KEY_PERMISSIONS, normalizeApiKeyScope, projectApiKeyStreamEvent } from '../src/lib/api-key-scope.js';
 import { SseHub } from '../src/lib/sse.js';
 import { EventEmitter } from 'node:events';
+import { DASHBOARD_PERMISSIONS } from '../public/js/wb/api-key-permissions.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -34,9 +35,18 @@ test('a custom scope is stored as its known permission names, deduplicated and s
   assert.equal(normalizeApiKeyScope(' groups.read, groups.control ,groups.read'), 'groups.control,groups.read');
   assert.equal(normalizeApiKeyScope('read'), 'read');
   assert.equal(normalizeApiKeyScope('admin'), 'admin');
-  for (const invalid of ['', ' ', 'none', 'conversations.write', 'groups.read,', 'groups.read,unknown', 'read,groups.read', 'admin,groups.read', null, ['groups.read']]) {
+  for (const retired of ['conversations.write', 'stream.read']) assert.equal(Object.hasOwn(DASHBOARD_PERMISSIONS, retired), false);
+  for (const invalid of ['', ' ', 'conversations.write', 'groups.read,', 'groups.read,unknown', 'read,groups.read', 'admin,groups.read', null, ['groups.read']]) {
     assert.equal(normalizeApiKeyScope(invalid), null, String(invalid));
   }
+});
+
+test('stored preset names in mixed scopes confer no preset privileges', async t => {
+  const { key, send } = gateWithKey(t, 'read,conversations.write');
+  assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
+  key.scope = 'admin,conversations.write,groups.read';
+  assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
+  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'admin' });
 });
 
 test('a custom key reaches only the routes its permissions name', async t => {
@@ -175,6 +185,19 @@ function keyRoutes(t) {
   };
   return { store, send };
 }
+
+test('editing a legacy key stores only valid permissions and refuses retired grants', async t => {
+  const { store, send } = keyRoutes(t);
+  const scope = 'conversations.write,groups.read';
+  store.insertApiKey({ name: 'legacy', keyHash: 'fixture-legacy', scope });
+  const edit = scope => send('cookie', 'PATCH', '/api/keys/legacy', { scope });
+  const refused = await edit(scope);
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.code, 'invalid_scope');
+  assert.equal(store.getApiKeyByName('legacy').scope, scope);
+  assert.equal((await edit('groups.read')).status, 200);
+  assert.equal(store.getApiKeyByName('legacy').scope, 'groups.read');
+});
 
 test('only a password session may mutate administrator keys', async t => {
   const { store, send } = keyRoutes(t);

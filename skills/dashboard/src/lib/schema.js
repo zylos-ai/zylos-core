@@ -1,5 +1,4 @@
 import { migrateUsageTranscriptRuntime, runtimeConstraint } from './usage-transcript-migration.js';
-import { NO_API_KEY_PERMISSIONS } from '../../public/js/wb/api-key-permissions.js';
 
 const SCHEMA_V2_SESSIONS = `
 CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -86,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_latest ON state_snapshots(runtime, sess
 `;
 
 // Shared by the service and the side-effect-free schema owner.
-export const TARGET_SCHEMA_VERSION = 34;
+export const TARGET_SCHEMA_VERSION = 33;
 
 export function inspectDatabase(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
@@ -661,19 +660,6 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
           db.exec('ALTER TABLE api_keys ADD COLUMN last_component TEXT');
         }
         db.exec('INSERT OR IGNORE INTO schema_migrations(version) VALUES(33)');
-      }).immediate();
-    }
-    if (currentVersion < 34) {
-      db.transaction(() => {
-        const update = db.prepare('UPDATE api_keys SET scope = ? WHERE id = ?');
-        for (const { id, scope } of db.prepare("SELECT id, scope FROM api_keys WHERE instr(scope, 'conversations.write') > 0").all()) {
-          const permissions = scope.split(',').map(name => name.trim());
-          if (!permissions.includes('conversations.write')) continue;
-          const retained = permissions.filter(name => name !== 'conversations.write').join(',');
-          // A malformed mixed scope must never be promoted to a preset.
-          update.run(!retained || retained === 'read' || retained === 'admin' ? NO_API_KEY_PERMISSIONS : retained, id);
-        }
-        db.exec('INSERT OR IGNORE INTO schema_migrations(version) VALUES(34)');
       }).immediate();
     }
 }

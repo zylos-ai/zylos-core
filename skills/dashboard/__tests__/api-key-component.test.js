@@ -77,55 +77,40 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   assert.ok(items.every(key => !Object.hasOwn(key, 'key_hash')));
 });
 
-test('schema 34 removes only conversation writes, retains key and token identity, and can be replayed', t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'key-scope-upgrade-'));
+test('legacy custom keys retain stored scopes and expose only effective permissions', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-key-scope-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'dashboard.db');
-  const db = new Database(file);
-  t.after(() => db.close());
-  owner.migrate(db);
-  db.exec(`
-    DELETE FROM schema_migrations WHERE version = 34;
-    INSERT INTO api_keys(id, name, key_hash, scope, last_component) VALUES
-      (1, 'mixed', 'mixed-hash', 'conversations.write,groups.read', 'openmax'),
-      (2, 'writer', 'writer-hash', 'conversations.write', NULL),
-      (3, 'reader', 'reader-hash', 'read', NULL),
-      (4, 'administrator', 'admin-hash', 'admin', NULL);
-    INSERT INTO api_sessions(token_hash, api_key_id, scope, created_at, expires_at) VALUES
-      ('old-token', 1, 'conversations.write,groups.read', 1, 2);
-  `);
-  const snapshot = () => db.prepare('SELECT id, name, key_hash, scope, last_component FROM api_keys ORDER BY id').all();
-  const writerKey = generateApiKey();
-  const mixedKey = generateApiKey();
-  const setHash = db.prepare('UPDATE api_keys SET key_hash = ? WHERE name = ?');
-  setHash.run(hashApiKey(writerKey), 'writer');
-  setHash.run(hashApiKey(mixedKey), 'mixed');
-  const before = snapshot();
-  owner.migrate(db);
-  const after = snapshot();
-  assert.deepEqual(after, before.map((key, index) => ({ ...key, scope: ['groups.read', 'none', 'read', 'admin'][index] })));
-  db.exec('DELETE FROM schema_migrations WHERE version = 34');
-  owner.migrate(db);
-  assert.deepEqual(snapshot(), after);
-
   const store = new Store(file);
   t.after(() => store.close());
+  const writerKey = generateApiKey();
+  const mixedKey = generateApiKey();
+  const mixedScope = 'conversations.write,groups.read';
+  store.insertApiKey({ name: 'writer', keyHash: hashApiKey(writerKey), scope: 'conversations.write' });
+  const { lastInsertRowid } = store.insertApiKey({ name: 'mixed', keyHash: hashApiKey(mixedKey), scope: mixedScope });
+  store.insertApiSession({ tokenHash: 'old-token', apiKeyId: lastInsertRowid, scope: mixedScope, createdAt: 1, expiresAt: 2 });
   const auth = new AuthGate({ auth: { password: 'fixture' } }, store);
   t.after(() => clearInterval(auth._cleanupTimer));
   assert.equal(exchangeApiKeyForToken(writerKey), null);
-  assert.equal(exchangeApiKeyForToken(mixedKey)?.scope, 'groups.read');
+  assert.equal(exchangeApiKeyForToken(mixedKey)?.scope, mixedScope);
   const session = store.getApiSession('old-token');
-  assert.equal(session.key_scope, 'groups.read');
+  assert.equal(session.key_scope, mixedScope);
   assert.equal(apiKeyRequestDecision(session.key_scope, 'GET', '/api/groups/counts').allowed, true);
   assert.deepEqual(apiKeyRequestDecision(session.key_scope, 'POST', '/api/conversations/drafts'),
     { allowed: false, required: 'admin' });
-  assert.equal(apiKeysPage(store, new URLSearchParams()).items.find(key => key.name === 'writer').scope, 'none');
+  assert.equal(store.getApiKeyByName('writer').scope, 'conversations.write');
   const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));
-  const listed = spawnSync(process.execPath, [cli, 'list'], {
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
     env: { ...process.env, ZYLOS_DATA_DIR: directory }, encoding: 'utf8', timeout: 5000,
   });
+  const listed = run('list');
   assert.equal(listed.status, 0, listed.stderr);
-  assert.match(listed.stdout, /writer\s+scope=none \(no permissions\)/);
+  assert.match(listed.stdout, /writer\s+scope=\(no permissions\)/);
+  assert.match(listed.stdout, /mixed\s+scope=groups\.read\s/);
+  const refused = run('set-scope', 'mixed', 'conversations.write');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /scope/i);
+  assert.equal(store.getApiKeyByName('mixed').scope, mixedScope);
 });
 
 test('api-key CLI records each component mutation and sends an owner notice', t => {

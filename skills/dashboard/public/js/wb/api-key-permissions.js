@@ -3,6 +3,7 @@
 const standard = Object.freeze({ tier: 2, scoped: false, sensitive: false });
 const ownChannel = Object.freeze({ tier: 2, scoped: true, sensitive: true });
 
+// Never reuse the retired names conversations.write or stream.read: stored scopes may still contain them.
 export const DASHBOARD_PERMISSIONS = Object.freeze({
   'instance.read': Object.freeze({ tier: 1, scoped: false, sensitive: false }),
   'instance.settings': null,
@@ -33,8 +34,6 @@ for (const permission of API_KEY_PERMISSIONS) {
 export const API_KEY_PERMISSION_GROUPS = Object.freeze([...groups].map(([group, permissions]) =>
   Object.freeze({ group, permissions: Object.freeze(permissions) })));
 
-export const NO_API_KEY_PERMISSIONS = 'none';
-
 const KNOWN = new Set(API_KEY_PERMISSIONS);
 
 /**
@@ -50,9 +49,7 @@ export function normalizeApiKeyScope(value) {
   return [...new Set(names)].sort().join(',');
 }
 
-/** The permission names of a stored custom scope; empty for "read", "admin" and unreadable values. */
+/** Recognized permissions in a stored custom scope. Presets are handled by callers. */
 export function customScopePermissions(scope) {
-  if (typeof scope !== 'string' || scope === 'read' || scope === 'admin') return [];
-  const names = scope.split(',');
-  return names.every(name => KNOWN.has(name)) ? names : [];
+  return typeof scope === 'string' ? scope.split(',').filter(name => KNOWN.has(name)) : [];
 }

@@ -404,7 +404,7 @@ The profile drawer uses the existing checkbox rows and passive tags. Channel-sco
 ### API keys in Settings
 
 Component attribution appears below the key name and wraps within the name
-column, including long component names. The scope badge stays in its own column and displays “No permissions” when the upgrade leaves a key with an empty scope.
+column, including long component names. The scope badge stays in its own column and displays “No permissions” when a custom key has no recognized permissions.
 
 ### Session hosting in Settings
 

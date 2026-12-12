@@ -173,6 +173,13 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   };
   assert.equal((await request('/api/instance')).status, 401);
   assert.equal((await request('/api/auth/token', 'zylos_ak_invalid', {})).status, 401);
+  for (const scope of ['conversations.write', 'read,conversations.write']) {
+    const key = generateApiKey();
+    store.insertApiKey({ name: `legacy-${scope}`, keyHash: hashApiKey(key), scope });
+    const exchange = await request('/api/auth/token', key, {});
+    assert.equal(exchange.status, 401);
+    assert.equal(exchange.body.error.code, 'invalid_api_key');
+  }
   const tokens = {};
   for (const scope of ['read', 'admin']) {
     const key = generateApiKey();
