@@ -45,6 +45,7 @@ test('stored preset names in mixed scopes confer no preset privileges', async t 
   const { key, send } = gateWithKey(t, 'read,conversations.write');
   assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
   key.scope = 'admin,conversations.write,groups.read';
+  assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
   assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
   assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'admin' });
 });
