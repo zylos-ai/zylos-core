@@ -1381,6 +1381,11 @@ main:has(> #tab-settings.active) { padding: 0; }
 .wb-input-num { width: 84px; }
 .wb-input-name { width: 220px; }
 .wb-timezone-controls { flex-wrap: nowrap; }
+.wb-timezone-search { width: min(100%, 280px); height: var(--wb-control-large); }
+.wb-timezone-search[hidden] { display: none; }
+@media (max-width: 760px) {
+  #settings-timezone { --wb-h: var(--wb-control-touch); }
+}
 .wb-timezone-controls .wb-select-wrap { width: min(100%, 280px); max-width: 280px; min-width: 0; flex: 0 1 280px; }
 .wb-timezone-controls .wb-select { min-height: 40px; text-overflow: ellipsis; }
 .wb-timezone-controls .wb-btn, .wb-timezone-pending .wb-btn { min-height: 40px; min-width: 40px; }

@@ -14,29 +14,50 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
   const card = settingsCard(document, { icon: 'clock', title: t('wb.settings.timezone.title'), id: 'settings-timezone' });
   const label = element(document, 'label', t('wb.settings.timezone.label'), 'wb-fld-l');
   label.setAttribute('for', 'settings-timezone-value');
+  const search = element(document, 'input', undefined, 'wb-input wb-timezone-search');
+  search.type = 'search'; search.autocomplete = 'off'; search.hidden = true;
   const input = element(document, 'select', undefined, 'wb-input wb-select'); input.id = 'settings-timezone-value';
-  const options = timezoneOptions(), selectable = new Set(options);
+  const fallbackOptions = timezoneOptions().map(tz => ({ tz, countries: [] }));
+  let options = fallbackOptions, selection = '';
+  const tableOptions = () => Array.isArray(model?.timezone_options);
   function setValue(value) {
+    options = tableOptions() ? model.timezone_options : fallbackOptions;
+    selection = value;
+    search.value = '';
+    renderOptions();
+  }
+  function renderOptions() {
     const groups = new Map();
-    for (const zone of options) {
-      const region = zone.includes('/') ? zone.split('/')[0] : 'UTC';
+    const query = search.value.trim().toLowerCase();
+    let hasSelection = false;
+    for (const { tz, countries } of options) {
+      const matches = tz.toLowerCase().includes(query) || countries.some(code => code.toLowerCase() === query)
+        || (query === 'stockholm' && countries.includes('SE'));
+      if (!matches) continue;
+      const region = tz.includes('/') ? tz.split('/')[0] : 'UTC';
       if (!groups.has(region)) { const group = element(document, 'optgroup'); group.label = region; groups.set(region, group); }
-      const option = element(document, 'option', zone); option.value = zone; groups.get(region).append(option);
+      const name = countries.length ? `${tz} (${countries.join(', ')})` : tz;
+      const option = element(document, 'option', name); option.value = tz; groups.get(region).append(option);
+      if (tz === selection) hasSelection = true;
     }
     input.replaceChildren(...groups.values());
-    if (!selectable.has(value)) {
-      const original = element(document, 'option', value || '—'); original.value = value; original.disabled = true;
+    if (!hasSelection) {
+      const message = groups.size ? 'choose' : 'noMatches';
+      const original = element(document, 'option', query ? t('wb.settings.timezone.' + message) : selection || '—');
+      original.value = query ? '' : selection; original.disabled = true;
       input.prepend(original);
     }
-    input.value = value;
+    input.value = hasSelection || !query ? selection : '';
   }
-  const canSave = () => selectable.has(input.value) && validTimezone(input.value);
-  input.setAttribute('aria-describedby', 'settings-timezone-help');
+  const canSave = () => Boolean(input.selectedOptions[0] && !input.selectedOptions[0].disabled)
+    && (tableOptions() || validTimezone(input.value));
+  input.setAttribute('aria-describedby', 'settings-timezone-help settings-timezone-unsupported');
   const save = element(document, 'button', t('btn.save'), 'wb-btn wb-btn-primary'); save.id = 'settings-timezone-save'; save.type = 'button';
   const selectWrap = element(document, 'span', undefined, 'wb-select-wrap'); selectWrap.append(input, icon(document, 'chev', 'xs'));
   const row = element(document, 'div', undefined, 'wb-set-inline wb-timezone-controls'); row.append(selectWrap, save);
   const help = element(document, 'p', t('wb.settings.timezone.help'), 'wb-note'); help.id = 'settings-timezone-help';
   const policy = element(document, 'p', '', 'wb-note'); policy.id = 'settings-timezone-policy';
+  const unsupported = element(document, 'p', '', 'wb-note'); unsupported.id = 'settings-timezone-unsupported'; unsupported.setAttribute('role', 'status');
   const notice = element(document, 'p', '', 'wb-note'); notice.id = 'settings-timezone-result'; notice.setAttribute('role', 'status');
   const pending = element(document, 'div', undefined, 'wb-timezone-pending'); pending.id = 'settings-timezone-pending'; pending.hidden = true;
   const pendingTitle = element(document, 'p', t('wb.settings.timezone.restartNeeded'), 'wb-note');
@@ -49,7 +70,7 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
   const pendingActions = element(document, 'div', undefined, 'wb-set-inline'); pendingActions.append(restartButton, retry, restartNotice);
   pending.append(pendingTitle, list, discovery);
   const notes = element(document, 'p', t('wb.settings.timezone.notes'), 'wb-note');
-  card.card.append(label, row, help, policy, notice, pending, pendingActions, notes); root.append(card.card);
+  card.card.append(search, label, row, help, policy, unsupported, notice, pending, pendingActions, notes); root.append(card.card);
   let generation = 0, owner = null, loaded = false, busy = false, saved = false, model = null, restartAttempted = false;
   let restartUnconfirmed = false;
   const current = (token, machine) => generation === token && owner === machine && identity() === machine;
@@ -61,11 +82,17 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
     card.label.textContent = t('wb.settings.timezone.title'); label.textContent = t('wb.settings.timezone.label');
     help.textContent = t('wb.settings.timezone.help'); notes.textContent = t('wb.settings.timezone.notes');
     save.textContent = t('btn.save'); restartButton.textContent = t('wb.settings.timezone.restart'); retry.textContent = t('wb.settings.timezone.retry');
+    search.placeholder = t('wb.settings.timezone.search');
+    search.setAttribute('aria-label', search.placeholder);
+    search.hidden = !tableOptions();
+    search.disabled = busy || !editable();
     input.disabled = busy || !editable();
     save.disabled = busy || !editable() || !canSave();
     policy.textContent = !loaded ? '' : !writable() ? t('wb.settings.timezone.readOnlyRemote')
       : !model.writable ? t('wb.settings.timezone.readOnly')
       : model.tz == null ? t('wb.settings.timezone.unknown') : '';
+    unsupported.hidden = !model?.configured_tz_outside_table;
+    unsupported.textContent = unsupported.hidden ? '' : t('wb.settings.timezone.outsideTable');
     pending.hidden = !saved;
     pendingActions.hidden = !saved && !restartNotice.textContent;
     restartButton.hidden = !saved || (model?.restart_status === 'known' && !services().length);
@@ -103,7 +130,8 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
     finally { if (current(token, machine)) { busy = false; render(); } }
   }
   const confirmation = text => { const remote = target(); return remote ? `${text}\n${t('confirm.remote_target', { agent: remote })}` : text; };
-  input.addEventListener('change', render);
+  search.addEventListener('input', () => { renderOptions(); render(); });
+  input.addEventListener('change', () => { selection = input.value; render(); });
   save.addEventListener('click', async () => {
     if (busy || !editable() || !canSave()) return;
     const tz = input.value.trim(), token = generation, machine = owner;

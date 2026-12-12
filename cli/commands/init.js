@@ -14,6 +14,7 @@ import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
 import { githubUrl } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
+import { readZone1970Table } from '../lib/zone1970.js';
 export { verifyApiKey, verifyCodexApiKey } from '../lib/init-api-auth.js';
 /**
  * zylos init - Initialize Zylos environment
@@ -370,7 +371,7 @@ function writeEnvTimezone(tz) {
  * @param {string|null} resolvedTz - Timezone from CLI flag or env var (already validated)
  * @param {boolean} quiet - Suppress output (--quiet flag)
  */
-async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet = false) {
+export async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet = false, { zoneTabPath } = {}) {
   // CLI flag or env var provided — use directly
   if (resolvedTz) {
     writeEnvTimezone(resolvedTz);
@@ -386,46 +387,49 @@ async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet
     return;
   }
 
-  // Non-interactive mode: use detected timezone
+  const zoneTable = readZone1970Table(zoneTabPath);
+  const detected = detectSystemTimezone();
+  const selectable = !zoneTable || zoneTable.has(detected);
   if (skipConfirm) {
-    const detected = detectSystemTimezone();
-    writeEnvTimezone(detected);
-    if (!quiet) console.log(`  ${success(`Timezone: ${bold(detected)}`)}`);
+    const tz = selectable ? detected : 'UTC';
+    if (!selectable && !quiet) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list. Using UTC.`)}`);
+    writeEnvTimezone(tz);
+    if (!quiet) console.log(`  ${success(`Timezone: ${bold(tz)}`)}`);
     return;
   }
 
-  const detected = detectSystemTimezone();
-  const useDetected = await promptYesNo(`  Detected timezone: ${bold(detected)}. Is this correct? [Y/n]: `, true);
-
+  const useDetected = selectable && await promptYesNo(`  Detected timezone: ${bold(detected)}. Is this correct? [Y/n]: `, true);
   if (useDetected) {
     writeEnvTimezone(detected);
     console.log(`  ${success(`Timezone: ${bold(detected)}`)}`);
     return;
   }
 
-  // Show common timezone list
+  if (!selectable) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list.`)}`);
+  const common = COMMON_TIMEZONES.filter(({ value }) => !zoneTable || zoneTable.has(value));
+  const manualChoice = common.length + 1;
   console.log(`\n  ${heading('Select timezone:')}`);
-  for (let i = 0; i < COMMON_TIMEZONES.length; i++) {
-    console.log(`    ${i + 1}) ${COMMON_TIMEZONES[i].label}`);
+  for (const [index, { label }] of common.entries()) {
+    console.log(`    ${index + 1}) ${label}`);
   }
-  console.log(`    ${COMMON_TIMEZONES.length + 1}) Other (enter manually)`);
+  console.log(`    ${manualChoice}) Other (enter manually)`);
 
   while (true) {
-    const choice = await prompt(`\n  Enter number [1-${COMMON_TIMEZONES.length + 1}]: `);
+    const choice = await prompt(`\n  Enter number [1-${manualChoice}]: `);
     const num = parseInt(choice, 10);
 
-    if (num >= 1 && num <= COMMON_TIMEZONES.length) {
-      const tz = COMMON_TIMEZONES[num - 1].value;
+    if (num >= 1 && num <= common.length) {
+      const tz = common[num - 1].value;
       writeEnvTimezone(tz);
       console.log(`  ${success(`Timezone: ${bold(tz)}`)}`);
       return;
     }
 
-    if (num === COMMON_TIMEZONES.length + 1) {
+    if (num === manualChoice) {
       while (true) {
         const manual = await prompt('  Enter IANA timezone (e.g., America/Denver): ');
         if (!manual) continue;
-        if (isValidTimezone(manual)) {
+        if (zoneTable ? zoneTable.has(manual) : isValidTimezone(manual)) {
           writeEnvTimezone(manual);
           console.log(`  ${success(`Timezone: ${bold(manual)}`)}`);
           return;
@@ -434,7 +438,7 @@ async function configureTimezone(skipConfirm, isReinit, resolvedTz = null, quiet
       }
     }
 
-    console.log(`  Please enter a number between 1 and ${COMMON_TIMEZONES.length + 1}.`);
+    console.log(`  Please enter a number between 1 and ${manualChoice}.`);
   }
 }
 
@@ -1544,7 +1548,7 @@ export async function resolveFromEnv(opts, { root = ZYLOS_DIR, log = console.log
   // The auto-detect in configureTimezone() will handle the default case.
 }
 
-export function validateInitOptions(opts, { deferApiFormat = false } = {}) {
+export function validateInitOptions(opts, { deferApiFormat = false, zoneTabPath } = {}) {
   if ([opts.setupToken, opts.apiKey, opts.authToken].filter(Boolean).length > 1) {
     return '--setup-token, --api-key and --auth-token are mutually exclusive.\n  Choose one Claude credential.';
   }
@@ -1571,8 +1575,11 @@ export function validateInitOptions(opts, { deferApiFormat = false } = {}) {
   }
 
   // Timezone validation
-  if (opts.timezone && !isValidTimezone(opts.timezone)) {
-    return `Invalid timezone: "${opts.timezone}".\n  Run: zylos init --timezone Asia/Shanghai`;
+  if (opts.timezone) {
+    const zoneTable = readZone1970Table(zoneTabPath);
+    if (!(zoneTable ? zoneTable.has(opts.timezone) : isValidTimezone(opts.timezone))) {
+      return `Invalid timezone: "${opts.timezone}".\n  Run: zylos init --timezone Asia/Shanghai`;
+    }
   }
 
   if (opts.baseUrl && !isValidBaseUrl(opts.baseUrl)) {

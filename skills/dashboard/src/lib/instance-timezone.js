@@ -13,6 +13,7 @@ import { hasPermission, scopeRefusal } from './api-key-scope.js';
 import { isSameOriginRequest } from './request-origin.js';
 
 const { createPm2Helpers } = await loadCoreModule('pm2.js');
+const { readZone1970Table } = await loadCoreModule('zone1970.js');
 const execAsync = promisify(exec);
 const currentTimezones = new Set(timezoneOptions());
 
@@ -47,10 +48,7 @@ function systemZoneinfoDirectory() {
 }
 
 function requireHostTimezone(tz, zoneinfoDir) {
-  if (!zoneinfoDir) {
-    if (!currentTimezones.has(tz)) fail('invalid_timezone', 400);
-    return;
-  }
+  if (!zoneinfoDir) return;
   let file = zoneinfoDir, handle;
   try {
     // readdir also enforces exact spelling on case-insensitive filesystems.
@@ -64,7 +62,6 @@ function requireHostTimezone(tz, zoneinfoDir) {
     if (fs.readSync(handle, header, 0, 4, 0) !== 4 || header.toString() !== 'TZif') fail('timezone_unavailable_on_host', 400);
   } catch { fail('timezone_unavailable_on_host', 400); }
   finally { if (handle !== undefined) fs.closeSync(handle); }
-  if (!currentTimezones.has(tz)) fail('invalid_timezone', 400);
 }
 
 function samePath(left, right) {
@@ -72,10 +69,15 @@ function samePath(left, right) {
   catch { return false; }
 }
 
-/** Keep every byte outside the effective (last) TZ value, including quotes and comments. */
-export function replaceTimezoneValue(text, tz, zoneinfoDir = systemZoneinfoDirectory()) {
-  if (!writableTimezone(tz)) fail('invalid_timezone', 400);
+function requireSelectableTimezone(tz, zoneinfoDir, zoneTable) {
+  if (zoneTable ? !zoneTable.has(tz) : !writableTimezone(tz)) fail('invalid_timezone', 400);
   requireHostTimezone(tz, zoneinfoDir);
+  if (!zoneTable && !currentTimezones.has(tz)) fail('invalid_timezone', 400);
+}
+
+/** Keep every byte outside the effective (last) TZ value, including quotes and comments. */
+export function replaceTimezoneValue(text, tz, zoneinfoDir = systemZoneinfoDirectory(), zoneTable = readZone1970Table()) {
+  requireSelectableTimezone(tz, zoneinfoDir, zoneTable);
   // Follow dotenv's assignment grammar, retaining original offsets rather than
   // normalizing newlines. A quoted value can span lines and contain TZ text.
   const assignment = /^(\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/dmg;
@@ -124,10 +126,12 @@ async function writeEnvironment(file, text) {
 
 /** Service candidates are advisory; no applied-version ledger or restart on save. */
 export function createInstanceTimezone({ zylosDir, readTimezone,
-  readPm2 = () => null, restartService, execute = execAsync, zoneinfoDir = systemZoneinfoDirectory(),
+  readPm2 = () => null, restartService, execute = execAsync, zoneinfoDir = systemZoneinfoDirectory(), zoneTabPath,
   log = message => process.stderr.write(`[timezone] ${message}\n`) } = {}) {
   const envFile = path.join(zylosDir, '.env');
   const timezoneReader = readTimezone ?? createScheduleTz({ zylosDir });
+  const zoneTable = readZone1970Table(zoneTabPath);
+  const timezone_options = zoneTable && [...zoneTable.keys()].sort().map(tz => ({ tz, countries: zoneTable.get(tz) }));
 
   function requireWritable() { return readEnvironment(envFile); }
   async function candidates() {
@@ -160,14 +164,17 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
     } catch { return null; }
   }
   async function get({ canWrite = true } = {}) {
-    let reason = null;
-    try { readEnvironment(envFile); } catch { reason ||= 'tz_env_read_error'; }
+    let reason = null, configuredTz;
+    try { configuredTz = parse(readEnvironment(envFile)).TZ; } catch { reason = 'tz_env_read_error'; }
     if (!canWrite) reason ||= 'read_only_access';
-    return { tz: await zone(), writable: !reason, read_only_reason: reason, ...await candidates() };
+    const tz = await zone();
+    return { tz, writable: !reason, read_only_reason: reason, timezone_options,
+      configured_tz_outside_table: Boolean(zoneTable && configuredTz !== undefined && !zoneTable.has(configuredTz)),
+      ...await candidates() };
   }
   async function save(body) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'tz') || !writableTimezone(body.tz)) fail('invalid_timezone', 400);
-    requireHostTimezone(body.tz, zoneinfoDir);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => key !== 'tz')) fail('invalid_timezone', 400);
+    requireSelectableTimezone(body.tz, zoneinfoDir, zoneTable);
     let previous = null, changed = false;
     try {
       requireWritable();
@@ -176,7 +183,7 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
         const current = parse(text).TZ;
         previous = readableTimezone(current) ? current : null;
         changed = current !== body.tz;
-        if (changed) await writeEnvironment(envFile, replaceTimezoneValue(text, body.tz, zoneinfoDir));
+        if (changed) await writeEnvironment(envFile, replaceTimezoneValue(text, body.tz, zoneinfoDir, zoneTable));
         else await fs.promises.chmod(envFile, 0o600);
       });
     } catch (error) {
@@ -205,11 +212,13 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
     let remaining = [];
     try {
       if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true ||
-          Object.keys(body).some(key => !['tz', 'confirm', 'services'].includes(key)) || !writableTimezone(body.tz) ||
+          Object.keys(body).some(key => !['tz', 'confirm', 'services'].includes(key)) ||
+          (zoneTable ? !zoneTable.has(body.tz) : !writableTimezone(body.tz)) ||
           !Array.isArray(body.services) || body.services.length === 0 || body.services.length > SERVICES.length ||
           body.services.some(name => !SERVICES.some(([allowed]) => name === allowed)) ||
           new Set(body.services).size !== body.services.length) fail('confirmation_required', 400);
       requireHostTimezone(body.tz, zoneinfoDir);
+      if (!zoneTable && !currentTimezones.has(body.tz)) fail('invalid_timezone', 400);
       // Until discovery succeeds, every confirmed service is still unattempted.
       remaining = body.services.map(name => ({ name, status: 'online' }));
       const current = parse(requireWritable()).TZ;
