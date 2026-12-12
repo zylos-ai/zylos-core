@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { once } from 'node:events';
 import net from 'node:net';
 import { execFileSync, spawn } from 'node:child_process';
+import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHostPeerCheck } from '../host-peer.js';
@@ -82,6 +83,37 @@ test('real socket accepts one Node owner, caches it and rechecks after PM2 chang
   child.kill('SIGUSR1');
   child.send('inspector');
   assert.equal((await once(child, 'message'))[0], 'off');
+});
+
+test('matches both ends of a real connection when ss prints signed inodes', linux, async t => {
+  const { socket, app, child } = await connection(t);
+  const readlink = fsPromises.readlink;
+  const local = (await readlink('/proc/self/fd/' + socket._handle.fd)).match(/^socket:\[(\d+)\]$/)[1];
+  const rows = execFileSync('ss', ['-xpnH'], { encoding: 'utf8' }).trim().split('\n')
+    .map(line => line.trim().split(/\s+/, 9))
+    .filter(fields => fields[0] === 'u_str' && fields[1] === 'ESTAB' &&
+      [fields[5], fields[7]].some(inode => String(Number(inode) >>> 0) === local));
+  assert.equal(rows.length, 2);
+  const client = rows.find(fields => String(Number(fields[7]) >>> 0) === local);
+  const remote = String(Number(client[5]) >>> 0);
+  // Put both live socket inodes above INT32_MAX even on a freshly booted host.
+  const inodes = new Map([[local, 0x80000000], [remote, 0x80000001]]);
+  const signedRows = rows.map(fields => fields.map((value, index) =>
+    index === 5 || index === 7 ? String(inodes.get(String(Number(value) >>> 0)) | 0) : value).join(' ')).join('\n');
+  t.mock.module('node:fs/promises', { namedExports: { ...fsPromises, async readlink(path) {
+    const link = await readlink(path);
+    const ino = link.match(/^socket:\[(\d+)\]$/)?.[1];
+    return inodes.has(ino) ? 'socket:[' + inodes.get(ino) + ']' : link;
+  } } });
+  const { createHostPeerCheck } = await import('../host-peer.js?signed-inodes');
+  const check = createHostPeerCheck({ run: async (file, args) => {
+    if (file === 'ss') return signedRows;
+    if (file === 'pm2') return JSON.stringify([app]);
+    return execFileSync(file, args, { encoding: 'utf8' });
+  } });
+  const result = await check(socket, 'demo');
+  assert.equal(result.peerMatches, true, result.reason);
+  assert.equal(result.peerPid, child.pid);
 });
 
 test('PM2 process title preserves the marker but cannot override unsafe node_args', linux, async t => {

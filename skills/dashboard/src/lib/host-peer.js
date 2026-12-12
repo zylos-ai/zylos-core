@@ -23,12 +23,17 @@ async function peerOwner(socket, run) {
   const inode = await socketInode(socket);
   if (!inode) return null;
   const rows = (await run('ss', ['-xpnH'], 1500)).split('\n')
-    .map(line => line.trim().match(/^u_str\s+ESTAB\s+\d+\s+\d+\s+.+?\s+(\d+)\s+.+?\s+(\d+)(?:\s+users:\((.*)\))?$/))
-    .filter(Boolean);
-  const clients = rows.filter(row => row[2] === inode);
+    .flatMap(line => {
+      const match = line.trim().match(/^u_str\s+ESTAB\s+\d+\s+\d+\s+.+?\s+(-?\d+)\s+.+?\s+(-?\d+)(?:\s+users:\((.*)\))?$/);
+      if (!match) return [];
+      const [, local, remote, owners] = match;
+      // Older iproute2 prints these 32-bit inodes as signed decimals.
+      return [{ local: String(Number(local) >>> 0), remote: String(Number(remote) >>> 0), owners }];
+    });
+  const clients = rows.filter(row => row.remote === inode);
   if (clients.length !== 1) return null;
-  const [, remote, , owners] = clients[0];
-  if (!rows.some(row => row[1] === inode && row[2] === remote)) return null;
+  const { local: remote, owners } = clients[0];
+  if (!rows.some(row => row.local === inode && row.remote === remote)) return null;
   const holder = owners?.match(/^\("[^"]*",pid=(\d+),fd=(\d+)\)$/);
   if (!holder) return null;
   const [, pid, fd] = holder;
