@@ -114,6 +114,14 @@ test('failed uninstall preflight leaves grants untouched', linux, t => {
   assert.deepEqual(read().dashboardApi, [schedule]);
 });
 
+test('uninstall leaves a missing host profile absent for the next install', linux, t => {
+  const { cli, file } = fixture(t);
+  const result = cli('uninstall', 'example', '--json', '--yes');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(JSON.parse(result.stdout).steps.some(step => step.action === 'Component profile reset'), false);
+});
+
 for (const purge of [true, false]) {
   test('uninstall resets the entire profile while preserving switches, purge=' + purge, linux, async t => {
     const { cli, save, read, root, access } = fixture(t);
