@@ -20,6 +20,7 @@ import { componentProfilePath } from './policy.js';
 import { hashUpgradeProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { ensurePrivateDirectory, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { drainComponentRuns } from './upgrade-drain.js';
+import { reconcilePublicWebRoutes } from './profile-control.js';
 
 const exec = promisify(execFile);
 const active = new Set();
@@ -227,7 +228,7 @@ function dependencies(overrides) {
     } }),
     findService, stopService, startService, reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
-    notifyFailure: notifyComponentUpgradeFailure, log: console.error,
+    reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
     alert: message => {
       console.error(message);
       notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }).catch(console.error);
@@ -303,18 +304,23 @@ async function restore(root, paths, txn, deps) {
 async function finishRestart(root, paths, txn, deps) {
   // If the operator changed the component after reopening admissions, the
   // restart belongs to the newer state and must no longer be replayed.
-  if (txn.restartService) {
-    let actual;
-    try { actual = hashUpgradeProfile(readComponentProfile(root, txn.name)); }
-    catch (error) { if (!missing(error)) throw error; }
-    if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
-      await deps.startService(root, txn.restartService, txn.name);
+  let actual;
+  try { actual = hashUpgradeProfile(readComponentProfile(root, txn.name)); }
+  catch (error) { if (!missing(error)) throw error; }
+  let caddy;
+  if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
+    try { caddy = await deps.reconcile(root, txn.name); }
+    catch (error) { caddy = { success: false, error: error.message }; }
+    if (caddy?.error || caddy?.notice) {
+      deps.log('Caddy routes for ' + txn.name + ': ' + (caddy.error || caddy.notice));
     }
+    if (txn.restartService) await deps.startService(root, txn.restartService, txn.name);
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
     removeOwnedTree(root, directory);
   }
   unlinkIfPresent(paths.profileBackup);
+  return caddy?.action === 'skipped' && caddy.success ? undefined : caddy;
 }
 
 function unlinkIfPresent(file) {
@@ -326,8 +332,9 @@ function unlinkIfPresent(file) {
 }
 
 async function finishReceipt(root, paths, txn, deps) {
+  let caddy;
   if (txn.rollbackNotice !== 'ready') {
-    await finishRestart(root, paths, txn, deps);
+    caddy = await finishRestart(root, paths, txn, deps);
     if (txn.rollbackNotice === 'pending') {
       // Once the restart and cleanup complete, a retry only has to send the notice.
       txn = { ...txn, rollbackNotice: 'ready' };
@@ -340,7 +347,7 @@ async function finishReceipt(root, paths, txn, deps) {
   };
   if (txn.rollbackNotice !== 'ready') {
     acknowledge();
-    return;
+    return caddy;
   }
   const current = txn.oldRegistration?.version ?? '?';
   try {
@@ -353,6 +360,7 @@ async function finishReceipt(root, paths, txn, deps) {
   } catch {
     deps.log('Upgrade recovery notification or acknowledgement failed for ' + txn.name);
   }
+  return caddy;
 }
 
 function clearAdmissionMarker(file) {
@@ -474,12 +482,13 @@ export async function commitComponentUpgrade(root, name, {
       throw error;
     }
     closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
-    try { await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
+    let caddy;
+    try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
     catch (error) {
       deps.alert('Component upgrade committed, but its service restart or cleanup is pending for ' + name + ': ' + error.message);
       return { opId, status: 'restart_pending' };
     }
-    return { opId, status: 'upgraded' };
+    return { opId, status: 'upgraded', ...(caddy && { caddy }) };
   } finally {
     active.delete(paths.file);
   }

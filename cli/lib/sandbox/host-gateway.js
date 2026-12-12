@@ -1,11 +1,13 @@
 import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
 import { isIP } from 'node:net';
-import { lstat, mkdir, readdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { allows, deniedGrant, loadPolicy } from './policy.js';
 import { openDeniedStore } from './denied-store.js';
 import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
-import { readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
+import { ingressSocketName, readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
+import { publicWebSocket } from '../caddy.js';
+import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
@@ -45,6 +47,7 @@ export async function startSandboxGateway({
   await privateDirectory(directory, true);
   const runs = new Map();
   const profiles = new Map();
+  const publicListeners = new Map();
   const socketCounts = new Map();
   const operationCounts = new Map();
 
@@ -224,16 +227,16 @@ export async function startSandboxGateway({
     await dashboardOperation(run, req, req.socket, request => dashboard({ ...request, res }), controller.signal);
   }
 
-  function accept(run, socket) {
-    const count = socketCounts.get(run.component) ?? 0;
+  function accept(component, socket) {
+    const count = socketCounts.get(component) ?? 0;
     if (stopping || sockets >= limits.sockets || count >= limits.perComponent) return false;
     sockets += 1;
-    socketCounts.set(run.component, count + 1);
+    socketCounts.set(component, count + 1);
     socket.once('close', () => {
       sockets -= 1;
-      const remaining = socketCounts.get(run.component) - 1;
-      if (remaining) socketCounts.set(run.component, remaining);
-      else socketCounts.delete(run.component);
+      const remaining = socketCounts.get(component) - 1;
+      if (remaining) socketCounts.set(component, remaining);
+      else socketCounts.delete(component);
     });
     return true;
   }
@@ -242,6 +245,9 @@ export async function startSandboxGateway({
     const run = runs.get(id);
     if (!run) return;
     runs.delete(id);
+    for (const [socket, operation] of run.operations) {
+      if (operation.grant.source === 'publicWeb') socket.destroy();
+    }
     await Promise.all(run.listeners.map(listener => listener.close()));
   }
 
@@ -276,7 +282,7 @@ export async function startSandboxGateway({
     await privateDirectory(path.dirname(dir));
     await privateDirectory(dir);
     const run = { component, record, staging, operations: new Map(), listeners: [] };
-    const admit = socket => accept(run, socket);
+    const admit = socket => accept(component, socket);
     const servers = [
       ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
     ];
@@ -299,12 +305,83 @@ export async function startSandboxGateway({
     if (!staging && !cached) profiles.set(component, { profile, version: 1, suspended: !profile });
     runs.set(id, run);
     try {
+      if (!staging) await syncPublicListener(component, profile);
       for (const [name, listener] of servers) {
         run.listeners.push(listener);
         await listen(listener.server, path.join(dir, name));
       }
     } catch (error) {
       await dropRun(id);
+      throw error;
+    }
+  }
+
+  async function requestPublicWeb(component, req, res, head) {
+    const socket = req.socket;
+    const key = req.headers['x-zylos-public-route'];
+    const grant = { source: 'publicWeb', key };
+    const state = profiles.get(component);
+    let status = 404;
+    try {
+      if (state?.suspended || !allows(state?.profile, grant)) {
+        if (typeof key === 'string' && state?.profile?.enabled) {
+          denied.record(component, { action: 'publicWeb.request', target: key, grantable: false, reasonCode: 'ROUTE_NOT_ALLOWED' });
+        }
+        throw rpcError(status, 'ROUTE_NOT_FOUND');
+      }
+      status = 503;
+      const requestPath = publicWebRequestPath(req.url);
+      if (requestPath === null) throw rpcError(400, 'INVALID_REQUEST_TARGET');
+      const run = [...runs.values()].findLast(run => run.component === component && run.record.publicWebRoutes?.includes(key));
+      if (!run) throw rpcError(status, 'SANDBOX_UNAVAILABLE');
+      const operation = run.operations.get(socket);
+      if (operation) {
+        if (operation.grant.key !== key && !operation.dependencies.some(existing => existing.key === key)) {
+          operation.dependencies.push(grant);
+        }
+      } else {
+        track(run, socket, grant);
+        Object.assign(run.operations.get(socket), { streaming: true });
+      }
+      const version = await admitOperation(run, socket, grant, { action: 'publicWeb.request', target: key, grantable: false });
+      const check = () => assertCurrent(run, socket, grant, version);
+      check();
+      await forwardPublicWeb(req, { res, head, socketPath: path.join(run.record.socketDir, ingressSocketName), requestPath, check });
+    } catch (error) {
+      if (error.status === 400) status = 400;
+      if (res?.headersSent) res.destroy();
+      else if (res) json(res, status, { code: status === 404 ? 'ROUTE_NOT_FOUND' : 'SANDBOX_UNAVAILABLE' });
+      else respond(socket, { 400: '400 Bad Request', 404: '404 Not Found', 503: '503 Service Unavailable' }[status]);
+    }
+  }
+
+  async function closePublicListener(component) {
+    const listener = publicListeners.get(component);
+    publicListeners.delete(component);
+    await listener?.close();
+  }
+
+  async function syncPublicListener(component, profile) {
+    if (!profile?.enabled || !profile.publicWeb?.enabled) return closePublicListener(component);
+    const installed = await readFile(path.join(root, '.zylos/components.json'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (installed !== undefined && !Object.hasOwn(JSON.parse(installed), component)) return closePublicListener(component);
+    if (publicListeners.has(component)) return;
+    await privateDirectory(path.join(directory, 'web'), true);
+    const listener = makeServer((req, res) => requestPublicWeb(component, req, res), {
+      admit: socket => accept(component, socket),
+      keepAlive: true,
+      bodyTimeout: 0,
+      upgrade: (req, socket, head) => {
+        if (req.headers.upgrade?.toLowerCase() === 'websocket') void requestPublicWeb(component, req, undefined, head);
+        else socket.destroy();
+      },
+    });
+    publicListeners.set(component, listener);
+    try { await listen(listener.server, publicWebSocket(root, component)); }
+    catch (error) {
+      await closePublicListener(component);
       throw error;
     }
   }
@@ -322,12 +399,31 @@ export async function startSandboxGateway({
     return state;
   }
 
+  async function suspend(component) {
+    const state = applyState(component, undefined, true);
+    await closePublicListener(component);
+    return state;
+  }
+
   async function apply(component) {
-    let profile;
-    let failure;
-    try { profile = await loadPolicy(root, component); }
-    catch (error) { if (error.code !== 'ENOENT') failure = error; }
-    return { component, state: applyState(component, profile, Boolean(failure)), failure };
+    try {
+      const profile = await loadPolicy(root, component).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      const state = applyState(component, profile, false);
+      await syncPublicListener(component, profile);
+      return { component, state };
+    } catch (failure) {
+      return { component, state: await suspend(component), failure };
+    }
+  }
+
+  async function profileNames() {
+    const files = await readdir(path.join(directory, 'profiles/components')).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+    return files.filter(file => /^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file)).map(file => file.slice(0, -5));
   }
 
   async function reload(source, opId) {
@@ -339,15 +435,11 @@ export async function startSandboxGateway({
       try { names = [validateSandboxName(source.slice('component:'.length))]; }
       catch { throw rpcError(400, 'INVALID_SANDBOX_SOURCE'); }
     } else {
-      const files = await readdir(path.join(directory, 'profiles/components')).catch(error => {
-        if (error.code !== 'ENOENT') {
-          for (const component of profiles.keys()) applyState(component, undefined, true);
-          throw error;
-        }
-        return [];
+      const installed = await profileNames().catch(async error => {
+        await Promise.all([...profiles.keys()].map(suspend));
+        throw error;
       });
-      names = [...new Set([...profiles.keys(), ...denied.components(), ...files.filter(file => /^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(file))
-        .map(file => file.slice(0, -5))])];
+      names = [...new Set([...profiles.keys(), ...denied.components(), ...installed])];
     }
     for (const component of names) assertProfileReloadAdmission(root, component, opId);
     const applied = new Map();
@@ -362,7 +454,7 @@ export async function startSandboxGateway({
         return !result.state.profile?.enabled || (row.grantable && allows(result.state.profile, deniedGrant(row)));
       });
     } catch (error) {
-      for (const component of applied.keys()) applyState(component, undefined, true);
+      await Promise.all([...applied.keys()].map(suspend));
       throw error;
     }
     if ([...applied.values()].some(result => result.failure)) throw rpcError(503, 'GATEWAY_APPLY_FAILED');
@@ -414,10 +506,14 @@ export async function startSandboxGateway({
   const recovery = serialize(async () => {
     await listen(admin.server, path.join(directory, 'admin.sock'));
     await recoverSandboxRuns({ root, verify, register: id => register(id, { recovering: true }) });
+    for (const component of await profileNames()) {
+      if (!profiles.has(component)) await apply(component);
+    }
   });
   try { await recovery; } catch (error) {
     await admin.close();
     await Promise.all([...runs.keys()].map(dropRun));
+    await Promise.all([...publicListeners.keys()].map(closePublicListener));
     throw error;
   }
 
@@ -449,6 +545,7 @@ export async function startSandboxGateway({
       await admin.close();
       await tail;
       await Promise.all([...runs.keys()].map(dropRun));
+      await Promise.all([...publicListeners.keys()].map(closePublicListener));
       await denied.close();
     },
   };

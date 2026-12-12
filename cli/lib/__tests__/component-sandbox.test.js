@@ -239,6 +239,34 @@ test('ordinary runtime checks component mount boundaries', t => {
   assert.doesNotThrow(() => componentMountArgs(root, profile, mount));
 });
 
+test('runner refuses registered code outside the Zylos directory before gateway admission', { skip: process.platform !== 'linux' }, t => {
+  const parent = fs.realpathSync(fixture(t));
+  const root = path.join(parent, 'instance');
+  const code = path.join(parent, 'external-skill');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  for (const dir of [code, profiles, path.join(root, '.zylos'), path.join(root, 'components/sample')]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: code } }));
+  const { profile } = previewComponentProfile(root, 'sample', code);
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    await assert.rejects(runComponentSandbox({
+      root: process.argv[1], id: 'external-code', name: 'sample', command: 'unused',
+    }, {
+      probe: () => ({ ok: true }),
+      gateway: () => assert.fail('Runner reached gateway admission'),
+      alert: () => {},
+    }), /code directory must be inside the Zylos directory/);
+  `, root], { detached: true, encoding: 'utf8', timeout: 5000, env: { ...process.env, ZYLOS_DIR: root } });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(fs.existsSync(path.join(root, 'sandbox/run/external-code.json')), false);
+});
+
 function runFixture(root) {
   return {
     id: 'sample-one', state: 'admitted', kind: 'component', target: 'component:sample',
@@ -359,18 +387,29 @@ test('the detached runner serializes only supported options', async t => {
 
 test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
   const root = fixture(t);
-  const component = path.join(root, '.claude/skills/sample');
+  const component = path.join(root, 'registered/sample');
   const profiles = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(component, { recursive: true });
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(root, 'components/sample'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.zylos'));
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: component } }));
+  fs.writeFileSync(path.join(component, 'SKILL.md'),
+    '---\nname: sample\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
   const { profile } = previewComponentProfile(root, 'sample', component);
-  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const publicWeb = { enabled: true, routes: ['/sample'] };
+  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true, publicWeb }), { mode: 0o600 });
 
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
     import fs from 'node:fs';
     import assert from 'node:assert/strict';
+    const mountedAt = process.argv.indexOf('/zylos/component');
+    assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
+    const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
+    assert.notEqual(ingress, -1);
+    assert.equal(process.argv[ingress + 1], '18081');
+    assert.equal(fs.fstatSync(8).isSocket(), true);
     const end = process.argv.indexOf('--');
     assert.deepEqual(process.argv.slice(end - 8, end), [
       '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',

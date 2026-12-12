@@ -9,8 +9,27 @@ import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
+import { componentSkillDirectory } from '../components.js';
+import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
 import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+
+export function reconcilePublicWebRoutes(root, name) {
+  return withComponentAdmission(root, name, () => {
+    assertComponentAdmission(root, name);
+    let installed;
+    try { installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8')); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return { success: true, action: 'skipped' };
+    }
+    if (!Object.hasOwn(installed, name)) return { success: true, action: 'skipped' };
+    const profile = readComponentProfile(root, name);
+    const dir = componentSkillDirectory(root, name, installed[name]);
+    const httpRoutes = parseSkillMd(dir)?.frontmatter?.http_routes;
+    return applyCaddyRoutes(name, httpRoutes, { root, profile });
+  });
+}
 
 async function ensurePrivateDirectory(dir) {
   await mkdir(dir, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -86,6 +105,7 @@ export async function updateSandboxProfile(root, name, changes, {
   needed = sandboxGatewayNeeded,
   health = sandboxGatewayHealth,
   stopIfIdle = stopSandboxGatewayIfIdle,
+  reconcile = reconcilePublicWebRoutes,
   pm2 = { readPm2List, restartFromEcosystem },
 } = {}) {
   validateSandboxName(name);
@@ -115,7 +135,7 @@ export async function updateSandboxProfile(root, name, changes, {
     }
     // Read-modify-write commands must derive their patch under the same admission lock as the save.
     if (typeof changes === 'function') changes = changes(existing ?? defaults);
-    const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name });
+    const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name, checkPublicWeb: true });
     const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
     const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));
     updateConfigWithLock({
@@ -132,9 +152,14 @@ export async function updateSandboxProfile(root, name, changes, {
   } else {
     result = { status: 200, ok: true };
   }
+  let caddy;
+  if (Object.hasOwn(changes, 'enabled') || Object.hasOwn(changes, 'publicWeb')) {
+    try { caddy = await reconcile(root, name); }
+    catch (error) { caddy = { success: false, error: error.message }; }
+  }
   if (result.status === 200 && Object.hasOwn(changes, 'enabled')) {
     await restartOnlineComponent(root, name, pm2);
     if (!saved.enabled) await stopIfIdle(root);
   }
-  return { profile: saved, ...result };
+  return { profile: saved, ...result, ...(caddy && { caddy }) };
 }

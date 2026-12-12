@@ -262,9 +262,9 @@ export function createComponentUpgrades(root, {
   }
 
   function publicState(job) {
-    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt } = job;
+    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy } = job;
     return {
-      name, opId, phase, failure, current, latest, binding, expiresAt,
+      name, opId, phase, failure, current, latest, binding, expiresAt, ...(caddy && { caddy }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,
         declined: job.declined,
         service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
@@ -345,6 +345,7 @@ export function createComponentUpgrades(root, {
         serviceName: job.plan.serviceName, previousServiceName: job.plan.previousServiceName,
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
+      job.caddy = result?.caddy;
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
     } catch (error) { fail(job, error, recovery); }
   }

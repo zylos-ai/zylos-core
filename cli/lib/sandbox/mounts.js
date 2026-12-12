@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { overlaps, validateMountPath } from './profile.js';
 import { systemMountArgs } from './probe.js';
 import { componentStagingPath, stagingRegistry } from './staging.js';
+import { componentSkillDirectory, loadComponents } from '../components.js';
 
 function localDirectory(root, ...parts) {
   const dir = path.join(fs.realpathSync(root), ...parts);
@@ -13,7 +14,18 @@ function localDirectory(root, ...parts) {
   return dir;
 }
 
-export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, node = process.execPath } = {}) {
+export function sandboxComponentCodeDirectory(root, name, stagedCode) {
+  const registry = loadComponents(path.join(root, '.zylos/components.json'));
+  const record = Object.hasOwn(registry, name) ? registry[name] : undefined;
+  const directory = stagedCode ? componentStagingPath(root, name, stagedCode) : componentSkillDirectory(root, name, record);
+  const relative = path.relative(root, directory);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Sandbox component code directory must be inside the Zylos directory');
+  }
+  return localDirectory(root, relative);
+}
+
+export function componentMountArgs(root, profile, socketDir, { staging, hook, stagedCode, codeDirectory, node = process.execPath } = {}) {
   const runtime = fs.realpathSync(node);
   const args = [
     ...systemMountArgs, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
@@ -56,9 +68,7 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--ro-bind', fileURLToPath(new URL('../../../skills/comm-bridge/scripts/c4-receive-options.json', import.meta.url)),
     scripts + '/c4-receive-options.json');
 
-  const code = stagedCode
-    ? localDirectory(root, path.relative(root, componentStagingPath(root, profile.name, stagedCode)))
-    : localDirectory(root, '.claude/skills', profile.name);
+  const code = codeDirectory ?? sandboxComponentCodeDirectory(root, profile.name, stagedCode);
   const data = localDirectory(root, 'components', profile.name);
   args.push('--ro-bind', code, '/zylos/component', '--bind', data, '/zylos/data',
     '--symlink', '/zylos/component', '/zylos/.claude/skills/' + profile.name,

@@ -25,6 +25,7 @@ import { fetchLatestTag, compareSemverDesc, sanitizeError } from './github.js';
 import { UpstreamPrivateRepoError } from './github-http.js';
 import { copyTree, syncTree } from './fs-utils.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers, isCaddyAvailable, removeCaddyRoutes } from './caddy.js';
+import { readCaddySandboxProfile } from './sandbox/profile.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { resolvePm2Home } from './pm2-logrotate.js';
@@ -689,12 +690,13 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: 'SKILL.md metadata unavailable', duration: Date.now() - startTime };
     }
     const httpRoutes = parsed?.frontmatter?.http_routes;
-    if (httpRoutes != null && !Array.isArray(httpRoutes)) {
+    const profile = (deps.readCaddySandboxProfile || readCaddySandboxProfile)(ZYLOS_DIR, ctx.component);
+    if (!profile?.enabled && httpRoutes != null && !Array.isArray(httpRoutes)) {
       const notice = `Could not reconcile Caddy routes for ${ctx.component}: http_routes must be an array.`;
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: 'invalid http_routes', notice, caddy: { action: 'skipped', notice }, duration: Date.now() - startTime };
     }
 
-    if (!httpRoutes || httpRoutes.length === 0) {
+    if (!profile?.enabled && (!httpRoutes || httpRoutes.length === 0)) {
       const inspection = (deps.checkCaddyRouteMarkers || checkCaddyRouteMarkers)(ctx.component);
       if (inspection.readError) {
         const notice = `Could not inspect Caddyfile (${inspection.readError}); remove any old managed routes for ${ctx.component} manually.`;
@@ -724,7 +726,8 @@ export function step6_updateCaddyRoutes(ctx, deps = {}) {
       return { step: 6, name: 'caddy_routes', status: 'skipped', message: removed.error, caddy: { ...removed, action: 'skipped', notice }, notice, duration: Date.now() - startTime };
     }
 
-    const result = (deps.applyCaddyRoutes || applyCaddyRoutes)(ctx.component, httpRoutes);
+    const apply = deps.applyCaddyRoutes || applyCaddyRoutes;
+    const result = profile?.enabled ? apply(ctx.component, httpRoutes, { profile }) : apply(ctx.component, httpRoutes);
     if (result.success) {
       return { step: 6, name: 'caddy_routes', status: 'done', message: result.action, caddy: result, notice: result.notice, duration: Date.now() - startTime };
     }

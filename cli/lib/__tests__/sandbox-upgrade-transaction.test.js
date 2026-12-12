@@ -266,6 +266,7 @@ test('recovery replays a rollback receipt if interrupted before the admission ma
 
 test('an interruption after sending and before acknowledging can replay the notice once', async t => {
   const f = await abandonedUpgrade(t);
+  f.deps.reconcile = () => { f.events.push('reconcile'); };
   const unlink = fs.unlinkSync;
   const interrupted = t.mock.method(fs, 'unlinkSync', file => {
     if (file === f.receipt) throw new Error('interrupted before acknowledging the notice');
@@ -280,7 +281,7 @@ test('an interruption after sending and before acknowledging can replay the noti
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(fs.existsSync(f.receipt), false);
   assert.deepEqual(f.notices, [recoveryNotice, recoveryNotice]);
-  assert.deepEqual(f.events, ['stop', 'reload', 'start']);
+  assert.deepEqual(f.events, ['stop', 'reload', 'reconcile', 'start']);
 });
 
 test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
@@ -300,8 +301,18 @@ test('successful hook and probe hold admissions until ready, then launch the per
     return { closed: Promise.resolve({ code: 0 }) };
   };
   f.deps.probe = async () => { assert.equal(read(f.live, 'version'), 'new'); };
-  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), { opId: f.options.opId, status: 'upgraded' });
-  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'start']);
+  f.deps.reconcile = (root, name) => {
+    assert.equal(root, f.root);
+    assert.equal(name, f.name);
+    assert.equal(read(f.live, 'version'), 'new');
+    assertComponentAdmission(root, name);
+    f.events.push('reconcile');
+    return { success: true, action: 'removed' };
+  };
+  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), {
+    opId: f.options.opId, status: 'upgraded', caddy: { success: true, action: 'removed' },
+  });
+  assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'reconcile', 'start']);
   assert.equal(fs.existsSync(f.marker), false);
 });
 

@@ -407,6 +407,8 @@ Checkboxes toggle individual grants. A segmented control selects the component's
 
 The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
+Public web route validation and alignment messages appear beside the route list. The drawer uses the existing saved and pending restart states when a public web grant changes.
+
 ### API keys in Settings
 
 Component attribution appears below the key name and wraps within the name

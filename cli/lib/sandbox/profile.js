@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseSkillMd } from '../skill.js';
+import { publicWebRouteConflict } from '../caddy.js';
 import { defaultProfile, isNormalizedPath, ProfileError, requestedGrants, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const instanceRead = { action: 'instance.read' };
@@ -65,7 +66,7 @@ export function validateMountPath(file, { root, writable = false } = {}) {
   }
 }
 
-export function validateComponentProfile(profile, { root, name = profile?.name } = {}) {
+export function validateComponentProfile(profile, { root, name = profile?.name, checkPublicWeb = false } = {}) {
   try { profile = validateProfile(profile, { name }); }
   catch (error) {
     if (!(error instanceof ProfileError)) throw error;
@@ -79,11 +80,27 @@ export function validateComponentProfile(profile, { root, name = profile?.name }
       mounts.push(mount);
     }
   }
+  if (checkPublicWeb && profile.enabled && profile.publicWeb.enabled && profile.publicWeb.routes.length) {
+    let caddyfile = '';
+    try { caddyfile = fs.readFileSync(path.join(root, 'http/Caddyfile'), 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const route of profile.publicWeb.routes) {
+      const conflict = publicWebRouteConflict(name, route, caddyfile);
+      if (conflict) throw Object.assign(new Error(conflict), { code: 'PUBLIC_WEB_ROUTE_CONFLICT', route });
+    }
+  }
   return profile;
 }
 
 export function readComponentProfile(root, name) {
   return validateComponentProfile(readStoredComponentProfile(root, name), { root, name });
+}
+
+export function readCaddySandboxProfile(root, name) {
+  try { return readComponentProfile(root, name); }
+  catch (error) {
+    if (error.code !== 'ENOENT') return { enabled: true };
+  }
 }
 
 export function readStoredComponentProfile(root, name) {
