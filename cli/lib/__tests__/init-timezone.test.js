@@ -5,13 +5,14 @@ import { test } from 'node:test';
 import { configureTimezone, validateInitOptions } from '../../commands/init.js';
 import { ZYLOS_DIR } from '../config.js';
 
-const zoneTabPath = new URL('../../../skills/dashboard/__tests__/fixtures/zone1970.tab', import.meta.url);
+const zoneTabPath = new URL('./fixtures/zone1970.tab', import.meta.url);
 const missingTable = path.join(ZYLOS_DIR, 'missing-zone1970.tab');
 const envFile = path.join(ZYLOS_DIR, '.env');
 
 test('init validates explicit choices against the host table when readable', () => {
   const options = { zoneTabPath };
   assert.match(validateInitOptions({ timezone: 'Europe/Stockholm' }, options), /Invalid timezone/);
+  assert.match(validateInitOptions({ timezone: 'Etc/Future_City' }, options), /Invalid timezone/);
   for (const timezone of ['Asia/Shanghai', 'Europe/Berlin', 'UTC']) {
     assert.equal(validateInitOptions({ timezone }, options), null);
   }

@@ -28,11 +28,12 @@ export function mountTimezoneSettings(root, { document = root.ownerDocument, t =
   }
   function renderOptions() {
     const groups = new Map();
-    const query = search.value.trim().toLowerCase();
+    const normalize = text => text.trim().toLowerCase().replaceAll('_', ' ').replace(/\s+/g, ' ');
+    const query = normalize(search.value);
     let hasSelection = false;
-    for (const { tz, countries } of options) {
-      const matches = tz.toLowerCase().includes(query) || countries.some(code => code.toLowerCase() === query)
-        || (query === 'stockholm' && countries.includes('SE'));
+    for (const { tz, countries, search_terms = [] } of options) {
+      const matches = normalize(tz).includes(query) || countries.some(code => code.toLowerCase() === query)
+        || search_terms.some(term => normalize(term).includes(query));
       if (!matches) continue;
       const region = tz.includes('/') ? tz.split('/')[0] : 'UTC';
       if (!groups.has(region)) { const group = element(document, 'optgroup'); group.label = region; groups.set(region, group); }

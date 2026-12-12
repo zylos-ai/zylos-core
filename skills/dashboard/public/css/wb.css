@@ -1381,7 +1381,7 @@ main:has(> #tab-settings.active) { padding: 0; }
 .wb-input-num { width: 84px; }
 .wb-input-name { width: 220px; }
 .wb-timezone-controls { flex-wrap: nowrap; }
-.wb-timezone-search { width: min(100%, 280px); height: var(--wb-control-large); }
+.wb-timezone-search { display: block; width: min(100%, 280px); height: var(--wb-h); margin-bottom: 8px; }
 .wb-timezone-search[hidden] { display: none; }
 @media (max-width: 760px) {
   #settings-timezone { --wb-h: var(--wb-control-touch); }

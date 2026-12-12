@@ -34,7 +34,7 @@ const zoneTabPath = new URL('./fixtures/zone1970.tab', import.meta.url);
 function tableFixture(t) {
   const zoneinfoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'instance-zoneinfo-'));
   t.after(() => fs.rmSync(zoneinfoDir, { recursive: true, force: true }));
-  for (const tz of ['Europe/Stockholm', 'Europe/Berlin', 'Asia/Shanghai', 'UTC']) {
+  for (const tz of ['Europe/Stockholm', 'Europe/Berlin', 'Asia/Shanghai', 'UTC', 'Etc/Future_City']) {
     const file = path.join(zoneinfoDir, tz);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'TZif');
@@ -64,10 +64,18 @@ test('Dashboard reports the host choices and an existing out-of-table setting', 
   assert.equal(result.tz, 'Europe/Stockholm');
   assert.equal(result.configured_tz_outside_table, true);
   assert.deepEqual(result.timezone_options, [
-    { tz: 'Asia/Shanghai', countries: ['CN'] },
-    { tz: 'Europe/Berlin', countries: ['DE', 'DK', 'NO', 'SE', 'SJ'] },
-    { tz: 'UTC', countries: [] },
+    { tz: 'Asia/Kuching', countries: ['MY', 'BN'], search_terms: ['Kuala Lumpur'] },
+    { tz: 'Asia/Shanghai', countries: ['CN'], search_terms: [] },
+    { tz: 'Asia/Singapore', countries: ['SG', 'MY'], search_terms: ['Kuala Lumpur'] },
+    { tz: 'Europe/Berlin', countries: ['DE', 'DK', 'NL', 'NO', 'SE', 'SJ'], search_terms: ['Amsterdam', 'Copenhagen', 'Oslo', 'Stockholm'] },
+    { tz: 'UTC', countries: [], search_terms: [] },
   ]);
+});
+
+test('Dashboard refuses an installed table entry the runtime cannot read', async t => {
+  const f = tableFixture(t);
+  await assert.rejects(f.timezone.save({ tz: 'Etc/Future_City' }), { code: 'invalid_timezone', status: 400 });
+  assert.equal(fs.readFileSync(f.envFile, 'utf8'), 'TZ=Europe/Stockholm\n');
 });
 
 test('Dashboard falls back to the existing choices without a readable table', async t => {

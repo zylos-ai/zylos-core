@@ -389,7 +389,7 @@ export async function configureTimezone(skipConfirm, isReinit, resolvedTz = null
 
   const zoneTable = readZone1970Table(zoneTabPath);
   const detected = detectSystemTimezone();
-  const selectable = !zoneTable || zoneTable.has(detected);
+  const selectable = !zoneTable || isSelectableTimezone(detected, zoneTable);
   if (skipConfirm) {
     const tz = selectable ? detected : 'UTC';
     if (!selectable && !quiet) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list. Using UTC.`)}`);
@@ -406,7 +406,7 @@ export async function configureTimezone(skipConfirm, isReinit, resolvedTz = null
   }
 
   if (!selectable) console.log(`  ${warn(`Detected timezone ${detected} is outside the host's time zone list.`)}`);
-  const common = COMMON_TIMEZONES.filter(({ value }) => !zoneTable || zoneTable.has(value));
+  const common = COMMON_TIMEZONES.filter(({ value }) => !zoneTable || isSelectableTimezone(value, zoneTable));
   const manualChoice = common.length + 1;
   console.log(`\n  ${heading('Select timezone:')}`);
   for (const [index, { label }] of common.entries()) {
@@ -429,7 +429,7 @@ export async function configureTimezone(skipConfirm, isReinit, resolvedTz = null
       while (true) {
         const manual = await prompt('  Enter IANA timezone (e.g., America/Denver): ');
         if (!manual) continue;
-        if (zoneTable ? zoneTable.has(manual) : isValidTimezone(manual)) {
+        if (isSelectableTimezone(manual, zoneTable)) {
           writeEnvTimezone(manual);
           console.log(`  ${success(`Timezone: ${bold(manual)}`)}`);
           return;
@@ -1548,6 +1548,10 @@ export async function resolveFromEnv(opts, { root = ZYLOS_DIR, log = console.log
   // The auto-detect in configureTimezone() will handle the default case.
 }
 
+function isSelectableTimezone(tz, zoneTable) {
+  return isValidTimezone(tz) && (!zoneTable || zoneTable.has(tz));
+}
+
 export function validateInitOptions(opts, { deferApiFormat = false, zoneTabPath } = {}) {
   if ([opts.setupToken, opts.apiKey, opts.authToken].filter(Boolean).length > 1) {
     return '--setup-token, --api-key and --auth-token are mutually exclusive.\n  Choose one Claude credential.';
@@ -1577,7 +1581,7 @@ export function validateInitOptions(opts, { deferApiFormat = false, zoneTabPath 
   // Timezone validation
   if (opts.timezone) {
     const zoneTable = readZone1970Table(zoneTabPath);
-    if (!(zoneTable ? zoneTable.has(opts.timezone) : isValidTimezone(opts.timezone))) {
+    if (!isSelectableTimezone(opts.timezone, zoneTable)) {
       return `Invalid timezone: "${opts.timezone}".\n  Run: zylos init --timezone Asia/Shanghai`;
     }
   }

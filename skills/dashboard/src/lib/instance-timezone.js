@@ -69,8 +69,12 @@ function samePath(left, right) {
   catch { return false; }
 }
 
+function writableSelection(tz, zoneTable) {
+  return writableTimezone(tz) && (!zoneTable || zoneTable.has(tz));
+}
+
 function requireSelectableTimezone(tz, zoneinfoDir, zoneTable) {
-  if (zoneTable ? !zoneTable.has(tz) : !writableTimezone(tz)) fail('invalid_timezone', 400);
+  if (!writableSelection(tz, zoneTable)) fail('invalid_timezone', 400);
   requireHostTimezone(tz, zoneinfoDir);
   if (!zoneTable && !currentTimezones.has(tz)) fail('invalid_timezone', 400);
 }
@@ -130,8 +134,10 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
   log = message => process.stderr.write(`[timezone] ${message}\n`) } = {}) {
   const envFile = path.join(zylosDir, '.env');
   const timezoneReader = readTimezone ?? createScheduleTz({ zylosDir });
-  const zoneTable = readZone1970Table(zoneTabPath);
-  const timezone_options = zoneTable && [...zoneTable.keys()].sort().map(tz => ({ tz, countries: zoneTable.get(tz) }));
+  const zoneTable = readZone1970Table(zoneTabPath, { includeSearchTerms: true });
+  const timezone_options = zoneTable && [...zoneTable.keys()].sort()
+    .filter(tz => writableSelection(tz, zoneTable))
+    .map(tz => ({ tz, countries: zoneTable.get(tz).countries, search_terms: zoneTable.get(tz).searchTerms }));
 
   function requireWritable() { return readEnvironment(envFile); }
   async function candidates() {
@@ -213,7 +219,7 @@ export function createInstanceTimezone({ zylosDir, readTimezone,
     try {
       if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirm !== true ||
           Object.keys(body).some(key => !['tz', 'confirm', 'services'].includes(key)) ||
-          (zoneTable ? !zoneTable.has(body.tz) : !writableTimezone(body.tz)) ||
+          !writableSelection(body.tz, zoneTable) ||
           !Array.isArray(body.services) || body.services.length === 0 || body.services.length > SERVICES.length ||
           body.services.some(name => !SERVICES.some(([allowed]) => name === allowed)) ||
           new Set(body.services).size !== body.services.length) fail('confirmation_required', 400);
