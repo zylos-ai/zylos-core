@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './hooks.js';
 import { copyPrivateFile } from '../../private-file.js';
 import { UNSUPPORTED } from '../contract.js';
-import { HOOK_TIMEOUT_SECONDS } from './dream-tool-guard.js';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const toolGuard = fileURLToPath(new URL('./dream-tool-guard.js', import.meta.url));
@@ -76,7 +75,8 @@ export const dream = Object.freeze({
     write(config.hooks, { dreaming: { PreToolUse: [{ matcher: '.*', hooks: [{
       type: 'command',
       command: [process.execPath, toolGuard, ...(tools ? ['memory', descriptions, brain, toolEvidence(cwd)] : [])].map(quote).join(' '),
-      timeout: HOOK_TIMEOUT_SECONDS,
+      // The input deadline starts inside the hook, after process startup.
+      timeout: 30,
     }] }] } });
     write(config.mcp, { mcpServers: tools ? { dream: { command: process.execPath, args: [server], env: serverEnv } } : {} });
     const args = ['--settings', JSON.stringify(settings), '--model', model,

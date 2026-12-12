@@ -5,8 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const names = new Set(['edit_memory', 'read_memory', 'grep_memory', 'glob_memory']);
 const MAX_INPUT_LENGTH = 256 * 1024;
-export const HOOK_TIMEOUT_SECONDS = 5;
-const INPUT_TIMEOUT_MS = (HOOK_TIMEOUT_SECONDS * 1000) - 500;
+const INPUT_TIMEOUT_MS = 4500;
 
 function usesMemoryTool(tool) {
   return tool?.name === 'call_mcp_tool' && tool.args?.ServerName === 'dream' && names.has(tool.args.ToolName);
@@ -63,7 +62,7 @@ export async function guardDreamTool(stdin, { memoryMode, descriptions, brain, e
   const event = eventFrom(payload);
   const tool = event?.toolCall;
   const memoryTool = usesMemoryTool(tool);
-  // A buffered request without EOF can identify a refusal but cannot authorize a call.
+  // A valid prefix can still be followed by invalid trailing input before EOF.
   if (timedOut) return decide('Timed out waiting for tool input EOF', memoryTool);
   if (!event) return decide('Tool input is not a valid hook event');
   const readsDescription = tool.name === 'read_file' && descriptions
