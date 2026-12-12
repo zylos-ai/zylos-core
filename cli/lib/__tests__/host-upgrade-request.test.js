@@ -15,11 +15,26 @@ const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
 const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
 const failureNotifier = new URL('../upgrade-failure.js', import.meta.url).href;
+const download = new URL('../download.js', import.meta.url).href;
 
-async function runWorker(root) {
+async function runWorker(root, { revokeDuringDownload = false } = {}) {
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
+    import { cp, readFile, writeFile } from 'node:fs/promises';
+    import { join } from 'node:path';
+    import { registerSourceResolver } from ${JSON.stringify(download)};
     import { runHostUpgradeWorker } from ${JSON.stringify(worker)};
     import { notifyComponentUpgradeFailure } from ${JSON.stringify(failureNotifier)};
+    if (${revokeDuringDownload}) {
+      registerSourceResolver('local-dir', {
+        async acquire(source, destination) {
+          await cp(source.path, destination, { recursive: true });
+          const file = join(process.env.ZYLOS_DIR, 'sandbox/profiles/components/example.json');
+          const profile = JSON.parse(await readFile(file, 'utf8'));
+          await writeFile(file, JSON.stringify({ ...profile, autoUpgrade: false }));
+          return { success: true, extractedDir: destination };
+        },
+      });
+    }
     const notices = [];
     const result = await runHostUpgradeWorker('example', {
       notify: data => notifyComponentUpgradeFailure(data, {
@@ -135,6 +150,21 @@ test('a host upgrade with an existing lock is rejected before starting a worker'
   }), { code: 'UPGRADE_IN_PROGRESS' });
 });
 
+test('a sandbox upgrade transaction blocks a host request before worker launch', async t => {
+  const { root, writeProfile } = await fixture(t);
+  await writeProfile({ autoUpgrade: true });
+  const transactions = path.join(root, 'sandbox/upgrades');
+  await fs.mkdir(transactions, { mode: 0o700 });
+  await fs.writeFile(path.join(transactions, 'example.json'), '{}', { mode: 0o600 });
+  await assert.rejects(requestHostUpgrade('example', {
+    root,
+    checkLock: () => ({ locked: false }),
+    launch() {
+      assert.fail('the sandbox transaction should block worker launch');
+    },
+  }), { status: 409, code: 'UPGRADE_IN_PROGRESS' });
+});
+
 async function upgradeFixture(t, hook) {
   const { root, writeProfile } = await fixture(t);
   const source = path.join(root, 'source');
@@ -210,6 +240,19 @@ test('a failed host upgrade restores the installed component', async t => {
   assert.match(notices[0][1], /example \(1\.0\.0 → 1\.1\.0, /);
   assert.match(notices[0][1], /Rolled back to 1\.0\.0/);
   assert.match(notices[1][1], /zylos info example/);
+});
+
+test('the host worker rejects an upgrade when the owner disables it during download', async t => {
+  const { root, registration, installed } = await upgradeFixture(t, '');
+  const { result, notices } = await runWorker(root, { revokeDuringDownload: true });
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'AUTO_UPGRADE_DISABLED');
+  assert.equal(JSON.parse(await fs.readFile(registration, 'utf8')).example.version, '1.0.0');
+  assert.match(await fs.readFile(path.join(installed, 'SKILL.md'), 'utf8'), /version: 1\.0\.0/);
+  assert.deepEqual(notices.map(([target]) => target), ['owner', 'agent']);
+  for (const [, message] of notices) {
+    assert.match(message, /example \(1\.0\.0 → 1\.1\.0, AUTO_UPGRADE_DISABLED\)/);
+  }
 });
 
 test('the worker notifies both destinations when upgrade preparation throws', async t => {
