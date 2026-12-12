@@ -466,6 +466,17 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.deepEqual(list.body.items.map(item => [item.name, item.state]), [['pages', 'blocked'], ['telegram', 'unisolated']]);
 });
 
+test('component detail returns the current host peer availability', async t => {
+  let peerAvailability = { available: false, reason: 'pm2_unavailable' };
+  const { serve } = harness(t, { lifecycle: { peerAvailability: async () => peerAvailability } });
+  for (const state of [peerAvailability, { available: true, reason: null }]) {
+    peerAvailability = state;
+    const result = await serve(request('GET', '/api/sandbox/components/pages', owner));
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.peerAvailability, state);
+  }
+});
+
 test('a host component reports the grants it holds without its profile, and saving one reapplies them', async t => {
   const saved = [];
   let failing = false;

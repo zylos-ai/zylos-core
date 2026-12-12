@@ -80,6 +80,7 @@ test('the drawer explains unavailable peer checks only when full access is selec
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     const warning = messages['wb.cs.sbx.peerUnavailable'];
+    const warningPrefix = warning?.split('{reason}')[0];
     for (const reason of ['linux_required', 'ss_or_socket_unavailable', 'pm2_unavailable', 'unknown']) {
       assert.ok(messages[`wb.cs.sbx.peerReason.${reason}`], reason);
     }
@@ -95,7 +96,8 @@ test('the drawer explains unavailable peer checks only when full access is selec
       const fixture = drawer(hostDetail({ profile: { ...defaultProfile('openmax'), dashboardApi }, peerAvailability }), { t });
       await fixture.ui.openComponent('openmax');
       const expected = warning.replace('{reason}', messages['wb.cs.sbx.peerReason.linux_required']);
-      assert.equal(fixture.text().includes(expected), visible);
+      assert.equal(fixture.text().includes(warningPrefix), visible);
+      if (visible) assert.ok(fixture.text().includes(expected));
       assert.doesNotMatch(fixture.text(), /wb\.cs\.sbx\.peer/);
     }
   }

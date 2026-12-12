@@ -20,8 +20,10 @@ test('the internal socket uses the real gateway identity check for full access',
       pm_uptime: Date.now(), ZYLOS_COMPONENT: '', node_args: ['--disable-sigusr1'],
     },
   };
+  const ssExecutables = [];
   const execWithPm2Fixture = Object.assign((...args) => childProcess.execFile(...args), {
     [promisify.custom]: async (file, args, options) => {
+      if (args[0] === '-xpnH') ssExecutables.push(file);
       if (file !== 'pm2') return execute(file, args, options);
       assert.deepEqual(args, ['jlist']);
       return { stdout: JSON.stringify([gateway]) };
@@ -72,4 +74,6 @@ test('the internal socket uses the real gateway identity check for full access',
   const rejected = JSON.parse((await send()).stdout);
   assert.equal(rejected.status, 403, rejected.body);
   assert.equal(JSON.parse(rejected.body).error.code, 'COMPONENT_PEER_MISMATCH');
+  assert.ok(ssExecutables.length > 0);
+  for (const file of ssExecutables) assert.match(file, /^\/(?:usr\/)?s?bin\/ss$/);
 });
