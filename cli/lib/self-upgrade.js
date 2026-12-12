@@ -436,7 +436,11 @@ function createContext({ tempDir, newVersion, mode } = {}) {
 /**
  * Step 5: sync Core Skills (smart merge — no preserve)
  */
+import { installationModes } from './installation-modes.js';
 export function step5_syncCoreSkills(ctx, deps = {}) {
+  for (const { file } of installationModes(ctx.zylosDir, { fix: true })) {
+    console.warn(`Check permissions on ${file}`);
+  }
   const startTime = Date.now();
   const fsApi = deps.fs ?? fs;
   const zylosDir = deps.zylosDir ?? ZYLOS_DIR;

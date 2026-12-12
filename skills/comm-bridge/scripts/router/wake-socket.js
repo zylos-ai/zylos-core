@@ -1,3 +1,4 @@
+import { loadCoreModule } from './core-modules.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -67,20 +68,11 @@ export async function listenForWake(wake, {
       if (line.endsWith('\n') && !group.includes('\n') && parseSessionGroup(group)) wake(group);
     });
   });
+  const { prepareSocketDirectory, listenPrivate } = await loadCoreModule('private-socket.js');
+  prepareSocketDirectory(path.dirname(socketPath));
   await removeStaleSocket(socketPath);
-  await new Promise((resolve, reject) => {
-    const startupFailed = error => reject(error);
-    server.once('error', startupFailed);
-    server.once('listening', () => {
-      server.off('error', startupFailed);
-      server.on('error', onError);
-      resolve();
-    });
-    // Unix socket permissions are set at bind time, before accepting clients.
-    const previous = process.umask(0o177);
-    try { server.listen(socketPath); }
-    finally { process.umask(previous); }
-  });
+  await listenPrivate(server, socketPath);
+  server.on('error', onError);
   return () => new Promise(resolve => {
     // Node removes the Unix socket path when it closes the listener.
     server.close(resolve);

@@ -14,6 +14,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessionMode, readZylosConfigOrThrow } from '../lib/config.js';
+import { installationModes } from '../lib/installation-modes.js';
 import { readEnvFile, ensureEnvFilePrivate } from '../lib/env.js';
 import { loadComponents } from '../lib/components.js';
 import { fetchLatestTagAsync, compareSemverDesc } from '../lib/github.js';
@@ -276,7 +277,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
     origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
-    system: { tmux, pm2, ps, envFile, sandbox: sandboxCheck() },
+    system: { tmux, pm2, ps, envFile, permissions: installationModes(ZYLOS_DIR), sandbox: sandboxCheck() },
     ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
     services: { ...services, session, sandboxGateway },
   };
@@ -307,6 +308,10 @@ export function buildDiagnosticJson(diag, coreVersion) {
     issues.push({ id: 'runtime_unknown', label: 'Runtime identity unavailable', hint: 'Inspect the session launch identity before runtime-specific checks' });
   } else if (!isRegistered(diag.runtime)) {
     issues.push({ id: 'runtime_unknown', label: `Diagnostics unavailable for runtime: ${diag.runtime}`, hint: 'This runtime does not provide diagnostics' });
+  }
+  for (const { file, mode, target, error } of diag.system.permissions ?? []) {
+    issues.push({ id: 'installation_permissions', label: `${file} (${error || 'mode ' + mode})`,
+      hint: error ? 'Check path type and ownership' : `Review ownership and run chmod ${target} "${file}"` });
   }
   if (diag.system.envFile?.ok === false) {
     issues.push({ id: 'env_permissions', label: `${ENV_FILE} is accessible to other users (mode ${diag.system.envFile.mode})`,
@@ -370,8 +375,9 @@ export function buildDiagnosticJson(diag, coreVersion) {
     groups: {
       system: {
         passed: diag.system.tmux.installed && diag.system.pm2.installed &&
-          diag.system.envFile?.ok !== false,
+          diag.system.envFile?.ok !== false && !diag.system.permissions?.length,
         checks: {
+          permissions: { ok: !diag.system.permissions?.length, findings: diag.system.permissions ?? [] },
           sandbox: diag.system.sandbox ?? null,
           tmux: { ok: diag.system.tmux.installed, version: diag.system.tmux.version || null,
             sendKeysClientFlag: diag.system.tmux.useClientFlag ?? false,
@@ -441,6 +447,9 @@ function displaySystemGroup(diag, jsonGroup) {
   checks.push(ps.ok ? 'ps available'
     : yellow(`ps ${ps.reason === 'not_found' ? 'not found' : `could not be run (${ps.reason})`}: ${ps.hint}`));
 
+  for (const { file, mode, error } of diag.system.permissions ?? []) {
+    checks.push(red(`${file} (${error || 'mode ' + mode})`));
+  }
   if (diag.system.envFile?.ok === false) {
     checks.push(red(`.env accessible to other users (mode ${diag.system.envFile.mode})`));
   } else if (diag.system.envFile?.fixed) {

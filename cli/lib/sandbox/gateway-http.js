@@ -1,5 +1,6 @@
 import http from 'node:http';
-import { chmod, lstat, unlink } from 'node:fs/promises';
+import { lstat, unlink } from 'node:fs/promises';
+import { listenPrivate } from '../private-socket.js';
 import { createConnection } from 'node:net';
 
 export const bodyLimit = 32 * 1024;
@@ -91,14 +92,7 @@ export async function listen(server, file) {
     });
     await unlink(file);
   }
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(file, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-  await chmod(file, 0o600);
+  await listenPrivate(server, file);
 }
 
 export function tunnel(client, upstream, head, response) {

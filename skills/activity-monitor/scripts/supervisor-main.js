@@ -25,6 +25,7 @@ import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templa
 import { createStatusNoticeSender } from '../../comm-bridge/scripts/c4-status-notice.js';
 import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
 import { PRE_RECLAIM_CHECK_PROMPT, ROTATION_PROMPT, UPGRADE_RESTART_CHECK_PROMPT } from './reclaim-prompts.js';
+const { prepareSocketDirectory, listenPrivate } = await loadCoreModule('private-socket.js');
 const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 const { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/index.js');
@@ -45,7 +46,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     return usage === UNSUPPORTED || usage?.healthQuota === UNSUPPORTED ? undefined : usage?.healthQuota;
   };
   const root=zylosRoot(env), directory=path.join(root,'activity-monitor');
-  fs.mkdirSync(directory,{recursive:true});
+  prepareSocketDirectory(directory);
   const db=overrides.db ?? defaultDb, readModeSource=overrides.readMode ?? readSessionMode, readConfig=overrides.readConfig ?? readZylosConfigOrThrow;
   const normalizeMode=result=>{
     if(result?.keyPresent===false && result.mode===null)return {...result,mode:'single',legacy:true};
@@ -279,13 +280,8 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       if(active)throw Object.assign(new Error('Supervisor socket already has a listener'),{code:'EADDRINUSE'});
       fs.unlinkSync(socketPath);
     }
-    await new Promise((resolve,reject)=>{
-      const failed=error=>{server.off('listening',listening);reject(error);};
-      const listening=()=>{server.off('error',failed);resolve();};
-      server.once('error',failed);server.once('listening',listening);server.listen(socketPath);
-    });
+    await listenPrivate(server, socketPath);
     server.on('error',error=>log({error:error.code ?? error.message,phase:'socket'}));
-    fs.chmodSync(socketPath,0o600);
     await supervisor.loop.start();
   } catch(error) {
     try{await stop();}catch(cleanupError){log({error:cleanupError.code ?? cleanupError.message,phase:'startup-cleanup'});}
