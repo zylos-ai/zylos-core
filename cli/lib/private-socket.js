@@ -8,7 +8,7 @@ export function prepareSocketDirectory(dir) {
   try {
     const stat = fs.fstatSync(fd);
     if (stat.uid !== process.getuid()) throw new Error('Unexpected socket directory owner');
-    if ((stat.mode & 0o777) !== 0o700) fs.fchmodSync(fd, 0o700);
+    if ((stat.mode & 0o777) !== 0o700) fs.fchmodSync(fd, (stat.mode & 0o7000) | 0o700);
     if ((fs.fstatSync(fd).mode & 0o777) !== 0o700) throw new Error('Expected private socket directory');
   } finally {
     fs.closeSync(fd);

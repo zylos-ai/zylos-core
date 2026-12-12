@@ -12,7 +12,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-const mode = file => fs.statSync(file).mode & 0o777;
+const mode = file => fs.statSync(file).mode & 0o7777;
 
 test('Core pathname listeners use the private bind operation', () => {
   for (const file of [
@@ -31,7 +31,7 @@ test('Core pathname listeners use the private bind operation', () => {
 
 test('private directory and socket at bind, mask restored before yielding', async t => {
   const dir = fixture(t);
-  fs.chmodSync(dir, 0o755);
+  fs.chmodSync(dir, 0o2755);
   const file = path.join(dir, 'control.sock');
   const server = net.createServer();
   t.after(() => server.close());
@@ -39,7 +39,7 @@ test('private directory and socket at bind, mask restored before yielding', asyn
   try {
     const ready = listenPrivate(server, file);
     assert.equal(process.umask(), 0);
-    assert.equal(mode(dir), 0o700);
+    assert.equal(mode(dir), 0o2700);
     assert.equal(mode(file), 0o600);
     await ready;
     assert.equal(mode(file), 0o600);
@@ -55,9 +55,11 @@ test('private directory and socket at bind, mask restored before yielding', asyn
 test('linked socket directory is rejected without changing its target', async t => {
   const root = fixture(t);
   const link = path.join(root, 'link');
+  const server = net.createServer();
+  t.after(() => server.close());
   fs.symlinkSync(root, link);
   fs.chmodSync(root, 0o755);
-  await assert.rejects(listenPrivate(net.createServer(), path.join(link, 'a.sock')));
+  await assert.rejects(listenPrivate(server, path.join(link, 'a.sock')));
   assert.equal(mode(root), 0o755);
 });
 
@@ -82,6 +84,27 @@ test('installation checks report and restrict only named owned paths', t => {
   fs.chmodSync(env, 0o400);
   assert.deepEqual(installationModes(root, { fix: true }), []);
   assert.equal(mode(env), 0o400);
+});
+
+test('a linked installation root is resolved while linked children are rejected', t => {
+  const parent = fixture(t);
+  const root = path.join(parent, 'installation');
+  const link = path.join(parent, 'zylos');
+  fs.mkdirSync(root);
+  fs.chmodSync(root, 0o2755);
+  fs.symlinkSync(root, link);
+
+  assert.deepEqual(installationModes(link), [{ file: fs.realpathSync(root), mode: '755', target: '700' }]);
+  assert.deepEqual(installationModes(link, { fix: true }), []);
+  assert.equal(mode(root), 0o2700);
+
+  const other = path.join(parent, 'other');
+  fs.writeFileSync(other, 'sample');
+  fs.chmodSync(other, 0o644);
+  fs.symlinkSync(other, path.join(root, '.env'));
+  assert.equal(installationModes(link, { fix: true })[0]?.error, 'Expected an unlinked installation path');
+  assert.equal(mode(other), 0o644);
+  assert.ok(installationModes(path.join(parent, 'missing'))[0]?.error);
 });
 
 test('linked dashboard data stays unchanged', t => {

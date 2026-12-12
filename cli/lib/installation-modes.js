@@ -1,9 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Only touch named installation paths. Never walk or chmod a linked tree.
+// Resolve the configured root once and check only named installation paths.
 export function installationModes(root, { fix = false, uid = process.getuid?.() } = {}) {
   if (uid === undefined) return [];
+  try {
+    root = fs.realpathSync(root);
+  } catch (error) {
+    return [{ file: root, error: error.code || error.message }];
+  }
   const results = [];
   function check(file, directory, target) {
     let fd;
@@ -20,7 +25,7 @@ export function installationModes(root, { fix = false, uid = process.getuid?.() 
         if (stat.dev !== current.dev || stat.ino !== current.ino || current.uid !== uid) {
           throw new Error('Installation path changed');
         }
-        fs.fchmodSync(fd, current.mode & target);
+        fs.fchmodSync(fd, current.mode & 0o7700);
         if (!(fs.fstatSync(fd).mode & 0o077)) return;
       }
       results.push({ file, mode: (stat.mode & 0o777).toString(8), target: target.toString(8) });
