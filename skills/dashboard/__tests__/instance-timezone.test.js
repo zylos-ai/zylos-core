@@ -1,9 +1,11 @@
+import '../../../cli/lib/__tests__/helpers/pm2-path.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'dotenv';
+import { shellTool } from '../../comm-bridge/scripts/tool-paths.js';
 import { createInstanceTimezone } from '../src/lib/instance-timezone.js';
 
 const ALL_SERVICES = ['scheduler', 'activity-monitor', 'c4-dispatcher'];
@@ -130,6 +132,6 @@ test('dispatcher restart uses the delivery drain timeout without injecting calle
   const f = fixture(t, { dependencies: { restartService: undefined, execute: async (command, options) => { calls.push({ command, options }); } } });
   const result = await f.timezone.restart({ tz: 'UTC', confirm: true, services: ['c4-dispatcher'] });
   assert.equal(result.ok, true); assert.deepEqual(result.restarted, ['c4-dispatcher']);
-  assert.equal(calls[0].command, 'pm2 restart "c4-dispatcher" --kill-timeout 10000 2>/dev/null');
+  assert.equal(calls[0].command, `${shellTool('pm2')} restart "c4-dispatcher" --kill-timeout 10000 2>/dev/null`);
   assert.equal(Object.hasOwn(calls[0].options, 'env'), false);
 });

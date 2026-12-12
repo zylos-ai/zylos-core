@@ -1,3 +1,4 @@
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +27,7 @@ export function readParentPidFromProc(shellPid, { fsImpl = fs } = {}) {
 export function readParentPidViaPs(shellPid, { execFileSyncImpl = execFileSync } = {}) {
   if (!Number.isInteger(shellPid) || shellPid <= 0) return 0;
   try {
-    const out = execFileSyncImpl('ps', ['-o', 'ppid=', '-p', String(shellPid)], {
+    const out = execFileSyncImpl(toolPath('ps'), ['-o', 'ppid=', '-p', String(shellPid)], {
       encoding: 'utf8',
       stdio: 'pipe',
       timeout: 3000
@@ -75,7 +76,7 @@ export function readProcessInfo(pid, {
     catch { /* fall through to ps */ }
   }
   try {
-    return parsePsRow(pid, execFileSyncImpl('ps', ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
+    return parsePsRow(pid, execFileSyncImpl(toolPath('ps'), ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], {
       encoding: 'utf8', stdio: 'pipe', timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
     }));
   } catch {

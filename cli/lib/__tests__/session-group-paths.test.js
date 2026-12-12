@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import { isolatedTmux } from '../../../test/helpers/isolated-tmux.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +75,7 @@ test('pure paths and environment precedence never create directories', () => {
 test('list performs one async argv call; only absent server is empty, other failures propagate', async () => {
   let calls=0;
   const result=await p.listGroupTmuxSessions({socketPath:'/private/socket',exec:async(cmd,args,options)=>{
-    calls++; assert.equal(options.timeout,5000); assert.equal(cmd,'tmux'); assert.deepEqual(args,['-u','-S','/private/socket','list-sessions','-F','#{session_name}\t#{session_created}']);
+    calls++; assert.equal(options.timeout,5000); assert.equal(cmd,toolPath('tmux')); assert.deepEqual(args,['-u','-S','/private/socket','list-sessions','-F','#{session_name}\t#{session_created}']);
     return 'zylos-group-lark= x\nclaude-main\t1\nzylos-group-origin\t123\nzylos-group-Foo\t2\n';
   }});
   assert.equal(calls,1); assert.deepEqual(result,[{sessionGroup:'origin',tmuxName:'zylos-group-origin',createdAt:123}]);

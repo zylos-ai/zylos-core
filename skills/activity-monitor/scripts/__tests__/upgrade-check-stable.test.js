@@ -9,7 +9,7 @@ const SCRIPT = path.resolve('skills/activity-monitor/scripts/upgrade-check.js');
 
 function runCheck(t, tags, current = '0.9.2', components = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-check-stable-')));
-  const bin = path.join(root, 'bin'), capture = path.join(root, 'control.json');
+  const bin = path.join(root, 'fixture-bin'), capture = path.join(root, 'control.json');
   fs.mkdirSync(bin);
   fs.mkdirSync(path.join(root, 'activity-monitor'));
   fs.mkdirSync(path.join(root, '.zylos'), {recursive:true});

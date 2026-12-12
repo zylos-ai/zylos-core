@@ -1,10 +1,13 @@
+import './helpers/pm2-path.js';
+import { shellTool } from '../../../skills/comm-bridge/scripts/tool-paths.js';
+const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { componentPm2Environment, createPm2Helpers } from '../pm2.js';
 
 function recordCall(calls, cmd, opts) {
-  if (cmd.startsWith('pm2 start ')) {
+  if (cmd.startsWith(`${pm2Command} start `)) {
     assert.equal(Object.hasOwn(opts.env, 'ZYLOS_RUN_ID'), false);
     assert.equal(Object.hasOwn(opts.env, 'ZYLOS_SESSION_GROUP'), false);
     const { env, ...rest } = opts;
@@ -48,7 +51,7 @@ describe('PM2 ecosystem restart helpers', () => {
       exists: () => true,
       exec: command => {
         commands.push(command.split(' ')[1]);
-        if (command.startsWith('pm2 jlist')) return '[{"name":"sample"}]';
+        if (command.startsWith(`${pm2Command} jlist`)) return '[{"name":"sample"}]';
       },
     });
     restartManagedProcess('sample', { ecosystemPath: '/isolated/ecosystem.config.cjs', replace: true });
@@ -60,8 +63,8 @@ describe('PM2 ecosystem restart helpers', () => {
     const { restartFromEcosystem } = createPm2Helpers({
       exists: () => true,
       exec: command => {
-        if (command.startsWith('pm2 delete')) throw failure;
-        if (command.startsWith('pm2 jlist')) return '[{"name":"sample"}]';
+        if (command.startsWith(`${pm2Command} delete`)) throw failure;
+        if (command.startsWith(`${pm2Command} jlist`)) return '[{"name":"sample"}]';
         assert.fail('A stale record must never be restarted');
       },
     });
@@ -83,15 +86,15 @@ describe('PM2 ecosystem restart helpers', () => {
 
     assert.deepStrictEqual(calls, [
       {
-        cmd: 'pm2 start "/tmp/ecosystem.config.cjs" --only "activity-monitor" --update-env 2>/dev/null',
+        cmd: `${pm2Command} start "/tmp/ecosystem.config.cjs" --only "activity-monitor" --update-env 2>/dev/null`,
         opts: { stdio: 'inherit' },
       },
       {
-        cmd: 'pm2 start "/tmp/ecosystem.config.cjs" --only "c4-dispatcher" --update-env 2>/dev/null',
+        cmd: `${pm2Command} start "/tmp/ecosystem.config.cjs" --only "c4-dispatcher" --update-env 2>/dev/null`,
         opts: { stdio: 'inherit' },
       },
       {
-        cmd: 'pm2 save 2>/dev/null',
+        cmd: `${pm2Command} save 2>/dev/null`,
         opts: { stdio: 'inherit' },
       },
     ]);
@@ -101,7 +104,7 @@ describe('PM2 ecosystem restart helpers', () => {
     const calls = [];
     const { restartManagedProcess } = createPm2Helpers({ exec: command => calls.push(command) });
     restartManagedProcess('c4-dispatcher', { killTimeoutMs: 10000 });
-    assert.deepEqual(calls, ['pm2 restart "c4-dispatcher" --kill-timeout 10000 2>/dev/null']);
+    assert.deepEqual(calls, [`${pm2Command} restart "c4-dispatcher" --kill-timeout 10000 2>/dev/null`]);
     assert.throws(() => restartManagedProcess('c4-dispatcher', { killTimeoutMs: '10000; echo unsafe' }), TypeError);
     assert.equal(calls.length, 1);
   });

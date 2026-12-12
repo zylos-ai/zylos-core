@@ -1,3 +1,4 @@
+import { optionalToolPath, toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, findRuntime, getRuntime, runtimeDisplayName, runtimeInstallPolicy } from '../lib/runtime/index.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { writeCorePackageLocation } from '../lib/core-package-location.js';
@@ -600,7 +601,7 @@ export function resetManagedState() {
     console.warn('Warning: Could not read the Core service list; skipping pm2 delete and continuing managed-state cleanup.');
   }
   for (const name of serviceNames) {
-    try { execSync(`pm2 delete "${name}" 2>/dev/null`, { stdio: 'pipe' }); } catch { /* */ }
+    try { execSync(`${shellTool('pm2')} delete "${name}" 2>/dev/null`, { stdio: 'pipe' }); } catch { /* */ }
   }
 
   // Remove managed directories
@@ -766,6 +767,8 @@ export function syncCoreSkills() {
   const updated = [];
 
   const entries = fs.readdirSync(CORE_SKILLS_SRC, { withFileTypes: true });
+  // Publish shared modules before any of their consumers.
+  entries.sort((a, b) => Number(b.name === 'comm-bridge') - Number(a.name === 'comm-bridge'));
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
 
@@ -808,7 +811,7 @@ function installSkillDependencies() {
       if (!pkg.dependencies || Object.keys(pkg.dependencies).length === 0) continue;
 
       console.log(`  ${cyan(`Installing ${bold(entry.name)} dependencies...`)}`);
-      execSync('npm install --production', {
+      execSync(`${shellTool('npm')} install --production`, {
         cwd: skillDir,
         stdio: 'inherit',
         timeout: 300000,
@@ -927,10 +930,10 @@ export async function startCoreServices(dashboardAccess = null) {
     // (--update-env does NOT re-execute the JS, so env changes like SYSTEM_PATH won't apply)
     const serviceNames = getCoreServiceNames();
     for (const name of serviceNames) {
-      try { execSync(`pm2 delete "${name}"`, { stdio: 'pipe' }); } catch {}
+      try { execSync(`${shellTool('pm2')} delete "${name}"`, { stdio: 'pipe' }); } catch {}
     }
-    execSync(`pm2 start "${ecosystemPath}"`, { stdio: 'pipe', timeout: 30000, env: systemSendEnvironment() });
-    savePm2ProcessList({save: () => execSync('pm2 save', { stdio: 'pipe' })});
+    execSync(`${shellTool('pm2')} start "${ecosystemPath}"`, { stdio: 'pipe', timeout: 30000, env: systemSendEnvironment() });
+    savePm2ProcessList({save: () => execSync(`${shellTool('pm2')} save`, { stdio: 'pipe' })});
   } catch (err) {
     console.log(`  ${warn(`Failed to start services: ${err.message}`)}`);
     return 0;
@@ -939,7 +942,7 @@ export async function startCoreServices(dashboardAccess = null) {
   // Report status of core services only
   try {
     const serviceNames = getCoreServiceNames();
-    const list = execSync('pm2 jlist', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+    const list = execSync(`${shellTool('pm2')} jlist`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
     const procs = JSON.parse(list);
     let started = 0;
     for (const proc of procs) {
@@ -963,18 +966,7 @@ export async function startCoreServices(dashboardAccess = null) {
  * Find the absolute path of the pm2 binary.
  */
 function findPm2Binary() {
-  // Check adjacent to the current node binary first (most reliable for nvm setups)
-  const adjacent = path.join(path.dirname(process.execPath), 'pm2');
-  try {
-    fs.accessSync(adjacent, fs.constants.X_OK);
-    return adjacent;
-  } catch {
-    // Fall through
-  }
-  // Search PATH
-  const result = spawnSync('which', ['pm2'], { encoding: 'utf8', stdio: 'pipe' });
-  if (result.status === 0 && result.stdout.trim()) return result.stdout.trim();
-  return 'pm2';
+  return toolPath('pm2');
 }
 
 /**
@@ -1012,7 +1004,7 @@ WantedBy=multi-user.target
  * On macOS this generates a launchd plist which is reliable.
  */
 function setupPm2StartupViaCommand() {
-  const result = spawnSync('pm2', ['startup'], {
+  const result = spawnSync(toolPath('pm2'), ['startup'], {
     encoding: 'utf8',
     stdio: 'pipe',
     timeout: 15000,
@@ -1875,7 +1867,7 @@ async function runInit(args, opts, existingConfig) {
   if (!quiet) console.log(`  ${success(`Node.js ${nodeCheck.version}`)}`);
 
   // Step 2: Check/install tmux
-  if (commandExists('tmux')) {
+  if (optionalToolPath('tmux')) {
     if (!quiet) console.log(`  ${success('tmux installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('tmux not found')}`);
@@ -1890,7 +1882,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 3: Check/install git
-  if (commandExists('git')) {
+  if (optionalToolPath('git')) {
     if (!quiet) console.log(`  ${success('git installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('git not found')}`);
@@ -1905,7 +1897,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Step 4: Check/install PM2
-  if (commandExists('pm2')) {
+  if (optionalToolPath('pm2')) {
     if (!quiet) console.log(`  ${success('PM2 installed')}`);
   } else {
     if (!quiet) console.log(`  ${error('PM2 not found')}`);

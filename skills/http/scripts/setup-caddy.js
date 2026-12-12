@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { shellTool } from '../../comm-bridge/scripts/tool-paths.js';
 /**
  * HTTP Layer - Caddy Setup Script (standalone)
  *
@@ -123,7 +124,7 @@ ${domain} {
 
   // Reload or start Caddy via PM2
   try {
-    execSync('pm2 reload caddy', { stdio: 'pipe', timeout: 10000 });
+    execSync(`${shellTool('pm2')} reload caddy`, { stdio: 'pipe', timeout: 10000 });
     console.log('Caddy reloaded via PM2');
   } catch {
     console.log('Caddy not running in PM2. Start it with: pm2 start ~/zylos/pm2/ecosystem.config.cjs');

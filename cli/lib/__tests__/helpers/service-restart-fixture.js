@@ -1,3 +1,4 @@
+import { selectPm2Fixture } from './pm2-path.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,6 +59,7 @@ for(const name of names){const matches=records.filter(item=>item.name===name);if
 fs.writeFileSync(state,JSON.stringify(records));
 `,{mode:0o700});
   assert.equal(fs.realpathSync(pm2),pm2);
+  selectPm2Fixture(pm2);
   for (const key of ['HOME','ZYLOS_DIR','PM2_HOME','TMPDIR','TMUX_TMPDIR']) assert.ok(process.env[key].startsWith(root+path.sep));
   assert.equal(process.env.PATH.split(path.delimiter)[0],path.join(root,'bin'));
   const j = {zylosDir:env.ZYLOS_DIR,skillsDir,phase:'restored_verifying',originalServices:[{name:'scheduler',script:scripts.scheduler}],initialIdentity:{ecosystemHash:ecosystem?maintenance.hash(file):null}};

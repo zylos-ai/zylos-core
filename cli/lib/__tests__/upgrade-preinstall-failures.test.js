@@ -1,3 +1,4 @@
+import {selectPm2Fixture} from './helpers/pm2-path.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -62,6 +63,7 @@ else if(args[0]==='stop') {if(${JSON.stringify(fault)}==='stop'){console.error('
 else if(args[0]==='restart'||args[0]==='startOrRestart') fs.writeFileSync(state,'online');
 else if(args[0]!=='save') {console.error('unexpected fake PM2 command');process.exit(2);}
 `,{mode:0o700});
+  selectPm2Fixture(path.join(bin,'pm2'));
   const prior=process.env.PATH;process.env.PATH=fault==='missing-ps'?bin:bin+path.delimiter+prior;
   t.after(()=>{process.env.PATH=prior;});
   return {root,skillsDir,tempDir,original,calls,state,packageRoot};
@@ -84,6 +86,9 @@ for(const fault of ['stop','snapshot']) test(`${fault} failure in default protec
   assert.equal(installerCalls,0);assert.equal(finalizerCalls,0);
   assert.equal(result.recovery_required,false,JSON.stringify(result));assert.equal(fs.readFileSync(f.state,'utf8'),'online');
   const journal=m.read(path.join(result.transactionDir,'journal.json'));
+  assert.ok(path.isAbsolute(journal.toolPaths.pm2));
+  assert.equal(fs.realpathSync(journal.toolPaths.pm2),path.join(f.root,'bin','pm2'));
+  assert.ok(path.isAbsolute(journal.toolPaths.ps));
   assert.equal(journal.installationIntent,false);
   assert.notEqual(journal.installerStarted,true);assert.notEqual(journal.finalizerStarted,true);
   for(const [file,bytes] of f.original) assert.deepEqual(fs.readFileSync(file),bytes,file);

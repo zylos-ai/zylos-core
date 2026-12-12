@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import { findRuntime } from './index.js';
 import { SUPPORTED_RUNTIMES } from './descriptors.js';
 import fs from 'node:fs/promises';
@@ -88,7 +89,7 @@ async function readCommName(pid) {
  * confirmProcesses, so the cost follows the walked rows rather than every process.
  */
 export async function readProcessTree() {
-  const { stdout } = await exec('ps', ['-axo', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 8 * 1024 * 1024 });
+  const { stdout } = await exec(toolPath('ps'), ['-axo', 'pid=,ppid=,comm='], { timeout: 3000, maxBuffer: 8 * 1024 * 1024 });
   const rows = stdout.trim().split('\n').map(line => {
     const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
     return match && { pid: Number(match[1]), ppid: Number(match[2]), name: path.basename(match[3]) };

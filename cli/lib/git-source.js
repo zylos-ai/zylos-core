@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -59,7 +60,7 @@ export function parseGitSource(value) {
 
 function gitEnvironment() {
   const configuredSsh = process.env.GIT_SSH_COMMAND || (process.env.GIT_SSH && shellQuote(process.env.GIT_SSH))
-    || spawnSync('git', ['config', '--get', 'core.sshCommand'], {
+    || spawnSync(toolPath('git'), ['config', '--get', 'core.sshCommand'], {
       encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
     }).stdout?.trim();
   const env = { ...process.env };
@@ -97,7 +98,7 @@ function runGit(args, env, deadline) {
       reject(timeoutError());
       return;
     }
-    const child = spawn('git', args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(toolPath('git'), args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     let failure;

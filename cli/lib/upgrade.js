@@ -1,3 +1,4 @@
+import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
  * Core upgrade logic for components.
@@ -407,9 +408,9 @@ function createContext(component, { tempDir, newVersion, mode, jsonOutput } = {}
 
 function stopPm2Service(serviceName, execFile = execFileSync) {
   try {
-    execFile('pm2', ['stop', serviceName], { stdio: 'pipe' });
+    execFile(toolPath('pm2'), ['stop', serviceName], { stdio: 'pipe' });
   } catch {
-    const output = execFile('pm2', ['jlist'], { encoding: 'utf8' });
+    const output = execFile(toolPath('pm2'), ['jlist'], { encoding: 'utf8' });
     const services = JSON.parse(output);
     if (services.some(service => service.name === serviceName && service.pm2_env?.status !== 'stopped')) {
       throw new Error(`Could not verify PM2 service is stopped: ${serviceName}`);
@@ -430,7 +431,7 @@ function readSavedProcessList(file) {
 
 function runPm2Save(args = ['save']) {
   try {
-    execFileSync('pm2', args, { stdio: 'pipe' });
+    execFileSync(toolPath('pm2'), args, { stdio: 'pipe' });
   } catch (err) {
     const detail = String(err.stderr ?? '').split('\n').find(line => line.trim()) || err.message.split('\n')[0];
     throw new Error(`pm2 ${args.join(' ')} failed: ${detail.trim()}`);
@@ -466,12 +467,12 @@ function startComponentService(ctx, service, deps = {}) {
     if (!exists(script)) throw new Error('Component service entry not found');
     deletePm2Process(serviceName);
     const execFile = deps.execFileSync ?? execFileSync;
-    execFile('pm2', ['start', script, '--name', serviceName], {
+    execFile(toolPath('pm2'), ['start', script, '--name', serviceName], {
       stdio: 'pipe', env: hostComponentPm2Environment(ctx.component), cwd: ctx.skillDir,
     });
   } else {
     // Older service declarations lack an entry and rely on a saved PM2 definition.
-    exec(`pm2 restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
+    exec(`${shellTool('pm2')} restart "${serviceName}" 2>/dev/null`, { stdio: 'pipe' });
   }
 }
 
@@ -528,7 +529,7 @@ export function step1_stopService(ctx, deps = {}) {
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
   try {
-    const output = exec('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+    const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
     const processes = JSON.parse(output);
     const service = processes.find(p => p.name === serviceName);
 
@@ -640,7 +641,7 @@ function step4_npmInstall(ctx) {
     // npm lifecycle scripts for an assigned component.
     const args = ['install', '--omit=dev'];
     if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
-    execFileSync('npm', args, {
+    execFileSync(toolPath('npm'), args, {
       cwd: ctx.skillDir,
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -931,7 +932,7 @@ export function rollback(ctx, deps = {}) {
       try {
         const args = ['install', '--omit=dev'];
         if (componentSandboxSelected(ZYLOS_DIR, ctx.component)) args.push('--ignore-scripts');
-        execFileSync('npm', args, {
+        execFileSync(toolPath('npm'), args, {
           cwd: ctx.skillDir,
           stdio: ['pipe', 'pipe', 'pipe'],
         });

@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
@@ -1675,8 +1676,8 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     }
     // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
     try {
-      try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
-      execFileSync('pm2', ['delete', serviceName], { stdio: 'pipe' });
+      try { execFileSync(toolPath('pm2'), ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }
+      execFileSync(toolPath('pm2'), ['delete', serviceName], { stdio: 'pipe' });
       steps.push({ action: 'PM2 service removed', success: true });
       if (!jsonOutput) console.log(`  ${success(`PM2 service "${serviceName}" removed`)}`);
     } catch {
@@ -1812,7 +1813,7 @@ export async function infoComponent(args) {
   // PM2 status
   let pm2Status = null;
   try {
-    const pm2Json = execFileSync('pm2', ['jlist'], { encoding: 'utf8' });
+    const pm2Json = execFileSync(toolPath('pm2'), ['jlist'], { encoding: 'utf8' });
     const processes = JSON.parse(pm2Json);
     const proc = processes.find(p => p.name === serviceName);
     if (proc) {

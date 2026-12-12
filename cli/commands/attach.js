@@ -1,3 +1,4 @@
+import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { readSessionMode } from '../lib/config.js';
 import { collectStatus } from '../lib/status-view.js';
 import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
@@ -18,7 +19,7 @@ export async function attachCommand({ resolve = resolveCliSession, exec = execFi
   const RUNTIME_LABEL = runtime;
   // Check if tmux session exists
   try {
-    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.hasSession, '-t', SESSION], { stdio: 'pipe' });
+    exec(toolPath('tmux'), [...tmuxClientArgs({ utf8: false }), C.hasSession, '-t', SESSION], { stdio: 'pipe' });
   } catch (error) {
     if (isTmuxDirectoryError(error)) throw error;
     const nativeSingle = sessionGroup == null && readSessionMode().mode === 'single';
@@ -36,7 +37,7 @@ export async function attachCommand({ resolve = resolveCliSession, exec = execFi
     // No tmux session — check why and give appropriate advice
     let pm2Running = false;
     try {
-      const pm2Out = execSync('pm2 jlist 2>/dev/null', { encoding: 'utf8' });
+      const pm2Out = execSync(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
       const procs = JSON.parse(pm2Out);
       pm2Running = procs.some(p => p.name === 'activity-monitor' && p.pm2_env?.status === 'online');
     } catch {}
@@ -54,12 +55,12 @@ export async function attachCommand({ resolve = resolveCliSession, exec = execFi
 
   // Show detach hint inside tmux for 3 seconds on attach
   try {
-    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.setHook, '-t', `${SESSION}:`, 'client-attached', F.detachHint], { stdio: 'pipe' });
+    exec(toolPath('tmux'), [...tmuxClientArgs({ utf8: false }), C.setHook, '-t', `${SESSION}:`, 'client-attached', F.detachHint], { stdio: 'pipe' });
   } catch (error) { if (isTmuxDirectoryError(error)) throw error; console.error(`Detach hint unavailable: ${error.message}`); }
 
   // Attach — hands over terminal to tmux
   try {
-    exec('tmux', [...tmuxClientArgs({ utf8: false }), C.attach, '-t', SESSION], { stdio: 'inherit', env: tmuxClientEnvironment() });
+    exec(toolPath('tmux'), [...tmuxClientArgs({ utf8: false }), C.attach, '-t', SESSION], { stdio: 'inherit', env: tmuxClientEnvironment() });
   } catch (error) {
     if (isTmuxDirectoryError(error)) throw error;
     // Normal exit when detaching

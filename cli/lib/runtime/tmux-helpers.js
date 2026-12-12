@@ -1,3 +1,4 @@
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * Shared tmux helper functions for runtime adapters.
  *
@@ -18,7 +19,7 @@ const CMD_TIMEOUT = 3000;
  */
 export function tmuxCapturePaneText(session) {
   try {
-    return execFileSync('tmux', [...tmuxClientArgs({ utf8: false }), C.capturePane, '-p', '-t', session], {
+    return execFileSync(toolPath('tmux'), [...tmuxClientArgs({ utf8: false }), C.capturePane, '-p', '-t', session], {
       encoding: 'utf8',
       timeout: CMD_TIMEOUT,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -37,7 +38,7 @@ export function tmuxCapturePaneText(session) {
  */
 export function getProcessName(pid) {
   try {
-    return execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
+    return execFileSync(toolPath('ps'), ['-p', String(pid), '-o', 'comm='], {
       encoding: 'utf8',
       timeout: CMD_TIMEOUT,
       stdio: ['ignore', 'pipe', 'ignore'],

@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 /**
  * Caddy route management for zylos components.
  *
@@ -567,7 +568,7 @@ export function validateAndDeploy(newContent, originalContent, {
   caddyfile = CADDYFILE,
   caddyBin = CADDY_BIN,
   validate = file => execFileSync(caddyBin, ['validate', '--config', file, '--adapter', 'caddyfile'], {stdio:'pipe', timeout:10000}),
-  reload = () => execFileSync('pm2', ['reload', 'caddy'], {stdio:'pipe', timeout:10000}),
+  reload = () => execFileSync(toolPath('pm2'), ['reload', 'caddy'], {stdio:'pipe', timeout:10000}),
 } = {}) {
   let temporary;
   let replaced = false;

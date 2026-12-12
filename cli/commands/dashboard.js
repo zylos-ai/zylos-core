@@ -1,3 +1,4 @@
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { execFileSync } from 'node:child_process';
 import { ZYLOS_DIR } from '../lib/config.js';
 import { printDashboardPassword } from '../lib/dashboard-access.js';
@@ -13,11 +14,11 @@ export async function dashboardCommand(args) {
   const access = { zylosDir: ZYLOS_DIR, ...await provisionDashboardAuth(ZYLOS_DIR, { reset: true }) };
   let running, serviceConfirmed = false, sessionsCleared = false;
   try {
-    const pid = execFileSync('pm2', ['pid', 'zylos-dashboard'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const pid = execFileSync(toolPath('pm2'), ['pid', 'zylos-dashboard'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     if (!/^\d*$/.test(pid)) throw new Error('Invalid process status');
     running = Number(pid) > 0;
     if (running) {
-      execFileSync('pm2', ['restart', 'zylos-dashboard'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      execFileSync(toolPath('pm2'), ['restart', 'zylos-dashboard'], { timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
     }
     serviceConfirmed = true;
   } catch {

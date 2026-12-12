@@ -4,6 +4,7 @@ import path from 'node:path';
 import cp from 'node:child_process';
 import {createRequire} from 'node:module';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
+import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 const require = createRequire(import.meta.url);
 const m = require('../upgrade-maintenance.cjs');
 
@@ -26,7 +27,7 @@ for (const entry of ['stop', 'stopObserved']) {
     const spawn = cp.spawnSync;
     let lists = 0;
     cp.spawnSync = (file, args, options) => {
-      if (file !== 'pm2') return spawn(file, args, options);
+      if (file !== toolPath('pm2')) return spawn(file, args, options);
       assert.equal(args[0], 'jlist');
       lists++;
       const records = [f.record('scheduler'), f.record('custom-service')];

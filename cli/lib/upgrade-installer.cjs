@@ -5,8 +5,10 @@
 const cp = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-function members(group) {
-  const result = cp.spawnSync('ps', ['-eo', 'pid=,ppid=,pgid=,stat='], {
+function members(group, j) {
+  const ps = j.toolPaths?.ps;
+  if (!ps || !path.isAbsolute(ps)) throw Error('Invalid upgrade ps path');
+  const result = cp.spawnSync(ps, ['-eo', 'pid=,ppid=,pgid=,stat='], {
     encoding: 'utf8', timeout: 10000
   });
   if (result.error || result.status !== 0) throw Error('cannot verify installer process exit');
@@ -34,7 +36,7 @@ function quiesce(_dir, j, {terminate = false, kind = 'installer'} = {}) {
   if (kind === 'installer' && !j.installerIdentity) return {confirmed:false,error:'installer process identity is missing'};
   if (kind === 'installer') {
     try {
-      const current = members(pid);
+      const current = members(pid, j);
       if (!current.length) return {confirmed:true};
       const m = require('./maintenance.cjs');
       const observed = m.identity(pid), saved = j.installerIdentity;
@@ -49,7 +51,7 @@ function quiesce(_dir, j, {terminate = false, kind = 'installer'} = {}) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
   }
   try {
-    return members(pid).length ? {confirmed:false,error:kind+' process group is still active'} : {confirmed:true};
+    return members(pid, j).length ? {confirmed:false,error:kind+' process group is still active'} : {confirmed:true};
   } catch (error) { return {confirmed:false,error:error.message}; }
 }
 module.exports = {members,quiesce};
@@ -71,11 +73,11 @@ if (require.main === module && process.argv[2] === 'installer') {
       timeout:options.timeout, killSignal:'SIGKILL', maxBuffer:4*1024*1024
     });
     // Keep the leader alive until all remaining members have been drained.
-    for (const row of members(process.pid)) if (Number(row[1]) !== process.pid) {
+    for (const row of members(process.pid, j)) if (Number(row[1]) !== process.pid) {
       try {process.kill(Number(row[1]), 'SIGKILL');} catch (error) {if(error.code !== 'ESRCH') throw error;}
     }
     const deadline = Date.now() + 5000;
-    while (members(process.pid).some(row => Number(row[1]) !== process.pid)) {
+    while (members(process.pid, j).some(row => Number(row[1]) !== process.pid)) {
       if (Date.now() >= deadline) throw Error('installer descendants did not exit');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);
     }

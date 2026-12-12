@@ -1,4 +1,5 @@
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
+import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -104,6 +105,7 @@ export function beginUpgrade(ctx, {
   const j = {
     formatVersion: 1,
     transactionId: id,
+    toolPaths: { pm2: toolPath('pm2'), ps: toolPath('ps') },
     zylosDir: path.resolve(zylosDir),
     skillsDir: path.resolve(skillsDir),
     nodePath: process.execPath,
@@ -176,6 +178,7 @@ export function beginUpgrade(ctx, {
     maintenance.fsyncDir(staging);
     j.recoveryHashes = Object.fromEntries(recoveryFiles().map(([, name]) => [name, maintenance.hash(path.join(staging, name))]));
     controllerMaintenance = require(path.join(staging, 'maintenance.cjs'));
+    controllerMaintenance.retainTools(j.toolPaths);
     controllerMaintenance.retainRemoval(j.recoveryHashes['remove-owned-tree.mjs']);
     ctx.maintenance = controllerMaintenance;
     maintenance.update(staging, j);

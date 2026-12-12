@@ -1,3 +1,6 @@
+import './helpers/pm2-path.js';
+import { shellTool, toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
+const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -249,13 +252,13 @@ test('Core self-upgrade starts a required gateway and saves only after health su
   const verified = await step12_verifyServices(ctx, {
     execSync(command) {
       if (command.startsWith('sleep ')) return '';
-      if (command === 'pm2 jlist 2>/dev/null') return JSON.stringify([f.record(gateway, 'online')]);
+      if (command === `${pm2Command} jlist 2>/dev/null`) return JSON.stringify([f.record(gateway, 'online')]);
       calls.push(command);
     },
     gatewayHealth: async () => { calls.push('health'); return { status: 200 }; },
   });
   assert.equal(verified.status, 'done', JSON.stringify(verified));
-  assert.deepEqual(calls, [gateway, 'health', 'pm2 save 2>/dev/null']);
+  assert.deepEqual(calls, [gateway, 'health', `${pm2Command} save 2>/dev/null`]);
 });
 
 test('Core self-upgrade removes an idle gateway from PM2 and persists the result', async t => {
@@ -285,7 +288,7 @@ describe('step8_startService', () => {
       const stopped = step1_stopService(ctx, {
         execSync: (command) => {
           commands.push(command);
-          return command.startsWith('pm2 jlist')
+          return command.startsWith(`${pm2Command} jlist`)
             ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored' } }])
             : '';
         },
@@ -295,9 +298,9 @@ describe('step8_startService', () => {
 
       assert.equal(stopped.status, 'done');
       assert.equal(ctx.serviceWasRunning, true);
-      assert.ok(commands.some(command => command.startsWith('pm2 stop zylos-demo')));
+      assert.ok(commands.includes(toolPath('pm2') + ' stop zylos-demo'));
       assert.equal(started.status, 'done');
-      assert.deepStrictEqual(restarts, ['pm2 restart "zylos-demo" 2>/dev/null']);
+      assert.deepStrictEqual(restarts, [`${pm2Command} restart "zylos-demo" 2>/dev/null`]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -314,7 +317,7 @@ describe('step8_startService', () => {
       const stopped = step1_stopService(ctx, {
         execSync: (command) => {
           commands.push(command);
-          return command.startsWith('pm2 jlist')
+          return command.startsWith(`${pm2Command} jlist`)
             ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'stopped' } }])
             : '';
         },
@@ -324,7 +327,7 @@ describe('step8_startService', () => {
       const rolledBack = rollback(ctx, { execSync });
 
       assert.equal(stopped.status, 'skipped');
-      assert.equal(commands.some(command => command.startsWith('pm2 stop')), false);
+      assert.equal(commands.some(command => command.startsWith(`${pm2Command} stop`)), false);
       assert.equal(started.status, 'skipped');
       assert.equal(rolledBack.some(item => item.action === 'restart_service'), false);
       assert.deepStrictEqual(restarts, []);
@@ -517,6 +520,6 @@ describe('step11_startCoreServices', () => {
 
     assert.equal(result.status, 'failed');
     assert.match(result.error, /ZYLOS_PACKAGE_ROOT/);
-    assert.equal(calls.some(call => call.type === 'exec' && call.cmd === 'pm2 save 2>/dev/null'), false);
+    assert.equal(calls.some(call => call.type === 'exec' && call.cmd === `${pm2Command} save 2>/dev/null`), false);
   });
 });

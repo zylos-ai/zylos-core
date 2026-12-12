@@ -20,6 +20,7 @@ function fixture(t) {
   const loader = path.join(deployed, 'skills/comm-bridge/scripts/core-config-loader.js');
   fs.mkdirSync(path.dirname(loader), { recursive: true });
   fs.copyFileSync(new URL('../core-config-loader.js', import.meta.url), loader);
+  fs.copyFileSync(new URL('../tool-paths.js', import.meta.url), path.join(path.dirname(loader), 'tool-paths.js'));
   fs.writeFileSync(path.join(deployed, 'package.json'), '{"type":"module"}');
   const env = { ...process.env, HOME: root, ZYLOS_DIR: path.join(root, 'data'), TMPDIR: root,
     PATH: bin, NPM_COUNT: npmCount, NPM_ROOT: npmRoot };

@@ -11,7 +11,7 @@ assert.equal(fs.realpathSync(root), root);
 const commands = [];
 mock.module('node:child_process', { namedExports: { ...childProcess,
   execFileSync(command, args, options) {
-    if (command === 'pm2') {
+    if (command === toolPath('pm2')) {
       assert.deepEqual(args,['jlist']);
       return '[]';
     }
@@ -20,7 +20,7 @@ mock.module('node:child_process', { namedExports: { ...childProcess,
   },
   execSync(command) {
     commands.push(command);
-    if (command === 'pm2 jlist') return JSON.stringify([{ name: 'scheduler', pm2_env: { status: 'online' } }]);
+    if (command === shellTool('pm2') + ' jlist') return JSON.stringify([{ name: 'scheduler', pm2_env: { status: 'online' } }]);
     return '';
   },
 } });
@@ -31,8 +31,9 @@ const { printDashboardInfo } = await import('../../../../cli/lib/dashboard-acces
 const flags = parseInitFlags(process.argv.slice(2).filter(arg => !['hook-failed', 'provision-failed'].includes(arg)));
 const { dashboardAccess: access, servicesStarted } = await startServicesWithDashboard(flags);
 assert.equal(servicesStarted, 1);
-assert.ok(commands.some(command => command.startsWith('pm2 start ')));
-assert.ok(commands.includes('pm2 save'));
+assert.ok(commands.some(command => command.startsWith(shellTool('pm2') + ' start ')));
+assert.ok(commands.includes(shellTool('pm2') + ' save'));
+import { toolPath, shellTool } from '../../../comm-bridge/scripts/tool-paths.js';
 console.log('Init service phase finished.');
 const secret = access.password;
 const lines = [];
