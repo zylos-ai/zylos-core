@@ -32,6 +32,7 @@ import { parse as parseDotEnv } from 'dotenv';
 import { createRequire } from 'node:module';
 import { execSync, execFileSync, spawnSync, spawn } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, CONFIG_DIR, COMPONENTS_DIR, LOCKS_DIR, COMPONENTS_FILE, BIN_DIR, HTTP_DIR, CADDYFILE, CADDY_BIN, getZylosConfig, readZylosConfigOrThrow, readSessionMode, updateZylosConfigLocked } from '../lib/config.js';
+import { installationModes } from '../lib/installation-modes.js';
 import { writeEnvFile } from '../lib/env.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
 import { prompt, promptYesNo, promptChoice, promptSecret } from '../lib/prompts.js';
@@ -614,6 +615,10 @@ export function resetManagedState() {
 // ── Directory structure ─────────────────────────────────────────
 
 function createDirectoryStructure() {
+  fs.mkdirSync(ZYLOS_DIR, { recursive: true, mode: 0o700 });
+  for (const { file } of installationModes(ZYLOS_DIR, { fix: true })) {
+    console.warn(`Check permissions on ${file}`);
+  }
   const dirs = [
     ZYLOS_DIR,
     SKILLS_DIR,
@@ -681,7 +686,7 @@ export async function deployTemplates({ freshInstall = false } = {}) {
   const envSrc = path.join(TEMPLATES_SRC, '.env.example');
   const envDest = path.join(ZYLOS_DIR, '.env');
   if (fs.existsSync(envSrc) && !fs.existsSync(envDest)) {
-    fs.copyFileSync(envSrc, envDest); // saveSystemPath below rewrites it owner-only
+    writeEnvFile(envDest, fs.readFileSync(envSrc, 'utf8'));
     console.log(`  ${success('Created .env from template')}`);
   }
 

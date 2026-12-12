@@ -39,6 +39,7 @@ import { relocateLegacyUserInstructions } from './runtime/shared/instruction-pat
 import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from './upgrade-runtime-preparation.js';
 import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
+import { installationModes } from './installation-modes.js';
 
 const REPO = 'zylos-ai/zylos-core';
 const SANDBOX_GATEWAY = 'sandbox-gateway';
@@ -439,8 +440,12 @@ function createContext({ tempDir, newVersion, mode } = {}) {
 export function step5_syncCoreSkills(ctx, deps = {}) {
   const startTime = Date.now();
   const fsApi = deps.fs ?? fs;
-  const zylosDir = deps.zylosDir ?? ZYLOS_DIR;
+  const zylosDir = deps.zylosDir ?? ctx.zylosDir ?? ZYLOS_DIR;
   const syncCoreSkillsFn = deps.syncCoreSkills ?? syncCoreSkills;
+
+  for (const { file } of installationModes(zylosDir, { fix: true })) {
+    console.warn(`Check permissions on ${file}`);
+  }
 
   const newSkillsSrc = path.join(ctx.tempDir, 'skills');
   if (!fsApi.existsSync(newSkillsSrc)) {

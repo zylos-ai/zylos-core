@@ -1,3 +1,4 @@
+import { loadCoreModule } from '../core-modules.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -362,18 +363,8 @@ async function listenOwnerSocket(directory, file, handler) {
   });
   server.on('upgrade', (_req, socket) => socket.destroy());
   server.on('clientError', (_error, socket) => socket.destroy());
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(file, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
-  try { fs.chmodSync(file, 0o600); }
-  catch (error) {
-    server.close();
-    throw error;
-  }
+  const { listenPrivate } = await loadCoreModule('private-socket.js');
+  await listenPrivate(server, file);
   return server;
 }
 
