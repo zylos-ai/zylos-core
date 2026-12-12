@@ -27,8 +27,12 @@ const CAPACITY_TEMPLATES = {
 };
 const REPEATED_FAILURE_TEMPLATES = {
   could_not_restart: {
-    zh: '对话「{group}」连续 {count} 次没能重启。最后一次的原因：{reason}。系统会继续重试；已在排队的消息可能在恢复前失败。',
-    en: 'Conversation "{group}" could not restart: {count} attempts failed in a row. Last failure: {reason}. It keeps retrying. Messages already queued for this conversation can fail before it recovers.',
+    zh: '对话「{group}」连续 {count} 次没能重启。最后一次的原因：{reason}。系统会继续重试。',
+    en: 'Conversation "{group}" could not restart: {count} attempts failed in a row. Last failure: {reason}. It keeps retrying.',
+  },
+  could_not_receive: {
+    zh: '对话「{group}」连续 {count} 次没能接收消息。最后一次的错误代码：{code}。消息仍在队列中，系统会按间隔重试。',
+    en: 'Conversation "{group}" could not receive messages on {count} consecutive attempts. Last error code: {code}. Messages remain queued and delivery will retry.',
   },
   could_not_restart_others: { zh: '另有 {others} 个对话也重启失败。', en: '{others} other conversations are failing too.' },
   could_not_restart_launch_error: { zh: '启动报错（{code}）', en: 'launch error ({code})' },
@@ -133,6 +137,7 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
       };
       const values = { group, count, others, runtime, oldestAt: oldestText };
       if (noticeCode === 'group_fence_backlog') values.reason = reason;
+      if (noticeCode === 'could_not_receive') values.code = /^[A-Z][A-Z0-9_]{0,59}$/.test(reason?.code ?? '') ? reason.code : 'unknown';
       if (noticeCode === 'could_not_restart') {
         values.reason = reason?.kind === 'timeout'
           ? render('could_not_restart_timeout', { seconds: reason.seconds })

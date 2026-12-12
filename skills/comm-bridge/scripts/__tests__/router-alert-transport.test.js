@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const worker = fileURLToPath(new URL('./helpers/repeated-failure-transport-worker.js', import.meta.url));
 const stub = fileURLToPath(new URL('./helpers/repeated-failure-channel.js', import.meta.url));
-const expected = '[Zylos] 对话「a」连续 5 次没能重启。最后一次的原因：启动报错（TRANSPORT_FAILURE）。系统会继续重试；已在排队的消息可能在恢复前失败。\n' +
-  '[Zylos] Conversation "a" could not restart: 5 attempts failed in a row. Last failure: launch error (TRANSPORT_FAILURE). It keeps retrying. Messages already queued for this conversation can fail before it recovers.';
+const expected = '[Zylos] 对话「a」连续 5 次没能重启。最后一次的原因：启动报错（TRANSPORT_FAILURE）。系统会继续重试。\n' +
+  '[Zylos] Conversation "a" could not restart: 5 attempts failed in a row. Last failure: launch error (TRANSPORT_FAILURE). It keeps retrying.';
 
 async function run(t, mode) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'send-'));

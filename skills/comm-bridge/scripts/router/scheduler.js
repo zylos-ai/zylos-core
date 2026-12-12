@@ -4,10 +4,10 @@ import { createLane } from './lane.js';
 import { createActivationManager } from './activation.js';
 import { createContinuationRestarts } from './continuation.js';
 import { createCapacityWaits } from './capacity-wait.js';
+import { createDeliveryBackoff } from './delivery-backoff.js';
 import { initializeRouter } from './startup.js';
 import { tmuxClientArgs, isTmuxDirectoryError } from '../tmux-client-args.js';
-import { MAX_RETRIES,
-  CONTROL_CLEANUP_INTERVAL_MS, CONTROL_RETENTION_DAYS, READY_TIMEOUT_MS } from '../c4-config.js';
+import { CONTROL_CLEANUP_INTERVAL_MS, CONTROL_RETENTION_DAYS, READY_TIMEOUT_MS } from '../c4-config.js';
 
 /** Shared router entry for the production dispatcher and isolated tests.
  * All DB calls use the shared store. Terminal I/O lives in the supplied delivery
@@ -19,7 +19,7 @@ export function createRouter(dependencies, configuration = {}) {
   for (const name of required) if (typeof dependencies[name] !== 'function') throw new TypeError(`Router dependency ${name} is required`);
   if (!dependencies.session || typeof dependencies.session !== 'object') throw new TypeError('Router dependency session is required');
   if (!dependencies.db) throw new TypeError('Router database is required');
-  const options = { maxRetries: MAX_RETRIES, cleanupIntervalMs: CONTROL_CLEANUP_INTERVAL_MS, retentionDays: CONTROL_RETENTION_DAYS,
+  const options = { cleanupIntervalMs: CONTROL_CLEANUP_INTERVAL_MS, retentionDays: CONTROL_RETENTION_DAYS,
     readyTimeoutMs: READY_TIMEOUT_MS, diagnosticsIntervalMs: 60000, mismatchIntervalMs: 60000, pollIntervalMs: 1000, ...configuration };
   if (typeof options.poolSize !== 'function') throw new TypeError('poolSize must be a function');
   for (const name of ['readyTimeoutMs','diagnosticsIntervalMs']) {
@@ -58,6 +58,7 @@ export function createRouter(dependencies, configuration = {}) {
   const inFlightControls = new Set();
   const context = { deps, options, state, diagnostic, now, inFlightControls, tmuxName: group => tmuxNameForGroup(group ?? 'origin') };
   context.capacityWaits = createCapacityWaits({ ...context, track });
+  context.deliveryBackoff = createDeliveryBackoff(context);
   context.continuationRestarts = createContinuationRestarts({ now, deps, diagnostic });
   context.refreshSlots = () => { state.slots = new Map(deps.db.listSlotOccupancy().map(row => [row.sessionGroup, row])); };
   context.availableCapacity = () => {
@@ -89,6 +90,7 @@ export function createRouter(dependencies, configuration = {}) {
     ];
     const eligible = candidates.filter(row => row.sessionGroup !== 'origin' && !state.slots.has(row.sessionGroup) &&
       !state.live.get(row.sessionGroup)?.present && !state.activations.has(row.sessionGroup) && !opportunities.has(row.sessionGroup) &&
+      (row.continuation || context.deliveryBackoff.mayAttempt(row.sessionGroup)) &&
       attemptedRound.get(row.sessionGroup) !== state.round);
     const selected = eligible.slice(0, slots).some(row => row.sessionGroup === group && row.candidateId === candidate.id && row.continuation === Boolean(candidate.continuation));
     if (!selected) return false;
@@ -255,6 +257,7 @@ export function createRouter(dependencies, configuration = {}) {
         .catch(error => diagnostic('legacy_error', { reason: error.message })).finally(() => { legacyTask = null; }));
       return;
     }
+    context.deliveryBackoff.refreshHealth();
     if (state.mode === 'multi') { context.refreshSlots(); adoptReadySlots(); }
     const pending = state.mode === 'multi' ? deps.db.listPendingSessionGroups() : [];
     const continuations = state.mode === 'multi' ? deps.db.listPendingContinuations() : [];

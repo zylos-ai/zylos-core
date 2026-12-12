@@ -12,9 +12,9 @@ import { routerFixture, deferred, flush } from './helpers/router-fixture.js';
 after(() => database.close());
 
 const originTarget = { channel: 'dashboard', endpoint: 'origin' };
-const defaultMessage = count => `[Zylos] 对话「a」连续 ${count} 次没能重启。最后一次的原因：启动报错（START_FAILED）。系统会继续重试；已在排队的消息可能在恢复前失败。\n[Zylos] Conversation "a" could not restart: ${count} attempts failed in a row. Last failure: launch error (START_FAILED). It keeps retrying. Messages already queued for this conversation can fail before it recovers.`;
+const defaultMessage = count => `[Zylos] 对话「a」连续 ${count} 次没能重启。最后一次的原因：启动报错（START_FAILED）。系统会继续重试。\n[Zylos] Conversation "a" could not restart: ${count} attempts failed in a row. Last failure: launch error (START_FAILED). It keeps retrying.`;
 
-async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send = async () => true } = {}) {
+async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send = async () => true, inbound = false } = {}) {
   const f = routerFixture(t);
   const paths = Object.fromEntries(['HOME','ZYLOS_DIR','PM2_HOME','TMPDIR','TMUX_TMPDIR'].map(key => [key, process.env[key]]));
   const realHome = os.userInfo().homedir;
@@ -25,8 +25,10 @@ async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send
   t.diagnostic(JSON.stringify({ paths, database: f.filename, externalIO: 'injected' }));
   f.put('origin');
   const row = f.add('a');
-  f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(row.id);
-  f.db.recordRunEnd('a', { runId: 'previous', reason: 'unexpected' });
+  if (!inbound) {
+    f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(row.id);
+    f.db.recordRunEnd('a', { runId: 'previous', reason: 'unexpected' });
+  }
   const sends = [], logs = [];
   const adapter = f.deps.session;
   const dependencies = { ...f.deps,
@@ -59,8 +61,19 @@ async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send
     assert.ok(sends.length > 0, 'lazy notification path starts');
     await flush();
   }
-  return { ...f, dispatcher, sends, logs, rounds, failAfter, fiveFailures };
+  return { ...f, dispatcher, sends, logs, rounds, failAfter, fiveFailures, message: row };
 }
+
+test('queued launch errors send the bilingual restart notice on the second failure only', async t => {
+  const f = await setup(t, { inbound: true });
+  assert.equal(f.sends.length, 0);
+  await f.failAfter(60000);
+  assert.deepEqual(f.sends, [{ target: originTarget, message: defaultMessage(2) }]);
+  await f.failAfter(300000);
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.row(f.message.id).status, 'pending');
+  assert.equal(f.row(f.message.id).retry_count, 0);
+});
 
 // Factory alert composition boundary: run for routing/template changes; skip unrelated UI.
 // The official runner isolates HOME/ZYLOS_DIR/PM2_HOME; SQLite is in-memory and runtime/send I/O is injected.

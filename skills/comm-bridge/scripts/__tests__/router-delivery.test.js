@@ -224,17 +224,94 @@ test('agy dismisses the survey before pasting an eligible message', async t => {
 
 test('paste failure uses atomic failDelivery: second failure is terminal and false has no backoff', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async () => { throw error('PASTE_FAILED'); };
+  const alerts = [];
+  f.deps.sendFailureAlert = (row, reason) => alerts.push([row.id, reason]);
   const d = f.create(); await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 1); assert.equal(f.row(row.id).status, 'pending'); assert(f.sleeps.includes(500));
   f.store.claimConversation(row.id); f.sleeps.length = 0; await d.deliverConversation(row);
   assert.equal(f.row(row.id).retry_count, 2); assert.equal(f.row(row.id).status, 'failed'); assert.deepEqual(f.sleeps, []);
+  assert.deepEqual(alerts, [[row.id, 'delivery_failed']]);
   await d.deliverConversation(row); assert.equal(f.row(row.id).retry_count, 2); assert.deepEqual(f.sleeps, []);
 });
+
+for (const mode of ['single', 'multi']) {
+  test(`a connection failure before paste backs off the ${mode} delivery lane without a terminal notice`, async t => {
+    const router = routerFixture(t, { mode });
+    const group = mode === 'single' ? 'origin' : 'a';
+    router.put('origin');
+    if (mode === 'multi') router.put(group);
+    const f = setup(t, {}, { db: router.sqlite, store: router.store });
+    const row = router.add(mode === 'single' ? 'system' : group);
+    const open = f.deps.openTmuxConnection;
+    let attempts = 0;
+    let fail = true;
+    f.deps.getSessionMode = () => mode;
+    f.deps.now = router.now;
+    f.deps.openTmuxConnection = async (...args) => {
+      attempts++;
+      if (fail) throw error('CONNECTION_FAILED');
+      return open(...args);
+    };
+    const alerts = [];
+    f.deps.sendFailureAlert = (...args) => alerts.push(args);
+    const delivery = f.create();
+    t.after(() => delivery.stop());
+    router.deps.deliverConversation = delivery.deliverConversation;
+    await router.create().initialize();
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    assert.equal(router.row(row.id).status, 'pending');
+    assert.equal(router.row(row.id).retry_count, 0);
+    assert.equal(router.sqlite.prepare("SELECT count(*) AS count FROM conversations WHERE delivery_action='failure_receipt'").get().count, 0);
+    assert.deepEqual(alerts, []);
+    assert.deepEqual(f.sleeps, []);
+    assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+    router.advance(59000);
+    await router.rounds(3);
+    assert.equal(attempts, 1);
+    router.advance(1000);
+    await router.rounds(3);
+    assert.equal(attempts, 2);
+    assert.ok(router.calls.some(([kind, event, fields]) => kind === 'alert' && event === 'delivery_backoff' &&
+      fields.noticeCode === 'could_not_receive' && fields.sessionGroup === group && fields.reason.code === 'CONNECTION_FAILED'));
+    fail = false;
+    router.advance(300000);
+    await router.rounds(3);
+    assert.equal(router.row(row.id).status, 'delivered');
+  });
+}
 
 test('lost markDelivered stays final without a second paste', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async args => { f.calls.push(['paste', args]); f.db.markDelivered(row.id, { sessionId: 'other' }); };
   await f.create().deliverConversation(row); assert.equal(f.row(row.id).session_id, 'other'); assert.equal(f.calls.filter(c => c[0] === 'paste').length, 1);
   assert(f.calls.some(c => c[0] === 'diagnostic' && c[1] === 'mark_delivered_stale'));
+});
+
+test('stale identities and initial tmux unavailability requeue without a pre-paste delay', async t => {
+  const f = setup(t);
+  const open = f.deps.openTmuxConnection;
+  const resolve = f.deps.resolveSessionTarget;
+  let fault;
+  f.deps.openTmuxConnection = async (...args) => {
+    if (fault === 'TMUX_UNAVAILABLE') throw error(fault);
+    return open(...args);
+  };
+  f.deps.resolveSessionTarget = async (...args) => {
+    if (fault) throw error(fault);
+    return resolve(...args);
+  };
+  const delivery = f.create();
+  for (const code of ['TARGET_GONE', 'GENERATION_CHANGED', 'RUNID_MISMATCH', 'TMUX_UNAVAILABLE']) {
+    const row = f.message();
+    fault = code;
+    const result = await delivery.deliverConversation(row);
+    assert.equal(result.retryBeforePaste, undefined, code);
+    assert.equal(f.row(row.id).status, 'pending', code);
+    assert.equal(f.row(row.id).retry_count, 0, code);
+    fault = undefined;
+    assert.equal(f.store.claimConversation(row.id), true);
+    assert.equal((await delivery.deliverConversation(row)).delivered, true, code);
+  }
 });
 
 test('normal active heartbeat autoacks, recovery and post_restart reach runtime', async t => {

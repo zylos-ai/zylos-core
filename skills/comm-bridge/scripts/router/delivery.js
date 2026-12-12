@@ -172,6 +172,7 @@ export function createDelivery(deps, configuration = {}) {
     const periodic = groupPeriodic(group, fields);
     let connection, target, runtime, timer, draining = false, queue = Promise.resolve();
     let result = 'blocked', gateCode, gateReason, error, state = { state: 'offline' }, initial = true, sessionId = null, entered = false, pastedAt = null;
+    let pasteStarted = false;
     // A control typed into the session as a message (not a key, a slash command or an auto-acknowledged heartbeat) is
     // input the agent works on, delivered like a conversation message.
     let typed = false;
@@ -355,6 +356,7 @@ export function createDelivery(deps, configuration = {}) {
             }
             await io(async () => {
               if(continuation && deps.db.getControlById(row.id)?.status!=='running')throw failure('CONTROL_NOT_ACTIVE');
+              pasteStarted = true;
               return deps.session.sendText({ ...bound(), runtime: target.runtime, text: sanitized, bracketedPaste: BRACKETED_PASTE_ENABLED });
             });
             pastedAt = now();
@@ -414,7 +416,11 @@ export function createDelivery(deps, configuration = {}) {
         else if (type === 'control') deps.db.requeueControl(row.id, code);
         else deps.db.requeueConversation(row.id);
       } else if (type === 'control') deps.db.retryOrFailControl(row.id, code, CONTROL_MAX_RETRIES);
-      else {
+      else if (!pasteStarted) {
+        const requeued = deps.db.requeueConversation(row.id);
+        return { delivered: false, blocked: true, state: state.state,
+          ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
+      } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
         if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
