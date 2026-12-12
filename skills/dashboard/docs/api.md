@@ -870,7 +870,48 @@ A component that runs on the host (not in the sandbox) reaches the same routes o
 
 Example: `curl --unix-socket ~/zylos/sock/dashboard.sock -H 'X-Zylos-Component: openmax' http://localhost/api/groups/counts`.
 
-After the owner saves a component's profile, Dashboard closes that component's open requests and streams on this socket whose grants no longer cover them (the gateway does the same for sandboxed components). A profile edited outside Dashboard takes effect from the next request; streams already open stay open.
+#### Effective grants and full access
+
+On either component socket, `GET /api/host/grants` returns the caller's effective grants with HTTP 200.
+Example response: `{"component":"example","dashboardApi":[{"action":"schedules.read","scope":{"channel":"*"}}]}`.
+An empty list is valid. Only host profiles inherit requested `groups.counts`, `usage.read` and
+`instance.settings.request`. A request still needs owner approval before it can change a setting.
+The owner can grant `groups.read`, `groups.control` and `schedules.read` for the component's own channel or
+for all channels (`*`). The latter wins when both exist. A component cannot request the wildcard through SKILL.md.
+Other grants take no scope. The instance response and SSE projection add only `accounts` when the component
+also holds `instance.accounts`. API keys retain their existing instance view.
+
+Full access uses the custom key route table and the remote chat switch. The legacy metrics and instance
+views stay restricted. Components cannot manage keys, sandbox settings, chat settings, Fleet machines or
+session hosts, exchange tokens, proxy Fleet requests, delete groups or drafts, preview deletion, manage
+skills, upgrade or remove components, control terminals or write conversations. Grant `memory.write` and
+`schedules.write` individually. Both are excluded from bulk grants.
+
+For `PUT /api/sandbox/components/:name`, first GET the detail and edit the profile, then PUT the complete
+replacement. Preserve all unrelated grants. The detail adds `lastUsedAt`, the most recent successful access
+timestamp in either retained log, or null. The CLI reports this as `lastUsed`.
+Full requests, including failed peer checks, append one JSON record to `sandbox/host-access.log` (0600).
+Streams log start and end. Records omit query strings and include time, component, sandbox flag, method,
+path, permission, status and duration in milliseconds. Rotation at 10 MiB keeps one previous log.
+
+#### Host peer checks for full access
+
+On the host socket, full-access requests also require a matching local process. Own-channel requests keep their existing checks. The sandbox gateway establishes the component identity separately. A program that can impersonate the component process on this machine can use its grants. A program able to change component code or its launch configuration and restart it remains outside this check.
+
+Dashboard matches the Unix connection to a single holder using Linux `/proc` and `ss -xpnH` (iproute2). The holder must be the one online Node.js process that PM2 runs directly in fork mode with the component's `ZYLOS_COMPONENT`. Dashboard compares kernel start time with PM2's launch time. The generated PM2 template adds `--disable-sigusr1` and keeps a marker in the process title because PM2 rewrites the command line. Dashboard checks the marker, PM2's Node arguments and the process's Node options. It caches successful checks per connection and refreshes PM2 data at most once every five seconds. A change in PID or launch time requires another check.
+
+An unavailable or failed check returns HTTP 403. The audit entry includes the reason and any available peer PID and executable. Common reasons and remedies follow.
+
+| Reason | What to check |
+| --- | --- |
+| `linux_required`, `ss_or_socket_unavailable`, `process_unverifiable` | Use Linux with readable procfs, `ss` and `getconf`. The check also fails if a tool times out. |
+| `pm2_unavailable`, `single_pm2_node_fork_required`, `not_node` | Check PM2 availability and use one direct Node.js service. Shell wrappers, cluster mode and multiple online apps for the same component cannot use full access. |
+| `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. A child or a shared socket fails the initial check. |
+| `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove inspector flags from Node arguments and `NODE_OPTIONS`. |
+
+Dashboard rechecks grants after a profile save. While requests are open it also watches the component
+profile at 150 ms intervals for CLI changes. Losing a required grant closes the connection.
+The sandbox gateway rechecks its own open connections when it reloads a profile.
 
 Differences from the sandbox entry: there is no per-component limit on concurrent requests, and refusals are not added to the denied request list.
 

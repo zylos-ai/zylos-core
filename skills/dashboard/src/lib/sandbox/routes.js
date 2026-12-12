@@ -3,7 +3,7 @@ import { readJsonBody, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, isSensitiveGrant, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, profileChanges, requestedGrants, validIdentifier, validateProfile,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -125,7 +125,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       if (!Array.isArray(grants)) return null;
       const own = new Set((profile ?? defaultProfile(name)).dashboardApi.map(grantKey));
       const sandbox = (await frontmatter(name, readComponents(zylosDir)[name]))?.sandbox;
-      const requested = new Set(requestedGrants(sandbox, name).dashboardApi.filter(grant => !isSensitiveGrant(grant)).map(grantKey));
+      const requested = new Set(requestedGrants(sandbox, name).dashboardApi
+        .filter(grant => dashboardApiAction(grant.action)?.hostDefault).map(grantKey));
       return grants.filter(grant => !own.has(grantKey(grant)) || requested.has(grantKey(grant)));
     } catch (error) {
       log(`[sandbox] host grants unreadable for ${name}: ${error.message}`);
@@ -334,7 +335,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
         isolation: isolation(name, saved.profile),
         hostDefaults: await hostDefaults(name, saved.profile),
-        paths: { root: zylosDir, home },
+        paths: { root: zylosDir, home }, lastUsedAt: lastUsed(zylosDir, name),
       });
       return true;
     }
@@ -381,3 +382,4 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     return true;
   };
 }
+import { lastUsed } from '../host-audit.js';

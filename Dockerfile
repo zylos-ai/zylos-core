@@ -28,6 +28,8 @@ RUN apt-get update \
       ca-certificates \
       # Needed by some Claude Code operations
       procps \
+      # ss for Dashboard host component peer checks
+      iproute2 \
       # For `zylos doctor` network checks
       dnsutils \
     && rm -rf /var/lib/apt/lists/*

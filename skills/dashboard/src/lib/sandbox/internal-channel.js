@@ -5,6 +5,11 @@ import path from 'node:path';
 import { DASHBOARD_API_ACTIONS, dashboardApiAction, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
 import { componentRoute, ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_EVENT_PERMISSIONS } from '../../../public/js/wb/dashboard-routes.js';
 import { sendJson } from '../http.js';
+import { canonicalGrants } from '../../../public/js/wb/sandbox-profile.js';
+import { fullComponentGrant, unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
+import { attachComponent } from '../component-context.js';
+import { checkHostPeer } from '../host-peer.js';
+import { auditAccess } from '../host-audit.js';
 
 // The host-only channel sandbox-gateway uses to reach Dashboard for a sandboxed component. Only requests on this
 // socket carry trusted context: the gateway replaces the component's own headers with X-Zylos-Sandbox-Source,
@@ -48,8 +53,8 @@ export function sandboxContext(headers) {
   if (typeof source !== 'string' || !source.startsWith('component:')) return null;
   const component = source.slice('component:'.length);
   if (!validIdentifier(component)) return null;
-  if (typeof actions !== 'string' || !actions) return null;
-  const names = actions.split(',');
+  if (typeof actions !== 'string' || (!actions && !headers['x-zylos-sandbox-grants'])) return null;
+  const names = actions ? actions.split(',') : [];
   if (names.some(name => !ACTION.test(name))) return null;
   if (channel !== undefined && (typeof channel !== 'string' || channel !== component)) return null;
   return { source, component, channel: channel ?? null, actions: new Set(names.filter(name => KNOWN_ACTIONS.has(name))) };
@@ -66,7 +71,7 @@ export const SANDBOX_ROUTES = Object.freeze([
  * `instance` stream event. Accounts, supervisor and restart state, the running operation and anything else not
  * named here are left out, including fields added to the full payload later.
  */
-export function sandboxInstanceView(payload) {
+export function sandboxInstanceView(payload, accounts = false) {
   const agent = payload?.agent ?? {};
   const address = payload?.public_address;
   return {
@@ -83,6 +88,7 @@ export function sandboxInstanceView(payload) {
     runtimeHealth: payload?.runtimeHealth ?? null,
     resources: payload?.resources ?? null,
     services: payload?.services ?? null,
+    ...(accounts && { accounts: payload?.accounts }),
   };
 }
 
@@ -177,12 +183,38 @@ async function dispatch(routes, req, res, url, context, { single, admitted = () 
  * says whether the instance is explicitly in single-session mode. It is read only for the literal Origin metrics
  * path, and only `true` enables the metrics view.
  */
-export function createSandboxInternalHandler(handlers, { singleSession = async () => false } = {}) {
+function routeFull(req, res, identity, grant, { main, root, track }, peer) {
+  const { name, dashboardApi, read } = identity;
+  const sandbox = !peer;
+  auditAccess(root, req, res, { component: name, sandbox, permission: grant.action, ...peer });
+  if (peer && !peer.peerMatches) return refuse(res, 'COMPONENT_PEER_MISMATCH', peer.reason);
+  let current;
+  try { current = read(); } catch { return refuse(res, 'API_NOT_ALLOWED'); }
+  if (!main || !fullComponentGrant(req.method, req.url, current)) return refuse(res, 'API_NOT_ALLOWED');
+  attachComponent(req, name, current, read);
+  track?.({ component: name, res, full: unrestrictedActions(current) });
+  return main(req, res);
+}
+
+export function createSandboxInternalHandler(handlers, { singleSession = async () => false, main, root, readGrants } = {}) {
   const routes = routeTable(handlers);
   return async (req, res) => {
     const url = prepare(req, res);
+    const encoded = req.headers['x-zylos-sandbox-grants'];
     const context = sandboxContext(req.headers);
     if (!context) { refuse(res, 'SANDBOX_CONTEXT_INVALID', 'The request carries no valid sandbox context'); return; }
+    if (encoded) {
+      const name = context.component;
+      let dashboardApi;
+      try { dashboardApi = canonicalGrants(JSON.parse(Buffer.from(encoded, 'base64').toString())); }
+      catch { return refuse(res, 'SANDBOX_CONTEXT_INVALID'); }
+      if (req.method === 'GET' && url?.pathname === '/api/host/grants') return sendJson(res, 200, { component: name, dashboardApi });
+      const grant = fullComponentGrant(req.method, req.url, dashboardApi);
+      if (grant) {
+        const read = () => readGrants ? readGrants(name) : dashboardApi;
+        return routeFull(req, res, { name, dashboardApi, read }, grant, { main, root });
+      }
+    }
     await dispatch(routes, req, res, url, context, { single: await singleSessionFor(req, url, singleSession) });
   };
 }
@@ -209,7 +241,7 @@ export function hostContext(name, dashboardApi) {
  * request that passed every check, so a later grant change can close it (see hostGrantsLost).
  */
 export function createHostComponentHandler(handlers, { resolve, admit, track = () => {}, log = () => {},
-  singleSession = async () => false }) {
+  singleSession = async () => false, main, root, checkPeer = checkHostPeer }) {
   const routes = routeTable(handlers);
   return async (req, res) => {
     const value = req.headers[COMPONENT_HEADER];
@@ -229,8 +261,17 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
       for (let reads = 1; ; reads++) {
         const identity = await resolve(value);
         if (!identity) { refuse(res, 'COMPONENT_IDENTITY_REQUIRED', 'The request does not name its component'); return; }
-        const refusal = url ? await admit(req, identity.name, { single }) : 'API_NOT_REGISTERED';
+        const grants = canonicalGrants(identity.dashboardApi);
+        const refusal = url ? await admit(req, identity.name, { single, grants }) : 'API_NOT_REGISTERED';
         if (refusal) { refuse(res, refusal); return; }
+        if (req.method === 'GET' && url.pathname === '/api/host/grants') {
+          return sendJson(res, 200, { component: identity.name, dashboardApi: grants });
+        }
+        const grant = fullComponentGrant(req.method, req.url, grants);
+        if (grant) {
+          const peer = await checkPeer(req.socket, identity.name);
+          if (!identity.stale?.()) return routeFull(req, res, identity, grant, { main, root, track }, peer);
+        }
         if (!identity.stale?.()) { context = hostContext(identity.name, identity.dashboardApi); break; }
         if (reads === MAX_GRANT_READS) throw Object.assign(new Error('grants kept changing'), { code: 'GRANTS_UNSETTLED' });
       }
@@ -242,6 +283,7 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
     }
     // Nothing is awaited from the staleness check above to `track`: the grants checked are the grants tracked.
     await dispatch(routes, req, res, url, context, { single, admitted: route => track({ component: context.component,
+      accounts: route.handler === 'stream' && context.actions.has('instance.accounts'),
       res, action: route.permission, events: route.handler === 'stream' ? streamEvents(context) : null }) });
   };
 }
@@ -252,6 +294,7 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
  * closes such connections when a profile changes; the host entry does the same.
  */
 export function hostGrantsLost(entry, actions) {
+  if (entry.accounts && !actions.has('instance.accounts')) return true;
   if (!entry.events) return !actions.has(entry.action);
   return Object.entries(STREAM_EVENT_PERMISSIONS).some(([event, permission]) => entry.events[event] && !actions.has(permission));
 }

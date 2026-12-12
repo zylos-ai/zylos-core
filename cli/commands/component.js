@@ -1,4 +1,5 @@
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
+import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
@@ -1642,6 +1643,8 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     const current = loadComponents();
     const comp = current[target];
     if (!comp) return;
+    resetUninstalledProfile(ZYLOS_DIR, target);
+    steps.push({ action: 'Component profile reset', success: true });
     // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
     try {
       try { execFileSync('pm2', ['stop', serviceName], { stdio: 'pipe' }); } catch { /* ignore */ }

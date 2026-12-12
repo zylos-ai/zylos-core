@@ -474,7 +474,8 @@ for (const revoked of ['instance.read', 'groups.counts', 'usage.read']) {
     assert.equal(headers.authorization, undefined);
     assert.equal(headers.cookie, undefined);
     assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('x-zylos-')).sort(),
-      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-source']);
+      ['x-zylos-sandbox-actions', 'x-zylos-sandbox-channel', 'x-zylos-sandbox-grants', 'x-zylos-sandbox-source']);
+    assert.deepEqual(JSON.parse(Buffer.from(headers['x-zylos-sandbox-grants'], 'base64')), grants);
 
     const closed = new Promise(resolve => stream.once('close', resolve));
     const kept = grants.filter(grant => grant.action !== revoked);

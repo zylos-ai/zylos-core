@@ -401,7 +401,11 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 ### Component sandbox permissions
 
-The profile drawer uses the existing checkbox rows and passive tags. Channel-scoped grants show the component name in a read-only tag that wraps on narrow screens. A short pair of lines describes what each grant covers and excludes. Conversation reads, scheduled task reads and conversation control each have their own confirmation wording. The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A component that runs on the host gets the same editor under a one-line note on which settings apply there; a Dashboard API grant it holds on the host whatever the profile says shows as a checked, disabled row with a passive 「宿主机上默认生效」 tag, also when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
+The profile drawer shows last use in the instance time zone, two additive presets and a warning about local process impersonation on the host. All read-only excludes conversation content, memory files and terminal history. Both presets exclude memory and schedule writes. These highly sensitive rows require separate confirmation with the consequences spelled out. A preset collects its new sensitive grants into one confirmation. Cancelling leaves the draft unchanged.
+
+Checkboxes toggle individual grants. A segmented control selects the component's own channel or all channels for group reads, group control and schedule reads. A broader scope requires confirmation. The capability and exclusion descriptions follow the selected scope. Preset buttons and segment tracks use the regular 30 px desktop and 36 px mobile heights. The drawer keeps its scroll position as the selection changes.
+
+The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
 ### API keys in Settings
 

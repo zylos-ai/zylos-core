@@ -341,7 +341,11 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     upgrade.disabled = !detail || !latest;
     upgrade.addEventListener('click', () => openUpgrade(selected));
     foot.append(uninstall, upgrade);
+    const scroll = detail && side.querySelector('.wb-detail-body')?.scrollTop;
+    const grant = document.activeElement?.dataset?.grantControl;
     side.replaceChildren(header, body, foot);
+    if (scroll) body.scrollTop = scroll;
+    if (grant) body.querySelector(`[data-grant-control="${grant}"]`)?.focus({ preventScroll: true });
   }
 
   async function openDetail(name) {

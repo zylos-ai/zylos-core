@@ -73,12 +73,22 @@ test('Core gives every host component app its component identity and Core servic
     '---\nlifecycle:\n  service:\n    name: generated\n    entry: service.js\n---\n');
   fs.writeFileSync(path.join(custom, 'ecosystem.config.cjs'), `
     module.exports = { apps: [
-      { name: 'custom', script: 'service.js' },
+      { name: 'custom', script: 'service.js', node_args: ['--trace-warnings'] },
+      { name: 'custom-shell', script: 'service.sh', interpreter: 'bash' },
       { name: 'custom-worker', script: 'worker.js', env: { ZYLOS_COMPONENT: 'generated' } },
     ] };
   `);
   const output = execFileSync(process.execPath, ['--input-type=commonjs', '-e', `
     const { apps } = require('./templates/pm2/ecosystem.config.cjs');
+    const assert = require('node:assert/strict');
+    for (const app of apps) {
+      if (app.name === 'custom-shell' || app.name === 'caddy') assert.equal(app.node_args, undefined);
+      else assert.deepEqual(app.node_args, app.name === 'custom'
+        ? ['--trace-warnings', '--disable-sigusr1'] : ['--disable-sigusr1']);
+      if (app.env.ZYLOS_COMPONENT && app.name !== 'custom-shell') {
+        assert.equal(app.env.PROCESS_TITLE, 'node --disable-sigusr1 ' + app.name);
+      }
+    }
     process.stdout.write(JSON.stringify(Object.fromEntries(apps.map(app => [app.name, app.env.ZYLOS_COMPONENT ?? null]))));
   `], {
     cwd: new URL('../', import.meta.url),
@@ -88,6 +98,6 @@ test('Core gives every host component app its component identity and Core servic
   });
   assert.deepEqual(JSON.parse(output), {
     'sandbox-gateway': '', 'zylos-dashboard': '', scheduler: '', 'c4-dispatcher': '', 'activity-monitor': '', caddy: '',
-    generated: 'generated', custom: 'custom', 'custom-worker': 'custom',
+    generated: 'generated', custom: 'custom', 'custom-worker': 'custom', 'custom-shell': 'custom',
   });
 });

@@ -414,6 +414,10 @@ export class AuthGate {
   }
 
   resolveAuthContext(req, options) {
+    if (componentContext(req)) {
+      req._authContext = componentContext(req);
+      return req._authContext;
+    }
     if (!this.config.auth?.password) return null;
     const cookieAuth = getSessionAuth(req, options);
     if (cookieAuth) {
@@ -429,6 +433,10 @@ export class AuthGate {
    */
   revalidateAuthContext(context, { permission = null, ...options } = {}) {
     const allowed = scope => (permission ? hasPermission(scope, permission) : scope === 'admin');
+    if (context?.component) {
+      const current = refreshComponent(context);
+      return current && allowed(context.scope) && allowed(current.scope) ? current : null;
+    }
     if (!this.config.auth?.password || !context || !allowed(context.scope)) return null;
     if (context.kind === 'cookie') {
       const refreshed = validateSessionHash(context.principalId, options);
@@ -561,3 +569,4 @@ export class AuthGate {
     return true;
   }
 }
+import { componentContext, refreshComponent } from './component-context.js';

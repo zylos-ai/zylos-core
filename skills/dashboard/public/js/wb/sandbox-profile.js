@@ -25,6 +25,14 @@ export const DASHBOARD_API_TIERS = Object.freeze({
 });
 export const DASHBOARD_API_FORBIDDEN = Object.freeze(['/api/sandbox/*', '/api/keys/*', '/api/auth/token']);
 const API_ACTIONS = new Map(componentActions.map(entry => [entry.action, entry]));
+
+export function canonicalGrants(grants) {
+  const byAction = new Map();
+  for (const grant of grants) {
+    if (!byAction.has(grant.action) || grant.scope?.channel === '*') byAction.set(grant.action, grant);
+  }
+  return [...byAction.values()];
+}
 export const DASHBOARD_API_ACTIONS = Object.freeze([...API_ACTIONS.keys()]);
 
 export function dashboardApiAction(action) {
@@ -112,7 +120,7 @@ function dashboardGrant(grant, field, { name, removed } = {}) {
     if (removed) {
       if (Object.hasOwn(grant, 'scope')) {
         shape(grant.scope, `${field}.scope`, ['channel']);
-        if (!validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
+        if (grant.scope.channel !== '*' && !validIdentifier(grant.scope.channel)) throw new ProfileError(`${field}.scope.channel`);
       }
       return 'unknown action';
     }
@@ -122,11 +130,11 @@ function dashboardGrant(grant, field, { name, removed } = {}) {
     if (removed && !Object.hasOwn(grant, 'scope')) return 'missing channel scope';
     shape(grant.scope, `${field}.scope`, ['channel'], removed ? ['channel'] : []);
     if (removed && !Object.hasOwn(grant.scope, 'channel')) return 'missing channel scope';
-    if (!validIdentifier(grant.scope.channel)) {
+    if (grant.scope.channel !== '*' && !validIdentifier(grant.scope.channel)) {
       if (removed && typeof grant.scope.channel === 'string') return 'invalid channel scope';
       throw new ProfileError(`${field}.scope.channel`);
     }
-    if (name !== undefined && grant.scope.channel !== name) {
+    if (name !== undefined && grant.scope.channel !== '*' && grant.scope.channel !== name) {
       if (removed) return 'different channel scope';
       throw new ProfileError(`${field}.scope.channel`);
     }
@@ -245,6 +253,7 @@ export function requestedGrants(sandbox, name) {
     let grant = { action: raw.action };
     if (known.scoped) {
       const channel = raw.scope === 'own_channel' ? name : raw.scope?.channel;
+      if (channel !== name || channel === '*') continue;
       grant = { action: raw.action, scope: { channel } };
     }
     try { dashboardGrant(grant, 'sandbox.dashboardApi', { name }); }

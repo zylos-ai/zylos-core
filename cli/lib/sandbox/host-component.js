@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ZYLOS_DIR } from '../config.js';
 import { parseSkillMd } from '../skill.js';
-import { previewComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 import { dashboardApiAction } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { previewComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 
 export const COMPONENT_ENV = 'ZYLOS_COMPONENT';
 export const COMPONENT_HEADER = 'x-zylos-component';
@@ -90,7 +90,7 @@ export function hostComponentGrants(identity, { root = ZYLOS_DIR } = {}) {
   const profile = identity.profile ?? preview.profile;
   const dashboardApi = profile.dashboardApi.map(grant => ({ ...grant }));
   for (const { action, scope, requested } of preview.dashboardApi) {
-    if (!requested || dashboardApiAction(action)?.sensitive !== false) continue;
+    if (!requested || !dashboardApiAction(action)?.hostDefault) continue;
     if (dashboardApi.some(grant => grant.action === action && grant.scope?.channel === scope?.channel)) continue;
     dashboardApi.push(scope === undefined ? { action } : { action, scope: { ...scope } });
   }

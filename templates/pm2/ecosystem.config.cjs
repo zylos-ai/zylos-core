@@ -212,9 +212,9 @@ function loadComponentServices() {
           ...(sandboxed ? {
             script: process.execPath,
             interpreter: 'none',
-            args: [path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/runner.js'), JSON.stringify({
+            args: ['--disable-sigusr1', path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/runner.js'), JSON.stringify({
               root: ZYLOS_DIR, name, command: '/zylos/runtime/bin/node',
-              args: ['/zylos/component/' + relativeEntry],
+              args: ['--disable-sigusr1', '/zylos/component/' + relativeEntry],
             })],
             cwd: ZYLOS_DIR,
             kill_timeout: 15000,
@@ -257,6 +257,24 @@ function sandboxGatewayNeeded() {
   } catch {
     return true;
   }
+}
+
+function protectNodeService(app) {
+  const interpreter = app.interpreter || app.exec_interpreter;
+  if (interpreter ? !['node', 'nodejs'].includes(path.basename(interpreter))
+    : app.name === 'caddy' || /\.(sh|py|rb|php)$/.test(app.script)) return app;
+  const flag = '--disable-sigusr1';
+  const args = app.node_args ?? app.interpreter_args ?? [];
+  // Leave PM2's string argument parsing intact.
+  const node_args = Array.isArray(args)
+    ? (args.includes(flag) ? args : [...args, flag])
+    : (args.split(/\s+/).includes(flag) ? args : args + ' ' + flag);
+  // PM2's ProcessContainerFork overwrites /proc/cmdline via process.title.
+  // Preserve the marker there in addition to checking PM2's actual node_args.
+  const env = app.env.ZYLOS_COMPONENT
+    ? { ...app.env, PROCESS_TITLE: 'node ' + flag + ' ' + app.name }
+    : app.env;
+  return { ...app, node_args, env };
 }
 
 // Core services set ZYLOS_COMPONENT to '' so they are never taken for a component,
@@ -354,5 +372,5 @@ module.exports = {
       : []),
     // Component services — dynamically loaded from components.json
     ...loadComponentServices(),
-  ]
+  ].map(protectNodeService)
 };

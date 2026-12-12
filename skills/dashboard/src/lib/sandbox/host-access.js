@@ -1,4 +1,7 @@
 import { hostContext, hostGrantsLost } from './internal-channel.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
 
 // What the host component socket asks Core: who the caller is and what it may read (sandbox/host-component.js), and
 // the checks the sandbox gateway makes before it forwards a request (sandbox/dashboard-policy.js, c4-group-scope.js).
@@ -21,44 +24,53 @@ export function createHostComponentAccess({ zylosDir, loadCoreModule }) {
     const identity = await resolveHostComponent(value, { root: zylosDir });
     if (!identity) return null;
     const { dashboardApi } = await hostComponentGrants(identity, { root: zylosDir });
-    return { name: identity.name, dashboardApi, stale: () => saved(identity.name) !== before };
+    const read = () => hostComponentGrants(resolveHostComponent(value, { root: zylosDir }), { root: zylosDir }).dashboardApi;
+    return { name: identity.name, dashboardApi, read, stale: () => saved(identity.name) !== before };
+  }
+
+  function track(entry) {
+    open.add(entry);
+    const file = path.join(zylosDir, 'sandbox/profiles/components', entry.component + '.json');
+    const changed = (current, previous) => {
+      if (current.nlink || previous.nlink) void revalidate(entry.component);
+    };
+    fs.watchFile(file, { persistent: false, interval: 150 }, changed);
+    entry.res.once('close', () => {
+      open.delete(entry);
+      fs.unwatchFile(file, changed);
+    });
+  }
+
+  async function revalidate(name) {
+    const version = saved(name) + 1;
+    saves.set(name, version);
+    const entries = [...open].filter(e => e.component === name);
+    if (!entries.length) return;
+    let grants = [];
+    try { grants = (await resolve(name))?.dashboardApi ?? []; } catch {}
+    if (saved(name) !== version) return;
+    const actions = hostContext(name, grants).actions;
+    const full = unrestrictedActions(grants);
+    for (const entry of entries) {
+      if (entry.full ? entry.full.some(p => !full.includes(p)) : hostGrantsLost(entry, actions)) entry.res.destroy();
+    }
   }
 
   return {
     resolve,
     // `single` is the handler's one reading of the session mode for this request, so the pre-checks and the route
     // table never disagree about Origin's single-session metrics view.
-    async admit(req, name, { single = false } = {}) {
+    async admit(req, name, { single = false, grants } = {}) {
       const [{ dashboardRequestDecision }, { componentOwnsGroup }] = await Promise.all([
         core('dashboard-policy.js'), core('c4-group-scope.js'),
       ]);
-      const { grant, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, name, { singleSession: () => single });
+      const { grant, reasonCode, groups } = dashboardRequestDecision(req.method, req.url, name, { singleSession: () => single, grants });
       if (!grant) return reasonCode;
       for (const group of groups ?? []) {
         if (!await componentOwnsGroup(name, group)) return 'CROSS_CHANNEL_FORBIDDEN';
       }
       return null;
     },
-    track(entry) {
-      open.add(entry);
-      entry.res.once('close', () => open.delete(entry));
-    },
-    // Requests still being admitted are not open yet; the handler sees their grants as stale and reads them again.
-    async revalidate(name) {
-      const version = saved(name) + 1;
-      saves.set(name, version);
-      if (![...open].some(entry => entry.component === name)) return;
-      let actions = new Set();
-      // A component that no longer resolves (now sandboxed, uninstalled or its profile broken) keeps nothing open.
-      try {
-        const current = await resolve(name);
-        if (current) actions = hostContext(current.name, current.dashboardApi).actions;
-      } catch {}
-      // A later save has its own revalidation, which reads newer grants than these, whether this read failed or not.
-      if (saved(name) !== version) return;
-      for (const entry of open) {
-        if (entry.component === name && hostGrantsLost(entry, actions)) entry.res.destroy();
-      }
-    },
+    track, revalidate,
   };
 }
