@@ -74,6 +74,35 @@ test('both locales explain every grant and every all-channel scope', () => {
   assert.deepEqual(missing, []);
 });
 
+test('the drawer explains unavailable peer checks only when full access is selected', async () => {
+  const full = [{ action: 'schedules.read', scope: { channel: '*' } }];
+  const own = [{ action: 'schedules.read', scope: { channel: 'openmax' } }];
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const warning = messages['wb.cs.sbx.peerUnavailable'];
+    const warningPrefix = warning?.split('{reason}')[0];
+    for (const reason of ['linux_required', 'ss_or_socket_unavailable', 'pm2_unavailable', 'unknown']) {
+      assert.ok(messages[`wb.cs.sbx.peerReason.${reason}`], reason);
+    }
+    assert.ok(warning?.includes('{reason}'));
+    const t = (key, vars = {}) => (messages[key] ?? key).replaceAll('{reason}', vars.reason ?? '');
+    const unavailable = { available: false, reason: 'linux_required' };
+    for (const [dashboardApi, peerAvailability, visible] of [
+      [full, unavailable, true],
+      [own, unavailable, false],
+      [[{ action: 'instance.read' }], unavailable, false],
+      [full, { available: true, reason: null }, false],
+    ]) {
+      const fixture = drawer(hostDetail({ profile: { ...defaultProfile('openmax'), dashboardApi }, peerAvailability }), { t });
+      await fixture.ui.openComponent('openmax');
+      const expected = warning.replace('{reason}', messages['wb.cs.sbx.peerReason.linux_required']);
+      assert.equal(fixture.text().includes(warningPrefix), visible);
+      if (visible) assert.ok(fixture.text().includes(expected));
+      assert.doesNotMatch(fixture.text(), /wb\.cs\.sbx\.peer/);
+    }
+  }
+});
+
 test('the host setting request explains which actions the component can take', async () => {
   const action = 'instance.settings.request';
   const { ui, apiRow } = drawer(hostDetail({ hostDefaults: [{ action }] }));

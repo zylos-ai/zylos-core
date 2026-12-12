@@ -9,6 +9,7 @@ import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.j
 import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
 import { createReadinessCheck } from './lib/readiness.js';
@@ -106,6 +107,7 @@ import { sandboxPaths } from './lib/sandbox/files.js';
 import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
   sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
+import { hostPeerAvailability } from './lib/peer-platform.js';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
@@ -432,6 +434,10 @@ const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sand
 const hostComponents = createHostComponentAccess({ zylosDir: config.zylosDir, loadCoreModule });
 const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
+  peerAvailability: () => hostPeerAvailability(async () => {
+    const { stdout } = await sandboxExecute(toolPath('pm2'), ['jlist'], { timeout: 1500, maxBuffer: 16 * 1024 * 1024 });
+    return JSON.parse(stdout);
+  }),
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,

@@ -44,8 +44,11 @@ Commands:
 Scope: read, admin, or a comma-separated list of permissions:
   ${API_KEY_PERMISSIONS.join(', ')}
 
-Host component calls to generate, set-scope, and rotate record the component on
-the key and notify the owner. The next release will refuse these calls.`;
+On Linux with system ss, component generate, set-scope, and rotate are refused.
+Use owner-granted permissions on the Dashboard socket. Other platforms, including
+macOS and Linux without system ss, keep component CLI access and notify the owner.
+Full socket access is unavailable on those hosts. The component drawer explains why.
+Successful generate, set-scope, and rotate calls without a component identity also notify the owner.`;
 
 const SCOPE_ERROR = `Scope must be "read", "admin" or a comma-separated list of: ${API_KEY_PERMISSIONS.join(', ')}`;
 

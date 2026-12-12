@@ -505,11 +505,12 @@ Each issue is reported once until 30 minutes of continuous normal samples.
 Dashboard stores the active alert keys in its data directory across restarts.
 Disable alerting with `zylos config set health_check_enabled false`.
 
-### Component API key attribution
+### Component API key access
 
-In 1.1.0, Dashboard records the host component on any API key that the component
-creates, rotates, or changes via `scripts/api-key.js`. The owner receives a notice
-without the secret, and Settings shows the most recent component to change that
-key. Owner operations retain this history. To replace a marked key with an
-unmarked one, revoke it and have the owner generate a new key. The next release
-will refuse these three commands from host components.
+On Linux with system `ss`, `scripts/api-key.js` refuses component calls to
+`generate`, `rotate` and `set-scope`. Components use owner-granted Dashboard
+socket permissions. macOS and Linux without system `ss` keep attributed CLI
+access. Full socket access is unavailable on those hosts and the component
+drawer shows why. Successful compatibility calls and calls without a component
+identity notify the owner with the command and key name. Existing component
+attribution remains visible in Settings and survives owner scope changes and rotations.

@@ -12,35 +12,57 @@ import { apiKeysPage } from '../src/lib/api-key-list.js';
 import { apiKeyRequestDecision } from '../src/lib/api-key-scope.js';
 import { AuthGate, exchangeApiKeyForToken, generateApiKey, hashApiKey } from '../src/lib/auth.js';
 import { ENFORCE_COMPONENT_KEY_REFUSAL, notifyApiKeyComponent, resolveApiKeyComponent } from '../scripts/api-key-component.js';
+import { hostPeerAvailability, peerPlatform } from '../src/lib/peer-platform.js';
 
-test('the three key mutations resolve host identities and can be disabled together', async () => {
+test('peer support uses fixed executable paths and keeps PM2 out of CLI enforcement', async () => {
+  const checked = [];
+  const linux = executable => peerPlatform({ platform: 'linux', executable });
+  const supported = () => linux(file => { checked.push(file); return file === '/sbin/ss'; });
+  assert.deepEqual(supported(), { ss: '/sbin/ss', reason: null });
+  assert.deepEqual(checked, ['/usr/bin/ss', '/bin/ss', '/usr/sbin/ss', '/sbin/ss']);
+  assert.equal(linux(file => file === '/tmp/bin/ss').reason, 'ss_or_socket_unavailable');
+  assert.equal(peerPlatform({ platform: 'darwin', executable: assert.fail }).reason, 'linux_required');
+  assert.deepEqual(await hostPeerAvailability(async () => [], supported), { available: true, reason: null });
+  assert.deepEqual(await hostPeerAvailability(async () => { throw new Error('missing PM2'); }, supported),
+    { available: false, reason: 'pm2_unavailable' });
+});
+
+test('the three key mutations refuse host identities by default', async () => {
   const env = { ZYLOS_COMPONENT: 'openmax' };
   const load = async () => ({ resolveHostComponent(value) {
     if (value !== 'openmax') throw new Error('unresolved component');
     return { name: value };
   } });
-  assert.equal(ENFORCE_COMPONENT_KEY_REFUSAL, false);
+  assert.equal(ENFORCE_COMPONENT_KEY_REFUSAL, true);
   for (const command of ['generate', 'rotate', 'set-scope']) {
-    assert.equal(await resolveApiKeyComponent(command, { env, load }), 'openmax');
-    assert.equal(await resolveApiKeyComponent(command, { env: {}, enforce: true }), null);
-    await assert.rejects(resolveApiKeyComponent(command, { env, load, enforce: true }), /cannot run/);
+    assert.equal(await resolveApiKeyComponent(command, { env, load, enforce: false }), 'openmax');
+    assert.equal(await resolveApiKeyComponent(command, { env: {}, load }), null);
+    await assert.rejects(resolveApiKeyComponent(command, { env, load, platform: () => ({ ss: '/usr/bin/ss' }) }),
+      /owner-granted permissions on the Dashboard socket/);
+    assert.equal(await resolveApiKeyComponent(command, { env, load, platform: () => ({ ss: null }) }), 'openmax');
     await assert.rejects(resolveApiKeyComponent(command, { env: { ZYLOS_COMPONENT: '' }, load }), /unresolved/);
   }
   assert.equal(await resolveApiKeyComponent('list', { env, enforce: true }), null);
 });
 
-test('owner notices identify the operation and key name for component mutations only', async () => {
+test('owner notices identify the caller, operation and key name and log a send failure once', async () => {
   const notices = [];
+  const warnings = [];
   const options = {
     load: async () => ({ readZylosConfigOrThrow: () => ({}) }),
     notice: message => { notices.push(message); return true; },
+    warn: warning => warnings.push(warning),
   };
   for (const command of ['generate', 'rotate', 'set-scope']) {
     await notifyApiKeyComponent('openmax', command, 'reader', options);
+    assert.equal(notices.at(-1), `Component openmax ran api-key.js ${command} for key "reader". This host cannot verify socket peers, so Core allowed the component operation.`);
     await notifyApiKeyComponent(null, command, 'owner-reader', options);
-    assert.equal(notices.at(-1), `Component openmax ran api-key.js ${command} for key "reader".`);
+    assert.equal(notices.at(-1), `A local program without a component identity ran api-key.js ${command} for key "owner-reader".`);
   }
-  assert.equal(notices.length, 3);
+  assert.equal(notices.length, 6);
+  assert.deepEqual(warnings, []);
+  await notifyApiKeyComponent(null, 'generate', 'reader', { ...options, notice: () => false });
+  assert.deepEqual(warnings, ['Could not send the Dashboard API key owner notice.']);
 });
 
 test('schema migration preserves old keys and attribution survives owner mutations', t => {
@@ -113,7 +135,7 @@ test('legacy custom keys retain stored scopes and expose only effective permissi
   assert.equal(store.getApiKeyByName('mixed').scope, mixedScope);
 });
 
-test('api-key CLI records each component mutation and sends an owner notice', t => {
+test('api-key CLI refuses component mutations and notifies the owner about successful local mutations', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'key-cli-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const config = path.join(root, '.zylos');
@@ -131,12 +153,22 @@ test('api-key CLI records each component mutation and sends an owner notice', t 
   const preload = 'data:text/javascript,' + encodeURIComponent(`
     import { appendFileSync, readFileSync } from 'node:fs';
     import { basename } from 'node:path';
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context);
+      if (!new URL(url).pathname.endsWith('/peer-platform.js')) return result;
+      return { ...result, source: Buffer.from(result.source).toString().replace(
+        'platform = process.platform, executable = isExecutable',
+        'platform = ' + JSON.stringify(process.env.TEST_PEER_PLATFORM) +
+          ', executable = file => process.env.TEST_HAS_SYSTEM_SS === "yes" && file === "/usr/bin/ss"') };
+    } });
     if (process.argv[1] && basename(process.argv[1]) === 'c4-send.js') {
       appendFileSync(${JSON.stringify(noticeFile)}, readFileSync(0, 'utf8'));
       process.exit(0);
     }
   `);
-  const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_DATA_DIR: root, ZYLOS_PACKAGE_ROOT: packageRoot };
+  const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_DATA_DIR: root, ZYLOS_PACKAGE_ROOT: packageRoot,
+    TEST_PEER_PLATFORM: 'linux', TEST_HAS_SYSTEM_SS: 'yes' };
   delete env.ZYLOS_COMPONENT;
   env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ');
   const run = (component, ...args) => spawnSync(process.execPath, [cli, ...args], {
@@ -144,29 +176,69 @@ test('api-key CLI records each component mutation and sends an owner notice', t 
     encoding: 'utf8',
     timeout: 5000,
   });
-  const attribution = name => db.prepare('SELECT last_component FROM api_keys WHERE name = ?').get(name)?.last_component;
+  const readKey = name => db.prepare('SELECT key_hash, scope, last_component, revoked_at FROM api_keys WHERE name = ?').get(name);
   const notices = () => fs.existsSync(noticeFile) ? fs.readFileSync(noticeFile, 'utf8').trimEnd().split('\n') : [];
 
-  for (const [component, command, ...args] of [
-    ['openmax', 'generate', 'reader'],
-    ['pages', 'rotate', 'reader'],
-    ['openmax', 'set-scope', 'reader', 'admin'],
+  // A disabled refusal or a missing notice call changes these command results or notice counts.
+  const refused = run('openmax', 'generate', 'x', 'admin');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /owner-granted permissions on the Dashboard socket/);
+  assert.equal(readKey('x'), undefined);
+  assert.deepEqual(notices(), []);
+  for (const [command, ...args] of [
+    ['generate', 'owner-reader', 'read'],
+    ['set-scope', 'owner-reader', 'admin'],
+    ['rotate', 'owner-reader'],
   ]) {
     const before = notices().length;
-    const result = run(component, command, ...args);
+    const result = run(undefined, command, ...args);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(attribution('reader'), component);
     assert.equal(notices().length, before + 1);
-    assert.equal(notices().at(-1), `Component ${component} ran api-key.js ${command} for key "reader".`);
+    assert.equal(notices().at(-1), `A local program without a component identity ran api-key.js ${command} for key "owner-reader".`);
   }
-  assert.equal(run(undefined, 'generate', 'owner-reader').status, 0);
-  assert.equal(run(undefined, 'rotate', 'owner-reader').status, 0);
-  assert.equal(run(undefined, 'set-scope', 'owner-reader', 'admin').status, 0);
-  assert.equal(attribution('owner-reader'), null);
-  assert.equal(notices().length, 3);
+  const key = readKey('owner-reader');
+  assert.equal(key.last_component, null);
+  assert.equal(key.scope, 'admin');
+  for (const args of [['rotate', 'owner-reader'], ['set-scope', 'owner-reader', 'read']]) {
+    const result = run('openmax', ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /owner-granted permissions on the Dashboard socket/);
+    assert.deepEqual(readKey('owner-reader'), key);
+  }
+  const empty = run('', 'generate', 'core-reader');
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /Component identity could not be resolved/);
+  assert.equal(readKey('core-reader'), undefined);
   const rejected = run('unregistered', 'generate', 'unresolved-reader');
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /Component is not installed/);
-  assert.equal(attribution('unresolved-reader'), undefined);
+  assert.equal(readKey('unresolved-reader'), undefined);
+  // Extending the identity check or notice to list and revoke would fail these assertions.
+  const listed = run('openmax', 'list');
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /owner-reader\s+scope=admin\s+status=active/);
+  const revoked = run('openmax', 'revoke', 'owner-reader');
+  assert.equal(revoked.status, 0, revoked.stderr);
+  assert.ok(readKey('owner-reader').revoked_at);
   assert.equal(notices().length, 3);
+
+  // A PATH-based gate either misses fixed system ss above or accepts this private executable below.
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'ss'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  env.PATH = bin;
+  assert.equal(run('openmax', 'generate', 'still-refused').status, 1);
+  env.TEST_HAS_SYSTEM_SS = 'no';
+  for (const platform of ['linux', 'darwin']) {
+    env.TEST_PEER_PLATFORM = platform;
+    env.TEST_HAS_SYSTEM_SS = platform === 'darwin' ? 'yes' : 'no';
+    const before = notices().length;
+    const name = platform + '-reader';
+    for (const [command, ...args] of [['generate', name], ['rotate', name], ['set-scope', name, 'admin']]) {
+      assert.equal(run('openmax', command, ...args).status, 0);
+      assert.equal(readKey(name).last_component, 'openmax');
+      assert.match(notices().at(-1), /Component openmax .*cannot verify socket peers/);
+    }
+    assert.equal(notices().length, before + 3);
+  }
 });
