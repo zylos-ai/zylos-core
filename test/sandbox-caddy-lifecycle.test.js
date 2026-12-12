@@ -28,7 +28,10 @@ function sandboxCaddyFixture(t) {
   for (const executable of ['caddy', 'pm2']) {
     fs.writeFileSync(path.join(root, 'bin', executable), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
-  const env = { ...process.env, ZYLOS_DIR: root, PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH };
+  // Core excludes the instance bin directory when searching PATH for helpers.
+  fs.writeFileSync(path.join(root, '.zylos/config.json'),
+    JSON.stringify({ tool_path_pm2: path.join(root, 'bin/pm2') }), { mode: 0o600 });
+  const env = { ...process.env, ZYLOS_DIR: root };
   return { root, name, caddyfile, source, env, profile, profileFile };
 }
 
