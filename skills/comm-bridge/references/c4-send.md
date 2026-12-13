@@ -255,13 +255,15 @@ services, the owner) are unchanged.
 
 ## The `void` Channel (internal-only messages)
 
-`void` is a virtual channel for internal memos (e.g. session handoffs). Messages sent to it are recorded in c4.db like any other conversation row — so session-start context injection and memory dreaming pick them up — but they are **never dispatched** to any channel send script, and display surfaces (Dashboard, etc.) never show them. The endpoint carries the purpose/topic and is **mandatory**:
+`void` is a virtual channel for internal memos. Messages sent to it are recorded in c4.db like any other conversation row — so session-start context injection and memory dreaming pick them up — but they are **never dispatched** to any channel send script, and display surfaces (Dashboard, etc.) never show them. The endpoint carries the purpose/topic and is **mandatory**:
 
 ```bash
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "void" "session-handoff"
-Handoff summary for the next session...
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "void" "<topic>"
+Internal memo...
 EOF
 ```
+
+Session handoffs do not use `void`: the scoped `handoff.md` is the handoff record.
 
 The recording session must provide `ZYLOS_SESSION_GROUP`, or `ZYLOS_RUN_ID` for
 Origin. The group must exist. `void` does not accept `--session-group`.
