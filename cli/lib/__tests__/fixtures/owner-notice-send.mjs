@@ -10,6 +10,7 @@ if (channel === 'test-channel' && mode === 'inherited-pipes') {
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   fs.writeFileSync(process.env.PIPE_HOLDER_PID, String(holder.pid));
+  holder.unref();
 } else if (channel === 'test-channel' && (mode === 'timeout' || mode === 'handled-timeout')) {
   const keepAlive = setInterval(() => {}, 1000);
   if (mode === 'handled-timeout') {
