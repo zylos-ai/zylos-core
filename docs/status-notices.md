@@ -30,7 +30,7 @@ notice has a separate cooldown (see below). AM owns the pending reply state;
 channel I/O stays outside its event loop. A pending first reply may be lost in a
 crash. While the runtime remains unavailable or its authentication remains
 failed, the next inbound message still gets the queue notice unless that
-sender's queue-notice cooldown is active.
+conversation's queue-notice cooldown is active.
 
 ## Inbound replies
 
