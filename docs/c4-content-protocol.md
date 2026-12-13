@@ -298,6 +298,13 @@ A channel that declares `c4_capabilities.attachments` (see [component hooks](com
 
 `attachments` holds 1–10 closed objects `{kind,path,name}` in the order the files were given: `kind` is `image` or `file`; `path` is the normalized absolute path (no empty, `.` or `..` segment) of the file the component can open (the staged copy for a sandboxed component, otherwise the checked host file with links resolved); `name` is the file name of the path the caller passed, never containing `/` (for a link this is the link's name, which can differ from the resolved file's). `content` is the text alone, possibly empty. The stored row is that text, then a line break if the text is not empty, then one `[ATTACHED: <host path as the caller passed it>]` line per attachment in the same order, so the row never shows a staged path and the recipient never sees a host path.
 
+A sandboxed component cannot see host paths, so Core stages each file at
+`~/zylos/components/<component>/.c4-outbound/<id>/<file name>` on the host,
+which the component sees as `/zylos/data/.c4-outbound/<id>/<file name>`. Staged
+copies are removed after one hour. Copies of a send that is refused or never
+starts, and of any part whose sender fails or that is not sent, are removed at
+once. If staging fails, the send fails `MEDIA_STAGE_FAILED`.
+
 With `attachments` present, `validateDeliveryPacket` compares the row against exactly that shape instead of comparing `content` directly, and also checks each attachment against its `[ATTACHED:]` line: the last path segment of the line equals `name`, and a path inside the staging directory `/zylos/data/.c4-outbound/` must be exactly a copy's path, `/zylos/data/.c4-outbound/<32 lowercase hex>/<name>`. Without `attachments`, the comparison is unchanged. Being a pure comparison, it cannot tell whether an unstaged `path` holds the file the row names, since links were resolved before delivery. A component that publishes the file (turns it into a public URL or route) or registers it to serve later must first open `path` itself and check it against its own allowed locations. A component that only uploads the file to its platform needs no such check.
 
 ## Browser delivery and consumers

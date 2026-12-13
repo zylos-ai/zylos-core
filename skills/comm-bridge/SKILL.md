@@ -13,14 +13,6 @@ description: >-
 
 Central message hub - ALL communication with Claude goes through C4.
 
-## Architecture
-
-```
-Dashboard   ──┐
-Telegram    ───┼──► C4 Bridge ◄──► Claude
-Lark        ───┘
-```
-
 ## Components
 
 | Script | Purpose | Reference |
@@ -28,8 +20,6 @@ Lark        ───┘
 | `c4-receive.js` | External → Claude (queue incoming messages) | [c4-receive](references/c4-receive.md) |
 | `c4-send.js` | Claude → External (route outgoing messages) | [c4-send](references/c4-send.md) |
 | `c4-control.js` | System control plane (heartbeat, maintenance) | [c4-control](references/c4-control.md) |
-| `c4-dispatcher.js` | PM2 daemon: polls pending queue, delivers to tmux | — |
-| `c4-session-init.js` | Hook (session start): conversation context | [hooks](references/hooks.md) |
 | `c4-fetch.js` | Fetch conversations by id range or time | [c4-fetch](references/c4-fetch.md) |
 | `c4-db.js` | Database module and CLI for querying conversations and checkpoints | [c4-db](references/c4-db.md) |
 | `c4-checkpoint.js` | Inspect conversation coverage checkpoints | [c4-checkpoint](references/c4-checkpoint.md) |
@@ -37,21 +27,13 @@ Lark        ───┘
 
 ## Sending Messages
 
-Core asks the channel component which group handles each endpoint before
-BeforeSend, recording or delivery. The answer is used once for both the sender
-check and recording; message history does not select the group. A missing query
-script or NULL endpoint means the component's overall namespace. The fixed
-`dashboard origin` address belongs to `origin` without a query. Never override
-inherited sender identity to bypass the check.
-An explicit `ZYLOS_SESSION_GROUP=origin` is checked like any other session; a
-present but empty or unknown group is refused. Without that key there is no
-sender comparison, but component querying and recording still use the same rule.
-System notification senders clear both session variables.
-
-This check covers Core's external send path. OpenMax's direct `comm.send` and
-`comm.ask` calls do not pass through C4 and are outside its coverage. Internal
-handoffs do not automatically register a waiting sender, copy later replies,
-or add a request to forward replies back.
+Every external send is checked against the thread that handles the address
+(see [Sending to Someone Another Thread Handles](#sending-to-someone-another-thread-handles)
+and [c4-send](references/c4-send.md#session-groups)). Never override inherited
+sender identity to bypass the check. OpenMax's direct `comm.send` and
+`comm.ask` calls do not pass through C4's checks, but the one-thread-per-address
+rule still applies to them. Internal handoffs do not automatically register a
+waiting sender, copy later replies, or add a request to forward replies back.
 
 ```bash
 # Send to Telegram DM
@@ -169,47 +151,17 @@ A relay request is an internal message asking you to deliver something to an add
 ## Conversation Text and Original Records
 
 Model-facing history should use `c4-fetch.js` or the projected C4 CLI
-outputs, not direct `sqlite3 SELECT content` output. These readers call the
-public Core `projectC4Content(content, { c4Id: row.id })` API from
-`cli/lib/content-projection.js` on complete content before formatting,
-truncation, byte accounting or matching. Structured messages expose fallback
-text and references; invalid marked messages expose only an error marker and
-C4 reference. Ordinary text is unchanged.
+outputs, not direct `sqlite3 SELECT content` output. These readers show
+structured messages as their fallback text plus a C4 reference, and invalid
+marked messages as an error marker; ordinary text is unchanged.
 
 Use SQL for unsupported metadata queries. If a custom model/memory reader must
-select `content`, apply the same public projector to each full row before any
+select `content`, apply Core's public `projectC4Content` projector to each full row before any
 output, truncation or file write. Original C4 records remain available for
 explicitly authorized original-body reads and business reconciliation; that
 separate authority is not granted by a C4 reference or by this skill.
-
-
-For a custom SQL reader, locate the installed Core package with the same
-resolver used by `loadCoreModule` (the package can be separate from the skills).
-Run this with `node --input-type=module`, then project each SQL row's full
-`content` with its `id` before emitting it:
-
-```js
-import os from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-const skillsDir = path.join(os.homedir(), 'zylos', '.claude', 'skills');
-const { resolveCoreConfigModule } = await import(pathToFileURL(
-  path.join(skillsDir, 'comm-bridge', 'scripts', 'core-config-loader.js')).href);
-const coreRoot = path.resolve(path.dirname(resolveCoreConfigModule()), '../..');
-const { projectC4Content } = await import(pathToFileURL(
-  path.join(coreRoot, 'cli', 'lib', 'content-projection.js')).href);
-const projectRow = row => projectC4Content(row.content, { c4Id: row.id });
-// For every SQL row, write only projectRow(row).
-```
-
-The resolver checks `ZYLOS_PACKAGE_ROOT`, the source checkout, the `zylos`
-executable on PATH, then `npm root -g` / `zylos`. For a custom skills location,
-set `skillsDir` to that actual directory; do not assume the package is inside it.
-
-`c4-db.js insert out dashboard ...` writes directly to C4 and bypasses BeforeSend.
-This is an existing low-level bypass, not a supported Dashboard send path or a
-hook-validated send receipt. Formal Dashboard sends must use their channel send
-path. This boundary does not add a global database-write gate.
+To write such a reader, use the code in
+[c4-db: Custom SQL readers](references/c4-db.md#custom-sql-readers).
 
 ## Database
 
@@ -239,29 +191,11 @@ Accepted inbound conversations remain eligible for delivery regardless of
 queue age. After more than 30 minutes in the queue (or the existing
 `C4_PENDING_MAX_AGE_SECONDS` threshold), live delivery starts with a note showing
 the wait and when the message was received in the instance time zone.
-After submitting a message with this note, the dispatcher holds the same
-session's queue for five seconds. On dispatcher restart, interrupted
-deliveries return to the queue if they have retry attempts remaining,
-regardless of when the message was received. Group activation errors and
-readiness timeouts keep messages queued, as do pre-paste errors that would
-otherwise consume a retry. The dispatcher backs off
-only the affected conversation and clears the delay after delivery or runtime
-recovery. Origin uses its resident restart schedule for startup.
-
-## Keystroke Delivery
-
-The dispatcher supports `[KEYSTROKE]` control messages for sending raw keystrokes to the tmux session. This is an **ops-level capability** — no source gating is applied.
-
-When a control message content starts with `[KEYSTROKE]`, the dispatcher:
-- Extracts the key name (e.g., `Enter`, `Tab`, `Escape`)
-- Sends it directly via `tmux send-keys` (no buffer paste, no "Meanwhile" prefix, no verification)
-- Auto-acks the control immediately after delivery
-
-Example: the permission auto-approve hook enqueues `[KEYSTROKE]Enter` at priority 0 with bypass-state to auto-confirm Claude Code's permission prompts.
-
-Any process with access to `c4-control.js` can enqueue keystroke controls. This mirrors the existing reality that any process can call `tmux send-keys` directly — the C4 queue adds priority ordering and delivery guarantees, not access control.
 
 ## Service Management
+
+The `c4-dispatcher` PM2 service delivers queued messages and controls to the
+session.
 
 ```bash
 pm2 status c4-dispatcher

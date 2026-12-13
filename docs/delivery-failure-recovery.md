@@ -1,5 +1,18 @@
 # Recovery after unverified delivery
 
+## Retry budget and terminal failures
+
+Launch errors, readiness timeouts and errors before paste keep the message
+pending without consuming its retry budget or sending a terminal notice. An
+identity change or an unavailable initial tmux connection allows the next
+scheduled delivery attempt. Other pre-paste errors back off the conversation.
+Errors after paste starts and interrupted running rows can still exhaust their
+retry budget and become terminal. A terminal failure leaves the conversation
+`failed` and is not replayed. Historical failed messages are not
+backfilled.
+
+## Fast recovery after unverified delivery
+
 The dispatcher sends a best-effort `notify_delivery_failed` fact to the existing
 supervisor socket only after a conversation's retry budget is exhausted and its
 conditional `failDelivery` write changes the row to `failed`, with an

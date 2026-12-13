@@ -67,10 +67,8 @@ as failures. A missing or malformed receipt leaves acceptance uncertain.
 
 ## After acceptance
 
-On the host, Core returns the receipt once it spawns a detached worker.
-The worker can continue when the requesting service stops. In the sandbox,
-the gateway queues the job. Added permissions, changed declarations or
-script hooks can require owner approval before installation.
+Added permissions, changed declarations or script hooks can require owner
+approval before installation.
 
 The `preparing` receipt gives no final result. Do not repeat an accepted
 request or report a completed upgrade based on the receipt. Core can
@@ -81,5 +79,4 @@ Core attempts to notify the owner and Agent if the accepted host upgrade fails,
 including failures before installation. In the sandbox, Core reports failures
 handled by the installation transaction. The notice includes the component,
 known versions, a failure code, and the rollback outcome when available.
-If sandbox recovery already triggered an owner alert, Core reuses that alert.
 A duplicate request for an upgrade already in progress sends no failure notice.

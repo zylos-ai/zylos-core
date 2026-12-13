@@ -17,21 +17,37 @@ Message IDs are shared by all session groups, so an ID range can contain other g
 
 A datetime without an offset is UTC, like the conversation timestamps in the output. Conversations at or after that time are returned. `--since` cannot be combined with `--begin`/`--end` or another fetch mode such as `--unsummarized`. Like `--begin`/`--end` without `--group`, it covers all session groups and shows the global last checkpoint summary. With `--json`, the result is `{checkpoint, since, rows}`.
 
-## Text Projection
+## Unsummarized Export
 
 `--unsummarized [--group G] [--after ID] [--up-to ID] [--limit N] --out FILE`
 writes exactly the direct output to a new private file (0600). Stdout carries
 its absolute `path`, `count`, `firstId`, `lastId`, `bytes`, and `sha256`. Use a
 private directory for exports and read large files in bounded byte ranges.
 
-All message content is projected before text/JSON formatting, absorbed preview
-budgets or `--out` file writes. Valid structured content becomes fallbackText
-plus a short C4 reference; invalid marked content becomes an error marker with
-the source C4 ID and no raw payload. Ordinary text remains byte-compatible.
-Absorbed `--field endpoint` still returns the
-original routing field; `--field text` and its byte/truncation metadata describe
-the projected text. C4 storage and authorized original-body/reconciliation APIs
-remain separate and unchanged.
+## Absorbed Messages
+
+Messages absorbed by a session-mode switch are read by the switch's run ID
+(see [Handoff Follow-up](handoff-follow-up.md)):
+
+```bash
+c4-fetch.js --absorbed --run-id <uuid> --summary [--scope-after <scope>] [--limit N] [--json]
+c4-fetch.js --absorbed --run-id <uuid> [--group <scope>] [--after <id>] [--limit N] [--json]
+c4-fetch.js --absorbed --run-id <uuid> --id <id> [--field text|endpoint] [--out <file>] [--json]
+```
+
+- `--summary` lists scopes with `count`, `firstId` and `lastId`, 50 scopes per
+  page by default (maximum 200). Continue with `--scope-after` set to the
+  returned `nextScope` until it is `none`.
+- Without `--summary` or `--id`, items are paged 20 at a time by default
+  (maximum 100); `--group` keeps one scope. Each item shows its `reply:`
+  command and the first 300 characters of its text. Continue with `--after` set
+  to the returned `next` value until it is `none`.
+- `--id` returns one message's complete field; text output ends with an `end`
+  line. `--field text` (default) is the projected text; `--field endpoint` is
+  the original routing field. `--out` writes that field to a new file and refuses
+  to overwrite an existing one.
+- Summary, page and `--id` options cannot be mixed. An `--id` that is not in
+  the run fails with `ABSORBED_NOT_IN_RUN`.
 
 ## Output
 
