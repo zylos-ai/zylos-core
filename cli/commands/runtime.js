@@ -7,8 +7,10 @@
  *   zylos runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
  *   zylos runtime status                        Show the currently configured runtime
  *   zylos runtime <name> --save-apikey <key>    Save API key and switch (all runtimes)
+ *   zylos runtime <name> --save-apikey-stdin    Read API key from stdin and switch
  *   zylos runtime <name> --save-base-url <url>  Save base URL and switch
  *   zylos runtime claude --save-setup-token <t> Save Claude setup token and switch
+ *   zylos runtime claude --save-setup-token-stdin Read Claude setup token from stdin and switch
  *   zylos runtime <name> --no-validate          Skip switch-time auth probe
  */
 
@@ -30,6 +32,7 @@ import { isValidBaseUrl } from '../lib/runtime-setup.js';
 
 const exec = promisify(execFile);
 const bold   = (s) => `\x1b[1m${s}\x1b[0m`;
+const MAX_STDIN_CREDENTIAL_BYTES = 64 * 1024;
 
 // ── Public API ────────────────────────────────────────────────────────────
 
@@ -103,13 +106,17 @@ export function parseRuntimeFlags(flags) {
   const apiKeyIdx = flags.indexOf('--save-apikey');
   const setupTokenIdx = flags.indexOf('--save-setup-token');
   const baseUrlIdx = flags.indexOf('--save-base-url');
+  const apiKeyStdin = flags.includes('--save-apikey-stdin');
+  const setupTokenStdin = flags.includes('--save-setup-token-stdin');
   return {
     flags,
     apiKey: apiKeyIdx >= 0 ? flags[apiKeyIdx + 1] : null,
     setupToken: setupTokenIdx >= 0 ? flags[setupTokenIdx + 1] : null,
     baseUrl: baseUrlIdx >= 0 ? flags[baseUrlIdx + 1] : null,
-    hasApiKey: apiKeyIdx >= 0,
-    hasSetupToken: setupTokenIdx >= 0,
+    apiKeyStdin,
+    setupTokenStdin,
+    hasApiKey: apiKeyIdx >= 0 || apiKeyStdin,
+    hasSetupToken: setupTokenIdx >= 0 || setupTokenStdin,
     hasBaseUrl: baseUrlIdx >= 0,
     noValidate: flags.includes('--no-validate'),
     yes: flags.includes('--yes'),
@@ -118,24 +125,30 @@ export function parseRuntimeFlags(flags) {
 
 export function validateRuntimeFlags(rt, parsed) {
   const valueFlags = new Set(['--save-apikey', '--save-setup-token', '--save-base-url']);
+  const switches = new Set(['--json', '--no-validate', '--yes', '--save-apikey-stdin', '--save-setup-token-stdin']);
   const seen = new Set();
   for (let index = 0; index < (parsed.flags || []).length; index++) {
     const flag = parsed.flags[index];
-    if (seen.has(flag) || (!valueFlags.has(flag) && !['--json', '--no-validate', '--yes'].includes(flag))) return { error: `Invalid or duplicate option: ${flag}` };
+    if (seen.has(flag) || (!valueFlags.has(flag) && !switches.has(flag))) return { error: `Invalid or duplicate option: ${flag}` };
     seen.add(flag);
     if (valueFlags.has(flag)) index++;
   }
   if (rt.auth.saveBaseUrl === UNSUPPORTED && parsed.hasBaseUrl) return { error: `--save-base-url is not supported for ${rt.id}` };
   const kinds = rt.auth.credentialKinds === UNSUPPORTED ? {} : rt.auth.credentialKinds;
-  if (parsed.hasSetupToken && !Object.hasOwn(kinds, 'setupToken')) return { error: '--save-setup-token requires claude' };
+  if (parsed.hasSetupToken && !Object.hasOwn(kinds, 'setupToken')) {
+    const flag = parsed.setupTokenStdin ? '--save-setup-token-stdin' : '--save-setup-token';
+    return { error: `${flag} requires claude` };
+  }
   if (parsed.hasApiKey && parsed.hasSetupToken) return { error: 'Choose either API key or setup token' };
-  if (parsed.hasApiKey && (!parsed.apiKey || parsed.apiKey.startsWith('--'))) {
+  if (parsed.apiKeyStdin && seen.has('--save-apikey')) return { error: 'Choose either --save-apikey or --save-apikey-stdin' };
+  if (parsed.setupTokenStdin && seen.has('--save-setup-token')) return { error: 'Choose either --save-setup-token or --save-setup-token-stdin' };
+  if (parsed.hasApiKey && !parsed.apiKeyStdin && (!parsed.apiKey || parsed.apiKey.startsWith('--'))) {
     return {
       error: 'Missing value for --save-apikey.',
       example: `zylos runtime ${rt.id} --save-apikey ${kinds.apiKey}`,
     };
   }
-  if (parsed.hasSetupToken && (!parsed.setupToken || parsed.setupToken.startsWith('--'))) {
+  if (parsed.hasSetupToken && !parsed.setupTokenStdin && (!parsed.setupToken || parsed.setupToken.startsWith('--'))) {
     return {
       error: 'Missing value for --save-setup-token.',
       example: `zylos runtime ${rt.id} --save-setup-token ${kinds.setupToken}`,
@@ -156,6 +169,26 @@ export function validateRuntimeFlags(rt, parsed) {
   return null;
 }
 
+async function readRuntimeCredential(stdin, flag) {
+  if (stdin.isTTY) throw new Error(`${flag} requires input from a pipe or file`);
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for await (const chunk of stdin) {
+      bytes += chunk.length;
+      if (bytes > MAX_STDIN_CREDENTIAL_BYTES) break;
+      chunks.push(chunk);
+    }
+  } catch {
+    throw new Error(`Could not read stdin for ${flag}`);
+  }
+  if (bytes > MAX_STDIN_CREDENTIAL_BYTES) throw new Error(`${flag} input exceeds 64 KiB`);
+  const value = Buffer.concat(chunks, bytes).toString('utf8').trim();
+  if (!value) throw new Error(`Missing value on stdin for ${flag}`);
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new Error(`${flag} expects a single value without control characters`);
+  return value;
+}
+
 // ── Switch ────────────────────────────────────────────────────────────────
 
 export async function runtimeHooksReady(target) {
@@ -169,7 +202,7 @@ export async function runtimeHooksReady(target) {
 export async function executeRuntimeSwitch(target, flags, { read = readZylosConfigStrict, mode = readSessionMode,
   runtimeFor = getRuntime, prepareCli, credentials = applyCredentials, baseUrl = applyBaseUrl,
   hooksReady = runtimeHooksReady, write = updateZylosConfigLocked, observe = observeRuntimeGroups,
-  restart = requestConfigRestart,
+  restart = requestConfigRestart, stdin = process.stdin,
 } = {}) {
   const credentialsSaved = [], warnings = [];
   // A failure after a save keeps the warnings collected so far (for example a
@@ -182,6 +215,10 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   try { selected = await runtimeFor(target); } catch (error) { return fail('RUNTIME_UNSUPPORTED', error.message); }
   const invalid = validateRuntimeFlags(selected, parsed);
   if (invalid) return fail('INVALID_ARGUMENT', invalid.error);
+  try {
+    if (parsed.apiKeyStdin) parsed.apiKey = await readRuntimeCredential(stdin, '--save-apikey-stdin');
+    if (parsed.setupTokenStdin) parsed.setupToken = await readRuntimeCredential(stdin, '--save-setup-token-stdin');
+  } catch (error) { return fail('INVALID_ARGUMENT', error.message); }
   const readConfig = () => {
     const result = read();
     if (result.state === 'error') throw new Error(result.error?.message || 'Cannot read configuration');
@@ -221,7 +258,10 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       ]) {
         if (value) { if (!await save()) return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`); credentialsSaved.push(key); }
       }
-    } catch (error) { return fail('CREDENTIAL_SAVE_FAILED', error.message); }
+    } catch (error) {
+      const message = parsed.apiKeyStdin || parsed.setupTokenStdin ? 'Could not save runtime credentials' : error.message;
+      return fail('CREDENTIAL_SAVE_FAILED', message);
+    }
     if (credentialsSaved.includes('setupToken') && !parsed.baseUrl && selected.auth.afterLogin !== UNSUPPORTED) {
       warnings.push(...(await selected.auth.afterLogin()).warnings);
     }
@@ -395,8 +435,10 @@ Usage:
   zylos runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
   zylos runtime status                        Show currently configured runtime
   zylos runtime <name> --save-apikey <key>    Save API key and switch
+  zylos runtime <name> --save-apikey-stdin    Read API key from stdin and switch
   zylos runtime <name> --save-base-url <url>  Save base URL and switch
   zylos runtime claude --save-setup-token <t> Save Claude setup token and switch
+  zylos runtime claude --save-setup-token-stdin Read Claude setup token from stdin and switch
   zylos runtime <name> --no-validate          Skip switch-time auth probe
 
 Supported runtimes:
@@ -406,6 +448,9 @@ Supported runtimes:
 
 Authentication options (if not already authenticated):
 ${authenticationOptions.join('\n')}
+
+Credential input from stdin:
+  Supply one value by pipe or file, up to 64 KiB including surrounding whitespace.
 
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,
