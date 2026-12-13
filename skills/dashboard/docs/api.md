@@ -24,9 +24,18 @@ Fleet views load the local module through `/fleet/:name/_assets/runtime-descript
 
 - **Public**: no login required.
 - **Read**: an authenticated browser session or an API session with `read` or `admin` scope. An API key must first be exchanged for an API session through the existing authentication API.
-- **Admin**: an authenticated administrator. Browser-cookie writes also require a same-origin request. Read-scope API sessions cannot write or read conversation content, attachments or full terminal history.
+- **Admin**: an authenticated administrator. API writes with the local password cookie also require a [same-origin request](#same-origin-writes). Read-scope API sessions cannot write or read conversation content, attachments or full terminal history.
 - **Local owner**: an administrator logged in with the local password cookie.
 - **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, and writes to `/api/settings/chat`. Direct requests follow each route's own access rules.
+
+### Same-origin writes
+
+API writes made with the local password cookie (the Dashboard login session, from a browser or a native client) must be same-origin; otherwise they return 403 `same_origin_required`. API writes are requests to `/api/...` or `/fleet/...` with a method other than `GET`, `HEAD` or `OPTIONS`, plus the other requests this document marks as needing same origin; the login form and `POST /logout` are not checked. A request is same-origin when either:
+
+1. it has a `Sec-Fetch-Site` header whose value, trimmed and compared case-insensitively, is `same-origin`. If the header is present with any other value, including an empty one, the request is refused even when `Origin` matches; or
+2. it has no `Sec-Fetch-Site` header, and its `Origin` header is an `http:` or `https:` origin written in serialized form (scheme, host and optional port, with no path or trailing slash) whose host and port equal those of the request's `Host` header (its first value, which must be a plain host with an optional port; a `Host` without a port means the default port of the `Origin` scheme).
+
+Some entry points forward public traffic with a rewritten `Host` such as `localhost`, so rule 2 cannot match the public `Origin`. Browsers send `Sec-Fetch-Site` themselves. Native clients writing with the password cookie should send `Sec-Fetch-Site: same-origin`, which passes whatever `Host` the entry point forwards; they should not rely on `Origin`. Web pages cannot set `Sec-` headers from script, so this does not weaken protection against cross-site requests. Requests with an API session (`Authorization: Bearer ...`) need neither header. Elsewhere in this document, "same origin", "browser same origin" and "same-origin browser request" refer to this rule for password-cookie requests from any client. The Terminal Observer stream upgrade also accepts a one-time lease ticket in place of rule 2; see [observer.md](observer.md).
 
 ### API key scopes
 
@@ -60,7 +69,7 @@ Admin API sessions can list keys and create, rotate, change, revoke and permanen
 
 Every route that is not Public requires sign-in. There is no setting that turns sign-in off: an `auth.enabled` value left in the Dashboard `config.json` is ignored. Without a configured password nobody can sign in: protected API requests (`/api/...`, including `POST /api/auth/token`, Fleet API paths `/fleet/:name/api/...` and the Observer frame and stream) return 401 `unauthorized`; protected pages redirect (302) to `/login`; and `/login` shows a prompt to run `zylos dashboard reset-password` instead of a password field, with 200 for `GET`/`HEAD` and 503 for `POST`.
 
-The existing auth gate may return HTTP 401 (unauthenticated) or 403 (`insufficient_scope`). Browser writes can return 403 `same_origin_required`. Invalid JSON returns 400 `invalid_json`, and oversized JSON bodies return 413 `payload_too_large`; body limits are route-specific (4 KiB for object actions/timezone/names/keys, 16 KiB for pricing/Fleet config, 64 KiB for schedule forms; chat and memory have their own limits). Removed routes and unsupported API method/path pairs return 404 `not_found` (including a known path called with the wrong method). Login/logout retain HTTP 405 for unsupported methods. JSON failures use the common envelope.
+The existing auth gate may return HTTP 401 (unauthenticated) or 403 (`insufficient_scope`). Password-cookie API writes that are not [same-origin](#same-origin-writes) return 403 `same_origin_required`. Invalid JSON returns 400 `invalid_json`, and oversized JSON bodies return 413 `payload_too_large`; body limits are route-specific (4 KiB for object actions/timezone/names/keys, 16 KiB for pricing/Fleet config, 64 KiB for schedule forms; chat and memory have their own limits). Removed routes and unsupported API method/path pairs return 404 `not_found` (including a known path called with the wrong method). Login/logout retain HTTP 405 for unsupported methods. JSON failures use the common envelope.
 
 Read APIs return their data object directly. Successful JSON writes return `{ok:true,...result}`. All JSON failures, including Core rejections, use `{ok:false,error:{code:string,message:string}}` and an appropriate non-2xx status. Authentication exchange bootstraps API access with the supplied key; login/logout retain their HTML/redirect protocol. Binary downloads, HTML and upgraded streams retain their own content type. A successful submission is not proof that a session restarted or that an instruction was delivered. Do not automatically repeat a write whose result is unknown.
 
@@ -1063,8 +1072,8 @@ The list, messages, status and activity use the common error envelope with 400 `
 
 ### POST /api/push-targets
 
-**Access:** Local Dashboard login cookie and same-origin request. Native clients can
-send an `Origin` header matching the Dashboard origin. **Body limit:** 64 KiB.
+**Access:** Local Dashboard login cookie and a [same-origin request](#same-origin-writes);
+native clients send `Sec-Fetch-Site: same-origin`. **Body limit:** 64 KiB.
 
 Send `{"token":"example-fcm-token","relay":"https://push.zylos.ai/v1/wake"}`.
 `token` is a nonblank string of at most 4,096 characters. `relay` is a complete
@@ -1083,8 +1092,8 @@ Both methods return 400 `invalid_push_token` for an invalid token, 400
 limit. POST returns 400 `invalid_push_relay` for an invalid relay. The common
 auth gate returns 401 `unauthorized` for missing or expired credentials or 403
 `insufficient_scope` for a read or custom API session. An admin API session
-receives 403 `local_cookie_required`. Cookie writes with invalid origin receive
-403 `same_origin_required`.
+receives 403 `local_cookie_required`. Cookie writes that are not
+[same-origin](#same-origin-writes) receive 403 `same_origin_required`.
 
 See the [mobile wake relay protocol](mobile-wake-relay.md) for the request that
 Dashboard sends after a reply.
