@@ -43,6 +43,7 @@ export function createSessionHostRoutes({ auth, displayNames, loadStore = () => 
             ...item,
             source_display_name: displayNameFor(item.source_group),
             target_display_name: displayNameFor(item.target_group),
+            attached_by_display_name: displayNameFor(item.attached_by),
           })),
           nextCursor: more ? query.nextCursor(items.at(-1).source_group) : null,
           ...metadata,
