@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { compareVersions } from '../version-utils.js';
 
 // PM2 processes zylos-core itself runs: the apps in templates/pm2/ecosystem.config.cjs and the pm2-logrotate module
 // that init and upgrades install (cli/lib/pm2-logrotate.js). They never count as unowned.
@@ -32,13 +33,25 @@ export function readUpdateResult(zylosDir) {
   } catch { return null; }
 }
 
-export function updatesPayload(result) {
+export function componentUpdate(version, cachedUpdate) {
+  if (!isObject(cachedUpdate)) return null;
+  const latest = text(cachedUpdate.latest) || null;
+  const order = compareVersions(latest, version, { prerelease: true });
+  return { latest, updateAvailable: order === null ? cachedUpdate.updateAvailable === true : order === 1 };
+}
+
+export function updatesPayload(result, installed) {
   const components = isObject(result?.components) ? result.components : {};
+  const available = [];
+  for (const [name, cachedUpdate] of Object.entries(components)) {
+    if (!Object.hasOwn(installed, name)) continue;
+    const current = text(installed[name]?.version) || null;
+    const update = componentUpdate(current, cachedUpdate);
+    if (update?.updateAvailable) available.push({ name, current, latest: update.latest });
+  }
   return {
     checkedAt: typeof result?.checkedAt === 'string' ? result.checkedAt : null,
-    available: Object.entries(components).filter(([, item]) => item?.updateAvailable === true)
-      .map(([name, item]) => ({ name, current: item.current ?? null, latest: item.latest ?? null }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    available: available.sort((a, b) => a.name.localeCompare(b.name)),
     failed: Array.isArray(result?.failed) ? result.failed.filter(name => typeof name === 'string') : [],
   };
 }
@@ -92,8 +105,8 @@ async function mapLimit(items, limit, work) {
  * component data directories nobody owns. `localChanges(name)` resolves to a count of modified + deleted files, or
  * null when unknown.
  */
-export async function componentCatalog({ zylosDir, parseSkillMd, processes, localChanges, updateResult }) {
-  const components = readComponents(zylosDir);
+export async function componentCatalog({ zylosDir, parseSkillMd, processes, localChanges, updateResult,
+  components = readComponents(zylosDir) }) {
   const updates = isObject(updateResult?.components) ? updateResult.components : {};
   const names = Object.keys(components).sort();
   const changes = await mapLimit(names, 4, name => localChanges(name).catch(() => null));
@@ -104,14 +117,15 @@ export async function componentCatalog({ zylosDir, parseSkillMd, processes, loca
     const frontmatter = isObject(skill?.frontmatter) ? skill.frontmatter : {};
     const serviceName = serviceNameFor(name, frontmatter);
     services.add(serviceName);
-    const update = isObject(updates[name]) ? updates[name] : null;
+    const version = text(record?.version) || null;
+    const update = componentUpdate(version, updates[name]);
     const service = serviceStatus(frontmatter, serviceName, processes);
     return {
       name,
       summary: firstSentence(frontmatter.description),
-      version: text(record?.version) || null,
-      latestVersion: update?.updateAvailable === true ? update.latest ?? null : null,
-      updateAvailable: update?.updateAvailable === true,
+      version,
+      latestVersion: update?.updateAvailable ? update.latest : null,
+      updateAvailable: update?.updateAvailable ?? false,
       source: componentSource(record),
       service: { name: service.status === 'none' ? null : serviceName, status: service.status },
       localChanges: Number.isInteger(changes[index]) ? changes[index] : null,

@@ -6,7 +6,7 @@ import { readJsonBody, sendCommandJson, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import {
-  componentCatalog, componentDataDir, componentSkillDir, componentSource, readComponents, readUpdateResult,
+  componentCatalog, componentDataDir, componentSkillDir, componentSource, componentUpdate, readComponents, readUpdateResult,
   skillCatalog, updatesPayload,
 } from './catalog.js';
 import { InstructionInputError, registeredComponentName, uninstallInstruction, upgradeInstruction } from './instructions.js';
@@ -115,6 +115,12 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
     catch (error) { log(`[dashboard] components_unreadable: ${error.message}`); fail(res, 503, 'components_unreadable'); return null; }
   }
 
+  function readUpdates() {
+    let installed = {};
+    try { installed = readComponents(zylosDir); } catch { /* The last check metadata is still available. */ }
+    return updatesPayload(readUpdateResult(zylosDir), installed);
+  }
+
   function registered(res, registry, name) {
     try { return registeredComponentName(registry, name); }
     catch { sendJson(res, 404, { error: 'unknown_component', message: 'This component is not installed.' }); return null; }
@@ -155,13 +161,13 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
       return true;
     }
     if (matched.route === 'updates') {
-      sendJson(res, 200, updatesPayload(readUpdateResult(zylosDir)));
+      sendJson(res, 200, readUpdates());
       return true;
     }
     if (matched.route === 'updates-check') {
       const result = await sharedCheck();
       if (!result.ok) { fail(res, 502, 'update_check_failed'); return true; }
-      sendJson(res, 200, { ok: true, ...updatesPayload(readUpdateResult(zylosDir)) });
+      sendJson(res, 200, { ok: true, ...readUpdates() });
       return true;
     }
 
@@ -171,7 +177,7 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
     if (matched.route === 'list') {
       const updateResult = readUpdateResult(zylosDir);
       const catalog = await componentCatalog({
-        zylosDir, parseSkillMd, processes: await processes(), updateResult,
+        zylosDir, parseSkillMd, processes: await processes(), updateResult, components: registry,
         localChanges: async name => {
           const result = await info(name);
           const changes = result.ok ? result.value.changes : null;
@@ -179,7 +185,7 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
             ? changes.modified + changes.deleted : null;
         },
       });
-      sendJson(res, 200, { items: catalog.items, nextCursor: null, unowned: catalog.unowned, updates: updatesPayload(updateResult) });
+      sendJson(res, 200, { items: catalog.items, nextCursor: null, unowned: catalog.unowned, updates: updatesPayload(updateResult, registry) });
       return true;
     }
 
@@ -218,8 +224,7 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
           : declaredService(name) ? { name: serviceName, status: 'stopped', uptimeSince: null } : { name: null, status: 'none', uptimeSince: null },
         changes: value.changes && typeof value.changes === 'object'
           ? { modified: value.changes.modified ?? 0, added: value.changes.added ?? 0, deleted: value.changes.deleted ?? 0 } : null,
-        update: update && typeof update === 'object'
-          ? { latest: update.latest ?? null, updateAvailable: update.updateAvailable === true } : null,
+        update: componentUpdate(value.version, update),
       });
       return true;
     }

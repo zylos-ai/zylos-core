@@ -296,7 +296,12 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     const meta = node('div', undefined, 'wb-detail-meta');
     const version = detail?.version ?? item?.version;
     if (version) meta.append(node('span', version, 'wb-mono'));
-    const latest = detail?.update?.updateAvailable ? detail.update.latest : item?.updateAvailable ? item.latestVersion : null;
+    let latest = null;
+    if (detail) {
+      if (detail.update?.updateAvailable) latest = detail.update.latest;
+    } else if (item?.updateAvailable) {
+      latest = item.latestVersion;
+    }
     if (latest) meta.append(node('span', t('wb.cs.upgradeTo', { version: latest }), 'wb-default-badge'));
     const source = detail?.source ?? item?.source;
     if (source) meta.append(sourceNode(source));
@@ -350,13 +355,17 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
 
   async function openDetail(name) {
     selected = name; detail = null; detailError = null;
-    const current = ++detailGeneration;
     if (sandboxOn) sandboxUi.openComponent(name);
     render();
     side.querySelector('.cs-side-close, .cs-side-back')?.focus?.();
+    await loadDetail(name);
+  }
+  async function loadDetail(name) {
+    const current = ++detailGeneration;
     const answer = await call(`/api/components/${encoded(name)}`);
     if (current !== detailGeneration || selected !== name) return;
-    if (answer.ok) detail = answer.body; else detailError = componentErrorText(answer.body, t);
+    if (answer.ok) { detail = answer.body; detailError = null; }
+    else detailError = componentErrorText(answer.body, t);
     renderSide();
   }
   function closeDetail() {
@@ -545,7 +554,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (!answer.ok) checkError = componentErrorText(answer.body, t);
     if (!active) return;
     render();
-    if (answer.ok) await loadList();
+    if (answer.ok) await Promise.all([loadList(), selected && loadDetail(selected)]);
   }
 
   function render() {
