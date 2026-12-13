@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { removeOwnedTree } from '../../../comm-bridge/scripts/remove-owned-tree.js';
 
 const INTERVAL_MS = 60_000;
 const HOLD_MS = 20;
@@ -16,7 +17,8 @@ export function threadpoolSize(value = process.env.UV_THREADPOOL_SIZE) {
 }
 
 function openFifo(dataDir) {
-  const dir = fs.mkdtempSync(path.join(dataDir, '.threadpool-wake-'));
+  const root = fs.realpathSync(dataDir);
+  const dir = fs.mkdtempSync(path.join(root, '.threadpool-wake-'));
   const fifo = path.join(dir, 'hold');
   const { O_RDONLY, O_WRONLY, O_NONBLOCK } = fs.constants;
   let keeper, writer, reader;
@@ -27,12 +29,12 @@ function openFifo(dataDir) {
     writer = fs.openSync(fifo, O_WRONLY | O_NONBLOCK);
     reader = fs.openSync(fifo, O_RDONLY);
     // Open descriptors keep the pipe alive after removal from the directory.
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeOwnedTree(root, dir);
     return { reader, writer };
   } catch (error) {
     if (reader !== undefined) fs.closeSync(reader);
     if (writer !== undefined) fs.closeSync(writer);
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeOwnedTree(root, dir);
     throw error;
   } finally {
     if (keeper !== undefined) fs.closeSync(keeper);

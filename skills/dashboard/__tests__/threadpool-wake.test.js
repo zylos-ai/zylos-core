@@ -25,6 +25,32 @@ test('Linux does not start the wake interval or create a FIFO', () => {
   wake.start();
 });
 
+test('a FIFO open failure removes the FIFO and its temporary directory', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pool-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, 'data');
+  const alias = path.join(root, 'alias');
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias);
+  const open = fs.openSync;
+  const mock = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (typeof file === 'string' && path.basename(file) === 'hold') {
+      assert.equal(path.dirname(path.dirname(file)), fs.realpathSync(real));
+      assert.ok(fs.lstatSync(file).isFIFO());
+      throw Object.assign(new Error('open denied'), { code: 'EACCES' });
+    }
+    return open(file, ...args);
+  });
+  const logs = [];
+  try {
+    await new ThreadpoolWake({ dataDir: alias, log: message => logs.push(message) }).run();
+  } finally {
+    mock.mock.restore();
+  }
+  assert.deepEqual(logs, ['[threadpool-wake] round failed: EACCES']);
+  assert.deepEqual(fs.readdirSync(real), []);
+});
+
 test('one round holds both real workers, skips a busy tick, and releases on stop', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pool-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
