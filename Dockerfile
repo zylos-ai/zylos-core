@@ -64,13 +64,13 @@ EXPOSE 8080
 ENTRYPOINT ["/usr/local/lib/zylos/start.sh"]
 
 # ── Development/test image ────────────────────────────────────────────────────
-# The product image plus a C compiler. Some integration tests compile small
-# native stand-ins for the runtime process with `cc` (from gcc). Published only
-# as the `dev` tag for test runners; never deployed to users.
+# The product image plus a C compiler for native test fixtures and bubblewrap
+# for sandbox tests. Published as `dev` and `dev-<sha>` for test runners.
 FROM product AS dev
-LABEL org.opencontainers.image.description="Zylos development/test image (product image plus a C compiler); not for deployment"
+LABEL org.opencontainers.image.description="Zylos development/test image with a C compiler and bubblewrap (test runners only)"
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      bubblewrap \
       gcc \
       libc6-dev \
     && rm -rf /var/lib/apt/lists/*
