@@ -43,9 +43,14 @@ and switches immediately. Follow this order:
 2. Start the handoff script below in the background, with the target, the
    flag and a form label, for example `codex --save-apikey-stdin "OpenAI API key"`.
    Its first output line is `{"submitUrl":"…"}`.
-3. Send the user that link through the original C4 reply route, together with
-   the transition notice: once the form is submitted, the switch starts and the
-   new session announces when it's ready. The link expires after 15 minutes.
+3. Send the link only to the verified user who confirmed the switch, in their
+   private conversation. If another thread handles that conversation, ask it to
+   deliver the link. Anyone who opens the link can submit a value, and the first
+   submission is saved and switches the runtime, so never post the link in a
+   group. Send the transition notice through the original C4 reply route: once
+   the form is submitted, the switch starts and the new session announces when
+   it's ready. The link expires after 15 minutes. If you cannot reach the user
+   privately, stop the script and use the terminal fallback below.
 4. Wait for the script to finish. Its last line is the `--json` result of the
    switch. On `AUTH_FAILED` or `AUTH_NOT_CONFIRMED` the runtime was not
    switched; help with that error. On `expired`, offer a new link. On
@@ -99,13 +104,17 @@ Replace `codex --save-apikey-stdin "OpenAI API key"` on the first line:
 
 Terminal fallback: if the secure handoff is unavailable, the user can run the
 save command themselves in a terminal on this machine. Confirm the switch and
-send the transition notice before giving them the command. `read -rs` prompts
-without echoing, so the value stays out of shell history and process arguments:
+send the transition notice before giving them the command. It runs in a fresh
+Bash process that turns off tracing (`set -x`) and auto-export (`set -a`) and
+clears any existing `K`, so the value is not traced, exported to child
+processes or kept afterwards. `read -rs` prompts without echoing, and the value
+stays out of shell history and process arguments:
 
-- Codex: `read -rs K && printf '%s' "$K" | zylos runtime codex --save-apikey-stdin --yes; unset K`
-- Claude Code: `read -rs K && printf '%s' "$K" | zylos runtime claude --save-apikey-stdin --yes; unset K`,
-  or with `--save-setup-token-stdin` for a setup token
-- Antigravity: `read -rs K && printf '%s' "$K" | zylos runtime agy --save-apikey-stdin --yes; unset K`
+```bash
+bash -c 'set +xa; unset K; IFS= read -rs K && printf "%s" "$K" | zylos runtime codex --save-apikey-stdin --yes'
+```
+
+Replace `codex --save-apikey-stdin` with the target and flag from the list above.
 
 If the verified owner insists on another way, follow the owner's instruction.
 
