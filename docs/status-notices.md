@@ -10,7 +10,8 @@ first-failure reply in one atomic per-runtime file. At failure receipt it freeze
 the latest inbound conversation in `running` or `delivered` with a reply endpoint.
 This is the reviewer-selected latest-row policy, not proof that one prompt belongs
 to one message or that a `running` input has already been submitted.
-Unhealthy intake writes `failed`, including cooldown-suppressed and no-reply input.
+Input that arrives during an outage stays `pending` until it is delivered; it is
+not a first-failure candidate while it waits.
 The dispatcher remains the writer of `delivered` through `markDelivered()`.
 Control messages and inputs without reply endpoints are excluded. Sending never
 retargets the frozen original channel and endpoint. No delivery table is created.
@@ -23,19 +24,28 @@ failures receive their corresponding factual first reply. These replies do not
 by themselves establish persistent unavailability.
 
 AM starts a bounded child worker for external sends, so channel I/O does not
-block the AM event loop. First-failure and subsequent inbound replies share the
-same channel, normalized endpoint, health and reason cooldown. AM owns the
-pending reply state; channel I/O stays outside its event loop. A pending first
-reply may be lost in a crash; the next inbound message still receives the
-unavailable response while the runtime remains unhealthy.
+block the AM event loop. The first-failure cooldown is keyed by channel,
+normalized endpoint, session group, runtime, health and reason. The inbound queue
+notice has a separate cooldown (see below). AM owns the pending reply state;
+channel I/O stays outside its event loop. A pending first reply may be lost in a
+crash. While the runtime remains unavailable or its authentication remains
+failed, the next inbound message still gets the queue notice unless that
+sender's queue-notice cooldown is active.
 
 ## Inbound replies
 
-C4 rejects new input while the activity monitor reports an unavailable runtime.
-It sends a fixed status message to the incoming channel and endpoint. The
-endpoint key retains the conversation root and thread but omits individual
-message, parent and request identifiers. Distinct health/reason pairs have
-separate cooldowns so changed failures can be reported immediately.
+C4 does not reject input while the activity monitor reports the target runtime
+as unavailable or its authentication as failed. It commits the message as
+`pending`, and the dispatcher delivers it after recovery. After the commit, C4
+sends a generic queue notice to the incoming channel and endpoint. The notice
+says the message was received, is queued and does not need to be resent. No
+notice is sent for `--no-reply` or scheduler input, input without a reply
+endpoint, during a mode transition, when the target runtime or its health record
+is unknown, or while the runtime is only rate-limited. The cooldown key is the
+channel and the normalized endpoint. That endpoint keeps the conversation root
+and thread but omits individual message, parent and request identifiers. The key
+does not include health or reason, so a change of failure inside the cooldown
+does not produce a second queue notice.
 
 A durable 600-second reservation precedes each send. Confirmed success retains
 600 seconds measured from completion. A failure known to occur before starting
@@ -55,7 +65,7 @@ historical reservations are not reclassified as verified delivery evidence.
 
 An outbound audit row is not delivery confirmation. The generic sender timeout
 cannot prove a channel child stopped; that uncertainty does not authorize a
-second send. Rejected user work is not replayed automatically.
+second send. A request that failed during a turn is not replayed automatically.
 
 ## Health evidence
 

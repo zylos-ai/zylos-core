@@ -13,7 +13,7 @@ This document describes the target behavior of PR835 after its scope was narrowe
 
 First-failure notices: as required by review, freeze the most recent inbound message with status `running` or `delivered` and a reply address when the failure is received, retaining its original `channel` and `endpoint`. No delivery table is added. This strategy does not prove a unique causal relationship between one prompt and one message, nor guarantee that a running message has completed submission.
 
-Messages rejected while unhealthy are recorded as failed, including cooldown-suppressed and no-reply cases; the dispatcher's markDelivered consistently writes delivered. Sending does not switch to a newer target.
+Messages that arrive while the runtime is unhealthy are not rejected. They are queued as `pending`, including cooldown-suppressed and no-reply cases, and are delivered after recovery; the dispatcher's markDelivered consistently writes delivered. Sending does not switch to a newer target.
 
 Subsequent inbound notices use the new message's own channel and endpoint, preserving group, topic, and private-chat addresses. Everyone receives the same wording. There is no Owner detection, separate Owner DM, cross-channel broadcast, recovery notice, or automatic replay of old tasks.
 
@@ -85,9 +85,11 @@ Opus/Sonnet rules follow the reference table's dedicated-quota branch; model nam
 | Current state | Handling of new messages |
 | --- | --- |
 | ok | Queue normally without a program-failure notice; previous notice cooldown does not block delivery |
-| rate_limited | Use the existing policy to decide whether to check recovery; if still limited, send the current quota/neutral rate-limit notice without queuing the message |
-| auth_failed | Check under the authentication recovery policy; if still failing, send an authentication-unavailable notice without queuing |
-| unavailable and corresponding legacy states | Apply controlled recovery checks and backoff; if still unavailable, send a generic unavailable notice without queuing |
+| rate_limited | Queue as `pending`; use the existing policy to decide whether to check recovery; no inbound notice |
+| auth_failed | Queue as `pending`; start a background authentication check; send the generic queue notice at most once per sender per cooldown |
+| unavailable and corresponding legacy states | Queue as `pending`; apply controlled recovery checks and backoff; send the generic queue notice at most once per sender per cooldown |
+
+In every state other than ok, the dispatcher holds queued messages until the runtime is healthy, then delivers them.
 
 If a single non-quota failure did not change persistent state, the next message can be delivered normally; one server error does not cause indefinite rejection of new messages.
 
@@ -163,7 +165,7 @@ Isolated verification has covered statusline processes, quota snapshots, Hook co
 
 ## Complete Default Message Appendix
 
-The content below was generated directly by the current message renderer. Example times are one hour after generation, using Asia/Shanghai as the example time zone; they do not represent a real failure. Platform configuration overrides take precedence.
+The content below was generated directly by the current message renderer. The inbound wordings below ("was not added to the processing queue") are not sent by the current intake flow; inbound input during an outage is queued and gets the generic queue notice described in [status-notices.md](status-notices.md#inbound-replies). Example times are one hour after generation, using Asia/Shanghai as the example time zone; they do not represent a real failure. Platform configuration overrides take precedence.
 
 ### model_unavailable
 

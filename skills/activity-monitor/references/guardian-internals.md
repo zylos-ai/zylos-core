@@ -94,7 +94,7 @@ Recovery and post-restart probes require end-to-end acknowledgement. The dispatc
 
 ### Unhealthy Message Routing
 
-When health is not `ok`, C4 intake still records incoming messages as delivered. The MessageRouter returns an immediate status response for the current message when replies are enabled; `--no-reply` messages are accepted silently. If the router IPC is unavailable, `c4-receive.js` falls back to the status file and follows the same delivered/current-message behavior.
+When health is not `ok`, C4 intake still accepts incoming messages and commits them as `pending`. It never rejects them or marks them delivered. The MessageRouter's answer decides only whether the sender gets a generic queue notice. A message with a reply address can also start a user-message recovery check, and failed authentication gets a background authentication check. The dispatcher holds the queued messages without spending retries while the runtime is unhealthy, and delivers them after recovery. The comm-bridge [Health & Status](../../comm-bridge/SKILL.md#health--status) section and [c4-receive](../../comm-bridge/references/c4-receive.md) describe the notice rules and the fallback used when the router IPC is unavailable.
 
 ## Daily Upgrade
 
