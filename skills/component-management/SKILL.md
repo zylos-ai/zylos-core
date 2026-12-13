@@ -191,7 +191,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 
 | Aspect | Claude Session | C4 |
 |--------|---------------|-----|
-| Confirmation | Interactive dialog | Two-step: preview + "confirm" command |
+| Confirmation | Ask in a reply and wait for the user's next message (never a blocking dialog) | Two-step: preview + "confirm" command |
 | Output format | Rich (emoji, formatting) | Plain text only |
-| Config collection | Interactive prompts | User provides via follow-up messages |
+| Config collection | Ask in a reply; user provides values in follow-up messages (never blocking prompts) | User provides via follow-up messages |
 | Upgrade eval | Claude evaluation runs | Skipped (--skip-eval) |
