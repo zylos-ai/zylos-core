@@ -3,14 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { previewComponentProfile } from '../../../../cli/lib/sandbox/profile.js';
 import { main } from '../upgrade-check.js';
 
 function fixture(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-upgrade-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const componentsFile = path.join(root, 'components.json');
+  const componentsFile = path.join(root, '.zylos', 'components.json');
   const resultFile = path.join(root, 'result.json');
   const noticesFile = overrides.noticesFile ?? path.join(root, 'upgrade-check-notices.json');
+  fs.mkdirSync(path.dirname(componentsFile));
   fs.writeFileSync(componentsFile, JSON.stringify({
     example: { repo: 'test/example', version: '1.0.0' },
   }));
@@ -44,6 +46,34 @@ function fixture(t, overrides = {}) {
     readState: () => JSON.parse(fs.readFileSync(noticesFile, 'utf8')).components,
     setLatest: version => { latest = version; },
   };
+}
+
+for (const [label, grants, expectedMode] of [
+  ['sandbox profile with auto-upgrade on', { enabled: true, autoUpgrade: true }, 'sandbox'],
+  ['sandbox profile with auto-upgrade off', { enabled: true, autoUpgrade: false }, null],
+  ['host profile with auto-upgrade on', { enabled: false, autoUpgrade: true }, 'host'],
+  ['host profile with auto-upgrade off', { enabled: false, autoUpgrade: false }, null],
+  ['missing profile', null, null],
+]) {
+  test(`the daily check honors a ${label}`, async t => {
+    const check = fixture(t, { readAutoUpgrade: undefined });
+    const directory = path.join(check.root, 'sandbox', 'profiles', 'components');
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (grants) {
+      const { profile } = previewComponentProfile(check.root, 'example', check.root, null);
+      fs.writeFileSync(path.join(directory, 'example.json'), JSON.stringify({ ...profile, ...grants }), { mode: 0o600 });
+    }
+
+    await check.run();
+    const expectedRequests = {
+      host: [['host', 'example', check.root]],
+      sandbox: [['sandbox', check.root, 'example', { automatic: true }]],
+    };
+    assert.deepEqual(check.requests, expectedRequests[expectedMode] ?? []);
+    assert.equal(check.reminders.length, 1);
+    assert.equal(check.reminders[0].includes('example 1.0.0'), expectedMode === null);
+    assert.doesNotMatch(check.logs.join('\n'), /failed to read autoUpgrade/);
+  });
 }
 
 for (const mode of ['host', 'sandbox']) {
