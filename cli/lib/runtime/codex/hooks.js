@@ -960,8 +960,8 @@ export function syncCodexConfig({
   return { attempted: true, changed: true, hooksChanged: hooksCheck.changed, fatal: false };
 }
 
-async function sync({ zylosDir = ZYLOS_DIR, dryRun } = {}) {
-  const config = syncCodexConfig({ dryRun, projectDir: zylosDir });
+async function sync({ zylosDir = ZYLOS_DIR, dryRun, log = console.log } = {}) {
+  const config = syncCodexConfig({ dryRun, projectDir: zylosDir, log });
   if (config.fatal) {
     console.error(config.error);
     throw new Error(config.error);
@@ -970,7 +970,7 @@ async function sync({ zylosDir = ZYLOS_DIR, dryRun } = {}) {
   // Config synchronization may already have refreshed hooks.json.
   const installed = dryRun ? { changed: false } : installCoreCodexHook({ zylosDir });
   const entry = { ...installed, changed: installed.changed || (!dryRun && Boolean(config.hooksChanged)) };
-  if (entry.changed) console.log('Codex hooks: updated; they take effect at the next Codex session start.');
+  if (entry.changed) log('Codex hooks: updated; they take effect at the next Codex session start.');
 
   return {
     entry,

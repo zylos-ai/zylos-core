@@ -12,6 +12,9 @@ import { allows } from './policy.js';
 import { hashUpgradeProfile, previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { hashComponentSourceTree, installStagedDependencies, readStagedSkill, removeComponentStaging } from './staging.js';
 import { commitComponentUpgrade } from './upgrade-transaction.js';
+import { sourceTreeSha256 } from './source-tree.mjs';
+import { snapshotComponentHookApprovals, renewComponentHookApprovals } from '../component-hook-approvals.js';
+import { syncSessionShards } from '../sync-session-shards.js';
 import { readSandboxRun } from './run-record.js';
 import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 
@@ -188,8 +191,10 @@ function upgradePlan(root, name, installed, staged, current) {
   const reasons = [];
   if (items.length) reasons.push('permissions_added');
   if (declarationChanged || !isDeepStrictEqual(previous, next)) reasons.push('declarations_changed');
+  const c4 = after.c4 ?? {};
   if (hasScriptHook(after.hooks) || hasScriptHook(after.sandbox?.hooks) ||
-      Object.hasOwn(after.c4 ?? {}, 'before_send')) reasons.push('script_hooks');
+      Object.hasOwn(c4, 'before_send') || typeof c4.session_start?.entry === 'string' ||
+      Object.hasOwn(c4, 'session_start_shards')) reasons.push('script_hooks');
   const service = afterLifecycle.service;
   if (service?.entry) scriptPath(staged, service.entry);
   return {
@@ -207,6 +212,7 @@ export function createComponentUpgrades(root, {
   prepare = prepareUpgrade,
   install = installStagedDependencies,
   commit = commitComponentUpgrade,
+  syncRuntimeHooks,
   notify = async () => {},
   notifyFailure,
   log = console.error,
@@ -262,9 +268,12 @@ export function createComponentUpgrades(root, {
   }
 
   function publicState(job) {
-    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy } = job;
+    const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy,
+      sessionShardsSync, hookApprovals } = job;
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt, ...(caddy && { caddy }),
+      ...(sessionShardsSync && { sessionShardsSync }),
+      ...(hookApprovals && { hookApprovals }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,
         declined: job.declined,
         service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
@@ -337,6 +346,10 @@ export function createComponentUpgrades(root, {
       checkEligibility(job);
       recovery = {};
       await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
+      const approvalsBefore = snapshotComponentHookApprovals(root, job.name);
+      let expectedSourceTreeSha256 = null;
+      try { expectedSourceTreeSha256 = sourceTreeSha256(job.staged.directory); }
+      catch { /* Unsupported source layouts cannot carry a hook approval. */ }
       const result = await commit(root, job.name, {
         opId: job.opId, stagingDir: job.staged.directory, recovery,
         targetProfile: job.plan.targetProfile, checkEligibility: () => checkEligibility(job),
@@ -346,8 +359,17 @@ export function createComponentUpgrades(root, {
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
       job.caddy = result?.caddy;
+      if (result?.status === 'upgraded' || result?.status === 'restart_pending') {
+        job.hookApprovals = renewComponentHookApprovals(root, job.name, approvalsBefore, { expectedSourceTreeSha256 });
+        job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks);
+      }
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
-    } catch (error) { fail(job, error, recovery); }
+    } catch (error) {
+      if (recovery?.rollback === 'succeeded' || recovery?.rollbackDetail === 'hook_failed') {
+        job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks);
+      }
+      fail(job, error, recovery);
+    }
   }
 
   async function start(job, options) {

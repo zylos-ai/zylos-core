@@ -4,10 +4,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { readComponentHook } from '../component-hook-declarations.js';
-import { approveComponentHook, authorizeComponentHook, describeComponentHook, removeComponentHookApprovals } from '../component-hook-approvals.js';
+import {
+  approveComponentHook, authorizeComponentHook, describeComponentHook, removeComponentHookApprovals,
+  renewComponentHookApprovals, snapshotComponentHookApprovals,
+} from '../component-hook-approvals.js';
 import { previewComponentProfile } from '../sandbox/profile.js';
 import { runComponentSandbox } from '../sandbox/runner.js';
-import { buildChain, legacyComponentHook, loadComponentShardDeclarations, removeLegacyComponentShards } from '../../../skills/activity-monitor/scripts/shard-registry.js';
+import { buildChain, componentShardHook, legacyComponentHook, loadComponentShardDeclarations, removeLegacyComponentShards } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
 import { runApprovedScript, runBeforeSendHook } from '../../../skills/comm-bridge/scripts/c4-channel-hooks.js';
 import { runHookProcess } from '../../../skills/comm-bridge/scripts/c4-hook-process.js';
@@ -39,6 +42,7 @@ test('the startup shard emits only currently approved static content in its auth
   });
   const hook = { hook_id: 'rules', text: 'Approved context' };
   const f = fixture(t, { session_start: hook });
+  setProfile(f, true);
   const shard = buildChain({ zylosDir: f.root }).chain.find(item => item.name === 'component-hooks');
   process.env.ZYLOS_SESSION_GROUP = 'example:room';
   assert.equal(await shard.emit({}), '');
@@ -56,6 +60,7 @@ test('the startup shard emits only currently approved static content in its auth
 
 test('before-send scripts require a matching source tree approval within scope', async t => {
   const f = fixture(t, { before_send: { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 300 } });
+  setProfile(f, true);
   const request = { channel: 'example', endpoint: 'recipient' };
   const env = { ZYLOS_DIR: f.root };
   let runs = 0;
@@ -98,6 +103,7 @@ test('removing a component clears its current and legacy hook registrations', t 
     before_send: { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 300 },
   });
   const dir = path.join(f.root, '.zylos/shards.d');
+  setProfile(f, true);
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'legacy.json'), JSON.stringify({
     name: 'legacy', order: 10, emitter: 'skills/example/hook.mjs',
@@ -171,6 +177,7 @@ test('global approval cannot be mixed with an exact session group', async t => {
 
 test('BeforeSend rejects global scope at approval and when reading a stored approval', async t => {
   const f = fixture(t, { before_send: { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 1000 } });
+  setProfile(f, true);
   const declaration = f.read('before_send');
   const { digest } = describeComponentHook(declaration);
   assert.equal(await approveFromCli(t, f, 'before_send', digest, 'all'), 1);
@@ -267,4 +274,154 @@ test('an enabled profile selects the sandbox runner and refuses when sandbox sup
       return { exitCode: 1 };
     },
   }), { code: 'HOOK_EXEC_FAILED' });
+});
+
+function packagedDeclaration(f, name = 'template') {
+  const { declarations } = loadComponentShardDeclarations({ zylosDir: f.root });
+  return componentShardHook(declarations.find(shard => shard.name === name), f.root);
+}
+
+const hook = { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 1000 };
+const shard = { name: 'template', order: 10, entry: 'hook.mjs' };
+const started = async () => ({ exitCode: 0, stdout: '{"version":1,"text":"Context"}' });
+
+test('host hooks work without approvals and use the default scope for their declaration type', async t => {
+  for (const enabled of [undefined, false]) {
+    const f = fixture(t, { before_send: hook, session_start: hook, session_start_shards: [shard] });
+    if (enabled !== undefined) setProfile(f, enabled);
+    const legacy = legacyDeclaration(f);
+    const invoke = (declaration, group) => emitComponentHook(f.root, declaration, {}, {
+      env: { ZYLOS_SESSION_GROUP: group }, run: started,
+    });
+    for (const group of ['example:room', 'origin', 'telegram:outside']) {
+      assert.equal(await invoke(packagedDeclaration(f), group), 'Context');
+      assert.equal(await invoke(legacy, group), 'Context');
+    }
+    assert.equal(await invoke(f.read('session_start'), 'example:room'), 'Context');
+    assert.equal(await invoke(f.read('session_start'), 'origin'), '');
+    const send = await runBeforeSendHook({ channel: 'example', endpoint: null }, 'message', {
+      skillsDir: f.skillsDir, env: { ZYLOS_DIR: f.root }, group: 'example:room',
+      run: async () => ({ exitCode: 0, stdout: '{"version":1,"decision":"continue"}' }),
+    });
+    assert.equal(send.decision, 'continue');
+  }
+});
+
+test('disabled sandbox preserves a chosen scope after the source changes', async t => {
+  const f = fixture(t, { session_start_shards: [shard] });
+  setProfile(f, false);
+  const declaration = packagedDeclaration(f);
+  approveComponentHook(f.root, declaration, describeComponentHook(declaration).digest, ['origin']);
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// changed');
+  assert.equal(authorizeComponentHook(f.root, declaration, 'example:room'), null);
+  assert.ok(authorizeComponentHook(f.root, declaration, 'origin'));
+});
+
+test('inspect reports when approval is required and malformed profiles remain closed', async t => {
+  const f = fixture(t, { session_start_shards: [shard] });
+  const log = t.mock.method(console, 'log', () => {});
+  for (const enabled of [false, true]) {
+    await sandboxCommand(['hooks', 'inspect', 'example', 'session_start:template'], { root: f.root });
+    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).approvalRequired, enabled);
+    setProfile(f, true);
+  }
+  fs.writeFileSync(setProfile(f, false), '{');
+  await assert.rejects(emitComponentHook(f.root, packagedDeclaration(f), {}, {
+    env: { ZYLOS_SESSION_GROUP: 'example:room' }, run: started,
+  }), { code: 'HOOK_APPROVAL_REQUIRED' });
+});
+
+test('sandbox upgrades renew matching script declarations and preserve the chosen scope', t => {
+  const f = fixture(t, { before_send: hook, session_start: hook, session_start_shards: [shard] });
+  setProfile(f, true);
+  const declarations = [f.read('before_send'), f.read('session_start'), packagedDeclaration(f), legacyDeclaration(f)];
+  const scope = ['example:approved'];
+  const digests = declarations.map(declaration => {
+    const { digest } = describeComponentHook(declaration);
+    approveComponentHook(f.root, declaration, digest, scope);
+    return digest;
+  });
+  const snapshot = snapshotComponentHookApprovals(f.root, 'example');
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// upgraded');
+  const report = renewComponentHookApprovals(f.root, 'example', snapshot);
+  assert.deepEqual(report.renewed.sort(), ['before_send', 'session_start', 'session_start:legacy', 'session_start:template']);
+  assert.deepEqual(report.needApproval, []);
+  for (const [index, declaration] of declarations.entries()) {
+    const approval = authorizeComponentHook(f.root, declaration, scope[0]);
+    assert.equal(approval.digest, describeComponentHook(declaration).digest);
+    assert.notEqual(approval.digest, digests[index]);
+    assert.equal(authorizeComponentHook(f.root, declaration, 'example:outside'), null);
+  }
+});
+
+test('renewal refuses changed, new, stale, and unbound scripts', async t => {
+  const changes = {
+    entry: { entry: 'another.mjs' },
+    order: { order: 20 },
+    budget: { budget: { maxChars: 100 } },
+    stale: {},
+    unbound: {},
+  };
+  for (const [reason, change] of Object.entries(changes)) {
+    await t.test(reason, t => {
+      const f = fixture(t, { session_start_shards: [shard] });
+      setProfile(f, true);
+      fs.writeFileSync(path.join(f.component, 'another.mjs'), '');
+      const original = packagedDeclaration(f);
+      const { digest } = describeComponentHook(original);
+      approveComponentHook(f.root, original, digest);
+      const modify = () => fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// changed');
+      if (reason === 'stale') modify();
+      const snapshot = snapshotComponentHookApprovals(f.root, 'example');
+      f.manifest({ session_start_shards: [{ ...shard, ...change }, { ...shard, name: 'new' }] });
+      const report = renewComponentHookApprovals(f.root, 'example', snapshot,
+        reason === 'unbound' ? { expectedSourceTreeSha256: 'wrong' } : {});
+      assert.deepEqual(report.renewed, []);
+      assert.deepEqual(report.needApproval.sort(), ['session_start:new', 'session_start:template']);
+      assert.match(report.message, /need approval: /);
+      assert.ok(report.inspect.includes('zylos sandbox hooks inspect example session_start:template'));
+      for (const name of ['template', 'new']) {
+        assert.throws(() => authorizeComponentHook(f.root, packagedDeclaration(f, name), 'example:room'),
+          { code: 'HOOK_APPROVAL_REQUIRED' });
+      }
+    });
+  }
+});
+
+test('direct emitter edits invalidate sandbox approvals and inspection returns the new digest', async t => {
+  const f = fixture(t, { session_start_shards: [shard] });
+  setProfile(f, true);
+  const declaration = packagedDeclaration(f);
+  const { digest } = describeComponentHook(declaration);
+  approveComponentHook(f.root, declaration, digest, 'all');
+  const options = { env: { ZYLOS_SESSION_GROUP: 'origin' }, run: t.mock.fn(started) };
+  assert.equal(await emitComponentHook(f.root, declaration, {}, options), 'Context');
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// direct change');
+  await assert.rejects(emitComponentHook(f.root, declaration, {}, options), { code: 'HOOK_APPROVAL_REQUIRED' });
+  assert.equal(options.run.mock.callCount(), 1);
+  const log = t.mock.method(console, 'log', () => {});
+  await sandboxCommand(['hooks', 'inspect', 'example', 'session_start:template'], { root: f.root });
+  const inspection = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.notEqual(inspection.digest, digest);
+  assert.equal(inspection.digest, describeComponentHook(declaration).digest);
+});
+
+test('upgrading one shard declaration renews its unchanged siblings', async t => {
+  const siblings = [shard, { ...shard, name: 'unchanged' }];
+  const f = fixture(t, { session_start_shards: siblings });
+  setProfile(f, true);
+  fs.writeFileSync(path.join(f.component, 'replacement.mjs'), '');
+  for (const definition of siblings) {
+    const declaration = packagedDeclaration(f, definition.name);
+    approveComponentHook(f.root, declaration, describeComponentHook(declaration).digest, 'all');
+  }
+  const snapshot = snapshotComponentHookApprovals(f.root, 'example');
+  f.manifest({ session_start_shards: [{ ...shard, entry: 'replacement.mjs' }, siblings[1]] });
+  const report = renewComponentHookApprovals(f.root, 'example', snapshot);
+  assert.deepEqual(report.renewed, ['session_start:unchanged']);
+  assert.deepEqual(report.needApproval, ['session_start:template']);
+  const options = { env: { ZYLOS_SESSION_GROUP: 'example:room' }, run: t.mock.fn(started) };
+  await assert.rejects(emitComponentHook(f.root, packagedDeclaration(f), {}, options), { code: 'HOOK_APPROVAL_REQUIRED' });
+  assert.equal(await emitComponentHook(f.root, packagedDeclaration(f, 'unchanged'), {}, options), 'Context');
+  assert.equal(options.run.mock.callCount(), 1);
 });

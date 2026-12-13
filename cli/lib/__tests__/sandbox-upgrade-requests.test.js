@@ -10,12 +10,16 @@ import { hashUpgradeProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
+import { approveComponentHook, describeComponentHook } from '../component-hook-approvals.js';
+import { componentShardHook, loadComponentShardDeclarations } from '../../../skills/activity-monitor/scripts/shard-registry.js';
+import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
 
 const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
-function fixture(t, { before = '', after = before, prepare, install, now, notify, notifyFailure, log = () => {}, transaction, beforeCommit } = {}) {
+function fixture(t, { before = '', after = before, prepare, install, now, notify, notifyFailure,
+  log = () => {}, transaction, beforeCommit, commitOutcome, syncRuntimeHooks = async () => ({}) } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zu-')));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -40,7 +44,7 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
   saveProfile();
   const effects = { installs: 0, commits: 0 };
   const jobs = createComponentUpgrades(root, {
-    now, notify, notifyFailure, log,
+    now, notify, notifyFailure, log, syncRuntimeHooks,
     prepare: prepare ?? (async (root, name, opId) => {
       const staged = await prepareComponentStaging({ root, name, opId }, {
         acquire: async (_source, directory) => {
@@ -63,6 +67,7 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
       effects.commits += 1;
       effects.hooks = [args.preUpgrade, args.postUpgrade, args.rollback];
       effects.targetProfile = args.targetProfile;
+      return commitOutcome?.(args);
     },
   });
   const status = async phase => {
@@ -503,6 +508,79 @@ test('an upgrade failure with unconfirmed owner delivery suppresses a second not
 });
 
 const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';
+
+const startupScript = 'c4:\n  session_start:\n    hook_id: startup\n    entry: upgrade.js\n    timeout_ms: 1000\n';
+const templateNames = ['market-template-1', 'market-template-2', 'market-template-3', 'market-template-4'];
+const packagedShards = 'c4:\n  session_start_shards:\n' + templateNames.map((shard, index) =>
+  `    - { name: ${shard}, order: ${61 + index}, entry: upgrade.js }\n`).join('');
+
+for (const [description, c4] of [['a SessionStart script', startupScript], ['named shards', packagedShards]]) {
+  test('an unchanged declaration for ' + description + ' still requires upgrade approval', async t => {
+    const { jobs, status, effects } = fixture(t, { before: c4 });
+    jobs.request(name);
+    const pending = await status('awaiting_approval');
+    assert.deepEqual(pending.approval.reasons, ['script_hooks']);
+    assert.equal(effects.installs, 0);
+  });
+}
+
+for (const phase of ['upgraded', 'restart_pending', 'failed']) {
+  test('sandboxed component upgrade synchronizes shards once after ' + phase, async t => {
+    const effects = [];
+    const f = fixture(t, {
+      before: packagedShards,
+      commitOutcome({ stagingDir, recovery }) {
+        if (phase === 'failed') {
+          recovery.rollback = 'succeeded';
+          effects.push('restored');
+          throw new Error('fixture rollback');
+        }
+        fs.cpSync(stagingDir, f.live, { recursive: true });
+        effects.push('committed');
+        return { status: phase };
+      },
+      syncRuntimeHooks({ zylosDir }) {
+        assert.equal(zylosDir, f.root);
+        assert.deepEqual(effects, [phase === 'failed' ? 'restored' : 'committed']);
+        effects.push('sync');
+        if (phase === 'upgraded') throw new Error('fixture sync failure');
+        return {};
+      },
+    });
+    const shards = () => loadComponentShardDeclarations({ zylosDir: f.root }).declarations
+      .map(declaration => componentShardHook(declaration, f.root));
+    const env = { ZYLOS_SESSION_GROUP: 'origin' };
+    const run = t.mock.fn(async () => ({ exitCode: 0, stdout: '{"version":1,"text":"Template"}' }));
+    const before = shards();
+    assert.deepEqual(before.map(declaration => declaration.shard.name), templateNames);
+    await assert.rejects(emitComponentHook(f.root, before[0], {}, {
+      env: { ZYLOS_SESSION_GROUP: 'channel:room' }, run,
+    }), { code: 'HOOK_APPROVAL_REQUIRED' });
+    assert.equal(run.mock.callCount(), 0);
+    const digests = before.map(declaration => {
+      const { digest } = describeComponentHook(declaration);
+      approveComponentHook(f.root, declaration, digest, 'all');
+      return digest;
+    });
+    for (const declaration of before) assert.equal(await emitComponentHook(f.root, declaration, {}, { env, run }), 'Template');
+    f.jobs.request(name);
+    f.jobs.approve(name, (await f.status('awaiting_approval')).opId);
+    const result = await f.status(phase);
+    assert.deepEqual(effects, [phase === 'failed' ? 'restored' : 'committed', 'sync']);
+    assert.equal(result.sessionShardsSync.success, phase !== 'upgraded');
+    if (phase === 'failed') {
+      assert.equal(result.hookApprovals, undefined);
+      assert.deepEqual(shards().map(declaration => describeComponentHook(declaration).digest), digests);
+    } else {
+      assert.deepEqual(result.hookApprovals.renewed, templateNames.map(shard => 'session_start:' + shard));
+      assert.deepEqual(result.hookApprovals.needApproval, []);
+      assert.match(result.hookApprovals.message, /hook approvals: renewed session_start:market-template-1/);
+      assert.notDeepEqual(shards().map(declaration => describeComponentHook(declaration).digest), digests);
+    }
+    if (phase === 'upgraded') assert.match(result.sessionShardsSync.message, /session shards sync: failed \(fixture sync failure\)/);
+    for (const declaration of shards()) assert.equal(await emitComponentHook(f.root, declaration, {}, { env, run }), 'Template');
+  });
+}
 
 for (const [description, before, after, reasons] of [
   ['unchanged', beforeSend, beforeSend, ['script_hooks']],

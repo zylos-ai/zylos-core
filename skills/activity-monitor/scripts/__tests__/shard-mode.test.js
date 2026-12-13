@@ -45,6 +45,20 @@ function writeDeclaration(zylosDir, fileName, declaration) {
   fs.writeFileSync(path.join(dir, fileName), JSON.stringify(declaration, null, 2));
 }
 
+function installShardFixture(zylosDir, component, shards) {
+  const directory = path.join(zylosDir, '.claude', 'skills', component);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'emitter.mjs'), '');
+  fs.symlinkSync('emitter.mjs', path.join(directory, 'link.mjs'));
+  fs.writeFileSync(path.join(directory, 'SKILL.md'),
+    `---\nc4:\n  session_start_shards: ${JSON.stringify(shards)}\n---\n`);
+  const configDir = path.join(zylosDir, '.zylos');
+  const registration = path.join(configDir, 'components.json');
+  fs.mkdirSync(configDir, { recursive: true });
+  const installed = fs.existsSync(registration) ? JSON.parse(fs.readFileSync(registration)) : {};
+  fs.writeFileSync(registration, JSON.stringify({ ...installed, [component]: {} }));
+}
+
 function fakeChain(entries) {
   return entries.map((entry, index) => ({
     budget: { ...DEFAULT_SHARD_BUDGET },
@@ -93,6 +107,64 @@ describe('shard-registry chain', () => {
     assert.equal(warnings.length, 4);
     const { chain } = buildChain({ zylosDir });
     assert.equal(chain.length, CORE_SHARDS.length + 1);
+  });
+
+  it('orders the accepted package declarations and clamps their budgets', () => {
+    const zylosDir = makeTmpdir();
+    installShardFixture(zylosDir, 'example', [
+      { name: 'later', order: 50, entry: 'emitter.mjs', budget: { maxChars: 900 } },
+      { name: 'first', order: 11, entry: 'emitter.mjs', budget: { maxChars: 99999, maxTokens: 9999 } },
+    ]);
+    const { chain, warnings } = buildChain({ zylosDir });
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(chain.slice(CORE_SHARDS.length, -1).map(({ name, order, budget, chainIndex }) =>
+      [name, order, budget, chainIndex]), [
+      ['first', 11, DEFAULT_SHARD_BUDGET, 5],
+      ['later', 50, { ...DEFAULT_SHARD_BUDGET, maxChars: 900 }, 6],
+    ]);
+  });
+
+  for (const [fields, warning] of [
+    [{ name: 'Invalid' }, /invalid shard name/],
+    [{ name: 'identity' }, /reserved/],
+    [{ order: 9 }, /integer >= 10/],
+    [{ entry: '../emitter.mjs' }, /relative source entry/],
+    [{ entry: 'link.mjs' }, /regular source file/],
+    [{ budget: { maxChars: -1 } }, /invalid shard budget/],
+  ]) {
+    it(`skips a package declaration with ${warning.source}`, () => {
+      const zylosDir = makeTmpdir();
+      const valid = { name: 'accepted', order: 10, entry: 'emitter.mjs' };
+      installShardFixture(zylosDir, 'example', [{ ...valid, name: 'rejected', ...fields }, valid]);
+      const { chain, warnings } = buildChain({ zylosDir });
+      assert.deepEqual(chain.slice(CORE_SHARDS.length, -1).map(shard => shard.name), ['accepted']);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], warning);
+    });
+  }
+
+  it('limits a component package to its first four declarations', () => {
+    const zylosDir = makeTmpdir();
+    const shards = Array.from({ length: 5 }, (_, index) => ({
+      name: `shard-${index}`, order: 10 + index, entry: 'emitter.mjs',
+    }));
+    installShardFixture(zylosDir, 'example', shards);
+    const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
+    assert.deepEqual(declarations.map(shard => shard.name), shards.slice(0, 4).map(shard => shard.name));
+    assert.match(warnings[0], /at most four/);
+  });
+
+  it('gives the alphabetical package priority over both duplicate package and legacy names', () => {
+    const zylosDir = makeTmpdir();
+    const definition = { name: 'shared', order: 25, entry: 'emitter.mjs' };
+    installShardFixture(zylosDir, 'zeta', [{ ...definition, order: 11 }]);
+    installShardFixture(zylosDir, 'alpha', [definition]);
+    writeDeclaration(zylosDir, 'shared.json', { name: 'shared', order: 10, emitter: 'skills/zeta/emitter.mjs' });
+    const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
+    assert.equal(declarations.length, 1);
+    assert.equal(declarations[0].hook.component, 'alpha');
+    assert.equal(declarations[0].order, 25);
+    assert.deepEqual(warnings, ['zeta: duplicate shard name "shared"', 'shared.json: duplicate shard name "shared"']);
   });
 
 });

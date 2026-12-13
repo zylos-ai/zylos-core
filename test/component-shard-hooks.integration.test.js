@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { desiredClaudeHooks, syncHooks } from '../cli/lib/runtime/claude/hooks.js';
 import { codexHooksPath, installCoreCodexHook } from '../cli/lib/runtime/codex/hooks.js';
+import { previewComponentProfile } from '../cli/lib/sandbox/profile.js';
 
 // Boundary: real declaration loading and Claude reconciliation, real Codex file
 // synchronization, then the actual content-shard CLI refusing an unapproved emitter.
@@ -30,6 +31,11 @@ test('a legacy declaration still synchronizes and an unapproved shard emits no c
     claimHooks: ['skills/demo/old-session-start.js'],
   }));
   fs.writeFileSync(path.join(zylosDir, '.claude/skills/demo/emit-context.mjs'), 'export const emit = () => "COMPONENT_CONTEXT_PRESENT";\n');
+  const componentDirectory = path.join(zylosDir, '.claude/skills/demo');
+  const { profile } = previewComponentProfile(zylosDir, 'demo', componentDirectory);
+  const profiles = path.join(zylosDir, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(profiles, 'demo.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
   fs.writeFileSync(path.join(zylosDir, '.claude/settings.json'), JSON.stringify(initial));
   fs.writeFileSync(codexHooksPath(zylosDir), JSON.stringify(initial));
   const settings = JSON.parse(fs.readFileSync(path.join(zylosDir, '.claude/settings.json'), 'utf8'));

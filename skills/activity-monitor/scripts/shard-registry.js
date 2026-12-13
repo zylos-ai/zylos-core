@@ -10,6 +10,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loadCoreModule } from '../../comm-bridge/scripts/router/core-modules.js';
+import { DEFAULT_SHARD_BUDGET, normalizeShardBudget, validateShardNameAndOrder } from './shard-declaration.js';
+
+export { DEFAULT_SHARD_BUDGET, COMPONENT_ORDER_MIN, MAX_SHARD_NAME_LENGTH } from './shard-declaration.js';
+const { readComponentShards } = await loadCoreModule('component-hook-declarations.js');
+const { loadComponents } = await loadCoreModule('components.js');
 
 /**
  * Per-shard output budget. Dual limit:
@@ -23,12 +29,6 @@ import path from 'node:path';
  *   (~1.34 chars/token), so 1.3 keeps the estimate on the safe side of
  *   common CJK. Re-verify against the cap when codex-cli upgrades.
  */
-export const DEFAULT_SHARD_BUDGET = Object.freeze({ maxChars: 10_000, maxTokens: 2_200 });
-export const COMPONENT_ORDER_MIN = 10;
-
-export const MAX_SHARD_NAME_LENGTH = 32;
-const SHARD_NAME_RE = new RegExp(`^[a-z0-9][a-z0-9_-]{0,${MAX_SHARD_NAME_LENGTH - 1}}$`);
-
 export const SIDE_EFFECT_NAMES = Object.freeze({
   foreground: 'fg',
   startPrompt: 'start-prompt',
@@ -78,13 +78,6 @@ export const CORE_SHARDS = Object.freeze([
   },
 ].map(Object.freeze));
 
-const RESERVED_NAMES = new Set([
-  ...CORE_SHARDS.map(shard => shard.name),
-  SIDE_EFFECT_NAMES.foreground,
-  SIDE_EFFECT_NAMES.startPrompt,
-  COMPONENT_HOOK_SHARD,
-]);
-
 export function defaultZylosDir(env = process.env) {
   return path.resolve(env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 }
@@ -97,37 +90,13 @@ function normalizedClaudeRoot(zylosDir) {
   return `${path.resolve(zylosDir, '.claude').replaceAll('\\', '/').replace(/\/+$/, '')}/`;
 }
 
-function validateBudget(budget) {
-  if (budget == null) return { ...DEFAULT_SHARD_BUDGET };
-  if (typeof budget !== 'object') return null;
-  const maxChars = budget.maxChars == null ? DEFAULT_SHARD_BUDGET.maxChars : Number(budget.maxChars);
-  const maxTokens = budget.maxTokens == null ? DEFAULT_SHARD_BUDGET.maxTokens : Number(budget.maxTokens);
-  if (!Number.isFinite(maxChars) || !Number.isFinite(maxTokens) || maxChars <= 0 || maxTokens <= 0) {
-    return null;
-  }
-  return {
-    maxChars: Math.min(Math.floor(maxChars), DEFAULT_SHARD_BUDGET.maxChars),
-    maxTokens: Math.min(Math.floor(maxTokens), DEFAULT_SHARD_BUDGET.maxTokens),
-  };
-}
-
 function validateDeclaration(raw, { zylosDir, takenNames }) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { error: 'declaration must be a JSON object' };
   }
-  const name = raw.name;
-  if (typeof name !== 'string' || !SHARD_NAME_RE.test(name)) {
-    return { error: `invalid shard name ${JSON.stringify(raw.name)}` };
-  }
-  if (RESERVED_NAMES.has(name)) {
-    return { error: `shard name "${name}" is reserved for core shards` };
-  }
-  if (takenNames.has(name)) {
-    return { error: `duplicate shard name "${name}"` };
-  }
-  if (!Number.isInteger(raw.order) || raw.order < COMPONENT_ORDER_MIN) {
-    return { error: `shard "${name}" order must be an integer >= ${COMPONENT_ORDER_MIN}` };
-  }
+  const { name } = raw;
+  const error = validateShardNameAndOrder(raw, takenNames);
+  if (error) return { error };
   if (typeof raw.emitter !== 'string' || !raw.emitter.trim()) {
     return { error: `shard "${name}" is missing an emitter path` };
   }
@@ -140,7 +109,7 @@ function validateDeclaration(raw, { zylosDir, takenNames }) {
     return { error: `shard "${name}" emitter must live under ${claudeRoot}` };
   }
 
-  const budget = validateBudget(raw.budget);
+  const budget = normalizeShardBudget(raw.budget);
   if (!budget) {
     return { error: `shard "${name}" has an invalid budget` };
   }
@@ -159,7 +128,7 @@ export function legacyComponentHook(shard, root) {
 }
 
 export function removeLegacyComponentShards(root, component) {
-  const { declarations } = loadComponentShardDeclarations({ zylosDir: root, includeDuplicates: true });
+  const { declarations } = loadLegacyShards(root, new Set(), true);
   for (const shard of declarations) {
     if (legacyComponentHook(shard, root)?.component === component) {
       try {
@@ -176,7 +145,7 @@ export function removeLegacyComponentShards(root, component) {
  * Invalid declarations are skipped (collected in `warnings`), never fatal —
  * a malformed component file must not break session start or hook sync.
  */
-export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir(), includeDuplicates = false } = {}) {
+function loadLegacyShards(zylosDir, takenNames, includeDuplicates = false) {
   const dir = shardsDeclarationDir(zylosDir);
   const declarations = [];
   const warnings = [];
@@ -187,7 +156,6 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir(), i
     return { declarations, warnings };
   }
 
-  const takenNames = new Set();
   for (const file of files) {
     const filePath = path.join(dir, file);
     let raw;
@@ -209,12 +177,44 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir(), i
     declarations.push({ ...result.declaration, file });
   }
 
+  return { declarations, warnings };
+}
+
+export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } = {}) {
+  const declarations = [];
+  const warnings = [];
+  const takenNames = new Set();
+  const skillsDir = path.join(zylosDir, '.claude', 'skills');
+  const components = loadComponents(path.join(zylosDir, '.zylos', 'components.json'));
+  for (const component of Object.keys(components ?? {}).sort()) {
+    try {
+      const result = readComponentShards(component, skillsDir);
+      warnings.push(...result.warnings);
+      for (const hook of result.declarations) {
+        if (takenNames.has(hook.shard.name)) {
+          warnings.push(`${component}: duplicate shard name "${hook.shard.name}"`);
+          continue;
+        }
+        takenNames.add(hook.shard.name);
+        declarations.push({ ...hook.shard, hook });
+      }
+    } catch (error) {
+      warnings.push(`${component}: ${error.message}`);
+    }
+  }
+  const legacy = loadLegacyShards(zylosDir, takenNames);
+  declarations.push(...legacy.declarations);
+  warnings.push(...legacy.warnings);
   declarations.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
   return { declarations, warnings };
 }
 
+export function componentShardHook(declaration, root) {
+  return declaration.hook ?? legacyComponentHook(declaration, root);
+}
+
 async function emitComponentShard(declaration, payload, root) {
-  const hook = legacyComponentHook(declaration, root);
+  const hook = componentShardHook(declaration, root);
   if (!hook || !fs.existsSync(hook.directory)) return '';
   try {
     const { emitComponentHook } = await import('./component-session-start.js');

@@ -13,6 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR } from './config.js';
+import { renewComponentHookApprovals, snapshotComponentHookApprovals } from './component-hook-approvals.js';
 import { formatComponentSourceError, loadComponents } from './components.js';
 import { loadLocalRegistry } from './registry.js';
 import { parseSkillMd } from './skill.js';
@@ -1003,6 +1004,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   // Record current version
   ctx.from = readComponentVersion(ctx.skillDir);
   ctx.to = newVersion || null;
+  const approvalsBefore = snapshotComponentHookApprovals(ZYLOS_DIR, component);
 
   const steps = [
     step1_stopService,
@@ -1072,6 +1074,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   const caddyResult = caddyStep?.caddy
     ? { ...caddyStep.caddy, status: caddyStep.status }
     : (caddyStep ? { action: caddyStep.message, status: caddyStep.status } : null);
+  const hookApprovals = renewComponentHookApprovals(ZYLOS_DIR, component, approvalsBefore);
 
   return {
     action: 'upgrade',
@@ -1081,6 +1084,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     to: ctx.to,
     steps: ctx.steps,
     backupDir: ctx.backupDir,
+    ...(hookApprovals && { hookApprovals }),
     skill: {
       hooks: Object.keys(hooks).length > 0 ? hooks : null,
       config: Object.keys(config).length > 0 ? config : null,

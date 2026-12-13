@@ -209,6 +209,7 @@ export async function enqueueRestartIfNeeded({
 }
 
 export async function syncRuntimeHooks(options = {}) {
+  const log = options.log ?? console.log;
   const runtimes = await Promise.all(SUPPORTED_RUNTIMES.map(getRuntime));
   const reports = [];
   let aborted = false;
@@ -227,11 +228,11 @@ export async function syncRuntimeHooks(options = {}) {
     const changed = reports.some(([, report]) => report.changed);
     const restart = reports.some(([, report]) => report.restart);
     if (!changed) {
-      console.log('Settings hooks: all up to date (no changes).');
+      log('Settings hooks: all up to date (no changes).');
       result = { ...entries, changed: false };
     } else if (options.dryRun) {
       const fragments = reports.map(([, report]) => report.fragments.dryRun).join('');
-      console.log(`Settings hooks (dry run): ${fragments}.`);
+      log(`Settings hooks (dry run): ${fragments}.`);
       result = { ...entries, changed: true };
     } else {
       for (const [, report] of reports) {
@@ -240,10 +241,10 @@ export async function syncRuntimeHooks(options = {}) {
       }
       if (!restart) {
         const fragments = reports.map(([, report]) => report.fragments.upToDate).filter(Boolean).join('; ');
-        console.log(`Settings hooks: all up to date; ${fragments}.`);
+        log(`Settings hooks: all up to date; ${fragments}.`);
       } else {
         const fragments = reports.map(([, report]) => report.fragments.done).join('');
-        console.log(`Settings hooks: ${fragments}.`);
+        log(`Settings hooks: ${fragments}.`);
       }
       result = { ...entries, changed: restart };
     }
