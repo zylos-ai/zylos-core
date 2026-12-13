@@ -1,0 +1,69 @@
+# Component lifecycle hooks
+
+How `zylos upgrade <component>` and `zylos uninstall <component>` run the
+lifecycle hooks a component declares under `lifecycle.hooks` in its SKILL.md.
+This page is for component authors and maintainers. The agent-facing workflows
+are in `skills/component-management/references/upgrade.md` and
+`skills/component-management/references/uninstall.md`. C4 hooks are described
+separately in [component-hooks.md](component-hooks.md).
+
+## Hook contract
+
+The upgrade hooks receive no additional arguments or environment variables.
+Components decide which data to back up, how to back it up, and how to restore
+it. The rollback hook first takes effect when upgrading **from** a version that
+declares it.
+
+## pre-upgrade
+
+The CLI runs the installed version's `lifecycle.hooks.pre-upgrade` script after
+stopping the service in step 1 and before taking the code snapshot in step 2.
+It is still reported as step 0 (`pre_upgrade_hook`). If PM2 reports the service
+is still online after a failed stop, step 1 fails and the hook does not run. If
+the script is missing, escapes the skill directory, cannot start, or exits
+non-zero, the upgrade aborts with `failedStep: 0` before any installed file is
+backed up or replaced, and the CLI attempts to restart any service it stopped.
+
+## rollback
+
+When an upgrade fails after the code snapshot has been created, the CLI
+restores the old files and dependencies before running the old version's
+`lifecycle.hooks.rollback` script, if declared. The service stays stopped during the hook.
+If the upgrade attempted to start the new service, the CLI stops it first. If
+that stop fails, the CLI checks PM2 and proceeds with the hook only if the
+service is absent or no longer online.
+
+A failed restore, an unconfirmed stop, or a missing, invalid, or failing hook
+is recorded as a failed `rollback_hook` result, and the CLI leaves service
+restart to the operator. Because the old version's data may not have been
+restored, the CLI then keeps the service stopped across a PM2 restart
+(`keep_service_stopped`): it stops the service again, runs `pm2 save` once so
+PM2's saved startup list `dump.pm2` records it as stopped, and reads `dump.pm2`
+back. When `dump.pm2` holds no other service (for example, the failed start
+removed the only PM2 service), it runs `pm2 save --force` instead, because plain
+`pm2 save` skips an empty process list and would leave the old entry in place.
+`pm2 save` first copies the previous list to `dump.pm2.bak`, which
+`pm2 resurrect` reads only when `dump.pm2` is unreadable; that fallback may
+still start the old version.
+
+After a successful hook, the CLI restarts a service that was running before the
+upgrade, recreating it from the restored `ecosystem.config.cjs` the same way
+step 8 does, and runs `pm2 save`.
+
+## post-upgrade and service restart
+
+After the post-upgrade hook, step 8 (`start_service`) restarts a service that
+was online or errored before the upgrade. When the component has an
+`ecosystem.config.cjs`, the step removes the PM2 process with `pm2 delete` and
+starts it again from that file, so a changed `script`, `cwd` or `args` takes
+effect; if PM2 then lists no process with the service name (for example, the
+file does not define it), the step fails and the upgrade rolls back. Without
+that file, it runs `pm2 restart`. The CLI runs `pm2 save` only after the new
+baseline is committed; a failed save is reported in `warnings`.
+
+## pre-uninstall
+
+The CLI runs the `pre-uninstall` hook before stopping services and removing
+files. Components use it to clean up runtime resources such as PM2 processes,
+PID files and connections. If the hook fails, the CLI warns and continues with
+the uninstall.

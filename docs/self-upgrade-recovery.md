@@ -1,13 +1,50 @@
 # Self-upgrade and recovery
 
 `zylos upgrade --self` downloads the target package and hands installation to
-its upgrade entry. Supported sources start at 0.9.3; older installations use
+its upgrade entry. This page describes how a self-upgrade protects the
+installation and how to recover from a failed or interrupted one; it is written
+for operators and maintainers. An already current installation does not
+download or retry an upgrade.
+
+## Upgrading from 0.9.x
+
+Supported sources start at 0.9.3; older installations use
 `zylos upgrade --self --branch release/0.9.3` to reach the fixed 0.9.3 bridge
 first. Run `zylos --version` to verify Core 0.9.3, then rerun the original upgrade
 command. Stable 0.9.3 and later sources, including 0.9.4, 0.9.5 and 0.9.6, are
 supported; 0.9.3 prereleases are not. From 0.9.4–0.9.6, upgrade with
-`zylos upgrade --self --version 1.0.0`. An already current installation does not
-download or retry an upgrade.
+`zylos upgrade --self --version 1.0.0`.
+
+The installed updater runs its preflight before the target release is
+installed, so an older updater applies its own rules rather than the new
+release's: it may reject additional user tables or columns that the target
+release would accept. Retain complete backups and extension data while handling
+such a rejection.
+
+### Standalone Dashboard
+
+Zylos 1.0 includes Dashboard in Core, so an installation that still has the
+standalone `dashboard` component must uninstall it before upgrading from 0.9.x
+to 1.0 or later. Its data is
+retained and taken over by the Dashboard in Core.
+
+1. Check `zylos --version` and `zylos list`. Only an installed `dashboard`
+   component matters; retained Dashboard data without the installed component
+   does not block the upgrade.
+2. Explain to the user that Zylos 1.0 includes Dashboard and the standalone
+   component must be uninstalled first, keeping its data.
+3. Follow the component uninstall confirmation workflow, then run
+   `zylos uninstall dashboard --yes`. Do not add `--purge`, and in a chat
+   channel use `uninstall dashboard confirm`, not `purge`: purging deletes the
+   data the Core Dashboard takes over.
+4. Continue the requested Core upgrade.
+
+Do not rely on an older CLI's `--check` to report this prerequisite. If the
+standalone component is still installed, `zylos upgrade --self --yes` stops
+before changing the installed package or data with `DASHBOARD_STILL_INSTALLED`
+("Uninstall standalone Dashboard before upgrading."). Its `next` is "Run zylos
+uninstall dashboard --yes while retaining its data before retrying the upgrade."
+Uninstall the component as in steps 2–3, then rerun the same upgrade command.
 
 ## Terminal and JSON output
 
@@ -43,6 +80,20 @@ on isolated copies when needed, after the existing managed-service stop and
 before snapshots and installation. A rehearsal failure uses pre-install recovery
 to restore only services that were running before the attempt. Additional user tables and columns are supported;
 schema collisions and undeclared changes fail the rehearsal.
+
+A passed rehearsal is only an early warning. While services remain stopped, the
+updater takes and verifies the authoritative snapshots and reruns the full
+checks and migrations against the actual databases. Each database's migration
+chain is atomic; if a later database fails, protected recovery restores all
+three databases from the verified snapshots and compensates protected code. The
+downloaded target must include rehearsal code, so a `--branch` target that
+points at an older release fails rehearsal after the service stop, and
+pre-install recovery restores the original service state. Rehearsal copies live
+under the private `.backup/db/.rehearsal` directory (mode 0700), which a normal
+exit or a worker timeout removes. The next upgrade removes that directory and
+legacy `.rehearsal-*` copies after stopping services and before rehearsal; a
+symlink, non-directory or wrong-owner entry blocks that cleanup. Formal snapshot
+groups are unaffected.
 
 Every attempt creates a private transaction under
 `.backup/self-upgrade/<transactionId>/`, freezes recovery material, saves the
@@ -109,6 +160,13 @@ Installers have individual timeouts, with no whole-command deadline. Results
 report failed items, warnings, Dashboard readiness and session restart status.
 Successful installation can still report degraded Dashboard readiness or require
 a manual session restart.
+
+## Session restart
+
+A protected Core upgrade submits its own `restart_all` request to the session
+supervisor in every session mode; agents must not submit another. An empty
+group-run snapshot completes with `done_empty`. The router handles sessions on
+a 0.x baseline separately.
 
 ## Status and interrupted recovery
 

@@ -214,7 +214,7 @@ Skill creation involves these steps:
 
 1. Understand the skill with concrete examples
 2. Plan reusable skill contents (scripts, references, assets)
-3. Initialize the skill (run init_skill.py)
+3. Initialize the skill (run `init-skill.js`)
 4. Edit the skill (implement resources and write SKILL.md)
 5. Iterate based on real usage
 
@@ -272,14 +272,10 @@ When creating a new skill from scratch, always run the `init-skill.js` script. I
 Usage:
 
 ```bash
-node scripts/init-skill.js <skill-name>
+node ~/zylos/.claude/skills/create-skill/scripts/init-skill.js <skill-name>
 ```
 
-Default output path: `~/zylos/.claude/skills/`. Override with `--path`:
-
-```bash
-node scripts/init-skill.js <skill-name> --path ~/.claude/skills
-```
+The default output path is `~/zylos/.claude/skills/`, the required location above. `--path <directory>` overrides it; use it only when the user explicitly asks for another location.
 
 The script:
 
@@ -290,7 +286,7 @@ The script:
 
 After initialization, customize or remove the generated SKILL.md and example files as needed.
 
-To validate a skill: `node scripts/validate.js <skill-directory>`
+To validate a skill: `node ~/zylos/.claude/skills/create-skill/scripts/validate.js <skill-directory>`
 
 ### Step 4: Edit the Skill
 
@@ -332,7 +328,7 @@ Write the YAML frontmatter with `name` and `description`:
       Use when reviewing technical solution documents. Applies the standard:
       one top-level solution document plus module-level implementation docs.
     ```
-  - Always run `node scripts/validate.js <skill-directory>` after creating or editing SKILL.md.
+  - Always run `node ~/zylos/.claude/skills/create-skill/scripts/validate.js <skill-directory>` after creating or editing SKILL.md.
 
 Additional optional frontmatter fields for advanced control:
 

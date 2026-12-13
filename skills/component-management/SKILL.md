@@ -149,10 +149,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 
 **CRITICAL: "add \<name\>" and "upgrade \<name\>" MUST ONLY run --check. NEVER execute install/upgrade without the word "confirm" in the user's message.**
 
-**CRITICAL: confirm flow now always re-downloads (no temp-dir reuse):**
-- `--check` is for preview/analysis only; any temporary download from check is cleaned up after the check completes.
-- `upgrade <name> confirm` and `upgrade zylos confirm` always download a fresh package.
-- Do not pass `--temp-dir`; it is no longer supported and the CLI will fail fast.
+`--check` is for preview and analysis only. `upgrade <name> confirm` and `upgrade zylos confirm` always download a fresh package. Do not pass `--temp-dir`; the CLI rejects it.
 
 | User says | CLI command |
 |-----------|------------|

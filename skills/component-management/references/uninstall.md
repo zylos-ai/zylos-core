@@ -18,7 +18,7 @@ Choose an option:
 
 ### Step 2: Execute Uninstall
 
-The CLI automatically runs `pre-uninstall` hooks declared in SKILL.md before stopping services and removing files. Components use this hook to clean up runtime resources (PM2 processes, PID files, connections).
+The CLI automatically runs `pre-uninstall` hooks declared in SKILL.md before stopping services and removing files; do not run them yourself.
 
 If the hook fails, the CLI warns and continues with the uninstall.
 
@@ -52,5 +52,5 @@ Run `zylos uninstall lark --check --json`. The JSON output includes component in
 User: `uninstall lark confirm` (keep data) or `uninstall lark purge` (delete all)
 
 1. Run `zylos uninstall lark confirm --json` or `zylos uninstall lark purge --json` (CLI handles pre-uninstall hooks automatically)
-3. Clean component's environment variables from .env
-4. Reply with result
+2. Clean component's environment variables from .env
+3. Reply with result
