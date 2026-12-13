@@ -8,18 +8,24 @@ export const OWNER_NOTICE_SEND_UNKNOWN = 'OWNER_NOTICE_SEND_UNKNOWN';
 export function sendOwnerAlert(target, message, { env = process.env, signal, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
+    let timedOut = false;
     const child = execFile(process.execPath, [sendScript, target.channel, target.endpoint], {
-      env: systemSendEnvironment(env, { notice: true }), signal, timeout, maxBuffer: 1024 * 1024,
+      env: systemSendEnvironment(env, { notice: true }), signal, maxBuffer: 1024 * 1024,
     }, error => {
-      if (!error) return resolve(true);
-      // execFile marks its own timeout kill. Other termination errors retain their original code.
-      if (error.killed && error.signal === 'SIGTERM' && error.code === null) {
+      clearTimeout(deadline);
+      if (timedOut) {
         return reject(Object.assign(new Error('Owner notice timed out', { cause: error }), {
           code: OWNER_NOTICE_SEND_UNKNOWN,
         }));
       }
-      reject(error);
+      if (error) reject(error);
+      else resolve(true);
     });
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeout);
+    child.once('exit', () => clearTimeout(deadline));
     // A child closing stdin can race with its exit or timeout. Let execFile report the outcome.
     child.stdin.on('error', error => {
       if (error.code !== 'EPIPE') reject(error);

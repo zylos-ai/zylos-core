@@ -25,35 +25,30 @@ function fixture(t) {
   }
   const capture = path.join(root, 'capture');
   const preload = path.join(root, 'capture.mjs');
-  const fakeSend = path.join(root, 'fake-send.mjs');
-  fs.writeFileSync(fakeSend, `
-    import fs from 'node:fs';
-    import { text } from 'node:stream/consumers';
-    const [channel, endpoint] = process.argv.slice(2);
-    const message = await text(process.stdin);
-    fs.appendFileSync(process.env.CAPTURE, JSON.stringify([[channel, endpoint], message]) + '\\n');
-    if (channel === 'test-channel') {
-      if (process.env.SEND_MODE === 'timeout') setInterval(() => {}, 1000);
-      else process.exitCode = 1;
-    } else if (process.env.SEND_MODE === 'fail-all') process.exitCode = 1;
-  `);
+  const fakeSend = fileURLToPath(new URL('./fixtures/owner-notice-send.mjs', import.meta.url));
   fs.writeFileSync(preload, `
     import cp from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
     import { Writable } from 'node:stream';
     import fs from 'node:fs';
     const execFile = cp.execFile;
+    const setTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, ms, ...args) => setTimeout(callback,
+      process.env.SEND_MODE && [15000, 30000].includes(ms) ? Number(process.env.SEND_TIMEOUT_MS) : ms,
+      ...args);
     cp.execFile = (node, args, options, done) => process.env.SEND_MODE
       ? execFile(node, [process.env.FAKE_SEND, ...args.slice(1)], {
-          ...options, timeout: Number(process.env.SEND_TIMEOUT_MS),
+          ...options,
+          ...(options.timeout && { timeout: Number(process.env.SEND_TIMEOUT_MS) }),
         }, done)
       : ({
-      stdin: new Writable({ write(chunk, encoding, cb) {
-        fs.appendFileSync(process.env.CAPTURE, JSON.stringify([args.slice(1), chunk.toString()]) + '\\n');
-        cb();
-        done(process.env.FAIL ? new Error('failed') : null);
-      } }),
-    });
+          once() {},
+          stdin: new Writable({ write(chunk, encoding, cb) {
+            fs.appendFileSync(process.env.CAPTURE, JSON.stringify([args.slice(1), chunk.toString()]) + '\\n');
+            cb();
+            done(process.env.FAIL ? new Error('failed') : null);
+          } }),
+        });
     syncBuiltinESMExports();
   `);
   assert.ok(fs.existsSync(path.join(root, scripts, 'c4-client.mjs')));
@@ -115,6 +110,7 @@ test('host identifies undeclared components even with a broken profile and repor
 for (const side of ['host', 'sandbox']) {
   for (const [mode, expected, destinations] of [
     ['timeout', 'OWNER_NOTICE_SEND_UNKNOWN', [['test-channel', 'owner']]],
+    ['handled-timeout', 'OWNER_NOTICE_SEND_UNKNOWN', [['test-channel', 'owner']]],
     ['fail', '', [['test-channel', 'owner'], ['dashboard', 'origin']]],
     ['fail-all', 'OWNER_NOTICE_SEND_FAILED', [['test-channel', 'owner'], ['dashboard', 'origin']]],
   ]) {
