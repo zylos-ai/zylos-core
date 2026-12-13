@@ -16,11 +16,12 @@ function stages(source) {
   return result;
 }
 
-test('the product stage uses a pinned Node.js slim base and no compiler', () => {
+test('the product stage uses a pinned Node.js slim base without a compiler or bubblewrap', () => {
   const [product] = stages(dockerfile);
   assert.equal(product.name, 'product');
   assert.match(product.base, /^node:\d+\.\d+\.\d+-slim$/);
   assert.doesNotMatch(product.body.join('\n'), /\b(?:gcc|g\+\+|clang|libc6-dev|build-essential)\b/);
+  assert.doesNotMatch(product.body.join('\n'), /\b(?:bubblewrap|bwrap)\b/);
 });
 
 test('the product stage upgrades glibc from the archive without pinning it', () => {
@@ -31,13 +32,13 @@ test('the product stage upgrades glibc from the archive without pinning it', () 
   assert.doesNotMatch(upgrade, /\blibc(?:6|-bin)=/, 'glibc must not be pinned to a version');
 });
 
-test('the dev stage is the product stage plus a C compiler', () => {
+test('the dev stage is the product stage plus a C compiler and bubblewrap', () => {
   const dev = stages(dockerfile).find(stage => stage.name === 'dev');
   assert.ok(dev, 'Dockerfile must define a dev stage');
   assert.equal(dev.base, 'product');
   const install = dev.body.find(line => line.startsWith('RUN apt-get'));
   assert.ok(install, 'dev stage must install packages with apt-get');
-  for (const name of ['gcc', 'libc6-dev']) assert.match(install, new RegExp(`\\s${name}\\s`));
+  for (const name of ['bubblewrap', 'gcc', 'libc6-dev']) assert.match(install, new RegExp(`\\s${name}\\s`));
   assert.equal(dev.body.at(-1), 'USER zylos', 'dev stage must drop back to the zylos user');
 });
 
