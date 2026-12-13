@@ -2,7 +2,7 @@
 
 ## Smart Merge
 
-Upgrades use **smart merge** — a three-way merge strategy that replaces the old preserve-or-overwrite approach. Every file gets a definitive outcome:
+Upgrades use **smart merge**, a three-way merge strategy. Every file gets a definitive outcome:
 
 | Outcome | Condition | Action |
 |---------|-----------|--------|
@@ -29,12 +29,9 @@ After upgrade, if `mergeConflicts` is non-empty, Claude should:
 3. Re-apply the local changes intelligently using Edit tool
 4. Verify the result (syntax check, import check if applicable)
 
-This is where AI merge adds real value — Claude has full context, tools, and can verify.
-
 ### Merge Review (CLI Mode)
 
-In CLI mode (`zylos upgrade`), conflicts are reported with backup paths. The user is prompted:
-> "X files had local modifications that conflicted with the upgrade. Backups saved to /path/to/backup. Start a Claude session and run merge-review to re-apply your changes."
+In CLI mode (`zylos upgrade`), the merge step reports how many files conflicted; the JSON `mergeConflicts` and the C4 `reply` list each conflict file with its backup path. There is no separate merge-review command: when a user asks to re-apply those local changes, follow the conversation-mode steps above.
 
 ## Session Mode — Component Upgrade
 
@@ -86,13 +83,11 @@ The JSON output includes:
 
 ### Step 4: Verify Hooks and Service
 
-After stopping the service in step 1 and before taking the code snapshot in step 2, the CLI runs the installed version's `lifecycle.hooks.pre-upgrade` script, if declared. It is still reported as step 0 (`pre_upgrade_hook`). If PM2 reports the service is still online after a failed stop, step 1 fails and the hook does not run. If the script is missing, escapes the skill directory, cannot start, or exits non-zero, the upgrade aborts with `failedStep: 0`. The CLI attempts to restart any service it stopped and has not begun backing up or replacing the installed files. A broken declaration blocks future upgrades until the script or declaration in the installed SKILL.md is fixed.
+Before it backs up or replaces any files, the CLI runs the installed version's `lifecycle.hooks.pre-upgrade` script, if declared, reported as step 0 (`pre_upgrade_hook`). If the script is missing, escapes the skill directory, cannot start, or exits non-zero, the upgrade aborts with `failedStep: 0` and the CLI attempts to restart any service it stopped. A broken declaration blocks future upgrades until the script or declaration in the installed SKILL.md is fixed.
 
-When an upgrade fails after the code snapshot has been created, the CLI restores the old files and dependencies before running the old version's `lifecycle.hooks.rollback` script, if declared. The service stays stopped during the hook. If the upgrade attempted to start the new service, the CLI stops it first. If that stop fails, the CLI checks PM2 and proceeds with the hook only if the service is absent or no longer online. A failed restore, an unconfirmed stop, or a missing, invalid, or failing hook is recorded as a failed `rollback_hook` result, and the CLI leaves service restart to the operator. Because the old version's data may not have been restored, the CLI then keeps the service stopped across a PM2 restart: it stops the service again, runs `pm2 save` once so PM2's saved startup list `dump.pm2` records it as stopped, and reads `dump.pm2` back. When `dump.pm2` holds no other service (for example, the failed start removed the only PM2 service), it runs `pm2 save --force` instead, because plain `pm2 save` skips an empty process list and would leave the old entry in place. `pm2 save` first copies the previous list to `dump.pm2.bak`, which `pm2 resurrect` reads only when `dump.pm2` is unreadable; that fallback may still start the old version. This is reported as a `keep_service_stopped` result; if it fails, the CLI output and the C4 reply show its error, and the saved startup list may still start the old version on the next `pm2 resurrect`. To recover by hand, fix the data first, or stop the service (or remove it with `pm2 delete`), check that `pm2 list` shows every other service you want to keep, then run `pm2 save --force`. After a successful hook, the CLI restarts a service that was running before the upgrade, recreating it from the restored `ecosystem.config.cjs` the same way step 8 does, and runs `pm2 save`.
+When an upgrade fails after the code snapshot has been created, the CLI restores the old files and dependencies, then runs the old version's `lifecycle.hooks.rollback` script, if declared. A failed restore, an unconfirmed service stop, or a missing, invalid, or failing hook is reported as a failed `rollback_hook` result, and the CLI leaves service restart to the operator. In that case it also tries to keep the service stopped across a PM2 restart, reported as `keep_service_stopped`; if that fails, the CLI output and the C4 reply show its error, and the next `pm2 resurrect` may still start the old version. To recover by hand, fix the data first, or stop the service (or remove it with `pm2 delete`), check that `pm2 list` shows every other service you want to keep, then run `pm2 save --force`. After a successful hook, the CLI restarts a service that was running before the upgrade.
 
-The hooks receive no additional arguments or environment variables. Components decide which data to back up, how to back it up, and how to restore it. The rollback hook first takes effect when upgrading **from** a version that declares it.
-
-The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online or errored before the upgrade; a stopped service stays stopped) automatically. When the component has an `ecosystem.config.cjs`, step 8 (`start_service`) removes the PM2 process with `pm2 delete` and starts it again from that file, so a changed `script`, `cwd` or `args` takes effect; if PM2 then lists no process with the service name (for example, the file does not define it), the step fails and the upgrade rolls back. Without that file, it runs `pm2 restart`. The CLI runs `pm2 save` only after the new baseline is committed. If that save fails, the upgrade still succeeds and the result has a `warnings` entry, which the CLI output and the C4 reply show: run `pm2 save` so a PM2 restart starts the upgraded service rather than the previous definition.
+The CLI executes the post-upgrade hook (if declared) and restarts the service (if it was online or errored before the upgrade; a stopped service stays stopped) automatically. If `pm2 save` fails after the new version is committed, the upgrade still succeeds and the result has a `warnings` entry, which the CLI output and the C4 reply show: run `pm2 save` so a PM2 restart starts the upgraded service rather than the previous definition.
 
 Check the step results in the JSON output:
 
@@ -106,87 +101,47 @@ Check the step results in the JSON output:
 
 ### Standalone Dashboard prerequisite
 
-Before helping a user upgrade from 0.9.x to 1.0, check `zylos --version` and
-`zylos list`. If the standalone `dashboard` component is installed, explain that
-Zylos 1.0 includes Dashboard and it must first be uninstalled with
-`zylos uninstall dashboard --yes`. This keeps its data; do not add `--purge`.
-Follow the component uninstall confirmation workflow before executing it, then
-continue the requested Core upgrade. Retained Dashboard data alone is not an
-installed standalone component.
+Before helping a user upgrade from 0.9.x to 1.0 or later, check `zylos --version`
+and `zylos list`. Zylos 1.0 includes Dashboard, so an installed standalone
+`dashboard` component must first be uninstalled, keeping its data
+(`zylos uninstall dashboard --yes`, never `--purge`), after the usual uninstall
+confirmation; then continue the Core upgrade. Retained Dashboard data alone is not
+an installed component. An older CLI's `--check` may not report this; if
+`zylos upgrade --self --yes` stops with `DASHBOARD_STILL_INSTALLED`, nothing was
+changed: uninstall it the same way and retry. Full steps:
+[Standalone Dashboard](https://github.com/zylos-ai/zylos-core/blob/main/docs/self-upgrade-recovery.md#standalone-dashboard).
 
-Do not rely on an older CLI's `--check` to report this prerequisite. If the
-standalone component is still installed, `zylos upgrade --self --yes` stops before
-changing the installed package or data with `DASHBOARD_STILL_INSTALLED`:
-"Uninstall standalone Dashboard before upgrading." Its `next` is
-"Run zylos uninstall dashboard --yes while retaining its data before retrying the upgrade."
+### Older source versions
+
+When the instance being upgraded runs Core older than stable 0.9.3 (including
+0.9.3 prereleases), first run `zylos upgrade --self --branch release/0.9.3`,
+confirm `zylos --version` shows 0.9.3, then rerun the original upgrade command.
+Stable 0.9.3 and later are supported sources. If the older updater rejects extra
+tables or columns, keep complete backups and extension data while resolving it.
+Details:
+[Upgrading from 0.9.x](https://github.com/zylos-ai/zylos-core/blob/main/docs/self-upgrade-recovery.md#upgrading-from-09x).
 
 ### Core database schema extensions
 
-Self-upgrade first reads the schema versions of the C4,
-scheduler, and owner-managed Dashboard databases. If all applicable versions match the target
-release, it skips database preflight, rehearsal copies, migrations,
-and upgrade structure/integrity checks. It still stops services, then creates
-and verifies a format 3 snapshot of C4, scheduler and Dashboard before installation
-(a missing Dashboard database has a missing entry). Formats 1 and 2 remain readable
-with their historical Web Console entries. Protected mode retains code recovery;
-on same-version failure it leaves the live databases in place and retains the
-verified snapshots for manual database recovery. Backup-only mode requires
-manual recovery.
-If any database is older or missing, the full database path below applies. A
-version newer than the target is rejected before service stop.
-
-On the migration path, the upgrade accepts and reports additional tables and
-columns, copies them into the verified database snapshots, and preserves them
-through declared migration steps starting at schema version 1→2. The released
-legacy 0→1 step has no per-step change checks; its result must satisfy the v1
-required schema. There is no schema-extension opt-in flag.
+The upgrade accepts and preserves tables and columns that users added to the
+C4, scheduler and Dashboard databases; there is no schema-extension opt-in flag.
 Show the user the reported database, table, and column names in the ordinary
 upgrade review. If a planned new core name is occupied, or a declared table
 deletion would remove user-added structure, the upgrade is blocked until the
 operator resolves the conflict outside the upgrade. Unsupported schema versions,
 an incomplete migration chain, SQLite integrity failures, missing or invalid
-backups, and failed applicable per-step or final checks also block the upgrade.
-Declared steps also verify retained column type, `NOT NULL`, default,
-primary-key position, and generated/hidden metadata. Intentional core column
-definition changes must be declared with `alterColumns`. Upgrade preflight and
-rehearsal reject a user-added ordinary `NOT NULL` column without a usable
-default in a core table. Ordinary database open still succeeds; writes to that
-table may fail with SQLite's `NOT NULL constraint failed` error, naming the
-column. Repair by adding a usable default, allowing `NULL`, or moving the data
-to a separate table. These checks cover table and column names, retained
-column metadata, and row counts.
-They do not inspect indexes, triggers, or views, and a core table rebuild can
-lose user-created indexes or triggers. A same-count edit can change row meaning
-without being detected, so review dependent objects and relevant content.
+backups, and failed migration checks also block the upgrade.
 
-When migration is needed, protected self-upgrades rehearse
-the target migration chain on isolated SQLite backup copies after the existing
-service stop and before installation. A failed rehearsal restores services to
-their original state through pre-install recovery. A passed rehearsal is only an
-early warning check. While services remain stopped, the updater takes and
-verifies the authoritative snapshots and reruns the full
-checks and migrations against the actual databases. Each database's chain is
-atomic. If a later database fails, protected recovery restores all three from
-the verified snapshots and compensates protected code. Backup-only mode
-requires manual recovery. The downloaded target must include rehearsal code on
-this path or rehearsal fails after service stop and pre-install recovery restores
-the original service state; this applies to `--branch` targets that point at older
-releases. Rehearsal copies live under
-private `.backup/db/.rehearsal` (0700). Normal exit or worker timeout removes
-it. The next upgrade checks and removes that directory and legacy
-`.rehearsal-*` copies after stopping services and before rehearsal; a symlink,
-non-directory, or wrong-owner entry blocks cleanup. Formal snapshot groups are unaffected.
+Upgrade preflight and rehearsal reject a user-added ordinary `NOT NULL` column
+without a usable default in a core table. Ordinary database open still succeeds;
+writes to that table may fail with SQLite's `NOT NULL constraint failed` error,
+naming the column. Repair by adding a usable default, allowing `NULL`, or moving
+the data to a separate table.
 
-An installed older updater runs preflight before the target release is installed.
-It may reject extra tables or columns and cannot use the new release's rules.
-For supported source versions and recovery boundaries, see
-[Self-upgrade and recovery](https://github.com/zylos-ai/zylos-core/blob/main/docs/self-upgrade-recovery.md).
-Sources older than stable 0.9.3 first use
-`zylos upgrade --self --branch release/0.9.3` to reach the fixed 0.9.3 bridge,
-run `zylos --version` to verify Core 0.9.3, then rerun the original upgrade command.
-Stable 0.9.3 and later sources, including 0.9.4 and 0.9.5, are supported; 0.9.3
-prereleases are not. Retain complete backups and extension data when handling an
-old updater's rejection.
+The checks do not inspect indexes, triggers, or views (a core table rebuild can
+lose user-created ones) or detect a same-count edit that changes row meaning. If
+the user added such objects or relies on specific content, remind them to review
+it after the upgrade.
 
 ### Step 1: Check + Download to Temp
 
@@ -252,7 +207,7 @@ Deploy templates according to the decisions made in Step 2:
 ### Step 5: Review Conflicts + Completion
 
 1. **If `mergeConflicts` exists**: Review each conflict. Read backup and installed versions, re-apply local changes.
-2. Read the CLI's completion and restart result. Protected Core upgrade submits its own restart request; follow any reported recovery action without submitting another restart. The command submits `restart_all` in every mode. An empty group-run snapshot returns `done_empty`. The router handles 0.x baseline sessions separately.
+2. Read the CLI's completion and restart result. Protected Core upgrade submits its own restart request; follow any reported recovery action without submitting another restart.
 3. If `dashboard.state` is `degraded`, diagnose and repair Dashboard using `dashboard.errors` and `next`, then report what you fixed. A restore failure requires fixing its reported cause and restarting the service; other setup failures may require `zylos init` as directed by `next`. If `completion.dashboard` (and `dashboard.state`) is `stopped`, Dashboard was already stopped before the upgrade and remains stopped intentionally; no repair or `zylos init` is needed.
 4. Read `warnings` in the result JSON. After the upgrade completes, carry out every entry starting with `Agent action required:`, then report what you did and the result. Each `serviceWarnings` entry names a service that is not online after the upgrade (for example one that had exited on an older database): restart it with `pm2 restart <name>`, confirm it is online, and report it.
 
@@ -346,9 +301,11 @@ Reply with version change, change summary, and any action results.
 
 Same two-step pattern for upgrading zylos itself. **All information shown before confirmation.**
 
-For a 0.9.x → 1.0 upgrade, check and explain the
-[standalone Dashboard prerequisite](#standalone-dashboard-prerequisite) before
-requesting upgrade confirmation; an older CLI's `--check` may not mention it.
+Before requesting upgrade confirmation, check and explain the
+[standalone Dashboard prerequisite](#standalone-dashboard-prerequisite) (upgrades
+from 0.9.x to 1.0 or later) and [older source versions](#older-source-versions)
+(sources older than stable 0.9.3) when they apply; an older CLI's `--check` may not
+mention them.
 
 ### Step 1 — User requests
 
@@ -406,7 +363,5 @@ User: `upgrade zylos confirm`
    an incompatibility, resolve it before retrying; no schema-extension flag bypasses it.
 2. Deploy templates per user's decisions from Step 1 (new files: copy, changed: follow user choice, unchanged: skip)
 3. **If `mergeConflicts` in result**: Review and re-merge backed-up local changes
-4. Read the CLI completion and restart result; protected Core upgrade submits its own restart request. Follow its reported recovery action without submitting another restart. The command submits `restart_all` in every mode. An empty group-run snapshot returns `done_empty`. The router handles 0.x baseline sessions separately.
-5. If `dashboard.state` is `degraded`, diagnose and repair Dashboard using `dashboard.errors` and `next`, then report what you fixed. A restore failure requires fixing its reported cause and restarting the service; other setup failures may require `zylos init` as directed by `next`. If `completion.dashboard` (and `dashboard.state`) is `stopped`, Dashboard was already stopped before the upgrade and remains stopped intentionally; no repair or `zylos init` is needed.
-6. Read `warnings` in the result JSON. After the upgrade completes, carry out every entry starting with `Agent action required:`, then report what you did and the result. Each `serviceWarnings` entry names a service that is not online after the upgrade (for example one that had exited on an older database): restart it with `pm2 restart <name>`, confirm it is online, and report it.
-7. Reply with version change and change summary
+4. Check the completion result as in [Session Mode Step 5](#step-5-review-conflicts--completion) items 2–4: the restart result (do not submit another restart), `dashboard.state`, `warnings` and `serviceWarnings`.
+5. Reply with version change and change summary
