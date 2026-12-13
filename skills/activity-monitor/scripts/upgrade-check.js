@@ -227,7 +227,7 @@ async function notifyUpgrades(upgrades, {
 
 /**
  * One check of zylos-core and every component with a repository and version. The result file is written on every
- * run (see references/upgrade-check.md); only `notify` runs request upgrades and enqueue reminders.
+ * run (format: docs/upgrade-check-result.md); only `notify` runs request upgrades and enqueue reminders.
  */
 export async function main({
   run = execFileSync, latestTag = getLatestTag, componentsFile = COMPONENTS_JSON, resultFile = RESULT_FILE,

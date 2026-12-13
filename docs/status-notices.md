@@ -145,6 +145,45 @@ A missing file starts at `ok`. Unparseable JSON, unknown `v` or a mismatched
 `runtime` is renamed to `<runtime>.json.corrupt-<ms>`, with a warning, before
 starting at `ok`. The invalid source is retained for diagnosis.
 
+### Evidence retention
+
+Runtime health files keep group replay markers and notification outcomes for seven
+idle days, measured from the newer terminal hook or notification outcome. Running
+scenes, queued messages/continuations, Origin and every pending notification
+(including `sending`) are protected. Once a deleted group's run directory is gone,
+its terminal evidence can be removed at the next minute maintenance pass. Pending
+notifications remain until their normal terminal outcome, even after deletion.
+Old events from an idle-pruned group exceed the five-minute health-event validity
+window, so replay cannot resend their first-failure notice. Fresh failures in a
+revived group follow the existing notice flow.
+
+The sole health writer caches the decoded file, invalidating it on inode, size,
+mtime or ctime changes. Reads return independent snapshots; every successful
+write still performs its original durable publication and immediately refreshes
+the cache. Cleanup publishes only when it removes entries, without changing v1.
+
+## Recovery probes
+
+The health engine uses the C4 control queue to verify runtime responsiveness
+during recovery. Healthy sessions do not receive periodic `primary` probes, and
+there is no heartbeat enable/interval setting. The internal maintenance timer
+still processes pending probe results and recovery scheduling.
+
+| Phase | Trigger | On success | On failure |
+|-------|---------|------------|------------|
+| `recovery` | Unavailable/recovering maintenance retry or user-message recovery | Return to `ok` | Apply existing rate-limit detection or recovery handling |
+| `post_restart` | Restart notification or process-running signal after its grace period | Return to `ok` | Apply existing recovery handling |
+| `down-check` | Legacy `down` state retry interval | Return to `ok` | Stay `down` and retry later |
+
+Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then
+60m). Rate-limit cooldown expiry only clears the wait; a later recovery trigger
+verifies responsiveness. Failed or expired pending probes still run their
+existing failure handling, including API-error fast scanning while waiting.
+
+Recovery and post-restart probes require end-to-end acknowledgement. The
+dispatcher retains confirmed-active busy auto-ack for other heartbeat phases;
+idle heartbeat auto-ack has been removed.
+
 ## Compatibility and reporting
 
 This change does not alter C4 schema version 1 or create health, delivery or

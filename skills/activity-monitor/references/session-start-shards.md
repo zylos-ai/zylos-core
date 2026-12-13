@@ -1,10 +1,8 @@
 # Session-start context for components
 
 Declare new session-start hooks in SKILL.md using the
-[component hook contract](../../../docs/component-hooks.md). Core still reads
-existing `shards.d` declarations as described below. The owner must approve
-each legacy emitter before it runs. The execution environment follows the
-component's sandbox profile.
+[component hook contract](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md). The execution
+environment follows the component's sandbox profile.
 
 Keep startup context fast and local:
 
@@ -21,11 +19,8 @@ Keep startup context fast and local:
 This reference applies to Zylos Core 1.0.0 and later, including the 1.0 prerelease
 line.
 Claude, Codex and Antigravity use the same five core shards: identity, custom,
-references, c4-conversations and onboarding. The onboarding shard always occupies
-position 5, with an empty body unless `.zylos/onboarding-pending` exists. Its body
-comes from the packaged `templates/onboarding.md`; no deployed instruction copy
-is needed. Context attachment order differs
-as described below.
+references, c4-conversations and onboarding, so the first component shard is
+position 6.
 A shard is startup context, not a place to perform network setup, authentication,
 package installation, or a large remote rules fetch.
 
@@ -48,32 +43,19 @@ c4:
 rejects traversal, symbolic links in the path, and entries under
 `node_modules`. The script reads a versioned SessionStart JSON packet from
 stdin and returns one JSON object with `version: 1` and a `text` string.
-See [Component hooks](../../../docs/component-hooks.md) for the full contract.
-
-Core still reads legacy declarations in
-`~/zylos/.zylos/shards.d/<name>.json` (or the equivalent beneath `ZYLOS_DIR`).
-
-```json
-{
-  "name": "example-rules",
-  "order": 10,
-  "emitter": "skills/example/emit-start-context.mjs",
-  "budget": { "maxChars": 10000, "maxTokens": 2200 }
-}
-```
+See [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md) for the full contract.
 
 | Field | Meaning |
 | --- | --- |
 | `name` | Unique, 1–32 characters, matching `[a-z0-9][a-z0-9_-]{0,31}`. Core names, `fg`, and `start-prompt` are reserved. |
 | `order` | Integer at least 10. Component shards sort by this number, then by name. It is an ordering key, not a wait in seconds or a chain position. |
-| `emitter` | Module path beneath the installation's `.claude` directory. Relative paths start there; absolute paths must also resolve there. `~` is not expanded in JSON paths. |
 | `budget` | Optional output limits; defaults are 10,000 characters and 2,200 estimated tokens. Choose positive integer values at or below both defaults. Larger values are clamped, not a way to increase the caps. This field controls output size, not time. |
 
-The legacy emitter module must export `emit(payload)` or a default function. It receives
-the normalized SessionStart context and returns text (or a promise of text). Null or
-undefined means an empty body. Return context rather than printing it yourself:
-Core adds the numbered header, applies the output budget, and writes stdout.
-Use stderr for diagnostics.
+Core still reads legacy declarations in `~/zylos/.zylos/shards.d/<name>.json`
+(or the equivalent beneath `ZYLOS_DIR`) from older components, and the owner
+must approve each legacy emitter before it runs. Do not use them for new
+shards. Their format is in
+[Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#legacy-shardsd-declarations).
 
 Place the emitter in the component's canonical skill source directory.
 Invalid declarations are skipped. A `SKILL.md` declaration wins over a legacy
@@ -176,18 +158,12 @@ shard change or synchronization succeeded.
 
 ## Understand the startup clock
 
-Claude runtime hooks can run in parallel and attach context in completion order.
-Codex attaches hook output in configuration order, with generated shard commands
-kept in chain order. Core also uses per-session completion flags on both runtimes
-to coordinate the shard chain. A flag is written when that shard's hook process
-exits, after its stdout has been written.
-
-For content shard **k** (1-based position), the predecessor wait lasts at most
-`(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
-`T_LINK` defaults to 1,000 ms; `ZYLOS_SHARD_T_LINK_MS` changes the link wait only,
-not the emitter budget. Numeric `order` values and gaps do not add wait slots.
-The current chain has five Core content shards, so the first component is
-position 6 and can wait 5 seconds if its predecessor is absent.
+Each content shard first waits a bounded time for the shard before it, then
+gets its own 5.5-second emitter budget. By default the first component shard
+can wait up to 5 seconds before its own budget starts if its predecessor is
+absent.
+Timing details are in
+[Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
 
 If the predecessor is not ready, the header reports the actual elapsed wait:
 
@@ -198,13 +174,9 @@ predecessor "onboarding" not ready after 5000ms, continued
 Core then continues without that predecessor. Waits are bounded, so a slow shard
 can be overtaken; do not rely on ordering after a timeout.
 
-The `start-prompt` step waits for the chain tail's completion flag, for at most
-`content shard count × T_LINK`, then runs the normal startup-prompt action even
-if the flag never appeared. Its wait is concurrent with the content hooks, not
-an extra wait that starts after every emitter has finished. With one component,
-that tail wait is up to 5 seconds. A slow component can therefore delay prompt
-dispatch or still be missing when the prompt proceeds. Compact triggers skip
-this startup-prompt step.
+The startup prompt waits a bounded time for the last shard, so a slow
+component can delay prompt dispatch or still be missing when the prompt
+proceeds.
 
 ## A timeout stops waiting, not the loader
 
@@ -219,19 +191,10 @@ session-start shard "role-experiment" timed out: role-experiment timed out after
 
 The timeout races a promise; it does not abort a request, cancel a timer, or kill
 a subprocess. Referenced work left behind can keep the hook process alive, with
-its completion flag still absent. Synchronous blocking JavaScript can also
+its completion flag (which later shards wait for) still absent. Synchronous blocking JavaScript can also
 delay the timeout callback. A synchronously blocking emitter is not interrupted
 by this timeout; its returned value can win the race after the nominal budget.
 This is a fixed await budget, not CPU preemption.
-
-For example, after a missing-predecessor wait of about 4 seconds, an emitter
-that starts an 8-second timer can produce the timeout section around 9.5 seconds
-but exit and write its flag only around 12 seconds. Its eventual return value is
-discarded. These are illustrative timings, not exact scheduling guarantees.
-The CLI's 17-second backstop is cleared when the awaited shard function returns;
-it is **not** a promise that leftover work may run safely until 17 seconds or
-that the process will exit then. Runtime hook deadlines are another outer limit,
-not a component-controlled extension of the emitter budget.
 
 ## Read a local cache
 
@@ -246,11 +209,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export function emit() {
-  const root = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
-  const cache = path.join(root, 'components', 'example', 'startup-context.json');
-  const refresh = path.join(root, '.claude', 'skills', 'example', 'refresh-start-context.mjs');
-  const unavailable = `Rules cache is missing or stale. Run node ${JSON.stringify(refresh)} before using these rules.`;
+const root = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
+const cache = path.join(root, 'components', 'example', 'startup-context.json');
+const refresh = path.join(root, '.claude', 'skills', 'example', 'refresh-start-context.mjs');
+const unavailable = `Rules cache is missing or stale. Run node ${JSON.stringify(refresh)} before using these rules.`;
+
+function startupText() {
   try {
     const { updatedAt, text } = JSON.parse(fs.readFileSync(cache, 'utf8'));
     const age = Date.now() - updatedAt;
@@ -262,12 +226,16 @@ export function emit() {
     return unavailable;
   }
 }
+
+// Core sends the SessionStart packet on stdin; this example does not need its fields.
+fs.readFileSync(0, 'utf8');
+process.stdout.write(JSON.stringify({ version: 1, text: startupText() }));
 ```
 
 The example component must implement `refresh-start-context.mjs`; document its
 actual refresh command in the component's own instructions.
 Keep cache reads small and bounded. Do not fall back to fetching the remote
-source inside `emit`: a missing cache should be obvious context, not another
+source inside the emitter: a missing cache should be obvious context, not another
 slow startup attempt.
 
 Over-budget shard notices appear immediately after the numbered header, before

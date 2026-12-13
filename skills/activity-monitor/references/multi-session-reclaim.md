@@ -50,14 +50,7 @@ example `pm2 restart zylos-dashboard activity-monitor --update-env`.
 `zylos restart` alone is not enough: it restarts activity-monitor with the
 caller's environment but does not restart Dashboard.
 
-Both TTL and capacity eviction use the latest C4 message, runtime creation,
-same-run reclaim cancellation reset, or session activity (hooks/transcript).
-Missing or non-finite session activity is ignored. TTL waits for the configured
-interval after that latest activity.
-
-Each migrated session receives a single check bound to its current run before
-TTL reclaim. The control requires idle and has a 5-minute acknowledgement
-deadline. The one-line control
+Before TTL reclaim, the session receives a one-line control that
 names the idle reclaim check in
 [Reclaim and restart checks](session-checks.md), which holds what
 the session does during every reclaim and restart check. Only that idle check
@@ -69,24 +62,11 @@ a capacity check past its response deadline, or a pending restart.
 An accepted request cancels this reclaim or eviction preparation and resets the
 idle clock immediately. TTL and eviction ordering both use this reset; the group
 must become idle for the configured eviction minimum before it can be selected
-again. Consecutive request counts and reasons live only in memory; a supervisor
-restart loses them.
+again. Consecutive deferrals reaching the configured count send the owner one
+alert with the group and each reason, without forcing reclaim.
 
 A wake-up the check creates with scheduler `add` saves the session's own group
 (Origin saves none and runs in Origin).
-Reclaim begins once the check is terminal (acknowledged, timed out,
-superseded, failed or cancelled) and the same run is idle.
-
-Once the same run is preparing for TTL reclaim, its own preparation activity
-does not restart or cancel that preparation; a new C4 message still cancels it.
-Completed preparation stays pending until the same run is idle, without restarting TTL or sending further preparation controls.
-This behavior is unchanged when no deferral was requested. An accepted deferral
-cancels the current preparation; after the fresh idle interval, the next check
-starts a new preparation. Capacity eviction keeps its existing ordering by idle
-time. Consecutive deferrals reaching the configured count send the owner one
-alert with the group and each reason, without forcing reclaim. Dispatching a new
-incoming message to the group clears the count and permits another alert after
-another full sequence. Actual reclaim or a new run also clears the count.
 
 Codex does not automatically start a new turn when a background task finishes.
 After deferral resets the idle clock, the session returns at the next idle check
@@ -94,39 +74,12 @@ After deferral resets the idle clock, the session returns at the next idle check
 result, record it in the handoff or arrange for the task itself to send a
 completion message back.
 
-Subagent events with `agent_id` are tracked separately for the current run and
-session as `activeSubagents` and `lastSubagentActivityAt`. A started, unended
-child blocks TTL and capacity eviction while its last event is less than one
-hot TTL old; at the TTL boundary it stops blocking. Child events also advance
-the reclaim activity clock, including the eviction minimum idle interval.
-They never change the main agent's `state`, `idleSince`, `tools`, or
-`lastActivityAt`, so require-idle delivery still uses only main-agent state.
-Child hook `transcript_path` is not treated as proof of an independent child
-transcript; no additional child transcript scanner changes reclaim activity.
-During TTL preparation, child activity is masked just like the preparing
-session's own activity: completed preparation is retained until children stop
-being active and the main agent is idle, without further preparation controls.
-Its cutoff remains available through the fence's final child-activity recheck
-and is cleared when reclaim completes; ordinary recent child activity still
-resets eligibility even if the child stops between observations.
-Other reclaim reasons are unchanged. Codex facts use the same reader when
-supplied, but current Codex hook subscriptions lack SubagentStart/Stop, so
-complete native child lifecycle coverage is not available from that source.
+A running subagent blocks TTL reclaim and capacity eviction until its last
+event is one hot TTL old. Codex hooks do not report subagent start and stop, so
+a running Codex subagent may not block reclaim.
 
-Capacity eviction skips even idle sessions whose latest activity is less than
-`session_evict_min_idle_seconds` ago. At the boundary they become eligible for
-the existing LRU selection; if all are too recent, new groups wait in the queue.
-After a Claude/Codex main turn closes, the existing three-second quiet threshold
-still applies. AGY keeps its native statusLine and 500ms idle stability rule.
-
-A group waiting for a slot is one with queued inbound messages or a pending
-continuation that holds no slot. This includes an upgrade or unexpected-exit
-continuation whose 120-second held slot has expired, so a full pool evicts an
-idle group for it instead of leaving it waiting.
-
-`zylos group start --group <group>` starts a group without a message. The
-supervisor decides inside its serial lifecycle section: a group already running
-answers `already_running`; a free slot, a slot the group itself still holds, or
+`zylos group start --group <group>` starts a group without a message. A group
+already running answers `already_running`; a free slot, a slot the group itself still holds, or
 a full pool with an evictable group sets the group's pending continuation and
 answers `accepted`; a full pool with no evictable group answers `no_capacity`
 and sets nothing. The Router then starts the group like any other continuation,
@@ -139,32 +92,22 @@ to the current slot. A true `evictExempt` in the CLI output confirms the
 requested exemption was applied.
 
 A group started with `zylos group start --evict-exempt` is never selected to
-free a slot for another group. The mark is stored on the group's slot
-occupancy row. It survives rotation and other restarts that hand the held slot
-to the next run. Use `zylos group evict-exempt clear --group <full-group-name>`
+free a slot for another group. The mark survives rotation and other restarts
+that hand the held slot to the next run. Use `zylos group evict-exempt clear --group <full-group-name>`
 to clear the mark while the session keeps running. The group then becomes
 eligible for ordinary capacity eviction. The command returns `cleared`
 (exit 0) for a running group, including if the mark was already clear, or
 `not_running` (exit 6) when there is no running slot. Errors exit 1.
 
-The mark also ends when the row is deleted (TTL reclaim, eviction, release,
+The mark also ends when the group's slot is released (TTL reclaim, eviction, release,
 group deletion, or an expired held slot). TTL reclaim and memory-pressure
 reclaim still apply to exempt groups. When every running group is exempt,
 waiting groups stay queued with the usual capacity notice.
 
 Capacity eviction (a waiting group needs a slot) and memory-pressure reclaim
-first send the same pre-reclaim check to the selected group: bound to the
-current run, require-idle, with the ack suffix, but with a 60-second ack
-deadline. No fence is written while that check is pending
-or running. Once it is terminal, the group is evicted when the same run is
-still idle; when the deadline passes first, eviction continues without waiting
-for the answer. A new C4 message, a replaced run, or session or child activity
-after the deadline abandons that group's eviction, and candidates are selected
-again by the usual rules; the check's own activity up to its deadline is
-ignored. Each selected group gets one check, and while it waits it counts
-toward the slots being freed, so no further group is asked meanwhile. A
-delivered but unanswered check holds the fence as in-flight work until C4
-expires it at the same deadline.
+first send the same pre-reclaim check to the selected group, but with a
+60-second acknowledgement deadline. When the deadline passes first, eviction
+continues without waiting for the answer.
 
 An upgrade restart (`restart_all`) sends each running session listed in the
 request, Origin included, its own check control before that session's fence:
@@ -176,10 +119,6 @@ The check names any background work that will be interrupted so the next
 session can rerun or check it; it offers no deferral. The restart begins once
 the check is terminal or the deadline passes. New
 activity does not cancel it, since the upgrade must restart every listed run.
-Each run is asked once, including when a busy session cancels and the restart
-begins again, and sessions do not wait for each other's answers. A run that
-cannot be bound as a target gets no check, and missing reclaim dependencies
-stop the restart before any check is sent.
 
 Core upgrade, `upgrade-claude` and `restart-claude` use this supervisor request
 in every mode. An empty group-run snapshot completes with `done_empty`.

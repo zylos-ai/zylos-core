@@ -31,7 +31,75 @@ delivery setting and remains independent of hooks. Core ignores unknown
 script hooks with individual output budgets. Invalid entries are skipped and
 reported in session-start diagnostics. Each script uses the SessionStart wire
 format below. See the [shard reference](../skills/activity-monitor/references/session-start-shards.md)
-for validation, conflict resolution, and effective timing.
+for validation and conflict resolution, and
+[Session-start timing](#session-start-timing) below for effective timing.
+
+## Legacy `shards.d` declarations
+
+Components written for older Core versions may still declare a shard in
+`~/zylos/.zylos/shards.d/<name>.json` (or the equivalent beneath `ZYLOS_DIR`).
+Core still reads these files; new components declare shards in `SKILL.md`
+instead. A `SKILL.md` declaration wins over a legacy declaration with the same
+name.
+
+```json
+{
+  "name": "example-rules",
+  "order": 10,
+  "emitter": "skills/example/emit-start-context.mjs",
+  "budget": { "maxChars": 10000, "maxTokens": 2200 }
+}
+```
+
+`name`, `order` and `budget` follow the same rules as a `SKILL.md` shard.
+`emitter` is a module path beneath the installation's `.claude` directory.
+Relative paths start there; absolute paths must also resolve there. `~` is not
+expanded in JSON paths.
+
+The legacy emitter module exports `emit(payload)` or a default function. It
+receives the normalized SessionStart context and returns text (or a promise of
+text). Null or undefined means an empty body. It returns context rather than
+printing it: Core adds the numbered header, applies the output budget, and
+writes stdout. Diagnostics go to stderr. Approval and execution rules are
+described under [Script execution](#script-execution).
+
+## Session-start timing
+
+Claude, Codex and Antigravity share the same five core shards (identity,
+custom, references, c4-conversations and onboarding). The onboarding shard
+always occupies position 5, with an empty body unless
+`.zylos/onboarding-pending` exists; its body comes from the packaged
+`templates/onboarding.md`, so no deployed instruction copy is needed.
+
+Claude runtime hooks can run in parallel and attach context in completion
+order. Codex attaches hook output in configuration order, with generated shard
+commands kept in chain order. Core also uses per-session completion flags on
+both runtimes to coordinate the shard chain. A flag is written when that
+shard's hook process exits, after its stdout has been written.
+
+For content shard **k** (1-based position), the predecessor wait lasts at most
+`(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
+`T_LINK` defaults to 1,000 ms; `ZYLOS_SHARD_T_LINK_MS` changes the link wait
+only, not the emitter budget. Numeric `order` values and gaps do not add wait
+slots. The current chain has five Core content shards, so the first component
+is position 6 and can wait 5 seconds if its predecessor is absent.
+
+The `start-prompt` step waits for the chain tail's completion flag, for at most
+`content shard count × T_LINK`, then runs the normal startup-prompt action even
+if the flag never appeared. Its wait is concurrent with the content hooks, not
+an extra wait that starts after every emitter has finished. With one component,
+that tail wait is up to 5 seconds. Compact triggers skip this startup-prompt
+step.
+
+For example, after a missing-predecessor wait of about 4 seconds, an emitter
+that starts an 8-second timer can produce the timeout section around 9.5
+seconds but exit and write its flag only around 12 seconds. Its eventual return
+value is discarded. These are illustrative timings, not exact scheduling
+guarantees. The CLI's 17-second backstop is cleared when the awaited shard
+function returns; it is **not** a promise that leftover work may run safely
+until 17 seconds or that the process will exit then. Runtime hook deadlines are
+another outer limit, not a component-controlled extension of the emitter
+budget.
 
 ## Attachment capability
 
