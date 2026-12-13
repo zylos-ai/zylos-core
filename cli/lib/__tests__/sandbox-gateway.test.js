@@ -1190,19 +1190,18 @@ test('owner notices validate text and deliver to the current host-configured des
   const custom = { channel: 'test-channel', endpoint: 'private-recipient' };
   let alertTarget;
   let responses = [];
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
   const gateway = await startSandboxGateway({
     root, verify: async () => ({ status: 'live', runner: 'verified' }),
     runHostChild: t.mock.fn(() => { throw new Error('An owner notice must not run a host RPC worker'); }),
     hostRoutes: c4HostRoutes(root, {
-      notifyOwner: (message, { timeout }) => notifyOwner(message, {
+      notifyOwner: message => notifyOwner(message, {
         readConfig: () => ({ alert_target: alertTarget }),
+        reportUnknown: true,
         sendAlert: (target, text) => {
           calls.push({ target, text });
           const outcome = responses.shift();
           if (outcome === 'timeout') {
-            t.mock.timers.tick(timeout);
-            throw new Error('Unconfirmed delivery to ' + target.endpoint);
+            throw Object.assign(new Error('Unconfirmed delivery'), { code: 'OWNER_NOTICE_SEND_UNKNOWN' });
           }
           return outcome !== false;
         },
@@ -1216,13 +1215,12 @@ test('owner notices validate text and deliver to the current host-configured des
     method: 'POST', headers: { 'X-Zylos-Sandbox-Channel': 'other' }, chunks: [JSON.stringify(data)],
   });
   const notice = () => request({ text: '  quota exceeded  ' });
-  async function checkDelivery(targets, outcomes, expectedStatus = 200) {
+  async function checkDelivery(targets, outcomes, code) {
     calls.length = 0;
     responses = [...outcomes];
     const response = await notice();
-    assert.equal(response.status, expectedStatus);
-    assert.deepEqual(JSON.parse(response.body), expectedStatus === 200
-      ? { ok: true } : { code: 'OWNER_NOTICE_SEND_FAILED' });
+    assert.equal(response.status, code ? 502 : 200);
+    assert.deepEqual(JSON.parse(response.body), code ? { code } : { ok: true });
     assert.deepEqual(calls, targets.map(target => ({
       target, text: 'Component notice from test\nquota exceeded',
     })));
@@ -1235,13 +1233,11 @@ test('owner notices validate text and deliver to the current host-configured des
   alertTarget = 'test-channel:private-recipient';
   await checkDelivery([custom], [true]);
   await checkDelivery([custom, origin], [false, true]);
-  await checkDelivery([custom, origin], ['timeout', true]);
-  await checkDelivery([custom, origin], [false, false], 502);
-  const started = Date.now();
-  await checkDelivery([custom, origin], ['timeout', 'timeout'], 502);
-  assert.equal(Date.now() - started, 30000);
+  await checkDelivery([custom], ['timeout'], 'OWNER_NOTICE_SEND_UNKNOWN');
+  await checkDelivery([custom, origin], [false, false], 'OWNER_NOTICE_SEND_FAILED');
+  await checkDelivery([custom, origin], [false, 'timeout'], 'OWNER_NOTICE_SEND_UNKNOWN');
   alertTarget = 'dashboard:origin';
-  await checkDelivery([origin], [false], 502);
+  await checkDelivery([origin], [false], 'OWNER_NOTICE_SEND_FAILED');
 
   calls.length = 0;
   for (const payload of [{}, { text: 1 }, { text: '  \n' }, { text: 'has\0NUL' },

@@ -17,7 +17,8 @@ export async function runOwnerNotice(send) {
       }
     }
   } catch (cause) {
-    error = cause?.code === 'COMPONENT_IDENTITY_INVALID' ? cause.code : 'OWNER_NOTICE_SEND_FAILED';
+    error = ['COMPONENT_IDENTITY_INVALID', 'OWNER_NOTICE_SEND_UNKNOWN'].includes(cause?.code)
+      ? cause.code : 'OWNER_NOTICE_SEND_FAILED';
   }
   console.error(error);
   process.exitCode = 1;

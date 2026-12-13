@@ -1,10 +1,14 @@
 import { fileURLToPath } from 'node:url';
+import { readZylosConfigOrThrow } from '../config.js';
 import { rpcError } from './gateway-http.js';
 import { resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { componentNotice } from '../../../skills/comm-bridge/scripts/component-notice.js';
+import {
+  notifyOwner as notifyConfiguredOwner, OWNER_NOTICE_SEND_UNKNOWN, sendOwnerAlert,
+} from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
 // Sandboxed controls may ask for acknowledgment, with a deadline of at most one hour.
@@ -20,6 +24,15 @@ function requireArgs(data) {
 function command(root, action, component, input) {
   return { file: process.execPath, args: [worker, action, component], input: JSON.stringify(input),
     env: { ...systemSendEnvironment(), ZYLOS_DIR: root } };
+}
+
+export function sendComponentOwnerNotice(message, options) {
+  return notifyConfiguredOwner(message, {
+    readConfig: readZylosConfigOrThrow,
+    reportUnknown: true,
+    sendAlert: (target, text) => sendOwnerAlert(target, text, options),
+    log: () => console.error('Sandbox owner notice delivery attempt failed'),
+  });
 }
 
 export function c4HostRoutes(root, { controlTarget = resolveControlTarget, requestUpgrade, notifyOwner } = {}) {
@@ -94,9 +107,13 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
       }
       await admit({ source: 'ownerNotice', key: 'owner-notice' }, 'c4.owner-notice');
       return async ({ signal }) => {
-        if (!await notifyOwner(message, { signal, timeout: 15000 })) {
-          throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
+        try {
+          if (await notifyOwner(message, { signal, timeout: 15000 })) return;
+        } catch (error) {
+          if (error?.code !== OWNER_NOTICE_SEND_UNKNOWN) throw error;
+          throw rpcError(502, OWNER_NOTICE_SEND_UNKNOWN);
         }
+        throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
       };
     });
   }

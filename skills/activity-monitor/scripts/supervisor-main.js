@@ -1,8 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import * as defaultDb from '../../comm-bridge/scripts/c4-db.js';
 import { processFailureContinuation } from './failure-continuation.js';
 import { freezeFirstFailureNotice, drainFirstFailureNotices } from '../../comm-bridge/scripts/first-failure-notice.js';
@@ -23,7 +21,7 @@ import { PoolCapacity } from './pool-capacity.js';
 import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templates.js';
 import { createStatusNoticeSender } from '../../comm-bridge/scripts/c4-status-notice.js';
-import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
+import { sendOwnerAlert } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { PRE_RECLAIM_CHECK_PROMPT, ROTATION_PROMPT, UPGRADE_RESTART_CHECK_PROMPT } from './reclaim-prompts.js';
 const { prepareSocketDirectory, listenPrivate } = await loadCoreModule('private-socket.js');
 const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config.js');
@@ -85,11 +83,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     pendingNotices.add(pending);
     pending.finally(() => pendingNotices.delete(pending)).catch(log);
   };
-  const sendAlert=overrides.sendAlert ?? ((target,message)=>new Promise((resolve,reject)=>{
-    const child=execFile(process.execPath,[fileURLToPath(new URL('../../comm-bridge/scripts/c4-send.js',import.meta.url)),target.channel,target.endpoint],
-      {env:systemSendEnvironment(env,{notice:true}),timeout:30000,maxBuffer:1024*1024},error=>error?reject(error):resolve(true));
-    child.stdin.on('error',reject);child.stdin.end(message+'\n');
-  }));
+  const sendAlert=overrides.sendAlert ?? ((target,message)=>sendOwnerAlert(target,message,{env}));
   const guard=new SupervisorServerHealth({readAlertTarget:()=>parseServerAlertTarget(configuration?.alert_target),sendAlert,log});
   const capacityAlert=()=>{
     const options={context:'capacity',noticeCode:'memory_low'};
