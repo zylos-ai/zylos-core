@@ -215,6 +215,7 @@ export function createComponentUpgrades(root, {
   syncRuntimeHooks,
   notify = async () => {},
   notifyFailure,
+  notifySuccess,
   log = console.error,
   now = Date.now,
 } = {}) {
@@ -364,6 +365,11 @@ export function createComponentUpgrades(root, {
         job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks);
       }
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
+      if (job.phase === 'upgraded' && job.automatic && notifySuccess) {
+        const { name, current, latest } = job;
+        Promise.resolve().then(() => notifySuccess({ name, current, latest }))
+          .catch(() => log('Upgrade success notification failed for ' + name));
+      }
     } catch (error) {
       if (recovery?.rollback === 'succeeded' || recovery?.rollbackDetail === 'hook_failed') {
         job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks);
@@ -465,7 +471,7 @@ export function createComponentUpgrades(root, {
 
 export function componentUpgradeAdmin(upgrades) {
   function validOptions(options = {}) {
-    return Object.entries(options).every(([key, value]) => key === 'beta' ? typeof value === 'boolean' :
+    return Object.entries(options).every(([key, value]) => ['beta', 'automatic'].includes(key) ? typeof value === 'boolean' :
       ['branch', 'localPath', 'gitUrl'].includes(key) && typeof value === 'string' && value.length > 0 && !value.includes('\0'));
   }
 

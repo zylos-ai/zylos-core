@@ -1,7 +1,6 @@
-import { syncRuntimeHooks } from './sync-runtime-hooks.js';
-
-export async function syncSessionShards(zylosDir, sync = syncRuntimeHooks) {
+export async function syncSessionShards(zylosDir, sync) {
   try {
+    sync ??= (await import('./sync-runtime-hooks.js')).syncRuntimeHooks;
     const result = await sync({ zylosDir, log: () => {} });
     if (!result) throw new Error('runtime hook synchronization stopped');
     const failed = Object.values(result).find(entry => entry?.error);

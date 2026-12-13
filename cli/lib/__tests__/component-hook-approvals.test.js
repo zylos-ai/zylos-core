@@ -406,6 +406,36 @@ test('direct emitter edits invalidate sandbox approvals and inspection returns t
   assert.equal(inspection.digest, describeComponentHook(declaration).digest);
 });
 
+test('renewal preserves a different owner scope recorded after the snapshot', t => {
+  const f = fixture(t, { session_start_shards: [shard] });
+  setProfile(f, true);
+  const declaration = packagedDeclaration(f);
+  const { digest } = describeComponentHook(declaration);
+  approveComponentHook(f.root, declaration, digest, 'all');
+  const snapshot = snapshotComponentHookApprovals(f.root, 'example');
+  approveComponentHook(f.root, declaration, digest, ['example:changed']);
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// next release');
+  const report = renewComponentHookApprovals(f.root, 'example', snapshot);
+  assert.deepEqual(report.renewed, []);
+  assert.deepEqual(report.needApproval, ['session_start:template']);
+  const dir = path.join(f.root, 'sandbox/hook-approvals');
+  const file = path.join(dir, fs.readdirSync(dir)[0]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).scope, ['example:changed']);
+});
+
+test('same-name package and legacy shards retain independent approved scopes', t => {
+  const f = fixture(t, {});
+  const legacy = legacyDeclaration(f);
+  approveComponentHook(f.root, legacy, describeComponentHook(legacy).digest, ['origin']);
+  f.manifest({ session_start_shards: [{ ...shard, name: 'legacy' }] });
+  const packaged = packagedDeclaration(f, 'legacy');
+  approveComponentHook(f.root, packaged, describeComponentHook(packaged).digest, ['example:room']);
+  assert.equal(authorizeComponentHook(f.root, packaged, 'origin'), null);
+  f.manifest({});
+  assert.ok(authorizeComponentHook(f.root, legacy, 'origin'));
+  assert.equal(authorizeComponentHook(f.root, legacy, 'example:room'), null);
+});
+
 test('upgrading one shard declaration renews its unchanged siblings', async t => {
   const siblings = [shard, { ...shard, name: 'unchanged' }];
   const f = fixture(t, { session_start_shards: siblings });

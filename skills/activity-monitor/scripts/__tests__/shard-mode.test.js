@@ -167,6 +167,21 @@ describe('shard-registry chain', () => {
     assert.deepEqual(warnings, ['zeta: duplicate shard name "shared"', 'shared.json: duplicate shard name "shared"']);
   });
 
+  it('retains Core and legacy entries when the manifest reader cannot load', t => {
+    const zylosDir = makeTmpdir();
+    installShardFixture(zylosDir, 'example', [{ name: 'packaged', order: 11, entry: 'emitter.mjs' }]);
+    writeDeclaration(zylosDir, 'legacy.json', { name: 'legacy', order: 10, emitter: 'skills/example/emitter.mjs' });
+    const previous = process.env.ZYLOS_PACKAGE_ROOT;
+    process.env.ZYLOS_PACKAGE_ROOT = path.join(zylosDir, 'missing-core');
+    t.after(() => {
+      if (previous === undefined) delete process.env.ZYLOS_PACKAGE_ROOT;
+      else process.env.ZYLOS_PACKAGE_ROOT = previous;
+    });
+    const { chain, warnings } = buildChain({ zylosDir });
+    assert.deepEqual(chain.map(shard => shard.name), [...CORE_SHARDS.map(shard => shard.name), 'legacy', 'component-hooks']);
+    assert.match(warnings[0], /Cannot load manifest shards/);
+  });
+
 });
 
 describe('runSessionStartShard (content shards)', () => {

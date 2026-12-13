@@ -15,15 +15,17 @@ const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
 const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
 const failureNotifier = new URL('../upgrade-failure.js', import.meta.url).href;
+const successNotifier = new URL('../upgrade-success.js', import.meta.url).href;
 const download = new URL('../download.js', import.meta.url).href;
 
-async function runWorker(root, { revokeDuringDownload = false } = {}) {
+async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false } = {}) {
   const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
     import { cp, readFile, writeFile } from 'node:fs/promises';
     import { join } from 'node:path';
     import { registerSourceResolver } from ${JSON.stringify(download)};
     import { runHostUpgradeWorker } from ${JSON.stringify(worker)};
     import { notifyComponentUpgradeFailure } from ${JSON.stringify(failureNotifier)};
+    import { notifyComponentUpgradeSuccess } from ${JSON.stringify(successNotifier)};
     if (${revokeDuringDownload}) {
       registerSourceResolver('local-dir', {
         async acquire(source, destination) {
@@ -37,6 +39,19 @@ async function runWorker(root, { revokeDuringDownload = false } = {}) {
     }
     const notices = [];
     const result = await runHostUpgradeWorker('example', {
+      upgrade: ${upgrade ? 'async () => (' + JSON.stringify(upgrade) + ')' : 'undefined'},
+      notifySuccess: data => notifyComponentUpgradeSuccess(data, {
+        owner: async message => {
+          notices.push(['success owner', message]);
+          if (${failSuccessNotice}) throw new Error('owner delivery failed');
+          return true;
+        },
+        execute: async (command, args) => {
+          notices.push(['success agent', args]);
+          return { stdout: '{"action":"queued"}' };
+        },
+        log: message => notices.push(['log', message]),
+      }),
       notify: data => notifyComponentUpgradeFailure(data, {
         owner: async message => { notices.push(['owner', message]); return true; },
         execute: async (command, args) => {
@@ -293,5 +308,20 @@ test('the worker suppresses failure notices for contention and successful instal
   const upgraded = await runWorker(root);
   assert.equal(upgraded.result.success, true);
   assert.equal(upgraded.result.to, '1.1.0');
-  assert.deepEqual(upgraded.notices, []);
+  assert.deepEqual(upgraded.notices.map(([target]) => target), ['success owner', 'success agent']);
+  assert.match(upgraded.notices[0][1], /example.*1\.0\.0 → 1\.1\.0/);
+  assert.ok(upgraded.notices[1][1].includes('--no-reply'));
+  assert.match(upgraded.notices[1][1].at(-1), /The owner was notified/);
+  const upToDate = await runWorker(root);
+  assert.equal(upToDate.result.hasUpdate, false);
+  assert.deepEqual(upToDate.notices, []);
+});
+
+test('host upgrade success is retained if the owner notice fails', async t => {
+  const { root } = await upgradeFixture(t, '');
+  const upgrade = { success: true, action: 'upgrade', from: '1.0.0', to: '1.1.0' };
+  const { result, notices } = await runWorker(root, { upgrade, failSuccessNotice: true });
+  assert.deepEqual(result, upgrade);
+  assert.deepEqual(notices.map(([target]) => target), ['success owner', 'log', 'success agent']);
+  assert.match(notices[2][1].at(-1), /Tell the owner about this upgrade/);
 });

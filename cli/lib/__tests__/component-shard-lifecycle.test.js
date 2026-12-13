@@ -162,4 +162,11 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.deepEqual(fs.readdirSync(approvalsDir), []);
   assertCommands([]);
   assert.equal(syncCount, 4);
+
+  await addComponent([nextSource, '--json', '--yes'], undefined, { syncRuntimeHooks });
+  const installedFromJson = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(installedFromJson.success, true);
+  assert.equal(installedFromJson.sessionShardsSync.success, true);
+  assert.equal(syncCount, 5);
+  assertCommands(names);
 });

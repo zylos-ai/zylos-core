@@ -10,12 +10,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadCoreModule } from '../../comm-bridge/scripts/router/core-modules.js';
-import { DEFAULT_SHARD_BUDGET, normalizeShardBudget, validateShardNameAndOrder } from './shard-declaration.js';
+import { createRequire } from 'node:module';
+import { resolveCoreConfigModule } from '../../comm-bridge/scripts/core-config-loader.js';
+import { CORE_SHARD_NAMES, SIDE_EFFECT_NAMES, DEFAULT_SHARD_BUDGET, normalizeShardBudget, validateShardNameAndOrder } from './shard-declaration.js';
 
-export { DEFAULT_SHARD_BUDGET, COMPONENT_ORDER_MIN, MAX_SHARD_NAME_LENGTH } from './shard-declaration.js';
-const { readComponentShards } = await loadCoreModule('component-hook-declarations.js');
-const { loadComponents } = await loadCoreModule('components.js');
+export { DEFAULT_SHARD_BUDGET, COMPONENT_ORDER_MIN, MAX_SHARD_NAME_LENGTH, SIDE_EFFECT_NAMES } from './shard-declaration.js';
 
 /**
  * Per-shard output budget. Dual limit:
@@ -29,15 +28,9 @@ const { loadComponents } = await loadCoreModule('components.js');
  *   (~1.34 chars/token), so 1.3 keeps the estimate on the safe side of
  *   common CJK. Re-verify against the cap when codex-cli upgrades.
  */
-export const SIDE_EFFECT_NAMES = Object.freeze({
-  foreground: 'fg',
-  startPrompt: 'start-prompt',
-});
-const COMPONENT_HOOK_SHARD = 'component-hooks';
-
 export const CORE_SHARDS = Object.freeze([
   {
-    name: 'identity',
+    name: CORE_SHARD_NAMES.identity,
     order: 1,
     emit: async payload =>
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('identity', payload),
@@ -46,13 +39,13 @@ export const CORE_SHARDS = Object.freeze([
     // Deployment/user-provided standing directives — reads
     // ~/zylos/custom-hooks/session-start/*.md at every session start. Sits right
     // after identity so custom directives frame everything downstream.
-    name: 'custom',
+    name: CORE_SHARD_NAMES.custom,
     order: 2,
     emit: async () =>
       (await import('./emit-custom-inject.js')).emitCustomInject(),
   },
   {
-    name: 'references',
+    name: CORE_SHARD_NAMES.references,
     order: 3,
     emit: async payload =>
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('references', payload),
@@ -61,13 +54,13 @@ export const CORE_SHARDS = Object.freeze([
     // Passes the shard budget so the emitter packs whole messages
     // newest-first instead of ever falling back to the generic tail-trim +
     // spill (which would cut the newest messages of the chronological text).
-    name: 'c4-conversations',
+    name: CORE_SHARD_NAMES.conversations,
     order: 4,
     emit: async payload =>
       (await import('../../comm-bridge/scripts/c4-session-init.js')).emitC4Conversations(payload, DEFAULT_SHARD_BUDGET),
   },
   {
-    name: 'onboarding',
+    name: CORE_SHARD_NAMES.onboarding,
     order: 5,
     emit: async () => {
       if (!fs.existsSync(path.join(defaultZylosDir(), '.zylos', 'onboarding-pending'))) return '';
@@ -180,13 +173,24 @@ function loadLegacyShards(zylosDir, takenNames, includeDuplicates = false) {
   return { declarations, warnings };
 }
 
-export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } = {}) {
+function loadManifestShards(zylosDir) {
   const declarations = [];
   const warnings = [];
   const takenNames = new Set();
   const skillsDir = path.join(zylosDir, '.claude', 'skills');
-  const components = loadComponents(path.join(zylosDir, '.zylos', 'components.json'));
-  for (const component of Object.keys(components ?? {}).sort()) {
+  let components;
+  let readComponentShards;
+  try {
+    const registered = JSON.parse(fs.readFileSync(path.join(zylosDir, '.zylos', 'components.json'), 'utf8'));
+    components = Object.keys(registered ?? {}).sort();
+    if (!components.length) return { declarations, warnings, takenNames };
+    // The chain is synchronous and also runs from the installed skills copy.
+    ({ readComponentShards } = createRequire(resolveCoreConfigModule())('./component-hook-declarations.js'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') warnings.push(`Cannot load manifest shards: ${error.message}`);
+    return { declarations, warnings, takenNames };
+  }
+  for (const component of components) {
     try {
       const result = readComponentShards(component, skillsDir);
       warnings.push(...result.warnings);
@@ -202,6 +206,11 @@ export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } 
       warnings.push(`${component}: ${error.message}`);
     }
   }
+  return { declarations, warnings, takenNames };
+}
+
+export function loadComponentShardDeclarations({ zylosDir = defaultZylosDir() } = {}) {
+  const { declarations, warnings, takenNames } = loadManifestShards(zylosDir);
   const legacy = loadLegacyShards(zylosDir, takenNames);
   declarations.push(...legacy.declarations);
   warnings.push(...legacy.warnings);
@@ -243,7 +252,7 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       emit: payload => emitComponentShard(declaration, payload, zylosDir),
     })),
     {
-      name: COMPONENT_HOOK_SHARD,
+      name: CORE_SHARD_NAMES.hooks,
       budget: { ...DEFAULT_SHARD_BUDGET },
       source: 'component',
       emit: async payload =>

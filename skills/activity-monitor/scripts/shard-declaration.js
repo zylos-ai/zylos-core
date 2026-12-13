@@ -1,12 +1,18 @@
 export const DEFAULT_SHARD_BUDGET = Object.freeze({ maxChars: 10_000, maxTokens: 2_200 });
 export const COMPONENT_ORDER_MIN = 10;
 export const MAX_SHARD_NAME_LENGTH = 32;
+export const CORE_SHARD_NAMES = Object.freeze({
+  identity: 'identity',
+  custom: 'custom',
+  references: 'references',
+  conversations: 'c4-conversations',
+  onboarding: 'onboarding',
+  hooks: 'component-hooks',
+});
+export const SIDE_EFFECT_NAMES = Object.freeze({ foreground: 'fg', startPrompt: 'start-prompt' });
 
 const namePattern = new RegExp(`^[a-z0-9][a-z0-9_-]{0,${MAX_SHARD_NAME_LENGTH - 1}}$`);
-const reservedNames = new Set([
-  'identity', 'custom', 'references', 'c4-conversations', 'onboarding',
-  'fg', 'start-prompt', 'component-hooks',
-]);
+const reservedNames = new Set([...Object.values(CORE_SHARD_NAMES), ...Object.values(SIDE_EFFECT_NAMES)]);
 
 export function validateShardNameAndOrder(raw, takenNames) {
   const { name, order } = raw;
