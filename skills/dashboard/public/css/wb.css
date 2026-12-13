@@ -2328,6 +2328,7 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-denied-act { font-weight: var(--fw-strong); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
 .cs-denied-why { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-dim); font-size: var(--fs-small); line-height: var(--lh-caption); }
 .cs-denied-fixed { color: var(--c-danger-ink); }
+.cs-denied-unavailable { flex-basis: 100%; color: var(--c-danger-ink); }
 .cs-denied-side { flex: none; display: flex; align-items: center; gap: 10px; }
 .cs-denied-details { color: var(--text-dim); font-size: var(--fs-small); line-height: var(--lh-caption); }
 .cs-denied-details > summary { width: fit-content; cursor: pointer; }

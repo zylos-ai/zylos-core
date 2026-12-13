@@ -1845,7 +1845,7 @@
   "wb.cs.sbx.err.unknown_component": "这个组件没有安装。",
   "wb.cs.sbx.err.no_profile": "这个组件没有沙箱档案。",
   "wb.cs.sbx.err.not_grantable": "这个请求越过了沙箱的固定边界，不能放行。",
-  "wb.cs.sbx.err.hosted_target_unavailable": "该托管会话当前无法放行。",
+  "wb.cs.sbx.err.hosted_target_unavailable": "当前无法放行。会话可能已解除托管或删除。",
   "wb.cs.sbx.err.grant_unsupported": "这类请求不能在这里放行。",
   "wb.cs.sbx.err.denied_entry_not_found": "这条被拒请求已经不在列表里了。",
   "wb.cs.sbx.err.no_service": "这个组件没有可重启的服务。",

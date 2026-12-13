@@ -192,13 +192,17 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
 
   function deniedRow(entry) {
+    const name = componentOf(entry.source);
+    const rule = entry.grantable ? deniedGrant(entry, name) : null;
+    const unavailable = rule?.field === 'control.hostedTargets' && !entry.currentHost;
     const row = node('div', undefined, 'cs-denied-row'); row.dataset.denied = entry.id;
     const main = node('div', undefined, 'cs-denied-main');
     const top = node('div', undefined, 'cs-denied-top');
-    top.append(node('span', componentOf(entry.source), 'wb-tag'), node('span', actionText(entry), 'cs-denied-act'));
+    top.append(node('span', name, 'wb-tag'), node('span', actionText(entry), 'cs-denied-act'));
     const why = node('div', undefined, 'cs-denied-why');
     why.append(node('span', reasonText(entry)));
     if (!entry.grantable) why.append(node('span', t('wb.cs.sbx.denied.fixed'), 'cs-denied-fixed'));
+    if (unavailable) why.append(node('span', t('wb.cs.sbx.err.hosted_target_unavailable'), 'cs-denied-unavailable'));
     const details = node('details', undefined, 'cs-denied-details');
     details.append(node('summary', t('wb.cs.sbx.denied.details')), detailList('wb.cs.sbx.denied', [
       ['action', entry.action, 'wb-mono'],
@@ -213,10 +217,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (entry.grantable) {
       const side = node('div', undefined, 'cs-denied-side');
       const review = button(t('wb.cs.sbx.denied.review'));
-      const rule = deniedGrant(entry, componentOf(entry.source));
-      const unavailable = rule?.field === 'control.hostedTargets' && !entry.currentHost;
       review.disabled = !rule || unavailable;
-      if (review.disabled) review.title = t(unavailable ? 'wb.cs.sbx.err.hosted_target_unavailable' : 'wb.cs.sbx.denied.noRule');
+      if (!rule) review.title = t('wb.cs.sbx.denied.noRule');
       review.addEventListener('click', () => openGrant(entry));
       side.append(review);
       row.append(side);
