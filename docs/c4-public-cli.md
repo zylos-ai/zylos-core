@@ -70,11 +70,46 @@ again in the write transaction. A trailing legacy `--session-group NAME` is
 silently accepted and ignored; malformed placement remains `INVALID_ARGS`.
 Generated reply-via commands do not contain it. System notification callers clear
 both session variables before spawning C4. The guard also covers absorbed replies:
-relay the text and exact `--absorbed-reply R N` command to the responsible group,
-without reconstructing its private endpoint. Internal handoffs can create a new
+an external absorbed reply is checked against the current owning group, not the
+absorbed row's old group, and an internal absorbed route goes to the internal
+handler. When refused, relay the text and exact `--absorbed-reply R N` command
+to the responsible group, without reconstructing its private endpoint. Internal handoffs can create a new
 target group if its namespace belongs to an installed component.
 OpenMax's direct `comm.send` / `comm.ask` platform calls bypass C4 and are outside
 this check. Scheduler's query/persistence integration is delivered separately.
+
+### Native single mode
+
+In native single mode (`session_mode: "single"` in `config.json`) only Origin
+runs and it handles every address. Origin and senders without a session
+environment (no `ZYLOS_SESSION_GROUP`) read `session_mode` strictly on every
+send; a missing file or key keeps the multi rules above, and senders with any
+other group never read it. In native single mode no comparison is made and
+every outbound row, including system notices, is recorded under `origin`. The
+component is still queried: its answer only feeds the BeforeSend hook, and a
+failed query still refuses. If `config.json` cannot be read or holds an invalid
+mode, the send is not refused: it follows the multi rules and prints one
+`[C4] WARNING` line. The same applies to an internal message from Origin, which
+native single mode otherwise refuses with `INTERNAL_SINGLE_MODE`.
+
+After a switch back to multi, the Origin run that crossed the switch (or the
+first Origin run after it) may still answer the exact channel and endpoint of a
+message delivered to Origin in single mode; that reply is recorded under
+`origin`. This holds only while the latest completed switch targeted multi and
+no Origin run has ended since that switch completed. Any other address,
+including another message id in the same Dashboard conversation, follows the
+ownership check.
+
+### Service environment
+
+System notification callers and Core PM2 service startup paths clear both
+session variables from the invoking environment, including `zylos start`,
+init, ecosystem restarts, component registration and upgrade recovery. PM2
+`--update-env` merges values into each service's saved environment; omitting
+keys does not remove them from an already contaminated service record. Such
+records require `pm2 delete <name>` followed by a fresh start to clear the
+saved session identity. This is a per-service record limitation, not leakage
+from the PM2 daemon's own environment. No automatic record deletion is added.
 
 ## Database and query examples
 

@@ -1,14 +1,11 @@
 # Terminal delivery notifications
 
 Terminal delivery failures leave the original conversation `failed`; they do
-not replay it. Historical failed messages are not backfilled.
+not replay it.
 
-Launch errors, readiness timeouts, and errors before paste keep the message
-pending without consuming its retry budget or sending a terminal notice.
-An identity change or an unavailable initial tmux connection allows the next
-scheduled delivery attempt. Other pre-paste errors back off the conversation.
-Errors after paste starts and interrupted running rows can still exhaust
-their retry budget and become terminal.
+An error before the message is pasted into the session leaves it queued for
+another delivery attempt, so do not treat it as a terminal failure. Only an
+error after paste starts, or an interrupted delivery, can become terminal.
 
 ## Investigating an alert
 

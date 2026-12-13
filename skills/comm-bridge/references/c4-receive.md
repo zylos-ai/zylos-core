@@ -3,14 +3,6 @@
 Receives messages from external channels and queues them for delivery to Claude.
 
 Accepted work is written with `status='pending'`.
-Queue age alone does not change that status. Live delivery after
-`C4_PENDING_MAX_AGE_SECONDS` (default 1800) prepends the elapsed wait and the
-receipt time in the dispatcher time zone. The same rule applies to scheduled
-and inter-session messages. After a message with this note is submitted, the
-same session waits five seconds before receiving another item. On dispatcher
-restart, interrupted deliveries return to the queue if they have retry
-attempts remaining, regardless of their age.
-
 Rejected work is recorded with `status='failed'`; a status reply does not
 deliver that work to the runtime.
 
@@ -35,8 +27,6 @@ deliver that work to the runtime.
 | `--json` | Output structured JSON instead of plain text |
 | `--session-group <name>` | Component-local group name; validated before routing or database writes |
 | `--core-source scheduler` | Mark a scheduler-originated call; other values are rejected |
-
-`scripts/c4-receive-options.json`, next to the actual `c4-receive.js`, is the argument list used by the receiver itself. Its format is `{ "options": { "--channel": { "takesValue": true }, "--no-reply": { "takesValue": false } } }`; all accepted names, including aliases, are listed. `takesValue` specifies whether the next word is consumed as a value, even when it begins with `--`. A missing, unreadable or malformed manifest is an installation error: the receiver exits with `INTERNAL_ERROR` before queuing a message.
 
 Unknown options are ignored with an `Ignored unknown option: --name` notice on stderr; the next word is also skipped when it does not start with `--`, and option values are never included in the notice.
 
@@ -71,10 +61,6 @@ Unknown options are ignored with an `Ignored unknown option: --name` notice on s
     --channel lark --endpoint "chat_xxx topic_yyy" \
     --content '[Lark] user said: hello'
 ```
-
-## Message Storage
-
-Inbound content is stored in the conversations DB exactly as received. `c4-receive.js` does not append reply-routing text and does not replace large messages with attachment previews.
 
 ## Health Routing
 
@@ -118,9 +104,8 @@ Missing or unreadable target health evidence leaves work pending without inventi
 
 ## Authentication Rejection Lookup
 
-`node c4-db.js rejection --id <id> [--json]` reads historical
-`auth_rejected` rows and their retained entry-event logs. It returns the
-historical reason when present, or `expired_or_missing` when the log is absent.
+To look up why an inbound message was rejected, use
+[`c4-db.js rejection`](c4-db.md#rejection).
 
 ## Reply Protocol
 

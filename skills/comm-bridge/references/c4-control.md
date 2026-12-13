@@ -7,7 +7,7 @@ Control messages are stored in the `control_queue` table in `~/zylos/comm-bridge
 ## Usage
 
 ```bash
-~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js <enqueue|get|ack> [options]
+~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js <enqueue|get|ack|expire> [options]
 ```
 
 ## Subcommands
@@ -50,6 +50,10 @@ OK: enqueued control 42
 - **Acknowledgement deadline:** a targeted control that keeps the ack suffix must also pass `--ack-deadline`; otherwise it is rejected with `ACK_DEADLINE_REQUIRED`.
 - **Delivery is not guaranteed:** controls are delivered only to a running session. A control for a session group that is not running stays pending until that group next starts, and that start marks it `timeout` (`last_error=SESSION_ENDED`) without delivering it. Origin's own restarts keep its pending controls. Senders must not assume delivery: read the result with `get`, or treat the control as best effort.
 
+Content starting with `[KEYSTROKE]` sends a raw key to the session instead of
+text. It is reserved for Core's own hooks and services; do not enqueue it in
+normal work.
+
 A notice that should become part of the agent's conversation history (and so feed nightly memory dreaming) is not a control: send it as an ordinary message with [c4-receive](c4-receive.md). Memory dreaming reads conversations, so controls are excluded.
 
 ### get
@@ -88,6 +92,20 @@ If already in a final state:
 OK: control 42 already in final state (done)
 ```
 
+### expire
+
+Expire a control that is still `pending` or `running`, so it is not delivered
+or awaited any longer.
+
+```bash
+c4-control.js expire --id <control_id>
+```
+
+On success the control becomes `timeout` with `last_error` set to
+`MANUAL_EXPIRED`, and the updated record is printed as one line of JSON. A
+control that does not exist or is already in a final state fails with
+`CONTROL_NOT_ACTIVE`.
+
 ## In a Component Sandbox
 
 A sandboxed component sees a thin `c4-control.js` at the same path. It forwards enqueue requests to the host gateway, which queues notices at priority 3. As on the host, the caller decides whether the agent acknowledges the notice.
@@ -99,7 +117,7 @@ c4-control.js enqueue --content "<text>" --group <target> [--no-ack-suffix] [--a
 - `--group` is required. In native single-session mode, use `origin` or a group in the component's own namespace, even if the group has not been created. Both targets route to Origin. In multi-session mode, use an existing, unhosted group in the component's namespace.
 - To get a full group name, run `c4-db.js namespace ensure <component>` once, then `c4-db.js session-group <component> --session-group <local group>`. The registered namespace can differ from the component name. See [c4-db](c4-db.md#in-a-component-sandbox).
 - Acknowledgment follows the host rules: `--no-ack-suffix` queues a plain notice; otherwise the ack suffix is appended and `--ack-deadline` is required (`ACK_DEADLINE_REQUIRED` without it). Both may be given together.
-- `--ack-deadline` is limited to 1–3600 seconds in a sandbox; a notice that is still unacknowledged after an hour should expire rather than reach the agent late.
+- `--ack-deadline` is limited to 1–3600 seconds in a sandbox.
 - `--priority` is validated and ignored, so a component can pass the same argv on the host and in the sandbox.
 - `get`, `ack`, `expire` and every other enqueue option fail with `INVALID_ARGS` before any host request.
 - Output and exit codes follow the host CLI. The gateway does not report superseded controls, so the `superseded` line and `supersededCount` are absent.
@@ -116,13 +134,11 @@ Control queue priorities mirror the conversation queue, with an additional level
 | 2 | High | Important but not time-critical | — |
 | 3 | Normal | Routine periodic checks (default for most control messages) | System health alert |
 
-Lower number = higher priority. The dispatcher consumes control messages in `ORDER BY priority ASC, created_at ASC`.
-
-**Note:** Conversation queue uses priorities 1–3 (urgent/high/normal). Control priority 0 has no conversation equivalent — it exists specifically for heartbeat probes that must bypass even urgent conversations.
+Lower number = higher priority; controls with the same priority are delivered oldest first.
 
 ## Auto-Appended Ack Suffix
 
-By default, when a control message is enqueued, the C4 layer automatically appends an ack instruction to the stored queue content. Conversation reply routing is different: `reply via` is added only when conversation records are formatted for agent delivery.
+By default, when a control message is enqueued, the C4 layer automatically appends an ack instruction to the stored queue content.
 
 The stored content will include a suffix like:
 
@@ -141,33 +157,37 @@ pending ──► running ──► done
                    └──► failed
 pending ──► timeout  (ack deadline exceeded)
 pending ──► superseded  (replaced by a newer equivalent pending control)
+pending/running ──► timeout  (expired with `expire`)
 ```
 
 - `pending`: Queued, waiting for delivery
 - `running`: Delivered, awaiting ack
 - `done`: Acknowledged successfully
 - `failed`: Delivery or processing failed
-- `timeout`: Ack deadline exceeded without acknowledgement
+- `timeout`: Ack deadline exceeded without acknowledgement, or expired with `expire`
 - `superseded`: Older equivalent pending control replaced by a newer one; retained for audit only
 
 ## Examples
 
 ```bash
-# Heartbeat probe with 2-minute ack deadline (ack suffix auto-appended)
+# Heartbeat probe to Origin with 2-minute ack deadline (ack suffix auto-appended)
 ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js \
     enqueue --content "Heartbeat check." \
-    --ack-deadline 120
+    --group origin --ack-deadline 120
 
 # Check status of control 5
 ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js get --id 5
 
+# Stop waiting for control 5
+~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js expire --id 5
+
 # Acknowledge control 5
 ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js ack --id 5
 
-# Delayed maintenance command (available in 60s, idle-only)
+# Delayed maintenance command (available in 60s, idle-only, 10-minute ack deadline)
 ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js \
     enqueue --content "Run log rotation" \
-    --block-queue-until-idle --available-in 60
+    --group origin --block-queue-until-idle --available-in 60 --ack-deadline 600
 
 # Enqueue clean slash command (no ack suffix)
 node ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js enqueue --content "/clear" --priority 1 --block-queue-until-idle --no-ack-suffix ${ZYLOS_SESSION_GROUP:+--group} ${ZYLOS_SESSION_GROUP:+"$ZYLOS_SESSION_GROUP"} ${ZYLOS_RUN_ID:+--target-run} ${ZYLOS_RUN_ID:+"$ZYLOS_RUN_ID"}

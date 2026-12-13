@@ -1,16 +1,13 @@
 # c4-db.js — Database Module
 
-Core database module for C4. Provides both a programmatic API (imported by other C4 scripts) and a standalone CLI for querying conversations and checkpoints.
+Core database module for C4, with a standalone CLI for querying conversations and checkpoints.
 
-Read model/memory conversation text through `c4-fetch.js` or the projected
-`c4-db.js` CLI output first. CLI conversation text in `recent` and `insert` receipts is projected through
-Core's public text projector; source records and programmatic reconciliation
-APIs remain original. Models and memory readers should use these CLI outputs or
-`c4-fetch.js`. A custom SQL reader must project complete `content` with
-`projectC4Content(content, { c4Id: row.id })` from `cli/lib/content-projection.js`
-before formatting, truncation or output. Direct original-body reads require
-separate explicit authorization.
+Conversation text in `recent` output and `insert` receipts is projected for
+model-facing use. Read model/memory conversation text through these outputs or
+`c4-fetch.js` first, and follow
+[Conversation Text and Original Records](../SKILL.md#conversation-text-and-original-records).
 
+## Custom SQL readers
 
 For a custom SQL reader, locate the installed Core package with the same
 resolver used by `loadCoreModule` (the package can be separate from the skills).
@@ -116,14 +113,64 @@ c4-db.js checkpoints
 
 Insert a conversation record (used by other scripts; rarely needed directly).
 The success receipt projects its content, but the stored record is unchanged.
-`c4-db.js insert out dashboard ...` directly writes the database and bypasses
-BeforeSend. This existing low-level residual path must not be used for formal
-Dashboard sends, and its success does not prove hook validation. No global
-write gate is added.
+`insert` only writes a database row; it is not a send. Never use it to send to
+Dashboard or any other channel, and do not treat its success as a sign that a
+send hook accepted the message.
 
 ```bash
 c4-db.js insert <direction> <channel> <endpoint_id> <content>
 ```
+
+### groups
+
+List session groups, newest activity first, to find a group's exact full name
+(for example the target of an internal message).
+
+```bash
+c4-db.js groups [--match TEXT | --active-since MS | --key-match TEXT] [--limit N] [--raw] [--json]
+```
+
+- `--match TEXT` matches the group name or its newest inbound message preview,
+  ignoring letter case.
+- `--key-match TEXT` matches group names only (any part, any letter case); a
+  group whose name equals the text exactly comes first.
+- `--active-since MS` returns groups active since that Unix time in
+  milliseconds, as `{groups, hasOlder}`.
+- The three filters are mutually exclusive. Without `--active-since` the result
+  is an array.
+
+Each group has `sessionGroup` (the full name to use), `componentName`,
+`sessionGroupName`, `lastActivityAt` and `preview` (the newest inbound message,
+or `null`). The query only helps find a target; it does not grant permission to
+share that group's content. `--raw` adds a technical `messageRaw` field to some
+previews; it is not redacted.
+
+### group-queues
+
+Read-only snapshot of the groups that have pending or running inbound messages
+or a drain fence.
+
+```bash
+c4-db.js group-queues [--json]
+```
+
+Returns `{groups, globalFence}`; each group has
+`{sessionGroup, pending: {count, oldestAt, head}, running: {count}, fence}`. A
+group missing from a successful result has nothing pending, nothing running and
+no fence. If the command fails, treat every group's queue as unknown, not as
+empty.
+
+### rejection
+
+Look up why an inbound message was rejected.
+
+```bash
+c4-db.js rejection --id <id> [--json]
+```
+
+It reads historical `auth_rejected` rows and their retained entry-event logs,
+and returns the historical reason when present, or `expired_or_missing` when the
+log is absent.
 
 ### namespace
 
@@ -178,29 +225,5 @@ c4-db.js session-group <own component> [--session-group <local group>] [--json]
   database file is not mounted.
 - Gateway refusals print `Error [<code>]: sandbox host request failed (<status> <code>)`,
   or the JSON error form with `--json`.
-- Lookups share the component's host request budget (8 running, 16 queued; more fail
-  with `SANDBOX_RPC_LIMIT`). The result does not change, so look it up once and keep it.
-
-## Programmatic API
-
-When imported by other C4 scripts, `c4-db.js` exports:
-
-| Function | Purpose |
-|----------|---------|
-| `getDb()` | Get/initialize SQLite connection (WAL mode) |
-| `insertConversation()` | Queue a new message |
-| `getNextPending()` | Get highest-priority pending incoming message |
-| `claimConversation(id)` | Atomically claim a pending message for delivery |
-| `markDelivered(id)` | Mark a message as delivered |
-| `getRecentConversations(limit)` | Get recent conversations |
-| `getUnsummarizedRange()` | Get range/count of unsummarized conversations |
-| `getConversationsByRange(begin, end)` | Fetch conversations by id range |
-| `getConversationsSince(since)` | Fetch conversations at or after a UTC timestamp |
-| `createCheckpoint(endId, summary)` | Create a sync checkpoint |
-| `getLastCheckpoint()` | Get the most recent checkpoint |
-| `formatConversations(records)` | Format records into readable text |
-| `insertControl()` | Queue a control message |
-| `getNextPendingControl()` | Get next pending control item |
-| `claimControl(id)` | Claim a control item for processing |
-| `ackControl(id)` | Mark a control item as done |
-| `close()` | Close database connection |
+- Lookups share the component's sandbox host request budget; calls over it fail
+  with `SANDBOX_RPC_LIMIT`. The result does not change, so look it up once and keep it.

@@ -146,3 +146,39 @@ Their emitter must belong to the declaring component's skill directory.
 Inspect and approve one with `session_start:<shard-name>` in place of the
 event name. Core invokes its existing `emit(payload)` export (or default
 export) with the normalized SessionStart context under the same execution rules.
+
+## Channel send contract
+
+Channels are skills installed in `~/zylos/.claude/skills/`. Each channel must
+provide:
+
+- **Send script**: `~/zylos/.claude/skills/<channel>/scripts/send.js <endpoint_id> <message>`.
+  It returns exit code 0 on success and nonzero on failure.
+- **Optional group query**: `scripts/session-group.js <endpoint_id>` returns the
+  same group name that the component uses for inbound messages. It must be a
+  regular file and follow the bounded query protocol in
+  [External sends and session handoffs](c4-public-cli.md#external-sends-and-session-handoffs);
+  no query means the whole component namespace. Dashboard's query refuses
+  `origin`, which Core handles through the shared fixed-address rule.
+- **Config**: `~/zylos/<channel>/config.json` (for data like `primary_dm`).
+
+## Sending from a host component
+
+A host component's process carries its name in `ZYLOS_COMPONENT`. Before any
+other step, including `internal`, `void` and absorbed replies, `c4-send.js`
+resolves that name. A name that is not an installed host component fails
+`COMPONENT_IDENTITY_INVALID` before audit or dispatch. This entry check does not
+refuse an identity whose sandbox profile is broken; the check passes and the
+later steps are unchanged, so the component runner can still refuse delivery
+when the destination component's profile is broken. As in the sandbox gateway,
+a component may send only through its own channel. Calls without
+`ZYLOS_COMPONENT` (the Agent, Core services, the owner) are unaffected.
+
+## Legacy `[MEDIA:]` messages
+
+The older single-file form still works: a message that is exactly one line,
+`[MEDIA:<type>]<absolute path>`, with nothing else in it. After it is sent,
+`c4-send.js` prints a hint on stderr to use `--attach` instead. Any other
+message whose first non-blank text opens `[MEDIA:` fails `MEDIA_FORMAT_INVALID`,
+because channels read such messages differently (some take every later line as
+part of the path), so Core refuses them instead of guessing.
