@@ -134,7 +134,37 @@ Returns `ok:boolean` (true), `service:string` (`zylos-dashboard`) and `bootId:st
 
 Callers with access to health details also receive `threadpool`. Its `ok` flag is false after the asynchronous I/O watchdog detects a stall. `probe_pending_ms` is the current probe age in milliseconds, or zero if idle. `last_ok_at` is the Unix timestamp in milliseconds of the latest probe response, or `null` before the first response. After a stall, `wedged_at` records detection time in the same format, `kind` may include the observed marker outcome (`completion_lost` or `not_dispatched`), and `restart_suppressed` is present when automatic restart was suppressed. The endpoint still returns HTTP 200 for stall diagnostics.
 
+Missing, invalid or expired credentials receive the public response. Health
+authentication does not touch session activity or delete expired sessions.
+Responses are not cached. Process IDs are not returned over HTTP: no remaining
+HTTP consumer needs them.
+
 Example: `GET /api/health` → `{"ok":true,"service":"zylos-dashboard","bootId":"example-boot"}`.
+
+#### Source health freshness
+
+Source health is calculated at read time; retained rows for removed producers
+are ignored, and no database schema or stored rows are changed. A healthy
+periodic source becomes `stale` at its threshold. An event-driven source becomes
+neutral `idle` (`reason: no_recent_activity`, `fresh: false`) during inactivity,
+which does not imply collector failure. Explicit errors and degradation remain
+visible; missing signals are `unknown`, and invalid or future success timestamps
+are `stale`.
+
+| Returned signal | Successful observation and freshness rule |
+| --- | --- |
+| `runtime_progress.jsonl_usage` (Claude) | Usage activity `last_success`, 60 seconds; then idle. |
+| `runtime_progress.jsonl_usage` (Codex) | Rollout `last_success`, 30 seconds; then stale. An unchanged-file check uses `last_checked`, stays idle for 30 seconds, then stale if polling stops. Explicit partial-line/errors remain visible. |
+| `collector_liveness.pm2_reader` | `last_success`, 180 seconds (60-second collector). |
+| `collector_liveness.system_sampler` | `last_success`, 90 seconds (30-second collector). |
+| `collector_liveness.conversation_reader` | New conversation activity `last_success`, 60 seconds; then idle. |
+| `collector_liveness.am_heartbeat` | `last_success` is the status file's actual mtime, 60 seconds (15-second reader). Multi reads `activity-monitor/session-groups/origin/agent-status.json`; single or unset mode (missing config file/key) reads `activity-monitor/agent-status.json`. Reading the same file again does not refresh it. |
+
+Missing health records do not prove whether login ever occurred. Session or
+configuration observation errors are unknown facts, not confirmed session
+absence. Runtime health is diagnostic only, including historical
+`down`/`recovering` values. No paths, session/run IDs, process IDs or tool
+details are returned.
 
 ### GET /api/health/ready
 
@@ -718,6 +748,16 @@ Example: `GET /api/usage/pricing`.
 
 ## Components and Skills
 
+The "Components & Skills" tab (after Usage; under "More" on a phone) lists the
+installed components (version and newer version from the last upgrade check,
+source, service state, locally changed files, plus PM2 services and component
+directories that belong to no component) and every skill under
+`~/zylos/.claude/skills`, grouped as core, from a component, custom or
+third-party, and invalid (no SKILL.md). It only reads; it never shows component
+configuration. "Check for updates" runs the activity monitor's upgrade check
+without notifying. A machine opened from the fleet with its admin key shows the
+tab and works the same way; a machine registered with a read key has no such tab.
+
 **Access (every route here):** Admin — the local password session or an admin API key, which may read and also check for updates, upgrade and uninstall (like `POST /api/groups/naming-prompt`). Read keys get 403 `insufficient_scope`; custom keys are refused by the key gate with 403 `insufficient_scope` (these routes are not in the custom-key permission table). Writes from the password session also require a same-origin browser request (403 `same_origin_required`); admin API keys need no browser origin. Through the Fleet proxy (`/fleet/:name/...`), reads and writes alike are relayed only for administrators of this machine (403 `admin_required` otherwise; writes from its password session also need the same origin) and then reach the other machine with the key saved at registration, so a machine registered with a read key answers its own 403. Without a login: 401.
 
 The page reads Core's own records: `~/zylos/.zylos/components.json`, each component's `SKILL.md`, PM2, `zylos info`/`zylos upgrade --check`/`zylos uninstall --check` output, and the upgrade check result file written by the activity monitor (`~/zylos/activity-monitor/upgrade-check-result.json`, format in `skills/activity-monitor/references/upgrade-check.md`). Component configuration files are never read or returned. Dashboard never upgrades or uninstalls anything itself: a confirmed upgrade or uninstall queues one fixed English instruction to Origin, like `POST /api/groups/naming-prompt`, and returns as soon as C4 has queued it; the agent reports the outcome in the Origin conversation.
@@ -984,6 +1024,11 @@ Schedule `nextRunAt`, `lastRunAt`, `updatedAt`, history `executedAt`/`completedA
 | `POST /api/keys/purge-revoked` | Admin, including through Fleet. Returns `{ok:true,purged}`. An admin API session purges only revoked non-admin keys. A local password session purges all revoked keys. | Common write errors. Example: `POST /api/keys/purge-revoked`. |
 | `GET /login`, `POST /login` | Public password login form and submission (`application/x-www-form-urlencoded`, password, optional remember). Success redirects and sets the scoped secure session cookie. Failure renders HTML. | Invalid credentials/rate limit are rendered on the form. Example: `GET /login`. |
 | `POST /logout` | Browser session logout; clears cookie and redirects. | Always clears the session, including when Origin is missing or mismatched; no same-origin precondition. Example: `POST /logout`. |
+
+Remote views read `chat_allow_remote` from `GET /api/settings/chat` and hide the
+Conversations and Observer tabs while it is false. A fleet Dashboard too old to
+read it still shows the tabs, and their requests are refused with 403
+`remote_chat_disabled`.
 
 The API key routes return `last_component` (string or null) on each listed
 item and each `key` metadata object. It names the most recent host component

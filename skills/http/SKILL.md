@@ -6,7 +6,8 @@ description: Caddy-based web server providing Dashboard routing, file sharing, a
 # HTTP Layer (C6)
 
 User-space Caddy web server providing:
-- HTTPS with automatic Let's Encrypt certificates
+- HTTPS with automatic certificates for a public domain (a local or private
+  address uses plain HTTP on port 3800)
 - File sharing via `~/zylos/http/public/`
 - Health check endpoint
 - Component reverse proxy routes (auto-configured by `zylos add`)
@@ -25,12 +26,7 @@ Caddy runs as a PM2 service (user-space, no sudo needed for daily operations).
 
 ## Setup
 
-Caddy is set up automatically during `zylos init`:
-1. Downloads Caddy binary to `~/zylos/bin/caddy`
-2. Prompts for domain, stores in `config.json`
-3. Generates Caddyfile
-4. Sets port binding capability (`setcap`, one-time sudo)
-5. Starts via PM2
+Caddy is set up automatically during `zylos init`.
 
 To re-run setup: `zylos init`
 
@@ -40,6 +36,8 @@ To re-run setup: `zylos init`
 |------|-------------|
 | `/` | File listing or index.html |
 | `/*.md` | Markdown documents (served as plain text) |
+| `/health` | Health check; returns `OK` with HTTP 200 |
+| Component routes | Paths declared by components, such as `/dashboard/*` (see below) |
 
 ## File Sharing
 
@@ -50,9 +48,12 @@ cp document.md ~/zylos/http/public/
 # Access at: https://your.domain.com/document.md
 ```
 
+Files named `.git` or `.env`, and files ending in `.db` or `.json`, are hidden
+and return 404; rename or package them before sharing.
+
 ## Component Routes
 
-Components declare `http_routes` in SKILL.md frontmatter. Routes are auto-managed via marker blocks in the Caddyfile by `zylos add/upgrade/remove`.
+Components declare `http_routes` in SKILL.md frontmatter. Routes are auto-managed via marker blocks in the Caddyfile by `zylos add/upgrade/uninstall`.
 
 ## Troubleshooting
 
@@ -72,7 +73,8 @@ tail -f ~/zylos/http/caddy-access.log
 
 ## Port Binding
 
-On Linux, Caddy needs `CAP_NET_BIND_SERVICE` to bind ports 80/443:
+On Linux, Caddy needs `CAP_NET_BIND_SERVICE` to bind ports 80/443 (not needed
+for a local address on port 3800):
 
 ```bash
 sudo setcap cap_net_bind_service=+ep ~/zylos/bin/caddy
