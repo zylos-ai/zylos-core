@@ -43,14 +43,9 @@ and switches immediately. Follow this order:
 2. Start the handoff script below in the background, with the target, the
    flag and a form label, for example `codex --save-apikey-stdin "OpenAI API key"`.
    Its first output line is `{"submitUrl":"…"}`.
-3. Send the link only to the verified user who confirmed the switch, in their
-   private conversation. If another thread handles that conversation, ask it to
-   deliver the link. Anyone who opens the link can submit a value, and the first
-   submission is saved and switches the runtime, so never post the link in a
-   group. Send the transition notice through the original C4 reply route: once
-   the form is submitted, the switch starts and the new session announces when
-   it's ready. The link expires after 15 minutes. If you cannot reach the user
-   privately, stop the script and use the terminal fallback below.
+3. Send the user that link through the original C4 reply route, together with
+   the transition notice: once the form is submitted, the switch starts and the
+   new session announces when it's ready. The link expires after 15 minutes.
 4. Wait for the script to finish. Its last line is the `--json` result of the
    switch. On `AUTH_FAILED` or `AUTH_NOT_CONFIRMED` the runtime was not
    switched; help with that error. On `expired`, offer a new link. On
