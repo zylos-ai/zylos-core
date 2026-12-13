@@ -97,8 +97,12 @@ the owner's configured alert target. The host resolves the injected
 `ZYLOS_COMPONENT`. The sandbox gateway identifies the caller from its socket.
 Success exits 0 silently. Failure exits 1 with `INVALID_ARGS` (including empty,
 NUL or structured input), `COMPONENT_IDENTITY_REQUIRED` (missing host identity),
-`COMPONENT_IDENTITY_INVALID` (invalid host identity), or
-`OWNER_NOTICE_SEND_FAILED` (gateway or delivery failure) on stderr.
+`COMPONENT_IDENTITY_INVALID` (invalid host identity),
+`OWNER_NOTICE_SEND_FAILED` (gateway or delivery failure), or
+`OWNER_NOTICE_SEND_UNKNOWN` (send timed out and delivery is unconfirmed) on
+stderr. On `OWNER_NOTICE_SEND_UNKNOWN`, record the unknown outcome and skip
+automatic retries. Core skips the Dashboard Origin fallback after a timed-out
+send.
 
 ## Short Replies to Owner Alerts
 

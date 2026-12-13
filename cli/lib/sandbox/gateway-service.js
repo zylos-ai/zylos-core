@@ -38,6 +38,7 @@ try {
       requestUpgrade: upgrades.request,
       notifyOwner: (message, options) => notifyOwner(message, {
         readConfig: readZylosConfigOrThrow,
+        reportUnknown: true,
         sendAlert: (target, text) => sendOwnerAlert(target, text, options),
         log: () => console.error('Sandbox owner notice delivery attempt failed'),
       }),

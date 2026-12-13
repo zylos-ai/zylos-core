@@ -1,4 +1,5 @@
 import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
+import { OWNER_NOTICE_SEND_UNKNOWN } from '../../comm-bridge/scripts/c4-owner-alert.js';
 
 /** Where alerts go when the owner has set no other destination: the pinned Origin conversation in Dashboard. */
 export const DEFAULT_ALERT_DESTINATION = Object.freeze({ channel: 'dashboard', endpoint: 'origin' });
@@ -21,18 +22,27 @@ export class SupervisorServerHealth {
     if (!this.episodes.has(socketKey)) this.episodes.set(socketKey, { since: this.now(), lastAlert: null });
     return { status: 'unavailable' };
   }
-  /** Sends to the owner's `channel:endpoint` when set; `default`, unset, invalid or a failed send uses the pinned
-   * Origin conversation in Dashboard, once. */
-  async notify(message) {
+  /** Uses Dashboard Origin when the configured destination is absent or its send definitely fails. */
+  async notify(message, { reportUnknown = false } = {}) {
     let target;
     try { target = await this.readAlertTarget(); } catch { target = null; }
     const valid = target && typeof target.channel === 'string' && target.channel && typeof target.endpoint === 'string' && target.endpoint;
-    if (valid) {
-      try { if (await this.sendAlert(target, message) !== false) return true; } catch (error) { this.log(error); }
-      if (target.channel === DEFAULT_ALERT_DESTINATION.channel && target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint) return false;
+    const isOrigin = target?.channel === DEFAULT_ALERT_DESTINATION.channel &&
+      target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint;
+    const destinations = valid ? [target] : [];
+    if (!isOrigin) destinations.push({ ...DEFAULT_ALERT_DESTINATION });
+    for (const destination of destinations) {
+      try {
+        if (await this.sendAlert(destination, message) !== false) return true;
+      } catch (error) {
+        this.log(error);
+        if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) {
+          if (reportUnknown) throw error;
+          return false;
+        }
+      }
     }
-    try { return await this.sendAlert({ ...DEFAULT_ALERT_DESTINATION }, message) !== false; }
-    catch (error) { this.log(error); return false; }
+    return false;
   }
   async advance({ socketKey = 'default' } = {}) {
     const episode = this.episodes.get(socketKey);

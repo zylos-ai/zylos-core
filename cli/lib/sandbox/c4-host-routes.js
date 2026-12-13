@@ -5,6 +5,7 @@ import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { componentNotice } from '../../../skills/comm-bridge/scripts/component-notice.js';
+import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 const worker = fileURLToPath(new URL('./c4-host-worker.js', import.meta.url));
 // Sandboxed controls may ask for acknowledgment, with a deadline of at most one hour.
@@ -94,9 +95,13 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
       }
       await admit({ source: 'ownerNotice', key: 'owner-notice' }, 'c4.owner-notice');
       return async ({ signal }) => {
-        if (!await notifyOwner(message, { signal, timeout: 15000 })) {
-          throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
+        try {
+          if (await notifyOwner(message, { signal, timeout: 15000 })) return;
+        } catch (error) {
+          if (error?.code !== OWNER_NOTICE_SEND_UNKNOWN) throw error;
+          throw rpcError(502, OWNER_NOTICE_SEND_UNKNOWN);
         }
+        throw rpcError(502, 'OWNER_NOTICE_SEND_FAILED');
       };
     });
   }

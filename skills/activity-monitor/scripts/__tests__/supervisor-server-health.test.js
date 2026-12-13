@@ -34,3 +34,16 @@ test('notify returns false without throwing when both sends fail', async () => {
   assert.equal(await guard.notify('test notification'), false);
   assert.deepEqual(attempts, ['fake', 'dashboard']);
 });
+
+test('the supervisor keeps its boolean result and skips Origin after a timed-out send', async () => {
+  const attempts = [];
+  const guard = new SupervisorServerHealth({
+    readAlertTarget: () => ({ channel: 'fake', endpoint: 'owner' }),
+    sendAlert: async target => {
+      attempts.push(target.channel);
+      throw Object.assign(new Error('Unconfirmed delivery'), { code: 'OWNER_NOTICE_SEND_UNKNOWN' });
+    },
+  });
+  assert.equal(await guard.notify('test notification'), false);
+  assert.deepEqual(attempts, ['fake']);
+});
