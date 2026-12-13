@@ -28,29 +28,90 @@ Google login credentials stay in the native credential store.
 
 ## API keys and setup tokens
 
-Never ask the user to paste an API key or setup token into chat. In this
-version, `--save-apikey` and `--save-setup-token` read the value from a command
-argument, and the `pages` secure handoff must not pass a value into a command
-argument, so there is no supported way for the agent to receive a key or token
-and save it. Recommend a method that needs no secret (device auth, browser or
-Google login). If the user still wants to use a key or token, they run the
-save command themselves in a terminal on this machine, with `--yes`. That
-command is the switch itself: once the value is accepted it saves it and
-switches immediately. So do not show the command when offering the options.
-Follow this order:
+Never ask the user to paste an API key or setup token into chat. Collect it
+through a one-time `pages` secure-handoff form and pipe it straight into
+`zylos runtime <target> --save-apikey-stdin` (Claude setup tokens:
+`--save-setup-token-stdin`). The value must never appear in a command
+argument, an environment variable, chat, a log or your own output. If the
+`pages` component is not installed, suggest `zylos add pages` to the owner,
+or use the terminal fallback below.
+
+The save command is the switch itself: once the value is accepted it saves it
+and switches immediately. Follow this order:
 
 1. Get the user's confirmation for the switch.
-2. Send the transition notice described in
-   [After authentication succeeds](#after-authentication-succeeds).
-3. Only then give them the command for the target runtime:
-   - Codex: `zylos runtime codex --save-apikey <key> --yes`
-   - Claude Code: `zylos runtime claude --save-apikey <key> --yes`, or
-     `zylos runtime claude --save-setup-token <token> --yes`
-   - Antigravity: `zylos runtime agy --save-apikey <key> --yes`
+2. Start the handoff script below in the background, with the target, the
+   flag and a form label, for example `codex --save-apikey-stdin "OpenAI API key"`.
+   Its first output line is `{"submitUrl":"…"}`.
+3. Send the user that link through the original C4 reply route, together with
+   the transition notice: once the form is submitted, the switch starts and the
+   new session announces when it's ready. The link expires after 15 minutes.
+4. Wait for the script to finish. Its last line is the `--json` result of the
+   switch. On `AUTH_FAILED` or `AUTH_NOT_CONFIRMED` the runtime was not
+   switched; help with that error. On `expired`, offer a new link. On
+   `pages_not_installed` or `service_unavailable`, use the terminal fallback
+   below or ask the owner to install or start `pages`.
 
-If it reports `AUTH_FAILED` or `AUTH_NOT_CONFIRMED`, the runtime was not
-switched; help with that error. If the verified owner insists on another way,
-follow the owner's instruction.
+The script keeps the management token and the value in memory only. Run it
+exactly as written; do not print, log or store what it reads:
+
+```bash
+node --input-type=module - codex --save-apikey-stdin "OpenAI API key" <<'EOF'
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+const [target, flag, label] = process.argv.slice(2);
+const client = `${os.homedir()}/zylos/.claude/skills/pages/src/cli/secure-handoff.js`;
+if (!fs.existsSync(client)) { console.log(JSON.stringify({ ok: false, error: 'pages_not_installed' })); process.exit(1); }
+const run = (cmd, args, input) => new Promise((resolve) => {
+  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  child.stdout.setEncoding('utf8').on('data', (c) => { out += c; });
+  child.stderr.setEncoding('utf8').on('data', (c) => { err += c; });
+  child.on('error', () => resolve({ code: 1, out: '', err: '' }));
+  child.on('close', (code) => resolve({ code, out, err }));
+  child.stdin.on('error', () => {});
+  child.stdin.end(input);
+});
+const ask = async (request) => {
+  const { out, err } = await run(process.execPath, [client], JSON.stringify(request));
+  for (const text of [out, err]) { try { return JSON.parse(text); } catch {} }
+  return { ok: false, error: 'invalid_response' };
+};
+const created = await ask({ operation: 'create', ttlMs: 900000, label });
+if (!created.ok) { console.log(JSON.stringify({ ok: false, error: created.error })); process.exit(1); }
+console.log(JSON.stringify({ submitUrl: created.submitUrl }));
+const handed = await ask({ operation: 'await', id: created.id, manageToken: created.manageToken });
+if (!handed.ok || typeof handed.value !== 'string') { console.log(JSON.stringify({ ok: false, error: handed.error || 'invalid_value' })); process.exit(1); }
+const result = await run('zylos', ['runtime', target, flag, '--yes', '--json'], handed.value);
+process.stderr.write(result.err);
+console.log(result.out.trim());
+process.exitCode = result.code;
+EOF
+```
+
+Replace `codex --save-apikey-stdin "OpenAI API key"` on the first line:
+
+- Codex: `codex --save-apikey-stdin "OpenAI API key"`
+- Claude Code: `claude --save-apikey-stdin "Anthropic API key"`, or
+  `claude --save-setup-token-stdin "Claude setup token"`
+- Antigravity: `agy --save-apikey-stdin "Gemini API key"`
+
+Terminal fallback: if the secure handoff is unavailable, the user can run the
+save command themselves in a terminal on this machine. Confirm the switch and
+send the transition notice before giving them the command. It runs in a fresh
+Bash process that turns off tracing (`set -x`) and auto-export (`set -a`) and
+clears any existing `K`, so the value is not traced, exported to child
+processes or kept afterwards. `read -rs` prompts without echoing, and the value
+stays out of shell history and process arguments:
+
+```bash
+bash -c 'set +xa; unset K; IFS= read -rs K && printf "%s" "$K" | zylos runtime codex --save-apikey-stdin --yes'
+```
+
+Replace `codex --save-apikey-stdin` with the target and flag from the list above.
+
+If the verified owner insists on another way, follow the owner's instruction.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -60,12 +121,12 @@ recommended. Example message:
 > "Codex authentication required:
 > 1. **Device auth** (recommended): I'll start the auth flow and send you a link to complete
 > 2. Browser login
-> 3. **API Key**: you save it yourself in a terminal on this machine; please don't send the key in chat
+> 3. **API Key**: I'll send you a one-time secure form; please don't send the key in chat
 > Which one?"
 
 - **Option 1 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
 - **Option 2 — Browser login**: run `codex login` in shell, capture the login URL if available, send to user via IM.
-- **Option 3 — API key**: the user saves it themselves. Confirm the switch and send the transition notice before giving the command; see [API keys and setup tokens](#api-keys-and-setup-tokens).
+- **Option 3 — API key**: see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
 Codex credentials live in `~/.codex/auth.json` and `~/zylos/.env`.
 
@@ -81,11 +142,11 @@ is recommended. Example message:
 
 > "Claude authentication required:
 > 1. **Browser OAuth login** (recommended): I'll send you a login link
-> 2. **API Key or Setup Token**: you save it yourself in a terminal on this machine; please don't send it in chat
+> 2. **API Key or Setup Token**: I'll send you a one-time secure form; please don't send it in chat
 > Which one?"
 
 - **Option 1 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
-- **Option 2 — API key or setup token**: the user saves it themselves. Confirm the switch and send the transition notice before giving the command; see [API keys and setup tokens](#api-keys-and-setup-tokens).
+- **Option 2 — API key or setup token**: see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
 Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 
@@ -97,9 +158,8 @@ For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
 For `AUTH_FAILED`, ask which authentication method the user prefers. Google
 subscription login needs no secret pasted into chat and is recommended.
 
-- **Option 1 — Gemini API key**: the user saves a new key themselves.
-  Confirm the switch and send the transition notice before giving the
-  command; see [API keys and setup tokens](#api-keys-and-setup-tokens).
+- **Option 1 — Gemini API key**: collect a new key; see
+  [API keys and setup tokens](#api-keys-and-setup-tokens).
 - **Option 2 — Google subscription login**: In a tmux window, run
   `zylos auth agy` and relay the Google login link in the same conversation.
   Collect the authorization code through a private, one-time form and submit
