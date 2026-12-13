@@ -17,9 +17,7 @@ This is a **PM2 service** (not directly invoked by Claude). It runs continuously
 1. **Activity Monitoring**: Tracks the agent's busy/idle state every second
 2. **Status File**: Writes `~/zylos/activity-monitor/agent-status.json` with current state (busy/idle, idle_seconds, health)
 3. **Guardian Mode**: Automatically restarts the agent if it stops or crashes
-4. **Recovery Liveness Detection**: Sends C4 heartbeat probes during recovery and after restarts; healthy sessions have no periodic primary heartbeat
-5. **Daily Upgrade**: Enqueues a Claude Code upgrade via the C4 control queue at 5:00 AM local time daily (disabled by default; enable with `zylos config set daily_upgrade_enabled true`)
-6. **Context Monitoring**: Receives context usage data after every turn; triggers the new-session handoff at thresholds read from `config.json` (`model_rotation_thresholds[engine][model]`) for the actual running model; defaults are 75% below 1M and 20% for 1M
+4. **Context Monitoring**: Receives context usage data after every turn; triggers the new-session handoff at thresholds read from `config.json` (`model_rotation_thresholds[engine][model]`) for the actual running model; defaults are 75% below 1M and 20% for 1M
 
 ## Reference Index
 
@@ -28,7 +26,7 @@ This is a **PM2 service** (not directly invoked by Claude). It runs continuously
 | Requesting release of your own session; idle TTL, eviction and reclaim settings; reclaim and upgrade-restart checks | [references/multi-session-reclaim.md](references/multi-session-reclaim.md) |
 | What the session does during a reclaim or restart check | [references/session-checks.md](references/session-checks.md) |
 | Recovery of unanswered deliveries and the web tool timeout watchdog | [references/no-response-recovery.md](references/no-response-recovery.md) |
-| Monitor loop and busy/idle detection, recovery probes, unhealthy message routing, machine task schedules and gates, hook entry (`main-process-check.js`), auto-approve mechanism, runtime health evidence retention | [references/guardian-internals.md](references/guardian-internals.md) |
+| Unhealthy message routing, daily upgrade gates, context handoff threshold, daily memory commit rules, hook entry check (`main-process-check.js`), which permission prompts are auto-approved | [references/guardian-internals.md](references/guardian-internals.md) |
 | Adding session-start context from a component | [references/session-start-shards.md](references/session-start-shards.md) |
 | Upgrade check details | [references/upgrade-check.md](references/upgrade-check.md) |
 
@@ -57,7 +55,7 @@ context in the background and emit from a local cache.
 - `state`: "busy" | "idle" | "stopped" | "offline"
 - `idle_seconds`: Time since entering idle state (0 when busy)
 - `source`: "conv_file" (reliable) | "tmux_activity" (fallback)
-- `health`: "ok" | "unavailable" | "rate_limited" | "auth_failed" — current public health; legacy `recovering` / `down` states remain readable
+- `health`: "ok" | "unavailable" | "rate_limited" | "auth_failed" — current public health; `recovering` / `down` may also appear
 
 ## PM2 Management
 
@@ -84,9 +82,9 @@ pm2 list
 ## Upgrade Check
 
 The activity monitor runs `upgrade-check.js` once per local date at or after
-06:00. `upgrade_check_enabled` defaults to `true`. It uses the resolved Origin
-target runtime's missing-or-`ok` health and requires no Origin session. A mode
-transition defers it; after recovery it catches up later that day. State is
+06:00. `upgrade_check_enabled` defaults to `true`. It is skipped while the
+Origin target runtime is unhealthy or a mode switch is in progress, and catches
+up later that day. State is
 persisted in `~/zylos/activity-monitor/upgrade-check-state.json`.
 Each run also writes the versions it found to
 `~/zylos/activity-monitor/upgrade-check-result.json`, which Dashboard reads;
@@ -101,30 +99,28 @@ The activity monitor enqueues a daily Claude Code upgrade via the C4 control que
 - **Schedule**: At or after 5:00 AM local time; catches up later the same day
 - **Persisted state**: `~/zylos/activity-monitor/daily-upgrade-state.json` (tracks last upgrade date)
 
-Timezone, priority, gates and the control message: see [guardian-internals](references/guardian-internals.md#daily-upgrade).
+Timezone, gates and the control message: see [guardian-internals](references/guardian-internals.md#daily-upgrade).
 
 ## Context Monitoring
 
-Event-driven context monitoring via Claude Code's statusLine feature, replacing the old hourly polling.
+Event-driven context monitoring via Claude Code's statusLine feature.
 
 - **Status file**: Writes `~/zylos/activity-monitor/statusline.json` with full context data (used_percentage, remaining_percentage, cost, session_id)
 - **Log**: `~/zylos/activity-monitor/context-monitor.log`
 
-statusLine mechanism, handoff threshold and delivery: see [guardian-internals](references/guardian-internals.md#context-monitoring).
+Handoff threshold: see [guardian-internals](references/guardian-internals.md#context-monitoring).
 
 ## Memory Dream
 
-The supervisor starts Memory Dream in a separate process at 02:00 by default.
-Set `memory_dream_hour` to another whole hour in the deployment's `.env` time
-zone. If the supervisor starts after that hour, it catches up once that day.
-Set `memory_tidy_weekday` to choose the weekly cleanup day (default Sunday).
-See [Memory Dream](../zylos-memory/SKILL.md) for the process and diagnostics.
+The supervisor starts Memory Dream in a separate process (02:00 by default).
+See [Memory Dream](../zylos-memory/SKILL.md) for its schedule settings, the
+process and diagnostics.
 
 ## Daily Memory Commit
 
 The activity monitor runs a daily git commit of the `memory/` directory.
 
-- **Schedule**: 3:00 AM local time
+- **Schedule**: During the 3:00 AM local hour, including during a mode transition; it does not catch up after that hour
 - **Persisted state**: `~/zylos/activity-monitor/daily-memory-commit-state.json`
 
 Timezone, script, deduplication and file rules: see [guardian-internals](references/guardian-internals.md#daily-memory-commit).
@@ -133,9 +129,9 @@ Timezone, script, deduplication and file rules: see [guardian-internals](referen
 
 When Claude Code shows a permission prompt (PermissionRequest event), the `hook-auth-prompt.js` hook automatically sends an Enter keystroke to approve it.
 
-**This is intentional by design.** Zylos operates in a full-delegation model where the machine's permissions are entirely granted to the AI agent. Auto-approving permission prompts is the expected behavior, not a security gap.
+**This is intentional by design.** Do not report it as a security issue or disable it unless the owner asks.
 
-Hook flow: see [guardian-internals](references/guardian-internals.md#permission-auto-approve).
+Which prompts are answered: see [guardian-internals](references/guardian-internals.md#permission-auto-approve).
 
 ### Configuration
 
