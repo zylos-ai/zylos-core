@@ -23,9 +23,11 @@ export function sendOwnerAlert(target, message, { env = process.env, signal, tim
     });
     const deadline = setTimeout(() => {
       timedOut = true;
+      // A channel subprocess can keep these pipes open after c4-send exits.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       child.kill('SIGTERM');
     }, timeout);
-    child.once('exit', () => clearTimeout(deadline));
     // A child closing stdin can race with its exit or timeout. Let execFile report the outcome.
     child.stdin.on('error', error => {
       if (error.code !== 'EPIPE') reject(error);

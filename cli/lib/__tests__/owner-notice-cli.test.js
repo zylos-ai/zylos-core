@@ -12,7 +12,6 @@ const scripts = '.claude/skills/comm-bridge/scripts';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notice-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const dir of ['.zylos', '.claude/skills/sample', 'components/sample', 'sock', scripts, 'sandbox/profiles/components']) {
     fs.mkdirSync(path.join(root, dir), { recursive: true, mode: 0o700 });
   }
@@ -24,6 +23,18 @@ function fixture(t) {
     }
   }
   const capture = path.join(root, 'capture');
+  const pipeHolderPid = path.join(root, 'pipe-holder-pid');
+  t.after(() => {
+    try {
+      if (fs.existsSync(pipeHolderPid)) {
+        process.kill(Number(fs.readFileSync(pipeHolderPid, 'utf8')), 'SIGTERM');
+      }
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   const preload = path.join(root, 'capture.mjs');
   const fakeSend = fileURLToPath(new URL('./fixtures/owner-notice-send.mjs', import.meta.url));
   fs.writeFileSync(preload, `
@@ -42,7 +53,6 @@ function fixture(t) {
           ...(options.timeout && { timeout: Number(process.env.SEND_TIMEOUT_MS) }),
         }, done)
       : ({
-          once() {},
           stdin: new Writable({ write(chunk, encoding, cb) {
             fs.appendFileSync(process.env.CAPTURE, JSON.stringify([args.slice(1), chunk.toString()]) + '\\n');
             cb();
@@ -59,42 +69,45 @@ function fixture(t) {
     export async function callHost(action, data) {
       if (process.env.SEND_MODE) {
         const load = file => import(pathToFileURL(path.join(process.env.ZYLOS_PACKAGE_ROOT, file)));
-        const { c4HostRoutes } = await load('cli/lib/sandbox/c4-host-routes.js');
-        const { notifyOwner, sendOwnerAlert } = await load('skills/comm-bridge/scripts/c4-owner-alert.js');
+        const { c4HostRoutes, sendComponentOwnerNotice } = await load('cli/lib/sandbox/c4-host-routes.js');
         const route = c4HostRoutes(process.env.ZYLOS_DIR, {
-          notifyOwner: (message, options) => notifyOwner(message, {
-            readConfig: () => ({ alert_target: 'test-channel:owner' }),
-            reportUnknown: true,
-            sendAlert: (target, text) => sendOwnerAlert(target, text, options),
-          }),
+          notifyOwner: sendComponentOwnerNotice,
         }).get('/c4/' + action);
         const dispatch = await route({ component: 'sample', data, admit() {} });
+        const log = console.error;
+        console.error = () => {};
         try {
           await dispatch({});
           return { status: 200, ok: true };
         } catch (error) {
           if (!error.status) throw error;
           return { status: error.status, code: error.code };
+        } finally {
+          console.error = log;
         }
       }
       fs.appendFileSync(process.env.CAPTURE, JSON.stringify([action, data]) + '\\n');
       return JSON.parse(process.env.RESPONSE);
     }
   `);
-  function run(side, input, { args = [], ...env } = {}) {
-    const dir = side === 'host' ? path.join(repo, 'skills/comm-bridge/scripts') : path.join(root, scripts);
-    const result = spawnSync(process.execPath, ['--import', preload, path.join(dir, 'c4-owner-notice.js'), ...args], {
+  function runScript(script, input, { args = [], ...env } = {}) {
+    const result = spawnSync(process.execPath, ['--import', preload, script, ...args], {
       input, encoding: 'utf8', timeout: 10000,
       env: { HOME: root, ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_COMPONENT: 'sample',
-        CAPTURE: capture, FAKE_SEND: fakeSend, SEND_TIMEOUT_MS: '750',
+        CAPTURE: capture, PIPE_HOLDER_PID: pipeHolderPid, FAKE_SEND: fakeSend, SEND_TIMEOUT_MS: '750',
         RESPONSE: '{"status":200,"ok":true}', ...env },
     });
     assert.ifError(result.error);
+    return result;
+  }
+  function run(side, input, options) {
+    const dir = side === 'host' ? path.join(repo, 'skills/comm-bridge/scripts') : path.join(root, scripts);
+    const result = runScript(path.join(dir, 'c4-owner-notice.js'), input, options);
     assert.equal(result.stdout, '');
     assert.equal(result.status, result.stderr ? 1 : 0, result.stderr);
     return result.stderr.trim();
   }
-  return { root, run, calls: () => fs.existsSync(capture) ? fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse) : [] };
+  return { root, run, runScript, calls: () => fs.existsSync(capture) ? fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse) : [] };
 }
 
 test('host identifies undeclared components even with a broken profile and reports delivery failure', t => {
@@ -125,6 +138,25 @@ for (const side of ['host', 'sandbox']) {
     });
   }
 }
+
+test('an owner notice returns by its deadline when a channel subprocess holds the output pipes', t => {
+  const { root, run, calls } = fixture(t);
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner"}');
+  const started = performance.now();
+  assert.equal(run('host', 'notice', { SEND_MODE: 'inherited-pipes' }), 'OWNER_NOTICE_SEND_UNKNOWN');
+  assert.ok(performance.now() - started < 3000, 'The sender waited for the channel subprocess to exit');
+  assert.deepEqual(calls(), [[['test-channel', 'owner'], 'Component notice from sample\nnotice\n']]);
+});
+
+test('the default upgrade failure sender asks the agent to suppress a second notice after a timeout', t => {
+  const { root, runScript, calls } = fixture(t);
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner"}');
+  const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
+  const result = runScript(script, '', { SEND_MODE: 'timeout' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Delivery is unconfirmed\.\nDo not repeat this notice to the owner unless asked\./);
+  assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
+});
 
 test('missing or invalid host identity cannot send', t => {
   const { run, calls } = fixture(t);
