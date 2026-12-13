@@ -158,6 +158,27 @@ test('the default upgrade failure sender asks the agent to suppress a second not
   assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
 });
 
+test('the default upgrade success sender asks the agent to suppress a second notice after a timeout', t => {
+  const { root, runScript, calls } = fixture(t);
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner"}');
+  const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
+  const result = runScript(script, '', { args: ['success'], SEND_MODE: 'timeout' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /delivery is unconfirmed\. Do not repeat this notice to the owner unless asked\./);
+  assert.doesNotMatch(result.stdout, /Tell the owner/);
+  assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
+});
+
+test('the default upgrade success sender asks the agent to tell the owner after delivery fails', t => {
+  const { root, runScript, calls } = fixture(t);
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner"}');
+  const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
+  const result = runScript(script, '', { args: ['success'], SEND_MODE: 'fail-all' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Owner notification failed\. Tell the owner about this upgrade\./);
+  assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner'], ['dashboard', 'origin']]);
+});
+
 test('missing or invalid host identity cannot send', t => {
   const { run, calls } = fixture(t);
   for (const ZYLOS_COMPONENT of [undefined, '']) {

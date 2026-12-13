@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from './config.js';
 import { formatUpgradeField } from './upgrade-failure.js';
-import { notifyOwner } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
 
@@ -12,31 +12,35 @@ const receive = fileURLToPath(new URL('../../skills/comm-bridge/scripts/c4-recei
 export async function notifyComponentUpgradeSuccess({ name, current, latest }, {
   execute = promisify(execFile),
   log = console.error,
-  owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log }),
+  owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const component = formatUpgradeField(name);
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
   const english = `Component ${component} was automatically upgraded from ${transition}.`;
-  async function deliver(target, send) {
-    try {
-      if (await send()) return true;
-    } catch {
-      // Receiver errors can contain private delivery details.
-    }
-    log(`Upgrade success notification to ${target} failed for ${component}`);
-    return false;
-  }
-  const ownerNotified = await deliver('owner', () => owner(renderProgramNotice({
+  const message = renderProgramNotice({
     en: english,
     zh: `组件 ${component} 已自动升级 ${transition}。`,
-  })));
-  const prompt = english + (ownerNotified
-    ? ' The owner was notified. Do not repeat this notice unless asked.'
-    : ' Owner notification failed. Tell the owner about this upgrade.');
-  await deliver('Agent', async () => {
+  });
+  const ownerFailure = 'Owner notification failed. Tell the owner about this upgrade.';
+  let ownerStatus = ownerFailure;
+  try {
+    if (await owner(message)) {
+      ownerStatus = 'The owner was notified. Do not repeat this notice unless asked.';
+    }
+  } catch (error) {
+    if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) {
+      ownerStatus = 'Owner notification delivery is unconfirmed. Do not repeat this notice to the owner unless asked.';
+    }
+  }
+  if (ownerStatus === ownerFailure) log(`Upgrade success notification to owner failed for ${component}`);
+  const prompt = `${english} ${ownerStatus}`;
+  try {
     const { stdout } = await execute(process.execPath, [
       receive, '--no-reply', '--priority', '2', '--json', '--content', prompt,
     ], { env: systemSendEnvironment(), timeout: 30000 });
-    return JSON.parse(stdout)?.action === 'queued';
-  });
+    if (JSON.parse(stdout)?.action === 'queued') return;
+  } catch {
+    // Receiver errors can contain private delivery details.
+  }
+  log(`Upgrade success notification to Agent failed for ${component}`);
 }
