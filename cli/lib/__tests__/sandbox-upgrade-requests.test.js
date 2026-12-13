@@ -15,7 +15,8 @@ const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
 const hook = 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n';
 
-function fixture(t, { before = '', after = before, prepare, install, now, notify, notifyFailure, log = () => {}, transaction, beforeCommit } = {}) {
+function fixture(t, { before = '', after = before, prepare, install, now, notify, notifyFailure, notifySuccess,
+  log = () => {}, transaction, beforeCommit, commitResult } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zu-')));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -40,7 +41,7 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
   saveProfile();
   const effects = { installs: 0, commits: 0 };
   const jobs = createComponentUpgrades(root, {
-    now, notify, notifyFailure, log,
+    now, notify, notifyFailure, notifySuccess, log,
     prepare: prepare ?? (async (root, name, opId) => {
       const staged = await prepareComponentStaging({ root, name, opId }, {
         acquire: async (_source, directory) => {
@@ -63,6 +64,7 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
       effects.commits += 1;
       effects.hooks = [args.preUpgrade, args.postUpgrade, args.rollback];
       effects.targetProfile = args.targetProfile;
+      return commitResult;
     },
   });
   const status = async phase => {
@@ -89,6 +91,42 @@ test('automatic upgrades require opt-in and reject a duplicate preparation', asy
   assert.equal(effects.commits, 1);
   assert.deepEqual(effects.hooks, [undefined, 'upgrade.js', undefined]);
 });
+
+test('the admin request forwards a boolean automatic option and enforces opt-in', async t => {
+  const { jobs, status, saveProfile } = fixture(t);
+  const admin = componentUpgradeAdmin(jobs);
+  const request = automatic => admin('/admin/upgrade/request', { name, options: { automatic } });
+  assert.throws(() => request('yes'), { status: 400, code: 'INVALID_UPGRADE_OPTIONS' });
+  saveProfile({ autoUpgrade: false });
+  assert.throws(() => request(true), { status: 403, code: 'AUTO_UPGRADE_DISABLED' });
+  saveProfile({ autoUpgrade: true });
+  assert.equal(request(true).status, 202);
+  await status('upgraded');
+});
+
+for (const [automatic, phase, expected] of [
+  [true, 'upgraded', 1],
+  [false, 'upgraded', 0],
+  [true, 'restart_pending', 0],
+]) {
+  test(`sandbox ${automatic ? 'automatic' : 'manual'} ${phase} queues ${expected} success notices`, async t => {
+    const notices = [];
+    const logs = [];
+    const { jobs, status } = fixture(t, {
+      commitResult: { status: phase },
+      notifySuccess(notice) {
+        notices.push(notice);
+        throw new Error('delivery failed');
+      },
+      log: message => logs.push(message),
+    });
+    jobs.request(name, { automatic });
+    const completed = await status(phase);
+    assert.equal(completed.failure, undefined);
+    assert.deepEqual(notices, expected ? [{ name, current: '1.0.0', latest: '1.0.1' }] : []);
+    assert.equal(logs.some(message => message.includes('success notification failed')), expected === 1);
+  });
+}
 
 test('upgrade plan uses lifecycle entries from the staged manifest', async t => {
   const before = hook + '    pre-upgrade: upgrade.js\n';

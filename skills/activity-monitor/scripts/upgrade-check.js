@@ -4,9 +4,8 @@ import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
  * Standalone upgrade check — spawned by activity-monitor to avoid blocking
  * the main loop. Checks zylos-core and installed components for newer
  * versions on GitHub and writes what it found to the result file that
- * Dashboard reads. The daily run then enqueues a C4 control notification if
- * upgrades are available; `--no-notify` (Dashboard's "Check for updates")
- * writes the result file only.
+ * Dashboard reads. The daily run then starts opted-in component upgrades
+ * and enqueues reminders; `--no-notify` writes the result file only.
  */
 
 import { execFileSync } from 'child_process';
@@ -15,6 +14,8 @@ import path from 'path';
 import os from 'os';
 import { isMainModule } from './is-main-module.js';
 import { enqueueMachineControl } from './machine-control.js';
+import { loadCoreModule } from './core-modules.js';
+import { durableJson } from './runtime-generation.js';
 
 const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 const MONITOR_DIR = path.join(ZYLOS_DIR, 'activity-monitor');
@@ -23,6 +24,7 @@ const COMPONENTS_JSON = path.join(ZYLOS_DIR, '.zylos', 'components.json');
 export const RESULT_FILE_NAME = 'upgrade-check-result.json';
 export const RESULT_VERSION = 1;
 const RESULT_FILE = path.join(MONITOR_DIR, RESULT_FILE_NAME);
+const NOTICES_FILE_NAME = 'upgrade-check-notices.json';
 
 function resolveCommBridgeScript(fileName) {
   const prodPath = path.join(ZYLOS_DIR, '.claude', 'skills', 'comm-bridge', 'scripts', fileName);
@@ -109,12 +111,127 @@ function writeResult(file, result) {
   }
 }
 
+async function readComponentUpgradeMode(name, root) {
+  const { readComponentProfile } = await loadCoreModule('sandbox/profile.js');
+  let profile;
+  try {
+    profile = readComponentProfile(root, name);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (profile?.enabled) return profile.autoUpgrade === true ? 'sandbox' : null;
+  const { resolveHostComponent, hostComponentGrants } = await loadCoreModule('sandbox/host-component.js');
+  const identity = resolveHostComponent(name, { root });
+  return hostComponentGrants(identity, { root }).autoUpgrade ? 'host' : null;
+}
+
+async function startHostUpgrade(name, root) {
+  const { requestHostUpgrade } = await loadCoreModule('sandbox/host-upgrade-request.js');
+  return requestHostUpgrade(name, { root });
+}
+
+async function startSandboxUpgrade(root, name, options) {
+  const { ensureSandboxGateway } = await loadCoreModule('sandbox/gateway-lifecycle.js');
+  const { requestSandboxUpgrade } = await loadCoreModule('sandbox/gateway-client.js');
+  await ensureSandboxGateway(root);
+  return requestSandboxUpgrade(root, name, options);
+}
+
+function readNotices(file, logger) {
+  const components = Object.create(null);
+  try {
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!state?.components || Object.getPrototypeOf(state.components) !== Object.prototype ||
+        Object.values(state.components).some(entry => !entry || Object.getPrototypeOf(entry) !== Object.prototype ||
+          ['autoStarted', 'notified'].some(key => Object.hasOwn(entry, key) && typeof entry[key] !== 'string'))) {
+      throw new Error('Invalid notice state');
+    }
+    Object.assign(components, state.components);
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      logger(`Upgrade check: failed to read notice state (${error.code ?? 'invalid state'})`);
+      return { components, writable: false };
+    }
+  }
+  return { components, writable: true };
+}
+
+async function requestAutomaticUpgrade(name, mode, root, requestHost, requestSandbox) {
+  try {
+    const response = mode === 'sandbox'
+      ? await requestSandbox(root, name, { automatic: true })
+      : await requestHost(name, root);
+    const started = mode === 'sandbox' ? response?.status === 202 : response?.phase === 'preparing';
+    return { started, error: response?.code ?? response?.error };
+  } catch (error) {
+    return { started: false, error: error.code };
+  }
+}
+
+async function notifyUpgrades(upgrades, {
+  root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger,
+}) {
+  const { components, writable } = readNotices(noticesFile, logger);
+  const reminders = [];
+  for (const [name, record] of upgrades) {
+    const notice = components[name] ?? {};
+    let mode;
+    if (name !== 'zylos-core') {
+      try {
+        mode = await readAutoUpgrade(name, root);
+      } catch (error) {
+        logger(`Upgrade check: failed to read autoUpgrade for ${name} (${error.code ?? 'invalid profile'})`);
+      }
+    }
+    if (mode) {
+      if (notice.autoStarted === record.latest) continue;
+      const { started, error } = await requestAutomaticUpgrade(name, mode, root, requestHost, requestSandbox);
+      if (started) {
+        components[name] = { ...notice, autoStarted: record.latest };
+        continue;
+      }
+      logger(`Upgrade check: automatic upgrade for ${name} was not started (${error ?? 'unexpected response'})`);
+      if (error === 'UPGRADE_IN_PROGRESS') continue;
+    }
+    if (notice.notified !== record.latest) reminders.push([name, record]);
+  }
+
+  if (reminders.length) {
+    const versions = reminders.map(([name, { current, latest }]) => `${sanitizeVersion(name)} ${current} → ${latest}`);
+    const content = `Component upgrades available: ${versions.join(', ')}. When the user next sends a message, mention these available upgrades and ask if they would like to upgrade.`;
+    try {
+      const queued = await enqueue(['enqueue', '--content', content, '--priority', '3', '--no-ack-suffix'], { run: control });
+      if (queued.ok) {
+        for (const [name, { latest }] of reminders) components[name] = { ...components[name], notified: latest };
+        const match = queued.output.match(/control\s+(\d+)/i);
+        logger(`Upgrade check: ${reminders.length} upgrade(s) found, notified via control id=${match?.[1] ?? '?'} — ${versions.join(', ')}`);
+      } else {
+        logger(`Upgrade check: notification enqueue failed: ${queued.output}`);
+      }
+    } catch (error) {
+      logger(`Upgrade check: notification enqueue failed: ${error.message}`);
+    }
+  }
+
+  if (writable) {
+    try {
+      durableJson(noticesFile, { components });
+    } catch (error) {
+      logger(`Upgrade check: failed to write notice state (${error.code ?? error.message})`);
+    }
+  }
+}
+
 /**
  * One check of zylos-core and every component with a repository and version. The result file is written on every
- * run (see references/upgrade-check.md); only `notify` runs enqueue the notification.
+ * run (see references/upgrade-check.md); only `notify` runs request upgrades and enqueue reminders.
  */
-export async function main({run=execFileSync,latestTag=getLatestTag,componentsFile=COMPONENTS_JSON,resultFile=RESULT_FILE,notify=true,now=()=>new Date(),enqueue=enqueueMachineControl,control=runC4Control,logger=log}={}) {
-  const upgrades = [];
+export async function main({
+  run = execFileSync, latestTag = getLatestTag, componentsFile = COMPONENTS_JSON, resultFile = RESULT_FILE,
+  noticesFile = path.join(path.dirname(resultFile), NOTICES_FILE_NAME), notify = true, now = () => new Date(),
+  enqueue = enqueueMachineControl, control = runC4Control, logger = log, root = ZYLOS_DIR,
+  readAutoUpgrade = readComponentUpgradeMode, requestHost = startHostUpgrade, requestSandbox = startSandboxUpgrade,
+} = {}) {
   let failures = 0;
   const result = { version: RESULT_VERSION, checkedAt: null, core: null, components: {}, failed: [] };
   const record = (current, latest) => ({ current: sanitizeVersion(current), latest: latest ? sanitizeVersion(latest) : null,
@@ -132,7 +249,6 @@ export async function main({run=execFileSync,latestTag=getLatestTag,componentsFi
       result.failed.push('zylos-core');
     } else {
       result.core = record(coreVersion, latest.version);
-      if (result.core.updateAvailable) upgrades.push(`zylos-core ${sanitizeVersion(coreVersion)} → ${sanitizeVersion(latest.version)}`);
     }
   } catch (err) {
     logger(`Upgrade check: failed to check core version (${err.message})`);
@@ -154,9 +270,6 @@ export async function main({run=execFileSync,latestTag=getLatestTag,componentsFi
           continue;
         }
         result.components[name] = record(info.version, latest.version);
-        if (result.components[name].updateAvailable) {
-          upgrades.push(`${sanitizeVersion(name)} ${sanitizeVersion(info.version)} → ${sanitizeVersion(latest.version)}`);
-        }
       }
     }
   } catch (err) {
@@ -172,26 +285,16 @@ export async function main({run=execFileSync,latestTag=getLatestTag,componentsFi
     if (!notify) throw err;
   }
 
+  const upgrades = [['zylos-core', result.core], ...Object.entries(result.components)]
+    .filter(([, record]) => record?.updateAvailable);
   if (upgrades.length === 0) {
     logger(`Upgrade check: all components up to date${failures > 0 ? ` (${failures} check(s) failed)` : ''}`);
-    return result;
   }
   if (!notify) {
-    logger(`Upgrade check: ${upgrades.length} upgrade(s) found, not notified (check only) — ${upgrades.join(', ')}`);
+    if (upgrades.length) logger(`Upgrade check: ${upgrades.length} upgrade(s) found (check only)`);
     return result;
   }
-
-  const content = `Component upgrades available: ${upgrades.join(', ')}. When the user next sends a message, mention these available upgrades and ask if they would like to upgrade.`;
-  const queued = await enqueue([
-    'enqueue', '--content', content, '--priority', '3', '--no-ack-suffix'
-  ], {run:control});
-
-  if (queued.ok) {
-    const match = queued.output.match(/control\s+(\d+)/i);
-    logger(`Upgrade check: ${upgrades.length} upgrade(s) found, notified via control id=${match?.[1] ?? '?'} — ${upgrades.join(', ')}`);
-  } else {
-    logger(`Upgrade check: notification enqueue failed: ${queued.output}`);
-  }
+  await notifyUpgrades(upgrades, { root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger });
   return result;
 }
 

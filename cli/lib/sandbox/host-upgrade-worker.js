@@ -1,12 +1,27 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runAutomaticHostUpgrade } from '../../commands/component.js';
 import { loadComponents } from '../components.js';
+import { ZYLOS_DIR } from '../config.js';
 import { isLocalComponentSource } from '../upgrade.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
+import { notifyComponentUpgradeSuccess } from '../upgrade-success.js';
 import { prepareUpstreams, withUpstreamSnapshot } from '../upstreams.js';
 import { authorizeHostUpgrade } from './host-upgrade-request.js';
 
-export async function runHostUpgradeWorker(component, { notify = notifyComponentUpgradeFailure } = {}) {
+function logNoticeFailure(message) {
+  // The detached worker has no stderr consumer.
+  try {
+    fs.appendFileSync(path.join(ZYLOS_DIR, 'activity-monitor', 'activity.log'), `[${new Date().toISOString()}] ${message}\n`);
+  } catch { /* best effort */ }
+}
+
+export async function runHostUpgradeWorker(component, {
+  notify = notifyComponentUpgradeFailure,
+  notifySuccess = notice => notifyComponentUpgradeSuccess(notice, { log: logNoticeFailure }),
+  upgrade = runAutomaticHostUpgrade,
+} = {}) {
   let current;
   let result;
   try {
@@ -14,14 +29,24 @@ export async function runHostUpgradeWorker(component, { notify = notifyComponent
     current = registration?.version;
     authorizeHostUpgrade(component);
     const source = registration?.source;
-    const run = () => runAutomaticHostUpgrade(component);
+    const run = () => upgrade(component);
     result = isLocalComponentSource(source) || source?.type === 'git'
       ? await run()
       : await withUpstreamSnapshot(await prepareUpstreams(), run);
   } catch (error) {
     result = { success: false, error: error?.code };
   }
-  if (result.success || result.error === 'UPGRADE_IN_PROGRESS') return result;
+  if (result.success) {
+    if (result.to) {
+      try {
+        await notifySuccess({ name: component, current: result.from ?? current, latest: result.to });
+      } catch {
+        logNoticeFailure('Host upgrade success notification failed');
+      }
+    }
+    return result;
+  }
+  if (result.error === 'UPGRADE_IN_PROGRESS') return result;
 
   current = result.from ?? result.current ?? current;
   const steps = result.rollback?.steps ?? [];

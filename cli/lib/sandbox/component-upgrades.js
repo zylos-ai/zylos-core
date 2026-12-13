@@ -209,6 +209,7 @@ export function createComponentUpgrades(root, {
   commit = commitComponentUpgrade,
   notify = async () => {},
   notifyFailure,
+  notifySuccess,
   log = console.error,
   now = Date.now,
 } = {}) {
@@ -347,6 +348,11 @@ export function createComponentUpgrades(root, {
       });
       job.caddy = result?.caddy;
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
+      if (job.phase === 'upgraded' && job.automatic && notifySuccess) {
+        const { name, current, latest } = job;
+        Promise.resolve().then(() => notifySuccess({ name, current, latest }))
+          .catch(() => log('Upgrade success notification failed for ' + name));
+      }
     } catch (error) { fail(job, error, recovery); }
   }
 
@@ -443,7 +449,7 @@ export function createComponentUpgrades(root, {
 
 export function componentUpgradeAdmin(upgrades) {
   function validOptions(options = {}) {
-    return Object.entries(options).every(([key, value]) => key === 'beta' ? typeof value === 'boolean' :
+    return Object.entries(options).every(([key, value]) => ['beta', 'automatic'].includes(key) ? typeof value === 'boolean' :
       ['branch', 'localPath', 'gitUrl'].includes(key) && typeof value === 'string' && value.length > 0 && !value.includes('\0'));
   }
 
