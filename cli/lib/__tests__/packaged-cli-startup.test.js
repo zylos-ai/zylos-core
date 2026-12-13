@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { copyTree } from '../fs-utils.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -95,8 +96,14 @@ test('packed global CLI starts without installed skill dependencies', async t =>
     assert.equal(fs.existsSync(path.join(env.ZYLOS_DIR, 'comm-bridge', 'c4.db')), true);
   });
   await t.test('deployed dispatcher loads the installed Core and lazy supervisor client', () => {
-    const skill = path.join(env.ZYLOS_DIR, '.claude', 'skills', 'comm-bridge');
-    fs.cpSync(path.join(installed, 'skills', 'comm-bridge'), skill, { recursive: true });
+    const bundledSkills = path.join(installed, 'skills');
+    const deployedSkills = path.join(env.ZYLOS_DIR, '.claude', 'skills');
+    // Fresh installs deploy bundled skills side by side for relative imports.
+    for (const entry of fs.readdirSync(bundledSkills, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      copyTree(path.join(bundledSkills, entry.name), path.join(deployedSkills, entry.name));
+    }
+    const skill = path.join(deployedSkills, 'comm-bridge');
     const skillManifest = JSON.parse(fs.readFileSync(path.join(skill, 'package.json'), 'utf8'));
     for (const name of Object.keys(skillManifest.dependencies || {})) {
       copyDependency(name, repo, path.join(skill, 'node_modules'));

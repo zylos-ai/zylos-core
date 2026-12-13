@@ -511,13 +511,33 @@ test('a throwing notifier observes an already finished job and cannot replace th
 
 test('delivery failures are logged independently without exposing receiver errors', async () => {
   const logs = [];
+  let prompt;
   await notifyComponentUpgradeFailure({ name, code: 'FAILED' }, {
     owner() { throw new Error('private'); },
-    execute: async () => ({ stdout: '{"action":"rejected"}' }),
+    execute: async (_node, args) => {
+      prompt = args.at(-1);
+      return { stdout: '{"action":"rejected"}' };
+    },
     log: line => logs.push(line),
   });
   assert.equal(logs.length, 2);
   assert.doesNotMatch(logs.join(), /private/);
+  assert.match(prompt, /Owner notification failed\.\nTell the owner about this failure\./);
+});
+
+test('an upgrade failure with unconfirmed owner delivery suppresses a second notice', async () => {
+  const logs = [];
+  let prompt;
+  await notifyComponentUpgradeFailure({ name, code: 'FAILED' }, {
+    owner() { throw Object.assign(new Error('Timed out'), { code: 'OWNER_NOTICE_SEND_UNKNOWN' }); },
+    execute: async (_node, args) => {
+      prompt = args.at(-1);
+      return { stdout: '{"action":"queued"}' };
+    },
+    log: line => logs.push(line),
+  });
+  assert.match(prompt, /The existing owner alert was triggered\. Delivery is unconfirmed\.\nDo not repeat this notice to the owner unless asked\./);
+  assert.deepEqual(logs, []);
 });
 
 const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';
