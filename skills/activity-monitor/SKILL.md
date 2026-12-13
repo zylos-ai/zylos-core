@@ -62,10 +62,10 @@ context in the background and emit from a local cache.
 ## PM2 Management
 
 ```bash
-# Start: starts every service in the generated ecosystem file with a clean
-# service environment (services already running are restarted). Do not run
-# pm2 start yourself: it would copy this session's environment into the service.
-zylos start
+# Start from the generated ecosystem file. Remove the session variables Core
+# strips for services, or PM2 copies them into the service environment.
+env -u ZYLOS_RUN_ID -u ZYLOS_SESSION_GROUP -u ZYLOS_COMPONENT -u ZYLOS_SYSTEM_SEND \
+  pm2 start ~/zylos/pm2/ecosystem.config.cjs --only activity-monitor --update-env
 
 # Restart
 pm2 restart activity-monitor

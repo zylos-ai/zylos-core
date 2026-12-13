@@ -33,12 +33,15 @@ version, `--save-apikey` and `--save-setup-token` read the value from a command
 argument, and the `pages` secure handoff must not pass a value into a command
 argument, so there is no supported way for the agent to receive a key or token
 and save it. Recommend a method that needs no secret (device auth, browser or
-Google login). If the user still wants to use a key or token, ask them to run
-the save command themselves in a terminal on this machine, without `--yes`: the
-CLI saves and checks the value, then stops before switching while sessions are
-running. When the user says it is done, continue with
-[After authentication succeeds](#after-authentication-succeeds). If the
-verified owner insists on another way, follow the owner's instruction.
+Google login). If the user still wants to use a key or token, they run the
+save command themselves in a terminal on this machine, with `--yes`. That
+command is the switch itself: once the value is accepted it saves it and
+switches immediately. So first get the user's confirmation for the switch,
+then send the transition notice described in
+[After authentication succeeds](#after-authentication-succeeds), and only then
+give them the command. If it reports `AUTH_FAILED` or `AUTH_NOT_CONFIRMED`,
+the runtime was not switched; help with that error. If the verified owner
+insists on another way, follow the owner's instruction.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -48,7 +51,7 @@ recommended. Example message:
 > "Codex authentication required:
 > 1. **Device auth** (recommended): I'll start the auth flow and send you a link to complete
 > 2. Browser login
-> 3. **API Key**: run `zylos runtime codex --save-apikey <key>` yourself in a terminal on this machine; please don't send the key in chat
+> 3. **API Key**: run `zylos runtime codex --save-apikey <key> --yes` yourself in a terminal on this machine; please don't send the key in chat
 > Which one?"
 
 - **Option 1 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
@@ -69,7 +72,7 @@ is recommended. Example message:
 
 > "Claude authentication required:
 > 1. **Browser OAuth login** (recommended): I'll send you a login link
-> 2. **API Key or Setup Token**: run `zylos runtime claude --save-apikey <key>` (or `--save-setup-token <token>`) yourself in a terminal on this machine; please don't send it in chat
+> 2. **API Key or Setup Token**: run `zylos runtime claude --save-apikey <key> --yes` (or `--save-setup-token <token> --yes`) yourself in a terminal on this machine; please don't send it in chat
 > Which one?"
 
 - **Option 1 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
@@ -86,7 +89,7 @@ For `AUTH_FAILED`, ask which authentication method the user prefers. Google
 subscription login needs no secret pasted into chat and is recommended.
 
 - **Option 1 — Gemini API key**: the user runs
-  `zylos runtime agy --save-apikey <key>` themselves with a new key; see
+  `zylos runtime agy --save-apikey <key> --yes` themselves with a new key; see
   [API keys and setup tokens](#api-keys-and-setup-tokens).
 - **Option 2 — Google subscription login**: In a tmux window, run
   `zylos auth agy` and relay the Google login link in the same conversation.
