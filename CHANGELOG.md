@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+First stable 1.1.0 release. It contains everything from 1.1.0-beta.1 through 1.1.0-beta.6, plus
+the changes below. The Dashboard now recovers on its own when its background work stalls.
+Components that allow automatic upgrades are upgraded during the daily check. Components can
+ship their session-start rules in their package. Runtime credentials can be passed on standard
+input.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Upgrading from 1.0.x:** also read the upgrade notes for [1.1.0-beta.1](#110-beta1---2026-12-09) through
+  [1.1.0-beta.6](#110-beta6---2026-12-13) below.
+  They cover the Dashboard schema migration (32 to 33), owner-only file permissions (#1966),
+  host component restarts (#1932), sandbox profile repair (#1939) and the steps to take before
+  rolling back.
+- Since 1.1.0-beta.6, the database schemas are Dashboard 33 and C4 7. The package uses the
+  same npm dependencies as beta.6.
+
+### Added
+- **Automatic component upgrades in the daily check (#1992).** If a component allows automatic
+  upgrades and a newer stable version exists, the daily check now starts the upgrade instead of
+  only sending a reminder. The owner and the agent are told when it finishes. If the same version
+  is still available an hour after the upgrade was accepted, the owner gets one reminder; Core
+  does not retry on its own. Core's own updates still only produce a reminder.
+- **Session-start rules from component packages (#1995).** A component can declare up to four
+  session-start scripts (`session_start_shards` in its `SKILL.md` frontmatter), each with its own
+  order and output budget. Core registers them when the component is installed, upgraded or
+  removed, and changes take effect at the next session start. With sandboxing enabled, each
+  script needs owner approval. A sandbox upgrade that declares scripts needs owner approval, and
+  approvals for unchanged scripts carry over. See [the component lifecycle hooks guide](docs/component-hooks.md).
+- **Runtime credentials from standard input (#2012).** `zylos runtime` accepts
+  `--save-apikey-stdin` and `--save-setup-token-stdin`, so an API key or Claude setup token can
+  be piped in instead of typed on the command line. Input is limited to 64 KiB, surrounding
+  whitespace is trimmed, and values with control characters are rejected.
+
+### Fixed
+- **Dashboard stalls (#1982, #2017).** The Dashboard watches for stalled background work. After a
+  60-second stall it saves a private report and restarts itself so PM2 can bring it back, at
+  most three times an hour. On macOS it also runs a periodic wake-up to avoid the stall. Its
+  temporary files are removed through Core's shared owned-tree deletion. The watchdog state appears
+  in authorized health details; public health checks are unchanged.
+- **Owner notice timeouts (#1988).** When sending an owner notice times out, the result is now
+  reported as unknown (`OWNER_NOTICE_SEND_UNKNOWN`, HTTP 502 from the sandbox gateway) instead of
+  a failure. Core no longer sends a second copy to the Dashboard Origin conversation in that
+  case. Callers should not retry automatically. A definite failure still falls back to Origin.
+
+### Documentation
+- The runtime switch guide asks for API keys and setup tokens through a one-time Pages form
+  instead of chat, and saves them with the new standard-input options (#2006, #2013).
+- Built-in skill docs are rewritten for the agent reading them and aligned with Core's agent
+  rules (#1993, #2003, #2007–#2011).
+- Session handoffs are written only to the scoped handoff file; restart and upgrade steps no
+  longer send them to the void channel (#2004).
+- Documented that inbound messages wait in the queue while the runtime is unavailable (#2005)
+  and what counts as a same-origin cookie write (#1997).
+
+### Internal
+- The development image installs bubblewrap (#1999). Test setup fixes for small containers and
+  the packaged CLI layout (#1985, #1991).
+
 ## [1.1.0-beta.6] - 2026-12-13
 
 Host components gain the same identity, Dashboard access, owner notices and upgrade requests as
