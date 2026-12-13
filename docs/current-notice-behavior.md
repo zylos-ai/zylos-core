@@ -38,11 +38,11 @@ All cases below require a valid StopFailure event that passes source, session, p
 
 ## Quota Matching Rules
 
-Only rate_limit/billing_error enter quota classification. A quota snapshot must come from the current session and managed process and be no more than 60 seconds old when accepted; later data does not rewrite original failure evidence. A separate late-arriving quota supplement may be saved for the same valid rate-limit failure to update first and subsequent notices; the first send waits at most 750 milliseconds. File modification time is not treated as proof of provenance.
+Only rate_limit/billing_error enter quota classification. A quota snapshot must come from the current session and managed process and be no more than 60 seconds old when accepted; later data does not rewrite original failure evidence. A separate late-arriving quota supplement may be saved for the same valid rate-limit failure to update first-failure notices; the first send waits at most 750 milliseconds. File modification time is not treated as proof of provenance.
 
 For a persistent Hook rate-limit state, a later statusline snapshot may supplement notices as separate "quota information for the current failure." Its session and managed PID must exactly match the original failure, its collection time must not precede the failure, and it must be no more than 60 seconds old when accepted. Historical events and original classification remain unchanged, as do health state, recovery decisions, health revision, target, and cooldown.
 
-Before the first notice, wait nonblockingly for at most 750 milliseconds and read the snapshot again; after that window, use the original notice. Actual channel sending runs in a child process. Subsequent inbound routing and state publication also read the snapshot, so later notices can include a reset time even if the first notice was generic. Accepted information is saved separately for the current failure and remains available after monitor restarts; expired reset times are no longer displayed, and a newer valid snapshot replaces older information even if it is no longer full. A snapshot itself neither triggers recovery nor resends historical notices, and does not bypass the 600-second cooldown for the same channel, topic, and health/reason. If both windows are full, show the later reset time only when both times are valid.
+Before the first notice, wait nonblockingly for at most 750 milliseconds and read the snapshot again; after that window, use the original notice. Actual channel sending runs in a child process. The current intake flow sends no quota notice for later inbound messages (rate-limited input gets no inbound notice), so a reset time appears only in first-failure notices. Accepted information is saved separately for the current failure and remains available after monitor restarts; expired reset times are no longer displayed, and a newer valid snapshot replaces older information even if it is no longer full. A snapshot itself neither triggers recovery nor resends historical notices, and does not bypass the 600-second first-failure cooldown for the same channel, topic, and health/reason. If both windows are full, show the later reset time only when both times are valid.
 
 1. Check trusted quota windows first. Only 100% counts as full; missing data or a value below 100% cannot establish model quota exhaustion.
 2. If both windows are full and have reliable times, use the later time; if any full window lacks a time, report no time.
@@ -86,8 +86,8 @@ Opus/Sonnet rules follow the reference table's dedicated-quota branch; model nam
 | --- | --- |
 | ok | Queue normally without a program-failure notice; previous notice cooldown does not block delivery |
 | rate_limited | Queue as `pending`; use the existing policy to decide whether to check recovery; no inbound notice |
-| auth_failed | Queue as `pending`; start a background authentication check; send the generic queue notice at most once per sender per cooldown |
-| unavailable and corresponding legacy states | Queue as `pending`; apply controlled recovery checks and backoff; send the generic queue notice at most once per sender per cooldown |
+| auth_failed | Queue as `pending`; start a background authentication check; send the generic queue notice at most once per conversation address per cooldown |
+| unavailable and corresponding legacy states | Queue as `pending`; apply controlled recovery checks and backoff; send the generic queue notice at most once per conversation address per cooldown |
 
 In every state other than ok, the dispatcher holds queued messages until the runtime is healthy, then delivers them.
 
@@ -106,13 +106,14 @@ If a single non-quota failure did not change persistent state, the next message 
 - Without valid StopFailure, error text seen only in user content or on screen does not enter the new first-failure notice path.
 - Events from old runtimes/sessions, expired, corrupt, duplicate, unattributed, missing a prompt, or no later than confirmed recovery.
 - No eligible actual delivery target; the latest candidate is confirmed failed, timed out, or has an unknown result. Do not reply to control messages or messages without reply addresses.
-- The same channel, normalized conversation/topic, health, and reason are within the 10-minute cooldown, or a send reservation already exists.
+- First-failure notices: the same channel, normalized conversation/topic, health, and reason are within the 10-minute cooldown, or a send reservation already exists.
 - If the send outcome is unknown, retain the cooldown reservation and do not automatically retry the same first receipt; a new inbound message may prompt another notice after cooldown expires.
 - No-reply inbound messages receive no notice. After recovery, subsequent inbound messages queue normally without an inbound failure notice or recovery broadcast.
+- Inbound queue notice: not sent while the state is only rate-limited or healthy, for no-reply or scheduler/Core-side input, without a reply endpoint, during a runtime transition hold, or when the runtime or health record is unknown. `auth_failed` and `unavailable` share one 600-second queue-notice cooldown per channel and normalized conversation address, regardless of health or reason.
 
 A first-failure notice that is persisted but not yet sent may still be sent after the same runtime session recovers, describing the failure that already occurred. The current sender checks target, runtime, and cooldown; recovery of the current state does not cancel this historical failure notice. A changed runtime generation or session prevents sending.
 
-After successful notification, retain a 600-second cooldown, counted separately by health/reason; a changed reason can prompt immediately. Different thread/root values remain different topics. A reservation may be released if sending definitely did not start, allowing a later new message to try again; the first notice is not retried automatically. A timeout/crash after sending starts may have delivered the message, so retain the cooldown reservation. Diagnostic logs rotate at 100KB and do not participate in resend decisions; absolute loss-free, duplicate-free delivery is not promised.
+After a successful first-failure notification, retain a 600-second cooldown, counted separately by health/reason; a changed reason can prompt immediately. The inbound queue notice uses its own cooldown keyed only by channel and conversation address, so a changed reason does not prompt it again. Different thread/root values remain different topics. A reservation may be released if sending definitely did not start, allowing a later new message to try again; the first notice is not retried automatically. A timeout/crash after sending starts may have delivered the message, so retain the cooldown reservation. Diagnostic logs rotate at 100KB and do not participate in resend decisions; absolute loss-free, duplicate-free delivery is not promised.
 
 ## Persistence and Replay
 
@@ -153,7 +154,7 @@ Instances that installed an earlier schema2 version of this PR require separate 
 }
 ```
 
-`failure` means the first failure; `inbound` means subsequent inbound messages. Each ID provides zh/en separately, using defaults for unconfigured languages. Overrides replace the entire message body: no default suffix is appended, but the brand prefix is still added. Chinese always precedes English, regardless of sender identity or language.
+`failure` means the first failure. `inbound` overrides are accepted but not used by the current intake flow, which sends the fixed queue notice; the `inbound` block in the example shows the historical format. Each ID provides zh/en separately, using defaults for unconfigured languages. Overrides replace the entire message body: no default suffix is appended, but the brand prefix is still added. Chinese always precedes English, regardless of sender identity or language.
 
 Specific IDs never borrow overrides from other categories. For example, configuring rate_limited does not override quota_exhausted_reset. After an expired time downgrades the notice to quota_exhausted, that ID's configuration applies. `{resetAt}` is replaced only for valid timed IDs; configuration alone cannot make other templates generate recovery times. The brand is limited to 80 characters and each language's body to 2000 characters; invalid values use defaults. timeZone accepts IANA zones, defaults to the runtime machine's zone when unset, and falls back to UTC when invalid. Messages always identify the time zone.
 
@@ -176,7 +177,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The current model is unavailable. Please check the model configuration or switch models, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Inbound format example (the current flow does not select this inbound wording for this single error alone)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前模型不可用，请检查模型配置或切换模型后重试。本条消息已收到，但未进入处理队列。
@@ -192,7 +193,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The service reported a billing error. Please contact the Agent owner to check the account billing status, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Inbound format example (the current flow does not select this inbound wording for this single error alone)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 服务返回了计费错误，请联系该 Agent 的负责人检查账户计费状态后重试。本条消息已收到，但未进入处理队列。
@@ -208,7 +209,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The service reported a server error or overload. Please try again later. This request could not be completed. Please resend it later.
 ```
 
-**Inbound format example (the current flow does not select this inbound wording for this single error alone)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 服务返回了服务端错误或过载，请稍后重试。本条消息已收到，但未进入处理队列。
@@ -224,7 +225,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] This Agent has exhausted its usage quota. Please try again later, or contact the Agent owner for help. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 该 Agent 的使用额度已用完，请稍后重试；如需帮助，请联系该 Agent 的负责人。本条消息已收到，但未进入处理队列。
@@ -240,7 +241,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] This Agent has exhausted its usage quota. The quota is expected to reset at 2026-10-21 18:00 Asia/Shanghai. Please try again after that time. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 该 Agent 的使用额度已用完，预计于 2026-10-21 18:00 Asia/Shanghai 重置。请在该时间之后重试。本条消息已收到，但未进入处理队列。
@@ -256,7 +257,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The current model has no available quota. Please contact the Agent owner to switch models, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前模型的可用额度已用完，请联系该 Agent 的负责人切换模型后重试。本条消息已收到，但未进入处理队列。
@@ -272,7 +273,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The current model requires paid usage credits. Please contact the Agent owner to check the available credits or switch models, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前模型需要付费使用额度，请联系该 Agent 的负责人确认额度或切换模型后重试。本条消息已收到，但未进入处理队列。
@@ -288,7 +289,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] This Agent currently has no available quota allocation. Please contact the Agent owner to check the configuration, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 该 Agent 当前没有可用的额度分配，请联系该 Agent 的负责人检查配置后重试。本条消息已收到，但未进入处理队列。
@@ -304,7 +305,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] This Agent has exhausted its paid usage credits. Please contact the Agent owner to check the credits or switch models, then try again. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 该 Agent 的付费使用额度已用完，请联系该 Agent 的负责人检查额度或切换模型后重试。本条消息已收到，但未进入处理队列。
@@ -320,7 +321,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The service reported a rate limit for this request. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前服务暂时受限，请稍后重试。本条消息已收到，但未进入处理队列。
@@ -336,7 +337,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The service reported an authentication error for this request. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前认证不可用，恢复访问后才能继续处理，请稍后重试。本条消息已收到，但未进入处理队列。
@@ -352,7 +353,7 @@ The content below was generated directly by the current message renderer. The in
 [Zylos] The service reported a failure for this request. This request could not be completed. Please resend it later.
 ```
 
-**Subsequent inbound (only while the persistent state remains limited)**
+**Inbound format example (not sent by the current intake flow)**
 
 ```text
 [Zylos] 当前服务暂时不可用，请稍后重试。本条消息已收到，但未进入处理队列。

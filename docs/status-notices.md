@@ -201,10 +201,12 @@ To add a language, add its code and native display name to
 under that code in the notice templates. The CLI, Dashboard options, and session
 startup instructions use this same list.
 
-AM routing and the C4 fallback use the same templates, prefixed with `Zylos`.
-A first-failure reply says the selected
-request could not complete; an inbound rejection says the new message did not
-enter the queue. A reset time is an estimate from validated quota data, formatted
+First-failure replies use the templates below, prefixed with the configured brand
+(default `Zylos`), and say the selected request could not complete. The inbound
+queue notice is different: C4 sends it after the new message is committed as
+`pending`, and it uses fixed `queued` text (the message was received and queued,
+and does not need to be resent) in the configured language with the brand prefix.
+Template overrides do not change it. A reset time is an estimate from validated quota data, formatted
 in the configured time zone; it never clears health or promises automatic task replay.
 
 Operators can configure `.zylos/config.json` and restart the affected processes
@@ -234,7 +236,8 @@ through the normal deployment workflow:
 ```
 
 The template contexts are `inbound`, `failure`, `capacity`, and `repeated_failure`.
-Each override is keyed by language code. Stable quota IDs for `inbound` and `failure` are
+`inbound` overrides are accepted, but the current intake flow sends no `inbound`
+wording, so they do not change the queue notice. Each override is keyed by language code. Stable quota IDs for `inbound` and `failure` are
 `quota_exhausted`, `quota_exhausted_reset`,
 `model_quota_exhausted`, `usage_credits_required`, `usage_credits_exhausted`,
 and `quota_allocation_unavailable`. Factual nonquota IDs are `model_unavailable`,
