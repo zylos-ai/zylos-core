@@ -109,6 +109,30 @@ describe('shard-registry chain', () => {
     assert.equal(chain.length, CORE_SHARDS.length + 1);
   });
 
+  const reservedNameSources = [
+    ['manifest', (zylosDir, name) => installShardFixture(zylosDir, 'example', [
+      { name, order: 10, entry: 'emitter.mjs' },
+    ])],
+    ['legacy', (zylosDir, name) => {
+      installShardFixture(zylosDir, 'example', []);
+      writeDeclaration(zylosDir, 'reserved.json', {
+        name, order: 10, emitter: 'skills/example/emitter.mjs',
+      });
+    }],
+  ];
+  for (const [source, declare] of reservedNameSources) {
+    for (const name of ['identity', 'fg', 'start-prompt']) {
+      it(`skips reserved name ${name} from a ${source} declaration`, () => {
+        const zylosDir = makeTmpdir();
+        declare(zylosDir, name);
+        const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
+        assert.deepEqual(declarations, []);
+        assert.equal(warnings.length, 1);
+        assert.ok(warnings[0].includes(`shard name "${name}" is reserved`), warnings[0]);
+      });
+    }
+  }
+
   it('orders the accepted package declarations and clamps their budgets', () => {
     const zylosDir = makeTmpdir();
     installShardFixture(zylosDir, 'example', [
