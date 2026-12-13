@@ -197,3 +197,26 @@ test('marker presence distinguishes dispatch from an unobserved marker', async t
     assert.ok(!fs.readdirSync(s.dataDir).some(name => name.startsWith('.tp-probe-')));
   }
 });
+
+test('a marker arriving during cleanup leaves the classification intact', async t => {
+  let marker;
+  const s = setup(t, { writeMarker: file => { marker = file; } });
+  await s.detectWedge();
+  assert.ok(marker);
+  const rmdir = fs.rmdirSync;
+  let removalAttempts = 0;
+  const mock = t.mock.method(fs, 'rmdirSync', (dir, ...args) => {
+    if (dir === path.dirname(marker) && ++removalAttempts === 1) {
+      fs.writeFileSync(marker, 'x', { flag: 'wx' });
+    }
+    return rmdir(dir, ...args);
+  });
+  try {
+    await s.advance(100);
+  } finally {
+    mock.mock.restore();
+  }
+  assert.equal(removalAttempts, 2);
+  assert.equal(s.watchdog.snapshot().kind, 'not_dispatched');
+  assert.ok(!fs.existsSync(path.dirname(marker)));
+});

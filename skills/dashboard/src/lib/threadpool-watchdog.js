@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { removeOwnedTree } from '../../../comm-bridge/scripts/remove-owned-tree.js';
 
 const TICK_MS = 5_000;
 const STALL_MS = 60_000;
@@ -134,7 +135,8 @@ export class ThreadpoolWatchdog {
   }
 
   async classify() {
-    const dir = fs.mkdtempSync(path.join(this.dataDir, '.tp-probe-'));
+    const root = fs.realpathSync(this.dataDir);
+    const dir = fs.mkdtempSync(path.join(root, '.tp-probe-'));
     const file = path.join(dir, `marker-${process.pid}`);
     try {
       Promise.resolve().then(() => this.writeMarker(file, 'x', { mode: 0o600, flag: 'wx' })).catch(() => {});
@@ -143,7 +145,14 @@ export class ThreadpoolWatchdog {
       return fs.existsSync(file) ? 'completion_lost' : 'not_dispatched';
     } finally {
       // Removing the private directory also prevents a queued open from creating a late marker.
-      fs.rmSync(dir, { recursive: true, force: true });
+      try {
+        removeOwnedTree(root, dir);
+      } catch (error) {
+        // One queued exclusive (wx) write can add one marker after the scan.
+        // Retrying once picks it up before removing the directory.
+        if (error.code !== 'ENOTEMPTY') throw error;
+        removeOwnedTree(root, dir);
+      }
     }
   }
 
