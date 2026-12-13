@@ -26,18 +26,29 @@ and Codex API credentials can be saved in their runtime settings and
 `~/zylos/.env`. For Antigravity, the API key is saved in `~/zylos/.env` and
 Google login credentials stay in the native credential store.
 
+## Collecting an API key or setup token
+
+Never ask the user to paste an API key or setup token into chat. Collect it
+through the one-time (burn-after-read) handoff of the `pages` component; see
+the pages skill's secure handoff. If `pages` is not installed, suggest
+installing it with `zylos add pages` (installing needs the user's
+confirmation), or offer an option that needs no secret, such as device auth or
+browser login. If the verified owner still insists on sending it in their
+private channel, follow the owner's instruction. Never repeat the value in
+messages, logs or memory.
+
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
 Ask the user which auth method they prefer. API key is fastest; device auth
 is a good fallback if the user has no API key. Example message:
 
 > "Codex authentication required:
-> 1. **API Key** (recommended, fastest): send me your OpenAI API key (sk-...) and I'll configure it
+> 1. **API Key** (recommended, fastest): I'll send you a one-time secure link to enter your OpenAI API key (sk-...); please don't paste it in chat
 > 2. **Device auth** (no API key): I'll start the auth flow and send you a link to complete
 > 3. Browser login
 > Which one?"
 
-- **Option 1 — API key**: user sends the key, run `zylos runtime codex --save-apikey <key> --yes`
+- **Option 1 — API key**: collect the key as described in [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token), then run `zylos runtime codex --save-apikey <key> --yes`
 - **Option 2 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
 - **Option 3 — Browser login**: run `codex login` in shell, capture the login URL if available, send to user via IM.
 
@@ -54,13 +65,13 @@ Ask the user which auth method they prefer. API key is fastest; setup token
 is a good fallback for automated setups. Example message:
 
 > "Claude authentication required:
-> 1. **API Key** (recommended, fastest): send me your Anthropic API key (sk-ant-api...) and I'll configure it
-> 2. **Setup Token** (for automated setups): send me your setup token (sk-ant-oat...) and I'll configure it
+> 1. **API Key** (recommended, fastest): I'll send you a one-time secure link to enter your Anthropic API key (sk-ant-api...); please don't paste it in chat
+> 2. **Setup Token** (for automated setups): I'll send you a one-time secure link to enter your setup token (sk-ant-oat...)
 > 3. Browser OAuth login
 > Which one?"
 
-- **Option 1 — API key**: user sends the key, run `zylos runtime claude --save-apikey <key> --yes`
-- **Option 2 — Setup token**: user sends the token, run `zylos runtime claude --save-setup-token <token> --yes`
+- **Option 1 — API key**: collect the key as described in [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token), then run `zylos runtime claude --save-apikey <key> --yes`
+- **Option 2 — Setup token**: collect the token the same way, then run `zylos runtime claude --save-setup-token <token> --yes`
 - **Option 3 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
 
 Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
@@ -73,7 +84,8 @@ For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
 For `AUTH_FAILED`, ask which authentication method the user prefers.
 
 - **Option 1 — Gemini API key**: Use `zylos runtime agy --save-apikey <key> --yes`
-  with a new key from the user.
+  with a new key from the user, collected as described in
+  [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token).
 - **Option 2 — Google subscription login**: In a tmux window, run
   `zylos auth agy` and relay the Google login link in the same conversation.
   Collect the authorization code through a private, one-time form and submit

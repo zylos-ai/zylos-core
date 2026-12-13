@@ -62,8 +62,8 @@ context in the background and emit from a local cache.
 ## PM2 Management
 
 ```bash
-# Start
-pm2 start ~/zylos/.claude/skills/activity-monitor/scripts/activity-monitor.js --name activity-monitor
+# Start from the generated ecosystem file (never a hand-written pm2 start)
+pm2 start ~/zylos/pm2/ecosystem.config.cjs --only activity-monitor --update-env
 
 # Restart
 pm2 restart activity-monitor

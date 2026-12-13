@@ -16,6 +16,12 @@ New skills MUST be created at the **project-level** skills directory:
 ~/zylos/.claude/skills/<skill-name>/
 ```
 
+A persistent host service or skill (for example a long-running process managed
+by PM2) should by default be a standard Zylos component built from the
+[component template](https://github.com/zylos-ai/zylos-component-template) and
+installed through the Zylos CLI, not a skill directory with a hand-started
+process.
+
 ## About Skills
 
 Skills are modular, self-contained packages that extend Claude's capabilities by providing
