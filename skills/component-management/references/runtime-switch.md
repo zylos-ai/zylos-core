@@ -26,31 +26,34 @@ and Codex API credentials can be saved in their runtime settings and
 `~/zylos/.env`. For Antigravity, the API key is saved in `~/zylos/.env` and
 Google login credentials stay in the native credential store.
 
-## Collecting an API key or setup token
+## API keys and setup tokens
 
-Never ask the user to paste an API key or setup token into chat. Collect it
-through the one-time (burn-after-read) handoff of the `pages` component; see
-the pages skill's secure handoff. If `pages` is not installed, suggest
-installing it with `zylos add pages` (installing needs the user's
-confirmation), or offer an option that needs no secret, such as device auth or
-browser login. If the verified owner still insists on sending it in their
-private channel, follow the owner's instruction. Never repeat the value in
-messages, logs or memory.
+Never ask the user to paste an API key or setup token into chat. In this
+version, `--save-apikey` and `--save-setup-token` read the value from a command
+argument, and the `pages` secure handoff must not pass a value into a command
+argument, so there is no supported way for the agent to receive a key or token
+and save it. Recommend a method that needs no secret (device auth, browser or
+Google login). If the user still wants to use a key or token, ask them to run
+the save command themselves in a terminal on this machine, without `--yes`: the
+CLI saves and checks the value, then stops before switching while sessions are
+running. When the user says it is done, continue with
+[After authentication succeeds](#after-authentication-succeeds). If the
+verified owner insists on another way, follow the owner's instruction.
 
 ## Switching to Codex (`AUTH_FAILED`, or login required after an uncertain check)
 
-Ask the user which auth method they prefer. API key is fastest; device auth
-is a good fallback if the user has no API key. Example message:
+Ask the user which auth method they prefer. Device auth needs no secret and is
+recommended. Example message:
 
 > "Codex authentication required:
-> 1. **API Key** (recommended, fastest): I'll send you a one-time secure link to enter your OpenAI API key (sk-...); please don't paste it in chat
-> 2. **Device auth** (no API key): I'll start the auth flow and send you a link to complete
-> 3. Browser login
+> 1. **Device auth** (recommended): I'll start the auth flow and send you a link to complete
+> 2. Browser login
+> 3. **API Key**: run `zylos runtime codex --save-apikey <key>` yourself in a terminal on this machine; please don't send the key in chat
 > Which one?"
 
-- **Option 1 — API key**: collect the key as described in [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token), then run `zylos runtime codex --save-apikey <key> --yes`
-- **Option 2 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
-- **Option 3 — Browser login**: run `codex login` in shell, capture the login URL if available, send to user via IM.
+- **Option 1 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
+- **Option 2 — Browser login**: run `codex login` in shell, capture the login URL if available, send to user via IM.
+- **Option 3 — API key**: the user saves it themselves; see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
 Codex credentials live in `~/.codex/auth.json` and `~/zylos/.env`.
 
@@ -61,18 +64,16 @@ When the CLI probe exits normally with an error and prints `Invalid API key`,
 `AUTH_FAILED`. For these phrases, a timeout, signal or transient API/rate-limit
 error remains `AUTH_NOT_CONFIRMED`, even if the rejection text was also printed.
 
-Ask the user which auth method they prefer. API key is fastest; setup token
-is a good fallback for automated setups. Example message:
+Ask the user which auth method they prefer. Browser OAuth needs no secret and
+is recommended. Example message:
 
 > "Claude authentication required:
-> 1. **API Key** (recommended, fastest): I'll send you a one-time secure link to enter your Anthropic API key (sk-ant-api...); please don't paste it in chat
-> 2. **Setup Token** (for automated setups): I'll send you a one-time secure link to enter your setup token (sk-ant-oat...)
-> 3. Browser OAuth login
+> 1. **Browser OAuth login** (recommended): I'll send you a login link
+> 2. **API Key or Setup Token**: run `zylos runtime claude --save-apikey <key>` (or `--save-setup-token <token>`) yourself in a terminal on this machine; please don't send it in chat
 > Which one?"
 
-- **Option 1 — API key**: collect the key as described in [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token), then run `zylos runtime claude --save-apikey <key> --yes`
-- **Option 2 — Setup token**: collect the token the same way, then run `zylos runtime claude --save-setup-token <token> --yes`
-- **Option 3 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
+- **Option 1 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
+- **Option 2 — API key or setup token**: the user saves it themselves; see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
 Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 
@@ -81,11 +82,12 @@ Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
 For `AUTH_NOT_CONFIRMED`, check network/proxy connectivity, then retry
 `zylos runtime agy --yes`. API-key validation also requires `curl`.
 
-For `AUTH_FAILED`, ask which authentication method the user prefers.
+For `AUTH_FAILED`, ask which authentication method the user prefers. Google
+subscription login needs no secret pasted into chat and is recommended.
 
-- **Option 1 — Gemini API key**: Use `zylos runtime agy --save-apikey <key> --yes`
-  with a new key from the user, collected as described in
-  [Collecting an API key or setup token](#collecting-an-api-key-or-setup-token).
+- **Option 1 — Gemini API key**: the user runs
+  `zylos runtime agy --save-apikey <key>` themselves with a new key; see
+  [API keys and setup tokens](#api-keys-and-setup-tokens).
 - **Option 2 — Google subscription login**: In a tmux window, run
   `zylos auth agy` and relay the Google login link in the same conversation.
   Collect the authorization code through a private, one-time form and submit
