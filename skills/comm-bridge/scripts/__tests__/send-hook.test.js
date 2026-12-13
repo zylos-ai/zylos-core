@@ -138,7 +138,6 @@ const malformed = [
   ['infinite timeout', '---\nc4:\n  before_send:\n    hook_id: check-send\n    entry: scripts/before-send.js\n    timeout_ms: .inf\n---\n'],
   ['asynchronous declaration', frontmatter({ before_send: { ...validHook, async: true } })],
   ['HTTP declaration', frontmatter({ before_send: { ...validHook, entry: 'https://example.invalid/check' } })],
-  ['unsupported event', frontmatter({ before_receive: validHook })],
   ['hook chain', frontmatter({ before_send: [validHook] })],
   ['outside entry', frontmatter({ before_send: { ...validHook, entry: '../y/scripts/before-send.js' } })],
   ['nonregular entry', frontmatter({ before_send: { ...validHook, entry: 'scripts' } })]
@@ -170,6 +169,15 @@ test('installed sender rejects invalid declarations with zero rows, heads and de
   assert.deepEqual(JSON.parse(fs.readFileSync(f.markers.y, 'utf8')), ['private-endpoint', message]);
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM conversations').get().n, 1);
   assert.equal(f.db.prepare("SELECT channel FROM conversations").get().channel, 'y');
+});
+
+test('installed sender ignores an unknown C4 event and delivers to its registered channel', t => {
+  const f = setup(t, { installed: true });
+  f.manifest(frontmatter({ before_receive: validHook }));
+  const result = f.invoke('x');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.db.prepare('SELECT channel FROM conversations').get().channel, 'x');
 });
 
 test('continue and rewrite preserve the route, with Core IDs and stdin-only input before writing', async t => {

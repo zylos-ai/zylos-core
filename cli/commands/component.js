@@ -19,6 +19,7 @@ import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } fr
 import { loadRegistry } from '../lib/registry.js';
 import { formatComponentSourceError, isLocalPathSpecifier, loadComponents, recordedSource, resolveTarget, saveComponents } from '../lib/components.js';
 import { checkForUpdates, isLocalComponentSource, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
+import { syncSessionShards } from '../lib/sync-session-shards.js';
 import {
   checkForCoreUpdates,
   checkCoreTargetVersion,
@@ -124,6 +125,7 @@ export function formatC4Reply(type, data) {
     }
     case 'upgrade': {
       const { component, success, from, to, changelog, failedStep, error, rollback, mergeConflicts, mergedFiles, skill, warnings } = data;
+      const syncFailure = data.sessionShardsSync?.message;
       if (!success) {
         const failureLabel = failedStep === 0 ? 'upgrade preflight failed' : `upgrade failed (step ${failedStep})`;
         let r = `${component} ${failureLabel}: ${error}`;
@@ -133,6 +135,7 @@ export function formatC4Reply(type, data) {
         // Whether PM2 can still start the old version is not visible from the action name.
         const keepStopped = rollback?.steps?.find(s => s.action === 'keep_service_stopped' && !s.success);
         if (keepStopped) r += `\nkeep_service_stopped failed: ${keepStopped.error}`;
+        if (syncFailure) r += `\n${syncFailure}`;
         return r;
       }
       let r = `${component} upgraded: ${from} -> ${to}`;
@@ -153,6 +156,8 @@ export function formatC4Reply(type, data) {
         }
       }
       if (skill?.caddy?.notice) r += `\n\nCaddy routes: ${skill.caddy.notice}`;
+      if (syncFailure) r += `\n${syncFailure}`;
+      if (data.hookApprovals) r += '\n' + [data.hookApprovals.message, ...data.hookApprovals.inspect].join('\n');
       for (const warning of warnings || []) r += `\n\nWarning: ${warning}`;
       return r;
     }
@@ -211,6 +216,7 @@ export function formatC4Reply(type, data) {
           if (s.notice) r += ` — ${s.notice}`;
         }
       }
+      if (data.sessionShardsSync?.message) r += `\n${data.sessionShardsSync.message}`;
       return r;
     }
     case 'error':
@@ -299,7 +305,7 @@ export function formatFinalizeResult(result) {
   return lines.join('\n');
 }
 
-export async function upgradeComponent(args, withUpstream = fn => fn()) {
+export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRuntimeHooks } = {}) {
   // Parse flags
   const checkOnly = args.includes('--check');
   const jsonOutput = args.includes('--json');
@@ -523,6 +529,7 @@ export async function upgradeComponent(args, withUpstream = fn => fn()) {
     }
     const result = await handleUpgradeFlow(target, {
       jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode, localPath, gitUrl,
+      syncRuntimeHooks,
     });
     if (jsonOutput) console.log(JSON.stringify(result, null, 2));
     if (!result.success) process.exitCode = 1;
@@ -697,7 +704,8 @@ export function runAutomaticHostUpgrade(component) {
   return handleUpgradeFlow(component, { jsonOutput: true, skipConfirm: true, skipEval: true, automaticHost: true });
 }
 
-async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false, mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false }) {
+async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false,
+  mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false, syncRuntimeHooks }) {
   const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
   if (!skipConfirm && !process.stdin.isTTY) {
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
@@ -916,6 +924,10 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       cleanOldBackups(skillDir);
     }
 
+    if (result.success || result.rollback?.performed) {
+      result.sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
+    }
+
     if (jsonOutput) {
       return {
         ...result,
@@ -924,6 +936,11 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         ...(evalResult ? { evaluation: evalResult } : {}),
         reply: formatC4Reply('upgrade', { component, ...result, changelog }),
       };
+    }
+    if (result.sessionShardsSync?.message) console.log(result.sessionShardsSync.message);
+    if (result.hookApprovals) {
+      console.log(result.hookApprovals.message);
+      for (const command of result.hookApprovals.inspect) console.log(`  ${command}`);
     }
     if (result.success) {
       console.log(`\n${success(`${bold(component)} upgraded: ${dim(result.from)} → ${bold(result.to)}`)}`);
@@ -1454,7 +1471,8 @@ export async function uninstallComponent(args, deps = {}) {
 
   try {
     assertComponentAdmission(ZYLOS_DIR, target);
-    const ok = await handleRemoveFlow(target, { purge: explicitPurge, skipConfirm: skipConfirm || explicitConfirm, force, jsonOutput });
+    const ok = await handleRemoveFlow(target, { purge: explicitPurge, skipConfirm: skipConfirm || explicitConfirm,
+      force, jsonOutput, syncRuntimeHooks: deps.syncRuntimeHooks });
     if (!ok) process.exitCode = 1;
   } catch (error) {
     if (error.code !== UPGRADE_IN_PROGRESS) throw error;
@@ -1554,7 +1572,7 @@ function handleUninstallCheck(target, { jsonOutput }) {
  * Remove flow: dependency check → confirm → stop PM2 → delete dirs → update components.json.
  * Returns true on success, false on failure.
  */
-async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput }) {
+async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput, syncRuntimeHooks }) {
   const components = loadComponents();
 
   if (!components[target]) {
@@ -1752,6 +1770,9 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
     remove();
   }
 
+  const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
+  if (!jsonOutput && sessionShardsSync.message) console.log(sessionShardsSync.message);
+
   if (reloadPublicWeb) {
     const result = await reloadSandboxGateway(ZYLOS_DIR, 'component:' + target);
     if (result.status !== 200 && result.reason !== 'GATEWAY_UNREACHABLE') {
@@ -1763,8 +1784,8 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput 
   catch { console.error('Could not reclaim the idle sandbox gateway'); }
 
   if (jsonOutput) {
-    const output = { action: 'uninstall', component: target, success: true, steps };
-    output.reply = formatC4Reply('uninstall', { component: target, success: true, steps });
+    const output = { action: 'uninstall', component: target, success: true, steps, sessionShardsSync };
+    output.reply = formatC4Reply('uninstall', output);
     console.log(JSON.stringify(output, null, 2));
   } else {
     console.log(`\n${success(`${bold(target)} uninstalled.`)}`);

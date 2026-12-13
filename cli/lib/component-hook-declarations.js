@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
+import { normalizeShardBudget, validateShardNameAndOrder } from '../../skills/activity-monitor/scripts/shard-declaration.js';
 
 export const HOOK_EVENTS = ['session_start', 'before_send'];
 export const hookError = (code, message) => Object.assign(new Error(message), { code });
@@ -41,12 +42,17 @@ function readFrontmatter(component, skillsDir) {
 export function readHookMetadata(component, skillsDir, metadata = readFrontmatter(component, skillsDir)) {
   if (!metadata || !Object.hasOwn(metadata, 'c4')) return null;
   const c4 = metadata.c4;
-  if (!mapping(c4) || Object.keys(c4).some(key => ![...HOOK_EVENTS, 'message_deliver', 'delivery'].includes(key))) {
-    invalid('Unsupported component hook event or declaration');
-  }
+  if (!mapping(c4)) invalid('Component c4 declaration must be a mapping');
   if (Object.hasOwn(c4, 'delivery') && c4.delivery !== 'stdin') invalid('Unsupported channel delivery declaration');
   if (Object.hasOwn(c4, 'message_deliver') && c4.message_deliver !== null) invalid('message_deliver is reserved');
-  return c4;
+  if (Object.hasOwn(c4, 'session_start_shards') && !Array.isArray(c4.session_start_shards)) {
+    invalid('session_start_shards must be a list');
+  }
+  return Object.fromEntries(
+    [...HOOK_EVENTS, 'message_deliver', 'delivery', 'session_start_shards']
+      .filter(key => Object.hasOwn(c4, key))
+      .map(key => [key, c4[key]]),
+  );
 }
 
 /**
@@ -85,18 +91,51 @@ export function readComponentHook(component, event, skillsDir, metadata = readHo
   }
   if (Object.keys(hook).some(key => !['hook_id', 'entry', 'timeout_ms', 'async'].includes(key)) ||
       (Object.hasOwn(hook, 'async') && hook.async !== false) ||
-      typeof hook.entry !== 'string' || !hook.entry ||
-      /[\\\0]/.test(hook.entry) ||
-      hook.entry.split('/').some(part => !part || ['.', '..', 'node_modules'].includes(part)) ||
       !Number.isFinite(hook.timeout_ms) || hook.timeout_ms <= 0) {
     invalid('Component script hook requires a relative source entry and a finite positive timeout_ms');
   }
+  validateScriptEntry(directory, hook.entry);
+  return { component, event, hookId: hook.hook_id, entry: hook.entry, timeoutMs: hook.timeout_ms, directory };
+}
+
+function validateScriptEntry(directory, source) {
+  if (typeof source !== 'string' || !source || /[\\\0]/.test(source) ||
+      source.split('/').some(part => !part || ['.', '..', 'node_modules'].includes(part))) {
+    invalid('Component script hook requires a relative source entry');
+  }
   try {
     const root = fs.realpathSync(directory);
-    const entry = path.join(root, hook.entry);
+    const entry = path.join(root, source);
     if (fs.realpathSync(entry) !== entry || !fs.statSync(entry).isFile()) throw new Error('Invalid entry');
   } catch {
     invalid('Component hook entry must be a regular source file inside the component');
   }
-  return { component, event, hookId: hook.hook_id, entry: hook.entry, timeoutMs: hook.timeout_ms, directory };
+}
+
+export function readComponentShards(component, skillsDir) {
+  const declarations = [];
+  const warnings = [];
+  const takenNames = new Set();
+  const directory = path.join(skillsDir, component);
+  const list = readHookMetadata(component, skillsDir)?.session_start_shards ?? [];
+  for (const [index, raw] of list.entries()) {
+    try {
+      if (index >= 4) invalid('at most four shards may be declared per component');
+      if (!mapping(raw)) invalid('declaration must be a mapping');
+      const reason = validateShardNameAndOrder(raw, takenNames);
+      if (reason) invalid(reason);
+      validateScriptEntry(directory, raw.entry);
+      const budget = normalizeShardBudget(raw.budget);
+      if (!budget) invalid('invalid shard budget');
+      const { name, order, entry } = raw;
+      declarations.push({
+        component, event: 'session_start', hookId: name, entry, timeoutMs: 5000, directory,
+        shard: { name, order, budget },
+      });
+      takenNames.add(name);
+    } catch (error) {
+      warnings.push(`${component}: session_start_shards[${index}]: ${error.message}`);
+    }
+  }
+  return { declarations, warnings };
 }

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { desiredClaudeHooks, syncHooks } from '../cli/lib/runtime/claude/hooks.js';
 import { codexHooksPath, installCoreCodexHook } from '../cli/lib/runtime/codex/hooks.js';
+import { previewComponentProfile } from '../cli/lib/sandbox/profile.js';
 
 // Boundary: real declaration loading and Claude reconciliation, real Codex file
 // synchronization, then the actual content-shard CLI refusing an unapproved emitter.
@@ -30,6 +31,12 @@ test('a legacy declaration still synchronizes and an unapproved shard emits no c
     claimHooks: ['skills/demo/old-session-start.js'],
   }));
   fs.writeFileSync(path.join(zylosDir, '.claude/skills/demo/emit-context.mjs'), 'export const emit = () => "COMPONENT_CONTEXT_PRESENT";\n');
+  const componentDirectory = path.join(zylosDir, '.claude/skills/demo');
+  const { profile } = previewComponentProfile(zylosDir, 'demo', componentDirectory);
+  const profiles = path.join(zylosDir, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  const profileFile = path.join(profiles, 'demo.json');
+  fs.writeFileSync(profileFile, JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
   fs.writeFileSync(path.join(zylosDir, '.claude/settings.json'), JSON.stringify(initial));
   fs.writeFileSync(codexHooksPath(zylosDir), JSON.stringify(initial));
   const settings = JSON.parse(fs.readFileSync(path.join(zylosDir, '.claude/settings.json'), 'utf8'));
@@ -62,13 +69,19 @@ test('a legacy declaration still synchronizes and an unapproved shard emits no c
   }
   t.diagnostic('isolated child paths: ' + JSON.stringify(Object.fromEntries(
     ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'TMUX_TMPDIR'].map(k => [k, env[k]]))));
-  const output = spawnSync(process.execPath, [
+  const invoke = () => spawnSync(process.execPath, [
     path.resolve(import.meta.dirname, '../skills/activity-monitor/scripts/session-start-orchestrator.js'), '--shard', 'demo',
   ], { env, cwd: zylosDir, input: JSON.stringify({ source: 'startup' }), encoding: 'utf8', timeout: 15000, maxBuffer: 65536 });
+  const output = invoke();
   assert.equal(output.error, undefined);
   assert.equal(output.status, 0, output.stderr);
   assert.doesNotMatch(output.stdout, /COMPONENT_CONTEXT_PRESENT/);
   assert.match(output.stderr, /HOOK_APPROVAL_REQUIRED/);
   assert.match(output.stderr, /claimHooks is ignored.*component must remove.*post-upgrade/);
+  fs.writeFileSync(profileFile, JSON.stringify({ ...profile, enabled: false }));
+  const host = invoke();
+  assert.ifError(host.error);
+  assert.equal(host.status, 0, host.stderr);
+  assert.match(host.stdout, /COMPONENT_CONTEXT_PRESENT/);
   t.diagnostic('Unapproved emitter produced no context, and synchronization preserved both runtime configurations');
 });

@@ -45,6 +45,7 @@ import { promptYesNo, prompt, promptSecret } from '../lib/prompts.js';
 import { writeEnvEntries } from '../lib/env.js';
 import { hasConfigureHook, runConfigureHook } from '../lib/configure-hook.js';
 import { registerService } from '../lib/service.js';
+import { syncSessionShards } from '../lib/sync-session-shards.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 
 function printManualCaddyRoutes(result) {
@@ -64,7 +65,7 @@ function printManualCaddyRoutes(result) {
 /**
  * Main entry: zylos add <target> [--check] [--yes] [--json] [--branch <name>]
  */
-export async function addComponent(args, withUpstream = fn => fn()) {
+export async function addComponent(args, withUpstream = fn => fn(), { syncRuntimeHooks } = {}) {
   const skipConfirm = args.includes('--yes') || args.includes('-y');
   const jsonOutput = args.includes('--json');
   const checkOnly = args.includes('--check');
@@ -174,11 +175,13 @@ export async function addComponent(args, withUpstream = fn => fn()) {
     fileFlagError('conflict', '--file requires an official component name.');
     return;
   }
-  const install = () => addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput, checkOnly, sandbox, approval });
+  const install = () => addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput,
+    checkOnly, sandbox, approval, syncRuntimeHooks });
   return gitTarget ? install() : withUpstream(install);
 }
 
-async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput, checkOnly, sandbox, approval }) {
+async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlagError, skipConfirm, jsonOutput,
+  checkOnly, sandbox, approval, syncRuntimeHooks }) {
   const resolved = await resolveTarget(target, { branch, file });
   if (gitTarget && resolved.resolutionError) {
     fileFlagError('invalid_args', resolved.resolutionError);
@@ -269,7 +272,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
   const regInfo = await loadTargetRegistryInfo(resolved);
 
   if (sandbox && resolved.source) {
-    return addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, skipConfirm, approval, fileFlagError });
+    return addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, skipConfirm, approval, fileFlagError, syncRuntimeHooks });
   }
 
   // 4. Check-only mode: show component info without installing
@@ -471,13 +474,13 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
   const componentType = detectComponentType(skillDir);
 
   if (componentType === 'declarative') {
-    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult);
+    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult, { syncRuntimeHooks });
   } else {
     installAI(resolved, skillDir, branch, downloadResult);
   }
 }
 
-async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, skipConfirm, approval, fileFlagError }) {
+async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, skipConfirm, approval, fileFlagError, syncRuntimeHooks }) {
   const name = resolved.name;
   const skillDir = path.join(SKILLS_DIR, name);
   const profileFile = componentProfilePath(ZYLOS_DIR, name);
@@ -574,7 +577,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     removeComponentStaging(ZYLOS_DIR, name, staged.staging);
     const acquired = staged.downloadResult;
     staged = undefined;
-    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired, { staged: true });
+    await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired, { staged: true, syncRuntimeHooks });
   } catch (cause) {
     failure = cause;
   } finally {
@@ -596,7 +599,8 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
  * Terminal mode: full interactive setup (config → hooks → service start).
  * JSON mode: mechanical install only, outputs metadata for Claude.
  */
-async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired, { staged = false } = {}) {
+async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired,
+  { staged = false, syncRuntimeHooks } = {}) {
   if (!jsonOutput) console.log(`\n${heading('Installing (declarative)...')}`);
 
   const skill = parseSkillMd(skillDir);
@@ -748,6 +752,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       }
       postInstallResult = runPostInstall('ignore');
     }
+    const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
     let reply = branch
       ? `${resolved.name} installed (branch: ${branch})`
       : `${resolved.name} installed (v${componentVersion})`;
@@ -759,6 +764,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       reply += `\nNext: ${nextSteps}`;
     }
     if (caddyResult?.notice) reply += `\nCaddy routes: ${caddyResult.notice}`;
+    if (sessionShardsSync.message) reply += `\n${sessionShardsSync.message}`;
     const output = {
       action: 'add',
       component: resolved.name,
@@ -767,6 +773,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       branch: branch || null,
       skillDir,
       dataDir,
+      sessionShardsSync,
       skill: {
         hooks: Object.keys(hooks).length > 0 ? hooks : null,
         configure: configureHook ? {
@@ -851,6 +858,8 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
 
   // Step 7: Run post-install hook
   runPostInstall();
+  const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
+  if (sessionShardsSync.message) console.log(sessionShardsSync.message);
 
   // Step 8: Start service
   const service = lifecycle.service;

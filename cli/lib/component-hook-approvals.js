@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
-import { assertHookComponent, HOOK_EVENTS, hookError } from './component-hook-declarations.js';
+import { componentShardHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
+import { assertHookComponent, HOOK_EVENTS, hookError, readComponentHook } from './component-hook-declarations.js';
+import { componentSandboxSelected } from './sandbox/component-command.js';
 import { sourceTreeSha256 } from './sandbox/source-tree.mjs';
 
 const digestPattern = /^[0-9a-f]{64}$/;
@@ -18,11 +21,17 @@ function approvalDirectory(root, create = false) {
   return directory;
 }
 
-function approvalFile(root, { component, event, legacy }, create) {
+function hookApprovalKey({ event, legacy, shard }) {
+  // Keep existing shards.d filenames and keep approvals for the two sources distinct.
+  const name = shard ? 'manifest:' + shard.name : legacy?.name;
+  return event + (name ? '.' + createHash('sha256').update(name).digest('hex') : '');
+}
+
+function approvalFile(root, declaration, create) {
+  const { component, event } = declaration;
   assertHookComponent(component);
   if (!HOOK_EVENTS.includes(event)) throw new Error('Unknown component hook event');
-  const suffix = legacy ? '.' + createHash('sha256').update(legacy.name).digest('hex') : '';
-  return path.join(approvalDirectory(root, create), component + '.' + event + suffix + '.json');
+  return path.join(approvalDirectory(root, create), component + '.' + hookApprovalKey(declaration) + '.json');
 }
 
 function validScope(event, scope) {
@@ -78,17 +87,24 @@ export function approveComponentHook(root, declaration, digest, scope = 'own_cha
   return approval;
 }
 
+export function componentHookApprovalRequired(root, component) {
+  return componentSandboxSelected(root, component);
+}
+
 export function authorizeComponentHook(root, declaration, group) {
+  const approvalRequired = componentHookApprovalRequired(root, declaration.component);
   const approval = readApproval(root, declaration);
   const reject = () => {
     throw hookError('HOOK_APPROVAL_REQUIRED',
       `Component hook ${declaration.component}/${declaration.event} requires current owner approval. Inspect and approve it with zylos sandbox hooks.`);
   };
-  const scope = approval?.scope ?? 'own_channel';
+  const defaultScope = !approvalRequired && (declaration.legacy || declaration.shard) ? 'all' : 'own_channel';
+  const scope = approval?.scope ?? defaultScope;
   const inScope = scope === 'all' || (scope === 'own_channel'
     ? parseSessionGroup(group)?.namespace === declaration.component
     : scope.includes(group));
   if (!inScope) return null;
+  if (!approvalRequired) return { ...describeComponentHook(declaration), directory: declaration.directory };
   if (!approval) {
     if (declaration.entry) reject();
     return null;
@@ -98,6 +114,66 @@ export function authorizeComponentHook(root, declaration, group) {
   if (approval.digest === description.digest) return { ...description, directory: declaration.directory };
   if (declaration.entry) reject();
   return null;
+}
+
+function componentScripts(root, component) {
+  const skillsDir = path.join(root, '.claude', 'skills');
+  const scripts = [];
+  for (const event of HOOK_EVENTS) {
+    try {
+      const declaration = readComponentHook(component, event, skillsDir);
+      if (declaration?.entry) scripts.push(declaration);
+    } catch { /* An invalid declaration cannot have a current approval. */ }
+  }
+  const { declarations } = loadComponentShardDeclarations({ zylosDir: root });
+  for (const shard of declarations) {
+    const declaration = componentShardHook(shard, root);
+    if (declaration?.component === component) scripts.push(declaration);
+  }
+  return scripts;
+}
+
+export function snapshotComponentHookApprovals(root, component) {
+  if (!componentHookApprovalRequired(root, component)) return null;
+  const snapshot = new Map();
+  for (const declaration of componentScripts(root, component)) {
+    try {
+      const approval = readApproval(root, declaration);
+      if (approval && approval.digest === describeComponentHook(declaration).digest) {
+        snapshot.set(hookApprovalKey(declaration), { declaration, approval });
+      }
+    } catch { /* An unreadable approval or source tree cannot be renewed. */ }
+  }
+  return snapshot;
+}
+
+export function renewComponentHookApprovals(root, component, snapshot, { expectedSourceTreeSha256 } = {}) {
+  if (!snapshot || !componentHookApprovalRequired(root, component)) return null;
+  const renewed = [];
+  const needApproval = [];
+  for (const declaration of componentScripts(root, component)) {
+    const shard = declaration.shard ?? declaration.legacy;
+    const label = shard ? `session_start:${shard.name}` : declaration.event;
+    try {
+      const previous = snapshot.get(hookApprovalKey(declaration));
+      const current = readApproval(root, declaration);
+      const { digest, sourceTreeSha256: installedSource } = describeComponentHook(declaration);
+      if (current?.digest === digest) continue;
+      if (previous && isDeepStrictEqual(previous.declaration, declaration)
+          && (expectedSourceTreeSha256 === undefined || expectedSourceTreeSha256 === installedSource)
+          && isDeepStrictEqual(current, previous.approval)) {
+        approveComponentHook(root, declaration, digest, previous.approval.scope);
+        renewed.push(label);
+        continue;
+      }
+    } catch { /* A hook remains unapproved if its approval cannot safely be renewed. */ }
+    needApproval.push(label);
+  }
+  const message = `hook approvals: renewed ${renewed.join(', ') || 'none'}; need approval: ${needApproval.join(', ') || 'none'}`;
+  return {
+    renewed, needApproval, message,
+    inspect: needApproval.map(event => `zylos sandbox hooks inspect ${component} ${event}`),
+  };
 }
 
 export function removeComponentHookApprovals(root, component) {

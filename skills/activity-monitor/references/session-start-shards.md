@@ -32,8 +32,26 @@ package installation, or a large remote rules fetch.
 ## Declare a shard
 
 Install the emitter with your component under
-`~/zylos/.claude/skills/<component>/`. Write your component's declaration to
-`~/zylos/.zylos/shards.d/<name>.json` (or the equivalent beneath `ZYLOS_DIR`):
+`~/zylos/.claude/skills/<component>/`. Declare up to four shards in the
+component's `SKILL.md` frontmatter.
+
+```yaml
+c4:
+  session_start_shards:
+    - name: example-rules
+      order: 10
+      entry: emit-start-context.mjs
+      budget: { maxChars: 10000, maxTokens: 2200 }
+```
+
+`entry` is a regular source file relative to the component root. Core
+rejects traversal, symbolic links in the path, and entries under
+`node_modules`. The script reads a versioned SessionStart JSON packet from
+stdin and returns one JSON object with `version: 1` and a `text` string.
+See [Component hooks](../../../docs/component-hooks.md) for the full contract.
+
+Core still reads legacy declarations in
+`~/zylos/.zylos/shards.d/<name>.json` (or the equivalent beneath `ZYLOS_DIR`).
 
 ```json
 {
@@ -51,14 +69,16 @@ Install the emitter with your component under
 | `emitter` | Module path beneath the installation's `.claude` directory. Relative paths start there; absolute paths must also resolve there. `~` is not expanded in JSON paths. |
 | `budget` | Optional output limits; defaults are 10,000 characters and 2,200 estimated tokens. Choose positive integer values at or below both defaults. Larger values are clamped, not a way to increase the caps. This field controls output size, not time. |
 
-The emitter module must export `emit(payload)` or a default function. It receives
+The legacy emitter module must export `emit(payload)` or a default function. It receives
 the normalized SessionStart context and returns text (or a promise of text). Null or
 undefined means an empty body. Return context rather than printing it yourself:
 Core adds the numbered header, applies the output budget, and writes stdout.
 Use stderr for diagnostics.
 
 Place the emitter in the component's canonical skill source directory.
-Invalid or duplicate declarations are skipped. After successful synchronization,
+Invalid declarations are skipped. A `SKILL.md` declaration wins over a legacy
+declaration with the same name. When two installed components declare the same
+name in `SKILL.md`, the alphabetically first component wins. After synchronization,
 check that the generated runtime hooks (`.claude/settings.json` for Claude,
 `.codex/hooks.json` for Codex, beneath `ZYLOS_DIR`) contain `--shard <name>`;
 if absent, the declaration was not accepted. The synchronizer (including
@@ -72,11 +92,12 @@ the caps; the budget is not a target size.
 
 ## Install, update, and remove
 
-The component owns its declaration. Create or update only its file from an
-idempotent `post-install`/`post-upgrade` hook; remove that file in `pre-uninstall`
-while the component code is still available. After each change, run the installed
-Core's hook synchronizer. Core also removes the component's shard declarations
-and approvals during uninstall.
+Core reads declarations directly from the installed `SKILL.md` and synchronizes
+runtime hooks after component install, upgrade, rollback, and uninstall. The
+next session start picks up the new chain. Approval changes also take effect
+at the next session start. For compatibility with older Core versions, a
+component that still writes a legacy declaration should manage only its own
+file. Core removes legacy shard declarations and approvals during uninstall.
 
 When switching from a legacy SessionStart hook to a shard, the component must
 remove its own legacy command in `post-upgrade` from **both** runtime files:
