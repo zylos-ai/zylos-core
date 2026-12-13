@@ -32,6 +32,22 @@ Collectors write normalized historical samples to `dashboard.db`. Usage readers 
 - The Scheduler reader reads scheduling data without writing it, for task state and history views.
 - Dashboard's own database stores collected metrics, events, and records needed for aggregation; see [Database Maintenance](db-maintenance.md).
 
+## System health alerts
+
+Health alerts to Origin are evaluated on system and PM2 samples
+(`src/lib/collectors/health-alerts.js`). The agent-facing summary is in
+[SKILL.md](../../SKILL.md#system-health-alerts).
+
+- Memory: low available memory below 10% requires five minutes of continuous
+  paging on Linux or macOS. Linux PSI `some avg300` (already a five-minute
+  average) at or above 10% triggers on its own, and a macOS memory pressure
+  level at or above 2 for five continuous minutes triggers independently.
+- Disk: usage above 90% on the filesystem containing the Zylos directory.
+- PM2: a service entering `errored`.
+
+Swap usage is shown in the host panel. Dashboard keeps the active alert keys in
+`health-alerts.json` in its data directory across restarts.
+
 ## Hook Boundaries
 
 Core manages runtime hook installation, upgrades, and ownership. Dashboard does not install hooks. Core's upgrade removes hook entries left by Dashboard versions before the cutoff (`cli/lib/upgrade-post-cutoff.js`).

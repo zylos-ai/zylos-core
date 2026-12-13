@@ -36,6 +36,8 @@ Key paths:
 
 For database retention, compaction, and recovery, see [Database Maintenance](db-maintenance.md).
 
+For local development, `npm start` in the skill directory runs the server directly. On an instance, the PM2 service `zylos-dashboard` runs it; do not start it with `npm start` there.
+
 ## Services and Routing
 
 - PM2 service name: `zylos-dashboard`; its entry comes from Core's `~/zylos/pm2/ecosystem.config.cjs`.
@@ -68,14 +70,31 @@ Core self-upgrades handle:
 
 Dashboard backup, migration, and upgrade behavior is governed by Core's current implementation; the standalone repository's pre-upgrade/post-upgrade contracts are no longer maintained.
 
+Upgrade cleanup automatically renames `WEB_CONSOLE_MAX_UPLOAD_MB` to `DASHBOARD_MAX_UPLOAD_MB` in `.env`, preserving an existing new-name setting. Dashboard no longer reads the old variable name.
+
+Installation and upgrade verification reads the private mode-0600 `components/dashboard/health-process.json`, published atomically before the managed server listens. It binds `{pid, bootId}` to PM2's current Dashboard PID, then requires the local HTTP `bootId` and the public routed `bootId` to match. A missing or mismatched identity fails verification. This preserves the new-process route check without exposing a PID publicly or creating authentication sessions.
+
 ## Access Control
 
 - The service listens only on loopback; external access goes through Caddy.
+- At the end of non-quiet `zylos init`, a new password is shown once and only its scrypt hash is saved. An existing config without a password is repaired without changing its other settings.
 - Browser login uses a separate scrypt password hash and an HttpOnly, Secure, SameSite=Lax cookie, so opening the Dashboard from outside the site (an installed PWA launched from its icon, a link in another app) keeps the session; cookie-authenticated writes under `/api/` and `/fleet/` are rejected unless Fetch Metadata or Origin shows the same origin, so SameSite is not the CSRF defence.
 - REST APIs and SSE use same-origin sessions; CLI/internal calls may use a Bearer token.
 - URL token login is not supported.
 - Login failures have per-IP lockout and global rate limiting.
 - Logout, Observer unsafe requests, and WebSocket handshakes validate Origin/Fetch Metadata; Observer tickets serve only as a restricted, one-time proxy compatibility mechanism.
+
+## Kubernetes probes
+
+`GET /api/health/ready` is unauthenticated. A responding supervisor returns HTTP 200 in every mode, including before migration; an unavailable supervisor returns HTTP 503. Session presence and runtime health do not affect readiness. Response fields: [GET /api/health/ready](../api.md#get-apihealthready).
+
+Use this endpoint only as a readiness probe, never as a liveness probe. An upgrade or restart can briefly stop the supervisor and return 503; using that as liveness would cause Kubernetes to kill the pod. Start with Kubernetes `timeoutSeconds: 20` and `periodSeconds: 30`, then tune against observed latency under load. The 1000 ms deadline below bounds only supervisor IPC, not the whole HTTP request. Single-session observation also runs the existing bounded tmux commands (and may inspect the process tree), so its slow path can exceed 10 seconds; the default 1-second Kubernetes timeout is too short for that path. This recommendation does not add a server timeout.
+
+`/api/health` returns HTTP 200 and its liveness response without a `ready` field, and the retired `probe` query returns HTTP 404. The platform can use the presence of the top-level boolean `ready` to distinguish this readiness contract from older Dashboards.
+
+Overlapping readiness requests share one in-process check. Success or failure immediately clears the shared promise; the next request checks again. No result is retained, and ordinary health requests do not join this check. This public, unauthenticated endpoint still incurs a supervisor connection for each fresh check and existing tmux subprocesses in single-session mode.
+
+Each fresh check uses the existing supervisor socket client with a 1000 ms deadline. An unsupported-version envelope receives the existing correlated `invalid_request` reply before admission or any writes, proving that the supervisor responds. The probe reads mode, single-session identity and runtime-health files through existing Core readers; it never launches `zylos status`, polls in the background, or maintains a cache.
 
 ## Base Path
 

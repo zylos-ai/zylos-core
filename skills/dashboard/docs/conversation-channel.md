@@ -4,6 +4,53 @@ Reference for the Dashboard conversation channel's internals. The agent-facing
 instructions (how to reply, structured components, attachments) are in
 [SKILL.md](../SKILL.md).
 
+Dashboard ships inside Core, so the Core it runs on always provides the
+synchronous BeforeSend hook and post-storage stdin delivery this channel needs.
+The channel declaration adds no separate service or registration step.
+
+## Session group mapping
+
+Each Dashboard conversation is its own session group; its local ID is also its
+local group name. Core asks the channel for the group name with
+`scripts/session-group.js`:
+
+```bash
+node ~/zylos/.claude/skills/dashboard/scripts/session-group.js conversation_a
+# prints: conversation_a
+```
+
+The script prints the endpoint unchanged after checking that it is a valid group
+name (exit 0), and exits 1 with a message for an invalid name or `origin`. It
+does not query any database, so it also returns a group name for a conversation
+that was never created. This is a deliberate trade-off: the mapping stays a pure
+function of the endpoint, and Core creates the group when it stores the first
+message for it.
+
+The Origin conversation (`dashboard origin`) is the exception: Core records it in
+session group `origin` without asking Dashboard, which is why `session-group.js`
+refuses `origin`.
+
+## Origin conversation display
+
+While Origin handles a scheduled task or system message that the conversation
+does not show, the page header still shows Origin working. It says
+"Running a scheduled task" when the latest message handed to Origin came from a
+scheduled task. Handed over is not proof that it is the message in hand: the
+scheduler does not wait for Origin to be idle. In multi mode an Origin that is
+not running is shown "Asleep"; hovering it explains that the next message wakes
+it and the first reply takes a little longer.
+
+## Automatic naming
+
+The agent-side naming flow is in
+[automatic conversation naming](../SKILL.md#automatic-conversation-naming).
+Dashboard itself writes `unknown` for failed or expired naming controls while the
+name remains empty, checking about every 30 seconds with a read-only name check
+before any write transaction. Later replies never repeat the first-reply naming
+decision. Name changes update open lists and details. Naming-path exceptions are
+logged without failing the already stored reply; the name stays empty and can be
+set manually.
+
 ## Delivery and question registration
 
 Core stores the original text, then passes the six-field delivery packet to
