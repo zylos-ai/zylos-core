@@ -56,9 +56,7 @@ Archived projects: archive/INDEX.md. If a project is not listed, Grep reference/
 | active | 2026-11-10 | Pages sharing password | pages-sharing-password.md | zylos-pages, share-password |
 ```
 
-Rows sort by active, planning, paused, completed, abandoned, then by Updated
-descending within a status. Titles are copied from pages with `|` replaced by
-`／`. Unreadable headers are excluded from the main table and listed under
+Unreadable headers are excluded from the main table and listed under
 `Unparsable page headers`. Missing indexes are treated as empty directories
 until rebuild creates them. INDEX warns above 48 KiB and has a 64 KiB budget;
 page files have no hard size cap.

@@ -40,12 +40,8 @@ statuses must not prevent writes or trigger extra owner/system alerts.
   warning threshold is reached (inclusive); otherwise `ok`.
 - `budgetUsagePct`: rounded larger percentage of the two dimensions.
 
-The wrapper reserve uses the shard-name length bound and the decimal width of
-`Number.MAX_SAFE_INTEGER` for positions, totals and waiting milliseconds. Both
-files reserve the longest section label and predecessor-wait header, even though
-identity is normally first and has no predecessor. Thus a passing result always
-fits startup; a conservatively over-limit result can still fit a shorter normal
-header. Runtime selection does not change the limits.
+A passing result always fits startup; an over-limit result is conservative and
+can still fit. Runtime selection does not change the limits.
 
 Truncated startup blocks put a notice immediately after the numbered header,
 showing the retained amount and the path of the full copy to read first.

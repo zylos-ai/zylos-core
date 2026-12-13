@@ -8,11 +8,6 @@ user-invocable: false
 
 Check this session's current context/token usage. The data source depends on this session's runtime.
 
-## When to Use
-
-- When the user asks about context usage
-- When the user wants to know token consumption
-
 ## How to Use
 
 First, check this session's runtime (falls back to the instance default):

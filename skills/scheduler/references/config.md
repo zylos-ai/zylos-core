@@ -1,18 +1,5 @@
 # Configuration
 
-## Components
-
-| File | Purpose |
-|------|---------|
-| `daemon.js` | Main scheduler daemon |
-| `daemon-tasks.js` | Daemon task processing logic |
-| `cli.js` | CLI for task management |
-| `runtime.js` | Runtime monitor and IPC |
-| `database.js` | SQLite persistence layer |
-| `cron-utils.js` | Cron expression utilities |
-| `time-utils.js` | Time parsing utilities |
-| `tz.js` | Timezone loading and validation |
-
 ## Timezone
 
 Resolution order:
@@ -55,12 +42,12 @@ Priority only affects dispatch order, not idle waiting. Use `--block-queue-until
 
 Scheduler uses an implicit retry mechanism based on `miss_threshold` (default 300s), not an explicit retry counter:
 
-1. Task reaches `next_run_at` but runtime is offline → task stays `pending`
-2. Daemon retries dispatch every 5s while within the `miss_threshold` window
-3. Runtime comes back online within window → task dispatched (late but successful)
-4. Window expires → one-time tasks marked `failed`, recurring/interval skip to next schedule
+1. Task reaches `next_run_at` → scheduler submits it to C4 without checking whether the runtime is online (C4 applies health and idle gates)
+2. C4 reports a retryable failure without storing the message (for example `DB_BUSY`) → task returns to `pending`
+3. Daemon retries dispatch every 5s while within the `miss_threshold` window
+4. Window expires → one-time tasks marked `failed` (`Missed execution window`), recurring/interval skip to next schedule
 
-The `retry_count` / `max_retries` columns in the database are reserved but unused. Adjust `--miss-threshold <seconds>` per task to control the retry window.
+Adjust `--miss-threshold <seconds>` per task to control the retry window.
 
 ## Service Management
 
