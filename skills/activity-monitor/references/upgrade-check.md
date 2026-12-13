@@ -10,19 +10,23 @@ release tags on GitHub.
   Check"): writes the result file and starts the existing automatic upgrade
   flow for components that have a newer stable release and have opted in.
   Core itself and other available updates are eligible for one combined C4
-  reminder. An accepted request or an upgrade already in progress suppresses
-  the reminder for that component. Other request errors leave it eligible
-  for a reminder and the next daily attempt.
+  reminder. An accepted request suppresses the reminder for one hour. A
+  collision with an upgrade already in progress suppresses it for the current
+  check. Other request errors leave the component eligible for a reminder and
+  the next daily attempt.
 - **Check only** (`node scripts/upgrade-check.js --no-notify`, used by
   Dashboard's "Check for updates" button): writes the result file only.
 
 The daily run atomically writes `activity-monitor/upgrade-check-notices.json`.
 Each entry under `components` can contain `autoStarted` (the last version
-accepted for automatic upgrade) and `notified` (the last version included in a
-successfully queued reminder). Core uses the key `zylos-core`. An opted-in
-component whose update matches `autoStarted` is skipped on subsequent daily
-runs. A corrupt state file is logged and preserved for recovery. Check-only
-runs do not read or write this file.
+accepted for automatic upgrade), `autoStartedAt` (the ISO timestamp when the
+request was accepted), and `notified` (the last version included in a
+successfully queued reminder). Core uses the key `zylos-core`. If a component
+still has the same update available at least one hour after acceptance, that
+version is eligible for one reminder and remains ineligible for an automatic
+retry. A missing or invalid `autoStartedAt` makes the reminder eligible
+immediately. A corrupt state file is logged and preserved for recovery.
+Check-only runs do not read or write this file.
 
 A completed automatic upgrade notifies the owner and the agent. The existing
 approval flow applies when a sandbox upgrade requires additional permissions.

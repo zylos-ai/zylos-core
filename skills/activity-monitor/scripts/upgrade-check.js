@@ -25,6 +25,7 @@ export const RESULT_FILE_NAME = 'upgrade-check-result.json';
 export const RESULT_VERSION = 1;
 const RESULT_FILE = path.join(MONITOR_DIR, RESULT_FILE_NAME);
 const NOTICES_FILE_NAME = 'upgrade-check-notices.json';
+const AUTO_UPGRADE_REMINDER_GRACE_MS = 60 * 60 * 1000;
 
 function resolveCommBridgeScript(fileName) {
   const prodPath = path.join(ZYLOS_DIR, '.claude', 'skills', 'comm-bridge', 'scripts', fileName);
@@ -169,7 +170,7 @@ async function requestAutomaticUpgrade(name, mode, root, requestHost, requestSan
 }
 
 async function notifyUpgrades(upgrades, {
-  root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger,
+  root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger, now,
 }) {
   const { components, writable } = readNotices(noticesFile, logger);
   const reminders = [];
@@ -183,11 +184,13 @@ async function notifyUpgrades(upgrades, {
         logger(`Upgrade check: failed to read autoUpgrade for ${name} (${error.code ?? 'invalid profile'})`);
       }
     }
-    if (mode) {
-      if (notice.autoStarted === record.latest) continue;
+    if (notice.autoStarted === record.latest) {
+      const startedAt = typeof notice.autoStartedAt === 'string' ? Date.parse(notice.autoStartedAt) : NaN;
+      if (now().getTime() - startedAt < AUTO_UPGRADE_REMINDER_GRACE_MS) continue;
+    } else if (mode) {
       const { started, error } = await requestAutomaticUpgrade(name, mode, root, requestHost, requestSandbox);
       if (started) {
-        components[name] = { ...notice, autoStarted: record.latest };
+        components[name] = { ...notice, autoStarted: record.latest, autoStartedAt: now().toISOString() };
         continue;
       }
       logger(`Upgrade check: automatic upgrade for ${name} was not started (${error ?? 'unexpected response'})`);
@@ -294,7 +297,7 @@ export async function main({
     if (upgrades.length) logger(`Upgrade check: ${upgrades.length} upgrade(s) found (check only)`);
     return result;
   }
-  await notifyUpgrades(upgrades, { root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger });
+  await notifyUpgrades(upgrades, { root, noticesFile, readAutoUpgrade, requestHost, requestSandbox, enqueue, control, logger, now });
   return result;
 }
 

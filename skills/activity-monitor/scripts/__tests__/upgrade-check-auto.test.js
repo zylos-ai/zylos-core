@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import { previewComponentProfile } from '../../../../cli/lib/sandbox/profile.js';
 import { main } from '../upgrade-check.js';
 
+const initialTime = '2026-01-01T06:00:00.000Z';
+
 function fixture(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-upgrade-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -23,6 +25,7 @@ function fixture(t, overrides = {}) {
   const options = {
     root, componentsFile, resultFile, noticesFile,
     run: () => '1.0.0',
+    now: () => new Date(initialTime),
     latestTag: () => ({ version: latest }),
     readAutoUpgrade: () => null,
     requestHost: (...args) => {
@@ -45,6 +48,9 @@ function fixture(t, overrides = {}) {
     run: (changes = {}) => main({ ...options, ...changes }),
     readState: () => JSON.parse(fs.readFileSync(noticesFile, 'utf8')).components,
     setLatest: version => { latest = version; },
+    setInstalled: version => fs.writeFileSync(componentsFile, JSON.stringify({
+      example: { repo: 'test/example', version },
+    })),
   };
 }
 
@@ -91,8 +97,59 @@ for (const mode of ['host', 'sandbox']) {
     assert.match(upgraded.reminders[0], /zylos-core 1\.0\.0 → 1\.1\.0/);
     assert.doesNotMatch(upgraded.reminders[0], /example/);
     assert.deepEqual(upgraded.readState(), {
-      example: { autoStarted: '1.1.0' }, 'zylos-core': { notified: '1.1.0' },
+      example: { autoStarted: '1.1.0', autoStartedAt: initialTime }, 'zylos-core': { notified: '1.1.0' },
     });
+  });
+
+  for (const [label, checkedAt] of [
+    ['at one hour', '2026-01-01T07:00:00.000Z'],
+    ['after two hours', '2026-01-01T08:00:00.000Z'],
+  ]) {
+    test(`an accepted ${mode} upgrade still available ${label} is reminded once without a retry`, async t => {
+      const check = fixture(t, { readAutoUpgrade: () => mode });
+      await check.run();
+      assert.equal(check.reminders.length, 1);
+      assert.doesNotMatch(check.reminders[0], /example/);
+      await check.run({ now: () => new Date(checkedAt) });
+      assert.equal(check.requests.length, 1);
+      assert.equal(check.reminders.length, 2);
+      assert.match(check.reminders[1], /example 1\.0\.0 → 1\.1\.0/);
+      await check.run({ now: () => new Date(checkedAt) });
+      assert.equal(check.requests.length, 1);
+      assert.equal(check.reminders.length, 2);
+    });
+  }
+
+  test(`an accepted ${mode} upgrade still available after ten minutes is skipped`, async t => {
+    const check = fixture(t, { readAutoUpgrade: () => mode });
+    await check.run();
+    await check.run({ now: () => new Date('2026-01-01T06:10:00.000Z') });
+    assert.equal(check.requests.length, 1);
+    assert.equal(check.reminders.length, 1);
+    assert.doesNotMatch(check.reminders[0], /example/);
+  });
+
+  test(`an accepted ${mode} upgrade that reached the new version is not reminded`, async t => {
+    const check = fixture(t, { readAutoUpgrade: () => mode });
+    await check.run();
+    check.setInstalled('1.1.0');
+    await check.run({ now: () => new Date('2026-01-01T08:00:00.000Z') });
+    assert.equal(check.requests.length, 1);
+    assert.equal(check.reminders.length, 1);
+    assert.doesNotMatch(check.reminders[0], /example/);
+  });
+}
+
+for (const autoStartedAt of [undefined, 'invalid', 123]) {
+  test(`an accepted version with timestamp ${autoStartedAt} is immediately eligible for a reminder`, async t => {
+    const check = fixture(t, { readAutoUpgrade: () => 'host' });
+    fs.writeFileSync(check.noticesFile, JSON.stringify({ components: {
+      example: { autoStarted: '1.1.0', autoStartedAt },
+    } }));
+    await check.run();
+    assert.deepEqual(check.requests, []);
+    assert.equal(check.reminders.length, 1);
+    assert.match(check.reminders[0], /example 1\.0\.0 → 1\.1\.0/);
   });
 }
 
@@ -148,7 +205,9 @@ test('sandbox rate limits preserve the reminder and allow a later attempt', asyn
   await check.run();
   assert.equal(check.requests.length, 1);
   assert.equal(check.reminders.length, 1);
-  assert.deepEqual(check.readState().example, { notified: '1.1.0', autoStarted: '1.1.0' });
+  assert.deepEqual(check.readState().example, {
+    notified: '1.1.0', autoStarted: '1.1.0', autoStartedAt: initialTime,
+  });
 });
 
 test('fresh daily checks reuse the persisted version and retry only for a newer version', async t => {
