@@ -1,6 +1,9 @@
 import { runtimeAuthFixture } from './helpers/runtime-auth.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,6 +54,85 @@ test('runtime prechecks are ordered and stop before persistence', async () => {
   const invalid = fixture();
   assert.equal((await invalid.run(['--unknown'])).error.code, 'INVALID_ARGUMENT');
   assert.deepEqual(invalid.calls, ['adapter']);
+});
+
+test('piped credentials save the same values and report the same switch result as argument credentials', () => {
+  const command = fileURLToPath(new URL('./fixtures/runtime-credential-command.js', import.meta.url));
+  const value = 'runtime-stdin-fixture-value';
+  for (const [target, flag, credential, file] of [
+    ['claude', '--save-apikey', 'ANTHROPIC_API_KEY', 'zylos/.env'],
+    ['claude', '--save-setup-token', 'CLAUDE_CODE_OAUTH_TOKEN', 'zylos/.env'],
+    ['codex', '--save-apikey', 'OPENAI_API_KEY', '.codex/auth.json'],
+    ['agy', '--save-apikey', 'GEMINI_API_KEY', 'zylos/.env'],
+  ]) {
+    const results = [];
+    for (const fromStdin of [false, true]) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-stdin-'));
+      const root = path.join(home, 'zylos');
+      fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.zylos', 'config.json'), JSON.stringify({ runtime: target }));
+      for (const name of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
+        fs.writeFileSync(path.join(root, name), 'Legacy fixture instructions\n');
+      }
+      const flags = fromStdin ? [`${flag}-stdin`] : [flag, value];
+      const result = spawnSync(process.execPath, [command, target, ...flags, '--json'], {
+        env: { PATH: '', TZ: process.env.TZ, HOME: home, ZYLOS_DIR: root },
+        input: fromStdin ? ` \t${value}\r\n\n` : '',
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.equal((result.stdout + result.stderr).includes(value), false);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const saved = fs.readFileSync(path.join(home, file), 'utf8');
+      const savedValue = file.endsWith('.json')
+        ? JSON.parse(saved)[credential]
+        : saved.split('\n').find(line => line.startsWith(`${credential}=`))?.slice(credential.length + 1);
+      assert.equal(savedValue, value);
+      results.push({ data: JSON.parse(result.stdout), saved });
+    }
+    assert.deepEqual(results[0], results[1]);
+  }
+});
+
+test('stdin credential input and option errors stop before configuration or persistence', async () => {
+  const unreadable = () => {
+    assert.fail('stdin must not be read for invalid options or a terminal');
+  };
+  const key = '--save-apikey-stdin';
+  const token = '--save-setup-token-stdin';
+  for (const [target, flags, stdin, expected] of [
+    ['claude', [key], Readable.from([]), /Missing value on stdin/],
+    ['claude', [token], Readable.from([' \n\t']), /Missing value on stdin/],
+    ['claude', [key], { isTTY: true, setEncoding: unreadable }, /requires input from a pipe or file/],
+    ['claude', [key], { setEncoding() { throw new Error('private input'); } }, /Could not read stdin/],
+    ['claude', [key, '--save-apikey', 'fixture'], { setEncoding: unreadable }, /Choose either --save-apikey or/],
+    ['claude', ['--save-setup-token', 'fixture', token], { setEncoding: unreadable }, /Choose either --save-setup-token or/],
+    ['claude', [key, token], { setEncoding: unreadable }, /Choose either API key or setup token/],
+    ['claude', [key, '--save-setup-token', 'fixture'], { setEncoding: unreadable }, /Choose either API key or setup token/],
+    ['claude', ['--save-apikey', 'fixture', token], { setEncoding: unreadable }, /Choose either API key or setup token/],
+    ['codex', [token], { setEncoding: unreadable }, /--save-setup-token-stdin requires claude/],
+    ['claude', [key, key], { setEncoding: unreadable }, /Invalid or duplicate option/],
+  ]) {
+    const f = fixture({ target, stdin });
+    const result = await f.run(flags);
+    assert.equal(result.error.code, 'INVALID_ARGUMENT');
+    assert.match(result.error.message, expected);
+    assert.doesNotMatch(result.error.message, /private input/);
+    assert.deepEqual(result.error.persisted, []);
+    assert.deepEqual(f.calls, ['adapter']);
+  }
+});
+
+test('stdin credentials are absent from the result when saving throws', async () => {
+  const value = 'runtime-stdin-fixture-value';
+  const f = fixture({
+    stdin: Readable.from([value]),
+    credentials: (_runtime, { apiKey }) => { throw new Error(`Could not save ${apiKey}`); },
+  });
+  const result = await f.run(['--save-apikey-stdin']);
+  assert.equal(result.error.code, 'CREDENTIAL_SAVE_FAILED');
+  assert.equal(JSON.stringify(result).includes(value), false);
 });
 
 for (const target of ['claude', 'codex', 'agy']) {
