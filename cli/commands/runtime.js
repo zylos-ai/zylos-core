@@ -32,6 +32,7 @@ import { isValidBaseUrl } from '../lib/runtime-setup.js';
 
 const exec = promisify(execFile);
 const bold   = (s) => `\x1b[1m${s}\x1b[0m`;
+const MAX_STDIN_CREDENTIAL_BYTES = 64 * 1024;
 
 // ── Public API ────────────────────────────────────────────────────────────
 
@@ -170,15 +171,21 @@ export function validateRuntimeFlags(rt, parsed) {
 
 async function readRuntimeCredential(stdin, flag) {
   if (stdin.isTTY) throw new Error(`${flag} requires input from a pipe or file`);
-  let input = '';
+  const chunks = [];
+  let bytes = 0;
   try {
-    stdin.setEncoding('utf8');
-    for await (const chunk of stdin) input += chunk;
+    for await (const chunk of stdin) {
+      bytes += chunk.length;
+      if (bytes > MAX_STDIN_CREDENTIAL_BYTES) break;
+      chunks.push(chunk);
+    }
   } catch {
     throw new Error(`Could not read stdin for ${flag}`);
   }
-  const value = input.trim();
+  if (bytes > MAX_STDIN_CREDENTIAL_BYTES) throw new Error(`${flag} input exceeds 64 KiB`);
+  const value = Buffer.concat(chunks, bytes).toString('utf8').trim();
   if (!value) throw new Error(`Missing value on stdin for ${flag}`);
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new Error(`${flag} expects a single value without control characters`);
   return value;
 }
 
@@ -441,6 +448,9 @@ Supported runtimes:
 
 Authentication options (if not already authenticated):
 ${authenticationOptions.join('\n')}
+
+Credential input from stdin:
+  Supply one value by pipe or file, up to 64 KiB including surrounding whitespace.
 
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,

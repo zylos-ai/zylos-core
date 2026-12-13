@@ -1,7 +1,8 @@
 import { runtimeAuthFixture } from './helpers/runtime-auth.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -14,6 +15,19 @@ import { observeRuntimeGroups } from '../config-restart.js';
 
 for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   fs.writeFileSync(path.join(process.env.ZYLOS_DIR, name), 'Legacy fixture instructions\n');
+}
+
+const runtimeCredentialCommand = fileURLToPath(new URL('./fixtures/runtime-credential-command.js', import.meta.url));
+
+function runtimeCredentialEnv(target) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-stdin-'));
+  const root = path.join(home, 'zylos');
+  fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.zylos', 'config.json'), JSON.stringify({ runtime: target }));
+  for (const name of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
+    fs.writeFileSync(path.join(root, name), 'Legacy fixture instructions\n');
+  }
+  return { PATH: '', TZ: process.env.TZ, HOME: home, ZYLOS_DIR: root };
 }
 
 function fixture({ target = 'codex', findExecutable, checkAuth, ...overrides } = {}) {
@@ -57,7 +71,6 @@ test('runtime prechecks are ordered and stop before persistence', async () => {
 });
 
 test('piped credentials save the same values and report the same switch result as argument credentials', () => {
-  const command = fileURLToPath(new URL('./fixtures/runtime-credential-command.js', import.meta.url));
   const value = 'runtime-stdin-fixture-value';
   for (const [target, flag, credential, file] of [
     ['claude', '--save-apikey', 'ANTHROPIC_API_KEY', 'zylos/.env'],
@@ -67,16 +80,10 @@ test('piped credentials save the same values and report the same switch result a
   ]) {
     const results = [];
     for (const fromStdin of [false, true]) {
-      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-stdin-'));
-      const root = path.join(home, 'zylos');
-      fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
-      fs.writeFileSync(path.join(root, '.zylos', 'config.json'), JSON.stringify({ runtime: target }));
-      for (const name of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
-        fs.writeFileSync(path.join(root, name), 'Legacy fixture instructions\n');
-      }
+      const env = runtimeCredentialEnv(target);
       const flags = fromStdin ? [`${flag}-stdin`] : [flag, value];
-      const result = spawnSync(process.execPath, [command, target, ...flags, '--json'], {
-        env: { PATH: '', TZ: process.env.TZ, HOME: home, ZYLOS_DIR: root },
+      const result = spawnSync(process.execPath, [runtimeCredentialCommand, target, ...flags, '--json'], {
+        env,
         input: fromStdin ? ` \t${value}\r\n\n` : '',
         encoding: 'utf8',
         timeout: 5000,
@@ -84,7 +91,7 @@ test('piped credentials save the same values and report the same switch result a
       assert.ifError(result.error);
       assert.equal((result.stdout + result.stderr).includes(value), false);
       assert.equal(result.status, 0, result.stdout + result.stderr);
-      const saved = fs.readFileSync(path.join(home, file), 'utf8');
+      const saved = fs.readFileSync(path.join(env.HOME, file), 'utf8');
       const savedValue = file.endsWith('.json')
         ? JSON.parse(saved)[credential]
         : saved.split('\n').find(line => line.startsWith(`${credential}=`))?.slice(credential.length + 1);
@@ -96,23 +103,23 @@ test('piped credentials save the same values and report the same switch result a
 });
 
 test('stdin credential input and option errors stop before configuration or persistence', async () => {
-  const unreadable = () => {
-    assert.fail('stdin must not be read for invalid options or a terminal');
+  const unreadable = {
+    [Symbol.asyncIterator]() { assert.fail('stdin must not be read for invalid options or a terminal'); },
   };
   const key = '--save-apikey-stdin';
   const token = '--save-setup-token-stdin';
   for (const [target, flags, stdin, expected] of [
     ['claude', [key], Readable.from([]), /Missing value on stdin/],
-    ['claude', [token], Readable.from([' \n\t']), /Missing value on stdin/],
-    ['claude', [key], { isTTY: true, setEncoding: unreadable }, /requires input from a pipe or file/],
-    ['claude', [key], { setEncoding() { throw new Error('private input'); } }, /Could not read stdin/],
-    ['claude', [key, '--save-apikey', 'fixture'], { setEncoding: unreadable }, /Choose either --save-apikey or/],
-    ['claude', ['--save-setup-token', 'fixture', token], { setEncoding: unreadable }, /Choose either --save-setup-token or/],
-    ['claude', [key, token], { setEncoding: unreadable }, /Choose either API key or setup token/],
-    ['claude', [key, '--save-setup-token', 'fixture'], { setEncoding: unreadable }, /Choose either API key or setup token/],
-    ['claude', ['--save-apikey', 'fixture', token], { setEncoding: unreadable }, /Choose either API key or setup token/],
-    ['codex', [token], { setEncoding: unreadable }, /--save-setup-token-stdin requires claude/],
-    ['claude', [key, key], { setEncoding: unreadable }, /Invalid or duplicate option/],
+    ['claude', [token], Readable.from([Buffer.from(' \n\t')]), /Missing value on stdin/],
+    ['claude', [key], { isTTY: true, ...unreadable }, /requires input from a pipe or file/],
+    ['claude', [key], { [Symbol.asyncIterator]() { throw new Error('private input'); } }, /Could not read stdin/],
+    ['claude', [key, '--save-apikey', 'fixture'], unreadable, /Choose either --save-apikey or/],
+    ['claude', ['--save-setup-token', 'fixture', token], unreadable, /Choose either --save-setup-token or/],
+    ['claude', [key, token], unreadable, /Choose either API key or setup token/],
+    ['claude', [key, '--save-setup-token', 'fixture'], unreadable, /Choose either API key or setup token/],
+    ['claude', ['--save-apikey', 'fixture', token], unreadable, /Choose either API key or setup token/],
+    ['codex', [token], unreadable, /--save-setup-token-stdin requires claude/],
+    ['claude', [key, key], unreadable, /Invalid or duplicate option/],
   ]) {
     const f = fixture({ target, stdin });
     const result = await f.run(flags);
@@ -127,12 +134,78 @@ test('stdin credential input and option errors stop before configuration or pers
 test('stdin credentials are absent from the result when saving throws', async () => {
   const value = 'runtime-stdin-fixture-value';
   const f = fixture({
-    stdin: Readable.from([value]),
+    stdin: Readable.from([Buffer.from(value)]),
     credentials: (_runtime, { apiKey }) => { throw new Error(`Could not save ${apiKey}`); },
   });
   const result = await f.run(['--save-apikey-stdin']);
   assert.equal(result.error.code, 'CREDENTIAL_SAVE_FAILED');
   assert.equal(JSON.stringify(result).includes(value), false);
+});
+
+function assertCredentialInputError(output, env, message) {
+  const { error } = JSON.parse(output.stdout);
+  assert.equal(error.code, 'INVALID_ARGUMENT');
+  assert.equal(error.message, message);
+  assert.deepEqual(error.persisted, []);
+  assert.doesNotMatch(output.stdout + output.stderr, /private-stdin-fixture/);
+  assert.equal(fs.existsSync(path.join(env.ZYLOS_DIR, '.env')), false);
+  assert.equal(fs.existsSync(path.join(env.HOME, '.codex', 'auth.json')), false);
+}
+
+test('internal control characters are rejected for both stdin flags before saving', () => {
+  for (const [target, flag, control] of [
+    ['claude', '--save-apikey-stdin', '\n'],
+    ['codex', '--save-apikey-stdin', '\n'],
+    ['agy', '--save-apikey-stdin', '\n'],
+    ['claude', '--save-setup-token-stdin', '\n'],
+    ['codex', '--save-apikey-stdin', '\t'],
+    ['codex', '--save-apikey-stdin', '\x00'],
+    ['codex', '--save-apikey-stdin', '\x7f'],
+  ]) {
+    const env = runtimeCredentialEnv(target);
+    const result = spawnSync(process.execPath, [runtimeCredentialCommand, target, flag, '--json'], {
+      env, input: `  private-stdin-fixture${control}tail\n`, encoding: 'utf8', timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assertCredentialInputError(result, env, `${flag} expects a single value without control characters`);
+  }
+});
+
+test('stdin accepts exactly 64 KiB of UTF-8, including surrounding whitespace', () => {
+  const value = '\u00e9'.repeat(32 * 1024 - 1);
+  const input = ` ${value}\n`;
+  assert.equal(Buffer.byteLength(input), 64 * 1024);
+  const env = runtimeCredentialEnv('codex');
+  const result = spawnSync(process.execPath, [runtimeCredentialCommand, 'codex', '--save-apikey-stdin', '--json'], {
+    env, input, encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const saved = JSON.parse(fs.readFileSync(path.join(env.HOME, '.codex', 'auth.json'), 'utf8'));
+  assert.ok(saved.OPENAI_API_KEY === value);
+  assert.equal((result.stdout + result.stderr).includes(value.slice(0, 16)), false);
+});
+
+test('stdin rejects the first byte over 64 KiB without waiting for the pipe to close', async () => {
+  const flag = '--save-setup-token-stdin';
+  const env = runtimeCredentialEnv('claude');
+  const child = spawn(process.execPath, [runtimeCredentialCommand, 'claude', flag, '--json'], {
+    env, timeout: 5000, killSignal: 'SIGKILL',
+  });
+  const output = { stdout: '', stderr: '' };
+  for (const stream of ['stdout', 'stderr']) {
+    child[stream].setEncoding('utf8').on('data', chunk => { output[stream] += chunk; });
+  }
+  child.stdin.on('error', () => {}); // The child closes the pipe on rejection.
+  const prefix = 'private-stdin-fixture';
+  const input = prefix.padEnd(64 * 1024 - 1, 'x') + '\u00e9';
+  assert.equal(Buffer.byteLength(input), 64 * 1024 + 1);
+  child.stdin.write(input);
+  const [code, signal] = await once(child, 'close');
+  assert.equal(signal, null);
+  assert.equal(code, 1);
+  assertCredentialInputError(output, env, `${flag} input exceeds 64 KiB`);
 });
 
 for (const target of ['claude', 'codex', 'agy']) {
