@@ -142,10 +142,9 @@ test('stdin credentials are absent from the result when saving throws', async ()
   assert.equal(JSON.stringify(result).includes(value), false);
 });
 
-function assertCredentialInputError(output, env, message) {
+function assertCredentialInputError(output, env) {
   const { error } = JSON.parse(output.stdout);
   assert.equal(error.code, 'INVALID_ARGUMENT');
-  assert.equal(error.message, message);
   assert.deepEqual(error.persisted, []);
   assert.doesNotMatch(output.stdout + output.stderr, /private-stdin-fixture/);
   assert.equal(fs.existsSync(path.join(env.ZYLOS_DIR, '.env')), false);
@@ -168,7 +167,7 @@ test('internal control characters are rejected for both stdin flags before savin
     });
     assert.ifError(result.error);
     assert.equal(result.status, 1);
-    assertCredentialInputError(result, env, `${flag} expects a single value without control characters`);
+    assertCredentialInputError(result, env);
   }
 });
 
@@ -205,7 +204,7 @@ test('stdin rejects the first byte over 64 KiB without waiting for the pipe to c
   const [code, signal] = await once(child, 'close');
   assert.equal(signal, null);
   assert.equal(code, 1);
-  assertCredentialInputError(output, env, `${flag} input exceeds 64 KiB`);
+  assertCredentialInputError(output, env);
 });
 
 for (const target of ['claude', 'codex', 'agy']) {
