@@ -28,27 +28,15 @@ Follow the system's Handoff Follow-up instructions. Save the current scope's
 `handoff.md` atomically with the unfinished work, blockers, and next steps.
 Verify the saved file before proceeding.
 
-### 3. Send the handoff summary
+The scoped `handoff.md` is the only handoff record: the replacement session
+reads it to resume work. Do not send handoff text to `void` or to the active
+external user channel (Telegram, Lark, Feishu, HXA, etc.). Handoffs are
+operational context for the next agent session and may contain task state from
+outside the current conversation. If the user is actively waiting, send only a
+short user-facing notice to their current `reply via` path, without internal
+task inventory or cross-channel context.
 
-Send the full handoff summary to the internal `void` channel via C4:
-
-```bash
-cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "void" "session-handoff"
-<handoff summary>
-EOF
-```
-
-The `void` channel records the summary in C4 history. The scoped `handoff.md`
-is what the replacement session reads to resume work.
-
-Do not send the full handoff summary to the active external user channel
-(Telegram, Lark, Feishu, HXA, etc.). Handoff summaries are operational context
-for the next agent session and may contain task state from outside the current
-conversation. If the user is actively waiting, send only a short user-facing
-notice to their current `reply via` path, without internal task inventory or
-cross-channel context.
-
-### 4. Submit the restart
+### 3. Submit the restart
 
 ```bash
 node ~/zylos/.claude/skills/restart-claude/scripts/restart.js --json
