@@ -396,6 +396,37 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
 });
 
+test('a hosted notice grant records only the exact source and refuses a stale hosting relationship', async t => {
+  let host = 'origin';
+  const target = 'mapped:room';
+  const { serve, calls, readSaved, writeDenied } = harness(t, { lifecycle: {
+    controlTarget: async (name, group) => name === 'pages' && group === target && host
+      ? { hostedSource: group, sessionGroup: host } : null,
+  } });
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  const denial = { id: 'notice', source: 'component:pages', action: 'c4.control', target,
+    reasonCode: 'CROSS_CHANNEL_FORBIDDEN', grantable: true };
+  writeDenied([denial]);
+  const load = () => serve(request('GET', '/api/sandbox/denied', owner));
+  const grant = () => serve(request('POST', '/api/sandbox/denied/notice/grant', owner));
+  assert.equal((await load()).body.items[0].currentHost, 'origin');
+  host = null;
+  calls.reload.length = 0;
+  assert.equal((await load()).body.items[0].currentHost, null);
+  assert.equal((await grant()).body.error.code, 'hosted_target_unavailable');
+  assert.deepEqual(calls.reload, []);
+  host = 'other:room';
+  const result = await grant();
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.granted, { id: 'notice', field: 'control.hostedTargets', value: target });
+  assert.deepEqual(readSaved('pages').control, { allowActions: [], hostedTargets: [target] });
+  assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
+  assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled({
+    control: { allowActions: [], hostedTargets: [] },
+  })))).status, 200);
+  assert.deepEqual(readSaved('pages').control, { allowActions: [] });
+});
+
 test('a refused Dashboard API read is granted through the grant route table, scoped to the own channel', async t => {
   const { serve, calls, readSaved, writeDenied } = harness(t);
   const before = enabled();

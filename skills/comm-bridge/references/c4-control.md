@@ -114,7 +114,7 @@ A sandboxed component sees a thin `c4-control.js` at the same path. It forwards 
 c4-control.js enqueue --content "<text>" --group <target> [--no-ack-suffix] [--ack-deadline <seconds>] [--priority <n>] [--json]
 ```
 
-- `--group` is required. In native single-session mode, use `origin` or a group in the component's own namespace, even if the group has not been created. Both targets route to Origin. In multi-session mode, use an existing, unhosted group in the component's namespace.
+- `--group` is required. In native single-session mode, use `origin` or a group in the component's own namespace, even if the group has not been created. Both targets route to Origin. In multi-session mode, use an existing group in the component's namespace. An unhosted group requires `control.allowActions` to include `enqueue`. A hosted group requires its exact name in `control.hostedTargets` and the notice goes to its current host. This permission applies independently of the global enqueue switch.
 - To get a full group name, run `c4-db.js namespace ensure <component>` once, then `c4-db.js session-group <component> --session-group <local group>`. The registered namespace can differ from the component name. See [c4-db](c4-db.md#in-a-component-sandbox).
 - Acknowledgment follows the host rules: `--no-ack-suffix` queues a plain notice; otherwise the ack suffix is appended and `--ack-deadline` is required (`ACK_DEADLINE_REQUIRED` without it). Both may be given together.
 - `--ack-deadline` is limited to 1–3600 seconds in a sandbox.

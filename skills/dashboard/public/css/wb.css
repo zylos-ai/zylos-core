@@ -2335,6 +2335,7 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-sbx-details dt { font-weight: var(--fw-strong); }
 .cs-sbx-details dd { margin: 0; overflow-wrap: anywhere; }
 .wb-modal .cs-sbx-details { color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); }
+.cs-sbx-hosted-note { overflow-wrap: anywhere; }
 /* Drawer: reload failure banner and profile section. */
 .cs-sbx-banner { margin: 12px 18px 0; padding: 10px 12px; border: 1px solid var(--c-danger-outline); border-radius: var(--wb-r); background: var(--c-danger-soft); font-size: var(--fs-body-sm); }
 .cs-sbx-banner[data-reason="GATEWAY_RELOAD_TIMEOUT"] { border-color: var(--c-warn-outline); background: color-mix(in srgb, var(--wb-wait) 10%, transparent); }

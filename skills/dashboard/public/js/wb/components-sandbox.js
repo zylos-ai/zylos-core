@@ -213,8 +213,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (entry.grantable) {
       const side = node('div', undefined, 'cs-denied-side');
       const review = button(t('wb.cs.sbx.denied.review'));
-      review.disabled = !deniedGrant(entry, componentOf(entry.source));
-      if (review.disabled) review.title = t('wb.cs.sbx.denied.noRule');
+      const rule = deniedGrant(entry, componentOf(entry.source));
+      const unavailable = rule?.field === 'control.hostedTargets' && !entry.currentHost;
+      review.disabled = !rule || unavailable;
+      if (review.disabled) review.title = t(unavailable ? 'wb.cs.sbx.err.hosted_target_unavailable' : 'wb.cs.sbx.denied.noRule');
       review.addEventListener('click', () => openGrant(entry));
       side.append(review);
       row.append(side);
@@ -235,26 +237,43 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return details;
   }
 
-  function openGrant(entry) {
+  async function openGrant(entry) {
     const name = componentOf(entry.source);
     const grant = deniedGrant(entry, name);
     if (!entry.grantable || !grant) return;
     const network = grant.field === 'network.allowDomains';
+    const hosted = grant.field === 'control.hostedTargets';
+    if (hosted) {
+      const at = epoch;
+      const latest = await call('/api/sandbox/denied');
+      if (at !== epoch) return;
+      entry = latest.ok
+        ? latest.body.items?.find(item => item.id === entry.id) ?? { ...entry, currentHost: null }
+        : { ...entry, currentHost: null };
+    }
     const channel = grant.value.scope?.channel;
     const scope = channel === '*' ? 'wb.cs.sbx.allChannels'
       : channel ? 'wb.cs.sbx.ownChannel' : 'wb.cs.sbx.grant.instanceScope';
     modal({ titleText: t('wb.cs.sbx.grant.title'), build: parts => {
       const { content, ok, result } = parts;
       ok.textContent = t('wb.cs.sbx.grant.confirm');
+      const action = hosted ? t('wb.cs.sbx.grant.hostedAction')
+        : network ? t('wb.cs.sbx.grant.domain', { value: grant.value }) : t(`wb.cs.sbx.api.${grant.value.action}`);
+      const targetScope = hosted ? grant.value : network ? t('wb.cs.sbx.grant.domainScope', { value: grant.value }) : t(scope);
       const nodes = [
         detailList('wb.cs.sbx.grant', [
           ['component', name],
-          ['action', network ? t('wb.cs.sbx.grant.domain', { value: grant.value }) : t(`wb.cs.sbx.api.${grant.value.action}`)],
-          ['scope', network ? t('wb.cs.sbx.grant.domainScope', { value: grant.value }) : t(scope)],
+          ['action', action],
+          ['scope', targetScope],
           ['effectLabel', t('wb.cs.sbx.grant.effect')],
         ]),
-        network ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action, undefined, channel === '*'),
       ];
+      if (hosted) {
+        nodes.push(node('p', entry.currentHost ? t('wb.cs.sbx.grant.hostedNote', { host: entry.currentHost })
+          : t('wb.cs.sbx.err.hosted_target_unavailable'), 'cs-dlg-lead cs-sbx-hosted-note'));
+      } else {
+        nodes.push(network ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action, undefined, channel === '*'));
+      }
       let ack = null;
       if (grant.sensitive) {
         const warn = sensitiveWarning(apiWarning(grant.value.action, name));
@@ -262,7 +281,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         nodes.push(warn.box);
       }
       content.replaceChildren(...nodes);
-      const sync = () => { ok.disabled = Boolean(ack) && !ack.checked; };
+      const sync = () => { ok.disabled = (hosted && !entry.currentHost) || (Boolean(ack) && !ack.checked); };
       ack?.addEventListener('change', sync); sync();
       ok.addEventListener('click', async () => {
         ok.disabled = true; ok.setAttribute('aria-busy', 'true');
@@ -545,7 +564,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       chips.append(chip);
     }
     wrap.append(chips);
-    if (readOnly) return wrap;
+    if (readOnly || !onAdd) return wrap;
     const row = node('div', undefined, 'cs-sbx-add');
     const input = node('input', undefined, 'wb-input cs-input'); input.placeholder = placeholder;
     input.autocomplete = 'off'; input.spellcheck = false; input.setAttribute('autocapitalize', 'off');
@@ -720,6 +739,16 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         if (checked) draft.control.allowActions.push('enqueue');
         renderSide();
       }), node('p', t('wb.cs.sbx.control.enqueueNote'), 'cs-sbx-note'));
+    control.append(chipList({
+      label: t('wb.cs.sbx.control.hostedTargets'),
+      values: draft.control.hostedTargets ?? [],
+      onRemove: value => {
+        const targets = draft.control.hostedTargets.filter(item => item !== value);
+        if (targets.length) draft.control.hostedTargets = targets;
+        else delete draft.control.hostedTargets;
+        renderSide();
+      },
+    }));
     channel.append(channelHead,
       stringList(draft, ['network', 'allowDomains'], { label: t('wb.cs.sbx.field.domains'), placeholder: 'api.example.com', valid: validDomain }),
       apiTiers(draft),

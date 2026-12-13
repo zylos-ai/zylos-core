@@ -44,6 +44,8 @@ const ACTION = /^[a-z][a-zA-Z0-9]*(?:[._-][a-zA-Z0-9]+)*$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DOMAIN = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const MAX_LIST = 200;
+// Mirrors the C4 session-group grammar. Actual ownership and existence are checked by Core.
+const HOSTED_TARGET = /^(?!(?:origin|void|internal)(?::|$))[a-z][a-z0-9_-]{0,31}(?::[A-Za-z0-9][A-Za-z0-9_.:-]{0,94})?$/;
 
 export class ProfileError extends Error {
   constructor(field, code = 'invalid_profile') {
@@ -54,6 +56,7 @@ export class ProfileError extends Error {
 }
 
 const isText = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
+const validHostedTarget = value => isText(value) && HOSTED_TARGET.test(value);
 const isPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
@@ -194,14 +197,19 @@ function checkProfile(profile, name, removed) {
   });
   shape(profile.messaging, 'messaging', ['outboundChannels']);
   list(profile.messaging.outboundChannels, 'messaging.outboundChannels', validIdentifier);
-  shape(profile.control, 'control', ['allowActions']);
+  shape(profile.control, 'control', ['allowActions', 'hostedTargets'], ['hostedTargets']);
   list(profile.control.allowActions, 'control.allowActions', validAction);
+  const hostedTargets = Object.hasOwn(profile.control, 'hostedTargets')
+    ? list(profile.control.hostedTargets, 'control.hostedTargets', validHostedTarget) : [];
+  const control = { allowActions: profile.control.allowActions };
+  // Omitting an empty list also makes the profile readable by versions before hosted grants.
+  if (hostedTargets.length) control.hostedTargets = hostedTargets;
   shape(profile.publicWeb, 'publicWeb', ['enabled', 'routes']);
   bool(profile.publicWeb.enabled, 'publicWeb.enabled');
   list(profile.publicWeb.routes, 'publicWeb.routes', value => value === '/' || isNormalizedPath(value));
   shape(profile.hooks, 'hooks', ['approved']);
   list(profile.hooks.approved, 'hooks.approved', validAction);
-  return { ...profile, dashboardApi: retained, autoUpgrade: profile.autoUpgrade ?? false };
+  return { ...profile, control, dashboardApi: retained, autoUpgrade: profile.autoUpgrade ?? false };
 }
 
 /** The profile a component gets before the owner changes anything: off, nothing extra, instance.read, and sending to its own channel. */
@@ -280,10 +288,14 @@ export function dashboardApiRoute(target) {
 /**
  * The profile rule a grantable denied entry adds for component `name`, or null when this kind of refusal has no grant.
  * network.connect targets are hosts; dashboard.api targets go through the route table above, and the
- * scoped reads are granted for the component's own channel only. Messaging and control refusals have no grant yet.
+ * scoped reads are granted for the component's own channel only. A hosted notice is granted for its exact source group.
  */
 export function deniedGrant(entry, name) {
   const target = String(entry?.target ?? '').trim();
+  if (entry?.action === 'c4.control') {
+    return entry.grantable === true && entry.reasonCode === 'CROSS_CHANNEL_FORBIDDEN' && validHostedTarget(entry.target)
+      ? { field: 'control.hostedTargets', value: entry.target } : null;
+  }
   if (entry?.action === 'network.connect') {
     const host = target.toLowerCase();
     return isDomainPattern(host) && !host.startsWith('*.') ? { field: 'network.allowDomains', value: host } : null;
