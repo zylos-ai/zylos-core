@@ -62,10 +62,8 @@ Archived decisions: archive/INDEX.md. If a topic is not listed, Grep reference/d
 | active | 2026-11-10 | JavaScript module policy | javascript-modules.md | Module-system choices for the core codebase |
 ```
 
-Rows sort by active then archived, and by Updated descending within a status.
-Titles are copied with `|` replaced by `／`. Unreadable headers stay out of the
-main table and appear under `Unparsable page headers`. Missing indexes are
-treated as empty until rebuilt. INDEX warns above 48 KiB and has a 64 KiB budget;
+Unreadable headers stay out of the main table and appear under
+`Unparsable page headers`. Missing indexes are treated as empty until rebuilt. INDEX warns above 48 KiB and has a 64 KiB budget;
 page files have no hard size cap.
 
 ## Lifecycle rules

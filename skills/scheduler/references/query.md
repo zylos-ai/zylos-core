@@ -19,7 +19,7 @@ Shows the 5 nearest pending tasks with relative time.
 
 `cli.js running`
 
-Shows scripts in progress and prompt deliveries in progress or awaiting receipt confirmation (`running`). Successful receipts end automatically; `done` does not settle unresolved deliveries. Unconfirmed prompt receipts older than 180 seconds are marked delivery-failed without resending the occurrence. Scripts use their configured timeout. Periodic tasks then resume their cadence.
+Shows scripts in progress and prompt deliveries in progress or awaiting receipt confirmation (`running`). Successful receipts end automatically; `done` does not settle unresolved deliveries. Unconfirmed prompt receipts older than 180 seconds are marked delivery-failed without resending the occurrence (see [done](lifecycle.md#done)). Scripts use their configured timeout. Periodic tasks then resume their cadence.
 
 ## history
 

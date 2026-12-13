@@ -4,8 +4,7 @@ Component callers can replace an existing regular file under `$ZYLOS_DIR/memory`
 without overwriting changes made since their read. Read the complete file
 (for example with the Read tool) and retain its raw-byte hash. After
 `MEMORY_CONFLICT`, read the file again, merge the current content with your
-changes, and rewrite with the new hash. One-time reference reorganization uses
-only append mode for existing pages. Supply complete new content on stdin:
+changes, and rewrite with the new hash. Supply complete new content on stdin:
 
 ```sh
 node scripts/memory-write.js --path reference/preferences.md --sha256 EXPECTED_SHA256 < new-content
@@ -18,10 +17,9 @@ are rejected. The expected lowercase hex SHA-256
 digest is computed over the original raw bytes. Stdin supplies the new bytes;
 callers retain responsibility for any text-type or size policy.
 
-`session-groups/<group>/...` takes that group's file lock. Shared paths take
-the dream writer's lock. The writer checks the current content hash under the
-lock and uses a same-directory rename to publish the replacement while
-preserving permissions. The default lock acquisition timeout is ten seconds.
+The writer checks the current content hash under a file lock and replaces the
+file atomically, preserving permissions. The default lock acquisition timeout
+is ten seconds.
 
 Stdout is one JSON object, following the memory reader's JSON envelope:
 

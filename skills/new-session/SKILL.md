@@ -38,7 +38,7 @@ This information goes into the handoff summary (step 2).
 
 ### 2. Read and merge the current scope's handoff
 
-Use the W4 handoff path supplied by Bootstrap: multi uses
+Use the handoff path supplied by Bootstrap: multi uses
 `memory/session-groups/$ZYLOS_SESSION_GROUP/handoff.md`; single uses
 `memory/handoff.md`. Do not accept another group's or run's selector.
 Read the existing file completely, using successive ranges for long files.
@@ -46,7 +46,8 @@ An absent file means there is no prior handoff. An unreadable or incomplete file
 is a failure: report it, recover the full read, and do not submit exit or ready.
 Check real progress and history, then retain every unfinished or unverified item.
 Reading never clears the file. Clear it only
-when all its work has completed or been cancelled.
+when all its work has completed or been cancelled. In the next session, READY
+permits delivery; it does not prove the handoff has been read or followed up.
 
 Write a brief message covering:
 - **What was being worked on** (active tasks, user requests in progress)
@@ -62,11 +63,12 @@ For repeated mode switches, check the referenced switch archive against the
 actual run before reusing a fixed-path recovery file. Report ambiguous references
 and retain the unresolved item rather than assuming that recovery succeeded.
 
-### 3. Atomically replace W4
+### 3. Atomically replace the handoff file
 
-Write the merged handoff into a unique temporary file in W4's directory, then
-rename it over W4. Only successful rename permits rotation. A write or rename
-failure preserves the old W4: report failure and keep working without submitting
+Write the merged handoff into a unique temporary file in the handoff file's
+directory, then rename it over the handoff file. Only successful rename permits
+rotation. A write or rename failure preserves the old handoff file: report
+failure and keep working without submitting
 exit or ready. Do not send handoff text to `void` or an external channel.
 
 If the user is waiting, send only a short notice via their exact `reply via` path,
@@ -74,7 +76,8 @@ without cross-channel task inventory.
 
 ### 4. Enqueue Session Switch Command
 
-For ordinary rotation use the actual running runtime, not the F1 default. Multi
+For ordinary rotation use the actual running runtime, not the instance default
+runtime from the Zylos config. Multi
 must add `--group "$ZYLOS_SESSION_GROUP"`; single omits it. When `ZYLOS_RUN_ID`
 is present, bind the command to that run with `--target-run`. Keep each optional
 flag and its quoted value in separate expansions so Bash and zsh pass the same
@@ -88,21 +91,8 @@ For Claude and Antigravity:
 node ~/zylos/.claude/skills/comm-bridge/scripts/c4-control.js enqueue --content "/clear" --priority 1 --block-queue-until-idle --no-ack-suffix ${ZYLOS_SESSION_GROUP:+--group} ${ZYLOS_SESSION_GROUP:+"$ZYLOS_SESSION_GROUP"} ${ZYLOS_RUN_ID:+--target-run} ${ZYLOS_RUN_ID:+"$ZYLOS_RUN_ID"}
 ```
 
-If enqueue is rejected, report failure and retain W4; do not loop or assume the
-session will rotate.
+If enqueue is rejected, report failure and retain the handoff file; do not loop
+or assume the session will rotate.
 
 If asked in chat to change the runtime or model of the session you are running
 in, reply before triggering the immediate restart so the requester receives it.
-
-## How It Works
-
-1. **Memory dreaming** runs on its own nightly schedule.
-2. **Pre-switch checks**: Inventory background tasks, read and atomically merge W4.
-3. **Enqueue switch command**: Puts the runtime-specific command into the control queue (`/clear` for Claude and Antigravity, `/exit` for Codex)
-4. **Deliver when idle**: Dispatcher delivers the command when idle
-5. **Session switches**:
-   - Claude: `/clear` resets conversation context, session-start hooks fire, and background subagents continue independently
-   - Antigravity: `/clear` resets context; the router sends a kick to fire SessionStart before the next turn
-   - Codex: `/exit` exits the current session so a fresh one can start
-6. **New session**: Bootstrap supplies W4 and working-memory paths. READY permits
-   delivery; it does not prove the handoff has been read or followed up.

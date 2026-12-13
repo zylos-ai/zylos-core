@@ -63,9 +63,7 @@ cli.js add "Backup data" --cron "0 2 * * *" --miss-threshold 86400
 
 ## Script tasks
 
-Scheduler sets `ZYLOS_DIR` to its Zylos directory, which is also the command's working directory, and `ZYLOS_SCHEDULER_TASK_ID` to the running task's ID. Use `"$ZYLOS_DIR/..."` for paths inside Zylos in commands and scripts, or resolve paths relative to the script with `$(dirname "$0")`. Avoid hard-coded Zylos paths and keep scheduled scripts out of `workspace` and `/tmp`, where cleanup can remove them.
-
-If a script has a suitable home in a skill, component, or repository, reference it directly with `--command`. Otherwise, keep `run.sh` and any other files dedicated to the task in `$ZYLOS_DIR/scheduler/scripts/<task-id>/`. This disk check illustrates the three steps. It reports available space on `/` and `/data` when either falls below 50 GiB.
+Environment variables, where to keep script files, and cleanup on `remove` are described in [Script tasks](../SKILL.md#script-tasks). This disk check illustrates the three steps. It reports available space on `/` and `/data` when either falls below 50 GiB.
 
 1. Create the task paused. The single quotes defer variable expansion until scheduler runs the command.
 
@@ -95,8 +93,6 @@ If a script has a suitable home in a skill, component, or repository, reference 
    ```
 
 3. Enable the task with `cli.js resume <task-id>`, using the same ID.
-
-When using `remove` on a task created this way, also delete its dedicated directory. Leave scripts referenced from other locations in place.
 
 A script can also hand dynamic content to the Agent directly. The following example runs from the Zylos directory and sends to Origin without a reply target. A successful submission lets the script exit 0. To select a different group, pass `--channel` and `--session-group` to the receiver.
 
@@ -134,9 +130,9 @@ Endpoint structure depends on channel implementation. Can contain multiple space
 
 ### Saving the execution group
 
-An explicit `--reply-channel X` must name an installed component directory (no `send.js` requirement). Scheduler queries the reply endpoint and saves the returned group-local name; a missing query script or empty output saves the overall group. Query failure returns `SESSION_GROUP_QUERY_FAILED` and creates no task. This does not allocate a namespace. The fixed `dashboard` + `origin` address saves no group. This target takes precedence over the creating session. Without X, creation uses only `ZYLOS_SESSION_GROUP`: a known namespace is reverse-mapped read-only; origin or no variable saves no group. Unknown namespaces and malformed groups fail without creating a task. A target need not already have messages.
+An explicit `--reply-channel` must name an installed component directory (no `send.js` requirement), and this target takes precedence over the creating session. Without one, a `ZYLOS_SESSION_GROUP` with an unknown namespace or a malformed value fails without creating a task. A target need not already have messages.
 
-For target discovery and copying Core reply-via, see [Target group and replies](../SKILL.md#target-group-and-replies).
+For the endpoint query and its failure handling, the Origin cases, target discovery and copying Core reply-via, see [Target group and replies](../SKILL.md#target-group-and-replies).
 
 ```bash
 cli.js add "Report to this group" --in "1 hour" --reply-channel telegram --reply-endpoint "-1001"
