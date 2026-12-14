@@ -90,6 +90,47 @@ export function thresholdLimit(options = {}) {
   return 95;
 }
 
+export function rotationThresholdWarning(value, contextWindow, compactionTriggerTokens) {
+  if (!Number.isFinite(value) || !Number.isFinite(contextWindow) || contextWindow <= 0 ||
+      !Number.isFinite(compactionTriggerTokens)) return null;
+  const thresholdTokens = contextWindow * value / 100;
+  return thresholdTokens > compactionTriggerTokens ? {
+    thresholdTokens: Math.round(thresholdTokens), compactionTriggerTokens: Math.round(compactionTriggerTokens),
+  } : null;
+}
+
+export async function assessModelThreshold({ runtime, context, model, modelWindows, value, zylosDir, env,
+  readSessionStates }) {
+  if (typeof context.compactionTriggerTokens !== 'function') return undefined;
+  let samples;
+  try {
+    if (!readSessionStates) {
+      const { createSessionReader } = await import('./session-state-reader-async.js');
+      readSessionStates = createSessionReader({ env: { ...env, ZYLOS_DIR: zylosDir } }).readSessionStates;
+    }
+    samples = await readSessionStates([], { freshnessMs: 5000, usageFreshnessMs: Infinity, includeAllLive: true });
+  } catch {
+    // Saving remains available when no live sample can be established.
+    return { status: 'unknown' };
+  }
+  let observed = false;
+  const options = { runtime, context, modelWindows, model };
+  const key = modelThresholdKey(options);
+  for (const { identity, target, usage } of samples.values()) {
+    if (identity.runtime !== runtime || !usage.valid) continue;
+    const facts = context.usageFacts(usage.value);
+    if (!cleanModel(facts.model) || !facts.contextWindow) continue;
+    const sampleOptions = { ...options, ...facts, launchConfig: target.launchConfig, defaultModel: model };
+    if (!candidates(sampleOptions).includes(key)) continue;
+    const trigger = context.compactionTriggerTokens(usage.value);
+    if (!Number.isFinite(trigger)) continue;
+    observed = true;
+    const warning = rotationThresholdWarning(value, facts.contextWindow, trigger);
+    if (warning) return { status: 'above_trigger', ...warning };
+  }
+  return { status: observed ? 'within_trigger' : 'unknown' };
+}
+
 /** Pure policy shared by settings, session displays and the Supervisor. */
 export function modelThreshold(config = {}, options = {}) {
   if (!options.context) return null;
@@ -148,7 +189,7 @@ export async function migrateModelThresholds({
 export async function setModelThreshold({
   runtime, model, value, contextWindow,
   zylosDir = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'),
-  home = os.homedir(), env = process.env, modelWindows, updateConfig,
+  home = os.homedir(), env = process.env, modelWindows, updateConfig, readSessionStates,
 } = {}) {
   if (!SUPPORTED_RUNTIMES.includes(runtime) || !cleanModel(model)) {
     throw Object.assign(new TypeError('runtime and model are required'), { code: 'INVALID_MODEL_THRESHOLD' });
@@ -162,5 +203,7 @@ export async function setModelThreshold({
   }
   // Pin both legacy engine defaults before the first per-model write.
   await migrateModelThresholds({ zylosDir, updateConfig });
-  return writer(zylosDir, updateConfig)({ merge: { model_rotation_thresholds: { [runtime]: { [modelThresholdKey(options)]: parsed } } } });
+  const result = await writer(zylosDir, updateConfig)({ merge: { model_rotation_thresholds: { [runtime]: { [modelThresholdKey(options)]: parsed } } } });
+  const assessment = await assessModelThreshold({ ...options, value: parsed, zylosDir, env, readSessionStates });
+  return assessment ? { ...result, assessment } : result;
 }

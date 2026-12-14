@@ -1,5 +1,5 @@
 import { loadCoreModule } from './core-modules.js';
-const { modelThreshold } = await loadCoreModule('model-rotation-thresholds.js');
+const { modelThreshold, rotationThresholdWarning } = await loadCoreModule('model-rotation-thresholds.js');
 import { MANUAL_WAKE_PROMPT } from './origin-prompts.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/index.js');
@@ -80,6 +80,7 @@ export class SupervisorLifecycle {
     this.ttlReset = new Map();
     this.reclaimDeferrals = new Map();
     this.rotationSent = new Map();
+    this.rotationWarnings = new Map();
     this.warnings = new Set();
     this.runEndFailures = new Map();
     this.roundToken = null;
@@ -753,8 +754,22 @@ export class SupervisorLifecycle {
   async checkRotation(scene, context) {
     if (scene.observationError) throw scene.observationError;
     if (!await this.allowed(scene.sessionGroup, context)) return;
+    const group = scene.sessionGroup;
+    if (!scene.present || this.rotationWarnings.get(group)?.runId !== scene.runId) this.rotationWarnings.delete(group);
     if (!scene.present || !scene.ready || oldUnique(scene, context)) return;
     const threshold = sceneRotationThreshold(scene, context.configuration);
+    if (finite(scene.compactionTriggerTokens)) {
+      const warning = rotationThresholdWarning(threshold, scene.contextWindow, scene.compactionTriggerTokens);
+      const previous = this.rotationWarnings.get(group);
+      if (!warning) this.rotationWarnings.delete(group);
+      else if (previous?.sessionId !== scene.sessionId || previous?.threshold !== threshold) {
+        this.rotationWarnings.set(group, { runId: scene.runId, sessionId: scene.sessionId, threshold });
+        await this.event('rotation_threshold_above_compaction', {
+          sessionGroup: group, runId: scene.runId, reason: 'threshold_above_estimated_compaction_trigger',
+          threshold, ...warning,
+        });
+      }
+    }
     if (!finite(scene.usagePercent) || threshold === null || scene.usagePercent < threshold) return;
     const key = JSON.stringify([scene.runId, scene.sessionId]), now = this.now();
     if (this.rotationSent.has(key) && now - this.rotationSent.get(key) < this.rotationCooldownMs) return;

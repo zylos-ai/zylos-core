@@ -75,6 +75,9 @@ export class SupervisorScenes {
     const value = sampled.usage.value;
     Object.assign(scene, usageModelFacts(value, scene.runtime, scene.launchConfig, context));
     const { usedPercent, usedTokens, contextWindow } = context?.usageFacts(value) ?? {};
+    if (typeof context?.compactionTriggerTokens === 'function') {
+      scene.compactionTriggerTokens = context.compactionTriggerTokens(value);
+    }
     const percent = Number.isFinite(usedPercent) ? usedPercent
       : contextWindow > 0 && Number.isFinite(usedTokens) ? 100 * usedTokens / contextWindow : null;
     scene.usagePercent = Number.isFinite(percent) ? percent : null;

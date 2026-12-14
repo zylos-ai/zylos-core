@@ -233,9 +233,11 @@ async function setThreshold(reqId, body, config, zylosDir) {
     return { ok: false, error: 'invalid_value', message: `Threshold must be between 10 and ${limit}`, messageKey: 'result.invalid_threshold', messageParams: { max: limit } };
   }
   try {
-    await setModelThreshold({ runtime: body.runtime, model: body.model, value, zylosDir });
+    const { assessment } = await setModelThreshold({ runtime: body.runtime, model: body.model, value, zylosDir });
     log(reqId, `threshold set: ${body.runtime}/${body.model} ${value}%`);
-    return { ok: true, runtime: body.runtime, model: body.model, value, message: `Rotation threshold set to ${value}%`, messageKey: 'result.threshold_set', messageParams: { value } };
+    return { ok: true, runtime: body.runtime, model: body.model, value,
+      message: `Rotation threshold set to ${value}% of the model window`, messageKey: 'result.threshold_set', messageParams: { value },
+      ...(assessment && { assessment }) };
   } catch (err) {
     return { ok: false, error: 'set_failed', message: err.message, messageKey: 'result.set_failed', messageParams: { error: err.message } };
   }

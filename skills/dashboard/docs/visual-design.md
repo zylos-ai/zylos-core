@@ -12,6 +12,8 @@ Runtime model selectors use the existing labeled controls and action row. For a 
 
 ## Decision List
 
+Claude rotation settings label the threshold as a percentage of the model window. Settings show any compaction warning or missing-estimate explanation in the save result. Group details show a running session's warning next to its configuration.
+
 [Approved] All 22 items follow Howard's reply in TG topic 16 msg 659. The scope of decision 4 also follows option B in msg 677 and the composer exception confirmed in msg 736. The table records approved requirements and migration effects. The originally proposed mobile sizes in decisions 3,4 have been changed to 36 px per the reply, and decision 13 again includes negative margins that extend mobile touch targets.
 
 | Decision | Subject | Historical values and page examples | Approved requirement | Effects and tradeoffs | Status / evidence |

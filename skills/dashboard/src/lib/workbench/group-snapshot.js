@@ -15,6 +15,7 @@ import { activityBuckets } from './activity-buckets.js';
 import { workingHistory, END_TYPES, TOOL_TYPES, CHILD_TYPES } from './working.js';
 import { queryAllEvents, readSnapshotEvents, activityLookbackLimit } from './snapshot-events.js';
 const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js');
+const { rotationThresholdWarning } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 import { readPool, poolPositions } from './pool-capacity.js';
 
 const { runtimesWith, SUPPORTED_RUNTIMES } = await defaultLoadCoreModule('runtime/descriptors.js');
@@ -237,6 +238,9 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       row.rotationThreshold = observation?.status?.reason === 'identity_changed' ? null : sessionThreshold(thresholdPolicy, { runtime: row.target.runtime,
         usage: usage?.valid ? usage.value : null, launchConfig: row.launchConfig,
         ...(running ? {} : { desiredModel: selectedModel?.model ?? thresholdPolicy.defaultModels[row.target.runtime] }) });
+      if (typeof context?.compactionTriggerTokens === 'function') {
+        row.rotationWarning = rotationThresholdWarning(row.rotationThreshold, facts?.contextWindow, context.compactionTriggerTokens(usage.value));
+      }
     }
     const positions = poolPositions(rows, occupancy);
     const owners = new Set((occupancy ?? []).map(slot => slot.sessionGroup));

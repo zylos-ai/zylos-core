@@ -375,6 +375,9 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
   if (level !== 'technical' && row.desired?.mode) cfg.append(element(document, 'span', '· ' + t(row.desired.mode === 'override' ? 'wb.config.source.override' : 'wb.config.source.default'), 'wb-sub'));
   const edit = element(document, 'button', t('wb.detail.modify'), 'wb-btn wb-btn-secondary wb-btn-sm'); edit.type = 'button'; listen(edit, 'click', onConfig); cfg.append(edit);
   config.append(cfg);
+  if (row.rotationWarning) {
+    config.append(element(document, 'p', t('wb.settings.thresholdAboveCompaction', row.rotationWarning), 'wb-note wb-txt-warn'));
+  }
   if (level === 'technical') {
     const numbers = element(document, 'div', undefined, 'wb-detail-numbers');
     for (const number of detailNumbers(row, data, t)) {

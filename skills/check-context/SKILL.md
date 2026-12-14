@@ -18,17 +18,13 @@ node -e "let r;try{r=JSON.parse(process.env.ZYLOS_MODEL_CONFIG||'{}').runtime}ca
 
 ### If Claude runtime
 
-Read the statusLine data file of the current session group (updated after every turn):
+Read the model-window usage for the current Claude session:
 
 ```bash
-cat ~/zylos/activity-monitor/session-groups/"${ZYLOS_SESSION_GROUP:-origin}"/statusline.json
+node "${ZYLOS_DIR:-$HOME/zylos}/.claude/skills/check-context/scripts/claude-context.js"
 ```
 
-Report from the JSON:
-- **Context usage**: `context_window.used_percentage`% used, `context_window.remaining_percentage`% remaining
-- **Tokens**: `context_window.total_input_tokens` input, `context_window.total_output_tokens` output (window size: `context_window.context_window_size`)
-- **Session cost**: `cost.total_cost_usd`
-- **Model**: `model.display_name`
+Report `modelWindowUsedPercent` and `modelWindowRemainingPercent` as percentages of the full model window, the same denominator used for rotation. The calculation is input tokens × 100 ÷ model window tokens. Report a null percentage as unknown. Include the input and output token counts, model window size, model and session cost when available.
 
 ### If Codex runtime
 

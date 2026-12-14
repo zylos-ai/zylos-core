@@ -144,8 +144,13 @@ async function setConfig(key, value) {
     const runtime = THRESHOLD_RUNTIME[key];
     const model = readDefaultModels({ contexts: await loadRuntimeContexts() })[runtime];
     if (!model) throw Object.assign(new Error('Configure the engine default model before setting its threshold'), { code: 'CONFIG_VALUE_INVALID' });
-    await setModelThreshold({ runtime, model, value });
-    console.log(`${runtime}/${model} threshold = ${value}`);
+    const { assessment } = await setModelThreshold({ runtime, model, value });
+    console.log(`${runtime}/${model} threshold = ${Number(value)}% of the model window`);
+    if (assessment?.status === 'above_trigger') {
+      console.error(warn(`Rotation may not occur. The threshold (${assessment.thresholdTokens} tokens) exceeds the estimated auto-compaction trigger (${assessment.compactionTriggerTokens} tokens) in a matching live session.`));
+    } else if (assessment?.status === 'unknown') {
+      console.error('Auto-compaction trigger unknown. Zylos estimates it from a matching live session’s statusline sample.');
+    }
     return;
   }
   if (key === 'model_rotation_thresholds') {

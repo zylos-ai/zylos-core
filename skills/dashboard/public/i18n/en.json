@@ -232,7 +232,7 @@
   "result.hot_ttl_environment": "Idle reclaim time is read-only because an environment variable is set",
   "result.hot_ttl_multi_only": "Idle reclaim time is read-only until this instance has migrated session modes",
   "result.hot_ttl_set": "Idle reclaim time set to {minutes} minutes. It applies at the next reclaim check.",
-  "result.threshold_set": "Rotation threshold set to {value}%",
+  "result.threshold_set": "Rotation threshold set to {value}% of the model window",
   "result.dream_saved": "Memory dreaming setting saved",
   "result.unknown_action": "Unknown action",
   "result.internal_error": "Internal error: {error}",

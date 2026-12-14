@@ -24,6 +24,12 @@ The control message instructs Claude to use the `upgrade-claude` skill, which ha
 
 - **New-session handoff** at the threshold configured via `model_rotation_thresholds[engine][model]` in `config.json`: Enqueues the new-session trigger. The actual session model and context window select the value, including group overrides. Missing values default to 75% below 1M and 20% for 1M.
 
+For Claude, Zylos measures input tokens as a percentage of the full model window. A sample with missing token or window data leaves usage unknown and cannot trigger rotation. A 1M window reaches the 20% default at 200K input tokens. A 200K window reaches its 75% default at 150K. With its default auto-compaction window, a 200K Claude session uses the same denominator in Claude Code and Zylos.
+
+Claude Code 2.1.336 and later report their auto-compaction window in the native percentage when auto-compaction is enabled. Zylos estimates that window as input tokens × 100 ÷ native percentage and subtracts about 33K tokens to estimate the trigger. A 400K window typically triggers compaction around 367K tokens. A usable sample reflects changes made with `/autocompact`. Claude Code can compact at a different point, and a full-window native percentage can also mean auto-compaction is off. Before 2.1.336 the native percentage used the full model window, so those samples cannot estimate a custom compaction trigger. [Claude Code model configuration](https://code.claude.com/docs/en/model-config#context-window-and-auto-compaction) · [Claude Code status line](https://code.claude.com/docs/en/statusline#context-window-fields)
+
+Dashboard and CLI threshold saves explain when no matching live sample supports an estimate. A threshold above the estimated trigger stays valid. Supervisor records `rotation_threshold_above_compaction` in its diagnostics when a session enters that condition.
+
 ## Daily Memory Commit
 
 - **Timezone**: Same as daily upgrade (from `~/zylos/.env` TZ)

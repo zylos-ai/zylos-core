@@ -424,7 +424,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const effortField = element(document, 'label', undefined, 'wb-model-field');
     const effort = element(document, 'select', undefined, 'wb-input wb-select'); effort.id = 'settings-effort-' + runtime; effort.setAttribute('aria-label', t('actions.effort'));
     const threshold = element(document, 'input', undefined, 'wb-input wb-input-num'); threshold.id = 'settings-threshold-' + runtime;
-    threshold.type = 'number'; threshold.min = '10'; threshold.step = '1'; threshold.setAttribute('aria-label', t('actions.threshold'));
+    threshold.type = 'number'; threshold.min = '10'; threshold.step = '1'; threshold.setAttribute('aria-label', t('wb.settings.thresholdUnit'));
     const thresholdEdits = new Map();
     let thresholdSequence = 0;
     const dirty = element(document, 'span', t('wb.settings.unsavedOne'), 'wb-dirty');
@@ -499,7 +499,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     });
     renderEffort(); drafts[runtime].effort = meta.current_effort ?? drafts[runtime].effort;
     const field = (label, ...children) => { const box = element(document, 'label', undefined, 'wb-model-field'); box.append(element(document, 'span', label, 'wb-fld-l'), ...children); return box; };
-    const thresholdBox = element(document, 'span', undefined, 'wb-set-inline'); thresholdBox.append(threshold, element(document, 'span', '%'));
+    const thresholdBox = element(document, 'span', undefined, 'wb-set-inline');
+    thresholdBox.append(threshold, element(document, 'span', t('wb.settings.thresholdSuffix')));
     effortField.append(element(document, 'span', t('actions.effort'), 'wb-fld-l'), wrapSelect(document, effort));
     const thresholdField = field(t('actions.threshold'), thresholdBox);
     fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, thresholdField, dirty);
@@ -673,7 +674,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     if (save.disabled || !pending.length) return;
     savingModels = true;
     refreshLocks();
-    const applied = [], failures = [];
+    const applied = [], failures = [], notices = [];
     let feedback;
     const report = () => {
       const left = pending.filter(change => !applied.includes(change));
@@ -708,6 +709,11 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         if (accepted === false) break;
         applied.push(change);
         if (change.action === 'switch-model') failures.push(...await restartFailures(accepted?.data, resultName, t));
+        if (change.action === 'set-threshold') {
+          const assessment = accepted?.assessment;
+          if (assessment?.status === 'above_trigger') notices.push(t('wb.settings.thresholdAboveCompaction', assessment));
+          if (assessment?.status === 'unknown') notices.push(t('wb.settings.thresholdCompactionUnknown'));
+        }
         if (rows[change.runtime]) {
           const row = rows[change.runtime];
           if (change.action === 'switch-model' && row.meta.session_model) {
@@ -724,9 +730,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
           }
         }
       }
-      feedback.show([report(), ...failures].join('\n'), applied.length === pending.length && failures.length === 0);
+      feedback.show([report(), ...notices, ...failures].join('\n'), applied.length === pending.length && failures.length === 0);
     } catch (error) {
-      feedback?.show([...((applied.length || failures.length) ? [report(), ...failures] : []), error.message].join('\n'), false);
+      feedback?.show([...((applied.length || failures.length) ? [report(), ...notices, ...failures] : []), error.message].join('\n'), false);
     } finally {
       if (applied.length) {
         metadata = Object.fromEntries(Object.entries(rows).map(([runtime, row]) => [runtime, row.meta]));
