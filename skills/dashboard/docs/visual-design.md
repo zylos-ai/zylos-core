@@ -411,6 +411,8 @@ For a hosted session notice, the denial row shows why review is unavailable when
 
 Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
+The grant dialog for own-channel control notices describes the allowed recipients and the restrictions on keystrokes and cross-channel delivery. The automatic-upgrade dialog uses the profile's existing risk copy and the sensitive-grant acknowledgment checkbox. Confirm is disabled until the owner checks it.
+
 Public web route validation and alignment messages appear beside the route list. The drawer uses the existing saved and pending restart states when a public web grant changes.
 
 ### API keys in Settings

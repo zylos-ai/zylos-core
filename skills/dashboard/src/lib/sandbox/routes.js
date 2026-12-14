@@ -61,6 +61,7 @@ const FAILURES = {
   UPGRADE_IN_PROGRESS: 'The component is being upgraded.',
   profile_unreadable: 'The saved sandbox profile could not be read.',
   denied_unreadable: 'The denied request list could not be read.',
+  auto_upgrade_ack_required: 'Acknowledge the automatic upgrade risk before granting this request.',
   restart_failed: 'The restart did not finish.',
   probe_failed: 'The sandbox support check did not finish.',
 };
@@ -205,6 +206,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
 
   function withGrant(profile, grant) {
     const next = structuredClone(profile);
+    if (grant.field === 'autoUpgrade') {
+      next.autoUpgrade = grant.value;
+      return next;
+    }
     if (grant.field === 'dashboardApi') {
       if (!next.dashboardApi.some(item => grantKey(item) === grantKey(grant.value))) next.dashboardApi.push(grant.value);
       return next;
@@ -267,7 +272,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       try { entries = readDenied(zylosDir); }
       catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
       const items = await Promise.all(entries.map(async entry => {
-        if (entry.action !== 'c4.control' || !deniedGrant(entry) || !entry.source.startsWith('component:')) return entry;
+        if (entry.action !== 'c4.control' || deniedGrant(entry)?.field !== 'control.hostedTargets' ||
+            !entry.source.startsWith('component:')) return entry;
         const currentHost = await currentNoticeHost(entry, entry.source.slice('component:'.length));
         return { ...entry, currentHost };
       }));
@@ -339,6 +345,14 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         if (grant.field === 'control.hostedTargets' && !await currentNoticeHost(entry, name)) {
           fail(res, 409, 'hosted_target_unavailable');
           return true;
+        }
+        if (grant.field === 'autoUpgrade') {
+          const input = await body(req, res, { allowEmpty: true });
+          if (!input) return true;
+          if (input.acknowledged !== true) {
+            fail(res, 400, 'auto_upgrade_ack_required');
+            return true;
+          }
         }
         const saved = savedProfile(res, name);
         if (!saved) return true;

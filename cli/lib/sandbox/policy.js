@@ -28,7 +28,14 @@ export async function loadPolicy(root, name) {
 }
 
 export function deniedGrant(entry) {
-  const { action, target, source } = entry;
+  const { action, target, source, reasonCode } = entry;
+  if (reasonCode === 'RPC_NOT_ALLOWED') {
+    const grant = dashboardDeniedGrant(entry);
+    if (grant?.field === 'control.allowActions') return { source: 'control', key: target };
+    if (grant?.field === 'autoUpgrade') return { source: 'autoUpgrade', key: target };
+    return null;
+  }
+  if (entry.grantable === false) return null;
   if (action === 'c4.control') {
     const grant = dashboardDeniedGrant(entry);
     return grant ? { source: 'hostedControl', key: grant.value } : null;

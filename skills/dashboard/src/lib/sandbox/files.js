@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { launchProjection, validIdentifier, validateProfile } from '../../../public/js/wb/sandbox-profile.js';
+import { launchProjection, rpcDeniedGrant, validIdentifier, validateProfile } from '../../../public/js/wb/sandbox-profile.js';
 
 // Files under ~/zylos/sandbox that the control plane reads. Dashboard writes only component profiles; run records
 // belong to Core's runner and denied.json to sandbox-gateway, so both are read here and never written.
@@ -113,7 +113,7 @@ export function runIsLive(record, { bootId = readBootId(), startTime = processSt
 
 const DENIED_FIELDS = ['id', 'source', 'action', 'target', 'reasonCode', 'grantable', 'firstSeen', 'lastSeen', 'count'];
 
-/** The gateway's deduplicated refusals as written; a missing file is an empty list. */
+/** The gateway's deduplicated refusals. Older RPC rows may predate their Dashboard grant. */
 export function readDenied(zylosDir) {
   let text;
   try { text = fs.readFileSync(sandboxPaths(zylosDir).denied, 'utf8'); }
@@ -125,7 +125,7 @@ export function readDenied(zylosDir) {
       typeof entry.action === 'string' && typeof entry.target === 'string')
     .map(entry => ({
       ...Object.fromEntries(DENIED_FIELDS.map(key => [key, entry[key] ?? null])),
-      grantable: entry.grantable === true,
+      grantable: entry.reasonCode === 'RPC_NOT_ALLOWED' ? rpcDeniedGrant(entry) !== null : entry.grantable === true,
       count: Number.isSafeInteger(entry.count) && entry.count > 0 ? entry.count : 1,
     }))
     .sort((a, b) => String(b.lastSeen ?? '').localeCompare(String(a.lastSeen ?? '')));
