@@ -71,7 +71,8 @@ if (requested.length === 1 && requested[0] === '--list') {
     console.error('--list cannot be combined with --test-name-pattern.');
     process.exit(1);
   }
-  console.log(defaultFiles.join('\n'));
+  // Flush the entire discovery list even when stdout is a pipe.
+  fs.writeFileSync(1, `${defaultFiles.join('\n')}\n`);
   process.exit(0);
 }
 const unknown = requested.filter(file => !discoveredFiles.includes(file));
