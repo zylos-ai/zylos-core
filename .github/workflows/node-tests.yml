@@ -86,6 +86,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARD_COUNT: ${{ strategy.job-total }}
+          ZYLOS_TEST_FAILURE_ANNOTATIONS: '1'
         run: |
           # Match npm test's PATH so the suite can resolve the locked PM2 binary.
           export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
