@@ -68,7 +68,10 @@ test('threshold writes require a model and engine, preserve another model and re
       assert.match(rejected.message, /between 10 and 95/);
       assert.equal((await handleAction('set-threshold', { runtime, model: 'opus[1m]', value: 10 }, config)).ok, true);
     }
-    assert.equal((await handleAction('set-threshold', { runtime: 'claude', model: 'opus[1m]', value: 35 }, config)).ok, true);
+    const saved = await handleAction('set-threshold', { runtime: 'claude', model: 'opus[1m]', value: 35 }, config);
+    assert.equal(saved.ok, true);
+    assert.match(saved.message, /35% of the model window/);
+    assert.deepEqual(saved.assessment, { status: 'unknown' });
     const stored = JSON.parse(fs.readFileSync(path.join(zylosDir, '.zylos/config.json'), 'utf8'));
     assert.equal(stored.model_rotation_thresholds.claude.opus, 68);
     assert.equal(stored.model_rotation_thresholds.claude['opus[1m]'], 35);

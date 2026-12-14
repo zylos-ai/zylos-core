@@ -279,6 +279,8 @@ Example: `{"kind":"model","runtime":"agy","model":{"id":"orchestrator-custom","s
 
 Example: `PUT /api/instance/defaults` with `{"kind":"threshold","runtime":"claude","model":"opus","value":80}`.
 
+Threshold values are integer percentages of the model window. A successful Claude threshold save includes `assessment.status`: `above_trigger` if the setting exceeds the estimated auto-compaction trigger in a matching live session, `within_trigger` if it is at or below the trigger in every evaluated session, or `unknown` if no usable sample came from a session where the saved key takes effect. An `above_trigger` result includes integer `assessment.thresholdTokens` and `assessment.compactionTriggerTokens`. All three statuses allow the save.
+
 ### PUT /api/instance/name
 
 **Access:** Admin; local only (see Access). **Parameters:** JSON `{name:string}` (1–32 ASCII letters, digits, underscores, dots or hyphens).
@@ -399,7 +401,7 @@ Lists contain presentation observations only. Running rows have exactly these fi
 | `duration` | number / null | State duration in seconds; a tolerated stale idle sample retains its last recorded idle duration |
 | `flags` | object | Independent conditions, below |
 | `mainAgent` | `busy` / `idle` / `unknown` | Activity monitor observation for instruction callers; UI does not display it |
-| `contextPct` | number / null | Current session context percentage |
+| `contextPct` | number / null | Current context percentage. For Claude, this is input tokens divided by the model window, or null when either value is missing |
 | `lastActivityAt` | string / null | Time of the latest received C4 message, or the first visible message if the group has never received one. Null when neither exists |
 | `runtimeOverridden`, `modelOverridden` | boolean / null | Explicit runtime and model override observations; null when the evidence cannot establish the answer |
 | `currentAction` | `{tool:string\|null,message:string\|null,receivedAt:string\|null}` | First current tool name, latest received message excerpt (at most 120 characters), and its ISO timestamp; absent observations remain null |
@@ -485,6 +487,8 @@ Example: `GET /api/groups/activity?range=6h&ids=origin,telegram%3Aexample`.
 Returns the complete group observation, including the applicable list fields plus `sessionGroup:string|null`, `name:object|null`, `side:"running"|"offline"`, `presence:string`, `live:object|null`, `fence:object|null`, `working:object|null`, `queue:object|null`, `wait:object|null`, `target:object|null`, `launchConfig:object|null`, `createdAt:string|null`, `c4:object|null`, `tools:array`, and other source observations. `readAt:string` is the snapshot’s ISO observation timestamp. `runtimeInfo` is the group-specific object `{runtime:string|null,model:string|null,effort:string|null,runningVersion:string|null,installedVersion:string|null,update:string|null,pendingRestart:boolean}`. Its runtime/model/effort and running version are observed group values; unavailable strings remain null. `installedVersion` is the installed version for that runtime; `update` is an available newer version string or null, using the same version comparison as `versions[runtime]`. `pendingRestart` is true only on the running side when known evidence identifies a newer installed CLI or a desired runtime/model/effort that differs from the current observation. False does not establish that unknown values match. This group-specific object does not appear in `/api/instance`.
 
 Detail also includes `currentAction:{tool:string|null,message:string|null,receivedAt:string|null}` using the same bounded, sanitized projection as a running list row. Optional `include` extras do not change this field.
+
+For a running Claude group with a usable observation, `rotationWarning` is `{thresholdTokens:number,compactionTriggerTokens:number}` when the configured threshold exceeds the estimated auto-compaction trigger. It is null if the observation does not support a warning and omitted when no Claude usage observation was available.
 
 `effective` contains `{runtime:string|null,model:string|null,effort:string|null,runtimeOverridden:boolean|null,modelOverridden:boolean|null}`. Effective runtime, model and effort describe the actual ready run. They are null while a run is starting and describe the desired configuration when offline. The runtime override flag reports whether the group explicitly selects a runtime, even when that selection equals the instance default. The model override flag uses launch, desired and stored override evidence for the runtime; an active session without a readable launch configuration reports null. The Origin Operations Interface retains the launch override mode for an active run. Top-level override fields and `effective` use the same observations. Unknown evidence yields null. `run` is `{runId:string|null,sessionId:string|null,createdAt:string|null}|null`.
 

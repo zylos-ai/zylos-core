@@ -78,6 +78,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     usageFacts: 'required',
     // true when usageFacts().contextWindow is the full window the session runs at (not a reduced ceiling).
     exactUsageWindow: 'required',
+    compactionTriggerTokens: 'optional', // Estimated input-token count for automatic compaction, or null.
     contextWindowFor: 'required',
     thresholdKeys: 'required',
     readModelWindows: 'optional',

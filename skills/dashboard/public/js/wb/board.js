@@ -158,7 +158,10 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
       const value = desired?.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
       model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
     }
-    root.append(queue, contextRing(document, row.contextPct, row.contextReason ?? ''), model);
+    const context = contextRing(document, row.contextPct);
+    context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
+    context.setAttribute('aria-label', context.title);
+    root.append(queue, context, model);
   }
   root.addEventListener('click', () => onSelect(row));
   return root;

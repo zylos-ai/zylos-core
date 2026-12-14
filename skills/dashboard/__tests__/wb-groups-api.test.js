@@ -199,6 +199,31 @@ test('full and summary responses preserve metadata-only C4 and redact messages a
   assert.equal(summary.pool.used, null); assert.equal(summary.pool.capacity, null);
 });
 
+test('Claude detail reports full-model usage and only warns when the estimated trigger is lower', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, '.zylos'));
+  fs.writeFileSync(path.join(f.root, '.zylos/config.json'), JSON.stringify({
+    model_rotation_thresholds: { claude: { 'claude-opus-5-5[1m]': 50 } },
+  }));
+  const group = 'telegram:g0';
+  const observation = f.live.get(group);
+  const window = { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 };
+  observation.usage = { valid: true, value: {
+    model: { id: 'claude-opus-5-5' }, version: '2.1.336', context_window: window,
+  } };
+  const row = async () => (await f.service.getSnapshot()).rows.find(item => item.sessionGroup === group);
+  assert.equal((await row()).contextPct, 20);
+  assert.equal((await row()).rotationThreshold, 50);
+  assert.deepEqual((await row()).rotationWarning, { thresholdTokens: 500_000, compactionTriggerTokens: 367_000 });
+  window.used_percentage = 25;
+  f.advance(10_000);
+  assert.equal((await row()).rotationWarning, null);
+  delete window.total_input_tokens;
+  f.advance(10_000);
+  assert.equal((await row()).contextPct, null);
+  assert.equal((await row()).rotationWarning, null);
+});
+
 // Integration: shared PM2 snapshot projection and attention boundary. Run for
 // service counts or attention sampling changes; skip UI-only edits. The fixture
 // owns its temporary root; PM2, Core and CLI inputs are injected, no children,

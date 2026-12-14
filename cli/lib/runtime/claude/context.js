@@ -8,16 +8,39 @@ import { UNSUPPORTED } from '../contract.js';
 const ONE_MILLION_MODELS = new Set(['fable', 'opus', 'sonnet', 'haiku',
   'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
 
+export function modelWindowUsage(value) {
+  const { context_window_size: window, total_input_tokens: tokens } = value?.context_window ?? {};
+  const contextWindow = Number.isFinite(window) && window > 0 ? window : null;
+  const usedTokens = Number.isFinite(tokens) && tokens >= 0 ? tokens : null;
+  return {
+    contextWindow,
+    usedTokens,
+    usedPercent: contextWindow !== null && usedTokens !== null ? usedTokens * 100 / contextWindow : null,
+  };
+}
+
+function compactionTriggerTokens(value) {
+  const { contextWindow, usedTokens } = modelWindowUsage(value);
+  const percent = value?.context_window?.used_percentage;
+  const version = /^(\d+)\.(\d+)\.(\d+)/.exec(value?.version ?? value?.cliVersion ?? '');
+  if (version) {
+    const [, major, minor, patch] = version.map(Number);
+    if (major < 2 || major === 2 && (minor < 1 || minor === 1 && patch < 336)) return null;
+  }
+  if (contextWindow === null || !(usedTokens > 0) ||
+      !Number.isFinite(percent) || percent <= 0 || percent > 100) return null;
+  // Claude Code reserves about 33K tokens before the auto-compact window's end.
+  // The reported percentage can be rounded, so bound the estimate by the model window.
+  return Math.max(0, Math.min(contextWindow, usedTokens * 100 / percent) - 33_000);
+}
+
 export const context = Object.freeze({
   readUsageSample: ({ dir }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage'),
   usageSampleExpires: true,
   usageFacts(value) {
-    const { context_window_size: contextWindow, total_input_tokens: usedTokens, used_percentage } = value?.context_window ?? {};
     return {
       model: value?.model?.id,
-      contextWindow,
-      usedPercent: Number.isFinite(usedTokens) && contextWindow > 0 ? null : used_percentage,
-      usedTokens,
+      ...modelWindowUsage(value),
       effort: value?.effort?.level ?? value?.reasoningEffort ?? value?.reasoning_effort,
       version: value?.version ?? value?.cliVersion,
     };
@@ -25,6 +48,7 @@ export const context = Object.freeze({
   // statusline context_window_size is the session's actual window; it can be smaller than the table above
   // (older Claude Code versions and some accounts report 200K for these models).
   exactUsageWindow: true,
+  compactionTriggerTokens,
   contextWindowFor: model => ONE_MILLION_MODELS.has(String(model ?? '').trim().toLowerCase()) ? 1_000_000 : null,
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({

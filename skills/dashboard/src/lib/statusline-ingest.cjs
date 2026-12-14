@@ -13,7 +13,8 @@ async function main() {
   let data;
   try { data = JSON.parse(stdin); } catch { outputStatus(null); process.exit(0); }
 
-  outputStatus(data);
+  const ctx = await modelWindowPercent(data);
+  outputStatus(data, ctx);
 
   process.exit(0);
 }
@@ -32,13 +33,21 @@ function readStdin() {
   });
 }
 
-function outputStatus(data) {
+async function modelWindowPercent(data) {
+  try {
+    const { loadCoreModule } = await import('./core-modules.js');
+    // Older installations point their Claude statusLine setting directly at this script.
+    const { modelWindowUsage } = await loadCoreModule('runtime/claude/context.js');
+    return modelWindowUsage(data).usedPercent;
+  } catch { return null; }
+}
+
+function outputStatus(data, ctx) {
   if (!data) { process.stdout.write('--\n'); return; }
   const parts = [];
   const model = data.model?.display_name || data.model?.id || '';
   if (model) parts.push(model);
-  const ctx = data.context_window?.used_percentage;
-  if (ctx != null) parts.push(`${Math.round(ctx)}%`);
+  parts.push(ctx == null ? 'Context unknown' : `${Math.round(ctx)}% of model window`);
   const cost = data.cost?.total_cost_usd;
   if (cost != null) parts.push(`$${Number(cost).toFixed(4)}`);
   process.stdout.write((parts.join(' | ') || '--') + '\n');

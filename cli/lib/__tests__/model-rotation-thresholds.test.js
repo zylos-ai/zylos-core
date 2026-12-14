@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, setModelThreshold } from '../model-rotation-thresholds.js';
+import { spawnSync } from 'node:child_process';
+import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, rotationThresholdWarning, setModelThreshold } from '../model-rotation-thresholds.js';
 import { encodeOrchestrator, orchestratorPreset } from '../runtime/agy/orchestrator.js';
 
 const contexts = await loadRuntimeContexts();
@@ -30,6 +31,111 @@ test('uses distinct model values and defaults for actual context windows', () =>
   assert.equal(modelThreshold(config, { runtime: 'claude', context: contexts.claude, model: 'claude-haiku-4-5-20251001' }), 75);
   assert.equal(modelThreshold(config, { runtime: 'claude', context: contexts.claude, model: 'haiku[1m]' }), 20);
   assert.equal(modelThreshold(config, { runtime: 'codex', context: contexts.codex, model: 'model-a', contextWindow: 200000 }), 61);
+});
+
+test('saving a threshold estimates compaction from a matching validated live session', async t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus[1m]' });
+  const sample = (model, used_percentage, valid = true) => ({
+    identity: { runtime: 'claude' },
+    target: { launchConfig: { runtime: 'claude', mode: 'default' } },
+    usage: { valid, value: { model: { id: model }, version: '2.1.337',
+      context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage } } },
+  });
+  const save = (value, samples) => setModelThreshold({
+    zylosDir: f.root, runtime: 'claude', model: 'opus[1m]', value,
+    readSessionStates: async (_groups, options) => {
+      assert.equal(options.includeAllLive, true);
+      return new Map(samples.map((item, index) => [index, item]));
+    },
+  });
+  const opus = sample('claude-opus-5-5', 50);
+  assert.deepEqual((await save(50, [opus])).assessment, {
+    status: 'above_trigger', thresholdTokens: 500_000, compactionTriggerTokens: 367_000,
+  });
+  assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
+  assert.deepEqual((await save(50, [sample('claude-opus-5-5', 25)])).assessment, { status: 'within_trigger' });
+  assert.deepEqual((await save(50, [sample('claude-sonnet-5-5', 50), sample('claude-opus-5-5', 50, false)])).assessment, { status: 'unknown' });
+});
+
+test('saving a lower-priority threshold only assesses sessions where the saved key wins', async t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus' });
+  const readSessionStates = async () => new Map([['origin', {
+    identity: { runtime: 'claude' },
+    target: { launchConfig: { runtime: 'claude', mode: 'default' } },
+    usage: { valid: true, value: { model: { id: 'claude-opus-5-5' }, version: '2.1.337',
+      context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 } } },
+  }]]);
+  const save = () => setModelThreshold({
+    zylosDir: f.root, runtime: 'claude', model: 'claude-opus-5-5[1m]', value: 50, readSessionStates,
+  });
+  for (const higherPriority of [20, 50]) {
+    f.write('.zylos/config.json', { model_rotation_thresholds: { claude: { 'opus[1m]': higherPriority } } });
+    assert.deepEqual((await save()).assessment, { status: 'unknown' });
+    assert.deepEqual(f.read().model_rotation_thresholds.claude, {
+      'opus[1m]': higherPriority, 'claude-opus-5-5[1m]': 50,
+    });
+  }
+  f.write('.zylos/config.json', { model_rotation_thresholds: { claude: {} } });
+  assert.deepEqual((await save()).assessment, {
+    status: 'above_trigger', thresholdTokens: 500_000, compactionTriggerTokens: 367_000,
+  });
+});
+
+test('CLI reports the model window as the threshold unit and explains a missing estimate', t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus[1m]' });
+  f.write('.zylos/config.json', { new_session_threshold: 40 });
+  const result = spawnSync(process.execPath, ['cli/zylos.js', 'config', 'set', 'new_session_threshold', '50'], {
+    env: { ...process.env, ZYLOS_DIR: f.root }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /50% of the model window/);
+  assert.match(result.stderr, /trigger unknown.*matching live session/);
+  assert.equal(f.read().new_session_threshold, 40);
+  assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
+});
+
+test('rotation warnings start strictly above the estimated compaction threshold', () => {
+  assert.equal(rotationThresholdWarning(37, 1_000_000, 370_000), null);
+  assert.deepEqual(rotationThresholdWarning(37, 1_000_000, 369_999), {
+    thresholdTokens: 370_000, compactionTriggerTokens: 369_999,
+  });
+});
+
+test('CLI writes the threshold and prints an above-trigger warning on stderr', async t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus[1m]' });
+  f.write('.zylos/config.json', { new_session_threshold: 40 });
+  const previousDir = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = f.root;
+  t.after(() => {
+    if (previousDir === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previousDir;
+  });
+  t.mock.module('../session-state-reader-async.js', { namedExports: {
+    createSessionReader: () => ({
+      readSessionStates: async () => new Map([['origin', {
+        identity: { runtime: 'claude' },
+        target: { launchConfig: { runtime: 'claude', mode: 'default' } },
+        usage: { valid: true, value: { model: { id: 'claude-opus-5-5' }, version: '2.1.337',
+          context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 } } },
+      }]]),
+    }),
+  } });
+  const stderr = t.mock.method(console, 'error', () => {});
+  const stdout = t.mock.method(console, 'log', () => {});
+  const { configCommand } = await import('../../commands/config.js');
+  const warnings = () => stderr.mock.calls.map(call => call.arguments[0]).filter(message => message.includes('Rotation may not occur'));
+  await configCommand(['set', 'new_session_threshold', '50']);
+  assert.match(stdout.mock.calls[0].arguments[0], /50% of the model window/);
+  assert.equal(warnings().length, 1);
+  assert.match(warnings()[0], /500000 tokens.*367000 tokens/);
+  assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
+  stderr.mock.resetCalls();
+  await configCommand(['set', 'new_session_threshold', '20']);
+  assert.deepEqual(warnings(), []);
 });
 
 test('a threshold set for the launch model applies when the session runs at a larger window', () => {

@@ -53,6 +53,7 @@ export const context = Object.freeze({
   }),
   // model_context_window is the usable share of the model's window, below its nominal size.
   exactUsageWindow: false,
+  compactionTriggerTokens: UNSUPPORTED,
   contextWindowFor(model, windows) {
     const window = Number((windows ?? []).find(entry => entry?.slug === model)?.context_window);
     return Number.isFinite(window) ? window : null;

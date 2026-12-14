@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SupervisorLifecycle, evictionDemand } from '../supervisor-lifecycle.js';
 import { MANUAL_WAKE_PROMPT } from '../origin-prompts.js';
+import { SupervisorScenes } from '../supervisor-scenes.js';
 
 const contexts = await loadRuntimeContexts();
 
@@ -182,6 +183,48 @@ test('rotation cooldown follows successful write and run/session pair', async ()
   assert.equal(f.controls[0].bypassState, true); assert.equal(f.controls[0].appendAckSuffix, false);
   f.scenes[0].sessionId = 'session-2'; await f.lifecycle.checkRotation(f.scenes[0], f.context);
   assert.equal(f.controls.length, 2); assert.equal(f.events.some(e => e.event === 'rotate_done'), false);
+});
+
+test('Claude samples drive rotation and compaction diagnostics on their separate denominators', async () => {
+  const f = fixture();
+  const observations = new SupervisorScenes();
+  const run = async (window, tokens, nativePercent, overrides = {}) => {
+    const current = scene('a', overrides);
+    f.scenes[0] = current;
+    observations.applyUsage(current, {
+      identity: { runId: current.runId, sessionId: current.sessionId },
+      usage: { valid: true, value: { model: { id: 'claude-opus-5-5' }, version: '2.1.336',
+        context_window: { context_window_size: window, total_input_tokens: tokens, used_percentage: nativePercent } } },
+    }, contexts.claude);
+    await f.lifecycle.checkRotation(current, f.context);
+    return current;
+  };
+  assert.equal((await run(1_000_000, 199_000, 50)).usagePercent, 19.9);
+  await run(1_000_000, undefined, 99);
+  await run(0, 200_000, 99);
+  assert.equal(f.controls.length, 0);
+  await run(1_000_000, 200_000, 50);
+  await run(1_000_000, 200_000, 50);
+  assert.equal(f.controls.length, 1);
+  await run(200_000, 149_000, 75, { runId: 'run-200k' });
+  assert.equal(f.controls.length, 1);
+  await run(200_000, 150_000, 75, { runId: 'run-200k' });
+  assert.equal(f.controls.length, 2);
+  await run(200_000, 55_000, 28, { runId: 'run-200k-next' });
+  assert.equal(f.controls.length, 2);
+  assert.deepEqual(f.events, []);
+
+  f.context.configuration.rotationPolicy = { model_rotation_thresholds: { claude: { 'claude-opus-5-5[1m]': 50 } } };
+  await run(1_000_000, 200_000, 50);
+  await run(1_000_000, 200_000, 50);
+  assert.equal(f.controls.length, 2);
+  assert.equal(f.events.length, 1);
+  assert.equal(f.events[0].event, 'rotation_threshold_above_compaction');
+  assert.equal(f.events[0].compactionTriggerTokens, 367_000);
+  await run(1_000_000, 200_000, 25);
+  assert.equal(f.events.length, 1);
+  await run(1_000_000, 200_000, 50);
+  assert.equal(f.events.length, 2);
 });
 test('upgrade waits startup and unknown inventory; new run never joins original restart list', async () => {
   const f = fixture(); f.requests = [{ reason: 'upgrade', requestId: 'req', runIds: ['run-a'] }];
