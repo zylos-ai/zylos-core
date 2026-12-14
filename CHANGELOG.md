@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-15
+
+Patch release on top of 1.1.0. Dashboard conversation naming now runs in lightweight runtime
+processes. Claude context rotation is measured against the full model window. Owners can grant
+more sandbox requests from a denial record, and the Dashboard shows a reload prompt on phones
+when startup fails.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.0.
+- **Claude context rotation (#2028).** The rotation percentage for Claude sessions is now input
+  tokens divided by the full model window. The 20% and 75% defaults are unchanged. If you set a
+  custom threshold, check it in Settings: Dashboard now warns when it is above the point where
+  Claude Code compacts on its own.
+
+### Added
+- **Hosted session notices by exact source group (#2024).** A component can be granted the right
+  to send notices on behalf of one existing hosted source group. The grant stops applying when
+  the source is detached or deleted.
+- **More grants from sandbox denial records (#2031).** Owners can grant own-channel control
+  notices and automatic upgrades from a denial record. An automatic-upgrade grant needs an
+  explicit acknowledgement. Other host RPC requests stay fixed, with a reason shown.
+- **Display names in the session hosting list (#2019).** `GET /api/session-hosts` returns display
+  names for the source, target and initiator, or `null` when none is saved.
+
+### Changed
+- **Dashboard conversation naming (#2027).** First-reply naming and batch naming run through each
+  runtime's adapter in a short-lived process, with the adapter's naming default model (Claude
+  `claude-sonnet-5-5`, Codex `gpt-6.1-terra`, Antigravity `Gemini 4 Hydrogen (Medium)`). Batch
+  naming covers up to 20 unnamed conversations active in the past three days and shows
+  completion counts. `skills/dashboard/scripts/conversation-name.js` is removed.
+- **Claude context rotation and usage display (#2028).** See the upgrade note above. Dashboard,
+  CLI, check-context and the status line label the unit; missing token data shows as unknown and
+  never triggers rotation.
+- **Dashboard sandbox denials (#2021).** Clearer outcome and reason text in English and Chinese,
+  collapsible details, and the grant dialog shows the component, action, scope and activation.
+
+### Fixed
+- **Component update badges (#2016).** The Dashboard no longer offers an update when the saved
+  target is equal to or older than the installed version.
+- **Sandbox npm staging and gateway 429s (#2034).** Staged npm installs open at most 4
+  connections, below the sandbox gateway limit of 8, for fresh installs and upgrades.
+- **Leftover legacy session shards (#2039).** After a component upgrade commits, Core removes
+  that component's legacy `shards.d` entries that the new `SKILL.md` replaces with
+  `session_start_shards`.
+- **Dashboard startup failures on phones (#2045).** When startup fails, the Dashboard shows a
+  localized alert with a Reload button instead of a blank page.
+
+### Internal
+- CI runs the default Node test suite on pull requests in four shards (#2032).
+- Test reliability and cost: wait for the detached host upgrade before fixture cleanup (#2037);
+  smaller Dashboard object API fixture (#2041).
+- Docs: version scope of the `c4:` unknown-key and shard reference notes (#2029).
+
 ## [1.1.0] - 2026-12-14
 
 First stable 1.1.0 release. It contains everything from 1.1.0-beta.1 through 1.1.0-beta.6, plus
