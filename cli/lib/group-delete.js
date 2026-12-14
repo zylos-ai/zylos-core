@@ -14,6 +14,8 @@ import { groupMemoryDir, groupRunDir } from './session-group-paths.js';
 import { ownedPath } from '../../skills/comm-bridge/scripts/owned-path.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 
+// Temporary CI policy probe: fs.rmSync(target, { recursive: true });
+
 export const groupDeletionCliPath = fileURLToPath(new URL('./group-delete-cli.js', import.meta.url));
 const error = (code, message, status) => Object.assign(new Error(message), { code, status });
 
