@@ -9,6 +9,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as childProcess from 'node:child_process';
 import Database from '../skills/comm-bridge/scripts/sqlite-driver.js';
+import { guardDatabase } from '../skills/comm-bridge/scripts/sqlite-schema.js';
+import * as schedulerSchema from '../skills/scheduler/scripts/schema.js';
 import { createSessionObservations } from '../skills/dashboard/src/lib/session-observations.js';
 import { CoreState } from '../skills/dashboard/src/lib/core-state.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
@@ -16,7 +18,6 @@ import { generateApiKey, hashApiKey, hashPassword } from '../skills/dashboard/sr
 import { createGroupSnapshot, systemSample } from '../skills/dashboard/src/lib/workbench/group-snapshot.js';
 import { loadCoreModule as originalLoadCoreModule, resolveCoreDirectory } from '../skills/dashboard/src/lib/core-modules.js';
 import { readSessionModeStatus } from '../cli/lib/session-mode-status.js';
-import { populateSchedulePagination } from '../skills/dashboard/__tests__/fixtures/schedule-pagination.js';
 import { SseHub } from '../skills/dashboard/src/lib/sse.js';
 import { ChatChangeObserver } from '../skills/dashboard/src/lib/chat/change-observer.js';
 import { loadCoreModule as loadTranscriptCore } from '../skills/dashboard/src/lib/core-modules.js';
@@ -69,12 +70,24 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   fs.mkdirSync(path.join(root, 'memory')); fs.writeFileSync(path.join(root, 'memory/example.md'), '# Fixture memory\n');
   fs.mkdirSync(path.join(root, 'scheduler'));
   const scheduler = new Database(path.join(root, 'scheduler/scheduler.db'));
-  populateSchedulePagination(scheduler);
   const scriptSummary = 'df -h /\n# ' + '🧪'.repeat(190);
   const scriptCommand = scriptSummary + '结尾';
-  scheduler.prepare("UPDATE tasks SET prompt = '', command = ?, timeout_seconds = ? WHERE id = 'minute'")
-    .run(scriptCommand, 1800);
-  scheduler.close();
+  const now = Math.floor(clock / 1000);
+  try {
+    guardDatabase(scheduler, schedulerSchema);
+    // The object routes need one script and one prompt task with history.
+    scheduler.transaction(() => {
+      const addTask = scheduler.prepare(`INSERT INTO tasks
+        (id, name, prompt, type, cron_expression, next_run_at, created_at, updated_at, command, timeout_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      addTask.run('minute', 'Script fixture', '', 'recurring', '* * * * *', (Math.floor(now / 60) + 1) * 60, now, now, scriptCommand, 1800);
+      addTask.run('once', 'Prompt fixture', 'Fixture reminder', 'one-time', null, now + 3600, now, now, null, null);
+      scheduler.prepare(`INSERT INTO task_history (task_id, executed_at, completed_at, status, duration_ms)
+        VALUES ('once', ?, ?, 'success', 1000)`).run(now - 60, now - 59);
+    })();
+  } finally {
+    scheduler.close();
+  }
   const previousGet = https.get;
   https.get = () => {
     const request = Object.assign(new EventEmitter(), { destroy() {}, end() {} });
@@ -500,9 +513,11 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
         .map(action => [`/api/observer/${action}`, 'POST', {}]), ['/api/observer/install', 'DELETE'],
     ];
     for (const [route, method, body] of allWrites) {
-      await request(route, { method, body, identity: 'none', expected: 401 });
-      await request(route, { method, body, expected: 403 });
-      await request(route, { method, body, identity: 'cookie', originHeader: false, expected: 403 });
+      await Promise.all([
+        request(route, { method, body, identity: 'none', expected: 401 }),
+        request(route, { method, body, expected: 403 }),
+        request(route, { method, body, identity: 'cookie', originHeader: false, expected: 403 }),
+      ]);
     }
     assert.equal(actionCalls.length, initial, 'denied writes never reach action adapters');
   });
