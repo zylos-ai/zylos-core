@@ -478,11 +478,20 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         return row;
       };
       const apiRequests = requested.dashboardApi.filter(grant => !grant.scope || grant.scope.channel === name);
-      const any = requested.env.length || requested.domains.length || apiRequests.length || requested.publicWeb.length;
+      const any = requested.env.length || requested.domains.length || apiRequests.length ||
+        requested.publicWeb.length || requested.commands?.length || requested.persistentHome;
       nodes.push(node('h4', t('wb.cs.sbx.assign.requested')));
       if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
       else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
       for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
+      for (const command of requested.commands ?? []) {
+        nodes.push(pick(t('wb.cs.sbx.assign.command', { value: command }), p => {
+          p.commands = [...new Set([...(p.commands ?? []), command])];
+        }));
+      }
+      if (requested.persistentHome) {
+        nodes.push(pick(t('wb.cs.sbx.field.persistentHome'), p => { p.mount.persistentHome = true; }));
+      }
       for (const domain of requested.domains) {
         const label = domain === '*' ? t('wb.cs.sbx.assign.allPublicDomains') : t('wb.cs.sbx.assign.domain', { value: domain });
         nodes.push(pick(label, p => {
@@ -776,7 +785,16 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const boundary = node('div', undefined, 'cs-sbx-group'); boundary.dataset.sbxGroup = 'boundary';
     const boundaryHead = node('div', undefined, 'cs-sbx-group-h');
     boundaryHead.append(node('b', t('wb.cs.sbx.group.boundary')), node('span', t('wb.cs.sbx.group.boundaryNote'), 'cs-sbx-group-note'));
+    const commandNames = new Set([...(current.detail.preview?.requested?.commands ?? []), ...(draft.commands ?? [])]);
+    const commands = [...commandNames].map(command =>
+      toggle(t('wb.cs.sbx.assign.command', { value: command }), draft.commands?.includes(command) ?? false, checked => {
+        draft.commands = (draft.commands ?? []).filter(value => value !== command);
+        if (checked) draft.commands.push(command);
+        if (!draft.commands.length) delete draft.commands;
+        renderSide();
+      }));
     boundary.append(boundaryHead,
+      ...commands,
       stringList(draft, ['mount', 'extraReadOnly'], { label: t('wb.cs.sbx.field.readOnly'), placeholder: '/srv/data', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
       stringList(draft, ['mount', 'extraReadWrite'], { label: t('wb.cs.sbx.field.readWrite'), placeholder: '/srv/cache', valid: isNormalizedPath, confirm: confirmMount, invalidKey: 'wb.cs.sbx.invalidPath' }),
       toggle(t('wb.cs.sbx.field.persistentHome'), draft.mount.persistentHome, value => { draft.mount.persistentHome = value; renderSide(); }),

@@ -68,6 +68,12 @@ export async function componentAccess(root, name, verb, args, options) {
 }
 
 export async function componentCommand(args) {
+  if (args[0] === 'exec') {
+    const { componentExec, execUsage } = await import('./component-exec.js');
+    if (args.length === 2 && ['--help', '-h'].includes(args[1])) return console.log(execUsage);
+    process.exitCode = await componentExec(ZYLOS_DIR, args.slice(1));
+    return;
+  }
   if (!args.length || args.includes('--help') || args.includes('-h')) return console.log(usage);
   const [command, name, verb, ...rest] = args;
   if (command !== 'access' || !name || !verb) throw new Error(usage);

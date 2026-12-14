@@ -34,6 +34,8 @@ const permissionGroups = [
   { kind: 'domain', grant: 'domains', label: 'Outbound network domain' },
   { kind: 'route', grant: 'publicWeb', label: 'Public web route' },
   { kind: 'dashboard', grant: 'dashboardApi', label: 'Dashboard API action' },
+  { kind: 'command', grant: 'commands', label: 'Component command' },
+  { kind: 'home', grant: 'persistentHome', label: 'Keep files between runs' },
 ];
 
 export async function notifyComponentUpgradeApproval(preview, { execute, notifyOwner }) {
@@ -124,6 +126,10 @@ function addedPermissions(root, name, installed, staged, beforeSkill, afterSkill
     scope ? { action, scope } : { action });
   grants.dashboardApi = additions(requestedDashboard(previous), requestedDashboard(next))
     .filter(({ action, scope }) => !allows(current, { source: 'dashboardApi', key: action, scope }));
+  grants.commands = additions(previous.requests.commands, next.requests.commands)
+    .filter(command => !current.commands?.includes(command));
+  grants.persistentHome = next.requests.persistentHome && !previous.requests.persistentHome &&
+    !current.mount.persistentHome ? ['HOME'] : [];
 
   return permissionGroups.flatMap(({ kind, grant }) => grants[grant].map(value => {
     const key = kind === 'dashboard' ? value.action + (value.scope ? `@${value.scope.channel}` : '') : value;
@@ -140,6 +146,8 @@ function applyPermissions(root, name, current, items) {
   if (grants.publicWeb.length) profile.publicWeb.enabled = true;
   profile.publicWeb.routes = [...new Set([...profile.publicWeb.routes, ...grants.publicWeb])];
   profile.dashboardApi.push(...grants.dashboardApi);
+  if (grants.commands.length) profile.commands = [...new Set([...(profile.commands ?? []), ...grants.commands])];
+  if (grants.persistentHome.length) profile.mount.persistentHome = true;
   try {
     return { targetProfile: validateComponentProfile(profile, { root, name }), grants };
   } catch (error) {

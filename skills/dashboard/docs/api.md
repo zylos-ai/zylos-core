@@ -830,6 +830,8 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 
 **Public egress.** Set `network.allowDomains` to `["*"]` to allow connections to public destinations. The gateway still blocks loopback, private and other non-public addresses.
 
+**Component command and home requests.** The component detail response includes `preview.requested.commands` (an array of package-relative executable paths) and `preview.requested.persistentHome` (a boolean). A profile saved with `PUT /api/sandbox/components/:name` may include `commands`, for example `["bin/my-component"]`. Omit it or use an empty list when no commands are approved. Each new invocation checks both the saved list and the installed manifest. The existing `mount.persistentHome` boolean controls whether the sandbox retains the component's home between runs.
+
 **Grant mapping.** Shared by the server and the page (`deniedGrant` in `public/js/wb/sandbox-profile.js`). `:name` is the component in the entry's `source` (`component:<name>`).
 
 | Denied `action` | `target` | Rule added |

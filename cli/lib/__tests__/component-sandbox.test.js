@@ -386,8 +386,9 @@ test('the detached runner serializes only supported options', async t => {
   await exited;
 });
 
-test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
-  const root = fixture(t);
+test('PM2 and declared commands use sandbox admission and release their run records', { skip: process.platform !== 'linux' }, async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 's')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const component = path.join(root, 'registered/sample');
   const profiles = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(component, { recursive: true });
@@ -396,10 +397,12 @@ test('a running PM2 service exits through both runners and releases its record',
   fs.mkdirSync(path.join(root, '.zylos'));
   fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: component } }));
   fs.writeFileSync(path.join(component, 'SKILL.md'),
-    '---\nname: sample\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
+    '---\nname: sample\nsandbox:\n  commands: [status]\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
+  fs.writeFileSync(path.join(component, 'status'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
   const { profile } = previewComponentProfile(root, 'sample', component);
   const publicWeb = { enabled: true, routes: ['/sample'] };
-  fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true, publicWeb }), { mode: 0o600 });
+  fs.writeFileSync(path.join(profiles, 'sample.json'),
+    JSON.stringify({ ...profile, enabled: true, publicWeb, commands: ['status'] }), { mode: 0o600 });
 
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
@@ -407,11 +410,20 @@ test('a running PM2 service exits through both runners and releases its record',
     import assert from 'node:assert/strict';
     const mountedAt = process.argv.indexOf('/zylos/component');
     assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
-    const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
-    assert.notEqual(ingress, -1);
-    assert.equal(process.argv[ingress + 1], '18081');
-    assert.equal(fs.fstatSync(8).isSocket(), true);
     const end = process.argv.indexOf('--');
+    const declared = process.argv[end + 3] === '/zylos/component/status';
+    const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
+    if (declared) {
+      assert.equal(ingress, -1);
+      assert.deepEqual(process.argv.slice(end + 4), ['--help', 'two words']);
+      assert.equal(fs.readFileSync(0, 'utf8'), 'input');
+      console.log('command output');
+      console.error('command error output');
+    } else {
+      assert.notEqual(ingress, -1);
+      assert.equal(process.argv[ingress + 1], '18081');
+      assert.equal(fs.fstatSync(8).isSocket(), true);
+    }
     assert.deepEqual(process.argv.slice(end - 8, end), [
       '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
       '--remount-ro', '/',
@@ -421,7 +433,7 @@ test('a running PM2 service exits through both runners and releases its record',
     for (const fd of [5, 7]) fs.readFileSync(fd);
     fs.writeFileSync(4, 'R');
     fs.closeSync(4);
-    process.exitCode = fs.readFileSync(6, 'utf8') === 'A' ? 2 : 99;
+    process.exitCode = fs.readFileSync(6, 'utf8') === 'A' ? (declared ? 75 : 2) : 99;
   `);
 
   const mocks = {
@@ -481,17 +493,25 @@ test('a running PM2 service exits through both runners and releases its record',
   `);
   const runner = new URL('../sandbox/runner.js', import.meta.url);
   const id = 'pm2-sample';
+  const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') };
   const result = spawnSync(process.execPath, [runner.pathname,
     JSON.stringify({ root, id, name: 'sample', command: 'unused' }),
-  ], {
-    encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') },
-  });
+  ], { encoding: 'utf8', timeout: 5000, env });
   assert.ifError(result.error);
   assert.equal(result.status, 2, result.stderr);
   assert.equal(result.stderr, 'Component sample exited with status 2\n');
   await assert.rejects(readSandboxRun(root, id), { code: 'ENOENT' });
+
+  const cli = new URL('../../zylos.js', import.meta.url);
+  const invocation = spawnSync(process.execPath, [
+    cli.pathname, 'component', 'exec', 'sample', '--', 'status', '--help', 'two words',
+  ], { encoding: 'utf8', timeout: 5000, env, input: 'input' });
+  assert.ifError(invocation.error);
+  assert.equal(invocation.status, 75, invocation.stderr);
+  assert.equal(invocation.stdout, 'command output\n');
+  assert.equal(invocation.stderr, 'command error output\n');
+  assert.deepEqual(await fs.promises.readdir(path.join(root, 'sandbox/run')), []);
 });
 
 test('PM2 builds a Core runner service for an assigned component without evaluating its ecosystem', async t => {

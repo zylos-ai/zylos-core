@@ -27,7 +27,7 @@ import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/c
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, validateComponentProfile } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { execFileSync } from 'node:child_process';
@@ -494,6 +494,9 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     }
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
     preview.profile.enabled = true;
+    preview.profile.mount.persistentHome = preview.requests.persistentHome;
+    if (preview.requests.commands.length) preview.profile.commands = preview.requests.commands;
+    preview.profile = validateComponentProfile(preview.profile, { root: ZYLOS_DIR, name });
     const targetProfileHash = hashUpgradeProfile(preview.profile);
     const { artifactSha256, sourceTreeSha256 } = staged;
     const approvalDigest = createHash('sha256')

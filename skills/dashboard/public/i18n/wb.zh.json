@@ -1828,6 +1828,7 @@
   "wb.cs.sbx.assign.requestedLead": "来自它的 SKILL.md。只有勾选的才会授予。",
   "wb.cs.sbx.assign.none": "它没有申请其他权限。",
   "wb.cs.sbx.assign.env": "环境变量 {value}",
+  "wb.cs.sbx.assign.command": "允许执行 {value}",
   "wb.cs.sbx.assign.domain": "连接 {value}",
   "wb.cs.sbx.assign.allPublicDomains": "连接所有公网域名（*）",
   "wb.cs.sbx.assign.publicWeb": "提供公开网页：{value}",

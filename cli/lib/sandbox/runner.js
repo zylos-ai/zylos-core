@@ -17,6 +17,7 @@ import { hashComponentProfile, readComponentProfile, validateSandboxName } from 
 import { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
+import { resolveDeclaredCommand } from './declared-command.js';
 import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
 import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
@@ -69,8 +70,8 @@ export async function bindIngressSocket(directory) {
   }
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, declaredCommand, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, declaredCommand, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
@@ -172,7 +173,7 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
   return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
 }
 
-export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, declaredCommand, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -206,7 +207,11 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       command = toolPath('npm');
       args = ['install'];
     }
-    if (typeof command !== 'string' || !command || !Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
+    if (declaredCommand !== undefined && (staging || hook || opId !== undefined || command !== undefined)) {
+      throw new Error('A declared command requires normal component admission');
+    }
+    if ((!declaredCommand && (typeof command !== 'string' || !command)) ||
+        !Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
       throw new Error('Expected a sandbox command and string arguments');
     }
     const runnerStat = readProcStat(process.pid);
@@ -226,9 +231,12 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       try {
         const stagedCode = upgrade?.phase === 'pre_upgrade' ? name + '-' + upgrade.opId : undefined;
         const codeDirectory = staging ? undefined : sandboxComponentCodeDirectory(root, name, stagedCode);
+        if (declaredCommand !== undefined) {
+          command = '/zylos/component/' + resolveDeclaredCommand(codeDirectory, profile, declaredCommand).relative;
+        }
         const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, codeDirectory });
         const env = projectedEnvironment(root, profile, { staging, hook });
-        const routes = !staging && !hook && profile.publicWeb?.enabled
+        const routes = !staging && !hook && declaredCommand === undefined && profile.publicWeb?.enabled
           ? parseSkillMd(codeDirectory)?.frontmatter?.http_routes : undefined;
         const { port } = selectPublicWebRoutes(name, Array.isArray(routes) ? routes : [], profile);
         const admitted = {
@@ -318,8 +326,9 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       ready.stream.destroy();
     }
     const { code, signal } = await closed;
-    const { exitCode, stderr } = classifySandboxExit(name, { code, signal, stopped: stop.signal.aborted });
     completed = true;
+    if (declaredCommand !== undefined) return code ?? 1;
+    const { exitCode, stderr } = classifySandboxExit(name, { code, signal, stopped: stop.signal.aborted });
     if (stderr) console.error(stderr);
     return exitCode;
   } catch (error) {
@@ -334,7 +343,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       try { writeSandboxRun(root, record); }
       catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
     }
-    try { if (!hook) await alert(message); }
+    try { if (!hook && declaredCommand === undefined) await alert(message); }
     catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
     throw error;
   } finally {

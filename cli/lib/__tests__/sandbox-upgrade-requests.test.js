@@ -184,6 +184,24 @@ for (const [reason, after] of [
   });
 }
 
+test('an upgrade presents each newly requested command and persistent home for approval', async t => {
+  for (const decline of [[], ['command:bin/status', 'home:HOME']]) {
+    const { jobs, status, effects } = fixture(t, {
+      after: 'sandbox:\n  commands: [bin/status]\n  persistent_home: true\n',
+    });
+    jobs.request(name);
+    const { approval, opId } = await status('awaiting_approval');
+    assert.deepEqual(approval.items, [
+      { id: 'command:bin/status', kind: 'command', value: 'bin/status' },
+      { id: 'home:HOME', kind: 'home', value: 'HOME' },
+    ]);
+    jobs.approve(name, opId, { decline });
+    await status('upgraded');
+    assert.deepEqual(effects.targetProfile.commands ?? [], decline.length ? [] : ['bin/status']);
+    assert.equal(effects.targetProfile.mount.persistentHome, !decline.length);
+  }
+});
+
 test('an upgrade can accept or decline a newly requested public wildcard', async t => {
   const before = 'sandbox:\n  domains: [example.org]\n';
   const after = 'sandbox:\n  domains: [example.org, "*"]\n';

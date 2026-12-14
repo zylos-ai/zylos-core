@@ -83,6 +83,10 @@ async function main() {
   }
 
   if (commands[command]) {
+    if (command === 'component' && args[1] === 'exec') {
+      await commands.component(args.slice(1));
+      return;
+    }
     const parsed = parseUpstreamArgs(args.slice(1));
     const help = parsed.args.some(arg => ['--help', '-h'].includes(arg));
     if (command === 'init' && !help) {
@@ -196,6 +200,7 @@ Component Management:
                       --yes/-y  Skip confirmation prompts
   info <name>         Show component details (--json)
   component access <name> show|grant|revoke  Manage Dashboard permissions (owner request only)
+  component exec <name> -- <command> [args...]  Run an approved component command
   upgrade <name|git-url|local-path>  Upgrade a component
   upgrade --all       Upgrade all components
   upgrade --self      Upgrade zylos-core itself

@@ -6,12 +6,18 @@ import { componentRoute } from './dashboard-routes.js';
 // the profile drawer from the same lists, so the two cannot disagree.
 
 export const PROFILE_FIELDS = Object.freeze(['schemaVersion', 'kind', 'name', 'enabled', 'autoUpgrade', 'mount', 'env',
-  'network', 'dashboardApi', 'messaging', 'control', 'publicWeb', 'hooks']);
+  'network', 'dashboardApi', 'messaging', 'control', 'publicWeb', 'hooks', 'commands']);
 
-/** Channel grants: the gateway applies them on reload, no restart. Revoking one closes the long-lived connections. */
-export const CHANNEL_FIELDS = Object.freeze(['network', 'dashboardApi', 'messaging', 'control', 'autoUpgrade']);
+/** Grants that apply without a restart. Commands are checked at their next invocation. */
+export const CHANNEL_FIELDS = Object.freeze(['network', 'dashboardApi', 'messaging', 'control', 'autoUpgrade', 'commands']);
 /** Launch boundary: bwrap reads these when the component starts, so a change waits for a restart. */
 export const BOUNDARY_FIELDS = Object.freeze(['enabled', 'mount', 'env', 'publicWeb', 'hooks']);
+
+export function validComponentCommand(value) {
+  return typeof value === 'string' && value.length <= 512 &&
+    value.split('/').every(segment => /^[a-zA-Z0-9_@.]/.test(segment) && !/[^a-zA-Z0-9_@.-]/.test(segment) &&
+      segment !== '.' && segment !== '..');
+}
 
 /**
  * Dashboard API grants in three tiers. Tier 1 is selected by default; tier 2 is off until the owner ticks it, and the
@@ -166,12 +172,13 @@ export function repairDashboardGrants(profile, { name } = {}) {
 }
 
 function checkProfile(profile, name, removed) {
-  shape(profile, 'profile', PROFILE_FIELDS, ['autoUpgrade']);
+  shape(profile, 'profile', PROFILE_FIELDS, ['autoUpgrade', 'commands']);
   if (profile.schemaVersion !== 1) throw new ProfileError('schemaVersion');
   if (profile.kind !== 'component') throw new ProfileError('kind');
   if (!validIdentifier(profile.name) || (name !== undefined && profile.name !== name)) throw new ProfileError('name');
   bool(profile.enabled, 'enabled');
   if (Object.hasOwn(profile, 'autoUpgrade')) bool(profile.autoUpgrade, 'autoUpgrade');
+  if (Object.hasOwn(profile, 'commands')) list(profile.commands, 'commands', validComponentCommand);
 
   shape(profile.mount, 'mount', ['extraReadOnly', 'extraReadWrite', 'persistentHome']);
   bool(profile.mount.persistentHome, 'mount.persistentHome');
@@ -232,8 +239,9 @@ function canonical(value) {
 
 /** Which groups a saved change touches: { channel, boundary } field names that differ. */
 export function profileChanges(before, after) {
-  const differs = field => canonical(before?.[field] ?? (field === 'autoUpgrade' ? false : null)) !==
-    canonical(after?.[field] ?? (field === 'autoUpgrade' ? false : null));
+  const fallback = { autoUpgrade: false, commands: [] };
+  const differs = field => canonical(before?.[field] ?? fallback[field]) !==
+    canonical(after?.[field] ?? fallback[field]);
   return { channel: CHANNEL_FIELDS.filter(differs), boundary: BOUNDARY_FIELDS.filter(differs) };
 }
 
@@ -248,12 +256,14 @@ export function launchProjection(profile) {
  * web routes are read the way Core reads them for upgrade requests: `public_web.routes`, keeping "/" and normalized paths.
  */
 export function requestedGrants(sandbox, name) {
-  const out = { env: [], domains: [], dashboardApi: [], publicWeb: [] };
+  const out = { env: [], domains: [], dashboardApi: [], publicWeb: [], commands: [], persistentHome: false };
   if (!isPlain(sandbox)) return out;
   const strings = (value, check) => (Array.isArray(value) ? [...new Set(value.filter(check))] : []);
   out.env = strings(sandbox.env, validEnvName);
   out.domains = strings(sandbox.domains, validDomain).map(domain => domain.toLowerCase());
   out.publicWeb = strings(sandbox.public_web?.routes, route => route === '/' || isNormalizedPath(route));
+  out.commands = strings(sandbox.commands, validComponentCommand);
+  out.persistentHome = sandbox.persistent_home === true;
   for (const entry of Array.isArray(sandbox.dashboard_api) ? sandbox.dashboard_api : []) {
     const raw = typeof entry === 'string' ? { action: entry } : entry;
     const known = dashboardApiAction(raw?.action);
