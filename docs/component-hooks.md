@@ -24,8 +24,12 @@ c4:
 `timeout_ms`. `before_send` accepts the script fields. Entries are relative
 files in the component source. `message_deliver: null` reserves the event
 without registering a handler. `delivery: stdin` is the existing channel
-delivery setting and remains independent of hooks. Core ignores unknown
-`c4:` keys and validates the known declarations.
+delivery setting and remains independent of hooks. Since Core 1.1.0, Core
+ignores unknown `c4:` keys and validates the known declarations. Core 1.0.0
+through 1.0.5 and the 1.1.0 betas reject them instead: 1.0.x accepts only
+`before_send` and `delivery`, and the betas reject any key they do not know.
+On those versions, an unknown key makes every outbound message of a
+communication component fail with `HOOK_INVALID_OUTPUT`.
 
 `session_start_shards` accepts a list of up to four separately ordered
 script hooks with individual output budgets. Invalid entries are skipped and
