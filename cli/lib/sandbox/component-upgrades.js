@@ -362,7 +362,7 @@ export function createComponentUpgrades(root, {
       job.caddy = result?.caddy;
       if (result?.status === 'upgraded' || result?.status === 'restart_pending') {
         job.hookApprovals = renewComponentHookApprovals(root, job.name, approvalsBefore, { expectedSourceTreeSha256 });
-        job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks);
+        job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks, { upgradedComponent: job.name });
       }
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
       if (job.phase === 'upgraded' && job.automatic && notifySuccess) {

@@ -925,7 +925,9 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
 
     if (result.success || result.rollback?.performed) {
-      result.sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
+      result.sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks, {
+        upgradedComponent: result.success ? component : undefined,
+      });
     }
 
     if (jsonOutput) {

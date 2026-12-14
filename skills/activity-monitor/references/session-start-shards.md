@@ -78,7 +78,10 @@ runtime hooks after component install, upgrade, rollback, and uninstall. The
 next session start picks up the new chain. Approval changes also take effect
 at the next session start. For compatibility with older Core versions, a
 component that still writes a legacy declaration should manage only its own
-file. Core removes legacy shard declarations and approvals during uninstall.
+file. After a successful upgrade, Core removes only that component's legacy
+shard declarations superseded by a same-name shard in the new `SKILL.md`.
+Unreplaced declarations remain, and failed or rolled-back upgrades skip this
+cleanup. Core removes legacy shard declarations and approvals during uninstall.
 
 When switching from a legacy SessionStart hook to a shard, the component must
 remove its own legacy command in `post-upgrade` from **both** runtime files:

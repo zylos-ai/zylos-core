@@ -120,10 +120,10 @@ export function legacyComponentHook(shard, root) {
     directory: path.join(skills, component), legacy: { name: shard.name, order: shard.order, budget: shard.budget } };
 }
 
-export function removeLegacyComponentShards(root, component) {
+export function removeLegacyComponentShards(root, component, names) {
   const { declarations } = loadLegacyShards(root, new Set(), true);
   for (const shard of declarations) {
-    if (legacyComponentHook(shard, root)?.component === component) {
+    if ((!names || names.has(shard.name)) && legacyComponentHook(shard, root)?.component === component) {
       try {
         fs.unlinkSync(path.join(shardsDeclarationDir(root), shard.file));
       } catch (error) {

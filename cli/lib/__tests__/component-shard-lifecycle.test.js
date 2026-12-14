@@ -47,14 +47,14 @@ const installed = path.join(root, '.claude', 'skills', name);
 const componentsFile = path.join(root, '.zylos', 'components.json');
 const names = ['market-template-1', 'market-template-2', 'market-template-3', 'market-template-4'];
 
-function source(version, { packaged = false, packageJson = false } = {}) {
+function source(version, { shardNames = [], packageJson = false } = {}) {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR, 'source-'));
-  const shards = names.map((name, index) => ({ name, order: 60 + index, entry: 'context.mjs' }));
+  const shards = shardNames.map((name, index) => ({ name, order: 60 + index, entry: 'context.mjs' }));
   const lines = [
     '---', 'name: ' + name, 'version: ' + version, 'description: Shard fixture',
     'lifecycle:', '  hooks:', '    post-install: install.mjs', '    post-upgrade: upgrade.mjs',
     '    pre-uninstall: uninstall.mjs',
-    ...(packaged ? ['c4:', '  session_start_shards: ' + JSON.stringify(shards)] : []),
+    ...(shards.length ? ['c4:', '  session_start_shards: ' + JSON.stringify(shards)] : []),
     '---', '',
   ];
   fs.writeFileSync(path.join(directory, 'SKILL.md'), lines.join('\n'));
@@ -120,18 +120,23 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(declarations().length, 4);
   await assertEmits();
 
-  const nextSource = source('2.0.0', { packaged: true });
+  const nextSource = source('2.0.0', { shardNames: names });
   await upgradeComponent([nextSource, '--json', '--yes', '--skip-eval'], undefined, { syncRuntimeHooks });
   const upgraded = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(upgraded.success, true, upgraded.message);
   assert.equal(upgraded.sessionShardsSync.success, true);
   assert.deepEqual(calls.slice(-2), ['upgrade.mjs', 'sync']);
   assert.equal(installedVersion(), '2.0.0');
+  assert.deepEqual(fs.readdirSync(legacyDirectory), []);
   assert.equal(declarations().length, 4);
   assert.ok(declarations().every(shard => shard.hook.shard));
   assertCommands(names);
   await assertEmits();
 
+  const restoredShard = names[0];
+  const legacyFile = path.join(legacyDirectory, restoredShard + '.json');
+  const legacyContents = JSON.stringify({ name: restoredShard, order: 60, emitter: 'skills/' + name + '/context.mjs' });
+  fs.writeFileSync(legacyFile, legacyContents);
   const brokenSource = source('3.0.0', { packageJson: true });
   const previousExitCode = process.exitCode;
   try {
@@ -146,6 +151,8 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(broken.rollback?.performed, true);
   assert.equal(broken.sessionShardsSync.success, true);
   assert.match(fs.readFileSync(path.join(installed, 'SKILL.md'), 'utf8'), /version: 2\.0\.0/);
+  assert.ok(fs.existsSync(legacyFile), 'rollback must preserve the legacy declaration for ' + restoredShard);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacyContents);
   assertCommands(names);
 
   const declaration = componentShardHook(declarations()[0], root);

@@ -40,7 +40,10 @@ Components written for older Core versions may still declare a shard in
 `~/zylos/.zylos/shards.d/<name>.json` (or the equivalent beneath `ZYLOS_DIR`).
 Core still reads these files; new components declare shards in `SKILL.md`
 instead. A `SKILL.md` declaration wins over a legacy declaration with the same
-name.
+name. After a successful upgrade, Core removes only that component's legacy
+shard declarations superseded by a same-name shard in the new `SKILL.md`.
+Unreplaced declarations remain, and failed or rolled-back upgrades skip this
+cleanup.
 
 ```json
 {
