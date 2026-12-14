@@ -1,0 +1,1 @@
+export const DEFAULT_GATEWAY_RPC_LIMIT = 8;
