@@ -13,6 +13,30 @@ const SENSITIVE_COMPONENT_ENV = [
   'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
 ];
 
+// PM2 copies its registration fields into the environment of forked apps.
+// Starting an app with filter_env can bypass PM2's own safeExtend filter.
+const PM2_APP_ENV_KEYS = [
+  'pm_id', 'name', 'namespace', 'status', 'pm_exec_path', 'pm_cwd', 'pm_pid_path',
+  'pm_out_log_path', 'pm_err_log_path', 'pm_log_path', 'exec_interpreter',
+  'exec_mode', 'args', 'node_args', 'env', 'pid', 'command', 'username',
+  'created_at', 'pm_uptime', 'restart_time', 'unstable_restarts', 'exit_code',
+  'restart_delay', 'exp_backoff_restart_delay', 'prev_restart_delay',
+  'kill_timeout', 'kill_retry_time', 'listen_timeout', 'wait_ready',
+  'min_uptime', 'max_restarts', 'autorestart', 'autostart', 'stop_exit_codes',
+  'cron_restart', 'watch', 'ignore_watch', 'treekill', 'shutdown_with_message',
+  'windowsHide', 'merge_logs', 'log_type', 'log_date_format', 'instances',
+  'instance_var', 'NODE_APP_INSTANCE', 'filter_env', 'automation', 'pmx',
+  'pmx_module', 'axm_actions', 'axm_monitor', 'axm_options', 'axm_dynamic',
+  'versioning', 'vizion', 'vizion_running', 'unique_id', 'PROCESS_TITLE',
+];
+
+function ecosystemStartEnvironment(env) {
+  if (!Object.hasOwn(env, 'pm_id')) return env;
+  const childEnv = { ...env };
+  for (const key of PM2_APP_ENV_KEYS) delete childEnv[key];
+  return childEnv;
+}
+
 export function componentPm2Environment(env = process.env) {
   const childEnv = systemSendEnvironment(env);
   for (const key of Object.keys(childEnv)) {
@@ -89,12 +113,13 @@ export function createPm2Helpers({
     if (!ecosystemPath || !exists(ecosystemPath)) {
       throw new Error(`ecosystem config not found: ${ecosystemPath}`);
     }
+    const startEnv = ecosystemStartEnvironment(env);
 
     for (const name of names) {
       if (replace) {
         deletePm2Process(name, { stdio });
       }
-      exec(`${shellTool('pm2')} start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env });
+      exec(`${shellTool('pm2')} start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env: startEnv });
       if (replace) {
         const list = readPm2List();
         if (!list.some(process => process.name === name)) {
