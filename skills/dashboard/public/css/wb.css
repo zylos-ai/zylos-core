@@ -2323,14 +2323,18 @@ main:has(> #tab-components.active) { padding: 0; }
 /* Denied requests. */
 .cs-denied-row { display: flex; align-items: center; gap: 12px 16px; padding: 10px 16px; border-bottom: 1px solid var(--wb-line); }
 .cs-denied-row:last-child { border-bottom: 0; }
-.cs-denied-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cs-denied-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .cs-denied-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-.cs-denied-act { font-weight: var(--fw-strong); font-size: var(--fs-body-sm); }
-.cs-denied-target { min-width: 0; font-size: var(--fs-small); overflow-wrap: anywhere; }
-.cs-denied-why { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; color: var(--text-dim); font-size: var(--fs-caption); }
-.cs-denied-fixed { margin-left: 4px; color: var(--c-danger-ink); }
+.cs-denied-act { font-weight: var(--fw-strong); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
+.cs-denied-why { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-dim); font-size: var(--fs-small); line-height: var(--lh-caption); }
+.cs-denied-fixed { color: var(--c-danger-ink); }
 .cs-denied-side { flex: none; display: flex; align-items: center; gap: 10px; }
-.cs-denied-seen { color: var(--text-muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cs-denied-details { color: var(--text-dim); font-size: var(--fs-small); line-height: var(--lh-caption); }
+.cs-denied-details > summary { width: fit-content; cursor: pointer; }
+.cs-sbx-details { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 4px 8px; margin: 4px 0 0; }
+.cs-sbx-details dt { font-weight: var(--fw-strong); }
+.cs-sbx-details dd { margin: 0; overflow-wrap: anywhere; }
+.wb-modal .cs-sbx-details { color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); }
 /* Drawer: reload failure banner and profile section. */
 .cs-sbx-banner { margin: 12px 18px 0; padding: 10px 12px; border: 1px solid var(--c-danger-outline); border-radius: var(--wb-r); background: var(--c-danger-soft); font-size: var(--fs-body-sm); }
 .cs-sbx-banner[data-reason="GATEWAY_RELOAD_TIMEOUT"] { border-color: var(--c-warn-outline); background: color-mix(in srgb, var(--wb-wait) 10%, transparent); }
@@ -2381,7 +2385,6 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-sbx-scope { max-width: 100%; margin-left: 24px; }
 .cs-sbx-scope button { padding: 0 8px; }
 .cs-sbx-warn .cs-purge-warn { white-space: pre-line; }
-.cs-sbx-trigger { overflow-wrap: anywhere; }
 .cs-sbx-hot { border-color: var(--c-danger-outline); color: var(--c-danger-ink); }
 .cs-sbx-pick { margin-top: 8px; }
 .cs-sbx-warn { margin-top: 12px; }
@@ -2401,6 +2404,7 @@ main:has(> #tab-components.active) { padding: 0; }
   .cs-row.cs-grid-sbx > .cs-meta { grid-column: 1; }
   .cs-row.cs-grid-sbx > .cs-isoc { grid-column: 2; grid-row: 2; justify-self: end; }
   .cs-denied-row { flex-direction: column; align-items: stretch; padding: 12px; }
+  .cs-denied-details > summary { align-content: center; min-height: var(--wb-control-touch); }
   .cs-denied-side { justify-content: space-between; }
   .cs-denied-side .wb-btn { height: var(--wb-control-touch); }
   .cs-sbx-cmdbox { flex-direction: column; align-items: stretch; }

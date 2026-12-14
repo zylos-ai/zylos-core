@@ -405,7 +405,9 @@ The profile drawer shows last use in the instance time zone, two additive preset
 
 Checkboxes toggle individual grants. A segmented control selects the component's own channel or all channels for group reads, group control and schedule reads. A broader scope requires confirmation. The capability and exclusion descriptions follow the selected scope. Preset buttons and segment tracks use the regular 30 px desktop and 36 px mobile heights. The drawer keeps its scroll position as the selection changes.
 
-The denied-request dialog shows the request, proposed grant, permission details and when the grant takes effect. Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
+The denied-request list shows the component, a localized outcome and reason, and the fixed-boundary status when applicable. The action, target, diagnostic code, first and last occurrence in the instance time zone, and occurrence count are available in a collapsed Details disclosure. The grant dialog lists the component, action, target scope, and when the grant takes effect, followed by permission details and any sensitive-grant acknowledgment.
+
+Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
 Public web route validation and alignment messages appear beside the route list. The drawer uses the existing saved and pending restart states when a public web grant changes.
 

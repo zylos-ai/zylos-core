@@ -140,15 +140,32 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     rerender();
   }
   const deniedCount = () => (denied ? denied.items?.length ?? 0 : null);
-  const clock = value => {
-    const at = new Date(value);
-    return Number.isFinite(at.getTime()) ? formatZoned(at, undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '—';
-  };
-  const actionText = action => {
-    const key = `wb.cs.sbx.deniedAction.${action}`;
+  const deniedTime = value => value == null ? '—' : formatZoned(value) || '—';
+
+  function actionText({ action, reasonCode }) {
+    const notice = action === 'c4.control' && ['CROSS_CHANNEL_FORBIDDEN', 'RPC_NOT_ALLOWED'].includes(reasonCode);
+    const key = notice ? 'wb.cs.sbx.deniedAction.c4.control.notice' : `wb.cs.sbx.deniedAction.${action}`;
     const text = t(key);
-    return text === key ? action : text;
-  };
+    return text === key ? t('wb.cs.sbx.deniedAction.other', { action }) : text;
+  }
+
+  function reasonText({ action, reasonCode }) {
+    if (action === 'c4.control' && reasonCode === 'CROSS_CHANNEL_FORBIDDEN') {
+      return t('wb.cs.sbx.deniedReason.CROSS_CHANNEL_FORBIDDEN.c4.control');
+    }
+    const key = reasonCode === 'PERMISSION_DENIED' && action === 'network.connect'
+      ? 'wb.cs.sbx.deniedReason.PERMISSION_DENIED.network.connect' : `wb.cs.sbx.deniedReason.${reasonCode}`;
+    const text = t(key);
+    return text === key ? t('wb.cs.sbx.deniedReason.other') : text;
+  }
+
+  function detailList(prefix, rows) {
+    const list = node('dl', undefined, 'cs-sbx-details');
+    for (const [label, value, cls] of rows) {
+      list.append(node('dt', t(`${prefix}.${label}`)), node('dd', value ?? '—', cls));
+    }
+    return list;
+  }
 
   function renderDenied(section) {
     const header = node('div', undefined, 'cs-sec-h');
@@ -178,29 +195,31 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const row = node('div', undefined, 'cs-denied-row'); row.dataset.denied = entry.id;
     const main = node('div', undefined, 'cs-denied-main');
     const top = node('div', undefined, 'cs-denied-top');
-    top.append(node('span', componentOf(entry.source), 'wb-tag'), node('span', actionText(entry.action), 'cs-denied-act'),
-      node('span', entry.target, 'wb-mono cs-denied-target'));
+    top.append(node('span', componentOf(entry.source), 'wb-tag'), node('span', actionText(entry), 'cs-denied-act'));
     const why = node('div', undefined, 'cs-denied-why');
-    why.append(node('span', t('wb.cs.sbx.denied.reason')), node('span', entry.reasonCode ?? '—', 'wb-mono'));
+    why.append(node('span', reasonText(entry)));
     if (!entry.grantable) why.append(node('span', t('wb.cs.sbx.denied.fixed'), 'cs-denied-fixed'));
-    main.append(top, why);
-    const side = node('div', undefined, 'cs-denied-side');
-    side.append(node('span', t('wb.cs.sbx.denied.seen', { time: clock(entry.lastSeen), n: entry.count }), 'cs-denied-seen'));
+    const details = node('details', undefined, 'cs-denied-details');
+    details.append(node('summary', t('wb.cs.sbx.denied.details')), detailList('wb.cs.sbx.denied', [
+      ['action', entry.action, 'wb-mono'],
+      ['target', entry.target, 'wb-mono'],
+      ['code', entry.reasonCode, 'wb-mono'],
+      ['firstSeen', deniedTime(entry.firstSeen)],
+      ['lastSeen', deniedTime(entry.lastSeen)],
+      ['count', entry.count],
+    ]));
+    main.append(top, why, details);
+    row.append(main);
     if (entry.grantable) {
+      const side = node('div', undefined, 'cs-denied-side');
       const review = button(t('wb.cs.sbx.denied.review'));
       review.disabled = !deniedGrant(entry, componentOf(entry.source));
       if (review.disabled) review.title = t('wb.cs.sbx.denied.noRule');
       review.addEventListener('click', () => openGrant(entry));
       side.append(review);
+      row.append(side);
     }
-    row.append(main, side);
     return row;
-  }
-
-  function grantDescription(entry, grant) {
-    const name = componentOf(entry.source);
-    if (grant.field === 'network.allowDomains') return t('wb.cs.sbx.grant.domain', { name, value: grant.value });
-    return t('wb.cs.sbx.grant.api', { name, value: apiLabel(grant.value) });
   }
 
   function capabilityDetails(action, domain, allChannels = false) {
@@ -220,14 +239,21 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const name = componentOf(entry.source);
     const grant = deniedGrant(entry, name);
     if (!entry.grantable || !grant) return;
+    const network = grant.field === 'network.allowDomains';
+    const channel = grant.value.scope?.channel;
+    const scope = channel === '*' ? 'wb.cs.sbx.allChannels'
+      : channel ? 'wb.cs.sbx.ownChannel' : 'wb.cs.sbx.grant.instanceScope';
     modal({ titleText: t('wb.cs.sbx.grant.title'), build: parts => {
       const { content, ok, result } = parts;
       ok.textContent = t('wb.cs.sbx.grant.confirm');
       const nodes = [
-        node('p', t('wb.cs.sbx.grant.trigger', { request: entry.target, name }), 'cs-dlg-lead cs-sbx-trigger'),
-        node('p', grantDescription(entry, grant), 'cs-dlg-lead'),
-        grant.field === 'network.allowDomains' ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action),
-        node('p', t('wb.cs.sbx.grant.effect'), 'cs-dlg-lead'),
+        detailList('wb.cs.sbx.grant', [
+          ['component', name],
+          ['action', network ? t('wb.cs.sbx.grant.domain', { value: grant.value }) : t(`wb.cs.sbx.api.${grant.value.action}`)],
+          ['scope', network ? t('wb.cs.sbx.grant.domainScope', { value: grant.value }) : t(scope)],
+          ['effectLabel', t('wb.cs.sbx.grant.effect')],
+        ]),
+        network ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action, undefined, channel === '*'),
       ];
       let ack = null;
       if (grant.sensitive) {
