@@ -71,7 +71,8 @@ if (requested.length === 1 && requested[0] === '--list') {
     console.error('--list cannot be combined with --test-name-pattern.');
     process.exit(1);
   }
-  console.log(defaultFiles.join('\n'));
+  // Flush the entire discovery list even when stdout is a pipe.
+  fs.writeFileSync(1, `${defaultFiles.join('\n')}\n`);
   process.exit(0);
 }
 const unknown = requested.filter(file => !discoveredFiles.includes(file));
@@ -99,9 +100,17 @@ try {
   delete env.TMUX;
   // Runtime identity belongs to each fixture, never the agent running tests.
   for (const key of ['CLAUDE_SESSION_ID','CODEX_SESSION_ID','ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','ZYLOS_COMPONENT']) delete env[key];
-  const reporter = patterns.length
+  const reporters = patterns.length
     ? [`--test-reporter=${fileURLToPath(new URL('./test-match-reporter.js', import.meta.url))}`] : [];
-  const nodeArgs = ['--experimental-test-module-mocks', '--test', ...reporter, ...patterns, ...testFiles];
+  if (process.env.ZYLOS_TEST_FAILURE_ANNOTATIONS === '1') {
+    if (!reporters.length) reporters.push('--test-reporter=spec');
+    reporters.push(
+      '--test-reporter-destination=stdout',
+      `--test-reporter=${fileURLToPath(new URL('./test-failure-reporter.js', import.meta.url))}`,
+      '--test-reporter-destination=stdout',
+    );
+  }
+  const nodeArgs = ['--experimental-test-module-mocks', '--test', ...reporters, ...patterns, ...testFiles];
   // Probe in subshells: unsupported special builtins must not terminate the runner.
   // Apply limits in the exec shell so Node and every test child inherit them.
   const limitScript = `

@@ -1,0 +1,144 @@
+name: Node Tests
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect documentation-only changes
+        id: diff
+        shell: bash
+        run: |
+          # Diff the tested merge commit against its base parent. Include both
+          # paths of renames so moving a source file into docs still runs tests.
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          docs_only=true
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              README.md|README.zh-CN.md|CHANGELOG.md|docs/*.md|skills/dashboard/docs/*.md|skills/dashboard/docs/images/*.jpg|skills/dashboard/docs/images/*.png) ;;
+              *) docs_only=false; break ;;
+            esac
+          done < "$RUNNER_TEMP/changed-files"
+          echo "docs-only=$docs_only" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Node tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: needs.changes.outputs.docs-only == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      TZ: Asia/Singapore
+      ZYLOS_SLOW_TESTS: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            skills/*/package-lock.json
+
+      - name: Ensure system test dependencies are present
+        shell: bash
+        run: |
+          if ! command -v tmux >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
+          tmux -V
+
+      - name: Install test dependencies
+        shell: bash
+        run: |
+          export ZYLOS_DIR="$RUNNER_TEMP/zylos-install"
+          npm ci
+          node scripts/install-skill-deps.js
+
+      - name: Run test shard
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+          ZYLOS_TEST_FAILURE_ANNOTATIONS: '1'
+        run: |
+          # Match npm test's PATH so the suite can resolve the locked PM2 binary.
+          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
+          node scripts/run-node-tests.js --list > "$RUNNER_TEMP/node-test-files"
+          mapfile -t all_files < "$RUNNER_TEMP/node-test-files"
+          files=()
+          dashboard=()
+          for ((i = SHARD - 1; i < ${#all_files[@]}; i += SHARD_COUNT)); do
+            file=${all_files[i]}
+            if [[ "$file" == test/dashboard-object-api.integration.test.js ]]; then
+              dashboard+=("$file")
+            else
+              files+=("$file")
+            fi
+          done
+          count=$((${#files[@]} + ${#dashboard[@]}))
+          (( count > 0 )) || { echo 'No files assigned to this shard'; exit 1; }
+          printf 'Shard %s/%s: %s of %s default test files\n' \
+            "$SHARD" "$SHARD_COUNT" "$count" "${#all_files[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          start=$SECONDS
+          result=0
+          # Keep the 30-second Dashboard timeout while avoiding contention
+          # with other test processes on this runner.
+          if ((${#dashboard[@]})); then
+            node scripts/run-node-tests.js "${dashboard[@]}" || result=1
+          fi
+          if ((${#files[@]})); then
+            node scripts/run-node-tests.js "${files[@]}" || result=1
+          fi
+          printf 'Test execution: %s s\n' "$((SECONDS - start))" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$result"
+
+  result:
+    name: Node tests result
+    needs: [changes, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check test result
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" == success && "$DOCS_ONLY" == true && "$TEST_RESULT" == skipped ]]; then
+            echo 'Documentation-only change. Test shards skipped.'
+          elif [[ "$CHANGES_RESULT" == success && "$DOCS_ONLY" == false && "$TEST_RESULT" == success ]]; then
+            echo 'All test shards passed.'
+          else
+            echo "Node tests did not pass (change detection: $CHANGES_RESULT, shards: $TEST_RESULT)."
+            exit 1
+          fi

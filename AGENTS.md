@@ -72,11 +72,11 @@ A PR adding or changing a Dashboard collection (list) endpoint must follow [the 
 
 ## Testing
 
-Core currently has no test CI. Before opening a PR, authors run checks that
-finish in seconds and need no compilation, such as formatting and version
-consistency checks. The reviewer runs the tests affected by each change during review.
-Running the full test suite requires the maintainer's approval. Follow any applicable
-targeted checks documented below.
+GitHub Actions runs the default Node suite on PRs to `main`, skipping the
+test jobs for documentation-only changes. Before opening a PR, authors run
+checks that finish in seconds and need no compilation, such as formatting and
+version consistency checks. Running the full suite manually requires the
+maintainer's approval. Follow any applicable targeted checks documented below.
 
 Use `node scripts/run-node-tests.js --list` to see the default test file list.
 For a targeted run, pass the selected test file paths to the same runner. With
