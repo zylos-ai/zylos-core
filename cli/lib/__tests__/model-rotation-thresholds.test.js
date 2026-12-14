@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, setModelThreshold } from '../model-rotation-thresholds.js';
+import { modelThreshold, loadRuntimeContexts, migrateModelThresholds, rotationThresholdWarning, setModelThreshold } from '../model-rotation-thresholds.js';
 import { encodeOrchestrator, orchestratorPreset } from '../runtime/agy/orchestrator.js';
 
 const contexts = await loadRuntimeContexts();
@@ -69,6 +69,47 @@ test('CLI reports the model window as the threshold unit and explains a missing 
   assert.match(result.stderr, /trigger unknown.*matching live session/);
   assert.equal(f.read().new_session_threshold, 40);
   assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
+});
+
+test('rotation warnings start strictly above the estimated compaction threshold', () => {
+  assert.equal(rotationThresholdWarning(37, 1_000_000, 370_000), null);
+  assert.deepEqual(rotationThresholdWarning(37, 1_000_000, 369_999), {
+    thresholdTokens: 370_000, compactionTriggerTokens: 369_999,
+  });
+});
+
+test('CLI writes the threshold and prints an above-trigger warning on stderr', async t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus[1m]' });
+  f.write('.zylos/config.json', { new_session_threshold: 40 });
+  const previousDir = process.env.ZYLOS_DIR;
+  process.env.ZYLOS_DIR = f.root;
+  t.after(() => {
+    if (previousDir === undefined) delete process.env.ZYLOS_DIR;
+    else process.env.ZYLOS_DIR = previousDir;
+  });
+  t.mock.module('../session-state-reader-async.js', { namedExports: {
+    createSessionReader: () => ({
+      readSessionStates: async () => new Map([['origin', {
+        identity: { runtime: 'claude' },
+        target: { launchConfig: { runtime: 'claude', mode: 'default' } },
+        usage: { valid: true, value: { model: { id: 'claude-opus-5-5' }, version: '2.1.337',
+          context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 } } },
+      }]]),
+    }),
+  } });
+  const stderr = t.mock.method(console, 'error', () => {});
+  const stdout = t.mock.method(console, 'log', () => {});
+  const { configCommand } = await import('../../commands/config.js');
+  const warnings = () => stderr.mock.calls.map(call => call.arguments[0]).filter(message => message.includes('Rotation may not occur'));
+  await configCommand(['set', 'new_session_threshold', '50']);
+  assert.match(stdout.mock.calls[0].arguments[0], /50% of the model window/);
+  assert.equal(warnings().length, 1);
+  assert.match(warnings()[0], /500000 tokens.*367000 tokens/);
+  assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
+  stderr.mock.resetCalls();
+  await configCommand(['set', 'new_session_threshold', '20']);
+  assert.deepEqual(warnings(), []);
 });
 
 test('a threshold set for the launch model applies when the session runs at a larger window', () => {

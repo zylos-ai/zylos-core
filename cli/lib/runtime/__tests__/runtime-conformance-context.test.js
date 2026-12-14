@@ -54,8 +54,8 @@ test('check-context and the legacy statusline show the model-window percentage o
     session_id: 'test-session', model: { display_name: 'Opus' }, version: '2.1.337',
     context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 },
   };
-  const report = () => JSON.parse(execFileSync(process.execPath, ['skills/check-context/scripts/claude-context.js'], {
-    env: { ...process.env, ...env }, encoding: 'utf8',
+  const report = (runId = env.ZYLOS_RUN_ID) => JSON.parse(execFileSync(process.execPath, ['skills/check-context/scripts/claude-context.js'], {
+    env: { ...process.env, ...env, ZYLOS_RUN_ID: runId }, encoding: 'utf8',
   }));
   const legacy = () => execFileSync(process.execPath, ['skills/dashboard/src/lib/statusline-ingest.cjs'], {
     input: JSON.stringify(native), encoding: 'utf8',
@@ -63,6 +63,7 @@ test('check-context and the legacy statusline show the model-window percentage o
   await publishContextSample(native, { env });
   assert.equal(report().modelWindowUsedPercent, 20);
   assert.equal(report().modelWindowRemainingPercent, 80);
+  assert.equal(report('different-run').modelWindowUsedPercent, null);
   assert.equal(legacy(), 'Opus | 20% of model window');
   delete native.context_window.total_input_tokens;
   await publishContextSample(native, { env });
@@ -79,6 +80,7 @@ test('Claude derives compaction from the native percentage only for usable sampl
   assert.equal(context.compactionTriggerTokens(sample(1_000_000, 200_000, 50)), 367_000);
   assert.equal(context.compactionTriggerTokens(sample(1_000_000, 200_000, 25)), 767_000);
   assert.equal(context.compactionTriggerTokens(sample(200_000, 150_000, 75)), 167_000);
+  assert.equal(context.compactionTriggerTokens(sample(200_000, 150_000, 74)), 167_000);
   assert.equal(context.compactionTriggerTokens(sample(1_000_000, 200_000, 20, '2.1.335')), null);
   for (const bad of [sample(0, 100, 50), sample(1_000_000, 0, 50), sample(1_000_000, 200_000, 0),
     sample(1_000_000, 200_000, '50'), sample(1_000_000, 200_000, 101), sample(1_000_000, undefined, 50)]) {

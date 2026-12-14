@@ -32,6 +32,7 @@ export const context = Object.freeze({
     version: value?.version ?? value?.cliVersion,
   }),
   exactUsageWindow: false,
+  compactionTriggerTokens: UNSUPPORTED,
   contextWindowFor: model => {
     try {
       if (decodeOrchestrator(model)) return modelWindows.get(orchestratorPreset);
