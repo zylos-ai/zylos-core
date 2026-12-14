@@ -85,7 +85,7 @@ const API_KEY_ROTATE = /^\/api\/keys\/[^/]+\/rotate$/;
 
 function isAdminSettingsEndpoint(suffix) {
   return suffix === SESSION_HOST_PATH || suffix === SESSION_HOST_CHANNELS_PATH ||
-    suffix === '/api/keys' || suffix.startsWith('/api/keys/');
+    suffix === '/api/keys' || suffix.startsWith('/api/keys/') || suffix === '/api/groups/naming-prompt';
 }
 
 // The components page: its reads show another machine's installed code and its writes hand upgrades and uninstalls

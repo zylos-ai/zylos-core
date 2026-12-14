@@ -5,7 +5,6 @@ import { registerQuestion } from './questions.js';
 import { recordQuestionControl } from './question-controls.js';
 import { parseC4Content, validateDeliveryPacket } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { withChatAttachments, withWritableChatAttachments } from './attachments.js';
-import { requestConversationName } from './auto-name.js';
 
 const mismatch = () => Object.assign(new Error('Dashboard delivery does not match an authoritative outbound row.'), { code: 'DELIVERY_MISMATCH' });
 
@@ -39,10 +38,6 @@ export function acceptDelivery(packet, { env = process.env } = {}) {
       throw Object.assign(new Error('Dashboard attachment association failed; history or collection will retry the existing C4 row.'),
         { code: 'ATTACHMENT_ASSOCIATION_FAILED', storedAttachmentFailure: true });
     }
-  }
-  try { requestConversationName(row, { env }); }
-  catch {
-    console.error('[chat] Conversation naming is unavailable; reply delivery succeeded.');
   }
   return row;
 }

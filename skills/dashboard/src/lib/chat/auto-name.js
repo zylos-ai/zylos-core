@@ -1,31 +1,8 @@
 import { dashboardConversationId, dashboardConversationIdSql } from '../../../../comm-bridge/scripts/dashboard-endpoint.js';
-import { execFileSync } from 'node:child_process';
-import os from 'node:os';
-import path from 'node:path';
-import fs from 'node:fs';
-import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
-import { Store } from '../store.js';
-import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../schema.js';
-import { ChatConversations } from './conversations.js';
+import { projectC4Content } from '../../../../comm-bridge/scripts/c4-content-projection.js';
 
-// Controls are typed into the runtime whole, and Claude Code treats input with more than two
-// line breaks as pasted material, so the instruction is one line. The prefix (no trailing
-// newline) also matches naming controls queued before this change.
-export const AUTO_NAME_PREFIX = '[Dashboard conversation naming]';
-export const AUTO_NAME_DEADLINE_SECONDS = 300;
-const root = env => env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
-
-export function withNamingStore(env, use) {
-  const zylosDir = root(env);
-  const file = path.join(zylosDir, 'components/dashboard/dashboard.db');
-  const check = new Database(file, { readonly: true, fileMustExist: true });
-  try {
-    if (inspectDatabase(check).currentVersion !== TARGET_SCHEMA_VERSION) throw new Error('Dashboard requires an upgrade.');
-  } finally { check.close(); }
-  const store = new Store(file);
-  try { return use(store, zylosDir); } finally { store.close(); }
-}
+const DEADLINE_MS = 300_000;
 
 function isReply(content) {
   const parsed = parseC4Content(content);
@@ -37,74 +14,74 @@ export function isDashboardReply(row) {
     && row.delivery_action !== 'system_notice' && isReply(row.content);
 }
 
-export function namingInstruction(group, zylosDir) {
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  const command = `node ${quote(path.join(zylosDir, '.claude/skills/dashboard/scripts/conversation-name.js'))} ${quote(group)} '<name>' --json`;
-  return AUTO_NAME_PREFIX + ' Name this conversation from its current context in 20 characters or fewer, using its language. '
-    + `Run ${command} with '<name>' replaced by a shell-quoted name. `
-    + 'If you cannot name it, run the same command with unknown. Keep any existing name. Confirm the write, then stop without replying to the user.';
-}
+/** Naming observes committed C4 rows even when no browser is connected. */
+export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, resolveRuntime, nameConversation, now = Date.now }) {
+  const active = new Set();
+  const lifetime = new AbortController();
+  let generation, cursor, version;
 
-export function enqueueNamingControl({ group, content, zylosDir, env = process.env }) {
-  const stdout = execFileSync(process.execPath,
-    [path.join(zylosDir, '.claude/skills/comm-bridge/scripts/c4-control.js'), 'enqueue', '--group', group,
-      '--content', content, '--ack-deadline', String(AUTO_NAME_DEADLINE_SECONDS), '--json'],
-    { env: { ...env, ZYLOS_DIR: zylosDir }, timeout: 10000, maxBuffer: 1024 * 1024, encoding: 'utf8' });
-  const reply = JSON.parse(stdout);
-  if (!reply.ok || !Number.isSafeInteger(reply.data?.id)) throw new Error('Conversation naming control was not accepted.');
-  return reply.data.id;
-}
-
-/** Called at the channel's verified outbound commit, never from a browser read. */
-export function requestConversationName(row, { env = process.env, enqueue = enqueueNamingControl } = {}) {
-  if (!isDashboardReply(row)) return null;
-  const file = path.join(root(env), 'components/dashboard/dashboard.db');
-  if (!fs.existsSync(file)) return null;
-  return withNamingStore(env, (store, zylosDir) => {
-    const localId = dashboardConversationId(row.endpoint_id);
-    const core = new Database(path.join(zylosDir, 'comm-bridge/c4.db'), { readonly: true, fileMustExist: true });
+  async function name(row, first, deadline) {
+    let title = null;
     try {
-      return store.db.transaction(() => {
-        const conversations = new ChatConversations({ store });
-        const conversation = conversations.findByGroup(row.session_group);
-        if (!conversation || conversation.localId !== localId) return null;
-        // The first committed reply itself is the trigger. Controls are not replies;
-        // subsequent replies never retry the decision, including after a cleared name.
-        const previous = core.prepare(`SELECT content FROM conversations WHERE session_group=?
-          AND channel='dashboard' AND ${dashboardConversationIdSql('endpoint_id')}=? AND direction='out'
-          AND COALESCE(delivery_action,'')<>'system_notice' AND id<? ORDER BY id`).iterate(
-          row.session_group, localId, row.id);
-        for (const earlier of previous) if (isReply(earlier.content)) return null;
-        if (conversation.displayName || store.getGroupDisplayName(row.session_group)?.display_name) return null;
-        // A repeated channel delivery of the same committed first reply reuses the
-        // control already in the queue. The queue record is the work, not a flag.
-        if (core.prepare('SELECT 1 FROM control_queue WHERE session_group=? AND substr(raw_content,1,?)=? LIMIT 1')
-          .get(row.session_group, AUTO_NAME_PREFIX.length, AUTO_NAME_PREFIX)) return null;
-        try {
-          return enqueue({ group: row.session_group, content: namingInstruction(row.session_group, zylosDir), zylosDir, env });
-        } catch {
-          conversations.renameIfEmpty(row.session_group, 'unknown');
-          return null;
+      const input = [first, row].map(message =>
+        sanitizer.safeSummary(projectC4Content(message.content, { c4Id: message.id }), 4000));
+      if (input.every(Boolean)) {
+        const runtime = await resolveRuntime(row.session_group);
+        title = await nameConversation(runtime, input, { deadline, signal: lifetime.signal });
+      }
+    } catch { /* A failed call follows the existing unknown-name rule. */ }
+    finally {
+      try {
+        if (!lifetime.signal.aborted) {
+          conversations.renameIfEmpty(row.session_group, now() < deadline && title ? title : 'unknown');
         }
-      }).immediate();
-    } finally { core.close(); }
-  });
-}
-
-/** Existing C4 deadlines survive Dashboard restarts; no naming state is stored. */
-export function reconcileConversationNames({ store, c4Reader, now = Date.now }) {
-  const core = c4Reader._open();
-  if (!core) return 0;
-  const conversations = new ChatConversations({ store });
-  const failed = core.prepare(`SELECT DISTINCT session_group FROM control_queue
-    WHERE substr(raw_content,1,@length)=@prefix AND (status IN ('failed','timeout','superseded')
-      OR (ack_deadline_at IS NOT NULL AND ack_deadline_at < @now))`)
-    .all({ length: AUTO_NAME_PREFIX.length, prefix: AUTO_NAME_PREFIX, now: Math.floor(now() / 1000) });
-  let updated = 0;
-  for (const row of failed) {
-    const conversation = conversations.findByGroup(row.session_group);
-    if (!conversation || conversation.displayName || store.getGroupDisplayName(row.session_group)?.display_name) continue;
-    if (conversations.renameIfEmpty(row.session_group, 'unknown').code === 'NAME_WRITTEN') updated++;
+      } catch { /* The conversation can disappear while the request is in flight. */ }
+    }
   }
-  return updated;
+
+  function sample(state = c4Reader.readVersion()) {
+    if (!state || lifetime.signal.aborted || active.size >= 4) return;
+    const db = c4Reader._open();
+    if (!db) return;
+    const timestamp = now();
+    if (state.generation !== generation) {
+      cursor = db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM conversations').get().id;
+      generation = state.generation;
+      version = state.version;
+      return;
+    }
+    if (version === state.version) return;
+    const rows = db.prepare(`SELECT id, channel, direction, endpoint_id, session_group,
+      timestamp, content, delivery_action FROM conversations
+      WHERE id>? AND channel='dashboard' AND direction='out' AND status='delivered' ORDER BY id LIMIT 64`).all(cursor);
+    for (const row of rows) {
+      if (active.size >= 4) return;
+      cursor = row.id;
+      const received = typeof row.timestamp === 'number' ? row.timestamp * 1000
+        : Date.parse(row.timestamp.includes('T') ? row.timestamp : row.timestamp.replace(' ', 'T') + 'Z');
+      const deadline = received + DEADLINE_MS;
+      if (!(deadline > timestamp) || !isDashboardReply(row)) continue;
+      const localId = dashboardConversationId(row.endpoint_id);
+      const conversation = conversations.findByGroup(row.session_group);
+      if (!conversation || conversation.origin || conversation.localId !== localId || conversation.displayName) continue;
+      const before = db.prepare(`SELECT id,direction,content FROM conversations WHERE session_group=?
+        AND channel='dashboard' AND ${dashboardConversationIdSql('endpoint_id')}=? AND id<?
+        AND COALESCE(delivery_action,'')<>'system_notice' ORDER BY id`);
+      let first = null;
+      for (const previous of before.iterate(row.session_group, localId, row.id)) {
+        if (previous.direction === 'out' && isReply(previous.content)) { first = null; break; }
+        if (previous.direction === 'in') first ??= previous;
+      }
+      if (!first) continue;
+      const work = name(row, first, deadline);
+      active.add(work);
+      void work.finally(() => active.delete(work));
+    }
+    if (rows.length < 64) version = state.version;
+  }
+
+  return { sample, close() {
+    lifetime.abort();
+    return Promise.allSettled(active);
+  } };
 }

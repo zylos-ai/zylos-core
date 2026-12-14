@@ -21,6 +21,7 @@ const identity = Object.freeze({
 });
 
 export default Object.freeze({
+  naming: Object.freeze({ defaultModel: dream.defaultModel, defaultEffort: dream.defaultEffort }),
   id,
   identity,
   install: Object.freeze({
