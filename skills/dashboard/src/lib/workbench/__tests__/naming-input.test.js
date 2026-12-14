@@ -6,11 +6,16 @@ import { Sanitizer } from '../../sanitizer.js';
 import { createDisplayNames } from '../display-names.js';
 import { createNamingInput } from '../naming-input.js';
 
-test('naming input resolves topic, group and direct-message metadata before using recent text', async t => {
+function history(t) {
   const db = new Database(':memory:');
   t.after(() => db.close());
   db.exec('CREATE TABLE conversations(id INTEGER PRIMARY KEY,session_group TEXT,channel TEXT,direction TEXT,content TEXT,status TEXT,delivery_action TEXT)');
   const insert = db.prepare("INSERT INTO conversations(session_group,channel,direction,content,status,delivery_action) VALUES (?,'telegram',?,?,'delivered',?)");
+  return { db, insert };
+}
+
+test('naming input resolves topic, group and direct-message metadata before using recent text', async t => {
+  const { db, insert } = history(t);
   insert.run('telegram:group-123:topic-9', 'in', '[TG GROUP:Parent] Ada said: Topic chat', null);
   insert.run('telegram:group-123', 'in', '[TG GROUP:Design &amp; Code] Ada said: Group chat', null);
   insert.run('telegram:dm-42', 'in', '[TG DM]\n<current-message>\nAda said: Direct chat\n</current-message>', null);
@@ -37,6 +42,25 @@ test('naming input resolves topic, group and direct-message metadata before usin
     { role: 'user', text: 'Review the layout' }, { role: 'assistant', text: 'The layout looks good.' },
   ]);
   assert.deepEqual(results[4].messages, []);
+});
+
+test('credential-like topic, group and direct-message names fall back to recent text', async t => {
+  const { db, insert } = history(t);
+  const fixtureName = 'Bearer example';
+  const topic = 'telegram:group-123:topic-9';
+  const group = 'telegram:group-456';
+  const dm = 'telegram:dm-42';
+  insert.run(topic, 'in', '[TG GROUP:Parent] Ada said: Topic chat', null);
+  insert.run(group, 'in', `[TG GROUP:${fixtureName}] Ada said: Group chat`, null);
+  insert.run(dm, 'in', `[TG DM]\n<current-message>\n${fixtureName} said: Direct chat\n</current-message>`, null);
+  const root = process.env.ZYLOS_DIR;
+  const prepare = createNamingInput({ root, c4Reader: { _open: () => db }, sanitizer: new Sanitizer(root),
+    runTopicList: async () => ({ stdout: JSON.stringify({ topics: [{ topic_id: 9, name: fixtureName }] }) }),
+  });
+  const results = await prepare([topic, group, dm].map(sessionGroup => ({ sessionGroup })), new AbortController().signal);
+  assert.deepEqual(results.map(item => item.title), [undefined, undefined, undefined]);
+  assert.deepEqual(results.map(item => item.messages.map(message => message.text)),
+    [['Topic chat'], ['Group chat'], ['Direct chat']]);
 });
 
 test('automatic naming preserves an existing agent name in the real store', t => {

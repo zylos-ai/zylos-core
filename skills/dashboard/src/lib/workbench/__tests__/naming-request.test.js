@@ -100,11 +100,11 @@ test('a timed-out batch call retries all unresolved titles together once', async
   assert.deepEqual(calls, [['4', '5', '6'], ['4', '5', '6']]);
 });
 
-test('batch naming keeps a title set by the user during the retry', async () => {
+test('batch naming reports a manual title even if the retry returns no result for that group', async () => {
   const { batches, calls, names } = setup((attempt, current) => {
     if (attempt === 1) return 'invalid JSON';
     current.set('first', 'Manual title');
-    return titles([['4', 'First title'], ['5', 'Second title'], ['6', 'Third title']]);
+    return titles([['5', 'Second title'], ['6', 'Third title']]);
   });
   assert.equal((await complete(batches)).first, 'already_named');
   assert.equal(names.get('first'), 'Manual title');
