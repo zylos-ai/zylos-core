@@ -114,6 +114,7 @@ export function installProcessBackstop({
   };
   schedule();
   return {
+    get startedAt() { return startedAt; },
     get deadlineMs() { return deadlineMs; },
     extendTo(totalMs) {
       if (cleared || exited || !timer || !(totalMs > deadlineMs)) return;
@@ -288,6 +289,12 @@ async function runStartupPrompt(payload) {
   return publishBootstrapReady(payload);
 }
 
+async function runChainStart(payload, window) {
+  if (!process.env.ZYLOS_RUN_ID) return { skipped: true, reason: 'identity_missing' };
+  const { publishChainStart } = await import('./bootstrap-chain.js');
+  return publishChainStart(payload, window);
+}
+
 export async function runSessionStartOrchestrator(payload = {}, {
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
   budgets = STEP_BUDGETS_MS,
@@ -298,6 +305,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
     c4SessionInit: runC4SessionInit,
     foreground: runForeground,
     startupPrompt: runStartupPrompt,
+    chainStart: runChainStart,
   },
 } = {}) {
   const source = payload?.source || null;
@@ -421,6 +429,17 @@ async function runShardSideEffect(name, payload, {
   // content shards) must not kill it during its legitimate chain-tail wait or
   // its own step: extend it to the ladder deadline + step budget + margin.
   backstop?.extendTo(startPromptBackstopMs(chain.length, { linkMs, budgets }));
+  // Tell the router when this hook's window started and how long it is, so its
+  // READY deadline is measured from here rather than from the launch (the gap
+  // is runtime start-up and varies by host and load). Best effort: without the
+  // record the router keeps its fixed deadline.
+  try {
+    const startedAt = backstop?.startedAt ?? Date.now();
+    const deadlineMs = backstop?.deadlineMs ?? startPromptBackstopMs(chain.length, { linkMs, budgets });
+    await actions.chainStart?.(payload, { startedAt, windowMs: deadlineMs + EXIT_CRITICAL_GRACE_MS });
+  } catch (error) {
+    console.error(`[session-start-orchestrator] chain-start record failed: ${error.message}`);
+  }
 
   let waitExtra = '';
   const tail = chain.at(-1);
@@ -461,6 +480,7 @@ export async function runSessionStartShard(name, payload = {}, {
   actions = {
     foreground: runForeground,
     startupPrompt: runStartupPrompt,
+    chainStart: runChainStart,
   },
 } = {}) {
   const source = payload?.source || null;

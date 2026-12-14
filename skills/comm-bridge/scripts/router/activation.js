@@ -291,7 +291,7 @@ export function createActivationManager(context) {
     const readyTimeout = !activation.launchError;
     diagnostic('session_launch_failed', {
       ...timing,
-      ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: options.readyTimeoutMs,
+      ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: readyDeadline(activation) - activation.startedAt,
         total_ms: performance.now() - activation.monotonicStartedAt } : {}),
       run_id: activation.runId, conversation_id: activation.message?.id ?? null,
       session_group: activation.group,
@@ -304,6 +304,29 @@ export function createActivationManager(context) {
     if (!activation.slotTaken) return;
     deps.db.releaseSlot(activation.group, { runId: activation.runId, prior: activation.slotPrior });
     activation.slotTaken = false; context.refreshSlots();
+  }
+
+  // READY deadline for one activation. Without a chain-start record it is the
+  // fixed readyTimeoutMs from the launch: that also bounds a session whose
+  // SessionStart chain never starts. Once the readiness-publishing hook has
+  // recorded when its own window started and how long it is, the deadline is
+  // never before that window ends plus two router polls: one poll to observe
+  // READY and one to deliver it (the delivery happens on the tick after the one
+  // that observes READY; see the ready-wake fix).
+  function readyDeadline(activation) {
+    const base = activation.startedAt + options.readyTimeoutMs;
+    const chain = activation.chainStart;
+    if (!chain) return base;
+    return Math.max(base, chain.startedAt + chain.windowMs + 2 * options.pollIntervalMs);
+  }
+
+  // Read once the fixed deadline has passed; a record for another run is ignored.
+  async function observeChainStart(activation) {
+    if (activation.chainStart || typeof deps.readChainStart !== 'function') return;
+    try {
+      const record = await deps.readChainStart(activation.group);
+      if (record?.runId === activation.runId) activation.chainStart = record;
+    } catch { /* unreadable: keep the fixed deadline */ }
   }
 
   async function advance(group, { afterLaunch = false } = {}) {
@@ -325,14 +348,15 @@ export function createActivationManager(context) {
       // Periodic readiness follows the shared scene snapshot. Cleanup reacquires
       // a fresh identity immediately before the existing guarded stop action.
       // Launch completion also keeps its original immediate identity check.
-      const converging = Boolean(activation.launchError) || now() - activation.startedAt >= options.readyTimeoutMs;
+      if (!activation.launchError && now() - activation.startedAt >= options.readyTimeoutMs) await observeChainStart(activation);
+      const converging = Boolean(activation.launchError) || now() >= readyDeadline(activation);
       const live = converging || afterLaunch ? await deps.readLiveIdentity(group) : state.live.get(group);
       if (converging || afterLaunch) state.live.set(group, live);
       if (live?.present && live.runId === activation.runId && live.ready) {
         context.continuationRestarts.ready(group);
         return;
       }
-      if (!activation.launchError && now() - activation.startedAt < options.readyTimeoutMs) return;
+      if (!activation.launchError && now() < readyDeadline(activation)) return;
       recordFailureTiming(activation);
       await deps.session.stop({
         tmuxName: context.tmuxName(group), expectedRunId: activation.runId,
@@ -340,7 +364,7 @@ export function createActivationManager(context) {
     } catch (error) {
       // Before the deadline, a failed observation is only a transient read
       // failure. At convergence it means termination cannot be confirmed.
-      if (!activation.launchError && now() - activation.startedAt < options.readyTimeoutMs) throw error;
+      if (!activation.launchError && now() < readyDeadline(activation)) throw error;
       diagnostic('stop_unconfirmed', { session_group: group, runId: activation.runId, reason: error.code ?? error.message });
       deps.alert?.('stop_unconfirmed', { sessionGroup: group, runId: activation.runId });
       return;

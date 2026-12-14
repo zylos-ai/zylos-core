@@ -7,7 +7,8 @@ const { findRuntime } = await loadCoreModule('runtime/index.js');
 const { readReadyIdentity } = await loadCoreModule('runtime/session-target.js');
 const { createSessionOps } = await loadCoreModule('runtime/session-ops.js');
 const { launchSession } = await loadCoreModule('runtime/launch-flow.js');
-const { listGroupTmuxSessions } = await loadCoreModule('session-group-paths.js');
+const { listGroupTmuxSessions, groupRunDir } = await loadCoreModule('session-group-paths.js');
+import { readChainStart } from '../../../activity-monitor/scripts/bootstrap-chain.js';
 const { readPoolCapacity } = await loadCoreModule('session-pool-config.js');
 import { createRouter } from './scheduler.js';
 import { createDelivery } from './delivery.js';
@@ -75,6 +76,7 @@ export function createDispatcher(overrides = {}, options = {}) {
     session: { ...createSessionOps({ tmux }), launch: input => launchSession(input, { tmux }) }, submit,
     ...lifecycle, diagnostic, log,
     alert, sendFailureAlert,
+    readChainStart: group => readChainStart(groupRunDir(group ?? 'origin', env)),
     maintainDiagnostics: diagnostics.maintain,
     ...overrides,
   };

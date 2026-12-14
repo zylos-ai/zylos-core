@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starting, the first prompt waited up to about two seconds for the message router's next
   routine checks. The session now signals the router the moment it is ready, and the router
   checks that one session right away. The routine checks remain as a fallback.
+- **A slow-to-start session is no longer stopped while its startup is still on time.** The message
+  router counted a new session's 30-second readiness deadline from the moment it launched it, but the
+  startup hooks only start counting once the assistant itself is up, which can take several seconds
+  more on a busy host. The startup hook now records when its own window started and how long it is,
+  and the router never stops the session before that window has ended. A session whose startup never
+  begins is still stopped after 30 seconds.
 
 ## [1.1.4] - 2026-12-18
 
