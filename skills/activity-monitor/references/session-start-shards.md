@@ -48,6 +48,7 @@ See [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/comp
 | --- | --- |
 | `name` | Unique, 1–32 characters, matching `[a-z0-9][a-z0-9_-]{0,31}`. Core names, `fg`, and `start-prompt` are reserved. |
 | `order` | Integer at least 10. Component shards sort by this number, then by name. It is an ordering key, not a wait in seconds or a chain position. |
+| `independent` | Optional boolean, default `false`. `true` declares that this shard's text never depends on an earlier shard having run, so Core may compute it while the shard still waits for its predecessor. Output order, the wait itself, the emitter budget and approval checks are unchanged. Use it only for an emitter that reads its own local state; leave it off if the emitter waits for, or reads anything written by, an earlier shard. Any non-boolean value is treated as `false` with a declaration warning. |
 | `budget` | Optional output limits; defaults are 10,000 characters and 2,200 estimated tokens. Choose positive integer values at or below both defaults. Larger values are clamped, not a way to increase the caps. This field controls output size, not time. |
 
 Core still reads legacy declarations in `~/zylos/.zylos/shards.d/<name>.json`
@@ -161,7 +162,10 @@ shard change or synchronization succeeded.
 ## Understand the startup clock
 
 Each content shard first waits a bounded time for the shard before it, then
-gets its own 5.5-second emitter budget. By default the first component shard
+gets its own 5.5-second emitter budget. A shard declared `independent: true`
+starts its emitter (including its approval checks) before that wait instead,
+holds the text, and writes it only after the wait, in the same position; its
+5.5-second budget still counts from the emitter's start. By default the first component shard
 can wait up to 5 seconds before its own budget starts if its predecessor is
 absent.
 Timing details are in

@@ -12,6 +12,7 @@ import { previewComponentProfile } from '../sandbox/profile.js';
 import { runComponentSandbox } from '../sandbox/runner.js';
 import { buildChain, componentShardHook, legacyComponentHook, loadComponentShardDeclarations, removeLegacyComponentShards } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
+import { runSessionStartShard } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
 import { runApprovedScript, runBeforeSendHook } from '../../../skills/comm-bridge/scripts/c4-channel-hooks.js';
 import { runHookProcess } from '../../../skills/comm-bridge/scripts/c4-hook-process.js';
 
@@ -423,6 +424,35 @@ test('renewal preserves a different owner scope recorded after the snapshot', t 
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).scope, ['example:changed']);
 });
 
+test('turning independent on for a legacy shard changes its approval digest and voids its approval', t => {
+  // The legacy declaration lives in .zylos/shards.d, outside the hashed component tree, so only its
+  // approval metadata can make the flag visible to approval. (A SKILL.md flag is covered by
+  // "marks only declared package and legacy shards independent" in shard-mode.test.js.)
+  const f = fixture(t, {});
+  const legacyFile = path.join(f.root, '.zylos/shards.d/legacy.json');
+  const declare = extra => {
+    fs.writeFileSync(legacyFile, JSON.stringify({ name: 'legacy', order: 10, emitter: 'skills/example/legacy.mjs', ...extra }));
+    return legacyComponentHook(loadComponentShardDeclarations({ zylosDir: f.root }).declarations
+      .find(item => item.name === 'legacy'), f.root);
+  };
+  const legacy = legacyDeclaration(f);
+  setProfile(f, true);
+  const digest = describeComponentHook(legacy).digest;
+  approveComponentHook(f.root, legacy, digest, ['origin']);
+  assert.ok(authorizeComponentHook(f.root, legacy, 'origin'));
+
+  // An explicit false is the same as no flag: the existing approval keeps its digest.
+  const off = declare({ independent: false });
+  assert.equal(Object.hasOwn(off.legacy, 'independent'), false);
+  assert.equal(describeComponentHook(off).digest, digest);
+  assert.ok(authorizeComponentHook(f.root, off, 'origin'));
+
+  const on = declare({ independent: true });
+  assert.equal(on.legacy.independent, true);
+  assert.notEqual(describeComponentHook(on).digest, digest);
+  assert.throws(() => authorizeComponentHook(f.root, on, 'origin'), { code: 'HOOK_APPROVAL_REQUIRED' });
+});
+
 test('same-name package and legacy shards retain independent approved scopes', t => {
   const f = fixture(t, {});
   const legacy = legacyDeclaration(f);
@@ -454,4 +484,64 @@ test('upgrading one shard declaration renews its unchanged siblings', async t =>
   await assert.rejects(emitComponentHook(f.root, packagedDeclaration(f), {}, options), { code: 'HOOK_APPROVAL_REQUIRED' });
   assert.equal(await emitComponentHook(f.root, packagedDeclaration(f, 'unchanged'), {}, options), 'Context');
   assert.equal(options.run.mock.callCount(), 1);
+});
+
+test('a shard declared independent keeps both source-tree checks while it computes ahead of its predecessor', async t => {
+  const f = fixture(t, { session_start_shards: [{ ...shard, independent: true }] });
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), 'process.stdout.write(\'{"version":1,"text":"Approved"}\');');
+  const declaration = packagedDeclaration(f);
+  assert.equal(declaration.shard.independent, true);
+  const entry = buildChain({ zylosDir: f.root }).chain.find(item => item.name === 'template');
+  assert.equal(entry.independent, true);
+  const env = { ZYLOS_SESSION_GROUP: 'origin' };
+
+  // Child-side check: a tree changed after the parent hashed it is refused.
+  await assert.rejects(emitComponentHook(f.root, declaration, {}, {
+    env,
+    run(options) {
+      fs.appendFileSync(path.join(f.component, 'hook.mjs'), '\n// changed after authorization');
+      return runHookProcess(options);
+    },
+  }), { code: 'HOOK_EXEC_FAILED' });
+
+  // Parent-side check: a sandboxed shard whose tree changed after approval is refused.
+  setProfile(f, true);
+  approveComponentHook(f.root, declaration, describeComponentHook(declaration).digest, 'all');
+  fs.appendFileSync(path.join(f.component, 'hook.mjs'), '\n// changed after approval');
+  const run = t.mock.fn(started);
+  await assert.rejects(emitComponentHook(f.root, declaration, {}, { env, run }), { code: 'HOOK_APPROVAL_REQUIRED' });
+  assert.equal(run.mock.callCount(), 0);
+
+  // Through the orchestrator's precompute path: the refusal happens during the
+  // predecessor wait, and the shard's slot carries no component context.
+  const errors = [];
+  t.mock.method(console, 'error', message => { errors.push(String(message)); });
+  const refused = () => errors.some(message => /HOOK_APPROVAL_REQUIRED/.test(message));
+  let refusedDuringWait = false;
+  const tmpdir = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'flags-'));
+  t.after(() => fs.rmSync(tmpdir, { recursive: true, force: true }));
+  const stdoutFile = path.join(tmpdir, 'stdout.txt');
+  const fd = fs.openSync(stdoutFile, 'w+');
+  t.after(() => fs.closeSync(fd));
+  const previousGroup = process.env.ZYLOS_SESSION_GROUP;
+  process.env.ZYLOS_SESSION_GROUP = 'origin';
+  t.after(() => {
+    if (previousGroup === undefined) delete process.env.ZYLOS_SESSION_GROUP;
+    else process.env.ZYLOS_SESSION_GROUP = previousGroup;
+  });
+  await runSessionStartShard('template', { session_id: 'sess-sec', source: 'startup' }, {
+    zylosDir: f.root,
+    tmpdir,
+    stdout: { fd },
+    registerExitFlagImpl: () => {},
+    async waitForFlagImpl() {
+      for (let i = 0; i < 300 && !refused(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      refusedDuringWait = refused();
+      return { ok: true, waitedMs: 0 };
+    },
+  });
+  assert.equal(refusedDuringWait, true);
+  const output = fs.readFileSync(stdoutFile, 'utf8');
+  assert.match(output, /^=== ZYLOS STARTUP CONTEXT \[\d+\/\d+\] template ===\n$/);
+  assert.doesNotMatch(output, /Approved/);
 });

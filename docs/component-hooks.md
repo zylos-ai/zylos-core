@@ -54,7 +54,8 @@ cleanup.
 }
 ```
 
-`name`, `order` and `budget` follow the same rules as a `SKILL.md` shard.
+`name`, `order`, `budget` and the optional `independent` flag follow the same
+rules as a `SKILL.md` shard.
 `emitter` is a module path beneath the installation's `.claude` directory.
 Relative paths start there; absolute paths must also resolve there. `~` is not
 expanded in JSON paths.
@@ -86,6 +87,15 @@ For content shard **k** (1-based position), the predecessor wait lasts at most
 only, not the emitter budget. Numeric `order` values and gaps do not add wait
 slots. The current chain has five Core content shards, so the first component
 is position 6 and can wait 5 seconds if its predecessor is absent.
+
+A component shard declared `independent: true` starts its emitter, including
+both source-tree approval checks, when its hook process starts, concurrently
+with the predecessor wait. It holds the result and writes it, then its
+completion flag, only after the wait ends, so chain order and the visible
+failure notices are unchanged. The 5,500 ms emitter budget counts from the
+emitter's start in both modes, so an independent shard's slot is bounded by
+the larger of its predecessor wait and its emitter budget instead of their sum.
+The flag defaults to `false`; shards without it wait first and then emit.
 
 The `start-prompt` step waits for the chain tail's completion flag, for at most
 `content shard count × T_LINK`, then runs the normal startup-prompt action even

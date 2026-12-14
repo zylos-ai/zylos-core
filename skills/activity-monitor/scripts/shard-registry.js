@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { resolveCoreConfigModule } from '../../comm-bridge/scripts/core-config-loader.js';
-import { CORE_SHARD_NAMES, SIDE_EFFECT_NAMES, DEFAULT_SHARD_BUDGET, normalizeShardBudget, validateShardNameAndOrder } from './shard-declaration.js';
+import { CORE_SHARD_NAMES, SIDE_EFFECT_NAMES, DEFAULT_SHARD_BUDGET, normalizeShardBudget, normalizeShardIndependent, validateShardNameAndOrder } from './shard-declaration.js';
 
 export { DEFAULT_SHARD_BUDGET, COMPONENT_ORDER_MIN, MAX_SHARD_NAME_LENGTH, SIDE_EFFECT_NAMES } from './shard-declaration.js';
 
@@ -107,8 +107,15 @@ function validateDeclaration(raw, { zylosDir, takenNames }) {
     return { error: `shard "${name}" has an invalid budget` };
   }
 
+  let independent = normalizeShardIndependent(raw.independent);
+  let warning;
+  if (independent === null) {
+    warning = `shard "${name}": independent must be true or false; treated as false`;
+    independent = false;
+  }
   return {
-    declaration: { name, order: raw.order, emitterPath, budget },
+    declaration: { name, order: raw.order, emitterPath, budget, ...(independent ? { independent } : {}) },
+    warning,
   };
 }
 
@@ -117,7 +124,12 @@ export function legacyComponentHook(shard, root) {
   const [component, ...parts] = path.relative(skills, shard.emitterPath).split(path.sep);
   if (!/^[a-z0-9][a-z0-9._-]{0,95}$/.test(component) || !parts.length || parts.includes('node_modules')) return null;
   return { component, event: 'session_start', hookId: shard.name, entry: parts.join('/'), timeoutMs: 5000,
-    directory: path.join(skills, component), legacy: { name: shard.name, order: shard.order, budget: shard.budget } };
+    directory: path.join(skills, component), legacy: {
+      name: shard.name, order: shard.order, budget: shard.budget,
+      // Only a declared flag enters the approval metadata, so approvals of undeclared shards keep their digests
+      // and turning the flag on needs a new approval, as for a SKILL.md shard.
+      ...(shard.independent === true ? { independent: true } : {}),
+    } };
 }
 
 export function removeLegacyComponentShards(root, component, names) {
@@ -163,6 +175,7 @@ function loadLegacyShards(zylosDir, takenNames, includeDuplicates = false) {
       warnings.push(`${file}: ${result.error}`);
       continue;
     }
+    if (result.warning) warnings.push(`${file}: ${result.warning}`);
     if (Object.hasOwn(raw, 'claimHooks')) {
       warnings.push(`${file}: claimHooks is ignored and no longer removes legacy hooks; the component must remove its old SessionStart hooks in post-upgrade`);
     }
@@ -249,6 +262,7 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       order: declaration.order,
       budget: declaration.budget,
       source: 'component',
+      independent: declaration.independent === true,
       emit: payload => emitComponentShard(declaration, payload, zylosDir),
     })),
     {

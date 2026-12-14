@@ -413,13 +413,34 @@ export async function runSessionStartShard(name, payload = {}, {
 
   const { shard, chain } = resolved;
   const startMs = Date.now();
+  const predecessor = shard.chainIndex > 0 ? chain[shard.chainIndex - 1] : null;
+
+  // Budget semantics: the 5.5 s emit budget always runs from the moment the
+  // emitter starts, never from the start of the predecessor wait. A shard
+  // declared `independent` (its output does not depend on earlier shards)
+  // starts its emitter here, before the wait, so its compute overlaps the
+  // predecessor's; its output is still buffered and written only after the
+  // wait below, and its flag still marks this process's exit, so chain order
+  // is unchanged. Its slot is therefore bounded by
+  // max(ladder deadline, emit budget) instead of their sum, and the process
+  // backstop is untouched. Authorization (both source-tree hashes) runs
+  // inside the emitter exactly as for any other shard; only its timing moves.
+  const precompute = shard.independent === true && Boolean(predecessor && sessionId);
+  let emitStartedMs = null;
+  let emitEndedMs = null;
+  const startEmit = () => {
+    emitStartedMs = Date.now();
+    return withTimeout(Promise.resolve().then(() => shard.emit(payload)), emitBudgetMs, name)
+      .then(output => ({ ok: true, output }), err => ({ ok: false, err }))
+      .finally(() => { emitEndedMs = Date.now(); });
+  };
+  const precomputed = precompute ? startEmit() : null;
 
   // Serialize: wait for the predecessor's flag with this shard's ladder
   // deadline. No session id means no isolation key, so skip serialization
   // entirely rather than risk cross-session flag poisoning.
   let waitNote = '';
   let waitExtra = 'wait=none';
-  const predecessor = shard.chainIndex > 0 ? chain[shard.chainIndex - 1] : null;
   if (predecessor && sessionId) {
     const wait = await waitForFlagImpl(sessionId, predecessor.name, {
       deadlineMs: ladderDeadlineMs(shard.chainIndex, linkMs),
@@ -434,17 +455,17 @@ export async function runSessionStartShard(name, payload = {}, {
   let body = '';
   let status = 'ok';
   let error = null;
-  try {
-    const output = await withTimeout(Promise.resolve().then(() => shard.emit(payload)), emitBudgetMs, name);
-    body = output == null ? '' : String(output);
-  } catch (err) {
+  const result = await (precomputed ?? startEmit());
+  if (result.ok) {
+    body = result.output == null ? '' : String(result.output);
+  } else {
     // Keep the failure visible in the injected stream (and keep the [k/N]
     // numbering intact) instead of silently dropping the section.
-    error = err;
-    status = /timed out/.test(String(err?.message || err)) ? 'timeout' : 'failed';
+    error = result.err;
+    status = /timed out/.test(String(error?.message || error)) ? 'timeout' : 'failed';
     body = formatSection(
       `${name.toUpperCase()} UNAVAILABLE`,
-      `session-start shard "${name}" ${status === 'timeout' ? 'timed out' : 'failed'}: ${err?.message || err}`,
+      `session-start shard "${name}" ${status === 'timeout' ? 'timed out' : 'failed'}: ${error?.message || error}`,
     );
   }
 
@@ -490,7 +511,12 @@ export async function runSessionStartShard(name, payload = {}, {
     status,
     durationMs: Date.now() - startMs,
     stdoutBytes: Buffer.byteLength(composed.output),
-    extra: [waitExtra, composed.truncated ? 'truncated=1' : ''].filter(Boolean).join(':'),
+    extra: [
+      waitExtra,
+      precompute ? 'precompute=1' : '',
+      `emit=${(emitEndedMs ?? Date.now()) - (emitStartedMs ?? startMs)}`,
+      composed.truncated ? 'truncated=1' : '',
+    ].filter(Boolean).join(':'),
     error,
   });
 }

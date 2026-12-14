@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { normalizeShardBudget, validateShardNameAndOrder } from '../../skills/activity-monitor/scripts/shard-declaration.js';
+import { normalizeShardBudget, normalizeShardIndependent, validateShardNameAndOrder } from '../../skills/activity-monitor/scripts/shard-declaration.js';
 
 export const HOOK_EVENTS = ['session_start', 'before_send'];
 export const hookError = (code, message) => Object.assign(new Error(message), { code });
@@ -128,9 +128,14 @@ export function readComponentShards(component, skillsDir) {
       const budget = normalizeShardBudget(raw.budget);
       if (!budget) invalid('invalid shard budget');
       const { name, order, entry } = raw;
+      let independent = normalizeShardIndependent(raw.independent);
+      if (independent === null) {
+        warnings.push(`${component}: session_start_shards[${index}]: independent must be true or false; treated as false`);
+        independent = false;
+      }
       declarations.push({
         component, event: 'session_start', hookId: name, entry, timeoutMs: 5000, directory,
-        shard: { name, order, budget },
+        shard: { name, order, budget, ...(independent ? { independent } : {}) },
       });
       takenNames.add(name);
     } catch (error) {

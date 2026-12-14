@@ -40,3 +40,15 @@ export function normalizeShardBudget(budget) {
     maxTokens: Math.min(Math.floor(maxTokens), DEFAULT_SHARD_BUDGET.maxTokens),
   };
 }
+
+/**
+ * Optional `independent` flag: the shard's output does not depend on any
+ * earlier shard, so the orchestrator may compute it while it still waits for
+ * its predecessor (only the computing moves; output order is unchanged).
+ * Default off. Returns null for a value that is neither absent nor boolean;
+ * callers keep the shard and treat it as not independent.
+ */
+export function normalizeShardIndependent(value) {
+  if (value == null) return false;
+  return typeof value === 'boolean' ? value : null;
+}

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Independent session-start shards compute in parallel.** A component shard can declare
+  `independent: true` in its `session_start_shards` entry when its text never depends on an earlier
+  shard. Such a shard runs its approval checks and emitter while it is still waiting for the shard
+  before it, then writes its text in the same position as before, so a chain of component shards no
+  longer adds up their start-up costs. On an 8-core host with five declared shards, the time to the
+  last startup section dropped by about 2 seconds. The flag is off by default; turning it on needs a
+  new hook approval. Order, notices, time limits and both source-tree checks are unchanged.
+
 ## [1.1.0] - 2026-12-14
 
 First stable 1.1.0 release. It contains everything from 1.1.0-beta.1 through 1.1.0-beta.6, plus

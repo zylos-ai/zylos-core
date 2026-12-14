@@ -306,3 +306,244 @@ describe('runSessionStartShard (side effects)', () => {
 
 });
 
+
+describe('runSessionStartShard (independent shards)', () => {
+  const payload = { session_id: 'sess-ind', source: 'startup' };
+  const LINK_MS = 60_000;
+
+  // Real event-loop turns (setImmediate is not mocked) so promise chains and
+  // the orchestrator's dynamic imports can settle between virtual-clock ticks.
+  async function settle(predicate = () => false, maxTurns = 400) {
+    for (let i = 0; i < maxTurns && !predicate(); i++) await new Promise(resolve => setImmediate(resolve));
+  }
+
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  /**
+   * Run every shard of `chain` concurrently, one simulated hook process each,
+   * with in-memory completion flags: a shard's flag is written when its
+   * process "exits" (its registered exit hook runs after the shard returns).
+   */
+  function runChain(chain, { names = chain.map(shard => shard.name), emitBudgetMs } = {}) {
+    const tmpdir = makeTmpdir();
+    const out = tempStdout();
+    const flags = new Set();
+    const waiters = new Map();
+    const finished = new Map();
+    const startedAt = Date.now();
+    const flag = name => {
+      flags.add(name);
+      for (const wake of waiters.get(name) ?? []) wake();
+      waiters.delete(name);
+    };
+    const waitForFlagImpl = (sessionId, name, { deadlineMs }) => new Promise(resolve => {
+      const waitStart = Date.now();
+      if (flags.has(name)) return resolve({ ok: true, waitedMs: 0 });
+      const timer = setTimeout(() => resolve({ ok: false, waitedMs: Date.now() - waitStart }), deadlineMs);
+      if (!waiters.has(name)) waiters.set(name, []);
+      waiters.get(name).push(() => {
+        clearTimeout(timer);
+        resolve({ ok: true, waitedMs: Date.now() - waitStart });
+      });
+    });
+    const runs = names.map(name => {
+      let onExit = null;
+      return runSessionStartShard(name, payload, {
+        stdout: out.stdout,
+        tmpdir,
+        linkMs: LINK_MS,
+        ...(emitBudgetMs ? { emitBudgetMs } : {}),
+        resolveShardImpl: fakeResolver(chain),
+        waitForFlagImpl,
+        writeFlagImpl: (sessionId, shardName) => flag(shardName),
+        registerExitFlagImpl: fn => { onExit = fn; },
+      }).then(() => {
+        finished.set(name, Date.now() - startedAt);
+        onExit?.();
+      });
+    });
+    return {
+      out,
+      finished,
+      done: () => finished.size === names.length,
+      all: Promise.all(runs),
+      sections: () => out.read().split(/(?==== ZYLOS STARTUP CONTEXT)/).filter(Boolean),
+    };
+  }
+
+  function slowChain(events, { independent, durationMs = 1000 }) {
+    const slow = name => async () => {
+      events.push(`${name}:start`);
+      await sleep(durationMs);
+      events.push(`${name}:end`);
+      return name;
+    };
+    return fakeChain([
+      { name: 'identity', emit: async () => 'I' },
+      { name: 'first', independent, emit: slow('first') },
+      { name: 'second', independent, emit: slow('second') },
+    ]);
+  }
+
+  it('starts a declared shard\'s compute before its predecessor finishes and keeps output order', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+    const events = [];
+    const run = runChain(slowChain(events, { independent: true }));
+    await settle(() => events.length === 2);
+
+    // Both 1 s emitters are running while neither has finished.
+    assert.deepEqual(events, ['first:start', 'second:start']);
+    t.mock.timers.tick(1000);
+    await settle(run.done);
+
+    assert.deepEqual(events, ['first:start', 'second:start', 'first:end', 'second:end']);
+    // Wall time is the max of the two computes (1 s), not their sum (2 s).
+    assert.equal(run.finished.get('second'), 1000);
+    assert.deepEqual(run.sections(), [
+      '=== ZYLOS STARTUP CONTEXT [1/3] identity ===\nI\n',
+      '=== ZYLOS STARTUP CONTEXT [2/3] first ===\nfirst\n',
+      '=== ZYLOS STARTUP CONTEXT [3/3] second ===\nsecond\n',
+    ]);
+    await run.all;
+  });
+
+  it('still runs an undeclared shard strictly after its predecessor', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+    const events = [];
+    const run = runChain(slowChain(events, { independent: false }));
+    await settle(() => events.length === 1);
+    await settle();
+    assert.deepEqual(events, ['first:start']);
+
+    t.mock.timers.tick(1000);
+    await settle(() => events.length === 3);
+    assert.deepEqual(events, ['first:start', 'first:end', 'second:start']);
+    t.mock.timers.tick(1000);
+    await settle(run.done);
+
+    assert.equal(run.finished.get('second'), 2000);
+    assert.deepEqual(run.sections().map(section => section.split('\n')[1]), ['I', 'first', 'second']);
+    await run.all;
+  });
+
+  for (const [label, emit, ticks] of [
+    ['fails', async () => { throw new Error('emitter exploded'); }, []],
+    ['times out', () => new Promise(() => {}), [5_500]],
+  ]) {
+    it(`gives a declared shard that ${label} today's notice, flag and order`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+      const outputs = [];
+      for (const independent of [false, true]) {
+        const chain = fakeChain([
+          { name: 'identity', emit: async () => 'I' },
+          { name: 'first', independent, emit },
+          { name: 'second', independent, emit: async () => 'second' },
+        ]);
+        const run = runChain(chain);
+        await settle(() => run.finished.has('identity'));
+        for (const ms of ticks) {
+          t.mock.timers.tick(ms);
+          await settle(() => run.finished.has('first'));
+        }
+        await settle(run.done);
+        assert.ok(run.done(), `independent=${independent}: chain must complete`);
+        outputs.push(run.out.read());
+        await run.all;
+      }
+      // Same visible result as an undeclared shard: the notice in the slot,
+      // the successor not told its predecessor was missing, order intact.
+      assert.equal(outputs[1], outputs[0]);
+      const sections = outputs[1].split(/(?==== ZYLOS STARTUP CONTEXT)/);
+      assert.equal(sections.length, 3);
+      assert.match(sections[1], /^=== ZYLOS STARTUP CONTEXT \[2\/3\] first ===\n=== FIRST UNAVAILABLE ===/);
+      assert.equal(sections[2], '=== ZYLOS STARTUP CONTEXT [3/3] second ===\nsecond\n');
+    });
+  }
+
+  it('counts a declared shard\'s emit budget from its emit start, not from the end of the wait', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+    const chain = fakeChain([
+      { name: 'identity', emit: () => sleep(4_000).then(() => 'I') },
+      { name: 'first', independent: true, emit: () => new Promise(() => {}) },
+    ]);
+    const run = runChain(chain);
+    await settle();
+    t.mock.timers.tick(4_000);
+    await settle(() => run.finished.has('identity'));
+    assert.ok(!run.finished.has('first'));
+
+    t.mock.timers.tick(1_500);
+    await settle(() => run.finished.has('first'));
+    assert.equal(run.finished.get('first'), 5_500);
+    assert.match(run.sections()[1], /first timed out after 5500ms/);
+    await run.all;
+  });
+
+  it('counts an undeclared shard\'s emit budget from its emit start, after the wait', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+    const chain = fakeChain([
+      { name: 'identity', emit: () => sleep(4_000).then(() => 'I') },
+      { name: 'first', emit: () => new Promise(() => {}) },
+    ]);
+    const run = runChain(chain);
+    await settle();
+    t.mock.timers.tick(4_000);
+    await settle(() => run.finished.has('identity'));
+    t.mock.timers.tick(5_499);
+    await settle();
+    assert.ok(!run.finished.has('first'), 'the wait must not count against the emit budget');
+
+    t.mock.timers.tick(1);
+    await settle(() => run.finished.has('first'));
+    assert.equal(run.finished.get('first'), 9_500);
+    assert.match(run.sections()[1], /first timed out after 5500ms/);
+    await run.all;
+  });
+
+  it('keeps the ladder wait for a declared shard whose predecessor never becomes ready', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_700_000_000_000 });
+    const chain = fakeChain([
+      { name: 'identity', emit: async () => 'I' },
+      { name: 'first', independent: true, emit: async () => 'first' },
+    ]);
+    const run = runChain(chain, { names: ['first'] });
+    await settle();
+    assert.ok(!run.done(), 'a computed body must not be written before the predecessor wait ends');
+    t.mock.timers.tick(LINK_MS);
+    await settle(run.done);
+    assert.equal(run.finished.get('first'), LINK_MS);
+    assert.equal(run.out.read(),
+      `=== ZYLOS STARTUP CONTEXT [2/2] first (predecessor "identity" not ready after ${LINK_MS}ms, continued) ===\nfirst\n`);
+    await run.all;
+  });
+});
+
+describe('independent shard declarations', () => {
+  it('marks only declared package and legacy shards independent and keeps a bad value serial', () => {
+    const zylosDir = makeTmpdir();
+    installShardFixture(zylosDir, 'example', [
+      { name: 'pkg-on', order: 10, entry: 'emitter.mjs', independent: true },
+      { name: 'pkg-off', order: 11, entry: 'emitter.mjs' },
+      { name: 'pkg-bad', order: 12, entry: 'emitter.mjs', independent: 'yes' },
+    ]);
+    writeDeclaration(zylosDir, 'legacy-on.json', { name: 'legacy-on', order: 13, emitter: 'skills/example/emitter.mjs', independent: true });
+    writeDeclaration(zylosDir, 'legacy-bad.json', { name: 'legacy-bad', order: 14, emitter: 'skills/example/emitter.mjs', independent: 1 });
+
+    const { chain, warnings } = buildChain({ zylosDir });
+    assert.deepEqual(chain.map(shard => [shard.name, shard.independent === true]), [
+      ...CORE_SHARDS.map(shard => [shard.name, false]),
+      ['pkg-on', true],
+      ['pkg-off', false],
+      ['pkg-bad', false],
+      ['legacy-on', true],
+      ['legacy-bad', false],
+      ['component-hooks', false],
+    ]);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /pkg-bad|session_start_shards\[2\]: independent must be true or false/);
+    assert.match(warnings[1], /legacy-bad\.json: shard "legacy-bad": independent must be true or false/);
+    // An undeclared shard's approval metadata is unchanged (no new key).
+    const off = loadComponentShardDeclarations({ zylosDir }).declarations.find(d => d.name === 'pkg-off');
+    assert.deepEqual(Object.keys(off.hook.shard), ['name', 'order', 'budget']);
+  });
+});
