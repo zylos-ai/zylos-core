@@ -396,6 +396,47 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
 });
 
+test('RPC grants update only the matching field and automatic upgrades require acknowledgement', async t => {
+  const { serve, calls, readSaved, writeDenied } = harness(t);
+  const initial = enabled({ control: { allowActions: [], hostedTargets: ['mapped:room'] } });
+  await serve(request('PUT', '/api/sandbox/components/pages', owner, initial));
+  calls.reload.length = 0;
+  const entry = { source: 'component:pages', reasonCode: 'RPC_NOT_ALLOWED', grantable: false };
+  writeDenied([
+    { ...entry, id: 'notice', action: 'c4.control', target: 'enqueue' },
+    { ...entry, id: 'upgrade', action: 'component.upgrade', target: 'upgrade' },
+    { ...entry, id: 'send', action: 'c4.send', target: 'pages' },
+    { ...entry, id: 'namespace', action: 'c4.db', target: 'unknown' },
+  ]);
+  const listed = await serve(request('GET', '/api/sandbox/denied', owner));
+  assert.deepEqual(listed.body.items.map(({ id, grantable }) => [id, grantable]),
+    [['notice', true], ['upgrade', true], ['send', false], ['namespace', false]]);
+  assert.equal(Object.hasOwn(listed.body.items[0], 'currentHost'), false);
+  const grant = (id, body) => serve(request('POST', `/api/sandbox/denied/${id}/grant`, owner, body));
+  for (const id of ['send', 'namespace']) {
+    const refusal = await grant(id);
+    assert.equal(refusal.status, 403);
+    assert.equal(refusal.body.error.code, 'not_grantable');
+  }
+  for (const input of [null, { acknowledged: false }, { acknowledged: 'true' }]) {
+    const refusal = await grant('upgrade', input);
+    assert.equal(refusal.status, 400);
+    assert.equal(refusal.body.error.code, 'auto_upgrade_ack_required');
+  }
+  assert.deepEqual(readSaved('pages'), initial);
+  assert.deepEqual(calls.reload, []);
+  const notice = await grant('notice');
+  assert.equal(notice.status, 200);
+  assert.deepEqual(notice.body.granted, { id: 'notice', field: 'control.allowActions', value: 'enqueue' });
+  const withNotice = { ...initial, control: { ...initial.control, allowActions: ['enqueue'] } };
+  assert.deepEqual(readSaved('pages'), withNotice);
+  const upgrade = await grant('upgrade', { acknowledged: true });
+  assert.equal(upgrade.status, 200);
+  assert.deepEqual(upgrade.body.granted, { id: 'upgrade', field: 'autoUpgrade', value: true });
+  assert.deepEqual(readSaved('pages'), { ...withNotice, autoUpgrade: true });
+  assert.deepEqual(calls.reload, [{ source: 'component:pages' }, { source: 'component:pages' }]);
+});
+
 test('a hosted notice grant records only the exact source and refuses a stale hosting relationship', async t => {
   let host = 'origin';
   const target = 'mapped:room';

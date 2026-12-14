@@ -293,9 +293,10 @@ export async function startSandboxGateway({
       ['host.sock', makeServer((req, res) => host(run.component, req, res, {
         async admit(grant, action, rejection) {
           track(run, req.socket, grant);
-          const version = await admitOperation(run, req.socket, grant,
-            { action, target: grant.key, reasonCode: 'RPC_NOT_ALLOWED', grantable: false, ...rejection },
-            rejection?.reasonCode);
+          const refused = { action, target: grant.key, reasonCode: 'RPC_NOT_ALLOWED' };
+          const version = await admitOperation(run, req.socket, grant, {
+            ...refused, grantable: deniedGrant(refused)?.source === grant.source, ...rejection,
+          }, rejection?.reasonCode);
           assertCurrent(run, req.socket, grant, version);
         },
         deny(action, code) {
@@ -454,7 +455,7 @@ export async function startSandboxGateway({
       await denied.prune(row => {
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
-        return !result.state.profile?.enabled || (row.grantable && allows(result.state.profile, deniedGrant(row)));
+        return !result.state.profile?.enabled || allows(result.state.profile, deniedGrant(row));
       });
     } catch (error) {
       await Promise.all([...applied.keys()].map(suspend));

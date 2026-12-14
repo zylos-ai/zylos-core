@@ -1103,6 +1103,15 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
       const denial = entries.find(row => row.target === 'GET /api/groups/counts');
       assert.equal(denial?.grantable, true);
       assert.equal(denial.reasonCode, 'API_NOT_ALLOWED');
+      for (const [action, reasonCode, target] of [
+        ['c4.send', 'CROSS_CHANNEL_FORBIDDEN', 'c4.send'],
+        ['c4.control', 'CROSS_CHANNEL_FORBIDDEN', 'c4.control'],
+        ['c4.control', 'CONTROL_ACTION_FORBIDDEN', 'c4.control'],
+        ['c4.send', 'RPC_NOT_ALLOWED', 'test'],
+      ]) {
+        const row = entries.find(item => item.action === action && item.reasonCode === reasonCode && item.target === target);
+        assert.equal(row?.grantable, false, `${action} ${reasonCode}`);
+      }
     });
   } finally {
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -1114,7 +1123,12 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   const rpc = (action, data) => unixHttp(path.join(sockets, 'host.sock'), '/c4/' + action,
     { method: 'POST', chunks: [JSON.stringify(data)] });
   const control = (group, content, extra = {}) => rpc('control', { action: 'enqueue', group, content, ...extra });
-  assert.equal((await control('mapped:own', 'hello')).status, 403);
+  const deniedOwnControl = await control('mapped:own', 'hello');
+  assert.equal(deniedOwnControl.status, 403);
+  assert.equal(JSON.parse(deniedOwnControl.body).code, 'SANDBOX_PERMISSION_DENIED');
+  const deniedOwnSend = await rpc('send', { args: ['test', '--stdin'], content: 'hello' });
+  assert.equal(deniedOwnSend.status, 403);
+  assert.equal(JSON.parse(deniedOwnSend.body).code, 'SANDBOX_PERMISSION_DENIED');
   for (const group of ['mapped:hosted', 'mapped:hosted-other']) {
     const refused = await control(group, 'hello');
     assert.equal(refused.status, 403);
@@ -1136,6 +1150,8 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     ['mapped:hosted', true, 'CROSS_CHANNEL_FORBIDDEN'],
     ['mapped:hosted-other', true, 'CROSS_CHANNEL_FORBIDDEN'],
   ]);
+  assert.equal(before.find(row => row.action === 'c4.control' && row.target === 'enqueue' &&
+    row.reasonCode === 'RPC_NOT_ALLOWED')?.grantable, true);
   await save({ ...profile, control: { allowActions: [], hostedTargets: ['mapped:hosted'] } });
   assert.equal((await reloadSandboxGateway(root, 'component:test')).sources[0].suspended, false);
   const entries = await persisted();
@@ -1176,14 +1192,23 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     dashboardApi: [{ action: 'groups.read', scope: { channel: 'test' } }],
   });
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.ok(!(await persisted()).some(row => row.action === 'c4.control' &&
+    row.target === 'enqueue' && row.reasonCode === 'RPC_NOT_ALLOWED'));
   const foreignReceive = await rpc('receive', { args: ['--channel', 'other', '--content', 'hello'] });
   assert.equal(foreignReceive.status, 403);
   assert.equal(JSON.parse(foreignReceive.body).code, 'CROSS_CHANNEL_FORBIDDEN');
   const foreignSend = await rpc('send', { args: ['other', '--stdin'], content: 'hello' });
   assert.equal(foreignSend.status, 403);
   assert.equal(JSON.parse(foreignSend.body).code, 'CROSS_CHANNEL_FORBIDDEN');
-  assert.equal((await control('mapped:own', '[KEYSTROKE]Enter')).status, 403);
-  assert.equal((await control('mapped:unknown', 'hello')).status, 403);
+  for (const [data, reasonCode] of [
+    [{ action: 'enqueue', group: 'mapped:own', content: '[KEYSTROKE]Enter' }, 'CONTROL_ACTION_FORBIDDEN'],
+    [{ action: 'status', group: 'mapped:own', content: 'hello' }, 'CONTROL_ACTION_FORBIDDEN'],
+    [{ action: 'enqueue', group: 'mapped:unknown', content: 'hello' }, 'CROSS_CHANNEL_FORBIDDEN'],
+  ]) {
+    const refusal = await rpc('control', data);
+    assert.equal(refusal.status, 403, JSON.stringify(data));
+    assert.equal(JSON.parse(refusal.body).code, reasonCode);
+  }
   for (const extra of [{ ackDeadline: 0 }, { ackDeadline: 3601 }, { ackDeadline: 1.5 }, { ackDeadline: '60' },
     { ackDeadline: null }, { noAckSuffix: true, ackDeadline: null }, { noAckSuffix: 'true' }, { noAckSuffix: null }]) {
     const invalid = await control('mapped:own', 'hello', extra);
@@ -1322,8 +1347,23 @@ test('host upgrade requests honor opt-in, component identity, and duplicate admi
   assert.equal(disabled.status, 403);
   assert.equal(JSON.parse(disabled.body).code, 'AUTO_UPGRADE_DISABLED');
   assert.equal(requests, 0);
+  const deniedFile = path.join(root, 'sandbox/denied.json');
+  const entries = async () => {
+    try { return JSON.parse(await readFile(deniedFile, 'utf8')).entries; }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  };
+  const upgradeDenial = rows => rows.find(row => row.action === 'component.upgrade' &&
+    row.reasonCode === 'RPC_NOT_ALLOWED' && row.target === 'upgrade');
+  const deadline = Date.now() + 3000;
+  let denial = upgradeDenial(await entries());
+  while (!denial && Date.now() < deadline) {
+    await delay(25);
+    denial = upgradeDenial(await entries());
+  }
+  assert.equal(denial?.grantable, true);
   await save({ ...profile, autoUpgrade: true });
   assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  assert.equal(upgradeDenial(await entries()), undefined);
   assert.equal((await request({ component: 'other' })).status, 400);
   assert.equal((await request({})).status, 202);
   const duplicate = await request({});

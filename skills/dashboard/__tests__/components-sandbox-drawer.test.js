@@ -19,16 +19,17 @@ registerHooks({
 const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
-function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false } = {}) {
+function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [] } = {}) {
   const document = createDocument();
   const puts = [];
+  const posts = [];
   const dialogs = [];
   const ui = createSandboxUi({
     document, t,
     call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detail } :
-      { ok: true, status: 200, body: { items: [] } }),
+      { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
-    post: async () => ({ ok: true, status: 200, body: {} }),
+    post: async (target, body) => { posts.push({ target, body }); return { ok: true, status: 200, body: {} }; },
     modal({ build }) {
       assert.ok(allowDialogs, 'no dialog expected');
       const content = document.createElement('div'), ok = document.createElement('button');
@@ -45,7 +46,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false } = {
     node.textContent.includes(`wb.cs.sbx.api.${action}`));
   const checkbox = row => allNodes(row).find(node => node.tagName === 'INPUT');
   const text = () => nodes().map(node => node.text).join('\n');
-  return { ui, puts, nodes, apiRow, checkbox, text, dialogs };
+  return { ui, puts, posts, nodes, apiRow, checkbox, text, dialogs, document };
 }
 
 const hostDetail = (overrides = {}) => ({
@@ -56,6 +57,52 @@ const hostDetail = (overrides = {}) => ({
   hostDefaults: [{ action: 'groups.counts' }, { action: 'usage.read' }],
   paths: { root: '/home/owner/zylos', home: '/home/owner' },
   ...overrides,
+});
+
+test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {
+  const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.zh.json', import.meta.url), 'utf8'));
+  const entry = { source: 'component:openmax', reasonCode: 'RPC_NOT_ALLOWED', grantable: true };
+  const { ui, document, dialogs, posts, checkbox } = drawer(hostDetail(), {
+    allowDialogs: true,
+    t: key => messages[key] ?? key,
+    deniedItems: [
+      { ...entry, id: 'notice', action: 'c4.control', target: 'enqueue' },
+      { ...entry, id: 'upgrade', action: 'component.upgrade', target: 'upgrade' },
+      { ...entry, id: 'send', action: 'c4.send', target: 'openmax', grantable: false },
+    ],
+  });
+  await ui.loadDenied();
+  const section = document.createElement('section');
+  ui.renderDenied(section);
+  const row = id => allNodes(section).find(el => el.dataset.denied === id);
+  const review = id => allNodes(row(id)).find(el => el.tagName === 'BUTTON');
+  const grantableReason = messages['wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED.grantable'];
+  const fixedReason = messages['wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED'];
+  assert.ok(row('notice').textContent.includes(grantableReason));
+  assert.ok(row('send').textContent.includes(fixedReason));
+  assert.ok(!row('send').textContent.includes(grantableReason));
+  assert.equal(review('send'), undefined);
+  review('notice').dispatch('click');
+  assert.ok(dialogs.at(-1).content.textContent.includes(messages['wb.cs.sbx.grant.ownControlNote']));
+  assert.equal(dialogs.at(-1).ok.disabled, false);
+  dialogs.at(-1).ok.dispatch('click');
+  await tick();
+  review('upgrade').dispatch('click');
+  const { ok, content } = dialogs.at(-1);
+  assert.ok(content.textContent.includes(messages['wb.cs.sbx.autoUpgrade.risk']));
+  assert.equal(ok.disabled, true);
+  ok.dispatch('click');
+  assert.equal(posts.length, 1);
+  const ack = checkbox(content);
+  ack.checked = true;
+  ack.dispatch('change');
+  assert.equal(ok.disabled, false);
+  ok.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, [
+    { target: '/api/sandbox/denied/notice/grant', body: {} },
+    { target: '/api/sandbox/denied/upgrade/grant', body: { acknowledged: true } },
+  ]);
 });
 
 test('both locales explain every grant and every all-channel scope', () => {

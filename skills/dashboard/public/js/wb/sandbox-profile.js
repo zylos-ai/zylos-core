@@ -290,7 +290,19 @@ export function dashboardApiRoute(target) {
  * network.connect targets are hosts; dashboard.api targets go through the route table above, and the
  * scoped reads are granted for the component's own channel only. A hosted notice is granted for its exact source group.
  */
+export function rpcDeniedGrant(entry) {
+  if (entry?.reasonCode !== 'RPC_NOT_ALLOWED') return null;
+  if (entry.action === 'c4.control' && entry.target === 'enqueue') {
+    return { field: 'control.allowActions', value: 'enqueue' };
+  }
+  if (entry.action === 'component.upgrade' && entry.target === 'upgrade') {
+    return { field: 'autoUpgrade', value: true, sensitive: true };
+  }
+  return null;
+}
+
 export function deniedGrant(entry, name) {
+  if (entry?.reasonCode === 'RPC_NOT_ALLOWED') return rpcDeniedGrant(entry);
   const target = String(entry?.target ?? '').trim();
   if (entry?.action === 'c4.control') {
     return entry.grantable === true && entry.reasonCode === 'CROSS_CHANNEL_FORBIDDEN' && validHostedTarget(entry.target)

@@ -149,12 +149,13 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return text === key ? t('wb.cs.sbx.deniedAction.other', { action }) : text;
   }
 
-  function reasonText({ action, reasonCode }) {
+  function reasonText({ action, reasonCode, grantable }) {
     if (action === 'c4.control' && reasonCode === 'CROSS_CHANNEL_FORBIDDEN') {
       return t('wb.cs.sbx.deniedReason.CROSS_CHANNEL_FORBIDDEN.c4.control');
     }
-    const key = reasonCode === 'PERMISSION_DENIED' && action === 'network.connect'
-      ? 'wb.cs.sbx.deniedReason.PERMISSION_DENIED.network.connect' : `wb.cs.sbx.deniedReason.${reasonCode}`;
+    let key = `wb.cs.sbx.deniedReason.${reasonCode}`;
+    if (reasonCode === 'PERMISSION_DENIED' && action === 'network.connect') key += '.network.connect';
+    if (reasonCode === 'RPC_NOT_ALLOWED' && grantable) key += '.grantable';
     const text = t(key);
     return text === key ? t('wb.cs.sbx.deniedReason.other') : text;
   }
@@ -245,6 +246,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (!entry.grantable || !grant) return;
     const network = grant.field === 'network.allowDomains';
     const hosted = grant.field === 'control.hostedTargets';
+    const ownControl = grant.field === 'control.allowActions';
+    const autoUpgrade = grant.field === 'autoUpgrade';
     if (hosted) {
       const at = epoch;
       const latest = await call('/api/sandbox/denied');
@@ -253,14 +256,18 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         ? latest.body.items?.find(item => item.id === entry.id) ?? { ...entry, currentHost: null }
         : { ...entry, currentHost: null };
     }
-    const channel = grant.value.scope?.channel;
+    const channel = ownControl ? name : grant.value.scope?.channel;
     const scope = channel === '*' ? 'wb.cs.sbx.allChannels'
       : channel ? 'wb.cs.sbx.ownChannel' : 'wb.cs.sbx.grant.instanceScope';
     modal({ titleText: t('wb.cs.sbx.grant.title'), build: parts => {
       const { content, ok, result } = parts;
       ok.textContent = t('wb.cs.sbx.grant.confirm');
-      const action = hosted ? t('wb.cs.sbx.grant.hostedAction')
-        : network ? t('wb.cs.sbx.grant.domain', { value: grant.value }) : t(`wb.cs.sbx.api.${grant.value.action}`);
+      let action;
+      if (hosted) action = t('wb.cs.sbx.grant.hostedAction');
+      else if (ownControl) action = t('wb.cs.sbx.control.enqueue');
+      else if (autoUpgrade) action = t('wb.cs.sbx.field.autoUpgrade');
+      else if (network) action = t('wb.cs.sbx.grant.domain', { value: grant.value });
+      else action = t(`wb.cs.sbx.api.${grant.value.action}`);
       const targetScope = hosted ? grant.value : network ? t('wb.cs.sbx.grant.domainScope', { value: grant.value }) : t(scope);
       const nodes = [
         detailList('wb.cs.sbx.grant', [
@@ -273,12 +280,16 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (hosted) {
         nodes.push(node('p', entry.currentHost ? t('wb.cs.sbx.grant.hostedNote', { host: entry.currentHost })
           : t('wb.cs.sbx.err.hosted_target_unavailable'), 'cs-dlg-lead cs-sbx-hosted-note'));
+      } else if (ownControl) {
+        nodes.push(node('p', t('wb.cs.sbx.grant.ownControlNote'), 'cs-dlg-lead'));
+      } else if (autoUpgrade) {
+        nodes.push(node('p', t('wb.cs.sbx.autoUpgrade.rule'), 'cs-dlg-lead'));
       } else {
         nodes.push(network ? capabilityDetails(null, grant.value) : capabilityDetails(grant.value.action, undefined, channel === '*'));
       }
       let ack = null;
       if (grant.sensitive) {
-        const warn = sensitiveWarning(apiWarning(grant.value.action, name));
+        const warn = sensitiveWarning(autoUpgrade ? t('wb.cs.sbx.autoUpgrade.risk') : apiWarning(grant.value.action, name));
         ack = warn.ack;
         nodes.push(warn.box);
       }
@@ -286,15 +297,20 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       const sync = () => { ok.disabled = (hosted && !entry.currentHost) || (Boolean(ack) && !ack.checked); };
       ack?.addEventListener('change', sync); sync();
       ok.addEventListener('click', async () => {
+        if (ok.disabled) return;
         ok.disabled = true; ok.setAttribute('aria-busy', 'true');
-        const answer = await post(`/api/sandbox/denied/${encoded(entry.id)}/grant`, {});
+        if (ack) ack.disabled = true;
+        const answer = await post(`/api/sandbox/denied/${encoded(entry.id)}/grant`,
+          autoUpgrade ? { acknowledged: ack.checked } : {});
         ok.removeAttribute('aria-busy');
+        if (ack) ack.disabled = false;
         if (answer.ok) { closeDialog(); await Promise.all([loadDenied(), loadStates()]); if (current?.name === componentOf(entry.source)) openComponent(current.name, { keepNotice: true }); return; }
         result.hidden = false; result.className = 'cs-dlg-result cs-error';
         result.replaceChildren(node('span', errorText(answer.body)));
         const failure = reloadFailure(answer.body);
         if (failure && current?.name === componentOf(entry.source)) { current.failure = failure; renderSide(); }
-        ok.disabled = Boolean(failure);
+        sync();
+        if (failure) ok.disabled = true;
         if (failure) loadDenied();
       });
     } });
