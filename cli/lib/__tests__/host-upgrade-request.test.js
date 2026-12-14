@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { requestHostUpgrade } from '../sandbox/host-upgrade-request.js';
 import { previewComponentProfile } from '../sandbox/profile.js';
@@ -213,32 +213,48 @@ test('the host upgrade completes after its request process exits', { timeout: 30
     if (process.env.ZYLOS_COMPONENT !== undefined) process.exit(1);
     writeFileSync(join(process.env.ZYLOS_DIR, 'hook-completed'), '');
   `);
-  const { stdout } = await run(process.execPath, [script], {
+  const trackWorker = `
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { pathToFileURL } from 'node:url';
+
+    // Keep the test's extra pipe open for the lifetime of the detached worker.
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (command, args, options) => spawn(command, args,
+      args?.[0] && pathToFileURL(args[0]).href === ${JSON.stringify(worker)}
+        ? { ...options, stdio: ['ignore', 'ignore', 'ignore', 3] }
+        : options);
+    syncBuiltinESMExports();
+  `;
+  const request = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(trackWorker)}`, script], {
     env: {
       ...process.env,
       ZYLOS_DIR: root,
       ZYLOS_COMPONENT: 'example',
       PATH: root,
     },
+    stdio: ['ignore', 'pipe', 'inherit', 'pipe'],
     timeout: 10000,
   });
-  const receipt = JSON.parse(stdout);
-  assert.equal(receipt.ok, true);
-  assert.equal(receipt.name, 'example');
-  assert.equal(receipt.phase, 'preparing');
-  await fs.writeFile(path.join(root, 'request-exited'), '');
+  const closed = new Promise(resolve => request.once('close', resolve));
+  request.stdio[3].resume();
+  try {
+    // The request can exit while the worker still holds its inherited pipe.
+    const [[code, signal], stdout] = await Promise.all([once(request, 'exit'), text(request.stdout)]);
+    assert.deepEqual([code, signal], [0, null], stdout);
+    const receipt = JSON.parse(stdout);
+    assert.equal(receipt.ok, true);
+    assert.equal(receipt.name, 'example');
+    assert.equal(receipt.phase, 'preparing');
+    await fs.writeFile(path.join(root, 'request-exited'), '');
+  } finally {
+    // `close` includes the extra pipe, so fixture cleanup cannot race the worker.
+    await closed;
+  }
 
-  const deadline = Date.now() + 15000;
-  let version;
-  do {
-    version = JSON.parse(await fs.readFile(registration, 'utf8')).example.version;
-    if (version === '1.1.0') {
-      await fs.access(path.join(root, 'hook-completed'));
-      return;
-    }
-    await delay(50);
-  } while (Date.now() < deadline);
+  const version = JSON.parse(await fs.readFile(registration, 'utf8')).example.version;
   assert.equal(version, '1.1.0');
+  await fs.access(path.join(root, 'hook-completed'));
 });
 
 test('a failed host upgrade restores the installed component', async t => {
