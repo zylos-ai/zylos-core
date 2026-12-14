@@ -60,9 +60,11 @@ const hostDetail = (overrides = {}) => ({
 });
 
 test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {
+  const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.zh.json', import.meta.url), 'utf8'));
   const entry = { source: 'component:openmax', reasonCode: 'RPC_NOT_ALLOWED', grantable: true };
   const { ui, document, dialogs, posts, checkbox } = drawer(hostDetail(), {
     allowDialogs: true,
+    t: key => messages[key] ?? key,
     deniedItems: [
       { ...entry, id: 'notice', action: 'c4.control', target: 'enqueue' },
       { ...entry, id: 'upgrade', action: 'component.upgrade', target: 'upgrade' },
@@ -74,18 +76,20 @@ test('RPC denial review shows the applicable restriction and gates automatic upg
   ui.renderDenied(section);
   const row = id => allNodes(section).find(el => el.dataset.denied === id);
   const review = id => allNodes(row(id)).find(el => el.tagName === 'BUTTON');
-  assert.match(row('notice').textContent, /deniedReason\.RPC_NOT_ALLOWED\.grantable/);
-  assert.ok(row('send').textContent.includes('wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED'));
-  assert.ok(!row('send').textContent.includes('wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED.grantable'));
+  const grantableReason = messages['wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED.grantable'];
+  const fixedReason = messages['wb.cs.sbx.deniedReason.RPC_NOT_ALLOWED'];
+  assert.ok(row('notice').textContent.includes(grantableReason));
+  assert.ok(row('send').textContent.includes(fixedReason));
+  assert.ok(!row('send').textContent.includes(grantableReason));
   assert.equal(review('send'), undefined);
   review('notice').dispatch('click');
-  assert.match(dialogs.at(-1).content.textContent, /grant\.ownControlNote/);
+  assert.ok(dialogs.at(-1).content.textContent.includes(messages['wb.cs.sbx.grant.ownControlNote']));
   assert.equal(dialogs.at(-1).ok.disabled, false);
   dialogs.at(-1).ok.dispatch('click');
   await tick();
   review('upgrade').dispatch('click');
   const { ok, content } = dialogs.at(-1);
-  assert.match(content.textContent, /autoUpgrade\.risk/);
+  assert.ok(content.textContent.includes(messages['wb.cs.sbx.autoUpgrade.risk']));
   assert.equal(ok.disabled, true);
   ok.dispatch('click');
   assert.equal(posts.length, 1);
