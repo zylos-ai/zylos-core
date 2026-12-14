@@ -24,7 +24,10 @@ function batchInput(item) {
 }
 
 function readTitles(output, pending, validateTitle) {
-  const rows = JSON.parse(output);
+  if (typeof output !== 'string') return new Map();
+  const text = output.trim();
+  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+  const rows = JSON.parse(fenced?.[1] ?? text);
   if (!Array.isArray(rows)) return new Map();
   const requested = new Set(pending.map(item => item.id));
   const results = new Map();

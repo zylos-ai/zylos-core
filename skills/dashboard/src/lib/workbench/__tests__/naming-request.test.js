@@ -54,6 +54,14 @@ async function complete(batches) {
 
 const titles = entries => JSON.stringify(entries.map(([id, title]) => ({ id, title })));
 
+test('batch naming accepts a JSON code block without using the retry', async () => {
+  const { batches, calls } = setup(() =>
+    '```json\r\n' + titles([['4', 'First title'], ['5', 'Second title'], ['6', 'Third title']]) + '\r\n```');
+  const results = await complete(batches);
+  assert.deepEqual([results.first, results.second, results.third], ['named', 'named', 'named']);
+  assert.deepEqual(calls, [['4', '5', '6']]);
+});
+
 test('batch input keeps the newest messages within a per-conversation code-point budget', async () => {
   const newest = '🧪'.repeat(1700);
   const { batches } = setup((_attempt, _names, input) => {
@@ -104,7 +112,7 @@ test('a timed-out batch call retries all unresolved titles together once', async
 
 test('batch naming reports a manual title even if the retry returns no result for that group', async () => {
   const { batches, calls, names } = setup((attempt, current) => {
-    if (attempt === 1) return 'invalid JSON';
+    if (attempt === 1) return 'Here are the titles:\n```json\n' + titles([['4', 'First title']]) + '\n```';
     current.set('first', 'Manual title');
     return titles([['5', 'Second title'], ['6', 'Third title']]);
   });
