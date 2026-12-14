@@ -578,12 +578,27 @@ for (const phase of ['upgraded', 'restart_pending', 'failed']) {
       syncRuntimeHooks({ zylosDir }) {
         assert.equal(zylosDir, f.root);
         assert.deepEqual(effects, [phase === 'failed' ? 'restored' : 'committed']);
+        assert.deepEqual(fs.readdirSync(legacyDir).sort(), phase === 'failed'
+          ? ['other.json', 'replaced.json', 'unreplaced.json']
+          : ['other.json', 'unreplaced.json']);
         effects.push('sync');
         if (phase === 'upgraded') throw new Error('fixture sync failure');
         return {};
       },
     });
+    const legacyDir = path.join(f.root, '.zylos', 'shards.d');
+    fs.mkdirSync(legacyDir);
+    for (const [file, shard, owner] of [
+      ['replaced.json', templateNames[0], name],
+      ['other.json', templateNames[0], 'other'],
+      ['unreplaced.json', 'still-legacy', name],
+    ]) {
+      fs.writeFileSync(path.join(legacyDir, file), JSON.stringify({
+        name: shard, order: 65, emitter: `skills/${owner}/upgrade.js`,
+      }));
+    }
     const shards = () => loadComponentShardDeclarations({ zylosDir: f.root }).declarations
+      .filter(declaration => declaration.hook)
       .map(declaration => componentShardHook(declaration, f.root));
     const env = { ZYLOS_SESSION_GROUP: 'origin' };
     const run = t.mock.fn(async () => ({ exitCode: 0, stdout: '{"version":1,"text":"Template"}' }));
@@ -609,7 +624,7 @@ for (const phase of ['upgraded', 'restart_pending', 'failed']) {
       assert.deepEqual(shards().map(declaration => describeComponentHook(declaration).digest), digests);
     } else {
       assert.deepEqual(result.hookApprovals.renewed, templateNames.map(shard => 'session_start:' + shard));
-      assert.deepEqual(result.hookApprovals.needApproval, []);
+      assert.deepEqual(result.hookApprovals.needApproval, ['session_start:still-legacy']);
       assert.match(result.hookApprovals.message, /hook approvals: renewed session_start:market-template-1/);
       assert.notDeepEqual(shards().map(declaration => describeComponentHook(declaration).digest), digests);
     }
