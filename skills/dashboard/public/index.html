@@ -25,7 +25,7 @@
 <script src="__ASSET_ROOT__/vendor/chart.umd.js"></script>
 <script src="__ASSET_ROOT__/js/chartjs-adapter-date-fns.bundle.min.js"></script>
 <script src="__ASSET_ROOT__/js/markdown-it.min.js"></script>
-<script type="module" src="__ASSET_ROOT__/js/app.js"></script>
+<script type="module" src="__ASSET_ROOT__/js/startup.js"></script>
 </head>
 <body>
 <header class="app-header">
@@ -52,6 +52,7 @@
 </header>
 
 <div class="view-stack" id="view-stack">
+<p class="wb-startup-error" role="alert" id="dashboard-startup-error"></p>
 <!-- Agent Fleet — top-level landing view in multi-agent mode -->
 <section class="fleet-view app-view" id="fleet-view" hidden>
   <div class="wb-page">

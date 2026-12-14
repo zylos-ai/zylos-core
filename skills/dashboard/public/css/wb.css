@@ -1975,6 +1975,9 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
 .wb-o-picker select { min-width: 0; max-width: 100%; width: 220px; }
 .wb-o-title { min-width: 0; overflow-wrap: anywhere; }
 
+.wb-startup-error { margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--c-danger-outline); background: var(--wb-panel); color: var(--text); }
+.wb-startup-error:empty { display: none; }
+
 /* Phone navigation. The original header remains the desktop layout and owns all actions. */
 .wb-mobile-topbar, .wb-mobile-tabs, .wb-mobile-scrim, .wb-mobile-sheet { display: none; }
 @media (max-width: 760px) {

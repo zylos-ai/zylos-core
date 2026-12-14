@@ -3534,18 +3534,24 @@ window.addEventListener('beforeunload', () => {
 window.addEventListener('pagehide', () => { closeObserver({ release: true }).catch(() => {}); });
 
 // ─── Init ───
+const startup = document.documentElement.dataset;
+startup.startupStep = 'theme';
 initTheme();
 document.querySelector('#wb-settings-btn')?.addEventListener('click', () => openSettingsModal());
 window.addEventListener('pagehide', () => stopTheme?.());
 // All startup requests share one budget, including language retry delays.
+startup.startupStep = 'prepare';
 const startupDeadline = Date.now() + 6000;
 await Promise.all([
   initI18n(undefined, { deadline: startupDeadline }),
   waitUntilDeadline(refreshObserverStatus({ quiet: true }), startupDeadline),
   REMOTE_AGENT ? waitUntilDeadline(refreshViewedMachineAccess(REMOTE_AGENT), startupDeadline) : null,
 ]);
+startup.startupStep = 'settings';
 initSettingsPage();
+startup.startupStep = 'tabs';
 initTabs();
+startup.startupStep = 'mobile';
 mobileNavigation = mountMobileNavigation({ document, t,
   getView: () => ({ tab: activeTabName(), fleet: state.fleetViewActive, multiAgent: state.multiAgent }),
   onTab: name => {
@@ -3553,6 +3559,7 @@ mobileNavigation = mountMobileNavigation({ document, t,
     document.querySelector(`.tab[data-tab="${name}"]`)?.click();
   },
 });
+startup.startupStep = 'data';
 initFleetMode();
 initLogout();
 initInfoBarButtons();
@@ -3575,6 +3582,7 @@ try {
 await refreshAll();
 startTimers();
 
+startup.startupStep = 'pages';
 componentsPage = createComponentsPage({ root: document.querySelector('#wb-components'), t, markdown: renderMarkdown,
   request: (path, init) => draftFetch(api(agentPath(path)), init),
   sandbox: () => (!state.remoteAgent && !REMOTE_AGENT ? 'local' : remoteIsReadOnly() ? false : 'remote') });

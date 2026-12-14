@@ -440,6 +440,13 @@ that made it. Long names wrap and actions move below the text on narrow screens.
 Verify both languages and themes at 1280 px and 390 px, including action labels,
 focus, and the allowlist field with its list open.
 
+### Dashboard startup
+
+On phones, keep the page hidden until the mobile navigation is ready. If
+startup stops, reveal the page and show a full-width error alert at the top of
+the content. The alert names the step that stopped, uses the Dashboard
+language even before translation packs load, and suggests reloading.
+
 ### Terminal history
 
 The session selector keeps the server's most-recently-updated order. The

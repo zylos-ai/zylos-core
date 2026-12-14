@@ -1,7 +1,7 @@
 import { withRequestTimeout, waitUntilDeadline } from './request-timeout.js';
 import { initWbPack } from './wb/i18n-wb.js';
-const SUPPORTED = ['en', 'zh'];
-const STORAGE_KEY = 'zylos-dashboard-locale';
+import { LOCALE_STORAGE_KEY, resolveLocale } from './locale.js';
+export { resolveLocale };
 const PACK_CACHE_PREFIX = 'zylos-dashboard-i18n-';
 // A key every locale pack contains; rejects proxy/captive-portal JSON that
 // would otherwise silently replace the pack and render raw keys (#208).
@@ -22,13 +22,6 @@ let requestSeq = 0;
 
 export function setAssetRoot(root) { assetRoot = root; }
 export function getLocale() { return currentLocale; }
-
-export function resolveLocale(explicit) {
-  if (SUPPORTED.includes(explicit)) return explicit;
-  let stored; try { stored = localStorage.getItem(STORAGE_KEY); } catch {}
-  if (SUPPORTED.includes(stored)) return stored;
-  return navigator.language?.startsWith('zh') ? 'zh' : 'en';
-}
 
 export function isValidPack(pack) {
   return Boolean(pack) && typeof pack === 'object' && !Array.isArray(pack) &&
@@ -100,7 +93,7 @@ export async function initI18n(locale, { deadline = Infinity } = {}) {
   const targetLocale = resolveLocale(locale);
   const seq = ++requestSeq;
   currentLocale = targetLocale;
-  try { localStorage.setItem(STORAGE_KEY, targetLocale); } catch {}
+  try { localStorage.setItem(LOCALE_STORAGE_KEY, targetLocale); } catch {}
   document.documentElement.lang = targetLocale;
   clearTimeout(healTimer);
   initWbPack.cancel();
