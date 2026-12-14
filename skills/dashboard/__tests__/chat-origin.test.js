@@ -15,7 +15,7 @@ import { ChatAnswerDelivery } from '../src/lib/chat/delivery.js';
 import { ChatAttachments } from '../src/lib/chat/attachments.js';
 
 import { requireChatWrite } from '../src/lib/chat/access.js';
-import { requestConversationName } from '../src/lib/chat/auto-name.js';
+import { createFirstReplyNaming } from '../src/lib/chat/auto-name.js';
 import { ensureOriginConversation, ORIGIN_CONVERSATION_ID } from '../src/lib/chat/origin.js';
 import { createGroupDeletionStorage } from '../src/lib/group-deletion-storage.js';
 
@@ -155,10 +155,77 @@ test('Origin is fixed: it cannot be renamed, deleted, auto-named or used as an o
   for (const target of [{ draftLocalId: 'origin' }, { sessionGroup: 'origin' }]) {
     assert.throws(() => storage.resolveTarget(target), { code: 'group_delete_forbidden' });
   }
+  const naming = createFirstReplyNaming({ c4Reader: f.reader, conversations: f.conversations,
+    sanitizer: { safeSummary: text => text }, resolveRuntime: () => assert.fail('Origin is never auto-named') });
+  naming.sample();
   const reply = f.c4.insertConversation('out', 'dashboard', 'origin', 'first reply');
   assert.equal(reply.session_group, 'origin');
-  const naming = requestConversationName(reply, { env: { ZYLOS_DIR: f.root }, enqueue: () => assert.fail('Origin is never auto-named') });
-  assert.equal(naming, null);
+  naming.sample();
+  naming.close();
+});
+
+test('first-reply naming keeps its startup baseline and cannot name a cleared group twice', async t => {
+  const f = fixture(t);
+  const roots = ['old', 'new', 'manual'].map(localId => {
+    f.store.db.prepare(`INSERT INTO chat_conversations (local_id,namespace,state,created_at,updated_at)
+      VALUES (?,'dashboard','active',0,0)`).run(localId);
+    f.add('in', 'dashboard', localId, 'First user message', `dashboard:${localId}`);
+    return { localId, key: `dashboard:${localId}` };
+  });
+  const reply = item => f.add('out', 'dashboard', item.localId, 'First agent reply', item.key);
+  const [old, fresh, manual] = roots;
+  reply(old);
+  const calls = [];
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const naming = createFirstReplyNaming({ c4Reader: f.reader, conversations: f.conversations,
+    sanitizer: { safeSummary: text => text }, resolveRuntime: group => group,
+    nameConversation: async (group, messages) => {
+      calls.push([group, messages]);
+      if (group === manual.key) await hold;
+      return 'Generated title';
+    },
+  });
+  t.after(naming.close);
+  naming.sample();
+  reply(fresh);
+  reply(manual);
+  naming.sample();
+  f.conversations.rename(manual.localId, 'Manual title');
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(([group]) => group), [fresh.key, manual.key]);
+  assert.equal(f.conversations.get(old.localId).displayName, null);
+  assert.equal(f.conversations.get(fresh.localId).displayName, 'Generated title');
+  assert.equal(f.conversations.get(manual.localId).displayName, 'Manual title');
+  f.store.writeGroupDisplayName(fresh.key, null, 'human', { clear: true });
+  reply(fresh);
+  naming.sample();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal(f.conversations.get(fresh.localId).displayName, null);
+});
+
+test('first-reply naming discards titles returned after the reply deadline', async t => {
+  const f = fixture(t);
+  const key = 'dashboard:late';
+  f.store.db.prepare(`INSERT INTO chat_conversations(local_id,namespace,state,created_at,updated_at)
+    VALUES ('late','dashboard','active',0,0)`).run();
+  f.add('in', 'dashboard', 'late', 'Question', key);
+  let clock = Date.now();
+  const naming = createFirstReplyNaming({ c4Reader: f.reader, conversations: f.conversations,
+    sanitizer: { safeSummary: text => text }, resolveRuntime: () => 'fixture', now: () => clock,
+    nameConversation: async (_runtime, _input, { deadline }) => {
+      clock = deadline;
+      return 'Too late';
+    },
+  });
+  t.after(naming.close);
+  naming.sample();
+  f.add('out', 'dashboard', 'late', 'Answer', key);
+  naming.sample();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.conversations.get('late').displayName, 'unknown');
 });
 
 // In single mode Core records the rows of every conversation and external chat

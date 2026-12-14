@@ -262,21 +262,20 @@ export function mountWorkbench({ document = globalThis.document, window = global
     const flow = nameFlow = { state: 'asking' };
     if (nameButton) nameButton.disabled = true;
     nameRequest = new AbortController();
-    const captured = identity(), signal = nameRequest.signal, single = snapshot?.view === 'single';
+    const captured = identity(), signal = nameRequest.signal;
     const current = () => !stopped && !signal.aborted && captured === identity() && nameFlow === flow;
-    // Ask first: the prompt goes to Origin, or to the only session in single mode, which does the naming.
-    if (!await confirmDialog(document, { title: t('wb.name.auto'), body: t(single ? 'wb.name.confirmSingle' : 'wb.name.confirm'),
+    if (!await confirmDialog(document, { title: t('wb.name.auto'), body: t('wb.name.confirm'),
       ok: t('wb.name.send'), cancel: t('wb.cancel'), danger: false }) || !current()) { endNameFlow(flow); return; }
     flow.state = 'sending';
     nameDialog.hidden = false;
-    renderNameResult(nameDialog, 'sending', { document, t, single });
+    renderNameResult(nameDialog, 'sending', { document, t });
     let value, failure;
     try {
-      value = await sendNamePrompt({ request: (path, options) => fetchJson(fetch, endpoint(path), { ...options, signal }) });
+      value = await sendNamePrompt({ signal, request: (path, options) => fetchJson(fetch, endpoint(path), { ...options, signal }) });
     } catch (error) { failure = error; }
     if (!current()) { endNameFlow(flow); return; }
     flow.state = 'answered';
-    renderNameResult(nameDialog, namePromptResult(value, failure, t, { single }), { document, t, onClose: () => endNameFlow(flow) });
+    renderNameResult(nameDialog, namePromptResult(value, failure, t), { document, t, onClose: () => endNameFlow(flow) });
   };
   nameButton?.addEventListener('click', autoName);
   async function readMissingRows(previous, next, signal) {

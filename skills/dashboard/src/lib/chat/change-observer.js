@@ -19,10 +19,11 @@ export function parseChatSubscription(parameters) {
 
 /** One read-only sampler shared by all currently authorized chat streams. */
 export class ChatChangeObserver {
-  constructor({ c4Reader, history, intervalMs = 500, setTimeout: delay = globalThis.setTimeout,
+  constructor({ c4Reader, history, onSample, intervalMs = 500, setTimeout: delay = globalThis.setTimeout,
     clearTimeout: cancel = globalThis.clearTimeout } = {}) {
     this.reader = c4Reader;
     this.history = history;
+    this.onSample = onSample;
     this.intervalMs = intervalMs;
     this.delay = delay;
     this.cancel = cancel;
@@ -98,6 +99,7 @@ export class ChatChangeObserver {
     if (!this.subscriptions.size && !this.recoveries.size) return;
     let version;
     try { version = this.reader.readVersion(); } catch { version = null; }
+    this.onSample?.(version);
     if (!version || this.version && version.generation !== this.version.generation) {
       for (const record of [...this.subscriptions]) this._detach(record);
       this._recover(version);

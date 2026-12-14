@@ -2,34 +2,40 @@ import { permissionErrorKey } from './write-errors.js';
 import { element } from './plain-text.js';
 import { responseError } from './group-config.js';
 
-/** Ask Origin to name the unnamed groups. Resolves to the Dashboard's answer; HTTP failures carry their body. */
-export function sendNamePrompt({ request }) {
-  return request('/api/groups/naming-prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+export async function sendNamePrompt({ request, signal }) {
+  const path = '/api/groups/naming-prompt';
+  const batch = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (!batch?.ok || !batch.batchId) return batch;
+  const query = path + '?' + new URLSearchParams({ batchId: batch.batchId });
+  for (;;) {
+    signal?.throwIfAborted();
+    const result = await request(query);
+    if (result.status !== 'running') return result;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
 }
 
-/**
- * What the person is told after confirming: sent only when C4 queued the prompt. Otherwise one plain sentence, while
- * the raw answer (error code, message, command output) is kept as `detail` for the technical-detail view only.
- */
-export function namePromptResult(value, error, t = key => key, { single = false } = {}) {
-  // The Dashboard names the session it queued for: null is the only session of single mode.
-  if (value?.ok === true) return { ok: true, text: t(value.sessionGroup === null ? 'wb.name.sentSingle' : 'wb.name.sent') };
+export function namePromptResult(value, error, t = key => key) {
+  if (value?.status === 'completed') {
+    const results = value.results;
+    const named = results.filter(row => row.status === 'named').length;
+    const failed = results.filter(row => row.status === 'failed').length;
+    const skipped = results.length - named - failed;
+    return { ok: true, text: t('wb.name.completed', { named, failed, skipped }) };
+  }
   const body = error ? error.body : value;
-  const lone = body && typeof body === 'object' && 'sessionGroup' in body ? body.sessionGroup === null : single;
   const detail = body ? responseError(body) : error?.message ?? '';
   const code = typeof body?.error === 'string' ? body.error : body?.error?.code;
   const permission = permissionErrorKey(code);
   if (permission) return { ok: false, text: t(permission), detail };
   if (error?.status >= 400 && error.status < 500) return { ok: false, text: t('wb.name.rejected'), detail };
-  if (body?.unknown || (error && !body)) return { ok: false, text: t(lone ? 'wb.name.unknownSingle' : 'wb.name.unknown'), detail };
   return { ok: false, text: t('wb.name.failed'), detail };
 }
 
-/** The answer after confirming: sending, then sent or failed, with a close button. */
-export function renderNameResult(root, state, { document = root.ownerDocument, t = key => key, onClose = () => {}, single = false } = {}) {
+export function renderNameResult(root, state, { document = root.ownerDocument, t = key => key, onClose = () => {} } = {}) {
   root.replaceChildren();
   root.append(element(document, 'h3', t('wb.name.auto')));
-  const message = element(document, 'p', state === 'sending' ? t(single ? 'wb.name.sendingSingle' : 'wb.name.sending') : state.text,
+  const message = element(document, 'p', state === 'sending' ? t('wb.name.sending') : state.text,
     state === 'sending' ? 'wb-name-status' : state.ok ? 'wb-name-status wb-name-sent' : 'wb-name-status wb-name-failed');
   message.setAttribute('role', state !== 'sending' && !state.ok ? 'alert' : 'status');
   root.append(message);

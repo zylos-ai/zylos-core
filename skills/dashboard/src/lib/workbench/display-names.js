@@ -34,6 +34,14 @@ export function createDisplayNames({ store, zylosDir, runC4Db = createCoreCli({ 
   }
   return {
     setName: (key, name, source) => write(key, name, source, false),
+    setNameIfEmpty(key, name) {
+      return store.db.transaction(() => {
+        requireKey(key);
+        const current = store.getGroupDisplayName(key);
+        if (current) return { ...project(key, current), written: false };
+        return { ...write(key, name, 'agent', false), written: true };
+      }).immediate();
+    },
     clearName: (key, source) => write(key, null, source, true),
     getName(key) { requireKey(key); return project(key, store.getGroupDisplayName(key)); },
     listAll: () => new Map(store.listGroupDisplayNames().map(row => [row.session_group, project(row.session_group, row)])),

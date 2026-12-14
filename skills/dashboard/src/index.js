@@ -28,7 +28,8 @@ import { handleChatHistory } from './lib/chat/history-routes.js';
 import { ChatActivity, recordGroupInterrupt, snapshotWorking } from './lib/chat/activity.js';
 import { ChatConversations, isChatLocalIdUsed } from './lib/chat/conversations.js';
 import { ensureOriginConversation, ORIGIN } from './lib/chat/origin.js';
-import { reconcileConversationNames } from './lib/chat/auto-name.js';
+import { createFirstReplyNaming, reconcileConversationNames } from './lib/chat/auto-name.js';
+import { createNamingModel } from './lib/naming-model.js';
 import { ChatSender } from './lib/chat/send.js';
 import { ChatAnswers } from './lib/chat/answers.js';
 import { ChatAnswerDelivery } from './lib/chat/delivery.js';
@@ -98,7 +99,8 @@ import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { createWorkbenchReadWorkers } from './lib/workbench/read-workers.js';
 import { hostSeries } from './lib/workbench/host-series.js';
-import { createNamingRequest } from './lib/workbench/naming-request.js';
+import { createNamingBatches } from './lib/workbench/naming-request.js';
+import { createNamingInput } from './lib/workbench/naming-input.js';
 import { createOriginControl } from './lib/workbench/origin-control.js';
 import { createComponentRoutes } from './lib/components-skills/routes.js';
 import { createSandboxRoutes } from './lib/sandbox/routes.js';
@@ -415,7 +417,6 @@ function recordDashboardInterrupt(record) {
   recordGroupInterrupt(store, record);
 }
 const groupAction = createGroupActions({ zylosDir: config.zylosDir, config, onInterrupt: recordDashboardInterrupt });
-const sendNamingPrompt = createNamingRequest({ zylosDir: config.zylosDir, readMode: () => loadZylosConfig(config.zylosDir).session_mode });
 // Components and skills page: reads Core's records; confirmed upgrades and uninstalls are handed to Origin.
 // Core's package root and SKILL.md parser are loaded on the page's first request, not at startup.
 const componentRoutes = createComponentRoutes({ auth, zylosDir: config.zylosDir,
@@ -1192,12 +1193,6 @@ async function handleApi(req, res, pathname, url, history) {
     return true;
   }
 
-  // Reserved for the POST that sends the naming prompt to Origin: a read is neither a prompt nor a group detail.
-  if (pathname === '/api/groups/naming-prompt') {
-    sendJson(res, 404, { error: 'not_found' });
-    return true;
-  }
-
   if (pathname === '/api/usage/pricing') {
     try { sendJson(res, 200, await workbenchReads.report('usagePricing', { tz: (await scheduleTz()).tz, now: new Date() })); }
     catch (error) { workbenchFailure(res, error); }
@@ -1506,7 +1501,23 @@ export function createServer() {
   const history = new ChatHistory({ c4Reader, conversations, attachments, readSessionMode: readFleetSessionMode });
   // The conversation page's live area reads the same group row as its header, so both agree on whether it works.
   const chatActivity = new ChatActivity({ history, store, working: snapshotWorking(workbench, { origin: ORIGIN }) });
-  const chatObserver = new ChatChangeObserver({ c4Reader, history });
+  const { nameConversation, nameBatch, validateTitle } = createNamingModel({ root: config.zylosDir, sanitizer });
+  const namingBatches = createNamingBatches({
+    listNames: displayNames.listNames, getName: displayNames.getName, setNameIfEmpty: displayNames.setNameIfEmpty,
+    prepareNames: createNamingInput({ root: config.zylosDir, c4Reader, sanitizer }),
+    validateTitle,
+    inferNames: (groups, signal) => nameBatch(defaultRuntime(), groups, { deadline: Date.now() + 300_000, signal }),
+  });
+  const firstReplyNaming = createFirstReplyNaming({ c4Reader, conversations, sanitizer, nameConversation,
+    resolveRuntime: async group => {
+      const { resolveTargetRuntime } = await loadCoreModule('session-state-reader.js');
+      return resolveTargetRuntime(readFleetSessionMode() === 'single' ? null : group);
+    },
+  });
+  const chatObserver = new ChatChangeObserver({ c4Reader, history, onSample: version => {
+    try { firstReplyNaming.sample(version); }
+    catch { console.error('[chat] Could not read committed replies for automatic naming.'); }
+  } });
   timeMethod(chatObserver, '_sample', 'chat.observe');
   const rootDir = publicDir();
   const fleetProxy = new FleetProxy({ config, rootDir, poller: fleetPoller, authGate: auth });
@@ -1742,10 +1753,19 @@ export function createServer() {
       return;
     }
 
-    // Automatic naming hands its prompt to Origin; the answer is whether C4 queued it, not the naming result.
-    if (pathname === '/api/groups/naming-prompt' && req.method === 'POST') {
-      try { sendCommandJson(res, 200, await sendNamingPrompt()); }
-      catch (error) { workbenchFailure(res, error); }
+    if (pathname === '/api/groups/naming-prompt' && ['POST', 'GET', 'HEAD'].includes(req.method)) {
+      if (req.method === 'POST') {
+        sendJson(res, 202, namingBatches.start());
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      const id = url.searchParams.get('batchId');
+      if (!id || url.searchParams.getAll('batchId').length !== 1) {
+        sendJson(res, 400, { error: 'invalid_batch_id' });
+        return;
+      }
+      const batch = namingBatches.get(id);
+      sendJson(res, batch ? 200 : 404, batch ?? { error: 'batch_not_found' });
       return;
     }
 
@@ -1893,8 +1913,11 @@ export function createServer() {
     clearInterval(attachmentTimer);
     return attachmentClose ??= attachments.close();
   };
+  let namingClose;
+  server.closeNaming = () => namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
   server.on('close', () => {
     clearInterval(namingTimer);
+    void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {
       console.error('[chat] Attachment cleanup did not close cleanly.');
@@ -2028,6 +2051,7 @@ if (isMain && process.argv.includes('--smoke')) {
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
+    const pendingNaming = server.closeNaming();
     pm2Collector.stop();
     systemCollector.stop();
     for (const { instance } of usageCollectors) instance.stop();
@@ -2061,6 +2085,7 @@ if (isMain && process.argv.includes('--smoke')) {
     }
     await coreLogImporter.stop();
     await server.closeAttachments();
+    await pendingNaming;
     eventLoopMonitor.stop();
     c4Reader.close();
     store.close();

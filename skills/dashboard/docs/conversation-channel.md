@@ -42,14 +42,14 @@ it and the first reply takes a little longer.
 
 ## Automatic naming
 
-The agent-side naming flow is in
-[automatic conversation naming](../SKILL.md#automatic-conversation-naming).
-Dashboard itself writes `unknown` for failed or expired naming controls while the
-name remains empty, checking about every 30 seconds with a read-only name check
-before any write transaction. Later replies never repeat the first-reply naming
-decision. Name changes update open lists and details. Naming-path exceptions are
-logged without failing the already stored reply; the name stays empty and can be
-set manually.
+The long-lived Dashboard service records a C4 high-water mark on startup and
+observes committed first replies after that mark. It invokes the conversation's
+runtime with the first user message and the first eligible reply. Model results
+must arrive within five minutes of the reply. A failed call writes `unknown`
+while the name is empty. Dashboard keeps the first-reply decision in process
+memory through that window. A restart leaves previous unfinished work for the
+Settings batch. Legacy controls already queued in C4 retain their existing
+command and deadline handling.
 
 ## Delivery and question registration
 

@@ -121,29 +121,17 @@ The command queues the brief as an internal message from the current session
 group, sets the display name as an Agent, and prints the new Dashboard
 conversation ID. The owner can rename it. If naming fails after the brief
 is queued, the command still prints the ID, exits with an error, and shows
-the `group-name.js set` command to recover the name. Use `group-name.js`
-for Agent-started conversations and `conversation-name.js` for Dashboard's
-automatic naming requests.
+the `group-name.js set` command to recover the name.
 
 ### Automatic conversation naming
 
-The new-conversation button creates an unnamed draft immediately. On the first
-Agent reply, an unnamed Dashboard conversation receives one control instruction
-in its own group, with a five-minute acknowledgement deadline. This instruction
-stays outside conversation history. Follow it by choosing a contextual name of
-at most 20 characters in the conversation's language, then run:
+Dashboard names an unnamed conversation in the background after its first
+reply. The service invokes the conversation's runtime and writes the title
+while the name is empty. Settings can also name up to 20 recently active
+unnamed groups and report the batch's results.
 
-```bash
-node ~/zylos/.claude/skills/dashboard/scripts/conversation-name.js '<session-group>' '<name>' --json
-```
-
-The command uses the existing 1–40 character rename validation and writes only
-while the name is empty. `NAME_WRITTEN` exits 0; `NAME_ALREADY_SET` exits 2 and
-preserves the existing name; invalid input or an unavailable conversation exits
-1. If naming is impossible, write `unknown` with the same command. Finish without
-replying in the conversation. Server-side handling of failed or expired naming
-controls is in
-[docs/conversation-channel.md](docs/conversation-channel.md#automatic-naming).
+The local `conversation-name.js` command remains available for naming controls
+queued before this change.
 
 ### Available structured components
 

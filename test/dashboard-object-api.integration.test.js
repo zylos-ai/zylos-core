@@ -638,13 +638,20 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     assert.equal(restart.completion, 'done');
     for (const range of ['24h', '7d', '30d']) await request(`/api/usage/series?range=${range}`);
     await request('/api/groups/telegram%3Aworking/deletion-preview', { identity: 'cookie' });
-    for (const [route, method, body] of writes) await request(route, { method, body, identity: 'cookie' });
-    // Both configured modes address Origin; only pre-migration instances keep an empty target.
-    const naming = records.filter(item => item.route === '/api/groups/naming-prompt' && item.mode === next).at(-1);
-    assert.deepEqual(naming.body, { ok: true, controlId: 7, sessionGroup: 'origin' });
-    const enqueue = cliCalls.filter(call => call[1]?.endsWith('/c4-control.js')).at(-1);
-    assert.equal(enqueue.includes('--group'), true);
-    assert.equal(enqueue[enqueue.indexOf('--group') + 1], 'origin');
+    const namingPath = '/api/groups/naming-prompt';
+    const controlsBefore = () => cliCalls.filter(call => call[1]?.endsWith('/c4-control.js')).length;
+    for (const [route, method, body] of writes) {
+      if (route !== namingPath) await request(route, { method, body, identity: 'cookie' });
+    }
+    const controls = controlsBefore();
+    const naming = await request(namingPath, { method: 'POST', identity: 'cookie', expected: 202 });
+    assert.equal(naming.ok, true);
+    const query = namingPath + '?' + new URLSearchParams({ batchId: naming.batchId });
+    const batch = await request(query, { identity: 'cookie' });
+    assert.equal(batch.batchId, naming.batchId);
+    assert.ok(['running', 'completed', 'failed'].includes(batch.status));
+    await request(query, { expected: 403 });
+    assert.equal(controlsBefore(), controls, 'naming does not enqueue an Origin control');
     const summary = await request('/api/usage/summary');
     const groups = await Promise.all(['origin', 'telegram:working', 'telegram:child'].map(group => request(`/api/groups/${encodeURIComponent(group)}/usage`)));
     assert.equal(groups.reduce((sum, group) => sum + group.today.tokens, 0), summary.today.tokens);

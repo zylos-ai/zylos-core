@@ -41,7 +41,7 @@ test('dream runtime adapters select their default model and medium effort with a
     if (id === 'agy') options.env = { GEMINI_API_KEY: 'fixture-key' };
     const { model: dreamModel, effort } = dreamSettings({}, runtime);
     options.model = dreamModel; options.effort = effort;
-    const prepared = runtime.dream.prepare(options);
+    const prepared = await runtime.dream.prepare(options);
     if (id !== 'agy') assert.equal(prepared.stdin, input);
     for (const arg of expected) assert.ok(prepared.args.includes(arg), id);
     switch (id) {
@@ -50,13 +50,13 @@ test('dream runtime adapters select their default model and medium effort with a
         assert.ok(prepared.args.includes('--strict-mcp-config'));
         assert.equal(prepared.args[prepared.args.indexOf('--tools') + 1], '');
         assert.ok(prepared.args.includes('--mcp-config'));
-        const extraction = runtime.dream.prepare({ ...options, tools: false, schema: DREAM_RESULT_SCHEMAS.stage1 });
+        const extraction = await runtime.dream.prepare({ ...options, tools: false, schema: DREAM_RESULT_SCHEMAS.stage1 });
         assert.ok(!extraction.args.includes('--mcp-config'));
         for (const [call, stage] of [[extraction, 'stage1'], [prepared, 'stage2']]) {
           assert.equal(call.args[call.args.indexOf('--output-format') + 1], 'json');
           assert.deepEqual(JSON.parse(call.args[call.args.indexOf('--json-schema') + 1]), DREAM_RESULT_SCHEMAS[stage]);
         }
-        const withoutSchema = runtime.dream.prepare({ ...options, schema: undefined });
+        const withoutSchema = await runtime.dream.prepare({ ...options, schema: undefined });
         assert.ok(!withoutSchema.args.includes('--json-schema'));
         assert.equal(withoutSchema.args[withoutSchema.args.indexOf('--output-format') + 1], 'json');
         break;
@@ -102,7 +102,7 @@ test('dream runtime adapters select their default model and medium effort with a
         assert.deepEqual(settings(prepared).permissions, { allow: ['mcp(dream/*)'] });
         assert.equal(settings(prepared).userDataCollectionForceDisabled, undefined);
         assert.equal(settings(prepared).modelProvider, 'gemini');
-        const extraction = runtime.dream.prepare({ ...options, tools: false });
+        const extraction = await runtime.dream.prepare({ ...options, tools: false });
         assert.equal(settings(extraction).permissions, undefined);
         assert.deepEqual(JSON.parse(fs.readFileSync(config.mcp, 'utf8')), { mcpServers: {} });
         assert.ok(prepared.args.includes('--json-schema'));

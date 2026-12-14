@@ -26,7 +26,7 @@ const MEMORY_SHARE = 0.81;
 export async function startPage(sandbox, { timezoneSettings } = {}) {
   const actions = [], unserved = new Set(), reads = new Map();
   // Automatic naming's answer, or a promise of it to hold the reply; a case sets it before confirming.
-  const naming = { answer: { ok: true, controlId: 41, sessionGroup: 'origin' } };
+  const naming = { answer: { ok: true, batchId: 'batch-41' } };
   let offlineHold = null;
   const now = Date.now();
   const server = http.createServer(async (req, res) => {
@@ -45,7 +45,10 @@ export async function startPage(sandbox, { timezoneSettings } = {}) {
       }
       if (url.pathname === '/api/groups/naming-prompt' && req.method === 'POST') {
         actions.push({ action: 'naming-prompt', body: null });
-        sendCommandJson(res, 200, await naming.answer); return;
+        sendCommandJson(res, 202, await naming.answer); return;
+      }
+      if (url.pathname === '/api/groups/naming-prompt' && req.method === 'GET') {
+        sendJson(res, 200, { batchId: url.searchParams.get('batchId'), status: 'completed', results: [] }); return;
       }
       if (url.pathname === '/api/stream') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(); return; }
       if (url.pathname.startsWith('/api/')) {
@@ -442,7 +445,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
       const before = sent();
       await button.click();
       await question.waitFor();
-      assert.match(await question.textContent(), /发给 Origin/);
+      assert.match(await question.textContent(), /最多 20 个/);
       await fits(question, 'question');
       await shot('auto-name-confirm');
       await question.locator('.wb-modal-acts button').first().click();
@@ -454,15 +457,15 @@ export async function runWorkbenchBrowser(t, sandbox) {
       let reply; naming.answer = new Promise(resolve => { reply = resolve; });
       await button.click();
       await question.locator('.wb-modal-acts button').last().click();
-      await result.locator('[role="status"]', { hasText: '正在发送给 Origin' }).waitFor();
+      await result.locator('[role="status"]', { hasText: '正在给会话组起名' }).waitFor();
       assert.equal(await button.isDisabled(), true, `${width}: the button is off while sending`);
       await button.click({ force: true });
       await page.keyboard.press('Escape');
       await page.waitForTimeout(300);
       assert.equal(await question.count(), 0, `${width}: a click while sending asks nothing`);
       assert.equal(await result.isVisible(), true, `${width}: Esc while sending keeps the dialog`);
-      reply({ ok: true, controlId: 41, sessionGroup: 'origin' });
-      await result.locator('[role="status"]', { hasText: '已发送给 Origin' }).waitFor();
+      reply({ ok: true, batchId: 'batch-41' });
+      await result.locator('[role="status"]', { hasText: '已起名 0 个' }).waitFor();
       assert.equal(sent(), before + 1, `${width}: confirming sends one request`);
       assert.equal(await button.isDisabled(), true, `${width}: the button stays off while the answer is shown`);
       await fits(result, 'sent');
@@ -471,13 +474,13 @@ export async function runWorkbenchBrowser(t, sandbox) {
       await result.waitFor({ state: 'hidden' });
       assert.equal(await button.isDisabled(), false, `${width}: closing the answer gives the button back`);
 
-      naming.answer = { ok: false, sessionGroup: 'origin', error: { code: 'CONTROL_TARGET_REQUIRED', message: 'C4 did not queue the naming prompt' } };
+      naming.answer = { ok: false, error: { code: 'BATCH_UNAVAILABLE', message: 'Batch unavailable' } };
       await button.click();
       await question.locator('.wb-modal-acts button').last().click();
       const failure = result.locator('[role="alert"]');
       await failure.waitFor();
-      assert.equal(await failure.textContent(), '没有发出去，可以稍后再试。');
-      assert.doesNotMatch(await result.innerText(), /已发送|CONTROL_TARGET_REQUIRED/);
+      assert.equal(await failure.textContent(), '未能获取起名结果。');
+      assert.doesNotMatch(await result.innerText(), /已起名|BATCH_UNAVAILABLE/);
       assert.equal(sent(), before + 2);
       await fits(result, 'failed');
       await shot('auto-name-failed');
@@ -487,23 +490,14 @@ export async function runWorkbenchBrowser(t, sandbox) {
       await context.close();
     }
   });
-
-  // Automatic naming that did not go out, or may not have: the dialog says one plain sentence in the page's language,
-  // naming Origin or, in single mode, the only session. The Dashboard's answer (error code and English message) is
-  // folded under technical detail and is not on screen while technical detail is off.
-  await step('automatic naming failures: one plain sentence per language and mode, raw answer only in technical detail', async () => {
+  await step('automatic naming failures show technical detail on demand', async () => {
     const words = Object.fromEntries(['zh', 'en'].map(language =>
       [language, JSON.parse(fs.readFileSync(path.join(publicDir, 'i18n', `wb.${language}.json`), 'utf8'))]));
-    // The Dashboard's answers: an error code and a fixed English sentence (the child's own output stays in its log).
-    const refused = { code: 'CONTROL_TARGET_REQUIRED', message: 'C4 did not queue the naming prompt' };
-    const broken = { code: 'RESULT_UNKNOWN', message: 'Send command failed (exit 1)' };
+    const failed = { code: 'BATCH_UNAVAILABLE', message: 'Batch unavailable' };
     const outcomes = [
-      ['failed-multi', { ok: false, sessionGroup: 'origin', error: refused }, 'wb.name.failed', 'CONTROL_TARGET_REQUIRED · C4 did not queue the naming prompt'],
-      ['failed-single', { ok: false, sessionGroup: null, error: refused }, 'wb.name.failed', 'CONTROL_TARGET_REQUIRED · C4 did not queue the naming prompt'],
-      ['unknown-multi', { ok: false, unknown: true, sessionGroup: 'origin', error: broken }, 'wb.name.unknown', 'RESULT_UNKNOWN · Send command failed (exit 1)'],
-      ['unknown-single', { ok: false, unknown: true, sessionGroup: null, error: broken }, 'wb.name.unknownSingle', 'RESULT_UNKNOWN · Send command failed (exit 1)'],
+      ['failed', { ok: false, error: failed }, 'wb.name.failed', 'BATCH_UNAVAILABLE · Batch unavailable'],
     ];
-    const raw = /CONTROL_TARGET_REQUIRED|RESULT_UNKNOWN|C4 did not queue|Send command/;
+    const raw = /BATCH_UNAVAILABLE|Batch unavailable/;
     for (const language of ['zh', 'en']) {
       for (const [width, height] of [[1280, 800], [390, 844]]) {
         const { page, context, errors, shot } = await open(width, height, '/', {}, language);
@@ -535,7 +529,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
           assert.equal(await detail.evaluate(node => node.open), false, `${label}: folded at first`);
           await detail.locator('summary').click();
           assert.equal(await detail.locator('pre').innerText(), original, `${label}: technical detail shows the Dashboard's code and message`);
-          if (width === 390 && name.endsWith('-multi')) await shot(`auto-name-${name.split('-')[0]}-technical-${language}`);
+          if (width === 390) await shot(`auto-name-${name}-technical-${language}`);
           await page.locator('#wb-tech-btn').evaluate(node => node.click());
           await detail.waitFor({ state: 'hidden' });
           await page.keyboard.press('Escape');

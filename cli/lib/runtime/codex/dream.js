@@ -1,24 +1,22 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { UNSUPPORTED } from '../contract.js';
 import { runtimeExecutable } from '../session-command.js';
+import { runModel } from '../run-model.js';
 
 const DREAM_DISABLED_FEATURE_ARGS = [
   '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'hooks',
   '--disable', 'apps', '--disable', 'multi_agent', '--disable', 'plugins',
 ];
 
-function listMcpServerNames(env, cwd) {
+async function listMcpServerNames(env, cwd, signal) {
   let output;
   try {
-    output = execFileSync(runtimeExecutable('codex', env), [...DREAM_DISABLED_FEATURE_ARGS, 'mcp', 'list', '--json'], {
-      cwd, env, encoding: 'utf8', timeout: 20_000, maxBuffer: 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    output = await runModel(runtimeExecutable('codex', env),
+      { args: [...DREAM_DISABLED_FEATURE_ARGS, 'mcp', 'list', '--json'], env },
+      { cwd, timeout: 20_000, signal, outputLimit: 1024 * 1024, label: 'Codex MCP list' });
   } catch (error) {
-    const reason = error.code ?? error.signal ?? `exit status ${error.status}`;
-    throw new Error(`Codex MCP list query failed (${reason})`);
+    throw new Error('Codex MCP list query failed', { cause: error });
   }
 
   let servers;
@@ -44,8 +42,8 @@ export const dream = Object.freeze({
   inspectToolAccess: UNSUPPORTED,
   defaultModel: 'gpt-6.1-terra',
   defaultEffort: 'medium',
-  prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort }) {
-    const serverNames = listMcpServerNames(env, cwd);
+  async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal }) {
+    const serverNames = await listMcpServerNames(env, cwd, signal);
     const answer = path.join(cwd, 'answer.json');
     const args = ['-a', 'never', 'exec', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
       '--sandbox', 'read-only', '--ignore-rules', '--skip-git-repo-check',

@@ -45,11 +45,16 @@ export const RUNTIME_CONTRACT = Object.freeze({
     validateOverride: 'optional',
   }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({
+    // Preparation may be asynchronous and receives the invocation's abort signal.
     prepare: 'required',
     decodeOutput: 'optional',
     // Inspect invocation-local evidence. allMemoryToolsDenied requires a confirmed
     // memory-tool denial and evidence that no memory tool was allowed or reached its server.
     inspectToolAccess: 'optional',
+    defaultModel: 'required',
+    defaultEffort: 'optional',
+  }) }),
+  naming: Object.freeze({ required: true, members: Object.freeze({
     defaultModel: 'required',
     defaultEffort: 'optional',
   }) }),
