@@ -444,8 +444,10 @@ focus, and the allowlist field with its list open.
 
 On phones, keep the page hidden until the mobile navigation is ready. If
 startup stops, reveal the page and show a full-width error alert at the top of
-the content. The alert names the step that stopped, uses the Dashboard
-language even before translation packs load, and suggests reloading.
+the content. The alert names the step that stopped and includes a Reload
+button that reloads the page when activated. Both use the Dashboard language
+even before translation packs load. The button uses the regular desktop
+and mobile control heights.
 
 ### Terminal history
 

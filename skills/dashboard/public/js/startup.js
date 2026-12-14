@@ -3,7 +3,8 @@ import { resolveLocale } from './locale.js';
 // Startup messages must still work before either translation pack has loaded.
 const startupCopy = {
   en: {
-    message: step => `Dashboard couldn’t finish opening. It stopped while ${step}. Try reloading the page.`,
+    message: step => `Dashboard couldn’t finish opening while ${step}.`,
+    reload: 'Reload',
     load: 'loading the Dashboard',
     theme: 'setting up the appearance',
     prepare: 'loading the language and machine status',
@@ -14,7 +15,8 @@ const startupCopy = {
     pages: 'opening the Dashboard pages',
   },
   zh: {
-    message: step => `控制台未能打开。启动在${step}时中断，请尝试刷新页面。`,
+    message: step => `控制台启动在${step}时中断。`,
+    reload: '重新加载',
     load: '加载控制台',
     theme: '设置页面外观',
     prepare: '加载语言和机器状态',
@@ -36,7 +38,11 @@ try {
   const copy = startupCopy[locale];
   const alert = document.getElementById('dashboard-startup-error');
   alert.lang = locale;
-  alert.textContent = copy.message(copy[root.dataset.startupStep] ?? copy.load);
+  const reload = alert.querySelector('button');
+  reload.textContent = copy.reload;
+  reload.addEventListener('click', () => location.reload());
+  alert.hidden = false;
+  alert.querySelector('[role="alert"]').textContent = copy.message(copy[root.dataset.startupStep] ?? copy.load);
   console.error('Dashboard startup failed', root.dataset.startupStep ?? 'load', error);
 } finally {
   delete root.dataset.startupStep;

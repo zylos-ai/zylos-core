@@ -1975,12 +1975,12 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
 .wb-o-picker select { min-width: 0; max-width: 100%; width: 220px; }
 .wb-o-title { min-width: 0; overflow-wrap: anywhere; }
 
-.wb-startup-error { margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--c-danger-outline); background: var(--wb-panel); color: var(--text); }
-.wb-startup-error:empty { display: none; }
+.wb-startup-error:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid var(--c-danger-outline); background: var(--wb-panel); color: var(--text); }
 
 /* Phone navigation. The original header remains the desktop layout and owns all actions. */
 .wb-mobile-topbar, .wb-mobile-tabs, .wb-mobile-scrim, .wb-mobile-sheet { display: none; }
 @media (max-width: 760px) {
+  .wb-startup-error { --wb-h: var(--wb-control-touch); }
   /* Keep the desktop shell hidden until mobile navigation and the address tab are ready. */
   html:not(.wb-mobile-ready) :is(.app-header, .view-stack) { visibility: hidden; }
   html.wb-mobile-ready { --wb-header-h: calc(52px + env(safe-area-inset-top)); }
