@@ -130,9 +130,6 @@ reply. The service invokes the conversation's runtime and writes the title
 while the name is empty. Settings can also name up to 20 recently active
 unnamed groups and report the batch's results.
 
-The local `conversation-name.js` command remains available for naming controls
-queued before this change.
-
 ### Available structured components
 
 Prefer a supported component whenever one fits the content; use plain Markdown

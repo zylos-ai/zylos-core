@@ -48,8 +48,7 @@ runtime with the first user message and the first eligible reply. Model results
 must arrive within five minutes of the reply. A failed call writes `unknown`
 while the name is empty. Dashboard keeps the first-reply decision in process
 memory through that window. A restart leaves previous unfinished work for the
-Settings batch. Legacy controls already queued in C4 retain their existing
-command and deadline handling.
+Settings batch.
 
 ## Delivery and question registration
 

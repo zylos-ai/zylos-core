@@ -20,11 +20,11 @@ export function modelTitle(value, sanitizer) {
   return name;
 }
 
-export function createNamingModel({ root, sanitizer }) {
+export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }) {
   async function invoke(runtimeId, instructions, data, { deadline, signal }) {
     const [{ getRuntime }, { launchEnvironment }, { runModel }] = await Promise.all([
-      loadCoreModule('runtime/index.js'), loadCoreModule('runtime/session-command.js'),
-      loadCoreModule('runtime/run-model.js'),
+      loadCore('runtime/index.js'), loadCore('runtime/session-command.js'),
+      loadCore('runtime/run-model.js'),
     ]);
     const runtime = await getRuntime(runtimeId);
     const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });

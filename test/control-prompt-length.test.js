@@ -7,7 +7,6 @@ import * as syncPrompts from '../skills/zylos-memory/scripts/sync-prompts.js';
 import * as reclaimPrompts from '../skills/activity-monitor/scripts/reclaim-prompts.js';
 import * as originPrompts from '../skills/activity-monitor/scripts/origin-prompts.js';
 import { migrationPrompt, startupPrompt } from '../skills/activity-monitor/scripts/session-start-prompt.js';
-import { namingInstruction } from '../skills/dashboard/src/lib/chat/auto-name.js';
 
 // Claude Code folds a single input into pasted material when it is longer than
 // PASTE_CHAR_THRESHOLD (String length) or has more than two line breaks; the model then reads it
@@ -18,7 +17,6 @@ import { namingInstruction } from '../skills/dashboard/src/lib/chat/auto-name.js
 // c4-control.js and the control id.
 const MAX_LINE_BREAKS = 2;
 const LONG_INSTALL = `/Users/${'u'.repeat(32)}/zylos`;
-const LONG_GROUP = `telegram:${'g'.repeat(119)}`; // the 128-character session group limit
 const delivered = (content, suffix) => `Meanwhile, ${content}${suffix}`;
 
 function longestAckSuffix(t) {
@@ -42,7 +40,6 @@ async function controls() {
     ['startup prompt with handoff', startupPrompt(true)],
     ['startup prompt without handoff', startupPrompt(false)],
     ['migration prompt', migrationPrompt],
-    ['conversation naming', namingInstruction(LONG_GROUP, LONG_INSTALL)],
   ];
 }
 
@@ -50,7 +47,7 @@ test('every control prompt is typed as an ordinary input: within the paste lengt
   const suffix = longestAckSuffix(t);
   const list = await controls();
   for (const name of ['PRE_RECLAIM_CHECK_PROMPT', 'REFERENCE_REORG_PROMPT',
-    'UPGRADE_RESTART_CHECK_PROMPT', 'ROTATION_PROMPT', 'IDENTITY_ROTATION_PROMPT', 'conversation naming']) {
+    'UPGRADE_RESTART_CHECK_PROMPT', 'ROTATION_PROMPT', 'IDENTITY_ROTATION_PROMPT']) {
     assert.ok(list.some(([key]) => key === name), `${name} is measured`);
   }
   const over = [];

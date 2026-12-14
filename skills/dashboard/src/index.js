@@ -28,7 +28,7 @@ import { handleChatHistory } from './lib/chat/history-routes.js';
 import { ChatActivity, recordGroupInterrupt, snapshotWorking } from './lib/chat/activity.js';
 import { ChatConversations, isChatLocalIdUsed } from './lib/chat/conversations.js';
 import { ensureOriginConversation, ORIGIN } from './lib/chat/origin.js';
-import { createFirstReplyNaming, reconcileConversationNames } from './lib/chat/auto-name.js';
+import { createFirstReplyNaming } from './lib/chat/auto-name.js';
 import { createNamingModel } from './lib/naming-model.js';
 import { ChatSender } from './lib/chat/send.js';
 import { ChatAnswers } from './lib/chat/answers.js';
@@ -1514,10 +1514,7 @@ export function createServer() {
       return resolveTargetRuntime(readFleetSessionMode() === 'single' ? null : group);
     },
   });
-  const chatObserver = new ChatChangeObserver({ c4Reader, history, onSample: version => {
-    try { firstReplyNaming.sample(version); }
-    catch { console.error('[chat] Could not read committed replies for automatic naming.'); }
-  } });
+  const chatObserver = new ChatChangeObserver({ c4Reader, history });
   timeMethod(chatObserver, '_sample', 'chat.observe');
   const rootDir = publicDir();
   const fleetProxy = new FleetProxy({ config, rootDir, poller: fleetPoller, authGate: auth });
@@ -1871,11 +1868,13 @@ export function createServer() {
   collect();
   const attachmentTimer = setInterval(() => eventLoopMonitor.runTask('attachments.gc', collect), 5 * 60 * 1000);
   attachmentTimer.unref();
-  const reconcileNames = () => {
-    try { reconcileConversationNames({ store, c4Reader }); }
-    catch { console.error('[chat] Conversation naming reconciliation remains pending.'); }
+  const sampleNaming = () => {
+    try { firstReplyNaming.sample(); }
+    catch { console.error('[chat] Could not read committed replies for automatic naming.'); }
   };
-  reconcileNames();
+  sampleNaming();
+  const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', sampleNaming), 500);
+  namingTimer.unref();
   const watchFleetChat = () => chatObserver.subscribe({ tab: 'mine' }, {
     validate: () => true,
     send: event => {
@@ -1906,17 +1905,17 @@ export function createServer() {
     main: serveRequest, root: config.zylosDir,
     log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
   });
-  const namingTimer = setInterval(() => eventLoopMonitor.runTask('conversation.naming', reconcileNames), 30000);
-  namingTimer.unref();
   let attachmentClose = null;
   server.closeAttachments = () => {
     clearInterval(attachmentTimer);
     return attachmentClose ??= attachments.close();
   };
   let namingClose;
-  server.closeNaming = () => namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
-  server.on('close', () => {
+  server.closeNaming = () => {
     clearInterval(namingTimer);
+    return namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
+  };
+  server.on('close', () => {
     void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {

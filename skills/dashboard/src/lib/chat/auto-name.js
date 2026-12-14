@@ -1,29 +1,8 @@
 import { dashboardConversationId, dashboardConversationIdSql } from '../../../../comm-bridge/scripts/dashboard-endpoint.js';
-import os from 'node:os';
-import path from 'node:path';
-import fs from 'node:fs';
-import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
 import { parseC4Content } from '../../../../comm-bridge/scripts/c4-content-schema.js';
 import { projectC4Content } from '../../../../comm-bridge/scripts/c4-content-projection.js';
-import { Store } from '../store.js';
-import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../schema.js';
-import { ChatConversations } from './conversations.js';
 
-// Legacy controls already in C4 can finish via the compatibility command.
-export const AUTO_NAME_PREFIX = '[Dashboard conversation naming]';
-export const AUTO_NAME_DEADLINE_SECONDS = 300;
-const root = env => env.ZYLOS_DIR || path.join(env.HOME || os.homedir(), 'zylos');
-
-export function withNamingStore(env, use) {
-  const zylosDir = root(env);
-  const file = path.join(zylosDir, 'components/dashboard/dashboard.db');
-  const check = new Database(file, { readonly: true, fileMustExist: true });
-  try {
-    if (inspectDatabase(check).currentVersion !== TARGET_SCHEMA_VERSION) throw new Error('Dashboard requires an upgrade.');
-  } finally { check.close(); }
-  const store = new Store(file);
-  try { return use(store, zylosDir); } finally { store.close(); }
-}
+const DEADLINE_MS = 300_000;
 
 function isReply(content) {
   const parsed = parseC4Content(content);
@@ -37,11 +16,9 @@ export function isDashboardReply(row) {
 
 /** Naming observes committed C4 rows even when no browser is connected. */
 export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, resolveRuntime, nameConversation, now = Date.now }) {
-  const seen = new Map();
   const active = new Set();
   const lifetime = new AbortController();
   let generation, cursor, version;
-  const deadlineMs = AUTO_NAME_DEADLINE_SECONDS * 1000;
 
   async function name(row, first, deadline) {
     let title = null;
@@ -67,9 +44,7 @@ export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, res
     const db = c4Reader._open();
     if (!db) return;
     const timestamp = now();
-    for (const [id, expires] of seen) if (expires <= timestamp) seen.delete(id);
     if (state.generation !== generation) {
-      seen.clear();
       cursor = db.prepare('SELECT COALESCE(MAX(id),0) AS id FROM conversations').get().id;
       generation = state.generation;
       version = state.version;
@@ -84,8 +59,8 @@ export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, res
       cursor = row.id;
       const received = typeof row.timestamp === 'number' ? row.timestamp * 1000
         : Date.parse(row.timestamp.includes('T') ? row.timestamp : row.timestamp.replace(' ', 'T') + 'Z');
-      const deadline = received + deadlineMs;
-      if (!(deadline > timestamp) || seen.has(row.id) || !isDashboardReply(row)) continue;
+      const deadline = received + DEADLINE_MS;
+      if (!(deadline > timestamp) || !isDashboardReply(row)) continue;
       const localId = dashboardConversationId(row.endpoint_id);
       const conversation = conversations.findByGroup(row.session_group);
       if (!conversation || conversation.origin || conversation.localId !== localId || conversation.displayName) continue;
@@ -98,7 +73,6 @@ export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, res
         if (previous.direction === 'in') first ??= previous;
       }
       if (!first) continue;
-      seen.set(row.id, deadline);
       const work = name(row, first, deadline);
       active.add(work);
       void work.finally(() => active.delete(work));
@@ -110,22 +84,4 @@ export function createFirstReplyNaming({ c4Reader, conversations, sanitizer, res
     lifetime.abort();
     return Promise.allSettled(active);
   } };
-}
-
-/** Existing C4 deadlines survive Dashboard restarts; no naming state is stored. */
-export function reconcileConversationNames({ store, c4Reader, now = Date.now }) {
-  const core = c4Reader._open();
-  if (!core) return 0;
-  const conversations = new ChatConversations({ store });
-  const failed = core.prepare(`SELECT DISTINCT session_group FROM control_queue
-    WHERE substr(raw_content,1,@length)=@prefix AND (status IN ('failed','timeout','superseded')
-      OR (ack_deadline_at IS NOT NULL AND ack_deadline_at < @now))`)
-    .all({ length: AUTO_NAME_PREFIX.length, prefix: AUTO_NAME_PREFIX, now: Math.floor(now() / 1000) });
-  let updated = 0;
-  for (const row of failed) {
-    const conversation = conversations.findByGroup(row.session_group);
-    if (!conversation || conversation.displayName || store.getGroupDisplayName(row.session_group)?.display_name) continue;
-    if (conversations.renameIfEmpty(row.session_group, 'unknown').code === 'NAME_WRITTEN') updated++;
-  }
-  return updated;
 }

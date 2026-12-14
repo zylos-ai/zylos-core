@@ -19,7 +19,7 @@ function fromHeader(row, group) {
   return unwrap(name);
 }
 
-export function createNamingInput({ root, c4Reader, sanitizer }) {
+export function createNamingInput({ root, c4Reader, sanitizer, runTopicList = execute }) {
   return async function prepareNames(groups, signal) {
     const topics = new Map();
     async function topicTitle(group) {
@@ -29,7 +29,7 @@ export function createNamingInput({ root, c4Reader, sanitizer }) {
       if (!topics.has(chat)) {
         try {
           const file = path.join(root, '.claude/skills/telegram/scripts/topics.js');
-          const { stdout } = await execute(process.execPath, [file, 'list', '--chat', chat],
+          const { stdout } = await runTopicList(process.execPath, [file, 'list', '--chat', chat],
             { timeout: 5000, maxBuffer: 1024 * 1024, signal, env: { ...process.env, ZYLOS_DIR: root } });
           topics.set(chat, JSON.parse(stdout).topics ?? []);
         } catch { topics.set(chat, []); }

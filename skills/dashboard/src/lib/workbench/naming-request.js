@@ -69,8 +69,6 @@ export function createNamingBatches({ listNames, getName, setNameIfEmpty, prepar
         else pending.push({ ...item, id: String(index + 1) });
       }
       for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
-        pending = pending.filter(item => !keepExisting(item));
-        if (!pending.length) break;
         let titles;
         try { titles = readTitles(await inferNames(pending.map(batchInput), lifetime.signal), pending, validateTitle); }
         catch { titles = new Map(); }

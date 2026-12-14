@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -17,6 +18,7 @@ import { loadCoreModule as originalLoadCoreModule, resolveCoreDirectory } from '
 import { readSessionModeStatus } from '../cli/lib/session-mode-status.js';
 import { populateSchedulePagination } from '../skills/dashboard/__tests__/fixtures/schedule-pagination.js';
 import { SseHub } from '../skills/dashboard/src/lib/sse.js';
+import { ChatChangeObserver } from '../skills/dashboard/src/lib/chat/change-observer.js';
 import { loadCoreModule as loadTranscriptCore } from '../skills/dashboard/src/lib/core-modules.js';
 const { getRuntime: getTranscriptRuntime } = await loadTranscriptCore('runtime/index.js');
 const { transcript: claudeTranscript } = (await getTranscriptRuntime('claude')).usage;
@@ -59,10 +61,10 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   const writeMode = next => { mode = next; clock += 3000; fs.writeFileSync(configFile, JSON.stringify({ session_mode: mode, runtime: 'claude' })); };
   writeMode('single');
   const c4 = new Database(path.join(root, 'comm-bridge/c4.db'));
-  c4.exec(`CREATE TABLE conversations(id INTEGER PRIMARY KEY,timestamp TEXT,direction TEXT,channel TEXT,endpoint_id TEXT,content TEXT,session_group TEXT,status TEXT);
+  c4.exec(`CREATE TABLE conversations(id INTEGER PRIMARY KEY,timestamp TEXT,direction TEXT,channel TEXT,endpoint_id TEXT,content TEXT,session_group TEXT,status TEXT,delivery_action TEXT);
     CREATE INDEX idx_conv_group_id ON conversations(session_group, id);
     CREATE TABLE slot_occupancy(session_group TEXT,run_id TEXT,state TEXT,held_until INTEGER,created_at INTEGER);`);
-  c4.prepare('INSERT INTO conversations VALUES(1,?,?,?,?,?,?,?)').run(new Date().toISOString(), 'in', 'telegram', 'fixture', 'Fixture message', 'telegram:working', 'delivered');
+  c4.prepare('INSERT INTO conversations VALUES(1,?,?,?,?,?,?,?,NULL)').run(new Date().toISOString(), 'in', 'telegram', 'fixture', 'Fixture message', 'telegram:working', 'delivered');
   c4.close();
   fs.mkdirSync(path.join(root, 'memory')); fs.writeFileSync(path.join(root, 'memory/example.md'), '# Fixture memory\n');
   fs.mkdirSync(path.join(root, 'scheduler'));
@@ -212,7 +214,8 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     };
   },
     readLiveIdentity: async key => ({ ...(await reader.readSessionState(key)).identity, tmuxName: 'zylos-group-origin' }),
-    readRuntimeHealth: async () => ({ missing: true }), readAccountUsage: async () => null };
+    readRuntimeHealth: async () => ({ missing: true }), readAccountUsage: async () => null,
+    resolveTargetRuntime: async () => 'claude' };
   reader.readSessionStates = async (groups, { includeAllLive }) => {
     const keys = includeAllLive ? [...new Set([...groups, 'origin', 'telegram:working', 'telegram:child'])] : groups;
     return new Map(await Promise.all(keys.map(async key => [key, await reader.readSessionState(key)])));
@@ -273,11 +276,44 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     createMemoryWriter: () => (rel, { text, sha256 }) => writeMemory({ path: rel, sha256, content: text, env: { HOME: process.env.HOME, ZYLOS_DIR: root } }, { currentRunId: async () => null }),
     executeMemoryWrite: () => { throw new Error('CLI transport is replaced by the real in-process memory writer in this fixture'); },
   } });
+  const nameCalls = [];
+  t.mock.module('../skills/dashboard/src/lib/naming-model.js', { namedExports: {
+    createNamingModel: () => ({
+      nameConversation: async (_runtime, messages) => { nameCalls.push(messages); return 'Fixture title'; },
+      nameBatch: async () => '[]',
+      validateTitle: () => null,
+    }),
+  } });
   const { createServer } = await import('../skills/dashboard/src/index.js');
+  const watch = t.mock.method(ChatChangeObserver.prototype, 'subscribe', () => () => {});
   server = createServer();
+  watch.mock.restore();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   seedStore = new Store(path.join(data, 'dashboard.db'));
+  // Real server startup owns the sampler. Disable the built-in Fleet subscription
+  // while creating the server and exercise C4 commits before any HTTP requests.
+  await t.test('server names a first reply without chat subscriptions', async () => {
+    const db = new Database(path.join(root, 'comm-bridge/c4.db'));
+    const group = 'dashboard:naming-fixture';
+    try {
+      seedStore.db.prepare(`INSERT INTO chat_conversations(local_id,namespace,state,created_at,updated_at)
+        VALUES ('naming-fixture','dashboard','active',0,0)`).run();
+      const add = db.prepare(`INSERT INTO conversations(timestamp,direction,channel,endpoint_id,content,session_group,status)
+        VALUES (?,?,'dashboard','naming-fixture',?,?,'delivered')`);
+      add.run(new Date().toISOString(), 'in', 'Fixture question', group);
+      add.run(new Date().toISOString(), 'out', 'Fixture answer', group);
+      const deadline = Date.now() + 3000;
+      while (!seedStore.getGroupDisplayName(group) && Date.now() < deadline) await delay(25);
+      assert.equal(seedStore.getGroupDisplayName(group)?.display_name, 'Fixture title');
+      assert.deepEqual(nameCalls, [['Fixture question', 'Fixture answer']]);
+    } finally {
+      db.prepare('DELETE FROM conversations WHERE session_group=?').run(group);
+      seedStore.db.prepare('DELETE FROM chat_conversations WHERE local_id=?').run('naming-fixture');
+      seedStore.writeGroupDisplayName(group, null, 'human', { clear: true });
+      db.close();
+    }
+  });
   seedStore.insertEvent({ id: 'fixture-main-prompt', ingest_id: 'fixture-main-prompt', timestamp: new Date(clock - 1000).toISOString(),
     session_group: 'telegram:working', run_id: 'fixture-run', event_type: 'user_prompt_submit', category: 'agent' });
   seedStore.insertEvent({ id: 'fixture-child', ingest_id: 'fixture-child', timestamp: new Date(clock - 1000).toISOString(), session_group: 'telegram:child', run_id: 'fixture-run',

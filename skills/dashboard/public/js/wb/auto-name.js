@@ -16,12 +16,13 @@ export async function sendNamePrompt({ request, signal }) {
 }
 
 export function namePromptResult(value, error, t = key => key) {
-  if (value?.status === 'completed') {
+  if (value?.status === 'completed' || value?.status === 'failed') {
     const results = value.results;
     const named = results.filter(row => row.status === 'named').length;
     const failed = results.filter(row => row.status === 'failed').length;
     const skipped = results.length - named - failed;
-    return { ok: true, text: t('wb.name.completed', { named, failed, skipped }) };
+    const ok = value.status === 'completed';
+    return { ok, text: t(ok ? 'wb.name.completed' : 'wb.name.batchFailed', { named, failed, skipped }) };
   }
   const body = error ? error.body : value;
   const detail = body ? responseError(body) : error?.message ?? '';

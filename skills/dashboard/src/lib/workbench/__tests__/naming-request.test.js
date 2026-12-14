@@ -13,7 +13,7 @@ test('naming never fills the batch with groups outside the activity window', () 
   assert.deepEqual(selectNamingCandidates(groups, 10).map(row => row.lastActivityAt), [11, 10]);
 });
 
-function setup(infer) {
+function setup(infer, messages = [{ role: 'user', text: 'message' }]) {
   const names = new Map([['existing', 'Existing title']]);
   const calls = [];
   const groups = ['metadata', 'empty', 'existing', 'first', 'second', 'third'];
@@ -30,12 +30,12 @@ function setup(infer) {
     prepareNames: async () => groups.map(sessionGroup => ({
       sessionGroup,
       title: sessionGroup === 'metadata' ? 'Topic title' : undefined,
-      messages: sessionGroup === 'empty' ? [] : [{ role: 'user', text: 'message' }],
+      messages: sessionGroup === 'empty' ? [] : messages,
     })),
     validateTitle: value => modelTitle(value, { redactCredentials: text => text }),
     inferNames: async input => {
       calls.push(input.map(item => item.id));
-      return infer(calls.length, names);
+      return infer(calls.length, names, input);
     },
   });
   return { batches, names, calls };
@@ -53,6 +53,18 @@ async function complete(batches) {
 }
 
 const titles = entries => JSON.stringify(entries.map(([id, title]) => ({ id, title })));
+
+test('batch input keeps the newest messages within a per-conversation code-point budget', async () => {
+  const newest = '🧪'.repeat(1700);
+  const { batches } = setup((_attempt, _names, input) => {
+    assert.deepEqual(input[0].messages, [
+      { role: 'user', text: 'x'.repeat(100) },
+      { role: 'assistant', text: newest },
+    ]);
+    return titles([['4', 'First title'], ['5', 'Second title'], ['6', 'Third title']]);
+  }, [{ role: 'user', text: 'discarded' }, { role: 'user', text: 'x'.repeat(250) }, { role: 'assistant', text: newest }]);
+  assert.equal((await complete(batches)).first, 'named');
+});
 
 test('batch naming writes valid titles before retrying invalid or missing entries together', async () => {
   const { batches, calls } = setup((attempt, names) => {
