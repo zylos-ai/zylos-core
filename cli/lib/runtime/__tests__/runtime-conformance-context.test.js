@@ -51,25 +51,38 @@ test('Claude publishes native statusLine fields and reads its context sample', a
 test('check-context and the legacy statusline show the model-window percentage or unknown', async t => {
   const { env } = fixture(t, 'claude');
   const native = {
-    session_id: 'test-session', model: { display_name: 'Opus' }, version: '2.1.337',
-    context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 },
+    session_id: 'test-session', model: { id: 'claude-opus-5-5', display_name: 'Opus' }, version: '2.1.337',
+    context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, total_output_tokens: 100, used_percentage: 50 },
+    cost: { total_cost_usd: 0.125 },
   };
-  const report = (runId = env.ZYLOS_RUN_ID) => JSON.parse(execFileSync(process.execPath, ['skills/check-context/scripts/claude-context.js'], {
-    env: { ...process.env, ...env, ZYLOS_RUN_ID: runId }, encoding: 'utf8',
+  const report = (overrides = {}) => JSON.parse(execFileSync(process.execPath, ['skills/check-context/scripts/context-usage.js'], {
+    env: { ...process.env, ...env, ...overrides }, encoding: 'utf8',
   }));
   const legacy = () => execFileSync(process.execPath, ['skills/dashboard/src/lib/statusline-ingest.cjs'], {
     input: JSON.stringify(native), encoding: 'utf8',
   }).trim();
   await publishContextSample(native, { env });
-  assert.equal(report().modelWindowUsedPercent, 20);
-  assert.equal(report().modelWindowRemainingPercent, 80);
-  assert.equal(report('different-run').modelWindowUsedPercent, null);
-  assert.equal(legacy(), 'Opus | 20% of model window');
+  const expected = {
+    modelWindowUsedPercent: 20, modelWindowRemainingPercent: 80,
+    inputTokens: 200_000, modelWindowTokens: 1_000_000, model: 'claude-opus-5-5',
+  };
+  fs.mkdirSync(path.join(env.ZYLOS_DIR, '.zylos'));
+  const config = path.join(env.ZYLOS_DIR, '.zylos/config.json');
+  fs.writeFileSync(config, JSON.stringify({ runtime: 'agy' }));
+  assert.deepEqual(report(), expected, 'the session runtime takes precedence over instance config');
+  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 50, 'the instance config selects a different adapter');
+  fs.writeFileSync(config, '{}');
+  assert.deepEqual(report({ ZYLOS_MODEL_CONFIG: '' }), expected, 'the registry default applies when config has no runtime');
+  assert.deepEqual(report({ ZYLOS_RUN_ID: 'different-run' }), {
+    modelWindowUsedPercent: null, modelWindowRemainingPercent: null,
+    inputTokens: null, modelWindowTokens: null, model: null,
+  });
+  assert.equal(legacy(), 'Opus | 20% of model window | $0.1250');
   delete native.context_window.total_input_tokens;
   await publishContextSample(native, { env });
   assert.equal(report().modelWindowUsedPercent, null);
   assert.equal(report().modelWindowRemainingPercent, null);
-  assert.equal(legacy(), 'Opus | Context unknown');
+  assert.equal(legacy(), 'Opus | Context unknown | $0.1250');
 });
 
 test('Claude derives compaction from the native percentage only for usable samples', async () => {

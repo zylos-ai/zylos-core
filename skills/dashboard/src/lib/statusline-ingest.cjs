@@ -36,6 +36,7 @@ function readStdin() {
 async function modelWindowPercent(data) {
   try {
     const { loadCoreModule } = await import('./core-modules.js');
+    // Older installations point their Claude statusLine setting directly at this script.
     const { modelWindowUsage } = await loadCoreModule('runtime/claude/context.js');
     return modelWindowUsage(data).usedPercent;
   } catch { return null; }
