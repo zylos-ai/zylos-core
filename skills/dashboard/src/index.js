@@ -1493,7 +1493,7 @@ async function handleMemoryApi(req, res, pathname, url) {
 export function createServer() {
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
   ensureOriginConversation(store.db);
-  const sessionHostRoutes = createSessionHostRoutes({ auth });
+  const sessionHostRoutes = createSessionHostRoutes({ auth, displayNames });
   const apiKeyRoutes = createApiKeyRoutes({ auth, store });
   const groupDeletionRoutes = createGroupDeletionRoutes({ auth, config, conversations });
   const attachments = new ChatAttachments({ store, c4Reader, zylosDir: config.zylosDir });

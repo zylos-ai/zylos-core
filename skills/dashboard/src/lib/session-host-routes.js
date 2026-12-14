@@ -1,14 +1,16 @@
 import { listErrorBody, listFailure, parseListQuery } from './list-query.js';
 import { readJsonBody, sendJson } from './http.js';
 import { isSameOriginRequest } from './request-origin.js';
+import { validKey } from './workbench/display-names.js';
 import { parseSessionGroup } from '../../../comm-bridge/scripts/c4-session-group.js';
 import { notifySessionHostAllowlist } from '../../../comm-bridge/scripts/c4-host-notice.js';
 
 export const SESSION_HOST_PATH = '/api/session-hosts';
 export const SESSION_HOST_CHANNELS_PATH = `${SESSION_HOST_PATH}/channels`;
 
-export function createSessionHostRoutes({ auth, loadStore = () => import('../../../comm-bridge/scripts/c4-db.js'),
+export function createSessionHostRoutes({ auth, displayNames, loadStore = () => import('../../../comm-bridge/scripts/c4-db.js'),
   notifyAllowlist = notifySessionHostAllowlist }) {
+  const displayNameFor = group => validKey(group) ? displayNames.getName(group).displayName : null;
   return async (req, res, url) => {
     const channelsRoute = url.pathname === SESSION_HOST_CHANNELS_PATH;
     if (url.pathname !== SESSION_HOST_PATH && !channelsRoute) return false;
@@ -36,7 +38,16 @@ export function createSessionHostRoutes({ auth, loadStore = () => import('../../
         const { items, more, ...metadata } = store.listSessionHostsPage({
           q: query.q, after: query.after, limit: query.limit, total: query.include.has('total'),
         });
-        sendJson(res, 200, { items, nextCursor: more ? query.nextCursor(items.at(-1).source_group) : null, ...metadata });
+        sendJson(res, 200, {
+          items: items.map(item => ({
+            ...item,
+            source_display_name: displayNameFor(item.source_group),
+            target_display_name: displayNameFor(item.target_group),
+            attached_by_display_name: displayNameFor(item.attached_by),
+          })),
+          nextCursor: more ? query.nextCursor(items.at(-1).source_group) : null,
+          ...metadata,
+        });
       } catch (error) {
         const failure = error.statusCode === 400 ? error : listFailure(503, 'unavailable', 'Session host data is unavailable');
         sendJson(res, failure.statusCode, listErrorBody(failure));

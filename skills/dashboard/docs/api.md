@@ -1278,7 +1278,15 @@ access. Browser-cookie `POST` requests require same origin (403
 ```json
 {
   "items": [
-    {"source_group":"multica:issue-12","target_group":"telegram:topic-1","attached_by":"telegram:topic-1","attached_at":"2025-10-09T08:53:20.000Z"}
+    {
+      "source_group": "multica:issue-12",
+      "target_group": "telegram:topic-1",
+      "source_display_name": "Release follow-up",
+      "target_display_name": null,
+      "attached_by": "telegram:topic-2",
+      "attached_by_display_name": "Release coordinator",
+      "attached_at": "2025-10-09T08:53:20.000Z"
+    }
   ],
   "nextCursor": null,
   "allowlist": ["multica"]
@@ -1286,7 +1294,11 @@ access. Browser-cookie `POST` requests require same origin (403
 ```
 
 Each active relationship lists its source, effective target, initiating group
-and creation time. The timestamp is an ISO 8601 UTC string or null. The
+and creation time. `source_display_name`, `target_display_name`, and
+`attached_by_display_name` each hold the corresponding session group's saved
+display name as a string, or `null` when the group has no saved name. Clients
+can use `attached_by` as the initiating group ID when its name is missing.
+The timestamp is an ISO 8601 UTC string or null. The
 allowlist holds channel names whose attach notifications are muted. Relationships
 are ordered by `source_group` ascending (binary order, unique primary key).
 `q` searches the source or target group by case-insensitive substring (trimmed,
