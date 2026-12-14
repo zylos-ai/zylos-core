@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
+- **A slow session start no longer loses its ready signal.** With many startup context sections,
+  the hook that publishes readiness could be stopped by its fixed 17-second limit after it had
+  queued the startup prompt but before it wrote the ready file. The supervisor then timed out and
+  relaunched the session (about 32 seconds lost). That hook's limit now grows with the number of
+  sections it waits for, and a stopping hook first finishes a ready signal it has already started.
 
 ## [1.1.4] - 2026-12-18
 

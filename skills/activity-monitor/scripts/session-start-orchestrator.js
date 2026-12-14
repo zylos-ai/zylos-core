@@ -30,6 +30,7 @@ import {
   waitForFlag,
   writeFlag,
 } from './shard-sequencer.js';
+import { exitCriticalInFlight } from './exit-guard.js';
 
 export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
 export const STEP_BUDGETS_MS = {
@@ -44,16 +45,87 @@ export const SHARD_EMIT_BUDGET_MS = 5_500;
 // second zylos user on a multi-user host.
 const SPILL_ROOT_NAME = `zylos-shard-spill-${perUserSuffix()}`;
 
+// The start-prompt shard publishes readiness only after waiting for the chain
+// tail, so its backstop must cover that ladder wait plus its own step budget.
+export const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
+// Upper bound on how long a firing backstop waits for an in-flight readiness
+// publication (see exit-guard.js) before exiting anyway.
+export const EXIT_CRITICAL_GRACE_MS = 2_000;
+
+/**
+ * Total backstop for the readiness-publishing (start-prompt) shard process:
+ * the chain-tail ladder deadline it may legitimately wait, plus the
+ * startup-prompt step budget, plus a margin. Never below the default.
+ */
+export function startPromptBackstopMs(chainLength, {
+  linkMs = tLinkMs(),
+  budgets = STEP_BUDGETS_MS,
+  marginMs = START_PROMPT_BACKSTOP_MARGIN_MS,
+} = {}) {
+  return Math.max(
+    DEFAULT_TOTAL_BUDGET_MS,
+    ladderDeadlineMs(chainLength, linkMs) + budgets.startupPrompt + marginMs,
+  );
+}
+
+/**
+ * Process-wide backstop measured from installation. `extendTo(totalMs)` moves
+ * the deadline later (never earlier), still measured from installation. When
+ * it fires while exit-critical work is in flight, it defers the exit until
+ * that work settles, bounded by `graceMs`.
+ */
 export function installProcessBackstop({
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
   exit = process.exit,
+  now = Date.now,
+  inFlight = exitCriticalInFlight,
+  graceMs = EXIT_CRITICAL_GRACE_MS,
 } = {}) {
-  const timer = setTimeout(() => {
-    console.error(`[session-start-orchestrator] total budget ${totalBudgetMs}ms exceeded; exiting`);
+  const startedAt = now();
+  let deadlineMs = totalBudgetMs;
+  let timer = null;
+  let cleared = false;
+  let exited = false;
+  const exitOnce = () => {
+    if (exited || cleared) return;
+    exited = true;
     exit(0);
-  }, totalBudgetMs);
-  timer.unref?.();
-  return timer;
+  };
+  const fire = () => {
+    timer = null;
+    console.error(`[session-start-orchestrator] total budget ${deadlineMs}ms exceeded; exiting`);
+    const pending = inFlight?.();
+    if (!pending) {
+      exitOnce();
+      return;
+    }
+    console.error(`[session-start-orchestrator] deferring exit up to ${graceMs}ms for in-flight readiness publication`);
+    const grace = setTimeout(exitOnce, graceMs);
+    grace.unref?.();
+    Promise.resolve(pending).catch(() => {}).finally(() => {
+      clearTimeout(grace);
+      exitOnce();
+    });
+  };
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(fire, Math.max(0, startedAt + deadlineMs - now()));
+    timer.unref?.();
+  };
+  schedule();
+  return {
+    get deadlineMs() { return deadlineMs; },
+    extendTo(totalMs) {
+      if (cleared || exited || !timer || !(totalMs > deadlineMs)) return;
+      deadlineMs = totalMs;
+      schedule();
+    },
+    clear() {
+      cleared = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
 }
 
 export function writeAllSync(fd, text, {
@@ -229,7 +301,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
   },
 } = {}) {
   const source = payload?.source || null;
-  const totalTimer = installProcessBackstop({ totalBudgetMs });
+  const backstop = installProcessBackstop({ totalBudgetMs });
 
   try {
     await runStep({
@@ -279,7 +351,7 @@ export async function runSessionStartOrchestrator(payload = {}, {
 
     await Promise.all(sideEffects);
   } finally {
-    clearTimeout(totalTimer);
+    backstop.clear();
   }
 }
 
@@ -324,6 +396,7 @@ async function runShardSideEffect(name, payload, {
   linkMs,
   waitForFlagImpl,
   sequencerOptions = {},
+  backstop,
 }) {
   if (name === SIDE_EFFECT_NAMES.foreground) {
     await runStep({
@@ -343,6 +416,11 @@ async function runShardSideEffect(name, payload, {
     await logStep({ name: 'session-start-prompt', source, status: 'skipped', durationMs: 0 });
     return;
   }
+
+  // This process publishes readiness, so the default backstop (sized for
+  // content shards) must not kill it during its legitimate chain-tail wait or
+  // its own step: extend it to the ladder deadline + step budget + margin.
+  backstop?.extendTo(startPromptBackstopMs(chain.length, { linkMs, budgets }));
 
   let waitExtra = '';
   const tail = chain.at(-1);
@@ -379,6 +457,7 @@ export async function runSessionStartShard(name, payload = {}, {
   waitForFlagImpl = waitForFlag,
   writeFlagImpl = writeFlag,
   registerExitFlagImpl = fn => process.once('exit', fn),
+  backstop = null,
   actions = {
     foreground: runForeground,
     startupPrompt: runStartupPrompt,
@@ -412,6 +491,7 @@ export async function runSessionStartShard(name, payload = {}, {
       linkMs,
       waitForFlagImpl,
       sequencerOptions,
+      backstop,
     });
     return;
   }
@@ -509,16 +589,28 @@ export function parseShardArg(argv) {
   return argv[index + 1] || null;
 }
 
+/**
+ * One `--shard` hook process: install the default backstop, read the hook
+ * payload, run the shard (which may extend the backstop), then disarm it.
+ */
+export async function runShardProcess(shardName, {
+  readPayload = readStdinPayload,
+  backstopOptions = {},
+  shardOptions = {},
+} = {}) {
+  const backstop = installProcessBackstop(backstopOptions);
+  try {
+    const payload = await readPayload();
+    await runSessionStartShard(shardName, payload, { ...shardOptions, backstop });
+  } finally {
+    backstop.clear();
+  }
+}
+
 async function main() {
   const shardName = parseShardArg(process.argv.slice(2));
   if (!shardName) return;
-  const hardBackstopTimer = installProcessBackstop();
-  try {
-    const payload = await readStdinPayload();
-    await runSessionStartShard(shardName, payload);
-  } finally {
-    clearTimeout(hardBackstopTimer);
-  }
+  await runShardProcess(shardName);
 }
 
 if (isMainModule(import.meta.url)) {
