@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   queued the startup prompt but before it wrote the ready file. The supervisor then timed out and
   relaunched the session (about 32 seconds lost). That hook's limit now grows with the number of
   sections it waits for, and a stopping hook first finishes a ready signal it has already started.
+- **A new session gets its first prompt as soon as it is ready.** After a session finished
+  starting, the first prompt waited up to about two seconds for the message router's next
+  routine checks. The session now signals the router the moment it is ready, and the router
+  checks that one session right away. The routine checks remain as a fallback.
 
 ## [1.1.4] - 2026-12-18
 
