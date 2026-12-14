@@ -133,10 +133,11 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assertCommands(names);
   await assertEmits();
 
-  const legacyFile = path.join(legacyDirectory, 'keep.json');
-  const legacyContents = JSON.stringify({ name: 'keep', order: 65, emitter: 'skills/' + name + '/context.mjs' });
+  const restoredShard = names[0];
+  const legacyFile = path.join(legacyDirectory, restoredShard + '.json');
+  const legacyContents = JSON.stringify({ name: restoredShard, order: 60, emitter: 'skills/' + name + '/context.mjs' });
   fs.writeFileSync(legacyFile, legacyContents);
-  const brokenSource = source('3.0.0', { shardNames: ['keep'], packageJson: true });
+  const brokenSource = source('3.0.0', { packageJson: true });
   const previousExitCode = process.exitCode;
   try {
     failInstall = true;
@@ -149,8 +150,9 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(broken.success, false);
   assert.equal(broken.rollback?.performed, true);
   assert.equal(broken.sessionShardsSync.success, true);
-  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacyContents);
   assert.match(fs.readFileSync(path.join(installed, 'SKILL.md'), 'utf8'), /version: 2\.0\.0/);
+  assert.ok(fs.existsSync(legacyFile), 'rollback must preserve the legacy declaration for ' + restoredShard);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacyContents);
   assertCommands(names);
 
   const declaration = componentShardHook(declarations()[0], root);
