@@ -1,7 +1,6 @@
 import { withRequestTimeout, waitUntilDeadline } from './request-timeout.js';
 import { initWbPack } from './wb/i18n-wb.js';
 import { LOCALE_STORAGE_KEY, resolveLocale } from './locale.js';
-export { resolveLocale };
 const PACK_CACHE_PREFIX = 'zylos-dashboard-i18n-';
 // A key every locale pack contains; rejects proxy/captive-portal JSON that
 // would otherwise silently replace the pack and render raw keys (#208).

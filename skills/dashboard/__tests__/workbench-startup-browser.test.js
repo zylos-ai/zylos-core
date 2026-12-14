@@ -36,6 +36,10 @@ test('Dashboard startup at phone width', { skip: !chatEnabled(), timeout: 30_000
     const alert = page.getByRole('alert').filter({ hasText: 'Dashboard couldn’t finish opening' });
     await alert.waitFor({ state: 'visible' });
     assert.match(await alert.innerText(), /setting up the page tabs/i);
+    const alertBox = await alert.boundingBox();
+    const viewBox = await page.locator('#view-stack > .app-view:visible').boundingBox();
+    assert.ok(alertBox && viewBox && alertBox.y + alertBox.height <= viewBox.y,
+      'the full startup alert is above the visible view');
     assert.equal(await page.locator('.app-header').isVisible(), false);
   });
 
@@ -79,6 +83,7 @@ test('Dashboard startup at phone width', { skip: !chatEnabled(), timeout: 30_000
     }
     await page.locator('.wb-mobile-topbar').waitFor({ state: 'visible' });
     await page.locator('#view-stack').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#dashboard-startup-error').isVisible(), false);
     assert.equal(await page.evaluate(() => window.desktopHeaderShown), false);
     assert.equal(await page.locator('.app-header').isVisible(), false);
   });
