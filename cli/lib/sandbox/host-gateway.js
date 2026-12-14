@@ -79,14 +79,14 @@ export async function startSandboxGateway({
     return run.staging ?? profiles.get(run.component);
   }
 
-  async function admitOperation(run, socket, grant, rejection) {
+  async function admitOperation(run, socket, grant, rejection, errorCode = 'SANDBOX_PERMISSION_DENIED') {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended) {
       throw rpcError(403, 'SANDBOX_SUSPENDED');
     }
     if (!allows(state.profile, grant)) {
       if (!run.staging && state.profile?.enabled) denied.record(run.component, rejection);
-      throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
+      throw rpcError(403, errorCode);
     }
     const record = await readSandboxRun(root, run.record.id);
     const identity = await verify(record);
@@ -289,10 +289,11 @@ export async function startSandboxGateway({
     if (!staging) servers.push(
       ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
       ['host.sock', makeServer((req, res) => host(run.component, req, res, {
-        async admit(grant, action) {
+        async admit(grant, action, rejection) {
           track(run, req.socket, grant);
           const version = await admitOperation(run, req.socket, grant,
-            { action, target: grant.key, reasonCode: 'RPC_NOT_ALLOWED', grantable: false });
+            { action, target: grant.key, reasonCode: 'RPC_NOT_ALLOWED', grantable: false, ...rejection },
+            rejection?.reasonCode);
           assertCurrent(run, req.socket, grant, version);
         },
         deny(action, code) {

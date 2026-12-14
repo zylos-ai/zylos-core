@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from '../config.js';
 import { rpcError } from './gateway-http.js';
-import { resolveControlTarget } from './c4-group-scope.js';
+import { controlGrant, resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
@@ -82,8 +82,11 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
         throw rpcError(400, 'INVALID_ARGS');
       }
       const { noAckSuffix = false, ackDeadline = null } = data;
-      if (!await controlTarget(component, data.group)) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
-      await admit({ source: 'control', key: 'enqueue' }, 'c4.control');
+      const target = await controlTarget(component, data.group);
+      if (!target) deny('c4.control', 'CROSS_CHANNEL_FORBIDDEN');
+      const rejection = target.hostedSource
+        ? { target: target.hostedSource, reasonCode: 'CROSS_CHANNEL_FORBIDDEN', grantable: true } : undefined;
+      await admit(controlGrant(target), 'c4.control', rejection);
       // The worker revalidates the original request before choosing the queue target.
       return command(root, 'control', component, { group: data.group, content: data.content, noAckSuffix, ackDeadline });
     }],

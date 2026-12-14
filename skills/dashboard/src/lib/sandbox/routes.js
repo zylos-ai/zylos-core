@@ -82,7 +82,7 @@ function fail(res, status, code, extra = {}) {
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
-  reconcilePublicRoutes = async () => undefined,
+  reconcilePublicRoutes = async () => undefined, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -210,8 +210,19 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       return next;
     }
     const [group, key] = grant.field.split('.');
-    if (!next[group][key].includes(grant.value)) next[group][key].push(grant.value);
+    const values = next[group][key] ?? [];
+    if (!values.includes(grant.value)) next[group][key] = [...values, grant.value];
     return next;
+  }
+
+  async function currentNoticeHost(entry, name) {
+    try {
+      const target = await controlTarget(name, entry.target);
+      return target?.hostedSource === entry.target ? target.sessionGroup : null;
+    } catch (error) {
+      log(`[sandbox] hosted control target unavailable: ${error.message}`);
+      return null;
+    }
   }
 
   async function body(req, res, { allowEmpty = false } = {}) {
@@ -255,7 +266,12 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       let entries;
       try { entries = readDenied(zylosDir); }
       catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
-      sendJson(res, 200, { items: entries, count: entries.length });
+      const items = await Promise.all(entries.map(async entry => {
+        if (entry.action !== 'c4.control' || !deniedGrant(entry) || !entry.source.startsWith('component:')) return entry;
+        const currentHost = await currentNoticeHost(entry, entry.source.slice('component:'.length));
+        return { ...entry, currentHost };
+      }));
+      sendJson(res, 200, { items, count: entries.length });
       return true;
     }
 
@@ -320,6 +336,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         const found = deniedGrant(entry, name);
         const grant = found && { field: found.field, value: found.value };
         if (!grant) { sendJson(res, 400, { error: { code: 'grant_unsupported', message: 'This kind of request cannot be granted from here.' } }); return true; }
+        if (grant.field === 'control.hostedTargets' && !await currentNoticeHost(entry, name)) {
+          fail(res, 409, 'hosted_target_unavailable');
+          return true;
+        }
         const saved = savedProfile(res, name);
         if (!saved) return true;
         if (!saved.profile) { sendJson(res, 409, { error: { code: 'no_profile', message: 'This component has no sandbox profile.' } }); return true; }

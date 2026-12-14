@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { dashboardRouteGrant } from './dashboard-policy.js';
 import { validateComponentProfile, validateSandboxName } from './profile.js';
+import { deniedGrant as dashboardDeniedGrant } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export function componentProfilePath(root, name) {
   return path.join(root, 'sandbox/profiles/components', validateSandboxName(name) + '.json');
@@ -26,8 +27,12 @@ export async function loadPolicy(root, name) {
   }
 }
 
-export function deniedGrant({ action, target, source }) {
-  if (action === 'c4.control') return { source: 'control', key: target };
+export function deniedGrant(entry) {
+  const { action, target, source } = entry;
+  if (action === 'c4.control') {
+    const grant = dashboardDeniedGrant(entry);
+    return grant ? { source: 'hostedControl', key: grant.value } : null;
+  }
   if (action === 'c4.send') return { source: 'messaging', key: target };
   if (action === 'network.connect') {
     return typeof target !== 'string' || target.includes('*') ? null : { source: 'network', key: target };
@@ -68,6 +73,8 @@ export function allows(profile, grant) {
       return profile.messaging.outboundChannels.includes(key);
     case 'control':
       return profile.control.allowActions.includes(key);
+    case 'hostedControl':
+      return profile.control.hostedTargets?.includes(key) === true;
     case 'autoUpgrade':
       return profile.autoUpgrade === true && key === 'upgrade';
     default:

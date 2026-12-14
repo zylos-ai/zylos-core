@@ -1086,7 +1086,12 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
     fixtureData = await runFixture(t, root);
     const gateway = await startSandboxGateway({
       root, ownsGroup, hostRoutes: c4HostRoutes(root, {
-        controlTarget: async (component, group) => await ownsGroup(component, group) ? group : null,
+        controlTarget: async (component, group) => {
+          if (component === 'test' && ['mapped:hosted', 'mapped:hosted-other'].includes(group)) {
+            return { sessionGroup: 'origin', hostedSource: group };
+          }
+          return await ownsGroup(component, group) ? { sessionGroup: group } : null;
+        },
       }),
       verify: async () => ({ status: 'live', runner: 'verified' }),
       runHostChild: async spec => { commands.push(spec); return { exitCode: 0 }; },
@@ -1109,6 +1114,38 @@ test('run sockets reject foreign identity, unapproved control and mixed group li
   const rpc = (action, data) => unixHttp(path.join(sockets, 'host.sock'), '/c4/' + action,
     { method: 'POST', chunks: [JSON.stringify(data)] });
   const control = (group, content, extra = {}) => rpc('control', { action: 'enqueue', group, content, ...extra });
+  assert.equal((await control('mapped:own', 'hello')).status, 403);
+  for (const group of ['mapped:hosted', 'mapped:hosted-other']) {
+    const refused = await control(group, 'hello');
+    assert.equal(refused.status, 403);
+    assert.equal(JSON.parse(refused.body).code, 'CROSS_CHANNEL_FORBIDDEN');
+  }
+  const deniedFile = path.join(root, 'sandbox/denied.json');
+  const persisted = async () => {
+    try { return JSON.parse(await readFile(deniedFile, 'utf8')).entries; }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  };
+  const hostedRows = rows => rows.filter(row => row.action === 'c4.control' && row.target.startsWith('mapped:hosted'));
+  const deadline = Date.now() + 3000;
+  let before = await persisted();
+  while (hostedRows(before).length < 2 && Date.now() < deadline) {
+    await delay(25);
+    before = await persisted();
+  }
+  assert.deepEqual(hostedRows(before).map(row => [row.target, row.grantable, row.reasonCode]).sort(), [
+    ['mapped:hosted', true, 'CROSS_CHANNEL_FORBIDDEN'],
+    ['mapped:hosted-other', true, 'CROSS_CHANNEL_FORBIDDEN'],
+  ]);
+  await save({ ...profile, control: { allowActions: [], hostedTargets: ['mapped:hosted'] } });
+  assert.equal((await reloadSandboxGateway(root, 'component:test')).sources[0].suspended, false);
+  const entries = await persisted();
+  assert.equal(entries.find(row => row.action === 'c4.control' && row.target === 'mapped:hosted'), undefined);
+  const remaining = entries.find(row => row.action === 'c4.control' && row.target === 'mapped:hosted-other');
+  assert.equal(remaining?.grantable, true);
+  assert.equal(remaining.reasonCode, 'CROSS_CHANNEL_FORBIDDEN');
+  assert.equal((await control('mapped:hosted', 'hello')).status, 200);
+  assert.equal(JSON.parse(commands.pop().input).group, 'mapped:hosted');
+  assert.equal((await control('mapped:hosted-other', 'hello')).status, 403);
   assert.equal((await control('mapped:own', 'hello')).status, 403);
   // Own namespace lookups need no profile grant; the worker gets only the canonical host argv.
   for (const [data, status, code] of [

@@ -407,6 +407,8 @@ Checkboxes toggle individual grants. A segmented control selects the component's
 
 The denied-request list shows the component, a localized outcome and reason, and the fixed-boundary status when applicable. The action, target, diagnostic code, first and last occurrence in the instance time zone, and occurrence count are available in a collapsed Details disclosure. The grant dialog lists the component, action, target scope, and when the grant takes effect, followed by permission details and any sensitive-grant acknowledgment.
 
+For a hosted session notice, the denial row shows why review is unavailable when it cannot resolve a current host. The grant dialog shows the exact source group and checks its current host when opened. The dialog explains that subsequent notices follow the source group's active host. The component profile displays hosted notice grants using removable tags and applies removals through the existing Save flow.
+
 Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
 Public web route validation and alignment messages appear beside the route list. The drawer uses the existing saved and pending restart states when a public web grant changes.

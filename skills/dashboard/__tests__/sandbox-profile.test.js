@@ -62,3 +62,19 @@ test('denied entries turn into a profile rule only where a grant rule exists', (
   assert.equal(deniedGrant(entry('messaging.send', 'telegram'), 'pages'), null);
   assert.equal(deniedGrant(entry('control.action', 'groups.restart'), 'pages'), null);
 });
+
+test('hosted notice grants store only distinct, exact C4 source names', () => {
+  const profile = defaultProfile('pages');
+  const source = 'mapped:room';
+  const validate = hostedTargets => validateProfile({ ...profile, control: { allowActions: [], hostedTargets } });
+  assert.deepEqual(validate([source]).control, { allowActions: [], hostedTargets: [source] });
+  assert.deepEqual(validate([]), profile);
+  for (const hostedTargets of [['origin'], ['mapped:*'], ['mapped:'], [source, source],
+    Array.from({ length: 201 }, (_, index) => `mapped:${index}`)]) {
+    assert.throws(() => validate(hostedTargets), /^Error: Invalid sandbox profile field control\.hostedTargets/);
+  }
+  const refusal = { action: 'c4.control', reasonCode: 'CROSS_CHANNEL_FORBIDDEN', grantable: true, target: source };
+  assert.deepEqual(deniedGrant(refusal, 'pages'), { field: 'control.hostedTargets', value: source });
+  assert.equal(deniedGrant({ ...refusal, grantable: false }, 'pages'), null);
+  assert.equal(deniedGrant({ ...refusal, target: 'c4.control' }, 'pages'), null);
+});
