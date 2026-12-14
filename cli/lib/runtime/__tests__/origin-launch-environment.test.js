@@ -32,7 +32,7 @@ for (const runtime of ['claude','codex']) test(`${runtime} ${mode} launch preser
   const executable = path.join(root,'executor');
   const output = path.join(root,'observed.json');
   if (runtime === 'codex') seedCodexTrustFixture({ root, home });
-  fs.writeFileSync(executable, `#!${process.execPath}\nimport fs from 'node:fs';\nif (process.argv[2] === '--version') { console.log('codex-fixture'); process.exit(0); }\nfs.writeFileSync(${JSON.stringify(output)},JSON.stringify({group:process.env.ZYLOS_SESSION_GROUP ?? null,runId:process.env.ZYLOS_RUN_ID,args:process.argv.slice(2)}));\nsetInterval(()=>{},1000);\n`,{mode:0o700});
+  fs.writeFileSync(executable, `#!${process.execPath}\nimport fs from 'node:fs';\nif (process.argv[2] === '--version') { console.log('codex-fixture'); process.exit(0); }\nfs.writeFileSync(${JSON.stringify(`${output}.tmp`)},JSON.stringify({group:process.env.ZYLOS_SESSION_GROUP ?? null,runId:process.env.ZYLOS_RUN_ID,args:process.argv.slice(2)}));\nfs.renameSync(${JSON.stringify(`${output}.tmp`)},${JSON.stringify(output)});\nsetInterval(()=>{},1000);\n`,{mode:0o700});
   const options = {root,env:{HOME:home,PATH:process.env.PATH,ZYLOS_SESSION_GROUP:'inherited-wrong'},
     runtimeExecutable:()=>executable, runtimeHelp:async()=>' --no-daemon ',
     tmux:{binary:fixture.binary,socketPath:fixture.socketPath,configFile:'/dev/null'}};

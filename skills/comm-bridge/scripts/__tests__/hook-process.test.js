@@ -31,26 +31,40 @@ function active(pid) {
 // declaration or wire-only edits may skip these cases. Teardown kills the one
 // known process group on assertion failure and removes only its own directory.
 for (const mode of ['inherited', 'orphan', 'orphan-inherited']) {
-  test(`managed hook stops ${mode} child process activity`, { timeout: 10000 }, async t => {
+  test(`managed hook stops ${mode} child process activity`, { timeout: 30000 }, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-process-'));
-    const filename = path.join(root, 'leaf.pid');
-    let pid;
+    const filenames = [];
     t.after(() => {
-      let leader;
-      try { leader = Number(fs.readFileSync(`${filename}.leader`, 'utf8')); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (Number.isSafeInteger(leader) && leader > 1) {
-        for (const target of [-leader, leader]) {
-          try { process.kill(target, 'SIGKILL'); }
-          catch (error) { if (error.code !== 'ESRCH') throw error; }
+      for (const filename of filenames) {
+        let leader;
+        try { leader = Number(fs.readFileSync(`${filename}.leader`, 'utf8')); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        if (Number.isSafeInteger(leader) && leader > 1) {
+          for (const target of [-leader, leader]) {
+            try { process.kill(target, 'SIGKILL'); }
+            catch (error) { if (error.code !== 'ESRCH') throw error; }
+          }
         }
+        let leaf;
+        try { leaf = Number(fs.readFileSync(filename, 'utf8')); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        if (leaf > 1 && active(leaf)) { try { process.kill(leaf, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
       }
-      if (!pid && fs.existsSync(filename)) pid = Number(fs.readFileSync(filename, 'utf8'));
-      if (pid && active(pid)) { try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
       fs.rmSync(root, { recursive: true, force: true });
     });
-    const result = await invoke(mode, filename, { timeoutMs: mode === 'inherited' ? 500 : 3000 });
-    pid = Number(fs.readFileSync(filename, 'utf8'));
+    // 'inherited' must time out while its leaf is running. If the deadline
+    // expires before the leaf has started (slow process start-up on a loaded
+    // host), the hook is killed first and the run shows nothing: run it again
+    // with twice the deadline. The other modes end on their own.
+    let filename;
+    let result;
+    for (let timeoutMs = mode === 'inherited' ? 500 : 3000; ; timeoutMs *= 2) {
+      filename = path.join(root, `leaf-${filenames.length}.pid`);
+      filenames.push(filename);
+      result = await invoke(mode, filename, { timeoutMs });
+      if (mode !== 'inherited' || fs.existsSync(filename) || timeoutMs >= 8000) break;
+    }
+    const pid = Number(fs.readFileSync(filename, 'utf8'));
     assert.equal(Number.isSafeInteger(pid) && pid > 1, true);
     assert.equal(result.timedOut, mode === 'inherited');
     assert.equal(result.exitCode, mode === 'inherited' ? null : 0);
