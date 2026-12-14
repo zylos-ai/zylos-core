@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { text } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -68,9 +69,12 @@ async function runWorker(root, { revokeDuringDownload = false, upgrade, failSucc
   return JSON.parse(stdout);
 }
 
-async function fixture(t) {
+async function fixture(t, canRemove = () => true) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'host-upgrade-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(async () => {
+    assert.ok(canRemove(), `Worker shutdown is unverified; retaining ${root}`);
+    await fs.rm(root, { recursive: true, force: true });
+  });
   await fs.mkdir(path.join(root, '.zylos'));
   await fs.writeFile(path.join(root, '.zylos/components.json'), '{"example":{}}');
   await fs.writeFile(path.join(root, '.zylos/config.json'), '{"language":"en"}');
@@ -180,8 +184,8 @@ test('a sandbox upgrade transaction blocks a host request before worker launch',
   }), { status: 409, code: 'UPGRADE_IN_PROGRESS' });
 });
 
-async function upgradeFixture(t, hook) {
-  const { root, writeProfile } = await fixture(t);
+async function upgradeFixture(t, hook, canRemove) {
+  const { root, writeProfile } = await fixture(t, canRemove);
   const source = path.join(root, 'source');
   const installed = path.join(root, '.claude/skills/example');
   const registration = path.join(root, '.zylos/components.json');
@@ -200,7 +204,38 @@ async function upgradeFixture(t, hook) {
   return { root, registration, installed, source };
 }
 
+async function stopWorkerGroup(pidFile) {
+  let pid;
+  try {
+    pid = Number(await fs.readFile(pidFile, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  assert.ok(Number.isSafeInteger(pid) && pid > 1, 'Invalid detached worker PID');
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code === 'ESRCH') return;
+    throw error;
+  }
+
+  // An orphan may still have a process-table entry until its adopter reaps it.
+  const deadline = performance.now() + 3000;
+  do {
+    const { stdout } = await run('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { timeout: 1000 });
+    const active = stdout.split('\n').some(line => {
+      const [group, state] = line.trim().split(/\s+/, 2);
+      return Number(group) === pid && !state.startsWith('Z');
+    });
+    if (!active) return;
+    await delay(25);
+  } while (performance.now() < deadline);
+  assert.fail(`Detached worker process group ${pid} is still running after SIGKILL`);
+}
+
 test('the host upgrade completes after its request process exits', { timeout: 30000 }, async t => {
+  let canRemove = true;
   const { root, registration } = await upgradeFixture(t, `
     import { existsSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
@@ -212,18 +247,24 @@ test('the host upgrade completes after its request process exits', { timeout: 30
     }
     if (process.env.ZYLOS_COMPONENT !== undefined) process.exit(1);
     writeFileSync(join(process.env.ZYLOS_DIR, 'hook-completed'), '');
-  `);
+  `, () => canRemove);
+  const pidFile = path.join(root, 'worker.pid');
   const trackWorker = `
     import childProcess from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     import { pathToFileURL } from 'node:url';
 
     // Keep the test's extra pipe open for the lifetime of the detached worker.
     const spawn = childProcess.spawn;
-    childProcess.spawn = (command, args, options) => spawn(command, args,
-      args?.[0] && pathToFileURL(args[0]).href === ${JSON.stringify(worker)}
-        ? { ...options, stdio: ['ignore', 'ignore', 'ignore', 3] }
-        : options);
+    childProcess.spawn = (command, args, options) => {
+      if (!args?.[0] || pathToFileURL(args[0]).href !== ${JSON.stringify(worker)}) {
+        return spawn(command, args, options);
+      }
+      const child = spawn(command, args, { ...options, stdio: ['ignore', 'ignore', 'ignore', 3] });
+      if (child.pid !== undefined) writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      return child;
+    };
     syncBuiltinESMExports();
   `;
   const request = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(trackWorker)}`, script], {
@@ -234,24 +275,36 @@ test('the host upgrade completes after its request process exits', { timeout: 30
       PATH: root,
     },
     stdio: ['ignore', 'pipe', 'inherit', 'pipe'],
-    timeout: 10000,
+    timeout: 8000,
+    killSignal: 'SIGKILL',
   });
-  const closed = new Promise(resolve => request.once('close', resolve));
+  canRemove = false;
+  const requestExit = once(request, 'exit');
+  const closed = new Promise(resolve => request.once('close', () => resolve(true)));
+  const timer = new AbortController();
   request.stdio[3].resume();
   try {
     // The request can exit while the worker still holds its inherited pipe.
-    const [[code, signal], stdout] = await Promise.all([once(request, 'exit'), text(request.stdout)]);
+    const [[code, signal], stdout] = await Promise.all([requestExit, text(request.stdout)]);
     assert.deepEqual([code, signal], [0, null], stdout);
     const receipt = JSON.parse(stdout);
     assert.equal(receipt.ok, true);
     assert.equal(receipt.name, 'example');
     assert.equal(receipt.phase, 'preparing');
     await fs.writeFile(path.join(root, 'request-exited'), '');
+    const workerExited = await Promise.race([closed, delay(12000, false, { signal: timer.signal })]);
+    assert.ok(workerExited, 'Detached upgrade worker did not exit within 12 seconds');
+  } catch (error) {
+    if (request.exitCode === null && request.signalCode === null) request.kill('SIGKILL');
+    await requestExit.catch(() => {});
+    await stopWorkerGroup(pidFile);
+    canRemove = true;
+    throw error;
   } finally {
-    // `close` includes the extra pipe, so fixture cleanup cannot race the worker.
-    await closed;
+    timer.abort();
   }
 
+  canRemove = true;
   const version = JSON.parse(await fs.readFile(registration, 'utf8')).example.version;
   assert.equal(version, '1.1.0');
   await fs.access(path.join(root, 'hook-completed'));
