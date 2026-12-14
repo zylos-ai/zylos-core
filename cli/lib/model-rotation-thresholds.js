@@ -99,7 +99,7 @@ export function rotationThresholdWarning(value, contextWindow, compactionTrigger
   } : null;
 }
 
-export async function assessModelThreshold({ runtime, context, model, modelWindows, value, zylosDir, env,
+async function assessModelThreshold({ runtime, context, modelWindows, key, value, config, zylosDir, env,
   readSessionStates }) {
   if (typeof context.compactionTriggerTokens !== 'function') return undefined;
   let samples;
@@ -114,14 +114,14 @@ export async function assessModelThreshold({ runtime, context, model, modelWindo
     return { status: 'unknown' };
   }
   let observed = false;
-  const options = { runtime, context, modelWindows, model };
-  const key = modelThresholdKey(options);
+  const defaultModel = typeof context.readDefaultModel === 'function' ? context.readDefaultModel({ zylosDir }) : null;
   for (const { identity, target, usage } of samples.values()) {
     if (identity.runtime !== runtime || !usage.valid) continue;
     const facts = context.usageFacts(usage.value);
     if (!cleanModel(facts.model) || !facts.contextWindow) continue;
-    const sampleOptions = { ...options, ...facts, launchConfig: target.launchConfig, defaultModel: model };
-    if (!candidates(sampleOptions).includes(key)) continue;
+    const sampleOptions = { runtime, context, modelWindows, ...facts, launchConfig: target.launchConfig, defaultModel };
+    const selected = configuredThreshold(config, sampleOptions);
+    if (selected?.key !== key || selected.value !== value) continue;
     const trigger = context.compactionTriggerTokens(usage.value);
     if (!Number.isFinite(trigger)) continue;
     observed = true;
@@ -131,20 +131,24 @@ export async function assessModelThreshold({ runtime, context, model, modelWindo
   return { status: observed ? 'within_trigger' : 'unknown' };
 }
 
-/** Pure policy shared by settings, session displays and the Supervisor. */
-export function modelThreshold(config = {}, options = {}) {
-  if (!options.context) return null;
+function configuredThreshold(config, options) {
   const runtimeMap = config.model_rotation_thresholds?.[options.runtime];
   if (object(runtimeMap)) {
     for (const key of candidates(options)) {
       const value = Object.hasOwn(runtimeMap, key) ? percent(runtimeMap[key]) : null;
-      if (value !== null) return value;
+      if (value !== null) return { key, value };
     }
   } else if (defaultMatches(options)) {
     const value = legacyPercent(config[LEGACY_KEYS[options.runtime]]);
-    if (value !== null) return value;
+    if (value !== null) return { key: LEGACY_KEYS[options.runtime], value };
   }
-  return largeWindowDefault(options) ? 20 : 75;
+  return null;
+}
+
+/** Pure policy shared by settings, session displays and the Supervisor. */
+export function modelThreshold(config = {}, options = {}) {
+  if (!options.context) return null;
+  return configuredThreshold(config, options)?.value ?? (largeWindowDefault(options) ? 20 : 75);
 }
 
 export function readDefaultModels({ zylosDir = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'), contexts }) {
@@ -203,7 +207,8 @@ export async function setModelThreshold({
   }
   // Pin both legacy engine defaults before the first per-model write.
   await migrateModelThresholds({ zylosDir, updateConfig });
-  const result = await writer(zylosDir, updateConfig)({ merge: { model_rotation_thresholds: { [runtime]: { [modelThresholdKey(options)]: parsed } } } });
-  const assessment = await assessModelThreshold({ ...options, value: parsed, zylosDir, env, readSessionStates });
+  const key = modelThresholdKey(options);
+  const result = await writer(zylosDir, updateConfig)({ merge: { model_rotation_thresholds: { [runtime]: { [key]: parsed } } } });
+  const assessment = await assessModelThreshold({ ...options, key, value: parsed, config: result.config, zylosDir, env, readSessionStates });
   return assessment ? { ...result, assessment } : result;
 }

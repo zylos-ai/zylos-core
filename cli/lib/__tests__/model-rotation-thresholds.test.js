@@ -35,6 +35,7 @@ test('uses distinct model values and defaults for actual context windows', () =>
 
 test('saving a threshold estimates compaction from a matching validated live session', async t => {
   const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus[1m]' });
   const sample = (model, used_percentage, valid = true) => ({
     identity: { runtime: 'claude' },
     target: { launchConfig: { runtime: 'claude', mode: 'default' } },
@@ -55,6 +56,31 @@ test('saving a threshold estimates compaction from a matching validated live ses
   assert.equal(f.read().model_rotation_thresholds.claude['opus[1m]'], 50);
   assert.deepEqual((await save(50, [sample('claude-opus-5-5', 25)])).assessment, { status: 'within_trigger' });
   assert.deepEqual((await save(50, [sample('claude-sonnet-5-5', 50), sample('claude-opus-5-5', 50, false)])).assessment, { status: 'unknown' });
+});
+
+test('saving a lower-priority threshold only assesses sessions where the saved key wins', async t => {
+  const f = fixture(t);
+  f.write('.claude/settings.json', { model: 'opus' });
+  const readSessionStates = async () => new Map([['origin', {
+    identity: { runtime: 'claude' },
+    target: { launchConfig: { runtime: 'claude', mode: 'default' } },
+    usage: { valid: true, value: { model: { id: 'claude-opus-5-5' }, version: '2.1.337',
+      context_window: { context_window_size: 1_000_000, total_input_tokens: 200_000, used_percentage: 50 } } },
+  }]]);
+  const save = () => setModelThreshold({
+    zylosDir: f.root, runtime: 'claude', model: 'claude-opus-5-5[1m]', value: 50, readSessionStates,
+  });
+  for (const higherPriority of [20, 50]) {
+    f.write('.zylos/config.json', { model_rotation_thresholds: { claude: { 'opus[1m]': higherPriority } } });
+    assert.deepEqual((await save()).assessment, { status: 'unknown' });
+    assert.deepEqual(f.read().model_rotation_thresholds.claude, {
+      'opus[1m]': higherPriority, 'claude-opus-5-5[1m]': 50,
+    });
+  }
+  f.write('.zylos/config.json', { model_rotation_thresholds: { claude: {} } });
+  assert.deepEqual((await save()).assessment, {
+    status: 'above_trigger', thresholdTokens: 500_000, compactionTriggerTokens: 367_000,
+  });
 });
 
 test('CLI reports the model window as the threshold unit and explains a missing estimate', t => {

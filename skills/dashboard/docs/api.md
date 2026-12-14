@@ -279,7 +279,7 @@ Example: `{"kind":"model","runtime":"agy","model":{"id":"orchestrator-custom","s
 
 Example: `PUT /api/instance/defaults` with `{"kind":"threshold","runtime":"claude","model":"opus","value":80}`.
 
-Threshold values are integer percentages of the model window. A successful Claude threshold save includes `assessment.status`: `above_trigger` if the setting exceeds the estimated auto-compaction trigger in a matching live session, `within_trigger` if it is at or below the trigger in every evaluated session, or `unknown` if no usable matching sample was available. An `above_trigger` result includes integer `assessment.thresholdTokens` and `assessment.compactionTriggerTokens`. All three statuses allow the save.
+Threshold values are integer percentages of the model window. A successful Claude threshold save includes `assessment.status`: `above_trigger` if the setting exceeds the estimated auto-compaction trigger in a matching live session, `within_trigger` if it is at or below the trigger in every evaluated session, or `unknown` if no usable sample came from a session where the saved key takes effect. An `above_trigger` result includes integer `assessment.thresholdTokens` and `assessment.compactionTriggerTokens`. All three statuses allow the save.
 
 ### PUT /api/instance/name
 
