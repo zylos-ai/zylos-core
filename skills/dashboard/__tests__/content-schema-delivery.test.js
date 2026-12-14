@@ -12,13 +12,13 @@ import { COMPONENT_DEFINITIONS, REGISTERED_COMPONENT_KEYS, VIEW_SCHEMA, FORM_CON
 const publicRoot = path.resolve(fileURLToPath(new URL('../public/', import.meta.url)));
 const schemaPath = fileURLToPath(new URL('../../comm-bridge/scripts/c4-content-schema.js', import.meta.url));
 const descriptorsPath = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url);
-const appReference = source => /src="__ASSET_ROOT__\/(js\/app\.js)"/.exec(source)?.[1];
+const startupReference = source => /src="__ASSET_ROOT__\/(js\/startup\.js)"/.exec(source)?.[1];
 const entrySource = fs.readFileSync(path.join(publicRoot, 'index.html'), 'utf8');
 const stylesheetReference = source => /href="__ASSET_ROOT__\/(css\/conversation\.css)"/.exec(source)?.[1];
 const currentStylesheetPath = stylesheetReference(entrySource);
 assert.ok(currentStylesheetPath, 'the source entry page references its conversation stylesheet');
-const currentAppPath = appReference(entrySource);
-assert.ok(currentAppPath, 'the source entry page references its application module');
+const currentStartupPath = startupReference(entrySource);
+assert.ok(currentStartupPath, 'the source entry page references its startup module');
 function privateEnvironment() {
   const canonical = value => {
     let ancestor = path.resolve(value); const suffix = [];
@@ -81,8 +81,8 @@ test('shared schema is delivered at local base and fleet module URLs', { timeout
     assert.equal(entryPage.status, 200);
     const pageText = await entryPage.text();
     assert.equal(stylesheetReference(pageText), currentStylesheetPath, 'delivery preserves the current conversation stylesheet URL');
-    const appPath = appReference(pageText);
-    assert.equal(appPath, currentAppPath, 'delivery preserves the current entry page application URL');
+    const startupPath = startupReference(pageText);
+    assert.equal(startupPath, currentStartupPath, 'delivery preserves the current entry page startup URL');
     const cache = new Map();
     async function moduleAt(url) {
       if (cache.has(url)) return cache.get(url);
@@ -92,7 +92,10 @@ test('shared schema is delivered at local base and fleet module URLs', { timeout
       cache.set(url, body);
       return body;
     }
-    const appUrl = origin + prefix + '/_assets/' + appPath;
+    const startupUrl = origin + prefix + '/_assets/' + startupPath;
+    const startupSource = await moduleAt(startupUrl);
+    assert.match(startupSource, /\bimport\(\s*['"]\.\/app\.js['"]\s*\)/, 'the delivered startup module imports the application');
+    const appUrl = new URL('./app.js', startupUrl).href;
     // Keep failed import diagnostics bounded even for the large application module.
     const importLine = (source, name) => (source.split('\n').find(line => line.startsWith('import ') && line.includes(name)) || '').slice(0, 512);
     const appSource = await moduleAt(appUrl);
