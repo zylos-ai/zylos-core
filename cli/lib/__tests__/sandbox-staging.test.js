@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { DEFAULT_GATEWAY_RPC_LIMIT } from '../sandbox/limits.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { assertStagedSourceHash, hashComponentSourceTree, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../sandbox/staging.js';
 
@@ -71,6 +72,28 @@ test('staging runs npm ci for a lockfile and rejects source changes while ignori
   assert.throws(() => assertStagedSourceHash(staged.directory, staged.sourceTreeSha256), { code: 'SANDBOX_SOURCE_CHANGED' });
   removeComponentStaging(root, 'test', staged.staging);
   assert.equal(fs.existsSync(staged.directory), false);
+});
+
+test('staging caps npm connections below the default gateway limit with or without a lockfile', async t => {
+  const root = fixture(t);
+  const directory = path.join(root, '.zylos/staging/test-install');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package.json'), '{}');
+
+  for (const command of ['install', 'ci']) {
+    if (command === 'ci') fs.writeFileSync(path.join(directory, 'package-lock.json'), '{}');
+    await installStagedDependencies({ root, name: 'test', staging: 'test-install' }, {
+      run({ args }) {
+        assert.equal(args[0], command);
+        const maxSockets = Number(args.find(arg => arg.startsWith('--maxsockets='))?.split('=')[1]);
+        assert.ok(Number.isInteger(maxSockets) && maxSockets > 0 && maxSockets < DEFAULT_GATEWAY_RPC_LIMIT,
+          `npm ${command} must set --maxsockets below ${DEFAULT_GATEWAY_RPC_LIMIT}`);
+        const child = new EventEmitter();
+        process.nextTick(() => child.emit('close', 0, null));
+        return child;
+      },
+    });
+  }
 });
 
 test('staging exposes only its candidate as a writable host mount and uses a disposable npm cache', async t => {

@@ -7,6 +7,7 @@ import { readConfigStrict } from '../config-store.js';
 import { sha256File } from '../checksum.js';
 import { acquireSource } from '../download.js';
 import { parseSkillMd } from '../skill.js';
+import { DEFAULT_GATEWAY_RPC_LIMIT } from './limits.js';
 import { validateSandboxName } from './profile.js';
 
 const hashText = value => createHash('sha256').update(value).digest('hex');
@@ -136,7 +137,9 @@ export async function installStagedDependencies({ root, name, staging }, {
   if (!fs.existsSync(path.join(directory, 'package.json'))) return;
   const lockfile = ['npm-shrinkwrap.json', 'package-lock.json'].some(file => fs.existsSync(path.join(directory, file)));
   const args = lockfile ? ['ci'] : ['install', '--no-package-lock'];
-  args.push('--omit=dev', '--no-audit', '--no-fund');
+  // Leave headroom in the per-component CONNECT budget.
+  const maxSockets = Math.floor(DEFAULT_GATEWAY_RPC_LIMIT / 2);
+  args.push('--omit=dev', '--no-audit', '--no-fund', `--maxsockets=${maxSockets}`);
   const { spawnComponentSandbox, waitForSandboxChild } = await import('./runner.js');
   const spawn = run ?? spawnComponentSandbox;
   const child = spawn({ root, name, staging, command: '/zylos/runtime/bin/npm', args }, { stdio });

@@ -15,6 +15,7 @@ import { dashboardRequestDecision, explicitSingleSession } from './dashboard-pol
 import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
+import { DEFAULT_GATEWAY_RPC_LIMIT } from './limits.js';
 
 async function privateDirectory(dir, create = false) {
   if (create) await mkdir(dir, { mode: 0o700 }).catch(error => {
@@ -40,7 +41,8 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
-  dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin, limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: 8 },
+  dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
+  limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
   singleSession = () => explicitSingleSession(root),
 }) {
   const directory = path.join(root, 'sandbox');
