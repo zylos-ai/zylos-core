@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const repository = fileURLToPath(new URL('../', import.meta.url));
+const pm2Cli = path.join(repository, 'node_modules/pm2/bin/pm2');
+const pm2Package = path.resolve(pm2Cli, '../../package.json');
+const helper = new URL('../cli/lib/pm2.js', import.meta.url).href;
+
+test('a PM2 service can restart a filtered ecosystem app without replacing its own registration', {
+  skip: process.platform !== 'linux',
+  timeout: 30_000,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pme-'));
+  const pm2Home = path.join(root, 'pm2');
+  const tmp = path.join(root, 'tmp');
+  const zylosDir = path.join(root, 'zylos');
+  const env = {
+    HOME: root, PM2_HOME: pm2Home, TMPDIR: tmp, ZYLOS_DIR: zylosDir,
+    PATH: [path.join(repository, 'node_modules/.bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+    TZ: 'Asia/Singapore', CORE_PM2_TEST_SETTING: 'from-caller',
+  };
+  for (const dir of [pm2Home, tmp, zylosDir]) fs.mkdirSync(dir);
+  assert.equal(fs.realpathSync(pm2Home), path.join(fs.realpathSync(root), 'pm2'));
+  const pm2 = (...args) => execFileSync(process.execPath, [pm2Cli, ...args], { cwd: root, env, encoding: 'utf8', timeout: 8_000 });
+  const list = () => JSON.parse(pm2('jlist'));
+  t.diagnostic(`PM2 ${JSON.parse(fs.readFileSync(pm2Package, 'utf8')).version}`);
+
+  const source = path.join(root, 'caller.mjs');
+  const target = path.join(root, 'component.mjs');
+  const config = path.join(root, 'ecosystem.config.cjs');
+  const ready = path.join(root, 'caller.json');
+  const startTime = pid => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      return fields[0] === 'Z' ? null : fields[19];
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const original = new Map();
+  t.after(async () => {
+    try {
+      if (fs.existsSync(path.join(pm2Home, 'rpc.sock'))) pm2('kill');
+    } finally {
+      // The baseline can leave its original fixture process outside PM2's list.
+      for (const [pid, start] of original) {
+        if (start && startTime(pid) === start) process.kill(pid, 'SIGTERM');
+        for (let i = 0; i < 40 && startTime(pid) === start; i++) await sleep(25);
+        assert.notEqual(startTime(pid), start, `fixture PID ${pid} did not exit`);
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  fs.writeFileSync(source, `
+    import fs from 'node:fs';
+    const ready = ${JSON.stringify(ready)};
+    const temporary = ready + '.' + process.pid;
+    fs.writeFileSync(temporary, JSON.stringify(process.env), { mode: 0o600 });
+    fs.renameSync(temporary, ready);
+    setInterval(() => {}, 1000);
+  `);
+  fs.writeFileSync(target, 'setInterval(() => {}, 1000);\n');
+  fs.writeFileSync(config, `module.exports = ${JSON.stringify({apps: [
+    { name: 'fixture-caller', script: source, interpreter: process.execPath },
+    { name: 'fixture-component', script: target, interpreter: process.execPath, filter_env: ['FIXTURE_PRIVATE_'], restart_delay: 5000 },
+  ]})};\n`);
+
+  // The daemon starts with only fixture environment and belongs to this runner.
+  pm2('start', config, '--only', 'fixture-caller');
+  const before = list().find(app => app.name === 'fixture-caller');
+  assert.ok(before?.pid > 0);
+  original.set(before.pid, startTime(before.pid));
+  for (let i = 0; i < 100 && !fs.existsSync(ready); i++) await sleep(25);
+  const callerEnv = JSON.parse(fs.readFileSync(ready, 'utf8'));
+  assert.equal(callerEnv.PM2_HOME, pm2Home);
+  assert.equal(callerEnv.pm_id, String(before.pm_id));
+  assert.equal(callerEnv.pm_exec_path, source);
+  const outcome = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const { restartFromEcosystem } = await import(${JSON.stringify(helper)});
+    try {
+      restartFromEcosystem(['fixture-component'], { ecosystemPath: process.argv[1], replace: true });
+      process.stdout.write(JSON.stringify({ error: null }));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ error: error.message }));
+    }
+  `, config], { cwd: root, env: callerEnv, encoding: 'utf8', timeout: 12_000 });
+  assert.equal(JSON.parse(outcome).error, null);
+
+  const after = list();
+  const caller = after.find(app => app.name === before.name);
+  const component = after.find(app => app.name === 'fixture-component');
+  assert.equal(caller?.pm_id, before.pm_id);
+  assert.equal(caller?.pid, before.pid);
+  assert.ok(component?.pid > 0 && component.pid !== before.pid);
+  assert.notEqual(component.pm_id, before.pm_id);
+  assert.equal(component.pm2_env.pm_exec_path, target);
+  assert.equal(component.pm2_env.restart_delay, 5000);
+  assert.equal(component.pm2_env.restart_time, 0);
+  assert.equal(component.pm2_env.env.CORE_PM2_TEST_SETTING, 'from-caller');
+});
