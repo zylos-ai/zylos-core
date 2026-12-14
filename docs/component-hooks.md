@@ -24,8 +24,8 @@ c4:
 `timeout_ms`. `before_send` accepts the script fields. Entries are relative
 files in the component source. `message_deliver: null` reserves the event
 without registering a handler. `delivery: stdin` is the existing channel
-delivery setting and remains independent of hooks. Core ignores unknown
-`c4:` keys and validates the known declarations.
+delivery setting and remains independent of hooks. Since Core 1.1.0, Core
+ignores unknown `c4:` keys and validates the known declarations.
 
 `session_start_shards` accepts a list of up to four separately ordered
 script hooks with individual output budgets. Invalid entries are skipped and

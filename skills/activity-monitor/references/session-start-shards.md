@@ -16,8 +16,7 @@ Keep startup context fast and local:
    should only read a small local file and return immediately. If the cache is
    missing or stale, return an explicit instruction instead of waiting silently.
 
-This reference applies to Zylos Core 1.0.0 and later, including the 1.0 prerelease
-line.
+This reference applies to Zylos Core 1.1.0 and later.
 Claude, Codex and Antigravity use the same five core shards: identity, custom,
 references, c4-conversations and onboarding, so the first component shard is
 position 6.
