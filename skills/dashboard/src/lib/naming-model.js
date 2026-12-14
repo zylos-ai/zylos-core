@@ -14,7 +14,7 @@ const batchInstructions = 'Each conversation is independent. Use only its own me
 
 export function modelTitle(value, sanitizer) {
   const name = validName(typeof value === 'string' ? value.replace(/(?:\r?\n)+$/, '') : value);
-  if (!name || Array.from(name).length > 20 || !/[\p{L}\p{N}]/u.test(name)
+  if (!name || !/[\p{L}\p{N}]/u.test(name)
     || /^(?:unknown|untitled|undefined|null|[\p{N}\s]+)$/iu.test(name)
     || sanitizer.redactCredentials(name) !== name) return null;
   return name;

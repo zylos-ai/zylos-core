@@ -67,16 +67,18 @@ test('batch input keeps the newest messages within a per-conversation code-point
 });
 
 test('batch naming writes valid titles before retrying invalid or missing entries together', async () => {
-  const { batches, calls } = setup((attempt, names) => {
+  const longerTitle = 'Landlord sink leak email';
+  const { batches, calls, names } = setup((attempt, names) => {
     assert.equal(names.get('metadata'), 'Topic title');
-    if (attempt === 1) return titles([['4', 'Good title'], ['5', '超'.repeat(21)], ['unknown', 'Wrong id']]);
-    assert.equal(names.get('first'), 'Good title');
-    return titles([['5', 'Second title'], ['6', 'Third title']]);
+    if (attempt === 1) return titles([['4', longerTitle], ['5', '超'.repeat(41)], ['unknown', 'Wrong id']]);
+    assert.equal(names.get('first'), longerTitle);
+    return titles([['5', '超'.repeat(40)], ['6', 'Third title']]);
   });
   assert.deepEqual(await complete(batches), {
     metadata: 'named', empty: 'no_content', existing: 'already_named', first: 'named', second: 'named', third: 'named',
   });
   assert.deepEqual(calls, [['4', '5', '6'], ['5', '6']]);
+  assert.equal(names.get('second'), '超'.repeat(40));
 });
 
 test('batch naming marks unresolved titles failed after the second call', async () => {
