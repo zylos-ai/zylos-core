@@ -87,6 +87,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARD_COUNT: ${{ strategy.job-total }}
         run: |
+          # Match npm test's PATH so the suite can resolve the locked PM2 binary.
+          export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
           node scripts/run-node-tests.js --list > "$RUNNER_TEMP/node-test-files"
           mapfile -t all_files < "$RUNNER_TEMP/node-test-files"
           files=()
