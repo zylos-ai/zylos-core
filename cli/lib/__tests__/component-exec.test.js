@@ -67,6 +67,17 @@ test('a command resolves to the package-local executable used for the sandbox mo
   assert.throws(() => resolveDeclaredCommand(code, { name, commands: [command] }, '../status'), /declared and approved/);
 });
 
+test('a declared and approved executable symlink must remain inside the package', t => {
+  const { root, code, declare } = fixture(t);
+  const command = 'bin/external';
+  const external = path.join(root, 'external');
+  fs.writeFileSync(external, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  fs.symlinkSync(external, path.join(code, command));
+  declare([command]);
+  assert.throws(() => resolveDeclaredCommand(code, { name, commands: [command] }, command),
+    /regular file inside its package/);
+});
+
 test('the runner rejects a declared-command launch mixed with a staging request', async t => {
   const { root } = fixture(t);
   const runner = fileURLToPath(new URL('../sandbox/runner.js', import.meta.url));

@@ -44,6 +44,7 @@ export async function notifyComponentUpgradeApproval(preview, { execute, notifyO
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
   const permissions = items.map(({ id, kind, value }) => {
     const { label } = permissionGroups.find(group => group.kind === kind);
+    if (kind === 'home') return `- ${label} [${id}]`;
     let description = value;
     if (kind === 'dashboard') description = value.action + (value.scope ? ` (channel ${value.scope.channel})` : '');
     if (kind === 'domain' && value === '*') description = 'all public domains (*)';

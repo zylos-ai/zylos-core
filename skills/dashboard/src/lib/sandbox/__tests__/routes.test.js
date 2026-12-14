@@ -524,7 +524,7 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   assert.deepEqual(before.body.preview.profile.messaging, { outboundChannels: ['pages'] });
   assert.deepEqual(before.body.preview.profile.network.allowDomains, []);
   assert.deepEqual(before.body.preview.requested, { env: ['PAGES_TOKEN'], domains: ['api.example.com', '*'], publicWeb: ['/', '/hooks'],
-    dashboardApi: [{ action: 'groups.read', scope: { channel: 'pages' } }] });
+    dashboardApi: [{ action: 'groups.read', scope: { channel: 'pages' } }], commands: [], persistentHome: false });
   assert.equal(before.body.paths.root, zylosDir);
 
   fs.mkdirSync(path.join(zylosDir, 'sandbox', 'run'), { recursive: true });
