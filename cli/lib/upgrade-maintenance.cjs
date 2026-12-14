@@ -3,6 +3,7 @@
 // Copied to .zylos/upgrade before protection is enabled. Node builtins only;
 // Linux uses util-linux flock; macOS retains exclusive admission until release.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 let retainedRemoval;
 // Bind while the transaction still has its staging path; keep the authenticated
@@ -804,13 +805,16 @@ function writerExitTimeout(writers) {
   });
   return Error(`known CLI/worker exit grace exhausted (${details.join(', ')})`);
 }
-function services(j) {
+function pm2Processes() {
   const output = command('pm2', ['jlist']);
   // A cold PM2 daemon prints startup banners before the JSON array.
   const arrayStart = output.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
   if (arrayStart < 0) throw Error('invalid PM2 list');
   const list = JSON.parse(output.slice(arrayStart).trim());
   if (!Array.isArray(list)) throw Error('invalid PM2 list');
+  return list;
+}
+function services(j, list = pm2Processes()) {
   const roots = [j.skillsDir, path.resolve(j.skillsDir)];
   try {
     roots.push(fs.realpathSync(j.skillsDir));
@@ -829,8 +833,95 @@ function services(j) {
     script: p.pm2_env.pm_exec_path
   }));
 }
+
+function tcpListenerInodes(port) {
+  const inodes = new Set();
+  for (const table of ['tcp', 'tcp6']) {
+    let rows;
+    try {
+      rows = fs.readFileSync(`/proc/net/${table}`, 'utf8').trim().split('\n').slice(1);
+    } catch (error) {
+      if (table === 'tcp6' && error.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const row of rows) {
+      const fields = row.trim().split(/\s+/);
+      if (fields[3] === '0A' && parseInt(fields[1]?.split(':')[1], 16) === port
+          && /^[1-9]\d*$/.test(fields[9] || '')) inodes.add(fields[9]);
+    }
+  }
+  return inodes;
+}
+
+function untrackedDashboardListener(j, list, managed) {
+  if (process.platform !== 'linux') return null;
+  const expected = path.join(j.skillsDir, 'dashboard/src/index.js');
+  const dashboard = managed.find(p => p.name === 'zylos-dashboard' && path.isAbsolute(p.script)
+    && realOrRaw(p.script) === realOrRaw(expected));
+  if (!dashboard) return null;
+
+  try {
+    // Use the configured endpoint and skip the diagnostic if it cannot be
+    // established. The retained maintenance worker has no Dashboard imports.
+    const port = Number(read(path.join(j.zylosDir, 'components/dashboard/config.json')).port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const inodes = tcpListenerInodes(port);
+    if (!inodes.size) return null;
+
+    const pm2Home = process.env.PM2_HOME || path.join(os.homedir(), '.pm2');
+    const daemonPid = Number(fs.readFileSync(path.join(pm2Home, 'pm2.pid'), 'utf8').trim());
+    const daemon = identity(daemonPid);
+    if (!daemon.start || fs.statSync(`/proc/${daemonPid}`).uid !== process.getuid()) return null;
+    const [title] = linuxProcessArgv(daemonPid);
+    const daemonHome = /^PM2 v[^ ]+: God Daemon \((.*)\)$/.exec(title)?.[1];
+    if (!daemonHome || realOrRaw(daemonHome) !== realOrRaw(pm2Home)) return null;
+
+    const registeredPids = new Set(list.map(p => p.pid));
+    for (const entry of fs.readdirSync('/proc')) {
+      const pid = Number(entry);
+      if (!/^\d+$/.test(entry) || !pid || registeredPids.has(pid)) continue;
+      const proc = `/proc/${pid}`;
+      try {
+        const [commandLine] = linuxProcessArgv(pid);
+        // PM2's Node fork container sets the process title to its script path.
+        if (commandLine !== `node ${dashboard.script}` && commandLine !== `node ${expected}`) continue;
+        if (fs.statSync(proc).uid !== process.getuid()) continue;
+        const stat = fs.readFileSync(path.join(proc, 'stat'), 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (Number(fields[1]) !== daemonPid) continue;
+        const fdDir = path.join(proc, 'fd');
+        for (const fd of fs.readdirSync(fdDir)) {
+          let target;
+          try { target = fs.readlinkSync(path.join(fdDir, fd)); }
+          catch (error) {
+            if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+            throw error;
+          }
+          const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
+          if (inodes.has(inode) && tcpListenerInodes(port).has(inode)
+              && !pm2Processes().some(p => p.pid === pid)
+              && identity(pid).start === fields[19] && alive(daemon)) return {pid, port};
+        }
+      } catch {
+        // Processes may disappear or be unreadable during inspection.
+      }
+    }
+  } catch {
+    // Partial or inaccessible process information leaves the PM2 check in charge.
+  }
+  return null;
+}
+
 function confirmServicesStopped(j) {
-  const running = services(j).filter(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0);
+  const list = pm2Processes();
+  const managed = services(j, list);
+  const listener = untrackedDashboardListener(j, list, managed);
+  if (listener) {
+    const error = Error(`Dashboard port ${listener.port} is still held by PID ${listener.pid}, an untracked child of the PM2 daemon.`);
+    error.next = `Verify that PID ${listener.pid} is the old Dashboard process, then stop it manually and retry the upgrade.`;
+    throw error;
+  }
+  const running = managed.filter(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0);
   if (running.length) throw Error('managed services not confirmed stopped: ' + running.map(p => `${p.name} (status=${p.status}, pid=${p.pid})`).join('; '));
 }
 function stop(j) {
