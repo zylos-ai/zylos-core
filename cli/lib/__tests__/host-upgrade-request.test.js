@@ -204,13 +204,14 @@ async function upgradeFixture(t, hook, canRemove) {
   return { root, registration, installed, source };
 }
 
-async function stopWorkerGroup(pidFile) {
+async function stopWorkerGroup(pidFile, pipeClosed) {
   let pid;
   try {
     pid = Number(await fs.readFile(pidFile, 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') return;
-    throw error;
+    if (error.code !== 'ENOENT') throw error;
+    assert.ok(pipeClosed(), 'Cannot confirm detached upgrade worker exited: PID file is missing and the pipe is still open');
+    return;
   }
   assert.ok(Number.isSafeInteger(pid) && pid > 1, 'Invalid detached worker PID');
   try {
@@ -280,7 +281,11 @@ test('the host upgrade completes after its request process exits', { timeout: 30
   });
   canRemove = false;
   const requestExit = once(request, 'exit');
-  const closed = new Promise(resolve => request.once('close', () => resolve(true)));
+  let pipeClosed = false;
+  const closed = new Promise(resolve => request.once('close', () => {
+    pipeClosed = true;
+    resolve(true);
+  }));
   const timer = new AbortController();
   request.stdio[3].resume();
   try {
@@ -297,11 +302,13 @@ test('the host upgrade completes after its request process exits', { timeout: 30
   } catch (error) {
     if (request.exitCode === null && request.signalCode === null) request.kill('SIGKILL');
     await requestExit.catch(() => {});
-    await stopWorkerGroup(pidFile);
+    await stopWorkerGroup(pidFile, () => pipeClosed);
     canRemove = true;
     throw error;
   } finally {
     timer.abort();
+    // Release the local handle after the shutdown check even if the worker still owns its end.
+    request.stdio[3].destroy();
   }
 
   canRemove = true;
