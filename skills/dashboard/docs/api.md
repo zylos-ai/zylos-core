@@ -251,6 +251,8 @@ When the runtime supports a custom session model, the response includes `session
 
 `session_model.threshold_model` is an optional model ID in the standard runtime-options response and the instance defaults projection. When present, use it to look up the custom model's rotation threshold and maximum, and as the `model` in `set-threshold` requests. Antigravity uses `gemini-pro-orchestrator-neon` for both custom Orchestrator and the Neon preset.
 
+`session_model.threshold_model_display_name` is the optional display name for that preset from the runtime adapter's model catalog. The Dashboard uses it in the shared-threshold note and save confirmation. Requests still use the model ID.
+
 **Errors:** 400 `INVALID_RUNTIME`; common read errors.
 
 Example: `GET /api/instance/runtime-options?runtime=codex`.

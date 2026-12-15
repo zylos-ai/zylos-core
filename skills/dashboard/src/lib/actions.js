@@ -326,6 +326,7 @@ export function getActionsMeta(config, options = {}) {
   const sessionModel = editor && editor !== UNSUPPORTED ? {
     id: editor.id, label: editor.label, effort: editor.effort, current: editor.describe(currentModel),
     ...(editor.thresholdModel && { threshold_model: editor.thresholdModel }),
+    ...(editor.thresholdModelDisplayName && { threshold_model_display_name: editor.thresholdModelDisplayName }),
   } : null;
   const models = [...(catalogData?.models ?? catalog?.models() ?? [])];
   if (catalog?.strict && currentModel && !sessionModel?.current && !models.some(model => model.id === currentModel)) {

@@ -194,5 +194,6 @@ test('saved custom Orchestrator metadata exposes the shared Neon threshold and i
   const meta = getActionsMeta({ ...storedConfig, runtime: 'agy', zylosDir });
   assert.equal(meta.current_model, model);
   assert.equal(meta.session_model.threshold_model, preset);
+  assert.equal(meta.session_model.threshold_model_display_name, 'Orchestrator (Neon)');
   assert.equal(meta.model_thresholds[preset], 35);
 });

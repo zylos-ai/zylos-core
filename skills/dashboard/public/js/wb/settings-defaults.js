@@ -81,7 +81,13 @@ export function modelThresholdValue(meta, model) {
 const effortText = (value, t) => { const key = 'effort.' + value, label = t(key); return label && label !== key ? label : value; };
 /** One line per drafted change, as the confirmation and the result name it. */
 export function modelChangeLabel(change, t = key => key, metadata = {}) {
-  if (change.action === 'set-threshold') return t('wb.settings.changeThreshold', { runtime: runtimeName(change.runtime), model: change.model, value: change.value });
+  if (change.action === 'set-threshold') {
+    const meta = metadata[change.runtime];
+    const editor = meta?.session_model;
+    const presetName = editor?.threshold_model === change.model ? editor?.threshold_model_display_name : undefined;
+    const model = presetName ?? meta?.models?.find(item => item.id === change.model)?.display_name ?? change.model;
+    return t('wb.settings.changeThreshold', { runtime: runtimeName(change.runtime), model, value: change.value });
+  }
   const model = () => typeof change.value === 'object' ? t(metadata[change.runtime].session_model.label)
     : metadata[change.runtime]?.models?.find(item => item.id === change.value)?.display_name ?? change.value;
   return t(change.key === 'model' ? 'wb.settings.changeModel' : 'wb.settings.changeEffort',
@@ -427,7 +433,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const fields = element(document, 'div', undefined, 'wb-model-fields');
     const model = element(document, 'select', undefined, 'wb-input wb-select'); model.id = 'settings-model-' + runtime; model.setAttribute('aria-label', t('actions.model'));
     const custom = element(document, 'input'); custom.id = 'settings-model-custom-' + runtime; custom.placeholder = t('actions.model_placeholder'); custom.className = 'wb-input';
-    const effortField = element(document, 'label', undefined, 'wb-model-field');
+    const effortField = element(document, 'label', undefined, 'wb-model-field wb-model-effort');
     const effort = element(document, 'select', undefined, 'wb-input wb-select'); effort.id = 'settings-effort-' + runtime; effort.setAttribute('aria-label', t('actions.effort'));
     const threshold = element(document, 'input', undefined, 'wb-input wb-input-num'); threshold.id = 'settings-threshold-' + runtime;
     threshold.type = 'number'; threshold.min = '10'; threshold.step = '1'; threshold.setAttribute('aria-label', t('wb.settings.thresholdUnit'));
@@ -468,6 +474,11 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const renderThreshold = () => {
       const selected = thresholdModel();
       thresholdField.hidden = customSelected() && !selected;
+      const presetName = selected && customSelected() ? meta.session_model.threshold_model_display_name : null;
+      thresholdNote.hidden = !presetName;
+      thresholdNote.textContent = presetName ? t('wb.settings.sharedThresholdPreset', { model: presetName }) : '';
+      if (presetName) threshold.setAttribute('aria-describedby', thresholdNote.id);
+      else threshold.removeAttribute('aria-describedby');
       const value = thresholdEdits.has(selected) ? thresholdEdits.get(selected) : thresholdBaseline();
       threshold.value = value == null ? '' : String(value);
       threshold.max = String(meta.model_threshold_max?.[selected] ?? 95);
@@ -510,7 +521,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const thresholdBox = element(document, 'span', undefined, 'wb-set-inline');
     thresholdBox.append(threshold, element(document, 'span', t('wb.settings.thresholdSuffix')));
     effortField.append(element(document, 'span', t('actions.effort'), 'wb-fld-l'), wrapSelect(document, effort));
-    const thresholdField = field(t('actions.threshold'), thresholdBox);
+    const thresholdNote = element(document, 'span', undefined, 'wb-pref-note');
+    thresholdNote.id = 'settings-threshold-note-' + runtime;
+    const thresholdField = field(t('actions.threshold'), thresholdBox, thresholdNote);
     fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, thresholdField, dirty);
     const roles = element(document, 'fieldset', undefined, 'wb-default-model-roles');
     let choices;

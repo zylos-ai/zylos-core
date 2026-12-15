@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { effortAfterModelChange } from '../public/js/runtime-ui.js';
+import { allNodes, createDocument } from './fixtures/workbench-dom.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
 const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
@@ -13,7 +14,39 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { modelDraftChanges } = await import('../public/js/wb/settings-defaults.js');
+const { modelDraftChanges, modelSaveConfirmation, renderDefaults } = await import('../public/js/wb/settings-defaults.js');
+
+const preset = 'gemini-pro-orchestrator-neon';
+const presetName = 'Orchestrator (Neon)';
+const editor = { id: 'orchestrator-custom', threshold_model: preset, threshold_model_display_name: presetName,
+  label: 'wb.config.customOrchestrator', current: { id: 'orchestrator-custom', selections: ['', ''], labels: [null, null] } };
+
+test('AI engine settings show the shared threshold note only for the custom model', () => {
+  const document = createDocument();
+  const root = document.createElement('div');
+  const metadata = { agy: {
+    current_model: 'orchestrator-custom::', session_model: editor, combined_model_effort: true,
+    models: [{ id: preset, display_name: presetName }], model_thresholds: { [preset]: 35 },
+  } };
+  const t = (key, params) => key === 'wb.settings.sharedThresholdPreset' ? `Shared with the ${params.model} preset` : key;
+  const panel = renderDefaults(root, { document, instance: { default_runtime: 'agy' }, metadata, t });
+  const note = 'Shared with the Orchestrator (Neon) preset';
+  const noteNode = () => allNodes(root).find(node => node.textContent === note && !node.children.length);
+  assert.equal(noteNode()?.hidden, false, 'custom model displays the shared threshold note');
+  const select = allNodes(root).find(node => node.id === 'settings-model-agy');
+  select.value = preset;
+  select.dispatch('change');
+  assert.notEqual(noteNode()?.hidden, false, 'preset selection hides the custom model note');
+  panel.destroy();
+});
+
+test('threshold confirmation uses the shared preset display name without a loaded catalog', () => {
+  const change = { runtime: 'agy', action: 'set-threshold', key: 'value', model: preset, value: 40 };
+  const t = (key, params) => key === 'wb.settings.changeThreshold' ? `${params.model} threshold: ${params.value}%` : key;
+  const metadata = { agy: { session_model: editor, models: [] } };
+  assert.equal(modelSaveConfirmation([change], t, metadata),
+    'wb.settings.confirmModels\nOrchestrator (Neon) threshold: 40%');
+});
 
 test('saving a custom Orchestrator threshold targets the shared Neon model', () => {
   const model = 'orchestrator-custom';
