@@ -78,16 +78,10 @@ function dashboardListenerFixture(t, {
     [listener + '/cmdline', `node ${listenerScript}\0`],
     [listener + '/stat', stat(8702, parent)],
   ]);
-  const laterReads = new Map();
-  if (listenerReplaced) laterReads.set(listener + '/stat', stat(8702, parent, 123457));
-  if (daemonReplaced) laterReads.set(daemon + '/stat', stat(8701, 1, 123457));
-  if (listenerClosed) laterReads.set(`/proc/net/${table}`, 'header\n');
   const read = fs.readFileSync, readdir = fs.readdirSync, readlink = fs.readlinkSync, fileStat = fs.statSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
     if (!files.has(file)) return read(file, ...args);
-    const value = files.get(file);
-    if (laterReads.has(file)) files.set(file, laterReads.get(file));
-    return args[0] === 'utf8' ? value : Buffer.from(value);
+    return args[0] === 'utf8' ? files.get(file) : Buffer.from(files.get(file));
   });
   t.mock.method(fs, 'readdirSync', (dir, ...args) => {
     if (dir === '/proc') return [...new Set([...readdir(dir, ...args), '8701', '8702'])];
@@ -99,7 +93,11 @@ function dashboardListenerFixture(t, {
   });
   t.mock.method(fs, 'readlinkSync', (file, ...args) => {
     if (file !== listener + '/fd/9') return readlink(file, ...args);
+    // Change the fixture after the initial scan and before the final checks.
     if (registeredDuringScan) f.records([dashboardRecord(8702)]);
+    if (listenerReplaced) files.set(listener + '/stat', stat(8702, parent, 123457));
+    if (daemonReplaced) files.set(daemon + '/stat', stat(8701, 1, 123457));
+    if (listenerClosed) files.set(`/proc/net/${table}`, 'header\n');
     return 'socket:[42321]';
   });
   t.mock.method(fs, 'statSync', (file, ...args) => {
