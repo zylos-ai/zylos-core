@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import { toolPath } from '../../comm-bridge/scripts/tool-paths.js';
 /**
  * Standalone upgrade check — spawned by activity-monitor to avoid blocking
  * the main loop. Checks zylos-core and installed components for newer
- * versions on GitHub and writes what it found to the result file that
+ * versions through the configured GitHub upstream and writes the result file
  * Dashboard reads. The daily run then starts opted-in component upgrades
  * and enqueues reminders; `--no-notify` writes the result file only.
  */
@@ -61,29 +60,6 @@ function compareSemver(a, b) {
   if (!aPre && bPre) return -1;
   if (aPre && !bPre) return 1;
   return 0;
-}
-
-function getLatestTag(repo, currentVersion) {
-  let output;
-  try {
-    output = execFileSync(toolPath('git'), [
-      'ls-remote', '--tags', `https://github.com/${repo}.git`
-    ], { encoding: 'utf8', stdio: 'pipe', timeout: 15000 }).trim();
-  } catch (err) {
-    const msg = err.stderr ? String(err.stderr).trim() : err.message;
-    return { version: null, error: msg };
-  }
-  if (!output) return { version: null, error: 'no tags' };
-  const versions = output.split('\n')
-    .map(line => line.replace(/.*refs\/tags\//, '').replace(/\^{}$/, ''))
-    .filter(name => /^v?\d+\.\d+\.\d+/.test(name))
-    .map(name => name.replace(/^v/, ''))
-    .filter(version => !version.includes('-'))
-    .filter(version => currentVersion === undefined || version.split('.')[0] === currentVersion.replace(/^v/, '').split('.')[0])
-    .filter((v, i, arr) => arr.indexOf(v) === i)  // deduplicate (annotated tags have ^{})
-    .sort(compareSemver);
-  if (versions.length === 0) return { version: null, error: currentVersion === undefined ? 'no semver tags' : null };
-  return { version: versions[0], error: null };
 }
 
 function runC4Control(args) {
@@ -230,7 +206,7 @@ async function notifyUpgrades(upgrades, {
  * run (format: docs/upgrade-check-result.md); only `notify` runs request upgrades and enqueue reminders.
  */
 export async function main({
-  run = execFileSync, latestTag = getLatestTag, componentsFile = COMPONENTS_JSON, resultFile = RESULT_FILE,
+  run = execFileSync, latestTag, componentsFile = COMPONENTS_JSON, resultFile = RESULT_FILE,
   noticesFile = path.join(path.dirname(resultFile), NOTICES_FILE_NAME), notify = true, now = () => new Date(),
   enqueue = enqueueMachineControl, control = runC4Control, logger = log, root = ZYLOS_DIR,
   readAutoUpgrade = readComponentUpgradeMode, requestHost = startHostUpgrade, requestSandbox = startSandboxUpgrade,
@@ -239,24 +215,51 @@ export async function main({
   const result = { version: RESULT_VERSION, checkedAt: null, core: null, components: {}, failed: [] };
   const record = (current, latest) => ({ current: sanitizeVersion(current), latest: latest ? sanitizeVersion(latest) : null,
     updateAvailable: Boolean(latest) && compareSemver(String(current).replace(/^v/, ''), latest) > 0 });
+  const markFailed = name => {
+    failures++;
+    result.failed.push(name);
+  };
+
+  if (!latestTag) {
+    const { fetchLatestTagAsync, sanitizeError } = await loadCoreModule('github.js');
+    try {
+      const { prepareUpstreams, withUpstreamSnapshot } = await loadCoreModule('upstreams.js');
+      const prepared = await prepareUpstreams({ zylosDir: root, warn: logger });
+      latestTag = async (repo, currentVersion) => {
+        const options = currentVersion === undefined
+          ? undefined
+          : { major: currentVersion.replace(/^v/, '').split('.')[0] };
+        try {
+          const version = await withUpstreamSnapshot(prepared, () => fetchLatestTagAsync(repo, options));
+          return { version, error: version === null && !options ? 'no semver tags' : null };
+        } catch (error) {
+          return { error: sanitizeError(error.message) };
+        }
+      };
+    } catch (error) {
+      logger(`Upgrade check: upstream unavailable (${sanitizeError(error.message)})`);
+    }
+  }
 
   // Check zylos-core
-  try {
-    const coreVersion = run('zylos', ['--version'], {
-      encoding: 'utf8', stdio: 'pipe', timeout: 5000
-    }).trim();
-    const latest = latestTag('zylos-ai/zylos-core', coreVersion);
-    if (latest.error) {
-      logger(`Upgrade check: failed to fetch zylos-core tag (${latest.error})`);
-      failures++;
-      result.failed.push('zylos-core');
-    } else {
-      result.core = record(coreVersion, latest.version);
+  if (!latestTag) {
+    markFailed('zylos-core');
+  } else {
+    try {
+      const coreVersion = run('zylos', ['--version'], {
+        encoding: 'utf8', stdio: 'pipe', timeout: 5000
+      }).trim();
+      const latest = await latestTag('zylos-ai/zylos-core', coreVersion);
+      if (latest.error) {
+        logger(`Upgrade check: failed to fetch zylos-core tag (${latest.error})`);
+        markFailed('zylos-core');
+      } else {
+        result.core = record(coreVersion, latest.version);
+      }
+    } catch (err) {
+      logger(`Upgrade check: failed to check core version (${err.message})`);
+      markFailed('zylos-core');
     }
-  } catch (err) {
-    logger(`Upgrade check: failed to check core version (${err.message})`);
-    failures++;
-    result.failed.push('zylos-core');
   }
 
   // Check installed components
@@ -265,11 +268,14 @@ export async function main({
       const components = JSON.parse(fs.readFileSync(componentsFile, 'utf8'));
       for (const [name, info] of Object.entries(components)) {
         if (!info.repo || !info.version) continue;
-        const latest = latestTag(info.repo);
+        if (!latestTag) {
+          markFailed(name);
+          continue;
+        }
+        const latest = await latestTag(info.repo);
         if (latest.error) {
           logger(`Upgrade check: failed to fetch ${name} tag (${latest.error})`);
-          failures++;
-          result.failed.push(name);
+          markFailed(name);
           continue;
         }
         result.components[name] = record(info.version, latest.version);
@@ -301,4 +307,10 @@ export async function main({
   return result;
 }
 
-if (isMainModule(import.meta.url)) main({ notify: !process.argv.includes('--no-notify') }).catch(error=>{log(`Upgrade check failed: ${error.message}`);process.exitCode=1;});
+if (isMainModule(import.meta.url)) {
+  process.env.ZYLOS_GH_RETRY_DELAY_MS ??= '';
+  main({ notify: !process.argv.includes('--no-notify') }).catch(error => {
+    log(`Upgrade check failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

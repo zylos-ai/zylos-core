@@ -7,6 +7,10 @@ and Core maintainers. Agents use the activity-monitor skill's
 [upgrade check reference](../skills/activity-monitor/references/upgrade-check.md)
 for how the check runs and what it does.
 
+The check looks up release tags through the configured
+[GitHub upstream](upstream-routing.md). Without upstream configuration, it uses
+the GitHub API directly.
+
 ## Result file
 
 Every run, daily or check-only, replaces
