@@ -85,8 +85,9 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   const componentsSection = node('section', undefined, 'cs-sec'); componentsSection.dataset.csSection = 'components';
   const skillsSection = node('section', undefined, 'cs-sec'); skillsSection.dataset.csSection = 'skills';
   const deniedSection = node('section', undefined, 'cs-sec'); deniedSection.dataset.csSection = 'denied';
+  const networkSection = node('section', undefined, 'cs-sec cs-network-errors'); networkSection.dataset.csSection = 'network-errors';
   const supportHost = node('div', undefined, 'cs-sbx-host'); supportHost.hidden = true;
-  page.append(head, supportHost, componentsSection, deniedSection, skillsSection);
+  page.append(head, supportHost, componentsSection, deniedSection, networkSection, skillsSection);
 
   const side = node('aside', undefined, 'cs-side'); side.hidden = true;
   side.setAttribute('role', 'dialog'); side.setAttribute('aria-modal', 'false');
@@ -573,9 +574,13 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     supportHost.replaceChildren(...(supportHost.hidden ? [] : [sandboxUi.supportBar()]));
     componentsSection.hidden = view !== 'components';
     deniedSection.hidden = view !== 'denied';
+    networkSection.hidden = view !== 'denied' || !sandboxUi.hasNetworkErrorsView();
     skillsSection.hidden = view !== 'skills';
     if (view === 'components') renderComponents();
-    else if (view === 'denied') sandboxUi.renderDenied(deniedSection);
+    else if (view === 'denied') {
+      sandboxUi.renderDenied(deniedSection);
+      if (!networkSection.hidden) sandboxUi.renderNetworkErrors(networkSection);
+    }
     else renderSkills();
     renderSide();
   }
@@ -591,7 +596,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (!available || !active || at !== generation) return;
     sandboxOn = true;
     render();
-    sandboxUi.loadSupport(); sandboxUi.loadDenied();
+    sandboxUi.loadSupport(); sandboxUi.loadDenied(); sandboxUi.loadNetworkErrors();
     if (selected) sandboxUi.openComponent(selected);
   }
 
@@ -612,7 +617,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
       loadList();
       loadSkills();
       // Checked once per visit: the owner presses 「重新检测」 after a repair instead of the page polling.
-      if (sandboxOn) { sandboxUi.loadSupport(); sandboxUi.loadStates(); sandboxUi.loadDenied(); }
+      if (sandboxOn) { sandboxUi.loadSupport(); sandboxUi.loadStates(); sandboxUi.loadDenied(); sandboxUi.loadNetworkErrors(); }
       else if (mode === 'remote') probeSandbox(generation);
     },
     close() {

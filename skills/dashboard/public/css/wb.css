@@ -2335,6 +2335,11 @@ main:has(> #tab-components.active) { padding: 0; }
 /* Denied requests. */
 .cs-denied-row { display: flex; align-items: center; gap: 12px 16px; padding: 10px 16px; border-bottom: 1px solid var(--wb-line); }
 .cs-denied-row:last-child { border-bottom: 0; }
+.cs-network-errors { margin-top: 16px; }
+.cs-network-errors .cs-scroll { flex: 0 1 auto; }
+.cs-sec[data-cs-section="denied"]:has(+ .cs-network-errors:not([hidden])) { flex: 0 1 auto; max-height: 45%; }
+.cs-network-more { align-self: flex-start; margin-top: 8px; }
+.cs-network-errors .wb-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .cs-denied-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .cs-denied-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .cs-denied-act { font-weight: var(--fw-strong); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }

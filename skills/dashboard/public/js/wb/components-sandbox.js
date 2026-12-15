@@ -49,6 +49,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   let support = null, supportLoading = false, supportError = false;
   let states = new Map();
   let denied = null, deniedError = null;
+  let networkErrors = null, networkLoading = false, networkUnavailable = false, networkFailed = false;
   let current = null; // { name, detail, error, draft, failure, notice, busy }
   // Bumped by reset(), so an answer from the machine viewed before a switch is dropped.
   let epoch = 0;
@@ -141,6 +142,75 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
   const deniedCount = () => (denied ? denied.items?.length ?? 0 : null);
   const deniedTime = value => value == null ? '—' : formatZoned(value) || '—';
+
+  async function loadNetworkErrors(cursor = null) {
+    if (networkLoading) return;
+    const at = epoch;
+    networkLoading = true;
+    networkFailed = false;
+    rerender();
+    const url = '/api/sandbox/network-errors';
+    let answer = await call(cursor ? `${url}?cursor=${encoded(cursor)}` : url);
+    if (at !== epoch) return;
+    if (cursor && answer.body?.error?.code === 'invalid_cursor') {
+      cursor = null;
+      answer = await call(url);
+      if (at !== epoch) return;
+    }
+    networkLoading = false;
+    networkUnavailable = absent(answer);
+    networkFailed = !answer.ok && !networkUnavailable;
+    if (answer.ok) {
+      const items = answer.body?.items ?? [];
+      const merged = new Map((cursor ? networkErrors.items : []).map(item => [item.id, item]));
+      for (const item of items) merged.set(item.id, item);
+      networkErrors = { items: [...merged.values()], nextCursor: answer.body?.nextCursor ?? null };
+    }
+    rerender();
+  }
+
+  function renderNetworkErrors(section) {
+    const prefix = 'wb.cs.sbx.network';
+    const header = node('div', undefined, 'cs-sec-h');
+    const refresh = button(undefined, 'wb-btn cs-check-btn');
+    refresh.append(icon(document, 'restart', 'xs'), node('span', t('wb.cs.sbx.denied.refresh')));
+    refresh.disabled = networkLoading;
+    refresh.addEventListener('click', () => loadNetworkErrors());
+    header.append(node('div'), node('span', undefined, 'wb-grow'), refresh);
+    header.firstChild.append(node('h2', t(`${prefix}.title`)), node('p', t(`${prefix}.description`), 'cs-sum'));
+    const parts = [header];
+    if (networkFailed) parts.push(status(t(`${prefix}.failed`), 'cs-status cs-error'));
+    if (networkErrors) {
+      const list = node('div', undefined, 'cs-list cs-scroll');
+      if (!networkErrors.items.length) list.append(node('p', t(`${prefix}.empty`), 'cs-empty'));
+      for (const entry of networkErrors.items) {
+        const row = node('div', undefined, 'cs-denied-row');
+        row.dataset.networkError = entry.id;
+        const main = node('div', undefined, 'cs-denied-main');
+        const top = node('div', undefined, 'cs-denied-top');
+        top.append(node('span', entry.component, 'wb-tag'), node('span', entry.domain, 'cs-denied-act wb-mono'));
+        main.append(top, detailList(prefix, [
+          ['code', entry.errorCode, 'wb-mono'],
+          ['count', entry.count],
+          ['firstSeen', deniedTime(entry.firstSeen)],
+          ['lastSeen', deniedTime(entry.lastSeen)],
+        ]));
+        row.append(main);
+        list.append(row);
+      }
+      parts.push(list);
+      if (networkErrors.nextCursor) {
+        const more = button(t(`${prefix}.more`), 'wb-btn cs-check-btn cs-network-more');
+        more.disabled = networkLoading;
+        more.addEventListener('click', async () => {
+          await loadNetworkErrors(networkErrors.nextCursor);
+          section.querySelector('.cs-network-more')?.focus();
+        });
+        parts.push(more);
+      }
+    } else if (networkLoading) parts.push(status(t('wb.cs.loading')));
+    section.replaceChildren(...parts);
+  }
 
   function actionText({ action, reasonCode }) {
     const notice = action === 'c4.control' && ['CROSS_CHANNEL_FORBIDDEN', 'RPC_NOT_ALLOWED'].includes(reasonCode);
@@ -851,10 +921,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   return {
     loadSupport, supportBar, loadStates, isolationCell, isolationPill, loadDenied, deniedCount, renderDenied,
+    loadNetworkErrors, renderNetworkErrors, hasNetworkErrorsView: () => !networkUnavailable,
     openComponent, closeComponent, drawerSection, drawerBanner,
     reset() {
       epoch += 1;
       support = null; supportLoading = false; supportError = false; states = new Map(); denied = null; deniedError = null; current = null;
+      networkErrors = null; networkLoading = false; networkUnavailable = false; networkFailed = false;
     },
   };
 }

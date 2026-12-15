@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { launchProjection, rpcDeniedGrant, validIdentifier, validateProfile } from '../../../public/js/wb/sandbox-profile.js';
 
 // Files under ~/zylos/sandbox that the control plane reads. Dashboard writes only component profiles; run records
-// belong to Core's runner and denied.json to sandbox-gateway, so both are read here and never written.
+// belong to Core's runner, while denied requests and network errors belong to sandbox-gateway.
 
 export const sandboxPaths = zylosDir => {
   const root = path.join(zylosDir, 'sandbox');
@@ -13,6 +13,7 @@ export const sandboxPaths = zylosDir => {
     profiles: path.join(root, 'profiles', 'components'),
     run: path.join(root, 'run'),
     denied: path.join(root, 'denied.json'),
+    networkErrors: path.join(root, 'network-errors.json'),
     adminSocket: path.join(root, 'admin.sock'),
   };
 };
@@ -129,4 +130,28 @@ export function readDenied(zylosDir) {
       count: Number.isSafeInteger(entry.count) && entry.count > 0 ? entry.count : 1,
     }))
     .sort((a, b) => String(b.lastSeen ?? '').localeCompare(String(a.lastSeen ?? '')));
+}
+
+/** Read the gateway's versioned DNS diagnostics without changing the store. */
+export async function readNetworkErrors(zylosDir) {
+  try {
+    const { schemaVersion, entries } = JSON.parse(await fs.promises.readFile(sandboxPaths(zylosDir).networkErrors, 'utf8'));
+    if (schemaVersion !== 1 || !Array.isArray(entries)) return [];
+    const items = new Map();
+    for (const entry of entries) {
+      const { id, source, action, target, errorCode, count, firstSeen, lastSeen } = entry;
+      const component = typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : '';
+      if (!validIdentifier(component) || action !== 'network.connect' ||
+          typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || items.has(id) ||
+          typeof target !== 'string' || !target ||
+          typeof errorCode !== 'string' || !/^[A-Z][A-Z0-9_]{0,31}$/.test(errorCode) ||
+          !Number.isSafeInteger(count) || count < 1 ||
+          typeof firstSeen !== 'string' || !Number.isFinite(Date.parse(firstSeen)) ||
+          typeof lastSeen !== 'string' || !Number.isFinite(Date.parse(lastSeen))) return [];
+      items.set(id, { id, component, domain: target, errorCode, count, firstSeen, lastSeen });
+    }
+    return [...items.values()];
+  } catch {
+    return [];
+  }
 }

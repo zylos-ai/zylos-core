@@ -370,6 +370,7 @@ test('fleet proxies the sandbox control plane only for local administrators, wri
     ['GET', '/api/sandbox/components'],
     ['GET', '/api/sandbox/components/pages'],
     ['GET', '/api/sandbox/denied'],
+    ['GET', '/api/sandbox/network-errors'],
     ['PUT', '/api/sandbox/components/pages'],
     ['POST', '/api/sandbox/components/pages/restart'],
     ['POST', '/api/sandbox/reload'],
