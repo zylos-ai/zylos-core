@@ -11,7 +11,7 @@ import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
-import { openDeniedStore } from '../sandbox/denied-store.js';
+import { atomicJson, openDeniedStore } from '../sandbox/denied-store.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
 import { dashboardRequestDecision, explicitSingleSession } from '../sandbox/dashboard-policy.js';
@@ -410,13 +410,15 @@ test('a non-public DNS result stays a fixed denial', { timeout: 5000 }, async t 
   assert.deepEqual(await readSandboxEntries(root, 'network-errors.json'), []);
 });
 
+const legacyDns = {
+  id: 'b79ec53f1d85fe0a', source: 'component:test', action: 'network.connect',
+  target: 'example.org', reasonCode: 'DNS_RESOLUTION_FAILED', grantable: false,
+  firstSeen: '2026-12-14T18:20:00.000Z', lastSeen: '2026-12-14T18:24:00.000Z', count: 44,
+};
+
 test('gateway startup migrates DNS history and preserves permission denials', { timeout: 5000 }, async t => {
   const { root } = await runFixture(t);
-  const dns = {
-    id: 'b79ec53f1d85fe0a', source: 'component:test', action: 'network.connect',
-    target: 'example.org', reasonCode: 'DNS_RESOLUTION_FAILED', grantable: false,
-    firstSeen: '2026-12-14T18:20:00.000Z', lastSeen: '2026-12-14T18:24:00.000Z', count: 44,
-  };
+  const dns = legacyDns;
   const denial = { ...dns, id: 'a79ec53f1d85fe0a', target: 'denied.example', reasonCode: 'PERMISSION_DENIED' };
   const deniedFile = path.join(root, 'sandbox/denied.json');
   const networkErrorsFile = path.join(root, 'sandbox/network-errors.json');
@@ -447,11 +449,7 @@ test('gateway startup migrates DNS history and preserves permission denials', { 
 
 test('gateway recovers corrupt diagnostics and imports legacy DNS history once', { timeout: 5000 }, async t => {
   const { root, sockets, record, running, admin } = await runFixture(t);
-  const dns = {
-    id: 'b79ec53f1d85fe0a', source: 'component:test', action: 'network.connect',
-    target: 'example.org', reasonCode: 'DNS_RESOLUTION_FAILED', grantable: false,
-    firstSeen: '2026-12-14T18:20:00.000Z', lastSeen: '2026-12-14T18:24:00.000Z', count: 44,
-  };
+  const dns = legacyDns;
   const migrationId = createHash('sha256').update(JSON.stringify([dns])).digest('hex');
   const { id, grantable, ...history } = dns;
   const key = [dns.source, dns.action, dns.target, dns.reasonCode, 'UNKNOWN'];
@@ -469,9 +467,8 @@ test('gateway recovers corrupt diagnostics and imports legacy DNS history once',
     resolve: async () => { throw new Error('Resolver error without a code'); },
   });
   try {
-    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
-      ['[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'],
-    ]);
+    assert.equal(log.mock.callCount(), 1);
+    assert.match(log.mock.calls[0].arguments[0], /network-errors\.json/);
     assert.deepEqual(await readSandboxEntries(root, 'denied.json'), []);
     const migrated = JSON.parse(await readFile(networkErrorsFile, 'utf8'));
     assert.deepEqual(migrated, { schemaVersion: 1, entries: [diagnostic] });
@@ -510,6 +507,81 @@ test('gateway still rejects a corrupt denied store', async t => {
   const { root } = await runFixture(t);
   await writeFile(path.join(root, 'sandbox/denied.json'), '{');
   await assert.rejects(startSandboxGateway({ root }), SyntaxError);
+});
+
+test('unreadable network diagnostics do not block egress or permission recording', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  await mkdir(path.join(root, 'sandbox/network-errors.json'));
+  const log = t.mock.method(console, 'error', () => {});
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => { throw Object.assign(new Error('DNS timeout'), { code: 'ETIMEOUT' }); },
+  });
+  try {
+    assert.equal(log.mock.callCount(), 1);
+    assert.match(log.mock.calls[0].arguments[0], /network-errors\.json/);
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    assert.equal(await connectEgress(sockets, 'example.org'), 502);
+    assert.equal(await connectEgress(sockets, 'denied.example'), 403);
+  } finally {
+    await gateway.close();
+  }
+  const entries = await readSandboxEntries(root, 'denied.json');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].target, 'denied.example');
+});
+
+test('a failed diagnostic import preserves legacy DNS history through subsequent denial writes', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [legacyDns] }));
+  const log = t.mock.method(console, 'error', () => {});
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    writeNetworkErrors: async () => { throw new Error('Simulated diagnostic write failure'); },
+  });
+  try {
+    assert.ok(log.mock.callCount() > 0);
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    assert.equal(await connectEgress(sockets, 'denied.example'), 403);
+  } finally {
+    await gateway.close();
+  }
+  const entries = await readSandboxEntries(root, 'denied.json');
+  assert.deepEqual(entries.find(row => row.id === legacyDns.id), legacyDns);
+  assert.ok(entries.some(row => row.target === 'denied.example'));
+
+  const restarted = await startSandboxGateway({ root });
+  try {
+    const migrated = await readSandboxEntries(root, 'network-errors.json');
+    assert.equal(migrated.length, 1);
+    assert.equal(migrated[0].count, legacyDns.count);
+    assert.deepEqual((await readSandboxEntries(root, 'denied.json')).map(row => row.target), ['denied.example']);
+  } finally {
+    await restarted.close();
+  }
+});
+
+test('a failed diagnostic migration marker cleanup does not block startup', { timeout: 5000 }, async t => {
+  const { root } = await runFixture(t);
+  await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [legacyDns] }));
+  t.mock.method(console, 'error', () => {});
+  const gateway = await startSandboxGateway({
+    root,
+    writeNetworkErrors: async (file, payload) => {
+      if (!payload.migrationId) throw new Error('Simulated migration marker cleanup failure');
+      await atomicJson(file, payload);
+    },
+  });
+  try {
+    assert.deepEqual(await readSandboxEntries(root, 'denied.json'), []);
+    const persisted = JSON.parse(await readFile(path.join(root, 'sandbox/network-errors.json'), 'utf8'));
+    assert.ok(persisted.migrationId);
+    assert.equal(persisted.entries[0].count, legacyDns.count);
+  } finally {
+    await gateway.close();
+  }
 });
 
 test('Dashboard routes derive a source scope and exclude chat, messages, and encoded separators', () => {

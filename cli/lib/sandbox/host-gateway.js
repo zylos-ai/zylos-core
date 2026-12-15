@@ -39,9 +39,11 @@ function streamGrants(profile, grant) {
 }
 
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
+const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode === 'DNS_RESOLUTION_FAILED';
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
   limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
   singleSession = () => explicitSingleSession(root),
@@ -66,33 +68,38 @@ export async function startSandboxGateway({
     };
   }
   const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
+  const reportNetworkWriteFailure = () => console.error('Could not persist sandbox network errors');
   const networkErrors = await openDeniedStore(path.join(directory, 'network-errors.json'), {
-    reportFailure: () => console.error('Could not persist sandbox network errors'),
+    write: writeNetworkErrors,
+    reportFailure: reportNetworkWriteFailure,
+    onReadFailure: () => console.error('[sandbox] Could not read network-errors.json. Starting with empty network diagnostics.'),
     onInvalidContent: () => console.error('[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'),
   });
-  const legacyDns = [];
-  const denied = await openDeniedStore(path.join(directory, 'denied.json'), {
-    filter(row) {
-      if (row.action !== 'network.connect' || row.reasonCode !== 'DNS_RESOLUTION_FAILED') return true;
-      legacyDns.push(row);
-      return false;
-    },
-  });
-  if (legacyDns.length) {
-    // Commit the import and its receipt together so a restart between the two
-    // files' writes cannot add the same history a second time.
-    const migrationId = createHash('sha256').update(JSON.stringify(legacyDns)).digest('hex');
-    if (networkErrors.migrationId !== migrationId) {
-      for (const row of legacyDns) {
-        networkErrors.record(row.source.slice('component:'.length), {
-          action: row.action, target: row.target, reasonCode: row.reasonCode, errorCode: 'UNKNOWN',
-        }, row);
+  const denied = await openDeniedStore(path.join(directory, 'denied.json'));
+
+  async function migrateDnsHistory() {
+    const legacyDns = denied.entries().filter(isLegacyDns);
+    if (legacyDns.length) {
+      // Persist the import and its receipt before pruning the original rows.
+      const migrationId = createHash('sha256').update(JSON.stringify(legacyDns)).digest('hex');
+      if (networkErrors.migrationId !== migrationId) {
+        for (const row of legacyDns) {
+          networkErrors.record(row.source.slice('component:'.length), {
+            action: row.action, target: row.target, reasonCode: row.reasonCode, errorCode: 'UNKNOWN',
+          }, row);
+        }
+        try {
+          await networkErrors.flush({ migrationId });
+        } catch {
+          reportNetworkWriteFailure();
+          return;
+        }
       }
-      await networkErrors.flush({ migrationId });
+      await denied.prune(isLegacyDns);
     }
-    await denied.flush();
+    if (networkErrors.migrationId) await networkErrors.flush({ migrationId: null }).catch(reportNetworkWriteFailure);
   }
-  if (networkErrors.migrationId) await networkErrors.flush({ migrationId: null });
+  await migrateDnsHistory();
   const loggedDns = new Set();
   let sockets = 0;
   let adminSockets = 0;
@@ -494,6 +501,7 @@ export async function startSandboxGateway({
     }
     try {
       await denied.prune(row => {
+        if (isLegacyDns(row)) return false;
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
         return !result.state.profile?.enabled || allows(result.state.profile, deniedGrant(row));
@@ -591,7 +599,7 @@ export async function startSandboxGateway({
       await tail;
       await Promise.all([...runs.keys()].map(dropRun));
       await Promise.all([...publicListeners.keys()].map(closePublicListener));
-      await Promise.all([denied.close(), networkErrors.close({ pending: true })]);
+      await Promise.all([denied.close(), networkErrors.close({ pending: true }).catch(reportNetworkWriteFailure)]);
     },
   };
 }
