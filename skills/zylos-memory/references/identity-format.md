@@ -26,6 +26,7 @@ Rarely. Only when the bot's fundamental identity or asset inventory changes.
 | `## Who I Am` | 1-2 sentences: name, purpose, deployment context |
 | `## Principles` | Concise, actionable behavioral constraints |
 | `## Communication Style` | Bot's default communication personality |
+| `## Personality & Behavioral Traits` | Stable traits established through repeated experience (initially empty) |
 | `## Timezone` | Points to .env TZ |
 | `## Digital Assets` | Bot-owned accounts and identifiers |
 | `### Accounts` | Non-sensitive service identifiers |

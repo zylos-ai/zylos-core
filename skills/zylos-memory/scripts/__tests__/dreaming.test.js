@@ -603,7 +603,7 @@ test('corrections commit after coverage, prune older dates and review types obse
   assert.equal(db.getCoverageEnd('origin'), 1);
   const dated = ({ error_type: type, text, source }) => ({ type, date: '2026-11-27', text, source });
   assert.deepEqual(read(ledger).trim().split('\n').map(line => JSON.parse(line)),
-    [boundary, earlierDate, sameDate, dated(single), dated(alreadyCountedDate)]);
+    [recurring, boundary, earlierDate, sameDate, dated(correction), dated(single), dated(alreadyCountedDate)]);
   assert.equal(controls.length, 1);
   const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/rule-review.json'));
   assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);

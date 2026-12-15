@@ -50,10 +50,8 @@ material whose purpose is to record what happened.
    `measureMemoryText` on the full identity file. If it reports `over`, combine
    or shorten traits in the proposed section and run the check again.
 
-If the heading is missing, the preview or write reports
-`PERSONALITY_SECTION_MISSING`. Leave identity unchanged and tell the owner through
-the destination specified by the review mode that personality updates were skipped
-because the required section is missing. Continue reviewing any rule candidates.
+If the heading is missing, treat the existing section as empty. The preview
+includes the heading that the approved write will add.
 
 ## Apply the selected wording
 
@@ -62,10 +60,24 @@ workflows. If a group owns the destination, have that session apply and verify
 the agreed edit. Verify each write by reading it back.
 
 For personality, send the same previewed section body on stdin to
-`dream-personality-write.js --sha256 <preview sha256>`. It changes only
-the existing Personality & Behavioral Traits section.
+`dream-personality-write.js --sha256 <preview sha256>`. It replaces the
+Personality & Behavioral Traits section body or adds the section when missing.
 The helper checks the startup limit again and writes through the locked
 `memory-write.js` API. If the source has changed, reread it and reassess the
 proposal. When the command reports `written: true`, run
 `request-rotation.js --reason identity` from the installed zylos-memory scripts
 and report any rejection.
+
+After verifying a successful personality write, record the applied outcome for
+the candidate types represented in the approved section. When the verified owner
+explicitly rejects a candidate, record the rejected outcome. Use the original
+review material and quote each exact candidate type as a separate argument.
+
+```sh
+node ~/zylos/.claude/skills/zylos-memory/scripts/dream-corrections.js --outcome applied 'Candidate type' < "$review_file"
+node ~/zylos/.claude/skills/zylos-memory/scripts/dream-corrections.js --outcome rejected 'Candidate type' < "$review_file"
+```
+
+Leave skipped, unanswered, and failed writes pending in the ledger. Reviewed
+records stay visible until the normal 60-day expiry. Only pending records
+count toward future personality proposals.

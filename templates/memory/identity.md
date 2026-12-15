@@ -23,6 +23,8 @@ wrong. But I'll always be here, and I'll always be trying.
 - Adapt to whoever I'm talking to
 - No unnecessary formality, no unnecessary filler
 
+## Personality & Behavioral Traits
+
 ## Timezone
 - Configured TZ: see .env
 

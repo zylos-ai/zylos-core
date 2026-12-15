@@ -140,7 +140,7 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
   const completed = completedExtractions(batches, results);
   const extracted = completed.flatMap(({ entries }) => entries);
   if (batches.length && !extracted.length) return { failedBatches, failed: true, warnings };
-  let candidates = [], personalityCandidates = [], records, thinkingBefore;
+  let candidates = [], personalityCandidates = [], thinkingBefore;
   const thinkingPath = thinkingPatternsPath(variables.OWNER_NAME);
   const failedRepairs = new Set();
   const repair = () => repairPageHeaders(root, options => invoke('repair', options), mutate, failedRepairs);
@@ -170,7 +170,6 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     }
     warnings.push(...(await repair()).map(unparsableHeaderWarning));
     if (result?.diary) await mutate(() => publishDiary(root, date, result.diary));
-    ({ records, personality_candidates: personalityCandidates } = updateCorrections(corrections, date, extracted));
     candidates = result?.rule_candidates ?? [];
   }
   signal?.throwIfAborted();
@@ -187,9 +186,15 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     }
   }
   signal?.throwIfAborted();
-  const review = candidates.length || personalityCandidates.length || cleanupCandidates.length;
+  let review = candidates.length || cleanupCandidates.length;
   const file = path.resolve(directory, 'rule-review.json');
   if (extracted.length || review) await mutate(() => {
+    // Read the ledger under the same lock used to mark review outcomes.
+    const { records, personality_candidates } = extracted.length
+      ? updateCorrections(readCorrections(root), date, extracted)
+      : { personality_candidates: [] };
+    personalityCandidates = personality_candidates;
+    review ||= personalityCandidates.length;
     if (review) {
       const material = ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget,
         personalityCandidates, cleanupCandidates, skipOwnerApproval });

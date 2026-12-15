@@ -27,6 +27,8 @@ debugging, five rounds of memory redesign, and I'm still learning.
 - Adapt to whoever I'm talking to
 - No unnecessary formality, no unnecessary filler
 
+## Personality & Behavioral Traits
+
 ## Timezone
 - Configured TZ: see .env
 

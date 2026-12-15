@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { measureMemoryText } from './memory-budget.js';
 import { writeMemory } from './memory-write.js';
-import { isMain, options, inputError, memoryError, readInput, runCli } from './sync-cli.js';
+import { isMain, options, inputError, readInput, runCli } from './sync-cli.js';
 
 export function personalityCandidate(current, body) {
   const raw = current.toString('latin1'); // String offsets remain byte offsets.
@@ -16,7 +16,14 @@ export function personalityCandidate(current, body) {
   const sections = [...raw.matchAll(/^## Personality & Behavioral Traits[ \t]*\r?$/gm)];
   if (sections.length > 1) throw inputError('Identity has multiple personality sections');
   if (!sections.length) {
-    throw memoryError('PERSONALITY_SECTION_MISSING', 'identity.md has no Personality & Behavioral Traits section');
+    const style = /^## Communication Style[ \t]*\r?$/m.exec(raw);
+    const afterStyle = style ? style.index + style[0].length : raw.length;
+    const next = /^ {0,3}#{1,2}[ \t]/m.exec(raw.slice(afterStyle));
+    const offset = next ? afterStyle + next.index : current.length;
+    const prefix = raw.slice(0, offset);
+    const spacing = !prefix || /\r?\n[ \t]*\r?\n$/.test(prefix) ? '' : prefix.endsWith('\n') ? eol : eol + eol;
+    const addition = spacing + '## Personality & Behavioral Traits' + eol + eol + content + eol + (next ? eol : '');
+    return Buffer.concat([current.subarray(0, offset), Buffer.from(addition), current.subarray(offset)]);
   }
   const section = sections[0];
   const start = section.index + section[0].length + (raw[section.index + section[0].length] === '\n' ? 1 : 0);
