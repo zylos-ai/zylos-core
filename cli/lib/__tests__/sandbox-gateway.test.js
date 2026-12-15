@@ -533,7 +533,7 @@ test('unreadable network diagnostics do not block egress or permission recording
 });
 
 test('a failed diagnostic import preserves legacy DNS history through subsequent denial writes', { timeout: 5000 }, async t => {
-  const { root, sockets, record, running, admin } = await runFixture(t);
+  const { root, sockets, record, running, admin, profile, save } = await runFixture(t);
   await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [legacyDns] }));
   const log = t.mock.method(console, 'error', () => {});
   const gateway = await startSandboxGateway({
@@ -544,6 +544,10 @@ test('a failed diagnostic import preserves legacy DNS history through subsequent
     assert.ok(log.mock.callCount() > 0);
     assert.equal((await admin('register', { id: record.id })).status, 200);
     running();
+    await save({ ...profile, enabled: false });
+    assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+    await save(profile);
+    assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
     assert.equal(await connectEgress(sockets, 'denied.example'), 403);
   } finally {
     await gateway.close();
