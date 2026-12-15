@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../../upgrade-check.js', import.meta.url));
 
-export function upgradeCheckFixture(t, { routes, components = {}, current = '0.9.2', source, env = {} }) {
+export function upgradeCheckFixture(t, { routes, gitTags = {}, components = {}, current = '0.9.2', source, env = {} }) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-check-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const dir of ['fixture-bin', 'activity-monitor', '.zylos', 'tmp', 'pm2', '.claude/skills/comm-bridge/scripts']) {
@@ -19,6 +19,7 @@ export function upgradeCheckFixture(t, { routes, components = {}, current = '0.9
   writeJson('.zylos/config.json', { session_mode: 'single' });
   writeJson('package.json', { type: 'module' });
   writeJson('routes.json', routes);
+  writeJson('git-tags.json', gitTags);
   const profile = path.join(root, 'profile.json');
   if (source === 'env' || source === 'saved') {
     writeJson('profile.json', {
@@ -33,9 +34,15 @@ export function upgradeCheckFixture(t, { routes, components = {}, current = '0.9
   writeCommand('zylos', 'console.log(' + JSON.stringify(current) + ');');
   writeCommand('git', String.raw`
     import fs from 'node:fs';
-    fs.appendFileSync('git.log', JSON.stringify(process.argv.slice(2)) + '\n');
-    console.error('Git access denied by fixture');
-    process.exitCode = 1;
+    const args = process.argv.slice(2);
+    fs.appendFileSync('git.log', JSON.stringify(args) + '\n');
+    const tags = JSON.parse(fs.readFileSync('git-tags.json', 'utf8'))[args.at(-1)];
+    if (args[0] === 'ls-remote' && tags) {
+      for (const tag of tags) console.log('a'.repeat(40) + '\trefs/tags/' + tag);
+    } else {
+      console.error('Git access denied by fixture');
+      process.exitCode = 1;
+    }
   `);
   writeCommand('curl', String.raw`
     import fs from 'node:fs';
@@ -48,7 +55,11 @@ export function upgradeCheckFixture(t, { routes, components = {}, current = '0.9
       console.error('Unexpected fixture URL: ' + url);
       process.exit(2);
     }
-    const { status = 200, location, body = [] } = response;
+    const { status = 200, location, body = [], exitCode } = response;
+    if (exitCode) {
+      console.error('curl: could not connect');
+      process.exit(exitCode);
+    }
     const headers = 'HTTP/1.1 ' + status + ' Result\r\n'
       + (location ? 'Location: ' + location + '\r\n' : '') + '\r\n';
     if (args.includes('-D')) fs.writeFileSync(args[args.indexOf('-D') + 1], headers);
@@ -90,5 +101,6 @@ export function upgradeCheckFixture(t, { routes, components = {}, current = '0.9
     log: () => fs.readFileSync(path.join(root, 'activity-monitor/activity.log'), 'utf8'),
     result: () => JSON.parse(fs.readFileSync(path.join(root, 'activity-monitor/upgrade-check-result.json'), 'utf8')),
     notified: () => fs.existsSync(path.join(root, 'control.json')),
+    notice: () => JSON.parse(fs.readFileSync(path.join(root, 'control.json'), 'utf8')),
   };
 }

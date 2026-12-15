@@ -75,21 +75,72 @@ test('uses the default GitHub API, scans Core majors and limits component lookup
   assert.deepEqual(fixture.gitCalls(), []);
 });
 
-test('prerelease-only updates do not notify and no stable match keeps the existing result semantics', t => {
+test('empty and prerelease-only tag lists succeed while a network error still fails', t => {
+  const lark = tagsUrl(official, 'zylos-lark');
+  const empty = tagsUrl(official, 'zylos-empty');
   const fixture = upgradeCheckFixture(t, {
-    routes: { [core(official)]: tags('v1.0.0', 'v0.9.3-beta.1', 'v0.9.2'), [pages(official)]: tags('v1.1.0-beta.1') },
-    components,
+    routes: {
+      [core(official)]: tags('v1.0.0', 'v0.9.3-beta.1', 'v0.9.2'),
+      [pages(official)]: tags('v1.1.0-beta.1'), [empty]: tags(), [lark]: { exitCode: 7 },
+    },
+    components: {
+      ...components,
+      empty: { repo: 'zylos-ai/zylos-empty', version: '1.0.0' },
+      lark: { repo: 'zylos-ai/zylos-lark', version: '1.0.0' },
+      local: { repo: null, version: '1.0.0' },
+    },
   });
   const result = check(fixture, []);
   assert.deepEqual(result.core, { current: '0.9.2', latest: '0.9.2', updateAvailable: false });
-  assert.deepEqual(result.failed, ['pages']);
-  assert.deepEqual(result.components, {});
-  assert.match(fixture.log(), /failed to fetch pages tag \(no semver tags\)/);
+  assert.deepEqual(result.failed, ['lark']);
+  assert.deepEqual(result.components, {
+    pages: { current: '1.0.0', latest: null, updateAvailable: false },
+    empty: { current: '1.0.0', latest: null, updateAvailable: false },
+  });
+  assert.doesNotMatch(fixture.log(), /up to date/);
+  assert.match(fixture.log(), /3 checked successfully, 1 failed, 1 skipped\. no updates found among successful checks/);
   assert.equal(fixture.notified(), false);
 
   const noCoreMatch = upgradeCheckFixture(t, { routes: { [core(official)]: tags('v1.0.0', 'v0.9.3-beta.1') } });
   assert.deepEqual(check(noCoreMatch).core, { current: '0.9.2', latest: null, updateAvailable: false });
   assert.deepEqual(noCoreMatch.result().failed, []);
+});
+
+test('a component registry read failure counts in the summary without a component name', t => {
+  const fixture = upgradeCheckFixture(t, { routes: { [core(official)]: tags('v0.9.2') }, components: null });
+  const result = check(fixture);
+  assert.deepEqual(result.failed, []);
+  assert.doesNotMatch(fixture.log(), /up to date/);
+  assert.match(fixture.log(), /1 checked successfully, 1 failed, 0 skipped\. no updates found among successful checks/);
+});
+
+test('Git tag installs share the reminder path, failed lookups are recorded and branches are skipped', t => {
+  const source = (name, refType) => ({ type: 'git', url: `https://git.example.test/team/${name}.git`, refType });
+  const tagged = source('tagged', 'tag');
+  const broken = source('broken', 'tag');
+  const fixture = upgradeCheckFixture(t, {
+    routes: { [core(official)]: tags('v0.9.2') },
+    gitTags: { [tagged.url]: ['v1.2.0-beta.1', 'v1.0.0', 'v1.1.0'] },
+    components: {
+      broken: { repo: null, version: '1.0.0', source: broken },
+      tagged: { repo: null, version: '1.0.0', source: tagged },
+      branch: { repo: null, version: '1.0.0', source: source('branch', 'branch') },
+      local: { repo: null, version: '1.0.0' },
+      unversioned: { repo: 'zylos-ai/zylos-unknown' },
+    },
+  });
+  const result = check(fixture, []);
+  assert.deepEqual(result.failed, ['broken']);
+  assert.deepEqual(result.components, { tagged: { current: '1.0.0', latest: '1.1.0', updateAvailable: true } });
+  assert.deepEqual(result.skipped, [
+    { name: 'branch', reason: 'branch' },
+    { name: 'local', reason: 'missing-repository' },
+    { name: 'unversioned', reason: 'missing-version' },
+  ]);
+  const lookups = fixture.gitCalls().filter(args => args[0] === 'ls-remote');
+  assert.deepEqual(lookups, [broken.url, tagged.url].map(url => ['ls-remote', '--tags', '--refs', '--', url]));
+  assert.deepEqual(urls(fixture), [core(official)]);
+  assert.match(fixture.notice()[2], /tagged 1\.0\.0 → 1\.1\.0/);
 });
 
 test('isolates a component HTTP failure and keeps checking subsequent repositories', t => {

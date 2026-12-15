@@ -2,7 +2,7 @@
 /**
  * Standalone upgrade check — spawned by activity-monitor to avoid blocking
  * the main loop. Checks zylos-core and installed components for newer
- * versions through the configured GitHub upstream and writes the result file
+ * versions through the configured GitHub upstream or the installed Git source and writes the result file
  * Dashboard reads. The daily run then starts opted-in component upgrades
  * and enqueues reminders; `--no-notify` writes the result file only.
  */
@@ -202,7 +202,7 @@ async function notifyUpgrades(upgrades, {
 }
 
 /**
- * One check of zylos-core and every component with a repository and version. The result file is written on every
+ * One check of zylos-core and every eligible component with a version. The result file is written on every
  * run (format: docs/upgrade-check-result.md); only `notify` runs request upgrades and enqueue reminders.
  */
 export async function main({
@@ -212,7 +212,7 @@ export async function main({
   readAutoUpgrade = readComponentUpgradeMode, requestHost = startHostUpgrade, requestSandbox = startSandboxUpgrade,
 } = {}) {
   let failures = 0;
-  const result = { version: RESULT_VERSION, checkedAt: null, core: null, components: {}, failed: [] };
+  const result = { version: RESULT_VERSION, checkedAt: null, core: null, components: {}, failed: [], skipped: [] };
   const record = (current, latest) => ({ current: sanitizeVersion(current), latest: latest ? sanitizeVersion(latest) : null,
     updateAvailable: Boolean(latest) && compareSemver(String(current).replace(/^v/, ''), latest) > 0 });
   const markFailed = name => {
@@ -231,7 +231,7 @@ export async function main({
           : { major: currentVersion.replace(/^v/, '').split('.')[0] };
         try {
           const version = await withUpstreamSnapshot(prepared, () => fetchLatestTagAsync(repo, options));
-          return { version, error: version === null && !options ? 'no semver tags' : null };
+          return { version };
         } catch (error) {
           return { error: sanitizeError(error.message) };
         }
@@ -267,18 +267,34 @@ export async function main({
     if (fs.existsSync(componentsFile)) {
       const components = JSON.parse(fs.readFileSync(componentsFile, 'utf8'));
       for (const [name, info] of Object.entries(components)) {
-        if (!info.repo || !info.version) continue;
-        if (!latestTag) {
-          markFailed(name);
+        const gitSource = info.source?.type === 'git' ? info.source : null;
+        const reason = gitSource?.refType === 'branch' ? 'branch'
+          : !info.version ? 'missing-version'
+          : !info.repo && gitSource?.refType !== 'tag' ? 'missing-repository'
+          : null;
+        if (reason) {
+          result.skipped.push({ name, reason });
           continue;
         }
-        const latest = await latestTag(info.repo);
-        if (latest.error) {
-          logger(`Upgrade check: failed to fetch ${name} tag (${latest.error})`);
+        try {
+          let version;
+          if (info.repo) {
+            if (!latestTag) {
+              markFailed(name);
+              continue;
+            }
+            const latest = await latestTag(info.repo);
+            if (latest.error) throw new Error(latest.error);
+            version = latest.version;
+          } else {
+            const { fetchLatestGitTag } = await loadCoreModule('git-source.js');
+            version = (await fetchLatestGitTag(gitSource.url))?.version;
+          }
+          result.components[name] = record(info.version, version);
+        } catch (error) {
+          logger(`Upgrade check: failed to fetch ${name} tag (${error.message})`);
           markFailed(name);
-          continue;
         }
-        result.components[name] = record(info.version, latest.version);
       }
     }
   } catch (err) {
@@ -296,8 +312,12 @@ export async function main({
 
   const upgrades = [['zylos-core', result.core], ...Object.entries(result.components)]
     .filter(([, record]) => record?.updateAvailable);
-  if (upgrades.length === 0) {
-    logger(`Upgrade check: all components up to date${failures > 0 ? ` (${failures} check(s) failed)` : ''}`);
+  if (failures > 0) {
+    const checked = Object.keys(result.components).length + Number(result.core !== null);
+    const outcome = upgrades.length ? `${upgrades.length} upgrade(s) found` : 'no updates found';
+    logger(`Upgrade check: ${checked} checked successfully, ${failures} failed, ${result.skipped.length} skipped. ${outcome} among successful checks.`);
+  } else if (upgrades.length === 0) {
+    logger('Upgrade check: all components up to date');
   }
   if (!notify) {
     if (upgrades.length) logger(`Upgrade check: ${upgrades.length} upgrade(s) found (check only)`);
