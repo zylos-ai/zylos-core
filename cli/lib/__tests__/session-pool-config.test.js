@@ -64,6 +64,19 @@ test('cgroup limits follow namespace paths and the smallest ancestor', async t =
   assert.ok(fixture.fs.reads.every(file => !/memory\.(current|stat|swap|events)/.test(file)));
 });
 
+test('limited cgroups use their own memory when host availability is low', async () => {
+  const fixture = v2({ usage: 256 * MiB, active: 16 * MiB, inactive: 45 * MiB,
+    meminfo: info(16 * GiB, 512 * MiB) });
+  assert.equal((await readMemoryInputs(fixture)).usedBytes, 195 * MiB);
+});
+
+test('unlimited cgroups use host total minus available memory', async () => {
+  const fixture = v2({ limit: 'max', meminfo: info(16 * GiB, 512 * MiB) });
+  assert.deepEqual(await readMemoryInputs(fixture), {
+    source: 'host', limitBytes: 16 * GiB, usedBytes: 16 * GiB - 512 * MiB,
+  });
+});
+
 test('published capacity validates record types and freshness and resolves all fallback paths', () => {
   const now = 100000, baseline = { k: 2, fixed: false };
   const fresh = { v: 1, k: 3, computedAt: now, source: 'auto', reason: 'floor' };
