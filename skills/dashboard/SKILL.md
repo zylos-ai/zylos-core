@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Zylos observability dashboard and Dashboard conversation channel. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms or other structured content to a Dashboard conversation, or when sending an image or file attachment there. Also covers the dashboard service itself - agent state, costs, tools, communication, scheduler and PM2 health (full features on Claude runtime; PM2, system health, communication and scheduler monitoring on all runtimes).
+description: Zylos Dashboard conversation channel and observability service. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms, other structured content or attachments there, or when checking the dashboard service itself (agent state, costs, tools, communication, scheduler and PM2 health).
 type: communication
 
 c4:
@@ -36,6 +36,10 @@ http_routes:
 # Zylos Dashboard
 
 Observability dashboard for a local Zylos agent, with a Dashboard conversation channel.
+
+The dashboard service shows agent state, costs, tools, communication, scheduler and
+PM2 health. Full features need the Claude runtime; PM2, system health, communication
+and scheduler monitoring work on all runtimes.
 
 HTTP consumers: see the [Dashboard API reference](docs/api.md) for health, instance, session-group, usage, components and skills, and push endpoints.
 
