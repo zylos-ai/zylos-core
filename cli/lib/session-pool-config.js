@@ -89,7 +89,7 @@ function cgroupMemory(io, self, onlyLimit) {
     if (directory === root) break;
   }
   if (group === null) return hostMemory(io, onlyLimit);
-  const info = meminfo(io, onlyLimit);
+  const info = meminfo(io, true);
   const memory = { source: v2 ? 'cgroup2' : 'cgroup1', limitBytes: Math.min(minimum, info.total) };
   if (onlyLimit) return checked(memory, true);
   const usage = numeric(read(io, path.posix.join(group, v2 ? 'memory.current' : 'memory.usage_in_bytes')));
@@ -97,8 +97,6 @@ function cgroupMemory(io, self, onlyLimit) {
   const active = field(stat, v2 ? 'active_file' : 'total_active_file');
   const inactive = field(stat, v2 ? 'inactive_file' : 'total_inactive_file');
   memory.usedBytes = usage - active - inactive;
-  checked(memory, false);
-  memory.usedBytes = Math.max(memory.usedBytes, memory.limitBytes - info.available);
   if (v2) {
     try { memory.oomKills = field(read(io, path.posix.join(group, 'memory.events')), 'oom_kill'); }
     catch { /* The optional event counter does not determine memory usage. */ }
