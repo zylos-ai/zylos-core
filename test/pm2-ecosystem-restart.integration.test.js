@@ -82,7 +82,9 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   pm2('start', config, '--only', 'fixture-caller');
   const initial = list().find(app => app.name === 'fixture-caller');
   assert.ok(initial?.pid > 0);
-  original.set(initial.pid, startTime(initial.pid));
+  const initialStart = startTime(initial.pid);
+  assert.ok(initialStart, 'fixture caller must be alive before the named restart');
+  original.set(initial.pid, initialStart);
   pm2('restart', 'fixture-caller');
   const before = list().find(app => app.name === 'fixture-caller');
   assert.ok(before?.pid > 0);
@@ -134,7 +136,10 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   for (const key of ['cwd', 'PM2_INTERACTOR_PROCESSING']) {
     assert.equal(Object.hasOwn(component.pm2_env, key), false, `unexpected PM2 field: ${key}`);
   }
-  for (const key of ['cwd', 'km_link', 'PM2_INTERACTOR_PROCESSING']) {
+  for (const key of [
+    'cwd', 'km_link', 'PM2_INTERACTOR_PROCESSING', 'status', 'pm_uptime',
+    'restart_delay', 'restart_time', 'filter_env',
+  ]) {
     assert.equal(Object.hasOwn(component.pm2_env.env, key), false, `unexpected PM2 environment key: ${key}`);
   }
 });
