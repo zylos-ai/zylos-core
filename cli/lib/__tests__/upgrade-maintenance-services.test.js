@@ -49,31 +49,45 @@ for (const entry of ['stop', 'stopObserved']) {
   });
 }
 
-function dashboardListenerFixture(t, {status = 'stopped', registeredPid = 0, parent = 8701, table = 'tcp', inaccessible = false} = {}) {
+function dashboardListenerFixture(t, {
+  status = 'stopped', registeredPid = 0, parent = 8701, table = 'tcp', inaccessible = false,
+  registeredDuringScan = false, differentPm2Home = false, foreignDaemon = false,
+  socketState = '0A', otherScript = false, listenerReplaced = false, daemonReplaced = false,
+  listenerClosed = false,
+} = {}) {
   const f = serviceRestartFixture(t);
   const script = path.join(f.skillsDir, 'dashboard/src/index.js');
   const config = path.join(f.j.zylosDir, 'components/dashboard/config.json');
   fs.mkdirSync(path.dirname(config), {recursive: true});
   fs.writeFileSync(config, JSON.stringify({port: 15381}));
   fs.writeFileSync(path.join(f.env.PM2_HOME, 'pm2.pid'), '8701\n');
-  f.records([{name: 'zylos-dashboard', pid: registeredPid, pm2_env: {status, pm_exec_path: script}}]);
+  const dashboardRecord = pid => ({name: 'zylos-dashboard', pid, pm2_env: {status, pm_exec_path: script}});
+  f.records([dashboardRecord(registeredPid)]);
 
   const daemon = '/proc/8701';
   const listener = '/proc/8702';
-  const stat = (pid, ppid) => `${pid} (fixture) S ${ppid} ${'0 '.repeat(17)}123456 0\n`;
-  const rows = 'header\n   0: 0100007F:3C15 00000000:0000 0A 0:0 0:0 0 0 0 42321\n';
+  const stat = (pid, ppid, start = 123456) => `${pid} (fixture) S ${ppid} ${'0 '.repeat(17)}${start} 0\n`;
+  const daemonHome = differentPm2Home ? path.join(f.root, 'other-pm2') : f.env.PM2_HOME;
+  const listenerScript = otherScript ? f.scripts['custom-service'] : script;
+  const rows = `header\n   0: 0100007F:3C15 00000000:0000 ${socketState} 0:0 0:0 0 0 0 42321\n`;
   const files = new Map([
     ['/proc/net/tcp', table === 'tcp' ? rows : 'header\n'],
     ['/proc/net/tcp6', table === 'tcp6' ? rows : 'header\n'],
-    [daemon + '/cmdline', `PM2 v7.0.4: God Daemon (${f.env.PM2_HOME})\0`],
+    [daemon + '/cmdline', `PM2 v7.0.4: God Daemon (${daemonHome})\0`],
     [daemon + '/stat', stat(8701, 1)],
-    [listener + '/cmdline', `node ${script}\0`],
+    [listener + '/cmdline', `node ${listenerScript}\0`],
     [listener + '/stat', stat(8702, parent)],
   ]);
+  const laterReads = new Map();
+  if (listenerReplaced) laterReads.set(listener + '/stat', stat(8702, parent, 123457));
+  if (daemonReplaced) laterReads.set(daemon + '/stat', stat(8701, 1, 123457));
+  if (listenerClosed) laterReads.set(`/proc/net/${table}`, 'header\n');
   const read = fs.readFileSync, readdir = fs.readdirSync, readlink = fs.readlinkSync, fileStat = fs.statSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
     if (!files.has(file)) return read(file, ...args);
-    return args[0] === 'utf8' ? files.get(file) : Buffer.from(files.get(file));
+    const value = files.get(file);
+    if (laterReads.has(file)) files.set(file, laterReads.get(file));
+    return args[0] === 'utf8' ? value : Buffer.from(value);
   });
   t.mock.method(fs, 'readdirSync', (dir, ...args) => {
     if (dir === '/proc') return [...new Set([...readdir(dir, ...args), '8701', '8702'])];
@@ -83,10 +97,16 @@ function dashboardListenerFixture(t, {status = 'stopped', registeredPid = 0, par
     }
     return readdir(dir, ...args);
   });
-  t.mock.method(fs, 'readlinkSync', (file, ...args) =>
-    file === listener + '/fd/9' ? 'socket:[42321]' : readlink(file, ...args));
-  t.mock.method(fs, 'statSync', (file, ...args) =>
-    [daemon, listener].includes(file) ? {uid: process.getuid()} : fileStat(file, ...args));
+  t.mock.method(fs, 'readlinkSync', (file, ...args) => {
+    if (file !== listener + '/fd/9') return readlink(file, ...args);
+    if (registeredDuringScan) f.records([dashboardRecord(8702)]);
+    return 'socket:[42321]';
+  });
+  t.mock.method(fs, 'statSync', (file, ...args) => {
+    if (file === daemon) return {uid: process.getuid() + Number(foreignDaemon)};
+    if (file === listener) return {uid: process.getuid()};
+    return fileStat(file, ...args);
+  });
   return f;
 }
 
@@ -115,6 +135,24 @@ test('stop verification keeps the existing PM2 error for a registered listener',
   const f = dashboardListenerFixture(t, {registeredPid: 8702});
   assert.throws(() => m.stopObserved(f.j), /managed services not confirmed stopped: zylos-dashboard \(status=stopped, pid=8702\)/);
 });
+
+for (const [description, options] of [
+  ['a listener registered during the scan', {registeredDuringScan: true}],
+  ['a daemon with a different PM2 home', {differentPm2Home: true}],
+  ['a daemon owned by a different user', {foreignDaemon: true}],
+  ['an established connection on the Dashboard port', {socketState: '01'}],
+  ['a listener running a different script', {otherScript: true}],
+  ['a listener PID reused during the scan', {listenerReplaced: true}],
+  ['a daemon PID reused during the scan', {daemonReplaced: true}],
+  ['a socket that stops listening during the scan', {listenerClosed: true}],
+]) {
+  test(`stop verification keeps the existing PM2 error for ${description}`, {skip: process.platform !== 'linux'}, t => {
+    const f = dashboardListenerFixture(t, {registeredPid: 8703, ...options});
+    assert.throws(() => m.stopObserved(f.j), {
+      message: 'managed services not confirmed stopped: zylos-dashboard (status=stopped, pid=8703)',
+    });
+  });
+}
 
 for (const [description, options] of [
   ['a listener under a different parent', {parent: 8801}],
