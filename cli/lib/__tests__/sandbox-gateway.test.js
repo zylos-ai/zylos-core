@@ -532,6 +532,53 @@ test('unreadable network diagnostics do not block egress or permission recording
   assert.equal(entries[0].target, 'denied.example');
 });
 
+test('unreadable diagnostic history survives until a readable restart', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  const diagnosticsFile = path.join(root, 'sandbox/network-errors.json');
+  const deniedFile = path.join(root, 'sandbox/denied.json');
+  const { grantable, ...row } = legacyDns;
+  const history = { ...row, id: '0123456789abcdef', target: 'history.example', errorCode: 'ETIMEOUT', count: 7 };
+  const original = Buffer.from(JSON.stringify({ schemaVersion: 1, entries: [history] }, null, 2) + '\n');
+  await writeFile(diagnosticsFile, original);
+  await writeFile(deniedFile, JSON.stringify({ schemaVersion: 1, entries: [legacyDns] }));
+  const log = t.mock.method(console, 'error', () => {});
+  const write = t.mock.fn(atomicJson);
+
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    readNetworkErrors: async () => { throw Object.assign(new Error('Unreadable diagnostics'), { code: 'EACCES' }); },
+    writeNetworkErrors: write,
+    resolve: async () => { throw Object.assign(new Error('DNS timeout'), { code: 'ETIMEOUT' }); },
+  });
+  try {
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    assert.equal(await connectEgress(sockets, 'example.org'), 502);
+    assert.equal(await connectEgress(sockets, 'example.org'), 502);
+    assert.equal(await connectEgress(sockets, 'denied.example'), 403);
+    await delay(10);
+  } finally {
+    await gateway.close();
+  }
+  assert.deepEqual(await readFile(diagnosticsFile), original);
+  assert.equal(write.mock.callCount(), 0);
+  assert.equal(log.mock.calls.filter(call => /DNS resolution failed/.test(call.arguments[0])).length, 1);
+  const denied = await readSandboxEntries(root, 'denied.json');
+  assert.deepEqual(denied.find(row => row.id === legacyDns.id), legacyDns);
+  assert.ok(denied.some(row => row.target === 'denied.example'));
+
+  const restarted = await startSandboxGateway({ root });
+  try {
+    const diagnostics = await readSandboxEntries(root, 'network-errors.json');
+    assert.equal(diagnostics.length, 2);
+    assert.deepEqual(diagnostics.find(row => row.id === history.id), history);
+    assert.equal(diagnostics.find(row => row.errorCode === 'UNKNOWN').count, 44);
+    assert.deepEqual((await readSandboxEntries(root, 'denied.json')).map(row => row.target), ['denied.example']);
+  } finally {
+    await restarted.close();
+  }
+});
+
 test('a failed diagnostic import preserves legacy DNS history through subsequent denial writes', { timeout: 5000 }, async t => {
   const { root, sockets, record, running, admin, profile, save } = await runFixture(t);
   await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [legacyDns] }));

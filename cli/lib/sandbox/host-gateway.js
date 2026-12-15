@@ -43,7 +43,7 @@ const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode ==
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
-  writeNetworkErrors,
+  readNetworkErrors, writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
   limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
   singleSession = () => explicitSingleSession(root),
@@ -70,14 +70,16 @@ export async function startSandboxGateway({
   const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
   const reportNetworkWriteFailure = () => console.error('Could not persist sandbox network errors');
   const networkErrors = await openDeniedStore(path.join(directory, 'network-errors.json'), {
+    read: readNetworkErrors,
     write: writeNetworkErrors,
     reportFailure: reportNetworkWriteFailure,
-    onReadFailure: () => console.error('[sandbox] Could not read network-errors.json. Starting with empty network diagnostics.'),
+    onReadFailure: () => console.error('[sandbox] Could not read network-errors.json. Disk writes are disabled until restart.'),
     onInvalidContent: () => console.error('[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'),
   });
   const denied = await openDeniedStore(path.join(directory, 'denied.json'));
 
   async function migrateDnsHistory() {
+    if (!networkErrors.writable) return;
     const legacyDns = denied.entries().filter(isLegacyDns);
     if (legacyDns.length) {
       // Persist the import and its receipt before pruning the original rows.

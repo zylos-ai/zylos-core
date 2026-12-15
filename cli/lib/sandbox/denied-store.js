@@ -17,7 +17,7 @@ export async function atomicJson(file, value) {
   }
 }
 
-export async function openDeniedStore(file, { now = Date.now, write = atomicJson,
+export async function openDeniedStore(file, { now = Date.now, read = readFile, write = atomicJson,
   reportFailure = () => console.error('Could not persist sandbox denied entries'),
   onReadFailure,
   onInvalidContent,
@@ -28,6 +28,7 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   let lastNewWrite = -Infinity;
   let needsCleanup = false;
   let closed = false;
+  let writable = true;
   let migrationId;
 
   function sourceEntries(source) {
@@ -35,9 +36,10 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
     return sources.get(source);
   }
 
-  const content = await readFile(file, 'utf8').catch(error => {
+  const content = await read(file, 'utf8').catch(error => {
     if (error.code === 'ENOENT') return null;
     if (!onReadFailure) throw error;
+    writable = false;
     onReadFailure();
     return null;
   });
@@ -74,6 +76,7 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   async function flush({ final = false, pending = false, cleanup = false } = {}) {
+    if (!writable) return;
     const timestamp = now();
     const snapshot = [];
     const updates = [];
@@ -107,7 +110,7 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   function schedule(delay) {
-    if (closed || timer) return;
+    if (!writable || closed || timer) return;
     if (delay === undefined) {
       let next = needsCleanup ? now() : Infinity;
       for (const rows of sources.values()) {
@@ -136,6 +139,7 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   return {
+    writable,
     get migrationId() { return migrationId; },
     entries() {
       return Array.from(sources.values()).flatMap(rows => Array.from(rows.values(), entry => entry.live));
