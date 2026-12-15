@@ -17,8 +17,10 @@ export async function atomicJson(file, value) {
   }
 }
 
-export async function openDeniedStore(file, { now = Date.now, write = atomicJson,
+export async function openDeniedStore(file, { now = Date.now, read = readFile, write = atomicJson,
   reportFailure = () => console.error('Could not persist sandbox denied entries'),
+  onReadFailure,
+  onInvalidContent,
 } = {}) {
   const sources = new Map();
   let timer;
@@ -26,15 +28,27 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   let lastNewWrite = -Infinity;
   let needsCleanup = false;
   let closed = false;
+  let writable = true;
+  let migrationId;
 
   function sourceEntries(source) {
     if (!sources.has(source)) sources.set(source, new Map());
     return sources.get(source);
   }
 
-  try {
-    const { schemaVersion, entries } = JSON.parse(await readFile(file, 'utf8'));
+  const content = await read(file, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    if (!onReadFailure) throw error;
+    writable = false;
+    onReadFailure();
+    return null;
+  });
+
+  function load() {
+    if (content === null) return;
+    const { schemaVersion, entries, migrationId: persistedMigration } = JSON.parse(content);
     if (schemaVersion !== 1 || !Array.isArray(entries)) throw new Error('Invalid sandbox denied store');
+    migrationId = persistedMigration;
     for (const row of entries) {
       if (!/^component:[a-z0-9][a-z0-9._-]{0,95}$/.test(row.source) ||
           !/^[a-f0-9]{16}$/.test(row.id) || !Number.isFinite(Date.parse(row.lastSeen))) {
@@ -44,8 +58,16 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
       if (rows.size >= maxPerSource) throw new Error('Invalid sandbox denied entry count');
       rows.set(row.id, { live: row, persisted: row, persistedAt: Date.parse(row.lastSeen) });
     }
+  }
+
+  try {
+    load();
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (!onInvalidContent) throw error;
+    sources.clear();
+    migrationId = undefined;
+    needsCleanup = true;
+    onInvalidContent();
   }
 
   function dueAt(entry) {
@@ -53,14 +75,15 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
     return entry.persisted ? entry.persistedAt + 60_000 : lastNewWrite + 1000;
   }
 
-  async function flush({ final = false, cleanup = false } = {}) {
+  async function flush({ final = false, pending = false, cleanup = false } = {}) {
+    if (!writable) return;
     const timestamp = now();
     const snapshot = [];
     const updates = [];
     let hasNew = false;
     for (const rows of sources.values()) {
       for (const entry of rows.values()) {
-        if (dueAt(entry) <= timestamp || (final && !entry.persisted)) {
+        if (dueAt(entry) <= timestamp || (final && !entry.persisted) || (pending && entry.live !== entry.persisted)) {
           updates.push([entry, entry.live]);
           snapshot.push(entry.live);
           hasNew ||= !entry.persisted;
@@ -68,7 +91,9 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
       }
     }
     if (!updates.length && !cleanup) return;
-    await write(file, { schemaVersion: 1, entries: snapshot });
+    const payload = { schemaVersion: 1, entries: snapshot };
+    if (migrationId) payload.migrationId = migrationId;
+    await write(file, payload);
     const writtenAt = now();
     for (const [entry, row] of updates) {
       entry.persisted = row;
@@ -85,7 +110,7 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   function schedule(delay) {
-    if (closed || timer) return;
+    if (!writable || closed || timer) return;
     if (delay === undefined) {
       let next = needsCleanup ? now() : Infinity;
       for (const rows of sources.values()) {
@@ -114,18 +139,31 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
   }
 
   return {
+    writable,
+    get migrationId() { return migrationId; },
+    entries() {
+      return Array.from(sources.values()).flatMap(rows => Array.from(rows.values(), entry => entry.live));
+    },
     components() {
       return [...sources.keys()].map(source => source.slice('component:'.length));
     },
-    record(component, { action, target, reasonCode = 'PERMISSION_DENIED', grantable = true }) {
+    record(component, { action, target, reasonCode = 'PERMISSION_DENIED', grantable = true, errorCode }, history) {
       if (closed) return;
       const source = 'component:' + component;
-      const id = createHash('sha256').update(JSON.stringify([source, action, target, reasonCode])).digest('hex').slice(0, 16);
+      const key = [source, action, target, reasonCode];
+      if (errorCode !== undefined) key.push(errorCode);
+      const id = createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 16);
       const rows = sourceEntries(source);
       const entry = rows.get(id);
-      const lastSeen = new Date(now()).toISOString();
+      const lastSeen = history?.lastSeen ?? new Date(now()).toISOString();
       if (entry) {
-        entry.live = { ...entry.live, lastSeen, count: entry.live.count + 1 };
+        const { live } = entry;
+        entry.live = {
+          ...live,
+          firstSeen: history && Date.parse(history.firstSeen) < Date.parse(live.firstSeen) ? history.firstSeen : live.firstSeen,
+          lastSeen: history && Date.parse(lastSeen) < Date.parse(live.lastSeen) ? live.lastSeen : lastSeen,
+          count: live.count + (history?.count ?? 1),
+        };
       } else {
         if (rows.size === maxPerSource) {
           let oldest;
@@ -135,12 +173,26 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
           needsCleanup ||= Boolean(oldest.persisted);
           rows.delete(oldest.live.id);
         }
-        rows.set(id, { live: { id, source, action, target, reasonCode, grantable, firstSeen: lastSeen, lastSeen, count: 1 } });
+        const classification = errorCode === undefined ? { grantable } : { errorCode };
+        rows.set(id, { live: {
+          id, source, action, target, reasonCode, ...classification,
+          firstSeen: history?.firstSeen ?? lastSeen, lastSeen, count: history?.count ?? 1,
+        } });
         // A new key can become due before a duplicate's 60-second timer.
         clearTimeout(timer);
         timer = undefined;
       }
       schedule();
+      return id;
+    },
+    flush(options = {}) {
+      return enqueue(() => {
+        if (Object.hasOwn(options, 'migrationId')) {
+          migrationId = options.migrationId;
+          needsCleanup = true;
+        }
+        return runFlush({ pending: true });
+      });
     },
     prune(allowed) {
       return enqueue(async () => {
@@ -155,10 +207,10 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
         await runFlush();
       }).finally(() => schedule());
     },
-    async close() {
+    async close({ pending = false } = {}) {
       closed = true;
       clearTimeout(timer);
-      await enqueue(() => runFlush({ final: true }));
+      await enqueue(() => runFlush({ final: true, pending }));
     },
   };
 }

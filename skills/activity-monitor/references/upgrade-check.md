@@ -1,8 +1,19 @@
 # Upgrade Check Result
 
-`scripts/upgrade-check.js` checks zylos-core and every component in
-`~/zylos/.zylos/components.json` that has a `repo` and a `version` against the
-release tags on GitHub.
+`scripts/upgrade-check.js` checks zylos-core and versioned components in
+`~/zylos/.zylos/components.json` for stable release tags. It checks GitHub
+repositories through the configured
+[GitHub upstream](https://github.com/zylos-ai/zylos-core/blob/main/docs/upstream-routing.md).
+Without upstream configuration, it uses the GitHub API directly. It checks
+tag-based installs from other Git repositories at the recorded source URL.
+Both kinds of repository use the same reminder and auto-upgrade settings.
+
+When a lookup succeeds without a stable tag, the result records
+`latest: null` and `updateAvailable: false`. The `skipped` list gives the
+reason for each omitted component, including Git branch installs, local paths
+and entries without an installed version. If any check fails, the log reports
+the successful, failed and skipped counts and the updates found among the
+successful checks.
 
 ## Ways to run it
 

@@ -48,6 +48,10 @@ export function readDenied(root) {
   return readJson(path.join(root, 'sandbox/denied.json'), { schemaVersion: 1, entries: [] });
 }
 
+export function readNetworkErrors(root) {
+  return readJson(path.join(root, 'sandbox/network-errors.json'), { schemaVersion: 1, entries: [] });
+}
+
 export async function sandboxStatus(root) {
   const dir = path.join(root, 'sandbox/profiles/components');
   const files = await readdir(dir).catch(error => {

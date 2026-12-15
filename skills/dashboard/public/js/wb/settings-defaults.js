@@ -38,6 +38,11 @@ function savedModelDraft(meta) {
     ...(current && { selections: [...current.selections] }) };
 }
 
+function thresholdModelFor(meta, model) {
+  const editor = meta.session_model;
+  return editor && model === editor.id ? editor.threshold_model ?? '' : model;
+}
+
 /** Drafted model/effort pairs that differ from what each engine's metadata reports. */
 export function modelDraftChanges(metadata = {}, drafts = {}) {
   const changes = [];
@@ -50,17 +55,18 @@ export function modelDraftChanges(metadata = {}, drafts = {}) {
         changes.push({ runtime, action: 'switch-model', key: 'model',
           value: { id: draft.model, selections: draft.selections } });
       }
-      continue;
+    } else {
+      const modelChanged = draft.model && draft.model !== saved.model;
+      if (modelChanged) changes.push({ runtime, action: 'switch-model', key: 'model', value: draft.model,
+        ...(meta.combined_model_effort && { effort: draft.effort || null }) });
+      if (!(modelChanged && meta.combined_model_effort) && draft.effort && draft.effort !== (meta.current_effort ?? '')) {
+        changes.push({ runtime, action: 'switch-effort', key: 'effort', value: draft.effort });
+      }
     }
-    const modelChanged = draft.model && draft.model !== saved.model;
-    if (modelChanged) changes.push({ runtime, action: 'switch-model', key: 'model', value: draft.model,
-      ...(meta.combined_model_effort && { effort: draft.effort || null }) });
-    if (!(modelChanged && meta.combined_model_effort) && draft.effort && draft.effort !== (meta.current_effort ?? '')) {
-      changes.push({ runtime, action: 'switch-effort', key: 'effort', value: draft.effort });
-    }
-    const baseline = modelThresholdValue(meta, draft.model);
-    if (draft.model && Number.isInteger(draft.threshold) && baseline != null && draft.threshold !== baseline) {
-      changes.push({ runtime, action: 'set-threshold', key: 'value', value: draft.threshold, model: draft.model });
+    const thresholdModel = thresholdModelFor(meta, draft.model);
+    const baseline = modelThresholdValue(meta, thresholdModel);
+    if (thresholdModel && Number.isInteger(draft.threshold) && baseline != null && draft.threshold !== baseline) {
+      changes.push({ runtime, action: 'set-threshold', key: 'value', value: draft.threshold, model: thresholdModel });
     }
   }
   return changes;
@@ -75,7 +81,13 @@ export function modelThresholdValue(meta, model) {
 const effortText = (value, t) => { const key = 'effort.' + value, label = t(key); return label && label !== key ? label : value; };
 /** One line per drafted change, as the confirmation and the result name it. */
 export function modelChangeLabel(change, t = key => key, metadata = {}) {
-  if (change.action === 'set-threshold') return t('wb.settings.changeThreshold', { runtime: runtimeName(change.runtime), model: change.model, value: change.value });
+  if (change.action === 'set-threshold') {
+    const meta = metadata[change.runtime];
+    const editor = meta?.session_model;
+    const presetName = editor?.threshold_model === change.model ? editor?.threshold_model_display_name : undefined;
+    const model = presetName ?? meta?.models?.find(item => item.id === change.model)?.display_name ?? change.model;
+    return t('wb.settings.changeThreshold', { runtime: runtimeName(change.runtime), model, value: change.value });
+  }
   const model = () => typeof change.value === 'object' ? t(metadata[change.runtime].session_model.label)
     : metadata[change.runtime]?.models?.find(item => item.id === change.value)?.display_name ?? change.value;
   return t(change.key === 'model' ? 'wb.settings.changeModel' : 'wb.settings.changeEffort',
@@ -421,7 +433,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     const fields = element(document, 'div', undefined, 'wb-model-fields');
     const model = element(document, 'select', undefined, 'wb-input wb-select'); model.id = 'settings-model-' + runtime; model.setAttribute('aria-label', t('actions.model'));
     const custom = element(document, 'input'); custom.id = 'settings-model-custom-' + runtime; custom.placeholder = t('actions.model_placeholder'); custom.className = 'wb-input';
-    const effortField = element(document, 'label', undefined, 'wb-model-field');
+    const effortField = element(document, 'label', undefined, 'wb-model-field wb-model-effort');
     const effort = element(document, 'select', undefined, 'wb-input wb-select'); effort.id = 'settings-effort-' + runtime; effort.setAttribute('aria-label', t('actions.effort'));
     const threshold = element(document, 'input', undefined, 'wb-input wb-input-num'); threshold.id = 'settings-threshold-' + runtime;
     threshold.type = 'number'; threshold.min = '10'; threshold.step = '1'; threshold.setAttribute('aria-label', t('wb.settings.thresholdUnit'));
@@ -446,6 +458,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     renderModel();
     const modelValue = () => model.value === '__custom__' ? custom.value.trim() : model.value;
     const customSelected = () => Boolean(meta.session_model && modelValue() === meta.session_model.id);
+    const thresholdModel = () => thresholdModelFor(meta, modelValue());
+    const thresholdBaseline = () => modelThresholdValue(meta, thresholdModel());
     const renderEffort = () => {
       if (customSelected()) { effortField.hidden = true; return; }
       const selectedEffort = meta.combined_model_effort ? drafts[runtime].effort : drafts[runtime].effort || meta.current_effort;
@@ -458,21 +472,26 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       drafts[runtime].effort = selected && !selected.disabled ? selected.value : '';
     };
     const renderThreshold = () => {
-      const selected = modelValue();
-      thresholdField.hidden = customSelected();
-      const value = thresholdEdits.has(selected) ? thresholdEdits.get(selected) : modelThresholdValue(rows[runtime]?.meta ?? meta, selected);
+      const selected = thresholdModel();
+      thresholdField.hidden = customSelected() && !selected;
+      const presetName = selected && customSelected() ? meta.session_model.threshold_model_display_name : null;
+      thresholdNote.hidden = !presetName;
+      thresholdNote.textContent = presetName ? t('wb.settings.sharedThresholdPreset', { model: presetName }) : '';
+      if (presetName) threshold.setAttribute('aria-describedby', thresholdNote.id);
+      else threshold.removeAttribute('aria-describedby');
+      const value = thresholdEdits.has(selected) ? thresholdEdits.get(selected) : thresholdBaseline();
       threshold.value = value == null ? '' : String(value);
-      threshold.max = String((rows[runtime]?.meta ?? meta).model_threshold_max?.[selected] ?? 95);
+      threshold.max = String(meta.model_threshold_max?.[selected] ?? 95);
       drafts[runtime].threshold = value;
       refreshLocks();
     };
     const loadThreshold = async () => {
-      const selected = modelValue(), sequence = ++thresholdSequence;
+      const selected = thresholdModel(), sequence = ++thresholdSequence;
       renderThreshold();
-      if (!selected || customSelected() || meta.combined_model_effort || modelThresholdValue(rows[runtime]?.meta ?? meta, selected) != null || !read) return;
+      if (!selected || meta.combined_model_effort || thresholdBaseline() != null || !read) return;
       try {
         const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime, model: selected }));
-        if (destroyed || sequence !== thresholdSequence || selected !== modelValue()) return;
+        if (destroyed || sequence !== thresholdSequence || selected !== thresholdModel()) return;
         if (next?.runtime === runtime && next.model_thresholds) {
           meta = { ...meta, ...next };
           if (rows[runtime]) rows[runtime].meta = meta;
@@ -495,14 +514,16 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     effort.addEventListener('change', () => { drafts[runtime].effort = effort.value; redrawModels(); });
     threshold.addEventListener('input', () => {
       const value = threshold.value === '' ? NaN : Number(threshold.value);
-      thresholdEdits.set(modelValue(), value); drafts[runtime].threshold = value; redrawModels();
+      thresholdEdits.set(thresholdModel(), value); drafts[runtime].threshold = value; redrawModels();
     });
     renderEffort(); drafts[runtime].effort = meta.current_effort ?? drafts[runtime].effort;
     const field = (label, ...children) => { const box = element(document, 'label', undefined, 'wb-model-field'); box.append(element(document, 'span', label, 'wb-fld-l'), ...children); return box; };
     const thresholdBox = element(document, 'span', undefined, 'wb-set-inline');
     thresholdBox.append(threshold, element(document, 'span', t('wb.settings.thresholdSuffix')));
     effortField.append(element(document, 'span', t('actions.effort'), 'wb-fld-l'), wrapSelect(document, effort));
-    const thresholdField = field(t('actions.threshold'), thresholdBox);
+    const thresholdNote = element(document, 'span', undefined, 'wb-pref-note');
+    thresholdNote.id = 'settings-threshold-note-' + runtime;
+    const thresholdField = field(t('actions.threshold'), thresholdBox, thresholdNote);
     fields.append(field(t('actions.model'), wrapSelect(document, model), custom), effortField, thresholdField, dirty);
     const roles = element(document, 'fieldset', undefined, 'wb-default-model-roles');
     let choices;
@@ -620,14 +641,17 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         : meta.combined_model_effort && (loadingCatalog || meta.catalogPending || meta.catalog_error ||
         (modelValue() !== meta.current_model && !modelEfforts(meta, modelValue())) ||
         (modelEfforts(meta, modelValue())?.length > 0 && !drafts[runtime].effort)),
-      thresholdInvalid: () => !customSelected() && modelValue() && (modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null
-        ? Boolean((rows[runtime]?.meta ?? meta).model_thresholds)
-        : drafts[runtime].threshold !== modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) &&
-          (!Number.isInteger(drafts[runtime].threshold) || drafts[runtime].threshold < 10 || drafts[runtime].threshold > Number(threshold.max))) };
+      thresholdInvalid: () => {
+        if (!thresholdModel()) return false;
+        const baseline = thresholdBaseline();
+        if (baseline == null) return Boolean(meta.model_thresholds);
+        const value = drafts[runtime].threshold;
+        return value !== baseline && (!Number.isInteger(value) || value < 10 || value > Number(threshold.max));
+      } };
     const catalogUnavailable = () => loadingCatalog || meta.catalogPending || Boolean(meta.catalog_error);
     lock(model, () => savingModels || !writable() || catalogUnavailable()); lock(custom, () => savingModels || !writable());
     lock(effort, () => savingModels || !writable() || catalogUnavailable() || effortOptionState(meta, modelValue(), drafts[runtime].effort || meta.current_effort).disabled);
-    lock(threshold, () => savingModels || !writable() || !modelValue() || modelThresholdValue(rows[runtime]?.meta ?? meta, modelValue()) == null);
+    lock(threshold, () => savingModels || !writable() || !thresholdModel() || thresholdBaseline() == null);
     void loadThreshold();
   }
   for (const runtime of runtimesWith('modelOverride', 'unsupported')) {

@@ -9,8 +9,21 @@ import { SessionActivity } from '../session-activity.js';
 import { collectHealthHook } from '../hook-health.js';
 import { HealthStore } from '../health-store.js';
 import { hooks } from '../../../../cli/lib/runtime/agy/hooks.js';
+import { buildKickPrompt } from '../../../../cli/lib/runtime/kick-prompt.js';
 
 const agyHookHealth = (await getRuntime('agy')).health.hookHealth;
+const maxMessageBytes = 47 * 1024;
+const clearReminder = '\nMessages in RECENT CONVERSATIONS that you have already replied to are finished: do not reply to them again.\n';
+
+function injectedMessages(event, result) {
+  return JSON.parse(hooks.output({ event, result })).injectSteps.map(step => step.systemMessage.systemMessage);
+}
+
+function assertMessageLimit(messages) {
+  const sizes = messages.map(message => Buffer.byteLength(message));
+  assert.ok(sizes.every(size => size <= maxMessageBytes),
+    `Expected each systemMessage to fit in ${maxMessageBytes} bytes, got ${sizes.join(', ')}`);
+}
 
 function fixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'agy-hooks-'));
@@ -27,10 +40,58 @@ test('SessionStart returns JSON injection and consumes only the run clear marker
       source=payload.source;const buffer=Buffer.from('RECENT CONVERSATIONS\nOUT: already answered');writeSync(1,buffer,0,buffer.length);
     }});
   assert.equal(source,'clear');assert.equal(fs.existsSync(path.join(dir,'agy-session-source')),false);
-  const message = JSON.parse(hooks.output({ event: 'SessionStart', result: result })).injectSteps[0].systemMessage.systemMessage;
-  const reminder = 'Messages in RECENT CONVERSATIONS that you have already replied to are finished: do not reply to them again.';
-  assert.equal(message, `full tail rules\nRECENT CONVERSATIONS\nOUT: already answered\n${reminder}\n`);
-  assert.equal(message.split(reminder).length - 1, 1);
+  assert.deepEqual(injectedMessages('SessionStart', result), [
+    'full tail rules\n', 'RECENT CONVERSATIONS\nOUT: already answered' + clearReminder,
+  ]);
+});
+
+test('SessionStart splits large injection by shard, newline and UTF-8 character', async t => {
+  const { dir, env } = fixture(t);
+  fs.writeFileSync(path.join(dir, 'agy-session-source'), JSON.stringify({ runId: 'run', source: 'clear' }));
+  const header = '=== ZYLOS STARTUP CONTEXT [1/2] long ===\n';
+  const fullLine = 'x'.repeat(maxMessageBytes - 1) + '\n';
+  const longLine = '\u{1F680}'.repeat(maxMessageBytes / 4 + 1);
+  const secondHeader = '=== ZYLOS STARTUP CONTEXT [2/2] last ===\n';
+  const finalShard = secondHeader + 'z'.repeat(maxMessageBytes - Buffer.byteLength(secondHeader) - 1) + '\n';
+  const rules = 'full tail rules\n';
+  const chain = [
+    { name: 'long', chainIndex: 0, emit: () => fullLine + longLine },
+    { name: 'last', chainIndex: 1, emit: () => finalShard.slice(secondHeader.length, -1) },
+  ];
+  const result = await handleAgyHook({ conversationId: 'session', lastUserInput: buildKickPrompt() }, {
+    eventName: 'SessionStart', env, activity: () => null, health: () => null, instructions: () => rules,
+    orchestrate: (payload, output) => runAgySessionStart(payload, {
+      ...output, chainBuilder: () => ({ chain }), foreground: () => {}, ready: () => {},
+    }),
+  });
+  const messages = injectedMessages('SessionStart', result);
+  assertMessageLimit(messages);
+  assert.deepEqual(Buffer.from(messages.join('')), Buffer.from(rules + header + fullLine + longLine + '\n' + finalShard + clearReminder));
+  assert.equal(messages[0], rules);
+  assert.equal(messages[1], header);
+  assert.equal(messages[2], fullLine);
+  assert.ok(messages.includes(finalShard));
+  assert.ok(messages.at(-1).endsWith(clearReminder));
+});
+
+test('the next main PreInvocation splits pending rules only once after a custom hook stop', async t => {
+  const { env } = fixture(t);
+  const prefix = 'full tail rules\n';
+  const tail = '\u{1F680}' + 'y'.repeat(1024);
+  const line = 'x'.repeat(maxMessageBytes - 1) + tail;
+  const rules = prefix + line;
+  const send = (eventName, payload, conversationId = 'session') => handleAgyHook({ conversationId, ...payload }, {
+    eventName, env, activity: () => null, health: () => null, instructions: () => rules,
+    orchestrate: async () => {},
+  });
+  await send('SessionStart', { lastUserInput: buildKickPrompt() });
+  await send('Stop', { terminationReason: 'TERMINAL_CUSTOM_HOOK' });
+  assert.equal(hooks.output({ event: 'PreInvocation', result: await send('PreInvocation', { invocationNum: 0 }, 'child') }), '{}');
+  const messages = injectedMessages('PreInvocation', await send('PreInvocation', { invocationNum: 0 }));
+  assertMessageLimit(messages);
+  assert.deepEqual(messages, [prefix, 'x'.repeat(maxMessageBytes - 1), tail]);
+  assert.deepEqual(Buffer.from(messages.join('')), Buffer.from(rules));
+  assert.equal(hooks.output({ event: 'PreInvocation', result: await send('PreInvocation', { invocationNum: 0 }) }), '{}');
 });
 test('ERROR stops retain identity and schedule a retry without pausing health',async t=>{
   const {root,env}=fixture(t),now=10000;

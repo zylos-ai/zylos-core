@@ -1,40 +1,16 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { upgradeCheckFixture } from './helpers/upgrade-check-fixture.js';
 
-const SCRIPT = path.resolve('skills/activity-monitor/scripts/upgrade-check.js');
-
-// Fixture instance: zylos reports core 0.9.2, git lists v0.9.3 and v1.0.0 for every repository (core stays on its major version), and C4 records its arguments.
 function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-check-result-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const bin = path.join(root, 'fixture-bin');
-  for (const dir of [bin, 'activity-monitor', '.zylos', 'tmp', 'pm2', '.claude/skills/comm-bridge/scripts']) {
-    fs.mkdirSync(path.resolve(root, dir), { recursive: true });
-  }
-  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({
+  const components = {
     telegram: { repo: 'zylos-ai/zylos-telegram', version: '0.9.0' },
     pages: { repo: 'zylos-ai/zylos-pages', version: '1.0.0' },
-  }));
-  fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify({ session_mode: 'single' }));
-  fs.writeFileSync(path.join(bin, 'zylos'), "#!/bin/sh\nprintf '%s\\n' '0.9.2'\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, 'git'), "#!/bin/sh\nprintf 'x\\trefs/tags/v1.0.0\\nx\\trefs/tags/v0.9.3\\n'\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(root, '.claude/skills/comm-bridge/scripts/c4-control.js'), `
-    import fs from 'node:fs';
-    fs.writeFileSync(process.env.UPGRADE_CHECK_CAPTURE, JSON.stringify(process.argv.slice(2)));
-    process.stdout.write('control 12\\n');
-  `);
-  const env = { ...process.env, HOME: root, ZYLOS_DIR: root, PM2_HOME: path.join(root, 'pm2'), TMPDIR: path.join(root, 'tmp'),
-    PATH: `${bin}:${process.env.PATH}`, UPGRADE_CHECK_CAPTURE: path.join(root, 'control.json') };
-  console.log(JSON.stringify({ HOME: root, ZYLOS_DIR: root, PM2_HOME: env.PM2_HOME, TMPDIR: env.TMPDIR, tmux: 'unused', databases: 'unused; C4 fixture captures arguments only' }));
-  return {
-    run: args => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env }),
-    result: () => JSON.parse(fs.readFileSync(path.join(root, 'activity-monitor/upgrade-check-result.json'), 'utf8')),
-    notified: () => fs.existsSync(env.UPGRADE_CHECK_CAPTURE),
   };
+  const repos = ['zylos-ai/zylos-core', ...Object.values(components).map(info => info.repo)];
+  const tags = { body: [{ name: 'v1.0.0' }, { name: 'v0.9.3' }] };
+  const routes = Object.fromEntries(repos.map(repo => [`https://api.github.com/repos/${repo}/tags?per_page=100`, tags]));
+  return upgradeCheckFixture(t, { components, routes });
 }
 
 // Boundary: the result file Dashboard reads and the two ways the check runs (the daily run notifies, Dashboard's
@@ -42,6 +18,7 @@ function fixture(t) {
 test('every upgrade check writes the result file; only the daily run notifies', t => {
   const checkOnly = fixture(t);
   const quiet = checkOnly.run(['--no-notify']);
+  assert.ifError(quiet.error);
   assert.equal(quiet.status, 0, quiet.stderr);
   assert.equal(checkOnly.notified(), false);
   const written = checkOnly.result();
@@ -56,6 +33,7 @@ test('every upgrade check writes the result file; only the daily run notifies', 
 
   const daily = fixture(t);
   const loud = daily.run([]);
+  assert.ifError(loud.error);
   assert.equal(loud.status, 0, loud.stderr);
   assert.equal(daily.notified(), true);
   assert.deepEqual(daily.result().components, written.components);

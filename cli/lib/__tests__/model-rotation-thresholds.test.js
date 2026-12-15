@@ -234,13 +234,14 @@ test('Antigravity settings and session samples use the same rotation policy', ()
   assert.equal(modelThreshold({}, { ...settings, model: 'unlisted-model' }), 75);
 });
 
-test('custom Antigravity Orchestrator uses its launch preset window before the first sample', () => {
+test('custom Antigravity Orchestrator uses its launch preset threshold before and after the first sample', () => {
   const model = encodeOrchestrator(['gemini-4-neon-high', 'gemini-4-hydrogen-high']);
   assert.ok(model);
   const options = { runtime: 'agy', context: contexts.agy, model };
   assert.equal(modelThreshold({}, options), 20);
   const config = { model_rotation_thresholds: { agy: { [orchestratorPreset]: 42 } } };
-  assert.equal(modelThreshold(config, options), 20);
+  assert.equal(modelThreshold(config, options), 42);
+  assert.equal(modelThreshold(config, { ...options, model: 'Orchestrator (Neon)' }), 42);
 });
 
 test('migration leaves absent or invalid legacy thresholds implicit instead of storing policy defaults', async t => {

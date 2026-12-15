@@ -327,6 +327,7 @@ Write the YAML frontmatter with `name` and `description`:
 - `description`: This is the primary triggering mechanism for your skill, and helps Claude understand when to use the skill.
   - Include both what the Skill does and specific triggers/contexts for when to use it.
   - Include all "when to use" information here - Not in the body. The body is only loaded after triggering, so "When to Use This Skill" sections in the body are not helpful to Claude.
+  - Keep it within about 400 bytes (UTF-8; a CJK character takes 3 bytes). Every installed skill's description is loaded into every session, so it holds only the triggers and one sentence on what the skill is or is not for. Put operating rules, paths, command lists and long keyword lists in the body.
   - Example description for a `docx` skill: "Comprehensive document creation, editing, and analysis with support for tracked changes, comments, formatting preservation, and text extraction. Use when Claude needs to work with professional documents (.docx files) for: (1) Creating new documents, (2) Modifying or editing content, (3) Working with tracked changes, (4) Adding comments, or any other document tasks"
   - YAML safety: if the description contains `:` followed by a space, quotes, brackets, braces, `#`, or other YAML-significant characters, wrap it in quotes or use a folded block scalar:
     ```yaml

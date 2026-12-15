@@ -1,4 +1,5 @@
 import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -38,9 +39,11 @@ function streamGrants(profile, grant) {
 }
 
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
+const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode === 'DNS_RESOLUTION_FAILED';
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  readNetworkErrors, writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
   limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
   singleSession = () => explicitSingleSession(root),
@@ -65,7 +68,41 @@ export async function startSandboxGateway({
     };
   }
   const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
+  const reportNetworkWriteFailure = () => console.error('Could not persist sandbox network errors');
+  const networkErrors = await openDeniedStore(path.join(directory, 'network-errors.json'), {
+    read: readNetworkErrors,
+    write: writeNetworkErrors,
+    reportFailure: reportNetworkWriteFailure,
+    onReadFailure: () => console.error('[sandbox] Could not read network-errors.json. Disk writes are disabled until restart.'),
+    onInvalidContent: () => console.error('[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'),
+  });
   const denied = await openDeniedStore(path.join(directory, 'denied.json'));
+
+  async function migrateDnsHistory() {
+    if (!networkErrors.writable) return;
+    const legacyDns = denied.entries().filter(isLegacyDns);
+    if (legacyDns.length) {
+      // Persist the import and its receipt before pruning the original rows.
+      const migrationId = createHash('sha256').update(JSON.stringify(legacyDns)).digest('hex');
+      if (networkErrors.migrationId !== migrationId) {
+        for (const row of legacyDns) {
+          networkErrors.record(row.source.slice('component:'.length), {
+            action: row.action, target: row.target, reasonCode: row.reasonCode, errorCode: 'UNKNOWN',
+          }, row);
+        }
+        try {
+          await networkErrors.flush({ migrationId });
+        } catch {
+          reportNetworkWriteFailure();
+          return;
+        }
+      }
+      await denied.prune(isLegacyDns);
+    }
+    if (networkErrors.migrationId) await networkErrors.flush({ migrationId: null }).catch(reportNetworkWriteFailure);
+  }
+  await migrateDnsHistory();
+  const loggedDns = new Set();
   let sockets = 0;
   let adminSockets = 0;
   let tail = Promise.resolve();
@@ -140,9 +177,22 @@ export async function startSandboxGateway({
       let addresses;
       try { addresses = await resolve(domain); }
       catch (error) {
-        const reasonCode = error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED';
-        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
-        throw rpcError(reasonCode === 'NON_PUBLIC_ADDRESS' ? 403 : 502, reasonCode);
+        const code = error?.code;
+        const recordFailure = !run.staging && current(run).profile?.enabled;
+        if (code === 'NON_PUBLIC_ADDRESS') {
+          if (recordFailure) denied.record(run.component, { ...rejection, grantable: false, reasonCode: code });
+          throw rpcError(403, code);
+        }
+        const reasonCode = 'DNS_RESOLUTION_FAILED';
+        if (recordFailure) {
+          const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'UNKNOWN';
+          const id = networkErrors.record(run.component, { ...rejection, reasonCode, errorCode });
+          if (!loggedDns.has(id)) {
+            loggedDns.add(id);
+            console.error(`[sandbox] DNS resolution failed: component=${run.component} domain=${domain} code=${errorCode}`);
+          }
+        }
+        throw rpcError(502, reasonCode);
       }
       check();
       signal.throwIfAborted();
@@ -453,6 +503,7 @@ export async function startSandboxGateway({
     }
     try {
       await denied.prune(row => {
+        if (isLegacyDns(row)) return false;
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
         return !result.state.profile?.enabled || allows(result.state.profile, deniedGrant(row));
@@ -550,7 +601,7 @@ export async function startSandboxGateway({
       await tail;
       await Promise.all([...runs.keys()].map(dropRun));
       await Promise.all([...publicListeners.keys()].map(closePublicListener));
-      await denied.close();
+      await Promise.all([denied.close(), networkErrors.close({ pending: true }).catch(reportNetworkWriteFailure)]);
     },
   };
 }
