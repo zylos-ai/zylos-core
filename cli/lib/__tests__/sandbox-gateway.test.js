@@ -488,6 +488,24 @@ test('gateway recovers corrupt diagnostics and imports legacy DNS history once',
   assert.deepEqual(await readSandboxEntries(root, 'denied.json'), []);
 });
 
+test('gateway shutdown replaces corrupt diagnostics when no requests arrive', async t => {
+  const root = await fixture(t);
+  const directory = path.join(root, 'sandbox');
+  const file = path.join(directory, 'network-errors.json');
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(file, '{');
+  t.mock.method(console, 'error', () => {});
+
+  const gateway = await startSandboxGateway({ root });
+  await gateway.close();
+
+  const empty = { schemaVersion: 1, entries: [] };
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), empty);
+  const log = t.mock.method(console, 'log', () => {});
+  await sandboxCommand(['network-errors'], { root });
+  assert.deepEqual(log.mock.calls.map(call => JSON.parse(call.arguments[0])), [empty]);
+});
+
 test('gateway still rejects a corrupt denied store', async t => {
   const { root } = await runFixture(t);
   await writeFile(path.join(root, 'sandbox/denied.json'), '{');
