@@ -12,8 +12,16 @@ const pm2Cli = path.join(repository, 'node_modules/pm2/bin/pm2');
 const pm2Package = path.resolve(pm2Cli, '../../package.json');
 const helper = new URL('../cli/lib/pm2.js', import.meta.url).href;
 
+// The default Linux suite runs this test under a dedicated test user or in
+// an isolated container. Use the locked node_modules/pm2 and synthetic scripts.
+// A fresh mkdtemp root holds HOME, PM2_HOME, TMPDIR and ZYLOS_DIR. The private
+// daemon gets an explicit environment with no inherited process.env or ZYLOS_*
+// values. The fixture uses no tmux or database.
+// Allow 30 s for the test, 8 s per direct PM2 command, and 12 s for the helper
+// subprocess. Cleanup kills the private daemon, checks fixture PIDs and start
+// times to confirm exit, then removes the temporary root.
 test('a PM2 service can restart a filtered ecosystem app without replacing its own registration', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && 'needs Linux /proc and a private PM2 daemon',
   timeout: 30_000,
 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pme-'));
