@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Zylos Dashboard conversation channel and observability service. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms, other structured content or attachments there, or when checking the dashboard service itself (agent state, costs, tools, communication, scheduler and PM2 health).
+description: Zylos Dashboard conversation channel and observability service. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms, other structured content or attachments there, or when checking the dashboard service itself (agent state, costs, tools, communication, scheduler, PM2 and system health).
 type: communication
 
 c4:
