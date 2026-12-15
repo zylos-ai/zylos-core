@@ -70,8 +70,8 @@ test('check-context and the legacy statusline show the model-window percentage o
   fs.mkdirSync(path.join(env.ZYLOS_DIR, '.zylos'));
   const config = path.join(env.ZYLOS_DIR, '.zylos/config.json');
   fs.writeFileSync(config, JSON.stringify({ runtime: 'agy' }));
-  assert.deepEqual(report(), expected, 'the session runtime takes precedence over instance config');
-  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 20, 'the instance adapter also uses the physical window');
+  assert.deepEqual(report(), expected);
+  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 20);
   fs.writeFileSync(config, '{}');
   assert.deepEqual(report({ ZYLOS_MODEL_CONFIG: '' }), expected, 'the registry default applies when config has no runtime');
   assert.deepEqual(report({ ZYLOS_RUN_ID: 'different-run' }), {
@@ -81,7 +81,9 @@ test('check-context and the legacy statusline show the model-window percentage o
   assert.equal(legacy(), 'Opus | 20% of model window | $0.1250');
   delete native.context_window.total_input_tokens;
   await publishContextSample(native, { env });
-  assert.equal(report().modelWindowUsedPercent, null);
+  fs.writeFileSync(config, JSON.stringify({ runtime: 'agy' }));
+  assert.equal(report().modelWindowUsedPercent, null, 'the session runtime takes precedence over instance config');
+  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 50, 'the instance config selects the AGY adapter');
   assert.equal(report().modelWindowRemainingPercent, null);
   assert.equal(legacy(), 'Opus | Context unknown | $0.1250');
 });
