@@ -18,10 +18,9 @@ function check(fixture, args) {
   return fixture.result();
 }
 
-// T1 catches hard-coded hosts or a lookup performed outside the selected snapshot.
-// T2 catches missing support for configuration saved under the instance root.
-for (const [label, source] of [['T1 routes via the environment-selected upstream', 'env'],
-  ['T2 routes via saved upstream settings', 'saved']]) {
+// Covers upgrade-check routing, stable tag selection, retry, and failure results through the real script. Run for changes to these paths or their shared helpers and skip for unrelated installer changes.
+for (const [label, source] of [['routes via the environment-selected upstream', 'env'],
+  ['routes via saved upstream settings', 'saved']]) {
   test(label, t => {
     const fixture = upgradeCheckFixture(t, { routes: mirrorRoutes, components, source });
     const result = check(fixture);
@@ -33,7 +32,7 @@ for (const [label, source] of [['T1 routes via the environment-selected upstream
   });
 }
 
-test('T3 forwards a token only to explicitly trusted hosts, including across redirects', t => {
+test('forwards a token only to explicitly trusted hosts, including across redirects', t => {
   const token = 'fixture-token';
   const redirect = 'https://other.test/tags';
   const routes = {
@@ -58,7 +57,7 @@ test('T3 forwards a token only to explicitly trusted hosts, including across red
   }
 });
 
-test('T4 uses the default GitHub API, scans Core majors and limits component lookup to page one', t => {
+test('uses the default GitHub API, scans Core majors and limits component lookup to page one', t => {
   const fixture = upgradeCheckFixture(t, {
     current: 'v0.9.2',
     components,
@@ -76,7 +75,7 @@ test('T4 uses the default GitHub API, scans Core majors and limits component loo
   assert.deepEqual(fixture.gitCalls(), []);
 });
 
-test('T4 prerelease-only updates do not notify and no stable match keeps the existing result semantics', t => {
+test('prerelease-only updates do not notify and no stable match keeps the existing result semantics', t => {
   const fixture = upgradeCheckFixture(t, {
     routes: { [core(official)]: tags('v1.0.0', 'v0.9.3-beta.1', 'v0.9.2'), [pages(official)]: tags('v1.1.0-beta.1') },
     components,
@@ -93,7 +92,7 @@ test('T4 prerelease-only updates do not notify and no stable match keeps the exi
   assert.deepEqual(noCoreMatch.result().failed, []);
 });
 
-test('T5 isolates a component HTTP failure and keeps checking subsequent repositories', t => {
+test('isolates a component HTTP failure and keeps checking subsequent repositories', t => {
   const lark = tagsUrl(mirror, 'zylos-lark');
   const fixture = upgradeCheckFixture(t, {
     routes: { ...mirrorRoutes, [lark]: { status: 500 } },
@@ -109,7 +108,7 @@ test('T5 isolates a component HTTP failure and keeps checking subsequent reposit
   assert.deepEqual(urls(fixture), [core(mirror), lark, pages(mirror)]);
 });
 
-test('T5 an unavailable upstream profile writes failures for all eligible repositories without fallback', t => {
+test('an unavailable upstream profile writes failures for all eligible repositories without fallback', t => {
   const profile = 'https://config.test/profile.json';
   const fixture = upgradeCheckFixture(t, {
     routes: { [profile]: { status: 500 } },
@@ -125,7 +124,7 @@ test('T5 an unavailable upstream profile writes failures for all eligible reposi
   assert.deepEqual(fixture.gitCalls(), []);
 });
 
-test('T6 rate limits fail immediately by default and honor an explicit retry delay', t => {
+test('rate limits fail immediately by default and honor an explicit retry delay', t => {
   const routes = { [core(mirror)]: { status: 403 }, [pages(mirror)]: { status: 403 } };
   const fixture = upgradeCheckFixture(t, { routes, source: 'env', components });
   // The fixture timeout is shorter than the shared helper's first default retry delay.
