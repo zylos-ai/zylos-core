@@ -1,17 +1,22 @@
 ---
 name: comm-bridge
 description: >-
-  C4 communication bridge — central gateway for ALL external communication (Telegram, Lark, etc.).
-  Use when replying to users via the "reply via" path, sending proactive messages to external channels,
-  querying recent conversations or checkpoint status (prefer c4-db.js CLI; direct SQL text reads require the projection rules below),
-  fetching projected conversation history or looking up coverage checkpoints.
-  Incoming messages are queued by channel bots and delivered to Claude via a PM2 dispatcher daemon.
-  Session-start hooks show delivered messages after the current handoff, or a short recent tail when there is no handoff.
+  C4 communication bridge, the gateway for ALL external communication (Telegram, Lark, etc.).
+  Use when replying via a message's "reply via" path, sending proactive messages to external channels,
+  querying recent conversations or checkpoint status, fetching projected conversation history
+  or looking up coverage checkpoints.
 ---
 
 # Communication Bridge (C4)
 
 Central message hub - ALL communication with Claude goes through C4.
+
+Channel bots queue incoming messages, and the `c4-dispatcher` PM2 service delivers
+them to the session (see [Service Management](#service-management)). Session-start
+hooks show delivered messages after the current handoff, or a short recent tail when
+there is no handoff. To query conversations or checkpoint status, prefer the
+`c4-db.js` CLI; direct SQL reads of message text must follow
+[Conversation Text and Original Records](#conversation-text-and-original-records).
 
 ## Components
 
