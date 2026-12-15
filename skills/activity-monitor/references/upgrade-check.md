@@ -2,7 +2,9 @@
 
 `scripts/upgrade-check.js` checks zylos-core and every component in
 `~/zylos/.zylos/components.json` that has a `repo` and a `version` against the
-release tags on GitHub.
+release tags through the configured
+[GitHub upstream](https://github.com/zylos-ai/zylos-core/blob/main/docs/upstream-routing.md).
+Without upstream configuration, the check uses the GitHub API directly.
 
 ## Ways to run it
 
