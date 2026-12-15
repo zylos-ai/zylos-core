@@ -20,12 +20,13 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   const pm2Home = path.join(root, 'pm2');
   const tmp = path.join(root, 'tmp');
   const zylosDir = path.join(root, 'zylos');
+  const callerDir = path.join(root, 'caller');
   const env = {
     HOME: root, PM2_HOME: pm2Home, TMPDIR: tmp, ZYLOS_DIR: zylosDir,
     PATH: [path.join(repository, 'node_modules/.bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
     TZ: 'Asia/Singapore', CORE_PM2_TEST_SETTING: 'from-caller',
   };
-  for (const dir of [pm2Home, tmp, zylosDir]) fs.mkdirSync(dir);
+  for (const dir of [pm2Home, tmp, zylosDir, callerDir]) fs.mkdirSync(dir);
   assert.equal(fs.realpathSync(pm2Home), path.join(fs.realpathSync(root), 'pm2'));
   const pm2 = (...args) => execFileSync(process.execPath, [pm2Cli, ...args], { cwd: root, env, encoding: 'utf8', timeout: 8_000 });
   const list = () => JSON.parse(pm2('jlist'));
@@ -69,7 +70,10 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   `);
   fs.writeFileSync(target, 'setInterval(() => {}, 1000);\n');
   fs.writeFileSync(config, `module.exports = ${JSON.stringify({apps: [
-    { name: 'fixture-caller', script: source, interpreter: process.execPath },
+    {
+      name: 'fixture-caller', script: source, interpreter: process.execPath, cwd: callerDir,
+      env: { km_link: 'false', PM2_INTERACTOR_PROCESSING: 'true' },
+    },
     { name: 'fixture-component', script: target, interpreter: process.execPath, filter_env: ['FIXTURE_PRIVATE_'], restart_delay: 5000 },
   ]})};\n`);
 
@@ -85,6 +89,9 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   assert.equal(callerEnv.PM2_HOME, pm2Home);
   assert.equal(callerEnv.pm_id, String(before.pm_id));
   assert.equal(callerEnv.pm_exec_path, source);
+  assert.equal(callerEnv.cwd, callerDir);
+  assert.equal(callerEnv.km_link, 'false');
+  assert.equal(callerEnv.PM2_INTERACTOR_PROCESSING, 'true');
   const outcome = execFileSync(process.execPath, ['--input-type=module', '-e', `
     const { restartFromEcosystem } = await import(${JSON.stringify(helper)});
     try {
@@ -110,4 +117,8 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   assert.equal(component.pm2_env.restart_delay, 5000);
   assert.equal(component.pm2_env.restart_time, 0);
   assert.equal(component.pm2_env.env.CORE_PM2_TEST_SETTING, 'from-caller');
+  for (const key of ['cwd', 'km_link', 'PM2_INTERACTOR_PROCESSING']) {
+    assert.equal(Object.hasOwn(component.pm2_env, key), false, `unexpected PM2 field: ${key}`);
+    assert.equal(Object.hasOwn(component.pm2_env.env, key), false, `unexpected PM2 environment key: ${key}`);
+  }
 });

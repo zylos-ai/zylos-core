@@ -16,7 +16,7 @@ const SENSITIVE_COMPONENT_ENV = [
 // PM2 copies its registration fields into the environment of forked apps.
 // Starting an app with filter_env can bypass PM2's own safeExtend filter.
 const PM2_APP_ENV_KEYS = [
-  'pm_id', 'name', 'namespace', 'status', 'pm_exec_path', 'pm_cwd', 'pm_pid_path',
+  'pm_id', 'name', 'namespace', 'status', 'pm_exec_path', 'cwd', 'pm_cwd', 'pm_pid_path',
   'pm_out_log_path', 'pm_err_log_path', 'pm_log_path', 'exec_interpreter',
   'exec_mode', 'args', 'node_args', 'env', 'pid', 'command', 'username',
   'created_at', 'pm_uptime', 'restart_time', 'unstable_restarts', 'exit_code',
@@ -28,6 +28,7 @@ const PM2_APP_ENV_KEYS = [
   'instance_var', 'NODE_APP_INSTANCE', 'filter_env', 'automation', 'pmx',
   'pmx_module', 'axm_actions', 'axm_monitor', 'axm_options', 'axm_dynamic',
   'versioning', 'vizion', 'vizion_running', 'unique_id', 'PROCESS_TITLE',
+  'km_link', 'PM2_INTERACTOR_PROCESSING',
 ];
 
 function ecosystemStartEnvironment(env) {
