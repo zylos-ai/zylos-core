@@ -918,7 +918,15 @@ function confirmServicesStopped(j) {
   const listener = untrackedDashboardListener(j, list, managed);
   if (listener) {
     const error = Error(`Dashboard port ${listener.port} is still held by PID ${listener.pid}, an untracked child of the PM2 daemon.`);
-    error.next = `Verify that PID ${listener.pid} is the old Dashboard process, then stop it manually and retry the upgrade.`;
+    const ecosystem = path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs').replaceAll("'", "'\\''");
+    error.next = [
+      'The PM2 registration for zylos-dashboard may be damaged. Restarting it can leave another untracked Dashboard process.',
+      'In a regular shell for this instance, run pm2 stop zylos-dashboard.',
+      `Verify that PID ${listener.pid} is an old Dashboard process before stopping it. Verify and stop any other untracked Dashboard listener on port ${listener.port}, then confirm the port is free.`,
+      'Run pm2 delete zylos-dashboard.',
+      `Run pm2 start '${ecosystem}' --only zylos-dashboard.`,
+      `Confirm that the PID PM2 lists for zylos-dashboard owns the listener on port ${listener.port}, then retry the upgrade.`,
+    ].join(' ');
     throw error;
   }
   const running = managed.filter(p => !['stopped', 'errored'].includes(p.status) || p.pid > 0);

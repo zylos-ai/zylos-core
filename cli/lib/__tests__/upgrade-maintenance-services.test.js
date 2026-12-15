@@ -111,9 +111,26 @@ function dashboardListenerFixture(t, {
 for (const entry of ['stop', 'stopObserved']) {
   test(`${entry} rejects an untracked Dashboard listener when PM2 reports stopped/0`, {skip: process.platform !== 'linux'}, t => {
     const f = dashboardListenerFixture(t, {table: entry === 'stop' ? 'tcp' : 'tcp6'});
-    assert.throws(() => m[entry](f.j), {
-      message: 'Dashboard port 15381 is still held by PID 8702, an untracked child of the PM2 daemon.',
-      next: 'Verify that PID 8702 is the old Dashboard process, then stop it manually and retry the upgrade.',
+    assert.throws(() => m[entry](f.j), error => {
+      assert.equal(error.message, 'Dashboard port 15381 is still held by PID 8702, an untracked child of the PM2 daemon.');
+      const ecosystem = path.join(f.j.zylosDir, 'pm2', 'ecosystem.config.cjs');
+      const steps = [
+        'pm2 stop zylos-dashboard',
+        'Verify that PID 8702',
+        'port 15381',
+        'confirm the port is free',
+        'pm2 delete zylos-dashboard',
+        `pm2 start '${ecosystem}' --only zylos-dashboard`,
+        'owns the listener on port 15381',
+        'retry the upgrade',
+      ];
+      let offset = 0;
+      for (const step of steps) {
+        const index = error.next.indexOf(step, offset);
+        assert.notEqual(index, -1, `missing or out-of-order recovery step: ${step}`);
+        offset = index + step.length;
+      }
+      return true;
     });
     assert.deepEqual(f.calls(), [['jlist'], ['jlist'], ['jlist']]);
   });
