@@ -43,8 +43,8 @@ test('a fresh install applies an approved personality update without manual edit
   fs.copyFileSync(new URL('../../../../templates/memory/identity.md', import.meta.url), identity);
   const installed = fs.readFileSync(identity, 'utf8');
   assert.equal(approve(run).written, true);
-  assert.ok(installed.includes(`${heading}\n\n## Timezone`));
-  assert.ok(fs.readFileSync(identity, 'utf8').includes(`${heading}\n\n${body}\n\n## Timezone`));
+  assert.ok(installed.endsWith(`${heading}\n`));
+  assert.ok(fs.readFileSync(identity, 'utf8').endsWith(`${heading}\n\n${body}\n`));
 });
 
 test('an approved update inserts the missing section once and preserves legacy identity bytes', t => {

@@ -28,27 +28,31 @@ For standing rules, use the listed destinations to decide whether the wording
 belongs in global `memory/ZYLOS.md` or a group rules file. A candidate without original
 messages lists only `memory/ZYLOS.md` and marks its source group as unknown.
 
-## Check each personality candidate
+## Check each identity candidate
 
-Keep this section about who the agent is. Eligible changes capture stable
-character traits and behaviors established by repeated experience, values and
-principles, ways of thinking, and enduring ways of collaborating. Omit individual
-corrections, one-time lessons, versions, project or task status, event logs,
-operational details, configuration or database paths, credentials, and other
-material whose purpose is to record what happened.
+Review the dated evidence in the material's `personality_candidates` array.
+Leave the file alone when the evidence is uncertain, misattributed, or
+inconsistent. Use the [section definitions](identity-format.md#sections) to
+choose where a supported change belongs:
 
-1. Review the dated evidence. Has the repeated behavior become a stable trait?
-   Is this lasting self-knowledge or a reaction to a recent event? Leave the
-   section alone when the evidence is uncertain, misattributed, or inconsistent.
-2. Read the Personality & Behavioral Traits section of shared `memory/identity.md`.
-   Is an existing description now incomplete, misleading, or contradicted by
-   repeated new evidence? Revise that trait in place if so. Skip evidence the
-   current text already covers. Merge equivalent wording before considering a
-   new trait. Combine accepted changes into one proposed section body.
-3. Run `node ~/zylos/.claude/skills/zylos-memory/scripts/dream-personality-write.js`
-   with the proposed section body on stdin. It previews the change and uses
-   `measureMemoryText` on the full identity file. If it reports `over`, combine
-   or shorten traits in the proposed section and run the check again.
+- **Who I Am** is eligible only if it still has template wording, is clearly
+  outdated, or the agent's name, environment, or core responsibilities have
+  changed for the long term. A temporary assignment or a short concentration of
+  work in one area does not qualify.
+- **Principles** describes stable boundaries and values.
+- **Communication Style** describes established preferences for expression.
+- **Personality & Behavioral Traits** describes stable execution, verification,
+  judgment, and collaboration habits.
+
+Read the target section in shared `memory/identity.md`. Skip evidence the text
+already covers. Merge proposed changes for the same section into one replacement
+body and keep applicable wording. Keep dated evidence and reasoning in the
+correction ledger and daily records.
+
+Run `node ~/zylos/.claude/skills/zylos-memory/scripts/dream-personality-write.js --section "<section>"`
+with the proposed body on stdin. The preview checks the budget for the full
+identity file and reports whether the section requires explicit owner approval.
+If it reports `over`, shorten the proposed section and preview it again.
 
 If the heading is missing, treat the existing section as empty. The preview
 includes the heading that the approved write will add.
@@ -59,19 +63,24 @@ Save rule changes using the existing global, group, preference and skill editing
 workflows. If a group owns the destination, have that session apply and verify
 the agreed edit. Verify each write by reading it back.
 
-For personality, send the same previewed section body on stdin to
-`dream-personality-write.js --sha256 <preview sha256>`. It replaces the
-Personality & Behavioral Traits section body or adds the section when missing.
+For identity, send the same previewed section body on stdin to
+`dream-personality-write.js --section "<section>" --sha256 <preview sha256>`.
+For Who I Am and Principles, use `--owner-approved` only after the verified
+owner explicitly approves that exact section and body. The automatic review
+setting never grants this approval. The script replaces the entire section
+body or inserts the missing section in order and preserves the surrounding bytes.
 The helper checks the startup limit again and writes through the locked
 `memory-write.js` API. If the source has changed, reread it and reassess the
-proposal. When the command reports `written: true`, run
-`request-rotation.js --reason identity` from the installed zylos-memory scripts
-and report any rejection.
+proposal. Preview each subsequent section against the latest file. After
+verifying the approved identity writes, run `request-rotation.js --reason identity`
+once from the installed zylos-memory scripts and report any rejection.
 
-After verifying a successful personality write, record the applied outcome for
-the candidate types represented in the approved section. When the verified owner
-explicitly rejects a candidate, record the rejected outcome. Use the original
-review material and quote each exact candidate type as a separate argument.
+After verifying a successful identity write, record the applied outcome for
+the candidate types represented in the written section. If a candidate spans
+multiple sections, wait for all its accepted changes to be written. When the
+verified owner explicitly rejects a candidate, record the rejected outcome.
+Use the original review material and quote each exact candidate type as a
+separate argument.
 
 ```sh
 node ~/zylos/.claude/skills/zylos-memory/scripts/dream-corrections.js --outcome applied 'Candidate type' < "$review_file"
@@ -80,4 +89,4 @@ node ~/zylos/.claude/skills/zylos-memory/scripts/dream-corrections.js --outcome 
 
 Leave skipped, unanswered, and failed writes pending in the ledger. Reviewed
 records stay visible until the normal 60-day expiry. Only pending records
-count toward future personality proposals.
+count toward future identity proposals.

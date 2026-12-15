@@ -34,7 +34,7 @@ Each shard has a per-shard budget (default 10,000 chars / ~2,200 estimated token
 | Content | Home |
 |---------|------|
 | Deployment/machine-local standing directives, active every session | `custom-hooks/session-start/` |
-| Who the agent is (personality, principles, assets) | `memory/identity.md` (agent-maintained) |
+| Agent role, principles, communication style, and stable work habits | `memory/identity.md` (agent-maintained) |
 | Working conventions consulted on demand | `memory/reference/preferences.md` |
 | Facts, history, work state | `memory/` (state, references, reference/, sessions) |
 | Cross-deployment behavior shipped to every install | `ZYLOS.md` core template |

@@ -288,7 +288,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(controls.length, 1);
   const materialPath = 'activity-monitor/memory-dreaming/2026-11-30/rule-review.json';
   assert.deepEqual(controls[0].slice(0, 2), ['enqueue', '--content']);
-  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 personality/);
+  assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 identity/);
   assert.ok(controls[0][2].includes(path.join(root, materialPath)));
   assert.match(controls[0][2], /zylos-memory/);
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);

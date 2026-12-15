@@ -208,7 +208,10 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
   if (review) {
     const reference = skipOwnerApproval ? 'dream-review-automatic.md' : 'dream-rule-review.md';
     const cleanupCount = cleanupCandidates.length ? ` plus ${cleanupCandidates.length} global rule cleanup suggestion(s)` : '';
-    const content = `Memory dreaming found ${candidates.length} rule candidate(s) and ${personalityCandidates.length} personality candidate(s)${cleanupCount}. Read ${file} and follow references/${reference} in the zylos-memory skill.`;
+    const identityCheck = personalityCandidates.length
+      ? " For Who I Am, propose a change only if it still has template wording, is clearly outdated, or the agent's name, environment, or core responsibilities have changed for the long term. Temporary assignments do not qualify."
+      : '';
+    const content = `Memory dreaming found ${candidates.length} rule candidate(s) and ${personalityCandidates.length} identity candidate(s)${cleanupCount}. Read ${file} and follow references/${reference} in the zylos-memory skill.${identityCheck}`;
     try {
       const queued = await enqueue(['enqueue', '--content', content, '--no-ack-suffix']);
       if (!queued.ok) throw new Error(queued.output);

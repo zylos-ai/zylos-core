@@ -100,7 +100,7 @@ Paths below are relative to `~/zylos/`; scope means the current scope. Keep one 
 
 | Content | Path | Purpose / read trigger |
 |---|---|---|
-| Identity | `memory/identity.md` | Personality, core principles, necessary behavior; always at startup. Long experiences/examples/repeated explanations belong in indexed topics. |
+| Identity | `memory/identity.md` | Role, principles, communication style, and stable execution and judgment habits. Always loaded at startup. Keep detailed experiences and examples in indexed topics. |
 | Custom directives | `custom-hooks/session-start/*.md` | Operator-managed machine/deployment rules required from every session's first moment; always injected in filename order. |
 | Working memory | Scope's handoff | Read to resume work or check earlier commitments. |
 | References | `memory/references.md` | Always at startup; only identity mappings, trust boundaries, configuration-source pointers and navigation. Details (machines, projects, contacts) go in indexed topics; configured values stay at their source. |

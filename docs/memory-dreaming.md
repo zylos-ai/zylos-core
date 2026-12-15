@@ -57,8 +57,10 @@ Agent corrections are appended to `memory/reference/corrections.jsonl` after
 coverage advances. A crash between those writes can lose the current round's
 correction records. Records older than 60 days are dropped.
 
-A correction type qualifies for a new personality proposal when new evidence
+A correction type qualifies for a new identity proposal when new evidence
 arrives on a new date and its pending records span at least two dates. The
+reviewer uses the evidence to select an identity section. Who I Am and
+Principles always require explicit approval from the verified owner. The
 records included in the proposal stay pending in the ledger. After a verified
 write or explicit rejection, use `dream-corrections.js --outcome applied|rejected`
 with the original review material and the selected candidate types to mark only
