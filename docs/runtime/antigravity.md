@@ -139,14 +139,21 @@ Real-model acceptance must run in an isolated instance with a private tmux socke
 
 Both runtimes build the same full AGENTS.md from the same split layers and
 assembler. Before split activation, both leave the existing file unchanged.
-Zylos emits the complete instructions synchronously through SessionStart,
-regardless of the source file length. The same injection path accepts an existing
-legacy AGENTS.md larger than 24,000 bytes.
+In isolated tests with AGY 1.5.31, the native rule loader read AGENTS.md on cold
+startup and after `/clear`, truncating each file at a line boundary within
+24,000 bytes. Google's [rules documentation](https://antigravity.google/docs/rules)
+also describes a 20,000-token total for always-on rules. The largest files become
+on-demand pointers when that total is exceeded.
 
-Google's [rules documentation](https://antigravity.google/docs/rules) describes
-24,000-byte truncation per rule file and a 20,000-token total for always-on rules;
-the largest files become on-demand pointers when that total is exceeded. Whether
-hook injection avoids these native rule limits requires real-model acceptance.
+The same tests measured a 48 KiB (49,152-byte) limit per injected system message,
+including AGY's wrapper. Two messages from a single SessionStart were retained
+in full when each fit the limit and their combined size exceeded it. Zylos emits
+the full instructions first, followed by startup context blocks in order.
+It caps each message's text at 47 KiB (48,128 bytes) to leave room for the wrapper.
+Long sections split at newlines when possible and at UTF-8 character boundaries
+when a line exceeds the limit. Rules reinjected after `/compact` use the same
+limit, and the `/clear` reminder ends the final startup message.
+
 The release checks include a roughly 27KB injected tail marker and simultaneous
 Codex/agy groups in one root, each restarted for three rounds, followed by agy
 `/clear` and another tail-marker check.

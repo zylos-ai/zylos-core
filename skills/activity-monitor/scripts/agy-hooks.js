@@ -86,12 +86,13 @@ export async function handleAgyHook(payload, { eventName, env = process.env,
   const evidence = await health(normalized, { env, zylosDir: env.ZYLOS_DIR });
   if (evidence) await wake({ zylosDir: env.ZYLOS_DIR });
   if (normalized.hook_event_name !== 'SessionStart') return reinjection;
-  const chunks = [Buffer.from(instructions({ zylosDir: env.ZYLOS_DIR }))];
+  const sections = [instructions({ zylosDir: env.ZYLOS_DIR })];
   await orchestrate(normalized, { env, stdout: { fd: 1 }, writeSync: (_fd, buffer, offset, length) => {
-    chunks.push(Buffer.from(buffer.subarray(offset, offset + length)));
+    // Each shard writes one complete block because this sink accepts the full write.
+    sections.push(buffer.toString('utf8', offset, offset + length));
     return length;
   } });
-  return { kind: 'session', text: Buffer.concat(chunks).toString('utf8'), source: normalized.source };
+  return { kind: 'session', sections, source: normalized.source };
 }
 
 if (main) {
