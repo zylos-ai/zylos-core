@@ -20,6 +20,7 @@ export async function atomicJson(file, value) {
 export async function openDeniedStore(file, { now = Date.now, write = atomicJson,
   reportFailure = () => console.error('Could not persist sandbox denied entries'),
   filter = () => true,
+  onInvalidContent,
 } = {}) {
   const sources = new Map();
   let timer;
@@ -34,8 +35,14 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
     return sources.get(source);
   }
 
-  try {
-    const { schemaVersion, entries, migrationId: persistedMigration } = JSON.parse(await readFile(file, 'utf8'));
+  const content = await readFile(file, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+
+  function load() {
+    if (content === null) return;
+    const { schemaVersion, entries, migrationId: persistedMigration } = JSON.parse(content);
     if (schemaVersion !== 1 || !Array.isArray(entries)) throw new Error('Invalid sandbox denied store');
     migrationId = persistedMigration;
     for (const row of entries) {
@@ -51,8 +58,16 @@ export async function openDeniedStore(file, { now = Date.now, write = atomicJson
       if (rows.size >= maxPerSource) throw new Error('Invalid sandbox denied entry count');
       rows.set(row.id, { live: row, persisted: row, persistedAt: Date.parse(row.lastSeen) });
     }
+  }
+
+  try {
+    load();
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (!onInvalidContent) throw error;
+    sources.clear();
+    migrationId = undefined;
+    needsCleanup = true;
+    onInvalidContent();
   }
 
   function dueAt(entry) {

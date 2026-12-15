@@ -445,6 +445,55 @@ test('gateway startup migrates DNS history and preserves permission denials', { 
   }
 });
 
+test('gateway recovers corrupt diagnostics and imports legacy DNS history once', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  const dns = {
+    id: 'b79ec53f1d85fe0a', source: 'component:test', action: 'network.connect',
+    target: 'example.org', reasonCode: 'DNS_RESOLUTION_FAILED', grantable: false,
+    firstSeen: '2026-12-14T18:20:00.000Z', lastSeen: '2026-12-14T18:24:00.000Z', count: 44,
+  };
+  const migrationId = createHash('sha256').update(JSON.stringify([dns])).digest('hex');
+  const { id, grantable, ...history } = dns;
+  const key = [dns.source, dns.action, dns.target, dns.reasonCode, 'UNKNOWN'];
+  const diagnosticId = createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 16);
+  const diagnostic = { ...history, id: diagnosticId, errorCode: 'UNKNOWN' };
+  const networkErrorsFile = path.join(root, 'sandbox/network-errors.json');
+  await writeFile(networkErrorsFile, JSON.stringify({
+    schemaVersion: 1, migrationId, entries: [diagnostic, { ...diagnostic, id: 'invalid' }],
+  }));
+  await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [dns] }));
+  const log = t.mock.method(console, 'error', () => {});
+
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async () => { throw new Error('Resolver error without a code'); },
+  });
+  try {
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+      ['[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'],
+    ]);
+    assert.deepEqual(await readSandboxEntries(root, 'denied.json'), []);
+    const migrated = JSON.parse(await readFile(networkErrorsFile, 'utf8'));
+    assert.deepEqual(migrated, { schemaVersion: 1, entries: [diagnostic] });
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    assert.equal(await connectEgress(sockets, 'example.org'), 502);
+  } finally {
+    await gateway.close();
+  }
+  const entries = await readSandboxEntries(root, 'network-errors.json');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].errorCode, 'UNKNOWN');
+  assert.equal(entries[0].count, 45);
+  assert.deepEqual(await readSandboxEntries(root, 'denied.json'), []);
+});
+
+test('gateway still rejects a corrupt denied store', async t => {
+  const { root } = await runFixture(t);
+  await writeFile(path.join(root, 'sandbox/denied.json'), '{');
+  await assert.rejects(startSandboxGateway({ root }), SyntaxError);
+});
+
 test('Dashboard routes derive a source scope and exclude chat, messages, and encoded separators', () => {
   const decision = (url, method = 'GET') => dashboardRequestDecision(method, url, 'openmax');
   assert.deepEqual(decision('/api/groups/openmax%3Agroup/usage').grant, {

@@ -68,6 +68,7 @@ export async function startSandboxGateway({
   const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
   const networkErrors = await openDeniedStore(path.join(directory, 'network-errors.json'), {
     reportFailure: () => console.error('Could not persist sandbox network errors'),
+    onInvalidContent: () => console.error('[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'),
   });
   const legacyDns = [];
   const denied = await openDeniedStore(path.join(directory, 'denied.json'), {
