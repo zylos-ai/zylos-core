@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { getRuntime } from '../index.js';
+import { rotationThresholdWarning } from '../../model-rotation-thresholds.js';
 import { groupRunDir } from '../../session-group-paths.js';
 import { publishContextSample } from '../../../../skills/activity-monitor/scripts/context-monitor.js';
 
@@ -70,7 +71,7 @@ test('check-context and the legacy statusline show the model-window percentage o
   const config = path.join(env.ZYLOS_DIR, '.zylos/config.json');
   fs.writeFileSync(config, JSON.stringify({ runtime: 'agy' }));
   assert.deepEqual(report(), expected, 'the session runtime takes precedence over instance config');
-  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 50, 'the instance config selects a different adapter');
+  assert.equal(report({ ZYLOS_MODEL_CONFIG: '' }).modelWindowUsedPercent, 20, 'the instance adapter also uses the physical window');
   fs.writeFileSync(config, '{}');
   assert.deepEqual(report({ ZYLOS_MODEL_CONFIG: '' }), expected, 'the registry default applies when config has no runtime');
   assert.deepEqual(report({ ZYLOS_RUN_ID: 'different-run' }), {
@@ -114,6 +115,7 @@ test('Antigravity publishes the native conversation identity and reads its conte
   const published = await publishContextSample(raw, { env });
   assert.equal(published.session_id, native.conversation_id);
   assert.equal(Object.hasOwn(published, 'transcript_path'), false);
+  assert.equal(published.context_window.total_input_tokens, native.context_window.total_input_tokens);
   const sample = context.readUsageSample({ dir });
   assert.equal(sample.error, null);
   assert.deepEqual(sample.value, published);
@@ -121,11 +123,55 @@ test('Antigravity publishes the native conversation identity and reads its conte
     model: native.model.id,
     contextWindow: native.context_window.context_window_size,
     usedPercent: native.context_window.used_percentage,
-    usedTokens: null,
+    usedTokens: native.context_window.total_input_tokens,
     effort: native.model.effort,
     version: native.version,
   });
   assert.ok(Number.isFinite(native.context_window.used_percentage));
+});
+
+// Context fields observed in an isolated Antigravity 1.5.31 TUI session.
+const agyCompactionSample = {
+  version: '1.5.31',
+  context_window: {
+    context_window_size: 1_048_576, total_input_tokens: 13_196, used_percentage: 2.57734375,
+    current_usage: { input_tokens: 9_289 },
+  },
+};
+
+test('Antigravity reports physical window usage and falls back for older stored samples', async () => {
+  const { context } = await getRuntime('agy');
+  const facts = context.usageFacts(agyCompactionSample);
+  assert.equal(facts.usedTokens, 13_196);
+  assert.equal(facts.usedPercent, 1.2584686279296875);
+
+  const legacy = { context_window: { context_window_size: 1_048_576, used_percentage: 50 } };
+  const legacyFacts = context.usageFacts(legacy);
+  assert.equal(legacyFacts.usedTokens, null);
+  assert.equal(legacyFacts.usedPercent, 50);
+});
+
+test('Antigravity estimates compaction from usable samples at or above version 1.5.30', async () => {
+  const { context } = await getRuntime('agy');
+  const { context_window: window } = agyCompactionSample;
+  const estimate = (fields, version = agyCompactionSample.version) => context.compactionTriggerTokens({
+    version, context_window: { ...window, ...fields },
+  });
+
+  const trigger = estimate({});
+  assert.ok(Math.abs(trigger - 512_000) < 1e-6);
+  assert.equal(estimate({}, '1.5.30'), trigger);
+  assert.equal(estimate({ used_percentage: 1 }), 1_048_576);
+  assert.equal(estimate({}, '1.5.29'), null);
+  assert.equal(context.compactionTriggerTokens({ context_window: window }), null);
+  for (const invalid of [{ total_input_tokens: undefined }, { context_window_size: undefined }, { used_percentage: 0 }]) {
+    assert.equal(estimate(invalid), null);
+  }
+
+  assert.equal(rotationThresholdWarning(35, window.context_window_size, trigger), null);
+  assert.deepEqual(rotationThresholdWarning(50, window.context_window_size, trigger), {
+    thresholdTokens: 524_288, compactionTriggerTokens: 512_000,
+  });
 });
 
 test('Codex reads context from a recorded rollout bound to its Zylos session start', async t => {
