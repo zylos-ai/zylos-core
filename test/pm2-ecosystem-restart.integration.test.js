@@ -117,8 +117,12 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   assert.equal(component.pm2_env.restart_delay, 5000);
   assert.equal(component.pm2_env.restart_time, 0);
   assert.equal(component.pm2_env.env.CORE_PM2_TEST_SETTING, 'from-caller');
-  for (const key of ['cwd', 'km_link', 'PM2_INTERACTOR_PROCESSING']) {
+  // PM2 records its own link status on the new registration.
+  assert.equal(component.pm2_env.km_link, false);
+  for (const key of ['cwd', 'PM2_INTERACTOR_PROCESSING']) {
     assert.equal(Object.hasOwn(component.pm2_env, key), false, `unexpected PM2 field: ${key}`);
+  }
+  for (const key of ['cwd', 'km_link', 'PM2_INTERACTOR_PROCESSING']) {
     assert.equal(Object.hasOwn(component.pm2_env.env, key), false, `unexpected PM2 environment key: ${key}`);
   }
 });
