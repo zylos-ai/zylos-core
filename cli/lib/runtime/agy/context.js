@@ -60,7 +60,14 @@ export const context = Object.freeze({
   },
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({
-    key: standardModelId,
+    key(model) {
+      try {
+        if (decodeOrchestrator(model)) return orchestratorPreset;
+      } catch {
+        // Keep the ordinary key for malformed model strings.
+      }
+      return standardModelId(model);
+    },
     alias: () => null,
     isAlias: () => false,
   }),

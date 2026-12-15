@@ -168,3 +168,32 @@ test('custom default saves validate against the live account and describe stored
   assert.equal(getActionsMeta(config).session_model.current, null);
   assert.equal(JSON.parse(fs.readFileSync(path.join(zylosDir, '.zylos/config.json'))).agy_session_model, 'gemini-4-neon-high');
 });
+
+test('saved custom Orchestrator metadata exposes the shared Neon threshold and its value', t => {
+  const zylosDir = makeZylosDir();
+  const previousBin = process.env.AGY_BIN;
+  t.after(() => {
+    if (previousBin === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = previousBin;
+    fs.rmSync(zylosDir, { recursive: true, force: true });
+  });
+  const bin = path.join(zylosDir, 'model-catalog');
+  fs.writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  process.env.AGY_BIN = bin;
+
+  const preset = 'gemini-pro-orchestrator-neon';
+  const model = 'orchestrator-custom:gemini-4-carbon-medium:';
+  const file = path.join(zylosDir, '.zylos/config.json');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({
+    agy_session_model: model,
+    model_rotation_thresholds: { agy: { [preset]: 35 } },
+  }));
+
+  const storedConfig = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const meta = getActionsMeta({ ...storedConfig, runtime: 'agy', zylosDir });
+  assert.equal(meta.current_model, model);
+  assert.equal(meta.session_model.threshold_model, preset);
+  assert.equal(meta.session_model.threshold_model_display_name, 'Orchestrator (Neon)');
+  assert.equal(meta.model_thresholds[preset], 35);
+});

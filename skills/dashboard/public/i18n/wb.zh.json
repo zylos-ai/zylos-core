@@ -1265,6 +1265,7 @@
   "chat.upload.pasteDrop": "支持粘贴、拖入",
   "chat.upload.limits": "每个文件最多 {size} MB，每条最多 {count} 个附件",
   "wb.settings.changeThreshold": "{runtime} / {model} 换会话阈值：{value}%",
+  "wb.settings.sharedThresholdPreset": "与 {model} 预设共用",
   "wb.config.modelThreshold": "换会话阈值为模型窗口的 {value}%",
   "wb.config.modelThresholdUnknown": "换会话阈值未知（跟随模型）",
   "wb.observer.chooseGroup": "选择运行中的组",

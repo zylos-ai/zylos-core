@@ -1268,6 +1268,7 @@
   "chat.upload.pasteDrop": "Paste or drag files here",
   "chat.upload.limits": "Up to {size} MB per file · {count} attachments per message",
   "wb.settings.changeThreshold": "{runtime} / {model} threshold: {value}%",
+  "wb.settings.sharedThresholdPreset": "Shared with the {model} preset",
   "wb.config.modelThreshold": "Rotation threshold {value}% of the model window",
   "wb.config.modelThresholdUnknown": "Rotation threshold unknown (follows model)",
   "wb.observer.chooseGroup": "Choose a running group",
