@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-16
+
+Patch release on top of 1.1.1. Dreaming can now update all four identity sections, with owner
+approval required for Who I Am and Principles. The daily upgrade check goes through the configured
+GitHub upstream and reports failures and skipped components. AGY sessions measure usage against
+the physical context window, and sandbox DNS failures are recorded as network diagnostics instead
+of denials.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.1.
+- **AGY context rotation (#2070).** When a usage sample has a valid physical window and input
+  token count, AGY rotation percentages are measured against the physical model window. Saved
+  percentages keep their values, so the same percentage now means more tokens: for Gemini 4 Neon
+  a 35% threshold moves from about 179K to about 367K tokens. On AGY 1.5.30 and later, Core also
+  estimates the auto-compaction point from the sample, and a threshold past that point can warn
+  (for a Gemini 4 Neon sample, thresholds above about 48.8%).
+- **Custom Orchestrator threshold (#2073).** Custom Orchestrator configurations now use the
+  Orchestrator (Neon) preset's rotation threshold. Check the value in Settings if you use a
+  custom Orchestrator.
+- **Sandbox DNS history (#2059).** At startup the sandbox gateway tries to move old DNS-failure
+  rows from `denied.json` to the new `network-errors.json`, with error code `UNKNOWN` and their
+  counts and times kept. If the diagnostics file cannot be read or written, the old rows stay
+  and the move is tried again on the next start. Real denials stay where they are.
+
+### Added
+- **Sandbox network diagnostics (#2059).** `zylos sandbox network-errors` lists DNS failures for
+  allowed domains, with the resolver's error code. Showing them in the Dashboard is planned
+  separately.
+
+### Changed
+- **Identity sections in dreaming (#2057).** The identity template has four sections in a fixed
+  order: Who I Am, Principles, Communication Style, and Personality & Behavioral Traits. Dreaming
+  replaces or inserts one whole section at a time and keeps the rest of the file byte for byte,
+  including extra sections in existing files. Changes to Who I Am and Principles are sent to the
+  owner and written only after explicit approval, even in automatic mode.
+- **Daily upgrade check (#2074, #2078).** The daily and Dashboard-triggered checks look up release
+  tags through the configured GitHub upstream, using the GitHub API when none is configured. Tag
+  installs from other Git hosts are now checked too, with the usual reminder and auto-upgrade
+  rules. A successful lookup that finds no tags, or only prerelease tags, is recorded as no stable
+  version rather than a failure. The result file lists skipped components with a reason, and a
+  failed run reports how many checks succeeded, failed and were skipped.
+- **AGY context usage (#2070).** Usage is measured against the physical model window whenever the
+  sample has a valid window and input token count; samples without them keep AGY's own
+  percentage. The auto-compaction estimate needs AGY 1.5.30 or later and is capped at the
+  physical window.
+- **Shared Neon threshold in Settings (#2073).** Dashboard shows, loads and saves the shared
+  threshold for a custom Orchestrator and notes that it is shared with the Neon preset.
+
+### Fixed
+- **Personality updates during dreaming (#2055, #2057).** Personality candidates are written
+  instead of being skipped. Correction evidence stays pending until a verified write or an
+  explicit rejection.
+- **Sandbox DNS failures shown as denials (#2059).** A host DNS outage no longer fills the
+  Dashboard's denied requests with fixed, ungrantable entries for allowed domains. These requests
+  still get a 502, and a corrupt or unreadable diagnostics file does not stop the gateway.
+- **AGY startup context truncated (#2072).** Hook injection is split into system messages of at
+  most 47 KiB each, so long startup context and the one-time rules reinjection arrive complete.
+- **Session pool memory in containers (#2075).** With a cgroup memory limit, the session pool uses
+  the container's own memory use, so low host memory no longer shrinks the pool or triggers
+  session reclaim.
+
+### Internal
+- Docs: shorter `comm-bridge` and `dashboard` skill descriptions, and `create-skill` asks for
+  descriptions of about 400 bytes or less (#2079).
+
 ## [1.1.1] - 2026-12-15
 
 Patch release on top of 1.1.0. Dashboard conversation naming now runs in lightweight runtime
