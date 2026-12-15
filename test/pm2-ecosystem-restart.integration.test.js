@@ -72,6 +72,7 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   fs.writeFileSync(config, `module.exports = ${JSON.stringify({apps: [
     {
       name: 'fixture-caller', script: source, interpreter: process.execPath, cwd: callerDir,
+      restart_delay: 100, filter_env: ['CALLER_PRIVATE_'],
       env: { km_link: 'false', PM2_INTERACTOR_PROCESSING: 'true' },
     },
     { name: 'fixture-component', script: target, interpreter: process.execPath, filter_env: ['FIXTURE_PRIVATE_'], restart_delay: 5000 },
@@ -79,17 +80,27 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
 
   // The daemon starts with only fixture environment and belongs to this runner.
   pm2('start', config, '--only', 'fixture-caller');
+  const initial = list().find(app => app.name === 'fixture-caller');
+  assert.ok(initial?.pid > 0);
+  original.set(initial.pid, startTime(initial.pid));
+  pm2('restart', 'fixture-caller');
   const before = list().find(app => app.name === 'fixture-caller');
   assert.ok(before?.pid > 0);
   const callerStart = startTime(before.pid);
   assert.ok(callerStart, 'fixture caller must be alive before the ecosystem restart');
   original.set(before.pid, callerStart);
-  for (let i = 0; i < 100 && !fs.existsSync(ready); i++) await sleep(25);
+  for (let i = 0; i < 100; i++) {
+    if (fs.existsSync(ready) && Number(JSON.parse(fs.readFileSync(ready, 'utf8')).restart_time) >= 1) break;
+    await sleep(25);
+  }
   const callerEnv = JSON.parse(fs.readFileSync(ready, 'utf8'));
   assert.equal(callerEnv.PM2_HOME, pm2Home);
   assert.equal(callerEnv.pm_id, String(before.pm_id));
   assert.equal(callerEnv.pm_exec_path, source);
   assert.equal(callerEnv.cwd, callerDir);
+  assert.equal(callerEnv.restart_delay, '100');
+  assert.ok(Number(callerEnv.restart_time) >= 1);
+  assert.equal(callerEnv.filter_env, 'CALLER_PRIVATE_');
   assert.equal(callerEnv.km_link, 'false');
   assert.equal(callerEnv.PM2_INTERACTOR_PROCESSING, 'true');
   const outcome = execFileSync(process.execPath, ['--input-type=module', '-e', `
@@ -116,6 +127,7 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   assert.equal(component.pm2_env.pm_exec_path, target);
   assert.equal(component.pm2_env.restart_delay, 5000);
   assert.equal(component.pm2_env.restart_time, 0);
+  assert.deepEqual(component.pm2_env.filter_env, ['FIXTURE_PRIVATE_']);
   assert.equal(component.pm2_env.env.CORE_PM2_TEST_SETTING, 'from-caller');
   // PM2 records its own link status on the new registration.
   assert.equal(component.pm2_env.km_link, false);
