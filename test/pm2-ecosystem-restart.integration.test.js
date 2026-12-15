@@ -72,8 +72,8 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
   fs.writeFileSync(config, `module.exports = ${JSON.stringify({apps: [
     {
       name: 'fixture-caller', script: source, interpreter: process.execPath, cwd: callerDir,
-      restart_delay: 100, filter_env: ['CALLER_PRIVATE_'],
-      env: { km_link: 'false', PM2_INTERACTOR_PROCESSING: 'true' },
+      restart_delay: 100,
+      env: { filter_env: 'CALLER_PRIVATE_', km_link: 'false', PM2_INTERACTOR_PROCESSING: 'true' },
     },
     { name: 'fixture-component', script: target, interpreter: process.execPath, filter_env: ['FIXTURE_PRIVATE_'], restart_delay: 5000 },
   ]})};\n`);
