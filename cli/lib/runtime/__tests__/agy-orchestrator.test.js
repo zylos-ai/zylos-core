@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { modelConfig } from '../agy/models.js';
 import { buildArgs } from '../agy/launch.js';
+import { context } from '../agy/context.js';
 import { encodeOrchestrator, loadOrchestratorChoices, validateSessionOverride } from '../agy/orchestrator.js';
 
 const neonPreset = 'gemini-pro-orchestrator-neon\tOrchestrator (Neon)';
@@ -15,6 +16,13 @@ const plannerRow = planner + '\tGemini 4 Carbon (Medium)';
 const executorRow = executor + '\tGemini 4 Neon (XHigh)';
 const settings = { root: process.env.ZYLOS_DIR, env: { AGY_BIN: process.execPath } };
 const pair = (planner, executor) => ({ model: encodeOrchestrator([planner, executor]), effort: 'not_applicable' });
+
+test('custom Orchestrator configurations share the Neon status line threshold key', () => {
+  const key = context.thresholdKeys.key;
+  assert.equal(key(pair(planner, executor).model), 'gemini-pro-orchestrator-neon');
+  assert.equal(key(pair('', '').model), key('Orchestrator (Neon)'));
+  assert.notEqual(key('gemini-pro-orchestrator-argon'), key(pair(planner, executor).model));
+});
 
 test('account choices and session writes share the same positive signal and variant intersection', async () => {
   const list = [neonPreset, carbonPreset, plannerRow, executorRow, 'gemini-4-carbon-high\tChanged label'].join('\n');

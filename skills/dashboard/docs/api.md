@@ -249,6 +249,8 @@ When the runtime supports a custom session model, the response includes `session
 
 `notice_language` is `{language:string|null, options:Array<{code:string,label:string}>}`. It reports the same instance-wide setting for every runtime. A null value uses legacy notice wording. The options pair each supported code with its native name.
 
+`session_model.threshold_model` is an optional model ID in the standard runtime-options response and the instance defaults projection. When present, use it to look up the custom model's rotation threshold and maximum, and as the `model` in `set-threshold` requests. Antigravity uses `gemini-pro-orchestrator-neon` for both custom Orchestrator and the Neon preset.
+
 **Errors:** 400 `INVALID_RUNTIME`; common read errors.
 
 Example: `GET /api/instance/runtime-options?runtime=codex`.

@@ -325,6 +325,7 @@ export function getActionsMeta(config, options = {}) {
   const editor = catalog?.sessionModel;
   const sessionModel = editor && editor !== UNSUPPORTED ? {
     id: editor.id, label: editor.label, effort: editor.effort, current: editor.describe(currentModel),
+    ...(editor.thresholdModel && { threshold_model: editor.thresholdModel }),
   } : null;
   const models = [...(catalogData?.models ?? catalog?.models() ?? [])];
   if (catalog?.strict && currentModel && !sessionModel?.current && !models.some(model => model.id === currentModel)) {
@@ -338,7 +339,7 @@ export function getActionsMeta(config, options = {}) {
   }
 
   const windows = readModelWindows({ contexts: thresholdContexts });
-  const thresholdModels = [...new Set([...models.map(item => item.id), currentModel, config.thresholdModel].filter(Boolean))];
+  const thresholdModels = [...new Set([...models.map(item => item.id), currentModel, config.thresholdModel, sessionModel?.threshold_model].filter(Boolean))];
   const thresholdOptions = model => ({ runtime, context: thresholdContexts[runtime], model, defaultModel: currentModel, modelWindows: windows });
   const model_thresholds = Object.fromEntries(thresholdModels.map(model => [model, modelThreshold(config, thresholdOptions(model))]));
   const model_threshold_max = Object.fromEntries(thresholdModels.map(model => [model, thresholdLimit(thresholdOptions(model))]));

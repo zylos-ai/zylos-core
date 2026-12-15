@@ -1,7 +1,7 @@
 import { loadCoreModule } from '../../core-modules.js';
 
 const { noEffort } = await loadCoreModule('runtime/agy/models.js');
-const { customModel, decodeOrchestrator, encodeOrchestrator, loadOrchestratorChoices, orchestratorSettings } =
+const { customModel, decodeOrchestrator, encodeOrchestrator, loadOrchestratorChoices, orchestratorPreset, orchestratorSettings } =
   await loadCoreModule('runtime/agy/orchestrator.js');
 
 const label = 'wb.config.customOrchestrator';
@@ -10,6 +10,7 @@ export default Object.freeze({
   id: customModel,
   label,
   effort: noEffort,
+  thresholdModel: orchestratorPreset,
   async choices(root) {
     const choices = await loadOrchestratorChoices(root);
     return choices?.map(({ role, models }) => ({ label: 'wb.config.' + role, models })) ?? null;
