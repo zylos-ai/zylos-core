@@ -65,6 +65,34 @@ test('fixed values override bad memory and cancellation resets startup smoothing
   assert.equal((await f.capacity.tick({ mode: 'multi', now: 20000 })).k, 2);
 });
 
+test('memory pressure reclaims and notifies after two consecutive readings at the threshold', async t => {
+  const calls = [];
+  const f = fixture(t, {
+    notify: () => calls.push('notify'),
+    reclaim: async () => {
+      calls.push('reclaim');
+      return scene('a');
+    },
+  });
+  const limitBytes = 4 * GiB;
+  const threshold = limitBytes - 256 * MiB;
+  const tick = (now, usedBytes) => {
+    f.memory({ source: 'cgroup2', limitBytes, usedBytes });
+    return f.capacity.tick({ mode: 'multi', now, scenes: [scene('origin'), scene('a')] });
+  };
+
+  const first = await tick(0, threshold);
+  assert.equal(first.memory.reserveBytes, 512 * MiB);
+  assert.deepEqual(calls, []);
+  await tick(10000, threshold - 1);
+  assert.deepEqual(calls, []);
+  await tick(20000, threshold);
+  assert.deepEqual(calls, []);
+  await tick(30000, threshold);
+  assert.deepEqual(calls, ['notify', 'reclaim']);
+  assert.ok(f.logs.some(row => row.event === 'capacity_pressure_evict' && row.session_group === 'a'));
+});
+
 test('atomic publication fsyncs before rename and interruption preserves old complete record', t => {
   const f = fixture(t), file = f.capacity.file, old = { v: 1, k: 2, computedAt: 0 };
   writeCapacityAtomic(file, old);
