@@ -32,11 +32,16 @@ test('AI engine settings show the shared threshold note only for the custom mode
   const panel = renderDefaults(root, { document, instance: { default_runtime: 'agy' }, metadata, t });
   const note = 'Shared with the Orchestrator (Neon) preset';
   const noteNode = () => allNodes(root).find(node => node.textContent === note && !node.children.length);
-  assert.equal(noteNode()?.hidden, false, 'custom model displays the shared threshold note');
+  const visibleNote = noteNode();
+  assert.equal(visibleNote?.hidden, false, 'custom model displays the shared threshold note');
+  const threshold = allNodes(root).find(node => node.id === 'settings-threshold-agy');
+  assert.ok(visibleNote.id);
+  assert.equal(threshold.getAttribute('aria-describedby'), visibleNote.id);
   const select = allNodes(root).find(node => node.id === 'settings-model-agy');
   select.value = preset;
   select.dispatch('change');
   assert.notEqual(noteNode()?.hidden, false, 'preset selection hides the custom model note');
+  assert.equal(threshold.getAttribute('aria-describedby'), null);
   panel.destroy();
 });
 

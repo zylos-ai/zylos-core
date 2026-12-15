@@ -1861,7 +1861,6 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-savebar { margin: 18px -12px 0; padding: 12px; }
   .wb-set-split { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .wb-pref, .wb-fld { grid-template-columns: 1fr; gap: 6px; }
-  .wb-engine-model-actions { --wb-h: var(--wb-control-touch); }
   .wb-model-fields { grid-template-columns: minmax(0, 1fr) max-content; }
   .wb-model-field:first-child { grid-column: 1 / -1; }
   .wb-model-field:nth-child(3) { grid-column: 2; }
