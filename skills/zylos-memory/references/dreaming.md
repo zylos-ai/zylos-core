@@ -44,13 +44,18 @@ when it detects a change, using `alert_target` or Dashboard Origin if unset.
 The summary reports malformed reinforcement headers, missing pattern numbers, and
 dangling pattern references in entries added or reinforced in that round.
 
-When a round finds rule candidates, personality candidates, or global rule
+When a round finds rule candidates, identity candidates, or global rule
 cleanup suggestions, it saves `rule-review.json`
 in the daily record directory and queues one review control for Origin. By
 default, the reviewer [requests approval](dream-rule-review.md). Set
 `zylos config set memory_dream_skip_owner_approval true` for
 [automatic review and notification](dream-review-automatic.md). Set it to
-`false` or unset it to restore approval. Deleting a global rule always requires explicit owner approval.
+`false` or unset it to restore approval. Changing Who I Am or Principles,
+or deleting a global rule, always requires explicit owner approval.
+Dreaming reviews identity changes against the [four section definitions](identity-format.md#sections).
+An approved write replaces the selected section body or inserts the missing
+section in order. Correction evidence remains pending until the write is
+verified or the owner explicitly rejects it.
 Thinking patterns are written independently. If enqueue fails, the owner alert
 includes the path to the saved material.
 

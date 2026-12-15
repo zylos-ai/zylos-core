@@ -2,10 +2,8 @@
 
 ## Purpose
 
-Who the bot is, independent of any user or working state. Also holds the
-bot's own digital assets (IDs, accounts, wallet references). Answers:
-"If you woke up with no memory of what you were doing, who are you and
-what do you own?"
+The agent's role, principles, communication style, and stable habits.
+Keep identity mappings and trust boundaries in `memory/references.md`.
 
 ## Loading
 
@@ -15,29 +13,26 @@ Always loaded at session start via SessionStart hook.
 
 Use the [startup display budget](memory-budget.md): both character and estimated-token limits apply, with an audit warning at 80% of either. Passing the check guarantees the file fits the startup block. Over-limit files remain writable, but startup may display only a prefix.
 
-## Update Frequency
+## Updates
 
-Rarely. Only when the bot's fundamental identity or asset inventory changes.
+Update a description when it no longer matches reality. Replace the entire
+section body and preserve the rest of the file. Keep dates and edit history
+in the daily records and the reason and supporting evidence in those records
+and the correction ledger.
 
 ## Sections
 
 | Section | Content |
 |---------|---------|
-| `## Who I Am` | 1-2 sentences: name, purpose, deployment context |
-| `## Principles` | Concise, actionable behavioral constraints |
-| `## Communication Style` | Bot's default communication personality |
-| `## Timezone` | Points to .env TZ |
-| `## Digital Assets` | Bot-owned accounts and identifiers |
-| `### Accounts` | Non-sensitive service identifiers |
-| `### Wallet References` | Public addresses only |
-| `### API Key References` | Points to .env variable names |
-| `### Platform IDs` | Bot platform identifiers |
+| `## Who I Am` | Name, whom the agent works for, and its core responsibilities in one or two sentences |
+| `## Principles` | Boundaries and values that guide decisions |
+| `## Communication Style` | Tone, language, length, and formatting for each channel |
+| `## Personality & Behavioral Traits` | Stable habits of execution, verification, judgment, and collaboration |
 
-See `examples/identity.md` for a full example.
+Use the order shown above. See `examples/identity.md` for a full example.
+Existing files can keep additional sections in place.
 
 ## Rules
 
-1. NEVER include secrets, private keys, or API key values.
-2. Only references to sensitive values (e.g., "key stored in .env as X").
-3. Digital Assets section lists what the bot owns, not configuration.
-4. Principles should be concise and actionable.
+Keep secrets out of the file. Write concise, actionable principles. Follow
+the [dreaming review checks](dream-review-checks.md) for identity proposals.

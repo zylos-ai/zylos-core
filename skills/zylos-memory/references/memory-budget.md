@@ -28,6 +28,10 @@ statuses must not prevent writes or trigger extra owner/system alerts.
 
 ## Startup files
 
+For identity review, measure the complete `identity.md` after replacing or
+inserting the proposed section. The measurement includes any legacy sections
+still in the file.
+
 `identity.md` and `references.md` return:
 
 - `chars`: JavaScript string length (UTF-16 code units).
