@@ -2,7 +2,7 @@ import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from
 import { ZYLOS_DIR } from '../lib/config.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
-import { readDenied, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
+import { readDenied, readNetworkErrors, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadComponents } from '../lib/components.js';
@@ -10,7 +10,7 @@ import { readComponentHook } from '../lib/component-hook-declarations.js';
 import { approveComponentHook, componentHookApprovalRequired, describeComponentHook } from '../lib/component-hook-approvals.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
-const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | reload [component] | gateway restart\n' +
+const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | network-errors | reload [component] | gateway restart\n' +
   '       zylos sandbox auto-upgrade <name> on|off | upgrade <name> | upgrade-status <name>\n' +
   '       zylos sandbox upgrade-approve <name> <opId> [--decline <id>]...\n' +
   '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [all|session-group ...]]';
@@ -54,6 +54,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
     if (action === 'hooks') result = manageHook(root, args.slice(1));
     else if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
+    else if (args.length === 1 && action === 'network-errors') result = await readNetworkErrors(root);
     else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {
       if (await sandboxGatewayNeeded(root)) await ensureSandboxGateway(root);

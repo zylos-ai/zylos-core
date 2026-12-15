@@ -59,7 +59,7 @@ export async function resolvePublicAddresses(domain, { v4 = resolve4, v6 = resol
   const answers = isIP(domain) ? [domain] : (await Promise.all([lookup(v4), lookup(v6)])).flat();
   if (!answers.length || answers.some(address => !isPublicAddress(address, interfaces))) {
     throw Object.assign(new Error('Destination does not resolve exclusively to public addresses'), {
-      code: answers.length ? 'NON_PUBLIC_ADDRESS' : 'DNS_RESOLUTION_FAILED',
+      code: answers.length ? 'NON_PUBLIC_ADDRESS' : 'ENODATA',
     });
   }
   return [...new Set(answers)];
