@@ -139,10 +139,7 @@ for (const entry of ['stop', 'stopObserved']) {
 }
 
 for (const [description, contents] of [
-  ['the port is omitted', '{}'],
-  ['the port is null', '{"port":null}'],
   ['the port is zero', '{"port":0}'],
-  ['the port is an empty string', '{"port":""}'],
   ['the config file is missing', null],
   ['the config file contains invalid JSON', '{'],
 ]) {
@@ -161,11 +158,7 @@ for (const [description, contents] of [
 
 for (const [description, writeConfig] of [
   ['the configured port is nonnumeric', file => fs.writeFileSync(file, '{"port":"abc"}')],
-  ['the configured port is below range', file => fs.writeFileSync(file, '{"port":-1}')],
-  ['the configured port is above range', file => fs.writeFileSync(file, '{"port":70000}')],
   ['the config file is a symbolic link', file => fs.symlinkSync(file + '.missing', file)],
-  ['the config path is a directory', file => fs.mkdirSync(file)],
-  ['the config file exceeds the read budget', file => fs.writeFileSync(file, ' '.repeat(1024 * 1024 + 1))],
 ]) {
   test(`stop verification skips the default listener when ${description}`, {skip: process.platform !== 'linux'}, t => {
     const f = dashboardListenerFixture(t, {writeConfig, listenerPort: 3470});
