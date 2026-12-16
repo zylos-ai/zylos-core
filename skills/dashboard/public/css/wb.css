@@ -2269,6 +2269,10 @@ main:has(> #tab-components.active) { padding: 0; }
   .cs-search { margin-left: 0; flex: 1 1 100%; height: var(--wb-control-touch); }
   .cs-search input { width: 100%; font-size: var(--fs-input-mobile); }
   .cs-scroll { overflow: visible; }
+  .cs-sec[data-cs-section="denied"]:has(+ .cs-network-errors:not([hidden])) > .cs-denied {
+    max-height: 45dvh;
+    overflow-y: auto;
+  }
   .cs-tabs { position: sticky; top: var(--wb-header-h); z-index: 2; margin-top: 0; padding-top: 4px; background: var(--bg); }
   .cs-tabs button { flex: 1 0 auto; justify-content: center; height: var(--wb-control-touch); padding: 0 8px; }
   .cs-lh { display: none; }
