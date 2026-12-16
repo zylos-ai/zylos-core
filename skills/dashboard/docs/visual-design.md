@@ -415,6 +415,8 @@ The denied-request list shows the component, a localized outcome and reason, and
 
 For a hosted session notice, the denial row shows why review is unavailable when it cannot resolve a current host. The grant dialog shows the exact source group and checks its current host when opened. The dialog explains that subsequent notices follow the source group's active host. The component profile displays hosted notice grants using removable tags and applies removals through the existing Save flow.
 
+The Denied requests view also shows a read-only Network errors section. Its summary identifies DNS resolution failures and explains that no sandbox grant is needed. Each row shows the component, domain, recorded resolver error code, occurrence count, and first and last occurrence in the instance time zone. The list fits its content when short. The section has its own refresh control and can load more results when another page is available. While the section is visible, including its empty state, the denied-request list scrolls within its section on desktop and is capped at 45% of the viewport height on mobile.
+
 Own-channel message sending is shown as status text, and control notifications have a single checkbox. A grant that is always effective on the host has a checked, disabled row with a passive 「宿主机上默认生效」 tag, even when the profile lists it. Live instance updates follow the instance-read grant and live aggregate counts follow the counts grant.
 
 The grant dialog for own-channel control notices describes the allowed recipients and the restrictions on keystrokes and cross-channel delivery. The automatic-upgrade dialog uses the profile's existing risk copy and the sensitive-grant acknowledgment checkbox. Confirm is disabled until the owner checks it.
