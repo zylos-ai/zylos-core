@@ -6,6 +6,7 @@ import path from 'node:path';
 import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
 import { handleCoreAction as defaultHandleCoreAction } from '../core-actions.js';
 import { parseSessionGroup } from '../../../../comm-bridge/scripts/c4-session-group.js';
+import { loadQueueCancellationStore, stopAll, validateInterruptBody } from './stop-all.js';
 
 function parse(text) {
   try {
@@ -30,7 +31,8 @@ const uncertain = message => ({ ok: false, unknown: true, error: { code: 'RESULT
 export function createGroupActions({ zylosDir, config = { zylosDir },
   loadCoreModule = defaultLoadCoreModule, handleCoreAction = defaultHandleCoreAction,
   execute = promisify(execFile), env = process.env, now = Date.now,
-  sleep = setTimeout, uuid = crypto.randomUUID, onInterrupt = () => {} } = {}) {
+  sleep = setTimeout, uuid = crypto.randomUUID, onInterrupt = () => {},
+  loadCancellationStore = loadQueueCancellationStore } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
   async function control(content, target) {
@@ -52,7 +54,7 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       rejectionCode: reply.error?.code ?? null,
       currentRunId: reply.error?.runId ?? null };
   }
-  return async function groupAction(key, action, body = {}) {
+  async function groupAction(key, action, body = {}) {
     if (!['interrupt', 'chop-chop', 'restart', 'start'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
     if (key === 'origin') {
@@ -122,5 +124,25 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
     if (completion === 'deadline_exceeded') completion = 'unknown';
     return { ok: false, requestId, submission: notSubmitted ? 'not_submitted' : 'unknown',
       completion, unknown: !notSubmitted, error: result.kind };
+  }
+  return async (key, action, body = {}) => {
+    if (action !== 'interrupt') return groupAction(key, action, body);
+    validateInterruptBody(body);
+    if (!body.cancelQueued) return groupAction(key, action, body);
+    if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
+    const { readSessionMode } = await loadCoreModule('config.js');
+    const { mode } = readSessionMode();
+    if (key !== 'origin' && mode !== 'multi') throw invalid('not_multi', 'Group actions require multi mode', 409);
+    if (key === 'origin' && body.sessionGroup !== undefined && body.sessionGroup !== (mode === 'multi' ? 'origin' : null)) {
+      throw invalid('TARGET_SCOPE_MISMATCH', 'Refresh the Origin target before submitting');
+    }
+    const store = await loadCancellationStore(zylosDir);
+    try { return await stopAll(store, key, body, () => groupAction(key, action, body), now); }
+    catch (error) {
+      if (error.code === 'INVALID_ARGUMENT') throw invalid(error.code, error.message);
+      if (error.code === 'SESSION_GROUP_NOT_FOUND') throw invalid(error.code, error.message, 404);
+      if (error.code === 'not_multi') throw invalid(error.code, error.message, 409);
+      throw error;
+    }
   };
 }

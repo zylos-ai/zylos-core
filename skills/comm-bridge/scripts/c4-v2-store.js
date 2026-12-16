@@ -200,7 +200,7 @@ export function createStore(database, dependencies = {}) {
   const config = configFunctions(context);
   const progress = progressFunctions(context);
   const transitions = transitionFunctions(context);
-  Object.assign(api, deletionFunctions(context), deliveryFunctions(context), config.api, progress.api, controlFunctions({ ...context, baseline: config.baseline, applyStart: config.applyStart, queued }), transitions.api);
+  Object.assign(api, deletionFunctions(context), deliveryFunctions({ ...context, baseline: config.baseline }), config.api, progress.api, controlFunctions({ ...context, baseline: config.baseline, applyStart: config.applyStart, queued }), transitions.api);
   api.prepareGroupStart = (sessionGroup, options) => read(c => {
     validateStartGroup(c, sessionGroup);
     return config.prepareStart(c, sessionGroup, options);

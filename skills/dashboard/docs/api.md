@@ -102,8 +102,8 @@ Use the spelling below as returned: `session_mode` and `sessionMode` intentional
 | `POST /api/auth/token` | Public credential exchange | Bearer `zylos_ak_...` key returns `ok:true`, `token:string` (`zylos_st_...`), `expires_at:string` (ISO), `ttl_seconds:number` (86400), `scope:string` (`read`, `admin` or a custom permission list, see [API key scopes](#api-key-scopes)) |
 | `GET /api/instance` | Read | `agent.name:string`, `agent.avatar_version:string|null`, `default_runtime:string`, `session_mode:object` with `sessionMode:"single"\|"multi"\|"unreadable"`; see [instance fields](#get-apiinstance) for additional observations |
 | `GET /api/groups/origin` | Read | `presence:"running"\|"starting"\|"not_running"\|"unknown"`, `state.kind:"working"\|"idle"\|"starting"\|"stopping"\|"offline"\|"unknown"`, `flags:object`, `run:{runId:string\|null,sessionId:string\|null,createdAt:string\|null}\|null` |
-| `POST /api/groups/origin/actions/interrupt` | Admin | JSON `{runId:string,sessionId?:string\|null}`; result fields described below |
-| `POST /api/groups/origin/actions/chop-chop` | Admin | Same target body as interrupt; result fields described below |
+| `POST /api/groups/origin/actions/interrupt` | Admin | Targeted interrupt or [queue cancellation](#post-apigroupsidactionsinterrupt) |
+| `POST /api/groups/origin/actions/chop-chop` | Admin | JSON `{runId,sessionId?}` |
 | `POST /api/groups/origin/actions/restart` | Admin | JSON `{runId?:string,sessionId?:string\|null}`; result fields described below |
 | `GET /api/groups/counts` | Read | `readAt:string` (ISO), `listKnown:boolean`, `running:{total:number,states:object,flags:object}`, `offline:{total:number,waitingSlot:number,startFailed:number}`, `pool:{used:number\|null,capacity:number\|null}\|null` |
 | `GET /api/usage/summary` | Read | `tz:string`, `tzFallback:boolean`, `scope:"all_groups"`, `today:object`, `sevenDay:object`; period and runtime fields described below |
@@ -635,6 +635,33 @@ Returns `ok:boolean`, `controlId:number|null`, `submission:string`, optional `re
 
 Example: `POST /api/groups/telegram%3Aexample/actions/interrupt` with `{"runId":"observed-run","sessionId":"observed-session"}`.
 
+The same route, including `/api/groups/origin/actions/interrupt`, supports stopping all queued requests with `cancelQueued:true` and a UUID `requestId`. Omit `runId` to cancel the queue without sending Escape. Supply the observed `runId` and optionally `sessionId` to target Escape. Multi-session mode scopes cancellation to the path's group. In single-session mode, Origin cancels across its entire inbound queue and the resulting cutoff persists through mode switches.
+
+`notice` is optional and requires `cancelQueued:true`. Supply one rendered line of 1–500 Unicode characters after trimming. Line breaks, angle brackets and control characters return HTTP 400 `INVALID_ARGUMENT`, as does a missing or invalid UUID. Core prepends the notice to the first delivered inbound message after the cutoff. The default is in English and shows the instance's local time with its UTC offset. A new stop replaces an undelivered notice. Replays preserve the existing notice.
+
+```json
+{
+  "runId": "observed-run",
+  "cancelQueued": true,
+  "requestId": "22500b87-0009-4bbe-8323-ca225c899105"
+}
+```
+
+An honored queue cancellation returns HTTP 200 with `ok:true`, `cancel:{cutoffId,count,cancelled,replayed}` and `interrupt:{status,reason,controlId}`, alongside applicable ordinary interrupt fields. `cancelled` lists `{id,channel,endpoint}` for rows cancelled in the transaction. An empty queue may return a zero cutoff and an empty list. For OpenMax rows, parse the `|msg:` segment of the stored endpoint by name. Treat a missing segment as unknown.
+
+| `interrupt.status` | `reason` | `controlId` |
+| --- | --- | --- |
+| `queued` | `null` | The queued Escape control ID |
+| `skipped` | `no_target` | `null` |
+| `rejected` | Core rejection code, including `TARGET_MISMATCH`, `STALE_TARGET`, `TARGET_NOT_RUNNING`, `TARGET_NOT_READY`, `TARGET_SCOPE_MISMATCH`, `TRANSITION_OPEN` or `CONTROL_TARGET_REQUIRED`. Includes `currentRunId` when known and `null` otherwise. | `null` |
+| `unknown` | `RESULT_UNKNOWN` | `null` |
+
+Only `cancel` indicates that the cancellation took effect. Escape delivery is asynchronous. Core retains results for at least 24 hours. A retry with the same request ID and group returns `replayed:true` and reuses the cutoff and receipt. While the original Escape submission is in flight, a replay can report `interrupt.status:"unknown"`. A different request ID starts a new cancellation.
+
+Core takes the cutoff when it handles the request. Inbound messages that reach C4 after the user's click but before the stop request can be cancelled. Callers can compare returned IDs with their own click time. Input already pasted into the runtime, interrupting the current turn and stopping background work are best effort.
+
+Use `GET /api/instance` to check that the target Core release supports queue cancellation. With older Core, fall back to ordinary interrupt only on HTTP 400 (`INVALID_ARGUMENT` on the sandbox route or `TARGET_REQUIRED` when the main route received no run ID). A 2xx response without `cancel` may already have sent Escape.
+
 ### POST /api/groups/:id/actions/chop-chop
 
 **Access:** Admin. **Parameters:** same identity body as interrupt.
@@ -888,7 +915,7 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 | `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `public_address`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
 | `instance.settings.request` | `POST /api/instance/settings/requests`, `GET /api/instance/settings/requests/:requestId` | Tier 2. Submit a setting change for owner approval and poll requests submitted by this component. See [Instance setting requests](#instance-setting-requests). |
 | `groups.counts` | `GET /api/groups/counts` | [Instance-wide aggregate counts](#get-apigroupscounts), including the slot pool when available. The response contains no group identifiers, names, channel labels or message text. Existing profiles need an explicit `groups.counts` grant. |
-| `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. JSON takes a current nonblank string `runId` and an optional nonblank string `sessionId`. Invalid JSON, extra keys and invalid fields return 400 `INVALID_ARGUMENT`; over 4096 bytes returns 413. The regular Dashboard command result includes `submission` and, when applicable, `unknown`. Single-session mode returns 409 `not_multi`. Example: `POST /api/groups/telegram%3Ateam/actions/interrupt` with `{"runId":"<current run ID>"}`. |
+| `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. JSON takes a current nonblank string `runId` and an optional nonblank string `sessionId`. The interrupt route also accepts `cancelQueued`, `requestId` and `notice` as documented above, including an omitted `runId` when `cancelQueued:true`. Invalid JSON, extra keys and invalid fields return 400 `INVALID_ARGUMENT`. Bodies over 4096 bytes return 413. Single-session mode returns 409 `not_multi`. |
 | `groups.counts` (single-session Origin) | `GET /api/groups/origin` (this literal path only), while `~/zylos/.zylos/config.json` is readable and explicitly sets `session_mode` to `"single"` | Origin's metrics view, needing no channel: `id` (`"origin"`), `presence`, `side`, `state` (`kind`, `since`, and `stale`, `sampledAt`, `lastState` when observed), `duration`, `mainAgent`, `contextPct`, `readAt`, `runtimeInfo` (`runtime`, `model`, `effort`, `runningVersion`, `installedVersion`, `update`, `pendingRestart`, and `modelMatches` when observed) and `effective` (`runtime`, `model`, `effort`, `runtimeOverridden`, `modelOverridden`), as in [group detail](#get-apigroupsid). In single-session mode Origin takes every channel's messages, so everything else is left out, including the display name, the message preview, current action, tools, queue, `flags` and `lastActivityAt` (their queued counts and times cover every channel), live and raw message fields, configuration, run identity and fields added later. Any nonempty `include` value is refused with `API_NOT_ALLOWED` (an empty `include=` is accepted); without `groups.counts` the gateway returns 403 `SANDBOX_PERMISSION_DENIED` and records a grantable denied entry that adds `groups.counts`. `sandbox-gateway` reads the mode the same way, on each such request, and maps this path to `groups.counts` only then. Origin's runs, events, backlog and usage, the group list and activity, and Origin control keep the rules of their rows. In multi-session mode, or when the file, the key or its value is missing, invalid or unreadable, this row does not exist and the `groups.read` row below answers: the gateway refuses Origin with `CROSS_CHANNEL_FORBIDDEN` (not grantable) before Dashboard is asked. The mode is read on each such request. Example: `GET /api/groups/origin`. |
 | `groups.read` (channel) | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only. Activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |

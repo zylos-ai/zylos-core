@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createDelivery } from '../../router/delivery.js';
 import { fixture } from '../c4-v2-test-helpers.js';
+import { getRuntime } from '../../../../../cli/lib/runtime/index.js';
 
 // Real delivery policy and conditional ledger; terminal I/O alone is supplied.
 // The outer runner must isolate HOME/ZYLOS_DIR/PM2_HOME/TMPDIR before import.
@@ -8,7 +9,7 @@ export function deliveryFixture(t, { mode = 'multi', health = 'ok', storage } = 
   const f = storage ?? fixture(t), events = [], calls = [], verdicts = [];
   let time = 0, verdict = 'empty', run = 'run-1';
   const deps = {
-    db: f.store, getSessionMode: () => mode, now: () => time,
+    db: f.store, getSessionMode: () => mode, now: () => time, findRuntime: getRuntime,
     sleep: async ms => { time += ms; },
     openTmuxConnection: async () => {
       const connection = { closed: false, close: async () => { connection.closed = true; },
@@ -44,5 +45,5 @@ export function deliveryFixture(t, { mode = 'multi', health = 'ok', storage } = 
     assert.equal(f.store.claimConversation(row.id), true);
     return { ...row, session_group: group };
   };
-  return { ...f, delivery, events, calls, verdicts, message, time: value => { time = value; }, run: value => { run = value; } };
+  return { ...f, deps, delivery, events, calls, verdicts, message, time: value => { time = value; }, run: value => { run = value; } };
 }

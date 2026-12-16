@@ -450,6 +450,9 @@ export const insertInternalMessage = (...args) => store.insertInternalMessage(..
 export const buildTargetBinding = async (...args) => await store.buildTargetBinding(...args);
 export const getOriginNeed = (...args) => store.getOriginNeed(...args);
 export const getNextPending = (...args) => store.getNextPending(...args);
+export const cancelQueued = (...args) => store.cancelQueued(...args);
+export const recordQueueCancellationInterrupt = (...args) => store.recordQueueCancellationInterrupt(...args);
+export const getQueueCancellationNotice = (...args) => store.getQueueCancellationNotice(...args);
 export const claimConversation = (...args) => store.claimConversation(...args);
 export const requeueConversation = (...args) => store.requeueConversation(...args);
 export const markDelivered = (...args) => store.markDelivered(...args);

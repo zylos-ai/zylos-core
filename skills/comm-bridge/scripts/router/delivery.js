@@ -173,6 +173,7 @@ export function createDelivery(deps, configuration = {}) {
     let connection, target, runtime, timer, draining = false, queue = Promise.resolve();
     let result = 'blocked', gateCode, gateReason, error, state = { state: 'offline' }, initial = true, sessionId = null, entered = false, pastedAt = null;
     let pasteStarted = false;
+    let stopNotice = null;
     // A control typed into the session as a message (not a key, a slash command or an auto-acknowledged heartbeat) is
     // input the agent works on, delivered like a conversation message.
     let typed = false;
@@ -342,10 +343,7 @@ export function createDelivery(deps, configuration = {}) {
           } else {
             if (type === 'control' && content.startsWith('/')) periodic.reset('slash_control');
             const notice = type === 'conversation' ? queueNotice(row, now()) : '';
-            const message = type === 'conversation'
-              ? deps.formatConversation(row, { pasteCharThreshold: runtime.input.pasteCharThreshold, notice })
-              : content.startsWith('/') || continuation ? content : `Meanwhile, ${content}`;
-            const sanitized = sanitizeMessage(message);
+            let sanitized;
             const clearSource = runtime.switch.clearFiresSessionStart === false
               && type === 'control' && content === runtime.switch.command;
             if (clearSource) {
@@ -356,6 +354,12 @@ export function createDelivery(deps, configuration = {}) {
             }
             await io(async () => {
               if(continuation && deps.db.getControlById(row.id)?.status!=='running')throw failure('CONTROL_NOT_ACTIVE');
+              if (type === 'conversation') stopNotice = deps.db.getQueueCancellationNotice?.(group, row.id);
+              const message = type === 'conversation'
+                ? deps.formatConversation(row, { pasteCharThreshold: runtime.input.pasteCharThreshold,
+                  notice: stopNotice ? `${stopNotice.notice}\n${notice}` : notice })
+                : content.startsWith('/') || continuation ? content : `Meanwhile, ${content}`;
+              sanitized = sanitizeMessage(message);
               pasteStarted = true;
               return deps.session.sendText({ ...bound(), runtime: target.runtime, text: sanitized, bracketedPaste: BRACKETED_PASTE_ENABLED });
             });
@@ -449,7 +453,8 @@ export function createDelivery(deps, configuration = {}) {
       }
       // A message that waits for the session to be idle is recorded long after it was typed in: the record carries when.
       if (type === 'control') emit('deliver', { sessionId, pasted_at: pastedAt });
-      else if (!deps.db.markDelivered(row.id, { sessionId, ...(single ? { sessionGroup: 'origin' } : {}) })) emit('mark_delivered_stale', { sessionId });
+      else if (!deps.db.markDelivered(row.id, { sessionId, ...(single ? { sessionGroup: 'origin' } : {}),
+        ...(stopNotice ? { queueCancellationNotice: stopNotice.requestId } : {}) })) emit('mark_delivered_stale', { sessionId });
       else emit('deliver', { sessionId, pasted_at: pastedAt });
     } else if (result === 'ack') deps.db.ackControl(row.id);
     return { delivered: result !== 'blocked', blocked: result === 'blocked', state: state.state };
