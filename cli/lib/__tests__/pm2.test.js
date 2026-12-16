@@ -109,4 +109,15 @@ describe('PM2 ecosystem restart helpers', () => {
     assert.equal(calls.length, 1);
   });
 
+  it('preserves ordinary environment keys when the caller is outside PM2', () => {
+    const env = { name: 'deployment', status: 'ready' };
+    const calls = [];
+    const { restartFromEcosystem } = createPm2Helpers({
+      exists: () => true,
+      exec: (command, options) => calls.push(options.env),
+    });
+    restartFromEcosystem(['sample'], { ecosystemPath: '/isolated/ecosystem.config.cjs', env });
+    assert.deepEqual(calls, [{ name: 'deployment', status: 'ready' }]);
+  });
+
 });
