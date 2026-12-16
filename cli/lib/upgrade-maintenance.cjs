@@ -994,12 +994,32 @@ function validateSavedServices(j, saved) {
     names.add(service.name);
   }
 }
+// Frozen copy of the PM2 registration keys in pm2.js.
+const PM2_APP_ENV_KEYS = [
+  'pm_id', 'name', 'namespace', 'status', 'pm_exec_path', 'cwd', 'pm_cwd', 'pm_pid_path',
+  'pm_out_log_path', 'pm_err_log_path', 'pm_log_path', 'exec_interpreter',
+  'exec_mode', 'args', 'node_args', 'env', 'pid', 'command', 'username',
+  'created_at', 'pm_uptime', 'restart_time', 'unstable_restarts', 'exit_code',
+  'restart_delay', 'exp_backoff_restart_delay', 'prev_restart_delay',
+  'kill_timeout', 'kill_retry_time', 'listen_timeout', 'wait_ready',
+  'min_uptime', 'max_restarts', 'autorestart', 'autostart', 'stop_exit_codes',
+  'cron_restart', 'watch', 'ignore_watch', 'treekill', 'shutdown_with_message',
+  'windowsHide', 'merge_logs', 'log_type', 'log_date_format', 'instances',
+  'instance_var', 'NODE_APP_INSTANCE', 'filter_env', 'automation', 'pmx',
+  'pmx_module', 'axm_actions', 'axm_monitor', 'axm_options', 'axm_dynamic',
+  'versioning', 'vizion', 'vizion_running', 'unique_id', 'PROCESS_TITLE',
+  'km_link', 'PM2_INTERACTOR_PROCESSING',
+];
+
 function systemSendEnvironment() {
   // Same rule as c4-system-send-env.js; this frozen recovery copy is builtin-only.
   const env = {...process.env};
   delete env.ZYLOS_RUN_ID;
   delete env.ZYLOS_SESSION_GROUP;
   delete env.ZYLOS_COMPONENT;
+  if (Object.hasOwn(env, 'pm_id')) {
+    for (const key of PM2_APP_ENV_KEYS) delete env[key];
+  }
   return env;
 }
 function restartService(name) {

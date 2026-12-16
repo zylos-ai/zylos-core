@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { readConfigStrict } from './config-store.js';
 import { isCaddyAvailable } from './caddy.js';
+import { ecosystemStartEnvironment } from './pm2.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const name = 'zylos-dashboard';
@@ -21,8 +22,13 @@ function settings(root) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid Dashboard port');
   return { ...loc, configValue: config, port };
 }
-function run(command, args, root, timeout = 30000) {
-  return execFileSync(command, args, { encoding: 'utf8', timeout, stdio: ['ignore','pipe','pipe'], env: { ...process.env, ZYLOS_DIR: root } });
+function run(command, args, root, { timeout = 30000, env = process.env } = {}) {
+  return execFileSync(command, args, { encoding: 'utf8', timeout, stdio: ['ignore','pipe','pipe'], env: { ...env, ZYLOS_DIR: root } });
+}
+function startDashboard(root, ecosystem) {
+  return run(toolPath('pm2'), ['start', ecosystem, '--only', name, '--update-env'], root, {
+    env: ecosystemStartEnvironment(process.env),
+  });
 }
 function realOrResolved(file) {
   try { return fs.realpathSync(file); } catch { return path.resolve(file); }
@@ -83,7 +89,7 @@ function dashboardSchema(loc, root, action) {
   let output;
   try {
     output = run(process.execPath, ['--input-type=module', '-e', DASHBOARD_SCHEMA_SCRIPT,
-      pathToFileURL(schemaFile).href, pathToFileURL(driver).href, loc.db, action, path.join(root, 'comm-bridge/c4.db')], root, 120000);
+      pathToFileURL(schemaFile).href, pathToFileURL(driver).href, loc.db, action, path.join(root, 'comm-bridge/c4.db')], root, { timeout: 120000 });
   } catch (error) {
     const detail = String(error.stderr || '').trim() || (error.code === 'ETIMEDOUT' ? 'timed out' : error.message);
     throw Error(`Dashboard schema ${action} failed: ${detail}`);
@@ -140,7 +146,7 @@ export function applyDashboardRegistration({ zylosDir, transactionDir }) {
     catch (error) { return { state: 'failed', error: { code: 'dashboard_migration_failed', message: error.message } }; }
     // Lifecycle output is not part of the finalizer JSON protocol. Never forward
     // it: older hooks may include generated credentials even on stderr.
-    run(toolPath('pm2'), ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir);
+    startDashboard(zylosDir, loc.ecosystem);
     const processes = JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir));
     if (!matches(processes, loc)) throw Error('Dashboard PM2 registration did not converge');
     run(toolPath('pm2'), ['save'], zylosDir);
@@ -165,7 +171,7 @@ export function applyDashboardRoute({ zylosDir }) {
 export function restoreDashboardService({ zylosDir }) {
   const loc = locations(zylosDir);
   let startError;
-  try { run(toolPath('pm2'), ['start', loc.ecosystem, '--only', name, '--update-env'], zylosDir); }
+  try { startDashboard(zylosDir, loc.ecosystem); }
   catch (error) { startError = error; }
   try {
     if (!matches(JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir)), loc)) throw Error('Dashboard is not online at its managed entry');
@@ -220,7 +226,7 @@ export async function verifyDashboard({ zylosDir }) {
     const timeout = remaining();
     if (!timeout) break;
     let expectedPid;
-    try { expectedPid = managedPid(JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir, timeout)), loc); }
+    try { expectedPid = managedPid(JSON.parse(run(toolPath('pm2'), ['jlist'], zylosDir, { timeout })), loc); }
     catch {}
     try {
       if (expectedPid == null) throw Error('Dashboard managed process is unavailable');
