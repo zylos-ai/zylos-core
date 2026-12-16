@@ -265,7 +265,8 @@ export class SessionActivity {
     // of the activity clock used by statusline freshness and quiet-turn timing.
     if(!this.busy.transcript.responseOnly && this.transcriptOffset>readOffset)
       this.lastActivityAt=Math.max(this.lastActivityAt,stat.mtimeMs);
-    return stat.mtimeMs;
+    // Legacy status also uses mtime as activity evidence.
+    return this.busy.transcript.responseOnly ? null : stat.mtimeMs;
   }
   statuslineBusy(now) {
     // The runtime publishes statusLine only on changes, with no heartbeat. A run/session

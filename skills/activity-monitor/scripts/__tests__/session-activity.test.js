@@ -159,6 +159,7 @@ for(const regression of ['statusline freshness','quiet-turn deadline'])test(`AGY
   const idle=activity.read(4500);
   assert.equal(idle.state,'idle');
   assert.equal(idle.lastNativeActivityAt,2600);
+  assert.equal(idle.transcriptMtimeMs,null,'transcript-only evidence must not change legacy status');
   return;
  }
  activity.consume([row('prompt',{ts:6000})]);
@@ -177,7 +178,9 @@ for(const runtime of ['claude','codex'])test(`${runtime} transcript bytes still 
  fs.writeFileSync(transcript,'{}\n');
  fs.utimesSync(transcript,4,4);
  activity.consume([row('session_start',{transcript_path:transcript}),row('prompt',{ts:1000})]);
- assert.equal(activity.read(5000).lastActivityAt,4000);
+ const sample=activity.read(5000);
+ assert.equal(sample.lastActivityAt,4000);
+ assert.equal(sample.transcriptMtimeMs,4000);
  assert.equal(activity.read(1000+OPEN_TURN_INACTIVITY_TIMEOUT_MS).quietTurnDue,false);
  assert.equal(activity.read(4000+OPEN_TURN_INACTIVITY_TIMEOUT_MS).quietTurnDue,true);
 });

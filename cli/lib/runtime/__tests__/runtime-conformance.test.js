@@ -120,7 +120,7 @@ for (const id of SUPPORTED_RUNTIMES) {
     assert.equal(typeof busy.queuedPromptsInTurn, 'boolean');
     if (busy.source === 'statusline') {
       assert.equal(typeof busy.statuslineActivity, 'function');
-      assert.equal(busy.transcript, UNSUPPORTED);
+      if (busy.transcript !== UNSUPPORTED) assert.equal(busy.transcript.responseOnly, true);
       assert.equal(busy.queuedPromptsInTurn, false);
     }
     if (busy.queuedPromptsInTurn) assert.notEqual(busy.transcript, UNSUPPORTED);
@@ -128,6 +128,7 @@ for (const id of SUPPORTED_RUNTIMES) {
       assert.ok(Object.isFrozen(busy.transcript));
       assert.equal(typeof busy.transcript.createParser, 'function');
       assert.ok(['ignore', 'throw'].includes(busy.transcript.readFailure));
+      if (Object.hasOwn(busy.transcript, 'responseOnly')) assert.equal(typeof busy.transcript.responseOnly, 'boolean');
     }
     if (busy.statuslineActivity !== UNSUPPORTED) assert.equal(typeof busy.statuslineActivity, 'function');
     for (const [name, { required, members }] of Object.entries(RUNTIME_CONTRACT)) {
