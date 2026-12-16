@@ -47,7 +47,7 @@ Dashboard cannot detect another service's environment, so its displayed value
 and read-only state may otherwise differ from the effective reclaim setting.
 After changing the variable, use a shell with the new value and without PM2
 registration variables. The default Zylos agent shell is free of those
-variables. From that shell, run
+variables. Check that `env | grep -c '^pm_id='` prints `0`. From that shell, run
 `pm2 restart zylos-dashboard activity-monitor --update-env`.
 `zylos restart` alone is not enough: it restarts activity-monitor with the
 caller's environment but does not restart Dashboard.

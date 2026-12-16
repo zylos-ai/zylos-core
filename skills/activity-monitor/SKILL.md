@@ -59,7 +59,9 @@ context in the background and emit from a local cache.
 
 ## PM2 Management
 
-Run the start command from a shell free of PM2 registration variables. The default Zylos agent shell meets this requirement.
+Run the start command from a shell free of PM2 registration variables. The default
+Zylos agent shell meets this requirement. Check that `env | grep -c '^pm_id='`
+prints `0`.
 
 ```bash
 # Start from the generated ecosystem file. Remove the session variables Core

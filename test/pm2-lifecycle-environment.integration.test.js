@@ -4,11 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const pm2Cli = path.join(repository, 'node_modules/pm2/bin/pm2');
 
+// Run on the Linux test runner as a dedicated test user. Each case uses the
+// locked PM2 CLI with a private daemon, short TMPDIR, and isolated HOME,
+// ZYLOS_DIR and PM2_HOME. The daemon receives only fixture environment values,
+// with TZ=Asia/Singapore. No tmux server or database is used.
+// Allow 30 s per case, 8 s per PM2 command and 18 s per lifecycle subprocess.
+// Cleanup stops the daemon and checks fixture PIDs before removing the root.
+// The PM2 cases skip off Linux or when /proc is unavailable. Key-table parity runs everywhere.
+
+// Run when either registration-key table or its frozen copy changes.
 test('the frozen recovery copy strips the same PM2 registration keys as the CLI', () => {
   const keys = file => {
     const source = fs.readFileSync(path.join(repository, 'cli/lib', file), 'utf8');
@@ -18,6 +28,17 @@ test('the frozen recovery copy strips the same PM2 registration keys as the CLI'
   };
   assert.deepEqual(keys('upgrade-maintenance.cjs'), keys('pm2.js'));
 });
+
+function processStartTime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return fields[0] === 'Z' ? null : fields[19];
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
 
 function fixture(t, target, { filtered = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pml-'));
@@ -38,10 +59,43 @@ function fixture(t, target, { filtered = false } = {}) {
   const pm2 = (...args) => execFileSync(process.execPath, [pm2Cli, ...args], {
     env, cwd: root, encoding: 'utf8', timeout: 8_000,
   });
-  const list = () => JSON.parse(pm2('jlist').replace(/^[\s\S]*?(?=^\[)/m, ''));
-  t.after(() => {
-    if (fs.existsSync(path.join(pm2Home, 'rpc.sock'))) pm2('kill');
-    fs.rmSync(root, { recursive: true, force: true });
+  const processes = new Map();
+  function track(pid) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    const started = processStartTime(pid);
+    if (started != null) processes.set(pid, started);
+  }
+  const list = () => {
+    const apps = JSON.parse(pm2('jlist').replace(/^[\s\S]*?(?=^\[)/m, ''));
+    for (const { pid } of apps) track(pid);
+    return apps;
+  };
+  t.after(async () => {
+    try {
+      if (fs.existsSync(path.join(pm2Home, 'rpc.sock'))) {
+        try {
+          const daemon = path.join(pm2Home, 'pm2.pid');
+          if (fs.existsSync(daemon)) track(Number(fs.readFileSync(daemon, 'utf8')));
+          list();
+        } finally {
+          pm2('kill');
+        }
+      }
+    } finally {
+      try {
+        await Promise.all([...processes].map(async ([pid, started]) => {
+          // A replaced registration can leave the original process alive.
+          if (processStartTime(pid) === started) {
+            try { process.kill(pid, 'SIGTERM'); }
+            catch (error) { if (error.code !== 'ESRCH') throw error; }
+          }
+          for (let i = 0; i < 40 && processStartTime(pid) === started; i++) await sleep(25);
+          assert.notEqual(processStartTime(pid), started, `fixture PID ${pid} did not exit`);
+        }));
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
   });
   const serviceSource = 'setInterval(() => {}, 1000);\n';
   fs.writeFileSync(caller, serviceSource);
@@ -80,11 +134,15 @@ function fixture(t, target, { filtered = false } = {}) {
     assert.equal(service.pm2_env.kill_timeout, 3000);
     assert.equal(service.pm2_env.env.CORE_PM2_TEST_SETTING, 'retained');
   }
-  return { pm2, ecosystem, run, assertRegistration };
+  return { pm2, ecosystem, list, run, assertRegistration };
 }
 
-const linux = { skip: process.platform !== 'linux' && 'needs Linux and a private PM2 daemon', timeout: 30_000 };
+const linux = {
+  skip: (process.platform !== 'linux' || !fs.existsSync('/proc/self/stat')) && 'needs Linux /proc and a private PM2 daemon',
+  timeout: 30_000,
+};
 
+// Run when Dashboard registration, restore, or their PM2 environment changes.
 for (const entry of ['applyDashboardRegistration', 'restoreDashboardService']) {
   test(`Dashboard ${entry} preserves the target PM2 registration`, linux, t => {
     const f = fixture(t, 'zylos-dashboard');
@@ -97,6 +155,7 @@ for (const entry of ['applyDashboardRegistration', 'restoreDashboardService']) {
   });
 }
 
+// Run when sandbox Gateway startOrRestart or its PM2 environment changes.
 test('Gateway startup preserves the target PM2 registration', linux, t => {
   const f = fixture(t, 'sandbox-gateway');
   f.run(`
@@ -109,6 +168,7 @@ test('Gateway startup preserves the target PM2 registration', linux, t => {
   f.assertRegistration();
 });
 
+// Run when committed sandbox upgrades start the permanent service or change its PM2 environment.
 test('Sandbox upgrade startup preserves the target PM2 registration', linux, t => {
   const f = fixture(t, 'zylos-demo');
   f.run(`
@@ -170,9 +230,11 @@ test('Sandbox upgrade startup preserves the target PM2 registration', linux, t =
   f.assertRegistration();
 });
 
+// Run when the frozen recovery code restarts by name or changes that command's environment.
 test('Core recovery by name preserves the target PM2 registration', linux, t => {
   const f = fixture(t, 'fixture-service');
   f.pm2('start', f.ecosystem, '--only', 'fixture-service');
+  f.list();
   f.run(`
     import maintenance from './cli/lib/upgrade-maintenance.cjs';
     maintenance.restartService(process.argv[3]);
@@ -180,6 +242,7 @@ test('Core recovery by name preserves the target PM2 registration', linux, t => 
   f.assertRegistration();
 });
 
+// Run when frozen recovery can recreate missing ecosystem entries or changes their PM2 environment.
 for (const inherited of [false, true]) {
   test(`Core recovery starts a missing filtered service with ${inherited ? 'a PM2' : 'a clean'} caller environment`, linux, t => {
     const f = fixture(t, 'fixture-service', { filtered: true });

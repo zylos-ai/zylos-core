@@ -1012,7 +1012,7 @@ const PM2_APP_ENV_KEYS = [
 ];
 
 function systemSendEnvironment() {
-  // Same rule as c4-system-send-env.js; this frozen recovery copy is builtin-only.
+  // Strip session routing variables and inherited PM2 registration fields.
   const env = {...process.env};
   delete env.ZYLOS_RUN_ID;
   delete env.ZYLOS_SESSION_GROUP;
