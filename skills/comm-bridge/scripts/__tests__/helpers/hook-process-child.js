@@ -3,8 +3,14 @@ import { spawn } from 'node:child_process';
 import { runHookProcess } from '../../c4-hook-process.js';
 
 const [mode, argument] = process.argv.slice(2);
+// The test polls for these files and reads them as soon as they exist: write a
+// temporary file and rename it, so a reader never sees a missing or partial pid.
+const writePid = (file, pid) => {
+  fs.writeFileSync(`${file}.tmp`, String(pid));
+  fs.renameSync(`${file}.tmp`, file);
+};
 if (mode === 'leaf' || mode === 'leaf-noipc') {
-  fs.writeFileSync(argument, String(process.pid));
+  writePid(argument, process.pid);
   process.send?.('ready');
   setInterval(() => {}, 1000);
 } else if (mode === 'normal') {
@@ -31,13 +37,13 @@ if (mode === 'leaf' || mode === 'leaf-noipc') {
 } else if (mode === 'stderr') {
   process.stderr.write(Buffer.alloc(2 * 1024 * 1024, 'x'), () => process.stdout.write('finished'));
 } else if (mode === 'infinite-stdout') {
-  fs.writeFileSync(`${argument}.leader`, String(process.pid));
+  writePid(`${argument}.leader`, process.pid);
   const chunk = Buffer.alloc(64 * 1024, 'x');
   const write = () => { while (process.stdout.write(chunk)) { /* Backpressure bounds queued bytes. */ } };
   process.stdout.on('drain', write);
   write();
 } else if (mode === 'orphan-inherited') {
-  fs.writeFileSync(`${argument}.leader`, String(process.pid));
+  writePid(`${argument}.leader`, process.pid);
   const child = spawn(process.execPath, [new URL(import.meta.url).pathname, 'leaf-noipc', argument], {
     stdio: ['ignore', 'inherit', 'inherit'],
   });
@@ -59,7 +65,7 @@ if (mode === 'leaf' || mode === 'leaf-noipc') {
   await pending;
   throw new Error('Supervised parent unexpectedly returned from its hook');
 } else if (mode === 'inherited' || mode === 'orphan') {
-  fs.writeFileSync(`${argument}.leader`, String(process.pid));
+  writePid(`${argument}.leader`, process.pid);
   const child = spawn(process.execPath, [new URL(import.meta.url).pathname, 'leaf', argument], {
     stdio: ['ignore', mode === 'inherited' ? 'inherit' : 'ignore', mode === 'inherited' ? 'inherit' : 'ignore', 'ipc'],
   });
