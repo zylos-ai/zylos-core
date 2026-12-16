@@ -215,6 +215,36 @@ test('an invalid network cursor replaces the old rows with the first page', asyn
   assert.equal(requests.at(-1), networkEndpoint + '?cursor=fresh-cursor');
 });
 
+test('switching machines clears network rows and ignores a late page or cursor recovery', async () => {
+  const fresh = { ...networkEntry, id: 'dns-new-machine' };
+  const stale = { ...networkEntry, id: 'dns-old-machine' };
+  const invalid = { ok: false, status: 400, body: { error: { code: 'invalid_cursor' } } };
+  for (const duringRecovery of [false, true]) {
+    const pending = Promise.withResolvers();
+    const oldResponses = duringRecovery ? [invalid, pending.promise] : [pending.promise];
+    const { ui, section, rows, requests } = networkSection(
+      networkPage([networkEntry], 'old-cursor'), ...oldResponses, networkPage([fresh]));
+    const ids = () => rows().map(row => row.dataset.networkError);
+    await ui.loadNetworkErrors();
+    assert.deepEqual(ids(), [networkEntry.id]);
+    const oldLoad = ui.loadNetworkErrors('old-cursor');
+    await tick();
+    const expectedRequests = [networkEndpoint, networkEndpoint + '?cursor=old-cursor'];
+    if (duringRecovery) expectedRequests.push(networkEndpoint);
+    assert.deepEqual(requests, expectedRequests);
+
+    ui.reset();
+    ui.renderNetworkErrors(section);
+    assert.deepEqual(ids(), [], 'the previous machine rows clear immediately');
+    await ui.loadNetworkErrors();
+    assert.deepEqual(ids(), [fresh.id], 'the new machine loads while the previous response is pending');
+    pending.resolve(networkPage([stale]));
+    await oldLoad;
+    assert.deepEqual(ids(), [fresh.id], 'the previous response cannot change the new machine rows');
+    assert.deepEqual(requests, [...expectedRequests, networkEndpoint]);
+  }
+});
+
 test('both locales explain every grant and every all-channel scope', () => {
   const missing = [];
   for (const lang of ['en', 'zh']) {
