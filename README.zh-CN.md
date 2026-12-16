@@ -282,12 +282,7 @@ zylos upstream refresh       # 立即刷新所选的远程配置
 
 - 从任意 Git 服务器（GitLab、自建、SSH）安装和升级组件：[Git component sources](docs/git-component-sources.md)（英文）。
 - 让 Core 的 GitHub 请求走你自己的镜像：[Upstream routing](docs/upstream-routing.md)（英文）。
-
-### Codex Apps
-
-Zylos 默认对新启动的 Codex 会话关闭 Apps。在实例的 `.env` 或启动进程的环境变量中设置 `CODEX_APPS_MODE=inherit`，即可沿用 Codex 自己的 Apps 设置。`.env` 优先，只有 `inherit` 生效，设为 `off` 可恢复默认行为。已有会话需重新启动才会应用变更。
-
-此设置影响该实例的所有 Codex 会话组。建议仅在单人专用实例中使用，并将应用权限限制在必要范围内。请先在官方客户端连接应用，后续登录或审批仍可能需要回到该客户端。后台记忆整理仍会关闭 Apps。
+- 配置 Codex 会话：[Codex 运行时](docs/runtime/codex.md)（英文）。
 
 ### 自定义通道与 OpenClaw
 

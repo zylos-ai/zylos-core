@@ -301,12 +301,7 @@ uses `https://registry.npmjs.org/` by default. Set `npm_registry` with
 
 - Install and upgrade components from any Git server (GitLab, self-hosted, SSH): [Git component sources](docs/git-component-sources.md).
 - Route Core's GitHub requests through your own mirrors: [Upstream routing](docs/upstream-routing.md).
-
-### Codex Apps
-
-Zylos disables Apps by default for new Codex sessions. Set `CODEX_APPS_MODE=inherit` in the instance's `.env` or the launcher's environment to let Codex use its own Apps settings. The `.env` value takes precedence. Only `inherit` opts in. Set `off` to restore the default. Relaunch existing sessions for changes to take effect.
-
-This setting applies to all Codex session groups on the instance. Use it on a dedicated single-owner instance with narrowly scoped app permissions. Connect apps in the official client first. Sign-in or approval prompts may still require that client. The memory dream worker keeps Apps disabled.
+- Configure Codex sessions: [Codex runtime](docs/runtime/codex.md).
 
 ### Custom channels and OpenClaw
 
