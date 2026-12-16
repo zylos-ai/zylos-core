@@ -658,7 +658,7 @@ An honored queue cancellation returns HTTP 200 with `ok:true`, `cancel:{cutoffId
 
 Only `cancel` indicates that the cancellation took effect. Escape delivery is asynchronous. Core retains results for at least 24 hours. A retry with the same request ID and group returns `replayed:true` and reuses the cutoff and receipt. While the original Escape submission is in flight, a replay can report `interrupt.status:"unknown"`. A different request ID starts a new cancellation.
 
-Core takes the cutoff when it handles the request. Inbound messages that reach C4 after the user's click but before the stop request can be cancelled. Callers can compare returned IDs with their own click time. Input already pasted into the runtime, interrupting the current turn and stopping background work are best effort.
+Core takes the cutoff when it handles the request. Inbound messages that reach C4 after the user's click but before the stop request can be cancelled. Callers can compare returned IDs with their own click time. The same transaction expires pending failure-retry `Continue` controls in the cancellation scope. Input already pasted into the runtime, interrupting the current turn and stopping background work are best effort.
 
 Use `GET /api/instance` to check that the target Core release supports queue cancellation. On `INVALID_NOTICE`, retry the same stop request without `notice` to use the default text. With older Core, fall back to ordinary interrupt only on HTTP 400 (`INVALID_ARGUMENT` on the sandbox route or `TARGET_REQUIRED` when the main route received no run ID). A 2xx response without `cancel` may already have sent Escape.
 

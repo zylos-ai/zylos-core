@@ -126,7 +126,9 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       completion, unknown: !notSubmitted, error: result.kind };
   }
   return async (key, action, body = {}) => {
-    if (action !== 'interrupt') return groupAction(key, action, body);
+    if (action !== 'interrupt' || key === 'origin' && (!body || typeof body !== 'object' || Array.isArray(body))) {
+      return groupAction(key, action, body);
+    }
     validateInterruptBody(body);
     if (!body.cancelQueued) return groupAction(key, action, body);
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');

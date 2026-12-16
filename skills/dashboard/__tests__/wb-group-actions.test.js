@@ -29,6 +29,15 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
 }
 const target = { runId: 'snapshot-run', sessionId: 'snapshot-session' };
 
+test('ordinary Origin interrupt delegates null and array bodies to the existing Core handler', async () => {
+  const f = fixture();
+  for (const body of [null, []]) {
+    assert.equal((await f.action('origin', 'interrupt', body)).messageKey, 'existing_core_reply');
+    assert.deepEqual(f.origin.at(-1), ['interrupt', body, f.config]);
+    await assert.rejects(f.action('telegram:selected', 'interrupt', body), { code: 'INVALID_ARGUMENT', statusCode: 400 });
+  }
+});
+
 test('ordinary group adapter takes scope only from the path and preserves the confirmed private run', async () => {
   const f = fixture();
   const body = Object.freeze({ sessionGroup: 'telegram:foreign', runId: 'private-selected-run', sessionId: 'private-selected-session' });

@@ -1648,7 +1648,7 @@ export function mountConversationPage({
     text(record.statusText, status);
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';
-    const statusSymbol = ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
+    const statusSymbol = delivery === 'cancelled' ? 'x' : ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
     if (record.statusIcon.dataset.icon !== statusSymbol) {
       record.statusIcon.replaceChildren(icon(document, statusSymbol));
       record.statusIcon.dataset.icon = statusSymbol;

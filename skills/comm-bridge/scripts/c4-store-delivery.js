@@ -62,6 +62,10 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
         WHERE direction='in' AND status='pending' AND id<=?${scope}
         RETURNING id,channel,endpoint_id AS endpoint`, cutoffId, ...args).sort((a, b) => a.id - b.id);
       run(c, 'UPDATE run_endings SET continuation_pending=0,evict_exempt=0 WHERE session_group=? AND continuation_pending=1', group);
+      run(c, `UPDATE control_queue SET status='timeout',last_error='QUEUE_CANCELLED',updated_at=?
+        WHERE status='pending' AND raw_content='Continue' AND content='Continue' AND priority=0
+          AND require_idle=1 AND bypass_state=0 AND available_at IS NOT NULL AND ack_deadline_at IS NULL
+          AND json_extract(target_binding,'$.expectedSessionId') IS NOT NULL${scope}`, seconds(), ...args);
       for (const row of cancelled) enqueueReceipt(c, row.id, 'queue_cancelled');
       const result = { cancel: { cutoffId, count: cancelled.length, cancelled, replayed: false }, interrupt };
       run(c, 'DELETE FROM queue_cancel_requests WHERE created_at<?', seconds() - 86400);

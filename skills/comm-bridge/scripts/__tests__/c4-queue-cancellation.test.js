@@ -6,11 +6,44 @@ import { initializeRouter } from '../router/startup.js';
 import { formatConversation } from '../router/format.js';
 import { fixture } from './c4-v2-test-helpers.js';
 import { deliveryFixture } from './helpers/session-delivery-fixture.js';
+import { processFailureContinuation } from '../../../activity-monitor/scripts/failure-continuation.js';
 
 const add = (store, group = 'a') => store.insertConversation('in', group, 'endpoint', 'payload');
 const stop = (store, group = 'a', requestId = 'request', notice = 'Stop earlier replies.') =>
   store.cancelQueued(group, { requestId, notice, interrupt: { status: 'skipped' } });
 const status = (db, id) => db.prepare('SELECT status FROM conversations WHERE id=?').pluck().get(id);
+
+for (const mode of ['multi', 'single']) test(`${mode} stop expires only in-scope pending failure retries and clears retry state on the next tick`, async t => {
+  const { db, store } = fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: mode } }) });
+  const getControl = id => db.prepare('SELECT * FROM control_queue WHERE id=?').get(id);
+  const now = 1000, dueAt = now + 30000;
+  const target = { ready: true, runId: 'run', runtime: 'codex', sessionId: 'runtime-session' };
+  const bindTarget = async () => ({ expectedRunId: target.runId, tmuxTarget: { serverGeneration: '1', sessionId: '$1', paneId: '%1' } });
+  const states = new Map();
+  const persistence = { read: group => states.get(group), write: (state, group) => states.set(group, state) };
+  const tick = (group, time) => processFailureContinuation({
+    store: persistence, scene: { sessionGroup: group, runtime: target.runtime },
+    identity: async () => target, bindTarget, insertControl: store.insertControl, getControl,
+    getPending: store.getNextPending, now: () => time,
+  });
+  for (const group of ['a', 'b']) {
+    add(store, group);
+    states.set(group, { failure_retry: { dueAt, runId: target.runId, sessionId: target.sessionId } });
+    await tick(group, now);
+    assert.equal(getControl(states.get(group).failure_retry.controlId).status, 'pending');
+  }
+  const ordinary = store.insertControl('Continue', { sessionGroup: 'a', requireIdle: true, appendAckSuffix: false });
+  const cancelled = states.get('a').failure_retry.controlId;
+  const other = states.get('b').failure_retry.controlId;
+  stop(store, mode === 'single' ? 'origin' : 'a');
+  assert.equal(getControl(cancelled).status, 'timeout');
+  assert.equal(getControl(cancelled).last_error, 'QUEUE_CANCELLED');
+  assert.equal(store.claimControl(cancelled), false);
+  assert.equal(getControl(other).status, mode === 'single' ? 'timeout' : 'pending');
+  assert.equal(store.getNextPendingControl(dueAt / 1000, { sessionGroups: ['a'] }).id, ordinary.id);
+  await tick('a', now + 1);
+  assert.equal(states.get('a').failure_retry, undefined);
+});
 
 test('stop and claim serialize across connections in either order, with a persistent pick and claim guard', t => {
   const { filename, db, dependencies, store } = fixture(t, {}, true);
