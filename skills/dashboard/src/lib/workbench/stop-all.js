@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { readJsonBody } from '../http.js';
 import { SANDBOX_GROUP_CONTROL_LIMIT } from '../../../public/js/wb/sandbox-profile.js';
 
-const invalid = message => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT', statusCode: 400 });
+const invalid = (message, code = 'INVALID_ARGUMENT') => Object.assign(new Error(message), { code, statusCode: 400 });
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const stopFields = ['cancelQueued', 'requestId', 'notice'];
 
@@ -17,7 +17,7 @@ export function validateInterruptBody(body, { sandbox = false } = {}) {
   if (Object.hasOwn(body, 'notice')) {
     const notice = typeof body.notice === 'string' ? body.notice.trim() : '';
     if (!stop || !notice || [...notice].length > 500 || /[<>\p{Cc}\p{Zl}\p{Zp}]/u.test(body.notice)) {
-      throw invalid('notice requires cancelQueued and must contain 1 to 500 characters on one line without angle brackets or control characters');
+      throw invalid('notice requires cancelQueued and must contain 1 to 500 characters on one line without angle brackets or control characters', 'INVALID_NOTICE');
     }
   }
   if (stop && (typeof body.requestId !== 'string' || !uuid.test(body.requestId))) throw invalid('requestId must be a UUID');

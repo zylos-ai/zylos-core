@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { fixture } from '../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
-import { readSandboxControlBody } from '../src/lib/workbench/stop-all.js';
+import { defaultStopNotice, readSandboxControlBody } from '../src/lib/workbench/stop-all.js';
 
 const group = 'test:room';
 const requestId = '5656af56-1571-4703-8630-3165572c847a';
@@ -28,15 +28,33 @@ test('sandbox accepts stop-all with notice and without a run; rejected fields re
   const origin = await action('origin', 'interrupt', { ...body, requestId: '280ac919-d446-486c-a010-50134faed6b9' });
   assert.equal(origin.interrupt.status, 'skipped');
   assert.equal(originCalls, 0);
+  for (const invalid of [{ ...body, requestId: 'bad UUID' }, { cancelQueued: true }, { ...body, unknown: true }]) {
+    await assert.rejects(readSandboxControlBody(json(invalid), 'interrupt'), { code: 'INVALID_ARGUMENT', statusCode: 400 });
+  }
+  await assert.rejects(readSandboxControlBody(json({ ...body, runId: 'r' }), 'restart'), { statusCode: 400 });
+});
+
+test('main and sandbox return INVALID_NOTICE before mutating the queue and allow a retry with the default', async t => {
+  const { store } = fixture(t);
+  const queued = enqueue(store);
+  const action = createGroupActions({ loadCancellationStore: async () => store,
+    loadCoreModule: async () => ({ readSessionMode: () => ({ mode: 'multi' }) }), now: () => 0 });
   for (const invalid of [
     { ...body, notice: '' }, { ...body, notice: '   ' }, { ...body, notice: 8 },
     { ...body, notice: 'x'.repeat(501) }, { ...body, notice: 'a\nb' }, { ...body, notice: 'a\r' },
     { ...body, notice: '<x' }, { ...body, notice: 'x>' }, { ...body, notice: 'a\x00b' },
     { ...body, notice: 'a\u0085b' }, { ...body, notice: 'a\u2028b' },
     { runId: 'run', notice: 'missing cancel flag' }, { ...body, cancelQueued: false, notice: 'false flag' },
-    { ...body, requestId: 'bad UUID' }, { cancelQueued: true }, { ...body, unknown: true },
-  ]) await assert.rejects(readSandboxControlBody(json(invalid), 'interrupt'), { code: 'INVALID_ARGUMENT', statusCode: 400 });
-  await assert.rejects(readSandboxControlBody(json({ ...body, runId: 'r' }), 'restart'), { statusCode: 400 });
+  ]) {
+    const error = { code: 'INVALID_NOTICE', statusCode: 400 };
+    await assert.rejects(action(group, 'interrupt', invalid), error);
+    await assert.rejects(readSandboxControlBody(json(invalid), 'interrupt'), error);
+    assert.equal(store.getNextPending().id, queued.id);
+  }
+  const result = await action(group, 'interrupt', body);
+  assert.equal(result.cancel.replayed, false);
+  assert.deepEqual(result.cancel.cancelled.map(row => row.id), [queued.id]);
+  assert.equal(store.getQueueCancellationNotice(group, enqueue(store).id).notice, defaultStopNotice(0));
 });
 
 test('replay returns the original receipt and never sends a second Escape or advances the cutoff', async t => {
