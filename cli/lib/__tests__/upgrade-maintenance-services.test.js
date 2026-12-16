@@ -50,6 +50,7 @@ for (const entry of ['stop', 'stopObserved']) {
 }
 
 function dashboardListenerFixture(t, {
+  config = {port: 15381}, listenerPort = 15381,
   status = 'stopped', registeredPid = 0, parent = 8701, table = 'tcp', inaccessible = false,
   registeredDuringScan = false, differentPm2Home = false, foreignDaemon = false,
   socketState = '0A', otherScript = false, listenerReplaced = false, daemonReplaced = false,
@@ -57,9 +58,9 @@ function dashboardListenerFixture(t, {
 } = {}) {
   const f = serviceRestartFixture(t);
   const script = path.join(f.skillsDir, 'dashboard/src/index.js');
-  const config = path.join(f.j.zylosDir, 'components/dashboard/config.json');
-  fs.mkdirSync(path.dirname(config), {recursive: true});
-  fs.writeFileSync(config, JSON.stringify({port: 15381}));
+  const configPath = path.join(f.j.zylosDir, 'components/dashboard/config.json');
+  fs.mkdirSync(path.dirname(configPath), {recursive: true});
+  fs.writeFileSync(configPath, JSON.stringify(config));
   fs.writeFileSync(path.join(f.env.PM2_HOME, 'pm2.pid'), '8701\n');
   const dashboardRecord = pid => ({name: 'zylos-dashboard', pid, pm2_env: {status, pm_exec_path: script}});
   f.records([dashboardRecord(registeredPid)]);
@@ -69,7 +70,8 @@ function dashboardListenerFixture(t, {
   const stat = (pid, ppid, start = 123456) => `${pid} (fixture) S ${ppid} ${'0 '.repeat(17)}${start} 0\n`;
   const daemonHome = differentPm2Home ? path.join(f.root, 'other-pm2') : f.env.PM2_HOME;
   const listenerScript = otherScript ? f.scripts['custom-service'] : script;
-  const rows = `header\n   0: 0100007F:3C15 00000000:0000 ${socketState} 0:0 0:0 0 0 0 42321\n`;
+  const hexPort = listenerPort.toString(16).toUpperCase().padStart(4, '0');
+  const rows = `header\n   0: 0100007F:${hexPort} 00000000:0000 ${socketState} 0:0 0:0 0 0 0 42321\n`;
   const files = new Map([
     ['/proc/net/tcp', table === 'tcp' ? rows : 'header\n'],
     ['/proc/net/tcp6', table === 'tcp6' ? rows : 'header\n'],
@@ -135,6 +137,20 @@ for (const entry of ['stop', 'stopObserved']) {
     assert.deepEqual(f.calls(), [['jlist'], ['jlist'], ['jlist']]);
   });
 }
+
+for (const [description, config] of [['omitted', {}], ['null', {port: null}]]) {
+  test(`stop verification reports an untracked listener on 3470 when the Dashboard port is ${description}`, {skip: process.platform !== 'linux'}, t => {
+    const f = dashboardListenerFixture(t, {config, listenerPort: 3470});
+    assert.throws(() => m.stopObserved(f.j), {
+      message: 'Dashboard port 3470 is still held by PID 8702, an untracked child of the PM2 daemon.',
+    });
+  });
+}
+
+test('stop verification skips the default listener when the configured Dashboard port is invalid', {skip: process.platform !== 'linux'}, t => {
+  const f = dashboardListenerFixture(t, {config: {port: 0}, listenerPort: 3470});
+  assert.doesNotThrow(() => m.stopObserved(f.j));
+});
 
 test('stop verification reports the listener PID when the PM2 entry is waiting to restart', {skip: process.platform !== 'linux'}, t => {
   const f = dashboardListenerFixture(t, {status: 'waiting restart', registeredPid: 8703});

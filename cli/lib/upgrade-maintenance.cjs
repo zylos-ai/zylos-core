@@ -861,9 +861,8 @@ function untrackedDashboardListener(j, list, managed) {
   if (!dashboard) return null;
 
   try {
-    // Use the configured endpoint and skip the diagnostic if it cannot be
-    // established. The retained maintenance worker has no Dashboard imports.
-    const port = Number(read(path.join(j.zylosDir, 'components/dashboard/config.json')).port);
+    // Match the Dashboard's default without importing it into the retained worker.
+    const port = Number(read(path.join(j.zylosDir, 'components/dashboard/config.json')).port ?? 3470);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
     const inodes = tcpListenerInodes(port);
     if (!inodes.size) return null;
