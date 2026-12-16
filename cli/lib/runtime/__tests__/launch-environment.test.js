@@ -5,12 +5,33 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { launchEnvironment, writeSessionLaunchScript } from '../session-command.js';
+import { getRuntime } from '../index.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-env-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
+
+test('Codex Apps opt-in follows the launch environment and honors local overrides', async t => {
+  const root = fixture(t);
+  const { launch } = await getRuntime('codex');
+  const processEnv = { HOME: root, PATH: '/bin' };
+  const disablesApps = () => {
+    const env = launchEnvironment(root, processEnv, { runtimeEnv: launch.env });
+    return launch.buildArgs({ runtime: 'codex', mode: 'default' }, { root, env }).includes('features.apps=false');
+  };
+  assert.equal(disablesApps(), true);
+  fs.writeFileSync(path.join(root, '.env'), 'CODEX_APPS_MODE=inherit\n');
+  assert.equal(disablesApps(), false);
+  fs.unlinkSync(path.join(root, '.env'));
+  processEnv.CODEX_APPS_MODE = 'inherit';
+  assert.equal(disablesApps(), false);
+  for (const value of ['off', '', 'invalid']) {
+    fs.writeFileSync(path.join(root, '.env'), `CODEX_APPS_MODE=${value}\n`);
+    assert.equal(disablesApps(), true);
+  }
+});
 
 for (const socketDirectory of [undefined, '', '/tmp/private tmux sockets']) {
   test(`clean launch environment inherits a ${socketDirectory === undefined ? 'missing' : socketDirectory === '' ? 'blank' : 'configured'} tmux directory`, t => {

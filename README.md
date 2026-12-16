@@ -301,6 +301,7 @@ uses `https://registry.npmjs.org/` by default. Set `npm_registry` with
 
 - Install and upgrade components from any Git server (GitLab, self-hosted, SSH): [Git component sources](docs/git-component-sources.md).
 - Route Core's GitHub requests through your own mirrors: [Upstream routing](docs/upstream-routing.md).
+- Configure Codex sessions: [Codex runtime](docs/runtime/codex.md).
 
 ### Custom channels and OpenClaw
 
