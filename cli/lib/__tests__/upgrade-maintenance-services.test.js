@@ -50,7 +50,7 @@ for (const entry of ['stop', 'stopObserved']) {
 }
 
 function dashboardListenerFixture(t, {
-  config = {port: 15381}, listenerPort = 15381,
+  writeConfig = file => fs.writeFileSync(file, '{"port":15381}'), listenerPort = 15381,
   status = 'stopped', registeredPid = 0, parent = 8701, table = 'tcp', inaccessible = false,
   registeredDuringScan = false, differentPm2Home = false, foreignDaemon = false,
   socketState = '0A', otherScript = false, listenerReplaced = false, daemonReplaced = false,
@@ -60,7 +60,7 @@ function dashboardListenerFixture(t, {
   const script = path.join(f.skillsDir, 'dashboard/src/index.js');
   const configPath = path.join(f.j.zylosDir, 'components/dashboard/config.json');
   fs.mkdirSync(path.dirname(configPath), {recursive: true});
-  fs.writeFileSync(configPath, JSON.stringify(config));
+  writeConfig(configPath);
   fs.writeFileSync(path.join(f.env.PM2_HOME, 'pm2.pid'), '8701\n');
   const dashboardRecord = pid => ({name: 'zylos-dashboard', pid, pm2_env: {status, pm_exec_path: script}});
   f.records([dashboardRecord(registeredPid)]);
@@ -138,19 +138,40 @@ for (const entry of ['stop', 'stopObserved']) {
   });
 }
 
-for (const [description, config] of [['omitted', {}], ['null', {port: null}]]) {
-  test(`stop verification reports an untracked listener on 3470 when the Dashboard port is ${description}`, {skip: process.platform !== 'linux'}, t => {
-    const f = dashboardListenerFixture(t, {config, listenerPort: 3470});
+for (const [description, contents] of [
+  ['the port is omitted', '{}'],
+  ['the port is null', '{"port":null}'],
+  ['the port is zero', '{"port":0}'],
+  ['the port is an empty string', '{"port":""}'],
+  ['the config file is missing', null],
+  ['the config file contains invalid JSON', '{'],
+]) {
+  test(`stop verification reports an untracked listener on 3470 when ${description}`, {skip: process.platform !== 'linux'}, t => {
+    const f = dashboardListenerFixture(t, {
+      listenerPort: 3470,
+      writeConfig: file => {
+        if (contents !== null) fs.writeFileSync(file, contents);
+      },
+    });
     assert.throws(() => m.stopObserved(f.j), {
       message: 'Dashboard port 3470 is still held by PID 8702, an untracked child of the PM2 daemon.',
     });
   });
 }
 
-test('stop verification skips the default listener when the configured Dashboard port is invalid', {skip: process.platform !== 'linux'}, t => {
-  const f = dashboardListenerFixture(t, {config: {port: 0}, listenerPort: 3470});
-  assert.doesNotThrow(() => m.stopObserved(f.j));
-});
+for (const [description, writeConfig] of [
+  ['the configured port is nonnumeric', file => fs.writeFileSync(file, '{"port":"abc"}')],
+  ['the configured port is below range', file => fs.writeFileSync(file, '{"port":-1}')],
+  ['the configured port is above range', file => fs.writeFileSync(file, '{"port":70000}')],
+  ['the config file is a symbolic link', file => fs.symlinkSync(file + '.missing', file)],
+  ['the config path is a directory', file => fs.mkdirSync(file)],
+  ['the config file exceeds the read budget', file => fs.writeFileSync(file, ' '.repeat(1024 * 1024 + 1))],
+]) {
+  test(`stop verification skips the default listener when ${description}`, {skip: process.platform !== 'linux'}, t => {
+    const f = dashboardListenerFixture(t, {writeConfig, listenerPort: 3470});
+    assert.doesNotThrow(() => m.stopObserved(f.j));
+  });
+}
 
 test('stop verification reports the listener PID when the PM2 entry is waiting to restart', {skip: process.platform !== 'linux'}, t => {
   const f = dashboardListenerFixture(t, {status: 'waiting restart', registeredPid: 8703});

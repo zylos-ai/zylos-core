@@ -861,8 +861,15 @@ function untrackedDashboardListener(j, list, managed) {
   if (!dashboard) return null;
 
   try {
-    // Match the Dashboard's default without importing it into the retained worker.
-    const port = Number(read(path.join(j.zylosDir, 'components/dashboard/config.json')).port ?? 3470);
+    // Mirror Dashboard loadConfig's port fallback for missing or malformed JSON
+    // and falsy ports, while keeping the maintenance worker's safe read checks.
+    let configuredPort;
+    try {
+      configuredPort = read(path.join(j.zylosDir, 'components/dashboard/config.json')).port;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+    const port = Number(configuredPort || 3470);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
     const inodes = tcpListenerInodes(port);
     if (!inodes.size) return null;
