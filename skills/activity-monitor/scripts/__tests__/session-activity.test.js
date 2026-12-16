@@ -119,6 +119,72 @@ test('AGY change-driven idle and busy status remain current after seventy second
  }
 });
 
+test('AGY response parser uses step order, run start and native model output', async () => {
+ const {busy}=await import('../../../../cli/lib/runtime/agy/busy.js');
+ const parse=busy.transcript.createParser({startedAt:1000});
+ const input=ts=>({type:'USER_INPUT',created_at:new Date(ts).toISOString()});
+ const model=(ts,fields)=>({type:'PLANNER_RESPONSE',source:'MODEL',status:'DONE',created_at:new Date(ts).toISOString(),...fields});
+ assert.deepEqual(parse(model(999,{content:'Previous run'})),{});
+ assert.deepEqual(parse(model(1510,{content:'No preceding input'})),{responseAt:1000});
+ const step=model(2400,{content:'Reply'});
+ for(const ignored of [
+  input(2210), {...step,type:'SYSTEM_MESSAGE'}, {...step,type:'GENERIC',status:'RUNNING'},
+  {...step,type:'GENERIC',status:'ERROR'}, {...step,source:'USER_EXPLICIT'}, {...step,status:'RUNNING'},
+  model(2400,{content:'',thinking:' ',tool_calls:[]}), {...step,created_at:'invalid'},
+ ])assert.deepEqual(parse(ignored),{});
+ assert.deepEqual(parse(step),{responseAt:2999});
+ assert.deepEqual(parse(model(3500,{thinking:'Thinking'})),{responseAt:3000});
+ assert.deepEqual(parse(model(4500,{tool_calls:[{name:'Read'}]})),{responseAt:4000});
+});
+
+for(const regression of ['statusline freshness','quiet-turn deadline'])test(`AGY transcript writes preserve ${regression}`, t => {
+ const {root,activity,row}=fixture(t,'agy');
+ const transcript=path.join(root,'transcript_full.jsonl');
+ const statusline=path.join(root,'statusline.json');
+ const sample=(state,capturedAt)=>fs.writeFileSync(statusline,JSON.stringify({
+  session_id:'s',agent_state:state,zylos:{v:1,runId:'r',capturedAt},
+ }));
+ const write=(at)=> {
+  fs.appendFileSync(transcript,JSON.stringify({type:'GENERIC',created_at:new Date(at).toISOString()})+'\n');
+  fs.utimesSync(transcript,at/1000,at/1000);
+ };
+ activity.consume([row('session_start',{transcript_path:transcript})]);
+ if(regression==='statusline freshness') {
+  activity.consume([row('prompt',{ts:1000}),row('stop',{ts:1500})]);
+  write(2000);
+  sample('idle',2600);
+  assert.equal(activity.read(3200).state,'idle');
+  // A later file write must leave the same change-driven sample current.
+  write(4000);
+  const idle=activity.read(4500);
+  assert.equal(idle.state,'idle');
+  assert.equal(idle.lastNativeActivityAt,2600);
+  assert.equal(idle.transcriptMtimeMs,null,'transcript-only evidence must not change legacy status');
+  return;
+ }
+ activity.consume([row('prompt',{ts:6000})]);
+ sample('working',7000);
+ assert.equal(activity.read(7500).lastActivityAt,7000);
+ const deadline=7000+OPEN_TURN_INACTIVITY_TIMEOUT_MS;
+ write(deadline-1000);
+ assert.equal(activity.read(deadline-1).quietTurnDue,false);
+ assert.equal(activity.read(deadline).quietTurnDue,true);
+ assert.equal(activity.claimQuietTurn(7000,deadline),true);
+});
+
+for(const runtime of ['claude','codex'])test(`${runtime} transcript bytes still update the activity clock`,t=>{
+ const {root,activity,row}=fixture(t,runtime);
+ const transcript=path.join(root,'transcript.jsonl');
+ fs.writeFileSync(transcript,'{}\n');
+ fs.utimesSync(transcript,4,4);
+ activity.consume([row('session_start',{transcript_path:transcript}),row('prompt',{ts:1000})]);
+ const sample=activity.read(5000);
+ assert.equal(sample.lastActivityAt,4000);
+ assert.equal(sample.transcriptMtimeMs,4000);
+ assert.equal(activity.read(1000+OPEN_TURN_INACTIVITY_TIMEOUT_MS).quietTurnDue,false);
+ assert.equal(activity.read(4000+OPEN_TURN_INACTIVITY_TIMEOUT_MS).quietTurnDue,true);
+});
+
 // Boundary: inactivity eligibility derives from real hook/transcript files, with an
 // injected observation clock. Run for turn/timeout/transcript changes; skip UI.
 // Official runner isolates HOME/ZYLOS_DIR/PM2_HOME/TMPDIR; no processes started.

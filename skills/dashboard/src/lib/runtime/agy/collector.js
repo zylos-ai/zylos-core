@@ -3,8 +3,12 @@ import path from 'node:path';
 import { UNSUPPORTED } from '../contract.js';
 import { UsageTranscripts, childTranscript } from '../../collectors/usage-transcripts.js';
 import { sameSourceFile } from '../../source-file-identity.js';
+import { loadCoreModule } from '../../core-modules.js';
+import { Sanitizer } from '../../sanitizer.js';
 import { transcript, transcriptPath } from './transcript.js';
 import { usageCost } from './pricing.js';
+
+const { isModelOutputStep, readTranscriptStep } = await loadCoreModule('runtime/agy/transcript-steps.js');
 
 const runtime = 'agy';
 const source = 'agy_transcript';
@@ -58,6 +62,8 @@ export class AgyUsageCollector {
   constructor(store, config, { transcripts, getSnapshot } = {}) {
     this.store = store;
     this.config = config;
+    this.sanitizer = new Sanitizer(config.zylosDir);
+    this.inputCursors = new Map();
     this.transcripts = transcripts ?? new UsageTranscripts(store, config, { collectors: { [runtime]: collector }, getSnapshot });
   }
 
@@ -81,7 +87,10 @@ export class AgyUsageCollector {
     try {
       const identity = fs.fstatSync(fd);
       const start = row.byte_offset <= identity.size ? row.byte_offset : 0;
-      return this.store.db.transaction(() => {
+      const cursor = this.inputCursors.get(row.transcript_path);
+      let inputSecond = cursor?.offset === start && start > 0 &&
+        cursor.dev === identity.dev && cursor.ino === identity.ino ? cursor.inputSecond : -Infinity;
+      const result = this.store.db.transaction(() => {
         if (!sameSourceFile(row.transcript_path, identity) ||
             transcriptPath(row.session_id, this.config.homeDir) !== row.transcript_path) {
           return { written: 0, byteOffset: row.byte_offset };
@@ -90,17 +99,40 @@ export class AgyUsageCollector {
         const byteOffset = readBatch(fd, start, identity.size, text => {
           let step;
           try { step = JSON.parse(text); } catch { return; }
+          const response = readTranscriptStep(step, inputSecond);
+          inputSecond = response.inputSecond;
+          if (response.hasText) this.ingestAssistantMessage(row, step, response.responseAt);
           written += this.ingestStep(row, step);
         }, withinBudget);
         return { written, byteOffset };
       }).immediate();
+      if (result.byteOffset > start) {
+        this.inputCursors.set(row.transcript_path, {
+          dev: identity.dev, ino: identity.ino, offset: result.byteOffset, inputSecond,
+        });
+      }
+      return result;
     } finally {
       fs.closeSync(fd);
     }
   }
 
+  ingestAssistantMessage(row, step, responseAt) {
+    if (!Number.isSafeInteger(step.step_index) || step.step_index < 0) return;
+    const summary = this.sanitizer.safeAssistantSummary(step.content);
+    if (!summary) return;
+    const ingestId = `agy-${row.session_id}-${step.step_index}`;
+    this.store.insertEvent({
+      id: ingestId, ingest_id: ingestId, timestamp: new Date(responseAt).toISOString(), runtime,
+      session_id: row.session_id, session_group: row.session_group, run_id: row.run_id,
+      event_type: 'assistant_message', category: 'assistant', summary,
+      metadata: childTranscript(row) ? { agent_id: row.session_id } : undefined,
+      source, confidence: 'actual',
+    });
+  }
+
   ingestStep(row, step) {
-    if (step?.type !== 'PLANNER_RESPONSE' || step.source !== 'MODEL' || step.status !== 'DONE' ||
+    if (!isModelOutputStep(step) ||
         !Number.isSafeInteger(step.step_index) || step.step_index < 0 ||
         typeof step.model !== 'string' || !step.model.trim() || typeof step.created_at !== 'string') return 0;
     const timestamp = Date.parse(step.created_at);

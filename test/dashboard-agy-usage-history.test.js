@@ -10,6 +10,7 @@ import { HistoryService } from '../skills/dashboard/src/lib/history/history-serv
 import { DEFERRED_LINE_BYTES } from '../skills/dashboard/src/lib/history/session-log-index.js';
 import { UsageTranscripts } from '../skills/dashboard/src/lib/collectors/usage-transcripts.js';
 import { usagePricing, usageSummary } from '../skills/dashboard/src/lib/workbench/usage-api.js';
+import { readSnapshotEvents } from '../skills/dashboard/src/lib/workbench/snapshot-events.js';
 import { transcript } from '../cli/lib/runtime/agy/usage.js';
 
 const runtime = 'agy';
@@ -40,6 +41,46 @@ function setup(t) {
   });
   return { file, full, store, homeDir, zylosDir: root };
 }
+
+test('AGY text clears the nudge marker and is ingested only once across replay', async t => {
+  const { file, store, ...config } = setup(t);
+  const { collector } = await getDashboardRuntime(runtime);
+  const transcripts = new UsageTranscripts(store, config, { collectors: { [runtime]: collector }, now: () => +now });
+  const instance = collector.create(store, config, { transcripts });
+  const second = '2026-12-06T15:34:42';
+  const nudge = Date.parse(second + '.006Z');
+  const base = { created_at: second + 'Z' };
+  const model = { ...base, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE' };
+  fs.writeFileSync(file, JSON.stringify({ ...base, type: 'USER_INPUT', step_index: 14 }) + '\n');
+  store.insertEvent({
+    id: 'nudge', ingest_id: 'nudge', timestamp: new Date(nudge).toISOString(),
+    runtime, session_id: sessionId, session_group: sessionGroup, run_id: 'run',
+    event_type: 'no_response_nudge', category: 'session', source: 'core-log',
+  });
+  const marker = () => readSnapshotEvents(store, {
+    at: nudge + 2000, requests: [{ sessionGroup, runId: 'run', working: true }],
+  }).groups.get(sessionGroup).nudgeSince;
+  const events = () => store.queryEvents({ types: ['assistant_message'], sessionId });
+  assert.equal(marker(), nudge);
+  assert.equal(await instance.collect(), 0);
+  fs.appendFileSync(file, [
+    { ...model, step_index: 15, thinking: 'A private thought' },
+    { ...model, step_index: 16, status: 'ERROR', content: 'Failed output' },
+  ].map(JSON.stringify).join('\n') + '\n');
+  await instance.collect();
+  assert.equal(marker(), nudge);
+  assert.deepEqual(events(), []);
+  fs.appendFileSync(file, JSON.stringify({ ...model, step_index: 17, content: 'Reply for example@example.test' }) + '\n');
+  await instance.collect();
+  assert.equal(marker(), null);
+  const [event] = events();
+  assert.equal(event.ingest_id, `agy-${sessionId}-17`);
+  assert.equal(event.timestamp, second + '.999Z');
+  assert.equal(event.summary, 'Reply for [EMAIL]');
+  store.updateUsageTranscript(file, { byte_offset: 0, now: now.toISOString() });
+  await collector.create(store, config, { transcripts }).collect();
+  assert.equal(events().length, 1);
+});
 
 // Private fixture files and SQLite cover default and overridden prices, unknown
 // models and replay. Run for discovery, usage metrics or pricing changes. Skip
