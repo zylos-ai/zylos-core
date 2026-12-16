@@ -25,13 +25,24 @@ permission bypass.
   when `.env` does not have the key. Before, the project config writer preferred the process
   environment. If the two disagree, check them before upgrading. With
   `CODEX_BYPASS_PERMISSIONS=false`, new native Codex sessions start without
-  `--dangerously-bypass-approvals-and-sandbox`. Running sessions keep their flags until they are
-  relaunched, and permissions already saved in a Codex thread are not revoked.
-- **Untracked Dashboard listener (#2054).** If an old Dashboard process that PM2 no longer lists
-  holds the Dashboard port, the upgrade still stops before installing files, and now reports that
-  process's PID with recovery steps: stop and rebuild the Dashboard's PM2 registration, check
-  which PID owns the port, then retry. Stopping only the reported PID can leave a replacement
-  listener and block the upgrade again.
+  `--dangerously-bypass-approvals-and-sandbox`, and approval and sandbox policy come from Codex's
+  own settings. On existing installations, sync project settings (`node
+  cli/lib/sync-settings-hooks.js` from the Core package directory), relaunch affected sessions and
+  verify the effective approval and sandbox settings, as the
+  [Codex runtime guide](docs/runtime/codex.md) describes. Running sessions keep their flags until
+  they are relaunched, and explicit operator settings and resumed threads can keep earlier
+  permissions.
+- **Untracked Dashboard listener (#2054).** On Linux, the pre-install check of the upgrade (it
+  runs on the 1.1.2 → 1.1.3 upgrade too) looks for a process that holds the configured Dashboard
+  port, runs the registered Dashboard script as a child of this instance's PM2 daemon, and is
+  missing from PM2's process list. When it can verify that process and its socket, the upgrade
+  stops before installing files and reports the PID with recovery steps, in this order: run
+  `pm2 stop zylos-dashboard`; verify and stop the old listener and any other untracked Dashboard
+  listener on the port, and confirm the port is free; run `pm2 delete zylos-dashboard` and start
+  it again from the ecosystem config; confirm that the PID PM2 lists owns the port; then retry.
+  Stopping only the reported PID can leave a replacement listener and block the upgrade again.
+  When the process cannot be identified, the existing check that managed services are stopped
+  still applies.
 
 ### Added
 - **Sandbox network errors in Dashboard (#2080).** Under Denied requests, a read-only list shows
@@ -41,7 +52,8 @@ permission bypass.
   admin access as denied requests; missing or unreadable diagnostics show an empty list.
 - **Codex Apps opt-in (#2090).** With `CODEX_APPS_MODE=inherit`, new Codex sessions no longer pass
   `-c features.apps=false`, so Codex decides which apps are available. Unset, blank, `off` and
-  any other value keep apps off. The setting applies to the whole instance; see the
+  any other value keep apps off. The setting applies to all Codex session groups on the
+  instance; the memory dream worker always keeps Apps disabled. See the
   [Codex runtime guide](docs/runtime/codex.md) for approval limits over IM.
 
 ### Fixed
@@ -51,8 +63,9 @@ permission bypass.
   keeps deployment settings such as `PM2_HOME` and `TZ`, so the caller keeps its own PM2 ID, name
   and PID.
 - **False no-response reminders on AGY (#2081, #2086).** Completed AGY transcript steps with
-  text, thinking or tool calls count as responses, so a text-only reply no longer triggers a
-  no-response nudge, and a later reply clears the Dashboard's no-response marker. Transcript
+  text, thinking or tool calls count as response evidence for the activity monitor, so a
+  text-only reply no longer triggers a no-response nudge. A later reply with text also clears the
+  Dashboard's no-response marker; the Dashboard records a sanitized summary of it. Transcript
   writes do not move the activity or quiet-turn clocks.
 - **Codex permission opt-out ignored at launch (#2092, #2093).** Native Codex launches added
   `--dangerously-bypass-approvals-and-sandbox` even with `CODEX_BYPASS_PERMISSIONS=false`. They
