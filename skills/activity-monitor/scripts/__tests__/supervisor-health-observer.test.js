@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RuntimeHealthCoordinator } from '../runtime-health.js';
 import { SupervisorHealthObserver } from '../supervisor-health-observer.js';
+import { SessionActivity } from '../session-activity.js';
 
 function fixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'supervisor-health-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -101,6 +102,53 @@ test('a replacement run is not owned by the previous run\'s episode',{ timeout: 
 });
 
 const failedDelivery = f => ({ ...f.scene(), conversationId: 42, pastedAt: f.now() - 1 });
+
+for (const mode of ['nudge', 'delivery failure']) {
+  test(`AGY in-turn text suppresses ${mode} through the real transcript reader`, async t => {
+    const f = fixture(t);
+    f.scene().runtime = 'agy';
+    const { runId, sessionId } = f.scene();
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-response-'));
+    const paste = Date.parse('2026-12-12T14:37:39.474Z');
+    f.advance(paste - f.now());
+    const activity = new SessionActivity({ runDir, runId, sessionId, runtime: 'agy', startedAt: paste - 2000 });
+    t.after(() => { activity.close(); fs.rmSync(runDir, { recursive: true, force: true }); });
+    const file = path.join(runDir, 'transcript_full.jsonl');
+    const hook = { v: 1, run_id: runId, session_id: sessionId, runtime: 'agy', ts: paste - 1500 };
+    fs.writeFileSync(path.join(runDir, 'events.jsonl'), [
+      { ...hook, event: 'session_start', transcript_path: file },
+      { ...hook, event: 'prompt', ts: paste - 800 },
+    ].map(JSON.stringify).join('\n') + '\n');
+    const step = (step_index, second, content) => ({
+      step_index, created_at: `2026-12-12T14:37:${second}Z`,
+      ...(content ? { type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content } : { type: 'USER_INPUT' }),
+    });
+    const records = [step(10, 38), step(11, 38, 'Previous reply'), step(12, 39), step(13, 54, 'In-turn reply')];
+    const append = rows => fs.appendFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
+    append(records.slice(0, 3));
+    f.observer.readState = () => activity.read(f.now());
+    f.delivered({ conversationId: 42 });
+    assert.ok(activity.read(f.now()).lastResponseAt < paste);
+    append(records.slice(3));
+    f.advance(900_000);
+    const expected = Date.parse('2026-12-12T14:37:54.000Z');
+    assert.equal(activity.read(f.now()).lastResponseAt, expected);
+    // Reopen from the hook log and the transcript, with no parser state carried over.
+    const reopened = new SessionActivity({ runDir, runId, sessionId, runtime: 'agy', startedAt: paste - 2000 });
+    t.after(() => reopened.close());
+    assert.equal(reopened.read(f.now()).lastResponseAt, expected);
+    if (mode === 'nudge') {
+      await f.observer.tick();
+      assert.equal(f.observer.sceneState(f.scene()).delivery.noResponseEligible, false);
+      assert.equal(f.interrupts.length, 0);
+      assert.equal(f.events.some(event => event.event === 'no_response_nudge'), false);
+    } else {
+      assert.equal(await f.observer.notifyDeliveryFailed({ ...f.scene(), conversationId: 42, pastedAt: paste }), false);
+      assert.equal(f.stops.length, 0);
+    }
+  });
+}
+
 
 test('terminal unverified delivery stops its silent run once, including concurrent duplicate facts', async t => {
   const f = fixture(t), fact = failedDelivery(f);

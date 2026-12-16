@@ -1,4 +1,13 @@
-import { UNSUPPORTED } from '../contract.js';
+import { readTranscriptStep } from './transcript-steps.js';
+
+function createParser({ startedAt }) {
+  let inputSecond = -Infinity;
+  return step => {
+    const result = readTranscriptStep(step, inputSecond, startedAt);
+    inputSecond = result.inputSecond;
+    return result.responseAt === undefined ? {} : { responseAt: result.responseAt };
+  };
+}
 
 function statuslineActivity(sample) {
   return {
@@ -11,6 +20,6 @@ function statuslineActivity(sample) {
 export const busy = Object.freeze({
   source: 'statusline',
   queuedPromptsInTurn: false,
-  transcript: UNSUPPORTED,
+  transcript: Object.freeze({ createParser, readFailure: 'ignore', responseOnly: true }),
   statuslineActivity,
 });
