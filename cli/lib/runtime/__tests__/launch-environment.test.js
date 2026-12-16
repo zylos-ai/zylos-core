@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { launchEnvironment, writeSessionLaunchScript } from '../session-command.js';
 import { getRuntime } from '../index.js';
+import { resolveCodexBypassPermissions } from '../codex/hooks.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-env-'));
@@ -55,19 +56,26 @@ for (const mode of ['default', 'override']) {
     const flag = '--dangerously-bypass-approvals-and-sandbox';
     const expected = launch.buildArgs(config, { root, bypassPermissions: true });
     assert.equal(expected.includes(flag), true);
+    const key = 'CODEX_BYPASS_PERMISSIONS';
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
     for (const [file, inherited, bypass] of [
       [undefined, undefined, true], ['', undefined, true], ['invalid', undefined, true],
       ['true', undefined, true], ['false', undefined, false], [undefined, 'false', false],
-      ['true', 'false', false], ['false', 'true', true], ['false', '', true],
+      ['true', 'false', true], ['false', 'true', false], ['false', '', false],
+      ['', 'false', true], ['invalid', 'false', true], ['FALSE', 'false', true],
     ]) {
-      const key = 'CODEX_BYPASS_PERMISSIONS';
-      const source = { HOME: root, PATH: '/bin' };
-      if (inherited !== undefined) source[key] = inherited;
+      if (inherited === undefined) delete process.env[key];
+      else process.env[key] = inherited;
       fs.writeFileSync(path.join(root, '.env'), file === undefined ? '' : `export ${key}="${file}" # fixture\n`);
-      const env = launchEnvironment(root, source, { runtimeEnv: launch.env });
+      const label = `file=${file} inherited=${inherited}`;
+      assert.equal(resolveCodexBypassPermissions(root), bypass, label);
+      const env = launchEnvironment(root, process.env, { runtimeEnv: launch.env });
       const args = launch.buildArgs(config, { root, env });
-      assert.deepEqual(args, bypass ? expected : expected.filter(arg => arg !== flag),
-        `file=${file} inherited=${inherited}`);
+      assert.deepEqual(args, bypass ? expected : expected.filter(arg => arg !== flag), label);
     }
   });
 }

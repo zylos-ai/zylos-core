@@ -59,11 +59,6 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv }
       if (value) env[key] = value;
       else delete env[key];
     }
-    for (const key of runtimeEnv.fromProcessOrDotenv ?? []) {
-      const value = processEnv[key] ?? dotenvVars[key];
-      if (value) env[key] = value;
-      else delete env[key];
-    }
   }
   for (const key of ['ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT']) delete env[key];
   env.ZYLOS_DIR = root;

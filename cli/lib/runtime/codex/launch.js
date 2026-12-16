@@ -11,10 +11,8 @@ import { adapterError, launchEnvironment, runtimeExecutable } from '../session-c
 
 export const env = Object.freeze({
   fromDotenv: Object.freeze([]),
-  fromDotenvOrProcess: Object.freeze(['CODEX_APPS_MODE']),
+  fromDotenvOrProcess: Object.freeze(['CODEX_APPS_MODE', 'CODEX_BYPASS_PERMISSIONS']),
   fixed: Object.freeze({}),
-  // Match resolveCodexBypassPermissions when both sources specify a value.
-  fromProcessOrDotenv: Object.freeze(['CODEX_BYPASS_PERMISSIONS']),
 });
 export const helpProbe = 'always';
 export const promptPlacement = 'kick';

@@ -278,12 +278,6 @@ zylos upstream refresh       # 立即刷新所选的远程配置
 
 </details>
 
-### Codex 审批与沙箱
-
-为支持无人值守，Zylos 默认向 Codex 传入 `--dangerously-bypass-approvals-and-sandbox`。在实例的 `.env` 中设置 `CODEX_BYPASS_PERMISSIONS=false`，新会话启动时就会省略该参数。启动进程的环境变量优先，即使值为空也会覆盖文件设置。只有小写的 `false` 才会关闭绕过行为。
-
-已有安装请从 Core 包目录运行 `node cli/lib/sync-settings-hooks.js` 同步项目配置，然后重新启动相关会话。请核实 Codex 实际采用的权限。手动配置和恢复的会话可能保留原有权限。Zylos 不会代选审批方式，需要人工确认的操作可能让无人值守会话停下来。
-
 ### 运维进阶
 
 - 从任意 Git 服务器（GitLab、自建、SSH）安装和升级组件：[Git component sources](docs/git-component-sources.md)（英文）。
