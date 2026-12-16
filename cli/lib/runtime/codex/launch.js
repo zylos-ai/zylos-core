@@ -11,7 +11,7 @@ import { adapterError, launchEnvironment, runtimeExecutable } from '../session-c
 
 export const env = Object.freeze({
   fromDotenv: Object.freeze([]),
-  fromDotenvOrProcess: Object.freeze(['CODEX_APPS_MODE']),
+  fromDotenvOrProcess: Object.freeze(['CODEX_APPS_MODE', 'CODEX_BYPASS_PERMISSIONS']),
   fixed: Object.freeze({}),
 });
 export const helpProbe = 'always';
@@ -24,7 +24,9 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
     '-c', 'features.goals=false'];
   if (sessionEnv?.CODEX_APPS_MODE !== 'inherit') args.push('-c', 'features.apps=false');
   if (/(?:^|\s)--no-daemon(?:\s|$)/m.test(help)) args.push('--no-daemon');
-  if (bypassPermissions) args.push('--dangerously-bypass-approvals-and-sandbox');
+  if (bypassPermissions && sessionEnv?.CODEX_BYPASS_PERMISSIONS !== 'false') {
+    args.push('--dangerously-bypass-approvals-and-sandbox');
+  }
   if (config.mode === 'override') {
     args.push('--model', config.model, '-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
   }
