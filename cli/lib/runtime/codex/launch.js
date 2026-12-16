@@ -13,6 +13,8 @@ export const env = Object.freeze({
   fromDotenv: Object.freeze([]),
   fromDotenvOrProcess: Object.freeze(['CODEX_APPS_MODE']),
   fixed: Object.freeze({}),
+  // Match resolveCodexBypassPermissions when both sources specify a value.
+  fromProcessOrDotenv: Object.freeze(['CODEX_BYPASS_PERMISSIONS']),
 });
 export const helpProbe = 'always';
 export const promptPlacement = 'kick';
@@ -24,7 +26,9 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
     '-c', 'features.goals=false'];
   if (sessionEnv?.CODEX_APPS_MODE !== 'inherit') args.push('-c', 'features.apps=false');
   if (/(?:^|\s)--no-daemon(?:\s|$)/m.test(help)) args.push('--no-daemon');
-  if (bypassPermissions) args.push('--dangerously-bypass-approvals-and-sandbox');
+  if (bypassPermissions && sessionEnv?.CODEX_BYPASS_PERMISSIONS !== 'false') {
+    args.push('--dangerously-bypass-approvals-and-sandbox');
+  }
   if (config.mode === 'override') {
     args.push('--model', config.model, '-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
   }

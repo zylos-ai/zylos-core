@@ -32,6 +32,7 @@ for (const runtime of ['claude','codex']) test(`${runtime} ${mode} launch preser
   const executable = path.join(root,'executor');
   const output = path.join(root,'observed.json');
   if (runtime === 'codex') seedCodexTrustFixture({ root, home });
+  fs.writeFileSync(path.join(root, '.env'), 'CODEX_BYPASS_PERMISSIONS=false\n');
   fs.writeFileSync(executable, `#!${process.execPath}\nimport fs from 'node:fs';\nif (process.argv[2] === '--version') { console.log('codex-fixture'); process.exit(0); }\nfs.writeFileSync(${JSON.stringify(output)},JSON.stringify({group:process.env.ZYLOS_SESSION_GROUP ?? null,runId:process.env.ZYLOS_RUN_ID,args:process.argv.slice(2)}));\nsetInterval(()=>{},1000);\n`,{mode:0o700});
   const options = {root,env:{HOME:home,PATH:process.env.PATH,ZYLOS_SESSION_GROUP:'inherited-wrong'},
     runtimeExecutable:()=>executable, runtimeHelp:async()=>' --no-daemon ',
@@ -45,5 +46,7 @@ for (const runtime of ['claude','codex']) test(`${runtime} ${mode} launch preser
   const observed = JSON.parse(fs.readFileSync(output,'utf8'));
   assert.equal(observed.group,group);
   assert.equal(observed.runId,'origin-test');
+  if (runtime === 'codex') assert.equal(observed.args.includes('--dangerously-bypass-approvals-and-sandbox'), false);
+  else assert.ok(observed.args.includes('--dangerously-skip-permissions'));
   assert.equal(fixture.tmux('show-environment','-t',`=${launched.tmuxName}`,'ZYLOS_SESSION_GROUP'), `ZYLOS_SESSION_GROUP=${group}`);
 });

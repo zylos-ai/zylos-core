@@ -47,6 +47,31 @@ for (const socketDirectory of [undefined, '', '/tmp/private tmux sockets']) {
   });
 }
 
+for (const mode of ['default', 'override']) {
+  test(`Codex ${mode} launch respects the project permission opt-out`, async t => {
+    const root = fixture(t);
+    const { launch } = await getRuntime('codex');
+    const config = { runtime: 'codex', mode, ...(mode === 'override' ? { model: 'fixture', effort: 'high' } : {}) };
+    const flag = '--dangerously-bypass-approvals-and-sandbox';
+    const expected = launch.buildArgs(config, { root, bypassPermissions: true });
+    assert.equal(expected.includes(flag), true);
+    for (const [file, inherited, bypass] of [
+      [undefined, undefined, true], ['', undefined, true], ['invalid', undefined, true],
+      ['true', undefined, true], ['false', undefined, false], [undefined, 'false', false],
+      ['true', 'false', false], ['false', 'true', true], ['false', '', true],
+    ]) {
+      const key = 'CODEX_BYPASS_PERMISSIONS';
+      const source = { HOME: root, PATH: '/bin' };
+      if (inherited !== undefined) source[key] = inherited;
+      fs.writeFileSync(path.join(root, '.env'), file === undefined ? '' : `export ${key}="${file}" # fixture\n`);
+      const env = launchEnvironment(root, source, { runtimeEnv: launch.env });
+      const args = launch.buildArgs(config, { root, env });
+      assert.deepEqual(args, bypass ? expected : expected.filter(arg => arg !== flag),
+        `file=${file} inherited=${inherited}`);
+    }
+  });
+}
+
 // Integration boundary: real dotenv -> environment policy -> generated shell ->
 // a Node child, with no tmux, PM2, database or native runtime. Run when dotenv
 // parsing, tmux socket-directory inheritance or launch-script environment serialization changes; skip otherwise.

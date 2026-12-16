@@ -297,6 +297,12 @@ artifact, its source tree, and the resulting component profile. The npm stage
 uses `https://registry.npmjs.org/` by default. Set `npm_registry` with
 `zylos config set npm_registry <https-url>` to use a different registry.
 
+### Codex approvals and sandbox
+
+By default, Zylos passes `--dangerously-bypass-approvals-and-sandbox` to Codex for unattended sessions. Set `CODEX_BYPASS_PERMISSIONS=false` in the instance's `.env` to omit that flag for new sessions. The launcher's process environment takes precedence, including a blank value. Only lowercase `false` opts out.
+
+On existing installations, sync the project settings with `node cli/lib/sync-settings-hooks.js` from the Core package directory and relaunch affected sessions. Check the effective Codex policy before relying on it. Operator-supplied settings and resumed threads can retain earlier permissions. Zylos does not select an approval reviewer. Interactive approvals can stall unattended sessions.
+
 ### More for operators
 
 - Install and upgrade components from any Git server (GitLab, self-hosted, SSH): [Git component sources](docs/git-component-sources.md).
