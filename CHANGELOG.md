@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-17
+
+Patch release on top of 1.1.2. The Dashboard lists sandbox network errors next to denied
+requests, and the pre-upgrade check names a Dashboard process that holds the port without a PM2
+registration. Components started from the Dashboard no longer overwrite its PM2 registration,
+AGY replies recorded only in the transcript no longer trigger no-response reminders, and Codex
+sessions get two opt-in settings: inheriting Codex's own Apps settings, and launching without the
+permission bypass.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.2.
+- **Codex permission setting source (#2093).** `CODEX_BYPASS_PERMISSIONS` is now read from the
+  instance `.env` first, even when the value there is blank; the process environment is used only
+  when `.env` does not have the key. Before, the project config writer preferred the process
+  environment. If the two disagree, check them before upgrading. With
+  `CODEX_BYPASS_PERMISSIONS=false`, new native Codex sessions start without
+  `--dangerously-bypass-approvals-and-sandbox`. Running sessions keep their flags until they are
+  relaunched, and permissions already saved in a Codex thread are not revoked.
+- **Untracked Dashboard listener (#2054).** If an old Dashboard process that PM2 no longer lists
+  holds the Dashboard port, the upgrade still stops before installing files, and now reports that
+  process's PID with recovery steps: stop and rebuild the Dashboard's PM2 registration, check
+  which PID owns the port, then retry. Stopping only the reported PID can leave a replacement
+  listener and block the upgrade again.
+
+### Added
+- **Sandbox network errors in Dashboard (#2080).** Under Denied requests, a read-only list shows
+  the DNS failures for allowed domains that the sandbox gateway records (#2059): component,
+  domain, resolver error code, count, and first and last seen in the instance time zone. Rows
+  have no grant action. The list uses `GET /api/sandbox/network-errors`, with the same owner and
+  admin access as denied requests; missing or unreadable diagnostics show an empty list.
+- **Codex Apps opt-in (#2090).** With `CODEX_APPS_MODE=inherit`, new Codex sessions no longer pass
+  `-c features.apps=false`, so Codex decides which apps are available. Unset, blank, `off` and
+  any other value keep apps off. The setting applies to the whole instance; see the
+  [Codex runtime guide](docs/runtime/codex.md) for approval limits over IM.
+
+### Fixed
+- **PM2 registration overwritten during component start (#2053, #2058).** When the Dashboard,
+  running under PM2, started a component through the ecosystem config, the component inherited
+  the Dashboard's PM2 registration fields. Core now removes those fields before the start and
+  keeps deployment settings such as `PM2_HOME` and `TZ`, so the caller keeps its own PM2 ID, name
+  and PID.
+- **False no-response reminders on AGY (#2081, #2086).** Completed AGY transcript steps with
+  text, thinking or tool calls count as responses, so a text-only reply no longer triggers a
+  no-response nudge, and a later reply clears the Dashboard's no-response marker. Transcript
+  writes do not move the activity or quiet-turn clocks.
+- **Codex permission opt-out ignored at launch (#2092, #2093).** Native Codex launches added
+  `--dangerously-bypass-approvals-and-sandbox` even with `CODEX_BYPASS_PERMISSIONS=false`. They
+  now omit it for an explicit lowercase `false`; unset, blank and other values keep the
+  unattended default.
+
+### Internal
+- Docs: new [Codex runtime guide](docs/runtime/codex.md), linked from both READMEs (#2090, #2093).
+- Tests: a Linux integration test drives a private PM2 daemon through the ecosystem restart path
+  in the default suite (#2058).
+
 ## [1.1.2] - 2026-12-16
 
 Patch release on top of 1.1.1. Dreaming can now update all four identity sections, with owner
