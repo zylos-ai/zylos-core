@@ -255,6 +255,8 @@ export function createRouter(dependencies, configuration = {}) {
     if (state.mode === 'single' && !state.keyPresent) {
       if (!legacyTask) legacyTask = track(Promise.resolve().then(() => deps.advanceLegacy(state.legacy))
         .catch(error => diagnostic('legacy_error', { reason: error.message })).finally(() => { legacyTask = null; }));
+      const origin = lane('origin');
+      if (!origin.working) track(origin.kick());
       return;
     }
     context.deliveryBackoff.refreshHealth();

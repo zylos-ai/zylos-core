@@ -54,7 +54,7 @@ test('stop and claim serialize across connections in either order, with a persis
   assert.equal(store.claimConversation(claimed.id), true);
   const stalePick = add(store);
   assert.equal(store.getNextPending().id, stalePick.id);
-  assert.deepEqual(stop(stopper).cancel.cancelled, [{ id: stalePick.id, channel: 'a', endpoint: 'endpoint' }]);
+  assert.deepEqual(stop(stopper).cancel.cancelled, [{ id: stalePick.id, channel: 'a', endpoint: 'endpoint', type: 'external' }]);
   assert.equal(status(db, claimed.id), 'running');
   assert.equal(store.claimConversation(stalePick.id), false);
   // Simulate a stale writer so the pick/claim predicates are independently exercised.
@@ -153,29 +153,19 @@ test('the router honors a stored legacy notice on the first successful delivery 
   assert.equal(store.getQueueCancellationNotice('origin', next.id), null);
 });
 
-test('cancellation receipts count external input per channel and address and reply to the newest message', async () => {
-  const { sendQueueCancellationReceipts } = await import('../c4-status-notice.js');
-  const { messageForStatus } = await import('../status-notice-templates.js');
-  const sent = [];
-  const send = async (target, route) => sent.push([target, route.count, route.requestId]);
-  const input = [
-    { id: 1, channel: 'openmax', endpoint: 'topic|type:group-topic|msg:old|req:1' },
-    { id: 3, channel: 'telegram', endpoint: 'topic|parent:12' },
-    { id: 4, channel: 'internal', endpoint: 'other' },
-    { id: 6, channel: 'openmax', endpoint: 'topic|msg:new|type:group-topic|parent:2' },
-    { id: 7, channel: 'control', endpoint: 'topic' },
-  ];
-  await sendQueueCancellationReceipts(input, 'request', send);
-  assert.deepEqual(sent, [
-    [{ id: 6, channel: 'openmax', endpoint_id: input[3].endpoint }, 2, 'request'],
-    [{ id: 3, channel: 'telegram', endpoint_id: input[1].endpoint }, 1, 'request'],
+test('cancellation lists external, internal, and system inputs with their source type', t => {
+  const { store } = fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: 'single' } }) });
+  const external = add(store, 'a');
+  add(store, 'b');
+  const { inRow: internal } = store.insertInternalMessage('b', 'a', 'internal');
+  const system = store.insertConversation('in', 'system', 'origin', 'scheduled');
+  const cancelled = stop(store, 'origin').cancel.cancelled;
+  assert.deepEqual(cancelled.filter(row => [external.id, internal.id, system.id].includes(row.id)), [
+    { id: external.id, channel: 'a', endpoint: 'endpoint', type: 'external' },
+    { id: internal.id, channel: 'internal', endpoint: 'b', type: 'internal' },
+    { id: system.id, channel: 'system', endpoint: 'origin', type: 'system' },
   ]);
-  sent.length = 0;
-  await sendQueueCancellationReceipts(input.filter(row => row.channel === 'internal'), 'internal', send);
-  assert.deepEqual(sent, []);
-  const route = { context: 'queue_cancelled', count: 2 };
-  assert.equal(messageForStatus(route, {}, 'zh'), '已停止：这里有 2 条消息未处理。');
-  assert.equal(messageForStatus(route, {}, 'en'), 'Stopped. 2 messages here were left unprocessed.');
+  assert.deepEqual(stop(store, 'origin').cancel.cancelled, cancelled);
 });
 
 test('failure to enqueue the stop notice rolls back Escape, cancellation, and its receipt', t => {
@@ -185,7 +175,7 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
     expectedRunId: 'observed', expectedSessionId: 'session',
     tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' },
   };
-  const options = { requestId: 'atomic', notice: 'Continue', targetBinding };
+  const options = { requestId: 'atomic', notice: 'Continue', sendNotice: true, targetBinding };
   db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON control_queue
     WHEN NEW.content='Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
   assert.throws(() => store.cancelQueued('a', options), /test rejects notice/);
@@ -199,4 +189,40 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
   assert.equal(status(db, inbound.id), 'cancelled');
   stop(store, 'a', 'second-stop');
   assert.equal(db.prepare("SELECT status FROM control_queue WHERE content='Continue'").pluck().get(), 'pending');
+});
+
+test('Escape dedup ignores undelivered terminal rows and controls bound to another run', t => {
+  let now = 10000;
+  const { db, store } = fixture(t, { now: () => now });
+  const bindingFor = expectedRunId => ({ expectedRunId,
+    tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } });
+  const enqueue = runId => store.queueBoundInterrupt('origin', { targetBinding: bindingFor(runId), deduplicate: true });
+  let prior = enqueue('current');
+  for (const status of ['timeout', 'failed', 'superseded']) {
+    db.prepare('UPDATE control_queue SET status=? WHERE id=?').run(status, prior.id);
+    const next = enqueue('current');
+    assert.notEqual(next.id, prior.id, status);
+    prior = next;
+  }
+  assert.equal(enqueue('current').id, prior.id);
+  assert.notEqual(enqueue('replacement').id, prior.id);
+  now += 6000;
+  assert.equal(enqueue('current').id, prior.id, 'a still-pending matching Escape is reused');
+});
+
+test('a later stop supersedes an undelivered stop notice and the replacement expires', t => {
+  let now = 10000;
+  const { db, store } = fixture(t, { now: () => now });
+  const enqueue = expectedRunId => store.queueBoundInterrupt('origin', {
+    targetBinding: { expectedRunId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } },
+    notice: 'Stop notice', deduplicate: true,
+  });
+  enqueue('old');
+  enqueue('new');
+  const notes = db.prepare("SELECT status,ack_deadline_at FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
+  assert.deepEqual(notes.map(row => row.status), ['superseded', 'pending']);
+  assert.equal(notes[1].ack_deadline_at, 1810);
+  db.prepare("UPDATE control_queue SET status='done' WHERE content='[KEYSTROKE]Escape'").run();
+  now = 1811000;
+  assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['origin'] }), null);
 });

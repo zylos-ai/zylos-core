@@ -97,6 +97,14 @@ export function createLane(context, group) {
     return result?.delivered === true;
   }
   async function step() {
+    if (state.mode === 'single' && !state.keyPresent) {
+      // During migration, only stop controls for an already-running Origin can go out.
+      const row = deps.db.getNextPendingControl(Math.floor(now() / 1000), { ...filter, stopOnly: true });
+      if (!row) return;
+      const live = await deps.readLiveIdentity(group);
+      if (live?.present && live.ready && live.runId) await sendControl(row, live);
+      return;
+    }
     const activation = state.activations.get(group);
     if (activation) {
       await context.activation.advance(group);

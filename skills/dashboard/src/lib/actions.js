@@ -66,7 +66,7 @@ export async function handleAction(action, body, config, { timezone } = {}) {
 
   // Timezone restarts act only on the explicitly confirmed remaining services;
   // immediate partial-failure retries must reach fresh discovery.
-  if (action !== 'restart-timezone-services' && isDuplicate(action, body)) {
+  if (action !== 'restart-timezone-services' && action !== 'interrupt' && isDuplicate(action, body)) {
     log(reqId, `<= deduped (same payload within ${DEDUP_WINDOW_MS}ms)`);
     return { ok: false, error: 'duplicate_request', message: 'Identical request received within dedup window; ignored.', messageKey: 'result.duplicate_request' };
   }

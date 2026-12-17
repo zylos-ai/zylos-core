@@ -404,3 +404,24 @@ test('the stop notice waits for idle and pastes as text on the replacement run',
   assert.equal(f.calls.some(([kind, args]) => kind === 'keys' && args.keys.includes('Escape')), false);
   assert.equal(row.status, 'done');
 });
+
+for (const notice of ['!stop the task', '#stop the task']) {
+  test(`a stop notice beginning with ${notice[0]} is prefixed before paste`, async t => {
+    const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+    const f = setup(t);
+    const row = f.control(notice, { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+    assert.equal((await f.create().deliverControl(row)).delivered, true);
+    assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text),
+      [`[System note] ${notice}`]);
+  });
+}
+
+test('an already bracket-prefixed 500-character notice is pasted unchanged', async t => {
+  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+  const f = setup(t);
+  const notice = '[系统提示] ' + '文'.repeat(493);
+  assert.equal([...notice].length, 500);
+  const row = f.control(notice, { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+  assert.equal((await f.create().deliverControl(row)).delivered, true);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text), [notice]);
+});

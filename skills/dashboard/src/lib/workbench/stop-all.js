@@ -21,9 +21,9 @@ export function validateInterruptBody(body, { sandbox = false } = {}) {
     }
   }
   if (stop && (typeof body.requestId !== 'string' || !uuid.test(body.requestId))) throw invalid('requestId must be a UUID');
-  if ((sandbox && !stop || Object.hasOwn(body, 'runId') && stop) &&
+  if (Object.hasOwn(body, 'runId') &&
       (typeof body.runId !== 'string' || !body.runId.trim())) throw invalid('Invalid run target');
-  if ((sandbox && Object.hasOwn(body, 'sessionId') || stop && body.sessionId != null) &&
+  if (Object.hasOwn(body, 'sessionId') && (sandbox || body.sessionId !== null) &&
       (typeof body.sessionId !== 'string' || !body.sessionId.trim())) throw invalid('Invalid session target');
 }
 
@@ -57,70 +57,61 @@ export function loadQueueCancellationStore(zylosDir) {
   return import(pathToFileURL(path.join(zylosDir, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-db.js')).href);
 }
 
-async function sendReceipts(zylosDir, cancelled, requestId) {
-  const module = path.join(zylosDir, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-status-notice.js');
-  const { sendQueueCancellationReceipts } = await import(pathToFileURL(module).href);
-  await sendQueueCancellationReceipts(cancelled, requestId);
-}
-
-async function prepareEscape(store, targetGroup, body) {
-  if (!body.runId) return { interrupt: { status: 'skipped', reason: 'no_target', controlId: null } };
-  try {
-    const targetBinding = await store.buildTargetBinding({
-      sessionGroup: targetGroup, expectedRunId: body.runId, expectedSessionId: body.sessionId,
-    });
-    return { targetBinding };
-  } catch (error) {
-    return { interrupt: {
-      status: 'rejected', reason: error.code ?? 'RESULT_UNKNOWN', controlId: null,
-      currentRunId: error.runId ?? null,
-    } };
-  }
-}
-
-export async function prepareCurrentInterrupt(store, targetGroup, body) {
+async function prepareCurrentInterrupt(store, targetGroup, body) {
   try {
     const current = await store.observeCurrentInterruptTarget(targetGroup);
     return { targetBinding: current.targetBinding, deduplicate: true, sendNotice: current.busy,
       runId: current.runId, sessionId: current.sessionId };
   } catch (error) {
-    if (error.code === 'TARGET_NOT_RUNNING' && !body.runId) {
+    if (error.code === 'TARGET_NOT_RUNNING' && body.cancelQueued && !body.runId) {
       return { interrupt: { status: 'skipped', reason: 'no_target', controlId: null } };
     }
-    return { interrupt: { status: 'rejected', reason: error.code ?? 'RESULT_UNKNOWN',
+    return { rejectionMessage: error.message || 'Could not observe the current session',
+      interrupt: { status: 'rejected', reason: error.code ?? 'RESULT_UNKNOWN',
       controlId: null, currentRunId: error.runId ?? null } };
   }
 }
 
-function stopResponse(group, saved) {
-  const { escapeData, ...result } = saved;
-  if (!escapeData) return { ...result, ok: true };
-  const first = { ok: true, data: escapeData, controlId: escapeData.id, control: 'escape',
-    submission: 'submitted', rejectionCode: null, currentRunId: null };
-  if (group === 'origin') first.targetChanged = false;
-  const { ok, ...fields } = first;
-  return { ...fields, steps: [first], ...result, ok,
-    ...(group === 'origin' ? { messageKey: 'result.interrupt_submitted', messageParams: { code: 'unknown' } } : {}) };
+function interruptResponse(group, saved) {
+  const { escapeData, rejectionMessage, interrupt, ...fieldsSaved } = saved;
+  const result = fieldsSaved.cancel ? { ...fieldsSaved, interrupt } : fieldsSaved;
+  if (interrupt?.status === 'skipped' || (!escapeData && !rejectionMessage)) {
+    return { ...result, ok: Boolean(result.cancel) };
+  }
+  const rejection = escapeData ? null : interrupt;
+  const first = { ok: !rejection, ...(escapeData ? { data: escapeData } : {
+    error: { code: rejection.reason, message: rejectionMessage },
+  }), controlId: escapeData?.id ?? null, control: 'escape',
+    submission: rejection ? 'rejected' : 'submitted', rejectionCode: rejection?.reason ?? null,
+    currentRunId: rejection?.currentRunId ?? null };
+  if (group === 'origin') first.targetChanged = Boolean(rejection && rejection.reason.startsWith('TARGET_'));
+  const { ok, error, ...fields } = first;
+  return { ...fields, steps: [first], ...result, ok: ok || Boolean(result.cancel),
+    ...(!result.cancel && error ? { error } : {}),
+    ...(group === 'origin' ? { messageKey: ok ? 'result.interrupt_submitted' : 'result.control_rejected',
+      messageParams: { code: first.rejectionCode ?? 'unknown' } } : {}) };
 }
 
-export async function stopAll(store, group, body, { targetGroup, onInterrupt, now, zylosDir,
-  prepareInterrupt = prepareEscape,
-  sendCancellationReceipts = (cancelled, requestId) => sendReceipts(zylosDir, cancelled, requestId) }) {
-  const requestId = body.requestId.toLowerCase();
-  const previous = store.getQueueCancellationReplay(group, requestId);
-  if (previous) return stopResponse(group, previous);
-
-  const { runId = body.runId, sessionId = body.sessionId ?? null, ...escape } = await prepareInterrupt(store, targetGroup, body);
-  const saved = store.cancelQueued(group, { requestId, notice: body.notice ?? defaultStopNotice(now()), ...escape });
-  if (!saved.cancel.replayed) {
-    if (group !== 'origin' && saved.interrupt.status === 'queued') {
-      try { onInterrupt({ sessionGroup: group, runId, sessionId,
-        controlId: saved.interrupt.controlId, at: now() }); } catch { /* Recording cannot change the result. */ }
-    }
-    if (saved.cancel.count > 0) {
-      void Promise.resolve().then(() => sendCancellationReceipts(saved.cancel.cancelled, requestId))
-        .catch(error => console.error('Could not send queue cancellation receipts:', error.message));
-    }
+export async function interruptSession(store, group, body, { targetGroup, onInterrupt = () => {}, now = Date.now }) {
+  const requestId = body.cancelQueued ? body.requestId.toLowerCase() : null;
+  if (requestId) {
+    const previous = store.getQueueCancellationReplay(group, requestId);
+    if (previous) return interruptResponse(group, previous);
   }
-  return stopResponse(group, saved);
+  const { runId, sessionId, ...escape } = await prepareCurrentInterrupt(store, targetGroup, body);
+  const notice = body.notice ?? defaultStopNotice(now());
+  let saved;
+  if (requestId) {
+    saved = store.cancelQueued(group, { requestId, notice, ...escape });
+  } else if (escape.targetBinding) {
+    const escapeData = store.queueBoundInterrupt(group, { ...escape, notice: escape.sendNotice ? notice : undefined });
+    saved = { escapeData, interrupt: { status: 'queued', reason: null, controlId: escapeData.id } };
+  } else {
+    saved = escape;
+  }
+  if (!saved.cancel?.replayed && saved.interrupt.status === 'queued') {
+    try { onInterrupt({ sessionGroup: group, runId, sessionId,
+      controlId: saved.interrupt.controlId, at: now() }); } catch { /* Recording cannot change the result. */ }
+  }
+  return interruptResponse(group, saved);
 }

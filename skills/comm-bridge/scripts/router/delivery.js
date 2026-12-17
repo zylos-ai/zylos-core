@@ -22,6 +22,7 @@ const { findRuntime } = await loadCoreModule('runtime/index.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 
 const failure = adapterError;
+const STOP_NOTICE_PREFIX = '[System note] ';
 const offline = state => state === 'offline' || state === 'stopped';
 export function getDeliveryDelay(bytes) {
   return Math.min(DELIVERY_DELAY_BASE + Math.floor(bytes / 1024) * DELIVERY_DELAY_PER_KB, DELIVERY_DELAY_MAX);
@@ -334,7 +335,9 @@ export function createDelivery(deps, configuration = {}) {
             : gateCode === 'runtime_unavailable' ? `runtime_${publicHealth}` : gateCode;
         } else {
           finishWait(row, type, 'resumed', { ...fields });
-          const content = standaloneStopNotice && row.content.startsWith('/') ? `[System note] ${row.content}` : row.content || '';
+          const rawContent = row.content || '';
+          const content = standaloneStopNotice && !rawContent.startsWith('[')
+            ? STOP_NOTICE_PREFIX + rawContent : rawContent;
           if (bypass && shouldAutoAckHeartbeat({ item, agentState: { state: state.state, healthy: !offline(state.state) }, procState: state.proc,
             confirmedActive: state.active_tools > 0 && Number.isFinite(state.last_api_activity) && now() / 1000 - state.last_api_activity < 60 })) {
             result = 'ack';

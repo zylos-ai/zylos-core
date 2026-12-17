@@ -6,7 +6,7 @@ import path from 'node:path';
 import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
 import { handleCoreAction as defaultHandleCoreAction } from '../core-actions.js';
 import { parseSessionGroup } from '../../../../comm-bridge/scripts/c4-session-group.js';
-import { loadQueueCancellationStore, stopAll, validateInterruptBody } from './stop-all.js';
+import { interruptSession, loadQueueCancellationStore, validateInterruptBody } from './stop-all.js';
 
 function parse(text) {
   try {
@@ -32,7 +32,7 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
   loadCoreModule = defaultLoadCoreModule, handleCoreAction = defaultHandleCoreAction,
   execute = promisify(execFile), env = process.env, now = Date.now,
   sleep = setTimeout, uuid = crypto.randomUUID, onInterrupt = () => {},
-  loadCancellationStore = loadQueueCancellationStore, sendCancellationReceipts } = {}) {
+  loadCancellationStore = loadQueueCancellationStore } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
   async function control(content, target) {
@@ -92,18 +92,9 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
     }
     if (typeof body.runId !== 'string' || !body.runId) throw invalid('TARGET_REQUIRED', 'Refresh and confirm the current group run');
     const target = { sessionGroup: key, runId: body.runId, sessionId: body.sessionId ?? null };
-    if (action !== 'restart') {
-      if (action === 'chop-chop') {
-        const { nudgeSession } = await loadCoreModule('session-nudge.js');
-        return nudgeSession({ enqueue: content => control(content, target), delay: sleep });
-      }
-      const first = { ...await control('[KEYSTROKE]Escape', target), control: 'escape' };
-      if (action === 'interrupt' && first.ok) {
-        // The runtime leaves no trace of an interrupt; the record (with its control id) lets the conversation page show
-        // the round as stopped once C4 has delivered the Escape. An Escape that never arrives leaves the round running.
-        try { onInterrupt({ ...target, controlId: first.controlId, at: now() }); } catch { /* Recording never changes the result. */ }
-      }
-      return { ...first, steps: [first] };
+    if (action === 'chop-chop') {
+      const { nudgeSession } = await loadCoreModule('session-nudge.js');
+      return nudgeSession({ enqueue: content => control(content, target), delay: sleep });
     }
     const { submit, lookupRestartRequest } = await loadCoreModule('am-sock-client.js');
     const requestId = uuid(), deadlineAt = now() + 10000;
@@ -130,7 +121,6 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       return groupAction(key, action, body);
     }
     validateInterruptBody(body);
-    if (!body.cancelQueued) return groupAction(key, action, body);
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
     const { readSessionMode } = await loadCoreModule('config.js');
     const { mode, keyPresent } = readSessionMode();
@@ -140,9 +130,9 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
     }
     const store = await loadCancellationStore(zylosDir);
     try {
-      return await stopAll(store, key, body, {
+      return await interruptSession(store, key, body, {
         targetGroup: key === 'origin' && !keyPresent ? null : key,
-        onInterrupt, now, zylosDir, sendCancellationReceipts,
+        onInterrupt, now,
       });
     }
     catch (error) {

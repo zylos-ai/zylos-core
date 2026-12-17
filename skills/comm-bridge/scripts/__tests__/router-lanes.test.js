@@ -43,7 +43,7 @@ test('stop notice comes after Escape and before other queued input', async t => 
   const live = f.put('a');
   f.add('a');
   const normal = f.db.insertControl('older control', { sessionGroup: 'a', priority: 0, appendAckSuffix: false });
-  const stopped = f.db.cancelQueued('a', { requestId: 'stop', notice: 'Stop your earlier work',
+  const stopped = f.db.cancelQueued('a', { requestId: 'stop', notice: 'Stop your earlier work', sendNotice: true,
     targetBinding: { expectedRunId: live.runId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } } });
   const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop your earlier work');
   const fresh = f.add('a');
@@ -65,7 +65,7 @@ test('a pending stop notice cannot wake Origin and survives replacement activati
   f.put('origin');
   f.add('a');
   const targetBinding = { expectedRunId: 'old-run', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
-  const stop = group => f.db.cancelQueued(group, { requestId: group, notice: 'Stop notice', targetBinding });
+  const stop = group => f.db.cancelQueued(group, { requestId: group, notice: 'Stop notice', sendNotice: true, targetBinding });
   stop('origin');
   const { interrupt } = stop('a');
   f.sqlite.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(interrupt.controlId);
@@ -85,4 +85,18 @@ test('a pending stop notice cannot wake Origin and survives replacement activati
   await f.rounds(7);
   assert.ok(sent.some(([content, runId]) => content === 'Stop notice' && runId === f.scene.get('a').runId && runId !== 'old-run'));
   assert.equal(f.row(fresh.id).status, 'delivered');
+});
+
+test('Origin without a mode key dispatches the stop pair only to a live session', async t => {
+  const f = routerFixture(t, { mode: 'single', keyPresent: false });
+  const binding = { expectedRunId: 'run-origin', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const escape = f.db.queueBoundInterrupt('origin', { targetBinding: binding, notice: 'Stop notice', deduplicate: true });
+  const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop notice');
+  const router = f.create();
+  await router.initialize();
+  await f.rounds(3);
+  assert.equal(f.calls.some(([kind]) => kind === 'launch' || kind === 'control'), false);
+  f.put('origin');
+  await f.rounds(4);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'control'), [['control', escape.id], ['control', note.id]]);
 });
