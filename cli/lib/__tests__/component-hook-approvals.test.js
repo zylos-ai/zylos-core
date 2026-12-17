@@ -13,6 +13,7 @@ import { previewComponentProfile } from '../sandbox/profile.js';
 import { runComponentSandbox } from '../sandbox/runner.js';
 import { buildChain, componentShardHook, legacyComponentHook, loadComponentShardDeclarations, removeLegacyComponentShards } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
+import { runSessionStartShard } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
 import { runApprovedScript, runBeforeSendHook } from '../../../skills/comm-bridge/scripts/c4-channel-hooks.js';
 import { runHookProcess } from '../../../skills/comm-bridge/scripts/c4-hook-process.js';
 
@@ -299,6 +300,27 @@ function packagedDeclaration(f, name = 'template') {
 const hook = { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 1000 };
 const shard = { name: 'template', order: 10, entry: 'hook.mjs' };
 const started = async () => ({ exitCode: 0, stdout: '{"version":1,"text":"Context"}' });
+
+test('the orchestrator reports an approved component shard subprocess timeout', async t => {
+  const f = fixture(t, { session_start_shards: [shard] });
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), 'setInterval(() => {}, 1000);');
+  const declaration = packagedDeclaration(f);
+  approveComponentHook(f.root, declaration, describeComponentHook(declaration).digest, 'all');
+  const output = path.join(f.root, 'stdout.txt');
+  const fd = fs.openSync(output, 'w');
+  try {
+    await runSessionStartShard(shard.name, { source: 'startup' }, {
+      stdout: { fd }, zylosDir: f.root, tmpdir: f.root, emitBudgetMs: 1500,
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const timingLog = path.join(process.env.ZYLOS_DIR, 'activity-monitor', 'hook-timing.log');
+  assert.match(fs.readFileSync(timingLog, 'utf8'),
+    /session-start-orchestrator:shard-template:\[startup\]:status=timeout:.*error=Component_hook_timed_out/);
+  assert.match(fs.readFileSync(output, 'utf8'), /session-start shard "template" timed out: Component hook timed out/);
+});
 
 test('host hooks work without approvals and use the default scope for their declaration type', async t => {
   for (const enabled of [undefined, false]) {
