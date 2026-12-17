@@ -1072,9 +1072,9 @@ test('configured upstream proxy receives no connections for denied targets on ei
   }
 });
 
-test('owner-enabled proxy resolution sends allowed names to the upstream proxy without local DNS', { timeout: 5000 }, async t => {
+test('owner-enabled proxy resolution sends listed names, but not names allowed only by *, to the upstream proxy', { timeout: 5000 }, async t => {
   const { root, sockets, profile, save, record, running, admin } = await runFixture(t);
-  await save({ ...profile, network: { allowDomains: ['*'], proxyResolve: true } });
+  await save({ ...profile, network: { allowDomains: ['*', 'api.example.org', '*.example.net'], proxyResolve: true } });
   // A CONNECT proxy that records each authority and answers with an echo (port 443) or an HTTP origin (port 80).
   const seen = [];
   const tunnels = new Set();
@@ -1120,15 +1120,34 @@ test('owner-enabled proxy resolution sends allowed names to the upstream proxy w
     assert.match(String((await once(socket, 'data', { signal: t.signal }))[0]), /200 Connection Established/);
     socket.write('hello');
     assert.equal(String((await once(socket, 'data', { signal: t.signal }))[0]), 'hello');
-    assert.deepEqual(seen, ['api.example.org:80', 'api.example.org:443']);
+    const tunnel = createConnection(egress);
+    tunnel.setEncoding('utf8');
+    await once(tunnel, 'connect', { signal: t.signal });
+    tunnel.write('CONNECT cdn.example.net:443 HTTP/1.1\r\nHost: cdn.example.net:443\r\n\r\n');
+    assert.match((await once(tunnel, 'data', { signal: t.signal }))[0], /200 Connection Established/);
+    tunnel.destroy();
+    assert.deepEqual(seen, ['api.example.org:80', 'api.example.org:443', 'cdn.example.net:443']);
     assert.equal(resolve.mock.callCount(), 0);
 
-    // Turning the option off closes tunnels the proxy resolved, and new names go through the host resolver again.
-    assert.equal((await updateSandboxProfile(root, 'test', { network: { allowDomains: ['*'] } })).status, 200);
+    // A name allowed only by "*" is still resolved on the host (poisoned here, so it fails) and never reaches the proxy.
+    assert.equal(await connectEgress(sockets, 'other.test'), 502);
+    assert.equal((await unixHttp(egress, 'http://other.test/')).status, 502);
+    assert.equal(resolve.mock.callCount(), 2);
+    assert.equal(seen.length, 3);
+
+    // Removing the listed entry closes its proxy tunnel even with the option still on, as "*" alone no longer
+    // qualifies; the name then goes through the host resolver.
+    assert.equal((await updateSandboxProfile(root, 'test',
+      { network: { allowDomains: ['*', '*.example.net'], proxyResolve: true } })).status, 200);
     await closed;
     assert.equal(await connectEgress(sockets, 'api.example.org'), 502);
-    assert.equal(resolve.mock.callCount(), 1);
-    assert.equal(seen.length, 2);
+    assert.equal(resolve.mock.callCount(), 3);
+
+    // Turning the option off sends listed names through the host resolver again.
+    assert.equal((await updateSandboxProfile(root, 'test', { network: { allowDomains: ['*', '*.example.net'] } })).status, 200);
+    assert.equal(await connectEgress(sockets, 'cdn.example.net'), 502);
+    assert.equal(resolve.mock.callCount(), 4);
+    assert.equal(seen.length, 3);
   } finally {
     socket?.destroy();
     await gateway.close();

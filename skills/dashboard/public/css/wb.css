@@ -2392,8 +2392,8 @@ main:has(> #tab-components.active) { padding: 0; }
 .cs-sbx-inline { margin: 4px 0 0; }
 .cs-sbx-inline[hidden] { display: none; }
 .cs-sbx-note { margin: 4px 0 0; color: var(--text-muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
-.cs-sbx-auto .cs-sbx-risk { color: var(--c-danger-ink); }
-.cs-sbx-auto p { margin: 2px 0 0; }
+.cs-sbx-auto .cs-sbx-risk, .cs-sbx-proxy .cs-sbx-risk { color: var(--c-danger-ink); }
+.cs-sbx-auto p, .cs-sbx-proxy p { margin: 2px 0 0; }
 .cs-sbx-tier { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--wb-line); }
 .cs-sbx-tier:first-of-type { border-top: 0; padding-top: 0; }
 .cs-sbx-tier-h { margin-bottom: 4px; color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-strong); letter-spacing: .04em; }

@@ -286,7 +286,7 @@ test('assigning a component grants all public domains only when selected', async
   }
 });
 
-test('the proxy resolution switch is written only while on and needs a second confirmation with *', async () => {
+test('the proxy resolution switch is written only while on and states its risk without a dialog', async () => {
   const sandboxed = network => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true, network },
     hostDefaults: null, isolation: { state: 'sandboxed', lastError: null, run: null } });
   const saved = body => ({ ok: true, status: 200, body: { ok: true, profile: body, changes: { channel: ['network'], boundary: [] },
@@ -319,26 +319,13 @@ test('the proxy resolution switch is written only while on and needs a second co
   await tick();
   assert.deepEqual(explicit.puts[1].body.network, { allowDomains: ['api.telegram.org'] });
 
-  // "*": turning it on asks first; closing the dialog leaves it off.
-  const wildcard = await open({ allowDomains: ['*'] }, { allowDialogs: true });
+  // "*" never qualifies a name for the proxy, so turning the switch on next to it needs no extra dialog.
+  const wildcard = await open({ allowDomains: ['*', 'api.telegram.org'] }, { allowDialogs: true });
   await wildcard.flip(true);
-  assert.equal(wildcard.dialogs.length, 1);
-  assert.match(wildcard.dialogs[0].content.textContent, /wb\.cs\.sbx\.sensitive\.proxyWildcard/);
-  wildcard.dialogs[0].close();
-  await tick();
-  assert.equal(wildcard.checkbox(wildcard.row()).checked, false);
-  assert.equal(wildcard.save().disabled, true);
-  await wildcard.flip(true);
-  const { content, ok } = wildcard.dialogs[1];
-  const ack = wildcard.checkbox(content);
-  ack.checked = true;
-  ack.dispatch('change');
-  ok.dispatch('click');
-  await tick();
-  assert.equal(wildcard.checkbox(wildcard.row()).checked, true);
+  assert.equal(wildcard.dialogs.length, 0);
   wildcard.save().dispatch('click');
   await tick();
-  assert.deepEqual(wildcard.puts[0].body.network, { allowDomains: ['*'], proxyResolve: true });
+  assert.deepEqual(wildcard.puts[0].body.network, { allowDomains: ['*', 'api.telegram.org'], proxyResolve: true });
 });
 
 test('the host setting request explains which actions the component can take', async () => {

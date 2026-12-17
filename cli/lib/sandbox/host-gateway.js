@@ -142,7 +142,7 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        !allows(state.profile, grant) || (run.operations.get(socket)?.proxied && !proxyResolves(state.profile))) {
+        !allows(state.profile, grant) || (run.operations.get(socket)?.proxied && !proxyResolves(state.profile, grant.key))) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
     if (state.version !== version) {
@@ -178,8 +178,8 @@ export async function startSandboxGateway({
       }
       const version = await admitOperation(run, socket, grant, rejection);
       const check = () => assertCurrent(run, socket, grant, version);
-      if (proxy && !isIP(domain) && proxyResolves(check().profile)) {
-        // The owner chose to let the upstream proxy resolve this component's names; see proxyResolves.
+      if (proxy && !isIP(domain) && proxyResolves(check().profile, domain)) {
+        // The owner chose to let the upstream proxy resolve this listed name; see proxyResolves.
         run.operations.get(socket).proxied = true;
         signal.throwIfAborted();
         upstream = await dialProxy(domain, port, { proxy, signal });
@@ -460,7 +460,7 @@ export async function startSandboxGateway({
     for (const run of runs.values()) {
       if (run.staging || run.component !== component) continue;
       for (const [socket, { grant, dependencies, streaming, proxied }] of run.operations) {
-        if (!allows(profile, grant) || (proxied && !proxyResolves(profile)) ||
+        if (!allows(profile, grant) || (proxied && !proxyResolves(profile, grant.key)) ||
             (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
