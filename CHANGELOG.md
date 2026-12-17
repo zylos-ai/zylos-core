@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-17
+
+Patch release on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
+in the current session, tells a busy agent once that its current task was stopped, and can cancel
+the messages still waiting in that conversation's queue (#2088).
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **C4 database migration 7 → 8.** C4 migrates `comm-bridge/c4.db` from schema v7 to v8. It adds
+  two tables, `queue_cancel_cutoffs` and `queue_cancel_requests`, and the column
+  `control_queue.escape_input_followed`. To return to 1.1.3 after migration, restore the
+  pre-upgrade C4 database together with the 1.1.3 installation. Dashboard 33 and scheduler 4 are
+  unchanged. npm dependencies are the same as 1.1.3.
+- **Interrupt without a run ID now succeeds.** `POST /api/groups/:id/actions/interrupt` (main and
+  sandbox paths, and Origin) no longer returns `TARGET_REQUIRED` when `runId` is omitted. Core
+  binds Escape to the session it currently observes. A stale `runId` no longer causes a rejection.
+  Callers that relied on the old rejection should check `interrupt.status` instead.
+
+### Added
+- **Stop and cancel queued messages (#2088, #2094).** `actions/interrupt` accepts
+  `cancelQueued:true` with a UUID `requestId` (results kept at least 24 hours for idempotent
+  retries) and an optional one-line `notice` of 1–500 characters (`400 INVALID_NOTICE` otherwise).
+  The response adds `cancel:{cutoffId,count,cancelled,replayed}` and
+  `interrupt:{status,reason,controlId}`. Each `cancelled` item carries `type`: `external`,
+  `internal` or `system`. Core does not notify the people whose messages were cancelled; the caller
+  decides. The same transaction expires pending failure-retry `Continue` controls in scope. In
+  single-session mode the Origin request covers every group.
+- **Stop notice.** When a turn is running, Core queues one standalone notice after Escape, bound
+  to the same run and runtime session, and drops it if either changes before delivery. Idle or
+  absent sessions get no notice and are never started. Caller text not starting with `[` gets a
+  `[System note] ` prefix at delivery.
+- Dashboard chat delivery state shows cancelled messages.
+
+### Changed
+- **Escape.** Every interrupt sends Escape to the current session. Repeated requests within 5
+  seconds reuse the same Escape until Core has pasted new input into that session.
+
+### Known limitations
+- Messages being delivered at the moment of the stop that are cancelled later are not listed in
+  `cancelled`.
+- Background agents or commands may still run after the main turn is idle; no notice is sent then.
+- Escape behaviour has not yet been verified against a live Codex session.
+
+### Internal
+- Docs: the `actions/interrupt` section of the Dashboard API reference describes stop, queue
+  cancellation, the notice and the cancelled list (#2094).
+
 ## [1.1.3] - 2026-12-17
 
 Patch release on top of 1.1.2. The Dashboard lists sandbox network errors next to denied
