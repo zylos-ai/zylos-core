@@ -95,7 +95,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
       run(c, `UPDATE control_queue SET status='superseded',updated_at=?
         WHERE session_group=? AND priority=? AND status='pending'`, current, group, STOP_NOTICE_PRIORITY);
-      insert(c, notice, { ...options, rawContent, targetBinding: binding, priority: STOP_NOTICE_PRIORITY, requireIdle: true });
+      insert(c, notice, { ...options, rawContent, targetBinding: binding, priority: STOP_NOTICE_PRIORITY });
     }
     return { id: escape.id, supersededCount: escape.superseded_count ?? 0,
       ...(escape.target_binding ? { targetBinding: JSON.parse(escape.target_binding) } : {}) };

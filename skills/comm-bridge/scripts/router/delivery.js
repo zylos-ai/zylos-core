@@ -23,6 +23,7 @@ const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 
 const failure = adapterError;
 const STOP_NOTICE_PREFIX = '[System note] ';
+const STOP_NOTICE_DELAY_MS = 1000;
 const offline = state => state === 'offline' || state === 'stopped';
 export function getDeliveryDelay(bytes) {
   return Math.min(DELIVERY_DELAY_BASE + Math.floor(bytes / 1024) * DELIVERY_DELAY_PER_KB, DELIVERY_DELAY_MAX);
@@ -169,6 +170,8 @@ export function createDelivery(deps, configuration = {}) {
     const group = single ? 'origin' : row.session_group;
     const binding=type==='control' && row.target_binding ? (typeof row.target_binding==='string'?JSON.parse(row.target_binding):row.target_binding) : null;
     const standaloneStopNotice = type === 'control' && row.priority === STOP_NOTICE_PRIORITY;
+    // Notices queued by beta.1 still carry require_idle.
+    const requiresIdle = row.require_idle === 1 && !standaloneStopNotice;
     const continuation=type==='control' && row.content==='Continue' && row.require_idle===1 && binding?.expectedRunId && binding?.expectedSessionId;
     const fields = { session_group: group, [type === 'control' ? 'control_id' : 'conversation_id']: row.id };
     const emit = (event, details = {}) => diagnostic(event, { ...fields, ...details });
@@ -264,29 +267,32 @@ export function createDelivery(deps, configuration = {}) {
       }
       return lastVerdict === 'disputed_empty';
     }
-    const idleWait = new AbortController();
-    async function waitForIdle(ms) {
+    const pacingWait = new AbortController();
+    async function waitForPacing(ms) {
       if (stopped || draining) return;
-      try { await sleep(ms, idleWait.signal); }
-      catch (error) { if (error.name !== 'AbortError' || !idleWait.signal.aborted) throw error; }
+      try { await sleep(ms, pacingWait.signal); }
+      catch (error) { if (error.name !== 'AbortError' || !pacingWait.signal.aborted) throw error; }
     }
     async function idleSettlement() {
       // Router stop already blocks the next message. Only this queue pacing
       // wait may be cancelled; paste, Enter and verification still drain.
       if (stopped || draining) return;
-      await waitForIdle(options.idleHoldMs);
+      await waitForPacing(options.idleHoldMs);
       const deadline = now() + options.idleWaitMs;
       for (;;) {
         if (stopped || draining) return;
         const current = await readState();
         if (current.state === 'idle' || offline(current.state) || now() >= deadline || stopped) return;
-        await waitForIdle(options.idlePollMs);
+        await waitForPacing(options.idlePollMs);
       }
     }
-    const controller = { cancel: () => { draining = true; idleWait.abort(); clearTimeout(timer); } };
+    const controller = { cancel: () => { draining = true; pacingWait.abort(); clearTimeout(timer); } };
     active.add(controller);
     try {
-      if (stopped) gateCode = 'delivery_stopped';
+      // The lane delivers Escape first. Give the runtime time to process the key
+      // before resolving the bound target and checking the input for the notice.
+      if (standaloneStopNotice) await waitForPacing(STOP_NOTICE_DELAY_MS);
+      if (stopped || draining) gateCode = 'delivery_stopped';
       else {
         connection = await open(options.tmux ?? {});
         target = await resolve({ sessionGroup: group, connection });
@@ -308,7 +314,7 @@ export function createDelivery(deps, configuration = {}) {
         const health = deps.readRuntimeHealth(target.runtime);
         const publicHealth = health.missing ? 'ok' : health.unreadable ? 'unavailable' : (health.publicHealth ?? health.health);
         const sessionHealthy = (state.health ?? 'ok') === 'ok';
-        const idleRequired = row.require_idle === 1 &&
+        const idleRequired = requiresIdle &&
           (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS));
         const deliveryBlocked = (!bypass && (offline(state.state) || !sessionHealthy || publicHealth !== 'ok')) || idleRequired;
         let verdict = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) ? 'empty' : await inputState();
@@ -368,8 +374,10 @@ export function createDelivery(deps, configuration = {}) {
             });
             pastedAt = now();
             // Record successful text input even while Enter verification is still pending.
-            try { deps.db.recordInputAfterEscape?.(group); }
-            catch (cause) { emit('escape_input_record_failed', { reason: cause.code ?? cause.message }); }
+            if (!standaloneStopNotice) {
+              try { deps.db.recordInputAfterEscape?.(group); }
+              catch (cause) { emit('escape_input_record_failed', { reason: cause.code ?? cause.message }); }
+            }
             try { Promise.resolve(deps.notifyDelivered({
               ...(type === 'conversation' ? { conversationId: row.id, channel: row.channel } : { controlId: row.id }),
               sessionGroup: group, runId: target.runId, runtime: target.runtime, pastedAt })).catch(() => {}); } catch {}
@@ -402,8 +410,8 @@ export function createDelivery(deps, configuration = {}) {
             schedulePeriodic();
             result = type === 'conversation' ? 'delivered' : !standaloneStopNotice && content.includes('---- ack via:') ? 'submitted' : 'ack';
             typed = type === 'control' && !content.startsWith('/');
-            if (row.require_idle === 1) await idleSettlement();
-            else if (notice) await waitForIdle(options.idleHoldMs);
+            if (requiresIdle) await idleSettlement();
+            else if (notice) await waitForPacing(options.idleHoldMs);
           }
         }
         }

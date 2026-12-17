@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GPT-6.3 Astra in Dashboard (#2108).** The Codex model picker offers reasoning
   effort from low through max, and usage estimates include standard and Fast prices.
 
+### Fixed
+- **Stop notice delivery (#2088).** Core attempts to send the notice about one second after Escape,
+  ahead of queued input, even if the session still reports busy. Core checks the original target
+  and input readiness. The notice leaves the five-second Escape deduplication window in effect
+  until Core pastes fresh input.
+
 ## [1.1.4-beta.1] - 2026-12-17
 
 First beta of 1.1.4, on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
