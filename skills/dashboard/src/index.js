@@ -110,7 +110,7 @@ import { sandboxPaths } from './lib/sandbox/files.js';
 import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
   sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
-import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
+import { readSandboxControlBody } from './lib/workbench/stop-all.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
@@ -1019,17 +1019,7 @@ function sandboxInternalHandlers() {
     groupControl: read(async ({ req, res, params, context }) => {
       const [encoded, action] = params;
       const key = await ownGroup(encoded, context.channel);
-      const invalid = () => Object.assign(new Error('Expected a runId and an optional sessionId'),
-        { code: 'INVALID_ARGUMENT', statusCode: 400 });
-      const body = await readJsonBody(req, SANDBOX_GROUP_CONTROL_LIMIT).catch(error => {
-        throw error.status === 400 ? invalid() : error;
-      });
-      if (!body || typeof body !== 'object' || Array.isArray(body) ||
-          Object.keys(body).some(field => field !== 'runId' && field !== 'sessionId') ||
-          typeof body.runId !== 'string' || !body.runId.trim() ||
-          (Object.hasOwn(body, 'sessionId') && (typeof body.sessionId !== 'string' || !body.sessionId.trim()))) {
-        throw invalid();
-      }
+      const body = await readSandboxControlBody(req, action);
       const result = await groupAction(key, action, body);
       sendCommandJson(res, 200, result);
       if (result.ok) scheduleFleetStateBroadcast();

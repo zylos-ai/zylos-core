@@ -187,7 +187,7 @@ export function createRouter(dependencies, configuration = {}) {
     return state.lanes.get(group);
   }
   function wake(group) {
-    if (!state.ready || state.inert || state.stopped || (state.mode === 'single' && !state.keyPresent)) return;
+    if (!state.ready || state.inert || state.stopped || (state.mode === 'single' && state.keyPresent === false)) return;
     wakeGroups.add(state.mode === 'single' ? 'origin' : group);
     wakeBatch ??= setImmediate(() => {
       wakeBatch = undefined;
@@ -252,9 +252,11 @@ export function createRouter(dependencies, configuration = {}) {
       if (counts.pending) { diagnostic('mode_mismatch', { count: counts.pending, mode: state.mode }); deps.alert?.('mode_mismatch', counts); }
       lastMismatch = now();
     }
-    if (state.mode === 'single' && !state.keyPresent) {
+    if (state.mode === 'single' && state.keyPresent === false) {
       if (!legacyTask) legacyTask = track(Promise.resolve().then(() => deps.advanceLegacy(state.legacy))
         .catch(error => diagnostic('legacy_error', { reason: error.message })).finally(() => { legacyTask = null; }));
+      const origin = lane('origin');
+      if (!origin.working) track(origin.kick());
       return;
     }
     context.deliveryBackoff.refreshHealth();

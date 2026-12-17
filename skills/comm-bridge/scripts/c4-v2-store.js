@@ -200,12 +200,19 @@ export function createStore(database, dependencies = {}) {
   const config = configFunctions(context);
   const progress = progressFunctions(context);
   const transitions = transitionFunctions(context);
-  Object.assign(api, deletionFunctions(context), deliveryFunctions(context), config.api, progress.api, controlFunctions({ ...context, baseline: config.baseline, applyStart: config.applyStart, queued }), transitions.api);
+  const { queueBoundInterruptInTransaction, ...controls } = controlFunctions({
+    ...context, baseline: config.baseline, applyStart: config.applyStart, queued,
+  });
+  Object.assign(api, deletionFunctions(context),
+    deliveryFunctions({ ...context, baseline: config.baseline, queueBoundInterruptInTransaction }),
+    config.api, progress.api, controls, transitions.api);
   api.prepareGroupStart = (sessionGroup, options) => read(c => {
     validateStartGroup(c, sessionGroup);
     return config.prepareStart(c, sessionGroup, options);
   });
-  api.buildTargetBinding = createTargetBindingBuilder({ ...context, baseline: config.baseline, resolveTarget: dependencies.resolveTarget });
+  const buildTargetBinding = createTargetBindingBuilder({ ...context, baseline: config.baseline, resolveTarget: dependencies.resolveTarget });
+  api.buildTargetBinding = options => buildTargetBinding(options);
+  api.observeCurrentInterruptTarget = sessionGroup => buildTargetBinding({ sessionGroup }, { current: true });
   function listGroups({ match, limit, activeSince, keyMatch, raw } = {}) {
     if (match !== undefined && typeof match !== 'string') throw dataError('INVALID_ARGS', 'match must be a string');
     if (keyMatch !== undefined && (typeof keyMatch !== 'string' || !keyMatch.trim())) throw dataError('INVALID_ARGS', 'keyMatch must be a nonempty string');

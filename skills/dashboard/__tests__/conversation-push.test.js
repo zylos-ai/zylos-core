@@ -10,6 +10,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { createConversationState } = await import('../public/js/wb/conversation-state.js');
+const { messageState, receiptState } = await import('../public/js/wb/chat-delivery-state.js');
 // Pure real controller/transport policy: fake clock and request adapters only.
 // Official runner owns HOME/ZYLOS_DIR/PM2_HOME/TMPDIR; DB/HTTP/PM2/tmux unused.
 const runnerRoot = path.dirname(process.env.HOME);
@@ -62,6 +63,23 @@ function fixture(t, override = () => undefined) {
     event(name, extra = {}, subscription = state.streamSubscription()) { state.streamEvent(name, { version: 1, ids: [], ...subscription, ...extra }, subscription); return flush(); }
   };
 }
+
+test('cancelled messages and receipts are terminal and status polling only fetches unfinished rows', async t => {
+  const cancelled = { id: 1, direction: 'in', content: 'cancelled', status: 'cancelled' };
+  const pending = { id: 2, direction: 'in', content: 'pending', status: 'pending' };
+  const f = fixture(t, u => u.pathname.endsWith('/messages') ? {
+    items: u.searchParams.get('direction') === 'before' ? [cancelled, pending] : [],
+    afterCursor: 'cursor', nextCursor: null,
+  } : undefined);
+  assert.equal(messageState(cancelled), 'cancelled');
+  assert.equal(receiptState({ stored: true, deliveryState: 'cancelled' }), 'cancelled');
+  await f.open();
+  await f.event('chat_ready');
+  await f.timer.advance(30000);
+  const polls = f.calls.filter(call => call.u.pathname.endsWith('/status'));
+  assert.ok(polls.length > 0);
+  assert.ok(polls.every(call => call.u.searchParams.get('ids') === '2'));
+});
 
 test('stream readiness immediately fetches truth and uses a thirty second fallback without trusting event state', async t => {
   const f = fixture(t); await f.open();

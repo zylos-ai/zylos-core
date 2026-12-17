@@ -185,7 +185,7 @@ function internalContent(row) {
 
 export function deliveryState(row) {
   if (row.direction === 'out') return row.status === 'delivered' ? 'stored' : 'pending_reconciliation';
-  if (['pending', 'running', 'delivered', 'switch_absorbed'].includes(row.status)) return row.status;
+  if (['pending', 'running', 'delivered', 'switch_absorbed', 'cancelled'].includes(row.status)) return row.status;
   if (row.status === 'failed') return ['auth_rejected', 'suppressed'].includes(row.delivery_action) ? row.delivery_action : 'failed';
   return 'pending_reconciliation';
 }

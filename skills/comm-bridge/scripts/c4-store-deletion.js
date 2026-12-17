@@ -164,7 +164,7 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
       const deleted = run(c, `DELETE FROM conversations WHERE session_group=? AND id<=? AND ${terminalMessage}`, sessionGroup, row.cutoff_id).changes;
       const retainedMessages = get(c, 'SELECT COUNT(*) AS n FROM conversations WHERE session_group=?', sessionGroup).n;
       if (retainedMessages === 0) {
-        for (const table of ['checkpoints','origin_sync_cursors','group_runtime_overrides','group_model_overrides','run_endings','slot_occupancy']) run(c, `DELETE FROM ${table} WHERE session_group=?`, sessionGroup);
+        for (const table of ['checkpoints','origin_sync_cursors','group_runtime_overrides','group_model_overrides','run_endings','slot_occupancy','queue_cancel_cutoffs']) run(c, `DELETE FROM ${table} WHERE session_group=?`, sessionGroup);
         // Bound controls are for the stopped executor; unbound pending controls
         // remain eligible for the newly created group.
         run(c, "UPDATE control_queue SET status='superseded',updated_at=? WHERE session_group=? AND status='pending' AND target_binding IS NOT NULL AND json_extract(target_binding,'$.expectedRunId')=?", seconds(), sessionGroup, fence.run_id);

@@ -19,7 +19,7 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
   }
   function frontier(c, group, start = coverage(c, group)) {
     const single = originSingle(c, group), f = scope(single ? '*' : group);
-    const gap = get(c, `SELECT MIN(id) AS n FROM conversations WHERE id>?${f.sql} AND direction='in' AND status NOT IN ('delivered','failed','switch_absorbed')`, start, ...f.args).n;
+    const gap = get(c, `SELECT MIN(id) AS n FROM conversations WHERE id>?${f.sql} AND direction='in' AND status NOT IN ('delivered','failed','switch_absorbed','cancelled')`, start, ...f.args).n;
     if (single) {
       const head = get(c, 'SELECT COALESCE(MAX(id),?) AS n FROM conversations WHERE id>? AND session_group=?', start, start, group).n;
       return gap === null ? head : Math.min(gap - 1, head);
@@ -32,7 +32,7 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
     const covered = coverage(c, group), f = scope(group);
     if (end < covered) throw dataError('CHECKPOINT_REGRESSION', 'Checkpoint would move coverage backwards');
     const gapScope = scope(originSingle(c, group) ? '*' : group);
-    if (get(c, `SELECT 1 FROM conversations WHERE id>? AND id<=?${gapScope.sql} AND direction='in' AND status NOT IN ('delivered','failed','switch_absorbed') LIMIT 1`, covered, end, ...gapScope.args)) throw dataError('CHECKPOINT_GAP', 'Checkpoint crosses unfinished input');
+    if (get(c, `SELECT 1 FROM conversations WHERE id>? AND id<=?${gapScope.sql} AND direction='in' AND status NOT IN ('delivered','failed','switch_absorbed','cancelled') LIMIT 1`, covered, end, ...gapScope.args)) throw dataError('CHECKPOINT_GAP', 'Checkpoint crosses unfinished input');
     const head = get(c, `SELECT COALESCE(MAX(id),0) AS n FROM conversations WHERE 1${f.sql}`, ...f.args).n;
     if (end > head) throw dataError('CHECKPOINT_BEYOND_HEAD', 'Checkpoint exceeds message head');
     if (noContent ? summary !== null && summary !== undefined : typeof summary !== 'string' || summary.length === 0) throw dataError('SUMMARY_INVALID', 'Summary and noContent do not agree');

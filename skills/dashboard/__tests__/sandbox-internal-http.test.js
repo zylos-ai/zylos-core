@@ -130,6 +130,14 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/workbench/group-actions.js', { namedExports: {
     createGroupActions: options => recordStarts(createGroupActions({
       ...options,
+      loadCancellationStore: async () => ({
+        observeCurrentInterruptTarget: sessionGroup => bindTarget({ sessionGroup }, { current: true }),
+        queueBoundInterrupt: (_group, { targetBinding }) => {
+          const parsed = JSON.parse(targetBinding);
+          controls.push({ content: '[KEYSTROKE]Escape', target: parsed });
+          return { id: controls.length, targetBinding: parsed };
+        },
+      }),
       loadCoreModule: async name => {
         if (name === 'config.js') return { ZYLOS_DIR: fixtureRoot, readSessionMode: readMode };
         if (name === 'session-nudge.js') return { nudgeSession };
@@ -290,7 +298,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       assert.equal(result.body.error.code, 'CROSS_CHANNEL_FORBIDDEN', id);
     }
     const target = '/api/groups/telegram%3Aown' + suffix;
-    for (const payload of ['', '{', 'null', '[]', '{}', '{"runId":3}', '{"runId":" "}',
+    for (const payload of ['', '{', 'null', '[]', '{"runId":3}', '{"runId":" "}',
       '{"runId":"current","sessionId":3}', '{"runId":"current","extra":true}']) {
       const result = await internalJson(target, headers, payload);
       assert.equal(result.status, 400, payload);
@@ -301,11 +309,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.deepEqual(restartRequests, []);
   });
 
-  await t.test('current runs accept group actions and newer runs reject stale requests', async () => {
+  await t.test('interrupt resolves the current run while restart and chop-chop reject stale requests', async () => {
     const headers = trusted('groups.control');
     const groupPath = '/api/groups/telegram%3Aown/actions/';
     const payload = JSON.stringify({ runId: currentRunId, sessionId: 'session-1' });
-    const send = action => internalJson(groupPath + action, headers, payload);
+    const send = (action, input = payload) => internalJson(groupPath + action, headers, input);
     for (const [action, submission] of [['restart', 'accepted'], ['interrupt', 'submitted'], ['chop-chop', 'submitted']]) {
       const result = await send(action);
       assert.equal(result.status, 200, action);
@@ -319,7 +327,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     restartRequests = [];
     controls.length = 0;
     currentRunId = 'run-2';
-    for (const [action, code] of [['restart', 'stale_target'], ['interrupt', 'TARGET_MISMATCH'], ['chop-chop', 'TARGET_MISMATCH']]) {
+    for (const [action, code] of [['restart', 'stale_target'], ['chop-chop', 'TARGET_MISMATCH']]) {
       const result = await send(action);
       assert.equal(result.body.ok, false, action);
       assert.equal(result.body.submission, 'rejected', action);
@@ -327,6 +335,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     }
     assert.deepEqual(controls, []);
     assert.deepEqual(restartRequests, []);
+    for (const input of [payload, '{}']) {
+      const interrupted = await send('interrupt', input);
+      assert.equal(interrupted.status, 200);
+      assert.equal(interrupted.body.data.targetBinding.expectedRunId, 'run-2');
+    }
     mode = 'single';
     const { status, body } = await send('restart');
     assert.equal(status, 409);

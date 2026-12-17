@@ -8,10 +8,15 @@ const REASONS = {
   pending_expired: { zh: '排队等待超时', en: 'the queue wait expired' },
   orphan_expired: { zh: '重启恢复时消息已过期', en: 'the message had expired during restart recovery' },
   orphan_retry_exhausted: { zh: '重启恢复时已用尽投递次数', en: 'delivery attempts were exhausted during restart recovery' },
+  queue_cancelled: { zh: '收件会话已停止此前的请求', en: 'the receiving session stopped its earlier requests' },
 };
 
 const MESSAGES = {
   receipt: {
+    cancelled: {
+      zh: ({ brand, id, group, reason }) => `[${brand}] 消息 #${id} 已在会话组「${group}」取消：${reason}。系统回执，无需回复。`,
+      en: ({ brand, id, group, reason }) => `[${brand}] Message #${id} was cancelled in session group "${group}": ${reason}. System receipt; no reply is needed.`,
+    },
     zh: ({ brand, id, group, uncertain, reason }) => `[${brand}] 消息 #${id} ${uncertain ? '未能确认送达会话组' : '没有送达会话组'}「${group}」：${reason}。请稍后重新发送。系统回执，无需回复。`,
     en: ({ brand, id, group, uncertain, reason }) => `[${brand}] Message #${id} ${uncertain ? 'could not be confirmed delivered to session group' : 'was not delivered to session group'} "${group}": ${reason}. Please resend it later. System receipt; no reply is needed.`,
   },
@@ -38,7 +43,8 @@ function renderFailureNotice(kind, reason, values, config, separator) {
   const uncertain = reason === 'delivery_unverified';
   return renderNotice(locale => {
     const description = reasons[locale];
-    return description && MESSAGES[kind][locale]?.({ ...values, brand, uncertain, reason: description });
+    const templates = kind === 'receipt' && reason === 'queue_cancelled' ? MESSAGES.receipt.cancelled : MESSAGES[kind];
+    return description && templates[locale]?.({ ...values, brand, uncertain, reason: description });
   }, { language: current.language, separator });
 }
 

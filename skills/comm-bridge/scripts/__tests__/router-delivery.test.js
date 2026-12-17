@@ -387,3 +387,79 @@ test('only a committed terminal Enter failure notifies the supervisor with the p
   assert.equal(notifications.length, 1, 'a lost conditional transition cannot repeat the notification');
   assert.equal(f.row(row.id).retry_count, 2);
 });
+
+test('the stop notice waits for idle and pastes as text on the original run', async t => {
+  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+  const f = setup(t);
+  const row = f.control('[KEYSTROKE]Escape', { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+  const delivery = f.create();
+  f.state.state = 'busy';
+  assert.equal((await delivery.deliverControl(row)).blocked, true);
+  assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
+  f.state.state = 'idle';
+  row.status = 'running';
+  assert.equal((await delivery.deliverControl(row)).delivered, true);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text), ['[KEYSTROKE]Escape']);
+  assert.equal(f.calls.some(([kind, args]) => kind === 'keys' && args.keys.includes('Escape')), false);
+  assert.equal(row.status, 'done');
+});
+
+for (const notice of ['!stop the task', '#stop the task']) {
+  test(`a stop notice beginning with ${notice[0]} is prefixed before paste`, async t => {
+    const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+    const f = setup(t);
+    const row = f.control(notice, { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+    assert.equal((await f.create().deliverControl(row)).delivered, true);
+    assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text),
+      [`[System note] ${notice}`]);
+  });
+}
+
+test('an already bracket-prefixed 500-character notice is pasted unchanged', async t => {
+  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+  const f = setup(t);
+  const notice = '[系统提示] ' + '文'.repeat(493);
+  assert.equal([...notice].length, 500);
+  const row = f.control(notice, { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+  assert.equal((await f.create().deliverControl(row)).delivered, true);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text), [notice]);
+});
+
+for (const changed of ['runId', 'runtimeSessionId']) {
+  test(`a stop notice expires when the bound ${changed} changes before delivery`, async t => {
+    const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+    const f = setup(t);
+    const targetBinding = { expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
+      tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId } };
+    const row = f.control('Stop notice', { priority: STOP_NOTICE_PRIORITY, require_idle: 1, target_binding: JSON.stringify(targetBinding) });
+    f.target[changed] = 'replacement';
+    assert.equal((await f.create().deliverControl(row)).delivered, false);
+    assert.equal(row.status, 'timeout');
+    assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
+  });
+}
+
+for (const kind of ['conversation', 'stop notice']) {
+  test(`successful ${kind} delivery allows another Escape inside the cooldown`, async t => {
+    let clock = 10000;
+    const storage = fixture(t, { now: () => clock });
+    const f = setup(t, {}, storage);
+    const { session_group: group } = f.message();
+    const { serverGeneration, sessionId, paneId, runId, runtimeSessionId } = f.target;
+    const targetBinding = { expectedRunId: runId, expectedSessionId: runtimeSessionId,
+      tmuxTarget: { serverGeneration, sessionId, paneId } };
+    const stop = () => f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true });
+    const escape = stop();
+    storage.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(escape.id);
+    clock += 1000;
+    if (kind === 'conversation') {
+      assert.equal((await f.create().deliverConversation(f.message())).delivered, true);
+    } else {
+      const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+      const notice = f.control('Stop work', { priority: STOP_NOTICE_PRIORITY, require_idle: 1, session_group: group });
+      assert.equal((await f.create().deliverControl(notice)).delivered, true);
+    }
+    clock += 2000;
+    assert.notEqual(stop().id, escape.id);
+  });
+}

@@ -165,7 +165,7 @@ test('migration from version 6 preserves pending endings and defaults them to no
   db.exec("INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES('test:a','request','start',1,1)");
   const before = db.prepare('SELECT * FROM run_endings').get();
   migrateExisting(db, owner);
-  assert.equal(db.pragma('user_version', { simple: true }), 7);
+  assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
   assert.deepEqual(db.prepare('SELECT * FROM run_endings').get(), { ...before, evict_exempt: 0 });
   assert.throws(() => db.exec('UPDATE run_endings SET evict_exempt=2'), { code: 'SQLITE_CONSTRAINT_CHECK' });
 });
