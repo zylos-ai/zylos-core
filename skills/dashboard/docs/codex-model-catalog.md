@@ -25,7 +25,14 @@ API documentation also lists `none`; this catalog preserves Dashboard's existing
 Codex reasoning controls, which start at low. Provider/account access remains
 subject to the configured connection; listing a model does not grant access.
 
-GPT-6.2-Sol (`gpt-6.2-sol`) and GPT-6.2-Astra (`gpt-6.2-astra`) are listed first;
+GPT-6.3 Astra (`gpt-6.3-astra`) is listed first and exposes low through max.
+Its standard and Fast (priority) prices use the 30-minute cache-write rate
+and the existing long-context rule above 272,000 input tokens. Fast costs
+twice the standard rate at each context length.
+[OpenAI model documentation](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
+checked 2026-12-17.
+
+GPT-6.2-Sol (`gpt-6.2-sol`) and GPT-6.2-Astra (`gpt-6.2-astra`) follow GPT-6.3 Astra.
 GPT-6.1 Terra (`gpt-6.1-terra`, written without a hyphen as Codex names it)
 follows GPT-6.1-Sol. All three expose low through ultra. The Codex CLI 0.169.1
 model catalog lists them with these effort levels and no startup notice; it is

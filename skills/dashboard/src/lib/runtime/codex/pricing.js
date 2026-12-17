@@ -9,6 +9,9 @@ import { UNSUPPORTED } from '../contract.js';
 // GPT-6.2 Sol/Astra and GPT-6.1 Terra checked 2026-11-18 against the pricing page
 // above (GPT-6.2 also https://openai.com/index/introducing-gpt-6-2-astra-sol/):
 // cached input is 0.05x input; Fast (priority) is 2x standard.
+// GPT-6.3 Astra checked 2026-12-17 against its model page:
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+// Use the 30-minute cache-write rate. Fast is 2x standard at each context length.
 function codexPrice(input, output, cacheRead, cacheCreation) {
   return {
     input, output, cacheRead, cacheCreation,
@@ -21,6 +24,7 @@ function codexPrice(input, output, cacheRead, cacheCreation) {
 }
 
 const DEFAULT_CODEX_MODEL_PRICES = {
+  'gpt-6.3-astra': codexPrice(8, 40, 0.4, 10),
   'gpt-6.2-sol': codexPrice(2, 10, 0.1, 2.5),
   'gpt-6.2-astra': codexPrice(8, 40, 0.4, 10),
   'gpt-6-astra': codexPrice(10, 50, 1, 12.5),
@@ -63,6 +67,7 @@ const DEFAULT_CODEX_MODEL_PRICES = {
 };
 
 const DEFAULT_CODEX_PRIORITY_MODEL_PRICES = {
+  'gpt-6.3-astra': codexPrice(16, 80, 0.8, 20),
   'gpt-6.2-sol': codexPrice(4, 20, 0.2, 5),
   'gpt-6.2-astra': codexPrice(16, 80, 0.8, 20),
   'gpt-6-astra': codexPrice(20, 100, 2, 25),
