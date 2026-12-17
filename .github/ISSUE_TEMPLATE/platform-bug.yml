@@ -19,8 +19,18 @@ body:
     id: core-version
     attributes:
       label: Zylos Core version
-      description: Output of `zylos --version` on the affected instance.
+      description: Output of `zylos --version` on the instance where you reproduced the bug.
       placeholder: "e.g. 1.1.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: latest-repro
+    attributes:
+      label: Reproduced on the latest release?
+      description: Bugs are only taken for the latest Zylos Core release (a pre-release counts). If you reported it on the then-latest release and the related code has not changed since, choose "No" and say so under "What happened".
+      options:
+        - "Yes"
+        - "No"
     validations:
       required: true
   - type: dropdown
