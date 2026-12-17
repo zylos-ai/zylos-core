@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { getRuntime } from '../index.js';
+import { assertIsolatedTestHome } from '../../test-home-guard.js';
+
+assertIsolatedTestHome();
 
 for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   await fs.writeFile(path.join(process.env.ZYLOS_DIR, name), 'Legacy fixture instructions\n');

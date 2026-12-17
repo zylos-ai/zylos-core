@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkHostComponentSend } from '../c4-send-host-check.js';
+import { assertIsolatedTestHome } from '../../../../cli/lib/test-home-guard.js';
 
 const CLI_PATH = fileURLToPath(new URL('../c4-send.js', import.meta.url));
 const RUN_ID = '0f0e0d0c-0b0a-4908-8706-050403020100';
@@ -70,6 +71,7 @@ describe('host component send check with the Core resolver', () => {
   // Delivery through a component whose profile is broken is refused later by the sandbox runner, with or without
   // an identity; this check itself must not refuse it, so the profile error never turns into an identity error.
   it('accepts a component with a broken profile and still applies the channel rule', async () => {
+    assertIsolatedTestHome();
     const root = process.env.ZYLOS_DIR;
     fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
     fs.writeFileSync(path.join(root, '.zylos', 'components.json'), JSON.stringify({ demo: { version: '1.0.0' } }));

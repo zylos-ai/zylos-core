@@ -4,11 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { TEST_RUN_ROOT } from '../../test-home-guard.js';
 import { readyTmuxTarget } from '../../../../test/helpers/ready-tmux-target.js';
 
 const identity = new URL('../../../../skills/activity-monitor/scripts/bootstrap-identity.js', import.meta.url).href;
 const runtimeBase = new URL('../', import.meta.url).href;
 const pathsModule = new URL('../../session-group-paths.js', import.meta.url).href;
+
+function respawnProbe(fixture, pane, ...command) {
+  fixture.tmux('respawn-pane', '-k', '-t', pane,
+    '-e', `${TEST_RUN_ROOT}=${fixture.env[TEST_RUN_ROOT]}`, ...command);
+}
 
 function probe(f, scope = { kind: 'multi', sessionGroup: 'origin' }) {
   const script = path.join(f.root, 'probe.mjs');
@@ -38,7 +44,7 @@ for (const runtime of ['claude', 'codex']) {
 test(`Bootstrap accepts the bound ${runtime} managed run`, async t => {
   const f = readyTmuxTarget(t, { prefix: 'bootstrap-real-', mode: 'multi', runtime, ledger: false });
   const p = probe(f);
-  f.tmux('respawn-pane', '-k', '-t', '=zylos-group-origin:', process.execPath, p.script);
+  respawnProbe(f, '=zylos-group-origin:', process.execPath, p.script);
   for (let i = 0; i < 200 && !fs.existsSync(p.result); i++) await delay(20);
   const observed = JSON.parse(fs.readFileSync(p.result, 'utf8'));
   assert.equal(observed.ok, true, JSON.stringify(observed));
@@ -77,7 +83,7 @@ test(`Legacy Bootstrap accepts a ${runtime} pane ancestor and rejects an outside
   assert.deepEqual(JSON.parse(fs.readFileSync(p.result, 'utf8')),
     { ok: false, code: 'IDENTITY_UNAVAILABLE', message: 'Hook is not in the current managed runtime pane' });
   fs.unlinkSync(p.result);
-  f.tmux('respawn-pane', '-k', '-t', `=${tmuxName}:`, native, process.execPath, p.script);
+  respawnProbe(f, `=${tmuxName}:`, native, process.execPath, p.script);
   for (let i = 0; i < 200 && !fs.existsSync(p.result); i++) await delay(20);
   const observed = JSON.parse(fs.readFileSync(p.result, 'utf8'));
   assert.equal(observed.ok, true, JSON.stringify(observed));
@@ -180,7 +186,7 @@ fs.renameSync(${JSON.stringify(`${result}.tmp`)},${JSON.stringify(result)});
   // The pane shell reaps the runtime child, then remains alive as sleep. The
   // orphaned probe retains its original snapshot while the native ancestor exits.
   const launch = `"${native}" claude "${process.execPath}" "${script}" & wait; exec sleep 120`;
-  f.tmux('respawn-pane','-k','-t','=claude-main:','sh','-c',launch);
+  respawnProbe(f, '=claude-main:', 'sh','-c',launch);
   const panePid = Number(f.tmux('display-message','-p','-t','=claude-main:','#{pane_pid}'));
   const observed = await readProbeResult({result});
   assert.equal(observed.error, undefined, JSON.stringify(observed));

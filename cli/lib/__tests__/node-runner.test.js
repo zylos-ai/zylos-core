@@ -8,10 +8,11 @@ import { spawnSync } from 'node:child_process';
 const root = path.resolve(import.meta.dirname, '../../..');
 function copyRunnerSources(fixture) {
   fs.cpSync(path.join(root, 'scripts'), path.join(fixture, 'scripts'), { recursive: true });
-  const shared = 'skills/comm-bridge/scripts/remove-owned-tree.js';
-  const destination = path.join(fixture, shared);
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.copyFileSync(path.join(root, shared), destination);
+  for (const shared of ['skills/comm-bridge/scripts/remove-owned-tree.js', 'cli/lib/test-home-guard.js']) {
+    const destination = path.join(fixture, shared);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(path.join(root, shared), destination);
+  }
 }
 
 // Integration boundary: real runner children, isolated HOME/ZYLOS_DIR/PM2_HOME
