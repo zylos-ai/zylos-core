@@ -7,15 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-18
+
+Patch release on top of 1.1.3. The interrupt action can stop a running conversation,
+send a stop notice, and cancel pending messages. This release includes the beta.1
+changes and fixes the stop notice that could stall queued input in Claude Code.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **C4 database migration 7 → 8.** C4 migrates `comm-bridge/c4.db` from schema 7 to 8.
+  It adds the `queue_cancel_cutoffs` and `queue_cancel_requests` tables and the
+  `control_queue.escape_input_followed` column. To return to 1.1.3 after migration,
+  restore the pre-upgrade C4 database with the 1.1.3 installation. Dashboard remains
+  at schema 33 and scheduler at schema 4. npm dependencies carry over from 1.1.3.
+- **Hook approval rollback (#2104).** On the first eligible hook run, Core
+  migrates a matching version 1 approval record to version 2. Core 1.1.3
+  reads only version 1 records, so after rolling back to 1.1.3, restore the
+  pre-upgrade hook approval records or have the owner approve the affected
+  hooks again. Until then, 1.1.3 treats the migrated hooks as unapproved.
+- **Interrupt run IDs (#2088, #2094).** The main and sandbox interrupt routes and
+  Origin bind Escape to the session Core currently observes, even if the supplied
+  `runId` is stale or omitted. Callers that relied on `TARGET_REQUIRED` should
+  check `interrupt.status`.
+- **Upstream proxy DNS for sandboxed components (#2103, #2105).** The owner can
+  manually enable **Let the upstream proxy resolve domains** in the component's
+  sandbox settings on the Dashboard Components page. It defaults to off and
+  requires a configured upstream proxy. It applies to domains named explicitly
+  in the component's allowlist, including named wildcard patterns. For those
+  names, the proxy resolves the destination and Core cannot verify the address
+  the proxy connects to. Use trusted domains.
+
 ### Added
-- **GPT-6.3 Astra in Dashboard (#2108).** The Codex model picker offers reasoning
-  effort from low through max, and usage estimates include standard and Fast prices.
+
+- **Stop and cancel queued messages (#2088, #2094).** `actions/interrupt` accepts
+  `cancelQueued:true` with a UUID `requestId` and an optional one-line `notice`
+  of 1–500 characters. Core retains cancellation results for at least 24 hours
+  for idempotent retries. The response includes `cancel:{cutoffId,count,cancelled,replayed}`
+  and `interrupt:{status,reason,controlId}`. Cancelled entries identify external,
+  internal, or system messages. The caller handles sender notifications. The same
+  transaction expires pending failure-retry **Continue** controls in scope.
+  In single-session mode, an Origin request covers all groups. Dashboard chat
+  shows cancelled messages.
+- **Stop notices (#2088, #2094).** When a turn is running, Core queues one standalone
+  notice after Escape and binds it to that run and runtime session. The notice
+  expires if either changes. Notice delivery requires a running session. Core
+  prefixes custom notice text with `[System note]` when it starts without `[`.
+- **GPT-6.3 Astra in Dashboard (#2108, #2109).** The Codex model picker offers
+  reasoning effort from low through max, and usage estimates include standard
+  and Fast prices.
+
+### Changed
+
+- **Escape deduplication (#2088, #2094).** Every interrupt requests Escape for the
+  current session. Repeated requests within five seconds reuse the same Escape
+  until Core pastes fresh input into that session.
+- **Component hook approvals (#2104).** At runtime, Core checks the approved
+  scope and the hook declaration digest for version 2 records. Source edits
+  alone leave the approval valid. Inspection and approval still use the full
+  digest, which includes the source tree for script hooks. Startup shards use
+  a shared deadline for their hooks.
 
 ### Fixed
-- **Stop notice delivery (#2088).** Core attempts to send the notice about one second after Escape,
-  ahead of queued input, even if the session still reports busy. Core checks the original target
-  and input readiness. The notice leaves the five-second Escape deduplication window in effect
-  until Core pastes fresh input.
+
+- **Stop notices stalled queued input in Claude Code (#2100).** In beta.1 the next
+  queued message after a mid-turn stop could wait about 20 minutes. Core now
+  attempts to deliver the notice about one second after Escape, ahead of queued
+  input, even while the session reports busy. It checks the original target and
+  input readiness. Delivering the notice preserves Escape deduplication until
+  Core pastes fresh input.
+- **Dashboard listener preflight (#2085).** The upgrade check defaults to port
+  3470 when the Dashboard has no port configured.
+- **PM2 registration during lifecycle starts (#2087).** Core strips inherited
+  PM2 registration fields when starting managed services through lifecycle paths.
+- **Host channel sender cleanup (#2102).** C4 cleans up host channel senders on
+  termination.
+
+### Known limitations
+
+- The `cancelled` list can omit messages that were being delivered at the time of
+  the stop and were cancelled later.
+- Background agents or commands may continue after the main turn becomes idle.
+  Stop notices are sent only for an active turn.
+- Stop notice timing has not been verified against live Claude Code, Codex,
+  or Antigravity sessions. Live Codex Escape behavior also remains unverified.
+
+### Internal
+
+- The [Dashboard API reference](skills/dashboard/docs/api.md) documents interrupt
+  requests, stop notices, and cancellation results (#2094, #2100).
+- Added platform feature and bug issue forms (#2099) and tightened temporary
+  directory isolation for Core tests (#2107).
 
 ## [1.1.4-beta.1] - 2026-12-17
 
