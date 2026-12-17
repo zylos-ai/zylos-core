@@ -75,3 +75,25 @@ for (const { scenario, flags } of cases) {
     assert.doesNotMatch(output, /zylos add starts every app/);
   });
 }
+
+test('Core config refuses to load in a Node test outside the runner', t => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'core-config-guard-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const fakeHome = path.join(fixture, 'installed-home');
+  const fakeInstall = path.join(fakeHome, 'zylos');
+  fs.mkdirSync(fakeInstall, { recursive: true });
+
+  const config = new URL('../config.js', import.meta.url);
+  const entry = path.join(fixture, 'config-import.test.mjs');
+  fs.writeFileSync(entry, `import ${JSON.stringify(config.href)};\n`);
+
+  const result = spawnSync('env', ['-u', 'NODE_OPTIONS', process.execPath, '--test', entry], {
+    env: { PATH: process.env.PATH, HOME: fakeHome, ZYLOS_DIR: fakeInstall, TMPDIR: fixture },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.ifError(result.error);
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 1, output);
+  assert.match(output, /Unsafe Node test environment.*scripts\/run-node-tests\.js/);
+  assert.deepEqual(fs.readdirSync(fakeInstall), []);
+});
