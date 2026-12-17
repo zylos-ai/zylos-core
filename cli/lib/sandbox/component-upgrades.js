@@ -40,11 +40,15 @@ export async function notifyComponentUpgradeApproval(preview, { execute, notifyO
   const { name, current, latest, opId, approval: { reasons, items } } = preview;
   const describeReasons = locale => reasons.map(reason => approvalReasons[reason][locale]).join(' ');
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
-  const permissions = items.map(({ id, kind, value }) => {
+  const permissions = items.map(({ id, kind, value, proxyResolve }) => {
     const { label } = permissionGroups.find(group => group.kind === kind);
     let description = value;
     if (kind === 'dashboard') description = value.action + (value.scope ? ` (channel ${value.scope.channel})` : '');
     if (kind === 'domain' && value === '*') description = 'all public domains (*)';
+    if (proxyResolve) {
+      description += ' (the owner has turned on upstream proxy resolution for this component, so once approved the' +
+        ' upstream proxy resolves and connects to this domain and decides its address, which may be local or private)';
+    }
     return `- ${label}: ${description} [${id}]`;
   });
   const prompt = [
@@ -125,9 +129,13 @@ function addedPermissions(root, name, installed, staged, beforeSkill, afterSkill
   grants.dashboardApi = additions(requestedDashboard(previous), requestedDashboard(next))
     .filter(({ action, scope }) => !allows(current, { source: 'dashboardApi', key: action, scope }));
 
+  // With the owner's proxy resolution on, an approved listed domain is also resolved and reached by the upstream proxy.
+  // "*" never goes to the proxy (proxyResolves), so only a listed domain carries the mark.
+  const proxied = current.network.proxyResolve === true;
   return permissionGroups.flatMap(({ kind, grant }) => grants[grant].map(value => {
     const key = kind === 'dashboard' ? value.action + (value.scope ? `@${value.scope.channel}` : '') : value;
-    return { id: `${kind}:${key}`, kind, value };
+    const proxyResolve = proxied && kind === 'domain' && value !== '*';
+    return { id: `${kind}:${key}`, kind, value, ...(proxyResolve && { proxyResolve }) };
   }));
 }
 
