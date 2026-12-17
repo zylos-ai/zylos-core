@@ -5,12 +5,13 @@ import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { allows, deniedGrant, loadPolicy } from './policy.js';
 import { openDeniedStore } from './denied-store.js';
-import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
+import { dialPinnedAddress, dialThroughProxy, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
 import { ingressSocketName, readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { publicWebSocket } from '../caddy.js';
 import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
+import { proxyResolves } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
 import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
@@ -43,6 +44,7 @@ const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode ==
 
 export async function startSandboxGateway({
   root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  dialProxy = dialThroughProxy,
   readNetworkErrors, writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
   limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
@@ -140,7 +142,7 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        !allows(state.profile, grant)) {
+        !allows(state.profile, grant) || (run.operations.get(socket)?.proxied && !proxyResolves(state.profile))) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
     if (state.version !== version) {
@@ -167,12 +169,23 @@ export async function startSandboxGateway({
       const grant = { source: 'network', key: domain };
       track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
-      if (isIP(domain) && !isPublicAddress(domain)) {
-        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, reasonCode: 'NON_PUBLIC_ADDRESS' });
+      // RFC 6761 reserves .localhost for loopback; refuse it before any resolver, ours or the proxy's, sees it.
+      if ((isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost')) {
+        if (!run.staging && current(run).profile?.enabled) {
+          denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'NON_PUBLIC_ADDRESS' });
+        }
         throw rpcError(403, 'NON_PUBLIC_ADDRESS');
       }
       const version = await admitOperation(run, socket, grant, rejection);
       const check = () => assertCurrent(run, socket, grant, version);
+      if (proxy && !isIP(domain) && proxyResolves(check().profile)) {
+        // The owner chose to let the upstream proxy resolve this component's names; see proxyResolves.
+        run.operations.get(socket).proxied = true;
+        signal.throwIfAborted();
+        upstream = await dialProxy(domain, port, { proxy, signal });
+        check();
+        return { upstream, check };
+      }
       check();
       let addresses;
       try { addresses = await resolve(domain); }
@@ -446,8 +459,9 @@ export async function startSandboxGateway({
     profiles.set(component, state);
     for (const run of runs.values()) {
       if (run.staging || run.component !== component) continue;
-      for (const [socket, { grant, dependencies, streaming }] of run.operations) {
-        if (!allows(profile, grant) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
+      for (const [socket, { grant, dependencies, streaming, proxied }] of run.operations) {
+        if (!allows(profile, grant) || (proxied && !proxyResolves(profile)) ||
+            (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
     return state;

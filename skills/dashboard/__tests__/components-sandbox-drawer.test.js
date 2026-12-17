@@ -286,6 +286,61 @@ test('assigning a component grants all public domains only when selected', async
   }
 });
 
+test('the proxy resolution switch is written only while on and needs a second confirmation with *', async () => {
+  const sandboxed = network => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true, network },
+    hostDefaults: null, isolation: { state: 'sandboxed', lastError: null, run: null } });
+  const saved = body => ({ ok: true, status: 200, body: { ok: true, profile: body, changes: { channel: ['network'], boundary: [] },
+    effect: 'immediate', isolation: { state: 'sandboxed', lastError: null, run: null } } });
+  const open = async (network, options) => {
+    const fixture = drawer(sandboxed(network), { saveAnswer: saved, ...options });
+    await fixture.ui.openComponent('openmax');
+    await tick();
+    const row = () => fixture.nodes().find(node => node.tagName === 'LABEL' && node.textContent === 'wb.cs.sbx.field.proxyResolve');
+    const save = () => fixture.nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save');
+    const flip = async checked => {
+      const box = fixture.checkbox(row());
+      box.checked = checked;
+      box.dispatch('change');
+      await tick();
+    };
+    return { ...fixture, row, save, flip };
+  };
+
+  // Explicit domains: no dialog; the risk is stated next to the switch, and turning it off removes the field.
+  const explicit = await open({ allowDomains: ['api.telegram.org'] });
+  assert.equal(explicit.checkbox(explicit.row()).checked, false);
+  assert.match(explicit.text(), /wb\.cs\.sbx\.proxyResolve\.risk/);
+  await explicit.flip(true);
+  explicit.save().dispatch('click');
+  await tick();
+  assert.deepEqual(explicit.puts[0].body.network, { allowDomains: ['api.telegram.org'], proxyResolve: true });
+  await explicit.flip(false);
+  explicit.save().dispatch('click');
+  await tick();
+  assert.deepEqual(explicit.puts[1].body.network, { allowDomains: ['api.telegram.org'] });
+
+  // "*": turning it on asks first; closing the dialog leaves it off.
+  const wildcard = await open({ allowDomains: ['*'] }, { allowDialogs: true });
+  await wildcard.flip(true);
+  assert.equal(wildcard.dialogs.length, 1);
+  assert.match(wildcard.dialogs[0].content.textContent, /wb\.cs\.sbx\.sensitive\.proxyWildcard/);
+  wildcard.dialogs[0].close();
+  await tick();
+  assert.equal(wildcard.checkbox(wildcard.row()).checked, false);
+  assert.equal(wildcard.save().disabled, true);
+  await wildcard.flip(true);
+  const { content, ok } = wildcard.dialogs[1];
+  const ack = wildcard.checkbox(content);
+  ack.checked = true;
+  ack.dispatch('change');
+  ok.dispatch('click');
+  await tick();
+  assert.equal(wildcard.checkbox(wildcard.row()).checked, true);
+  wildcard.save().dispatch('click');
+  await tick();
+  assert.deepEqual(wildcard.puts[0].body.network, { allowDomains: ['*'], proxyResolve: true });
+});
+
 test('the host setting request explains which actions the component can take', async () => {
   const action = 'instance.settings.request';
   const { ui, apiRow } = drawer(hostDetail({ hostDefaults: [{ action }] }));

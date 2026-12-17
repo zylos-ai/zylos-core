@@ -67,6 +67,13 @@ export function isNormalizedPath(value) {
 }
 
 const isDomainPattern = value => isText(value) && DOMAIN.test(value);
+/**
+ * Whether the gateway hands this component's allowed domain names to the upstream proxy to resolve, instead of
+ * resolving them on the host and connecting to a checked public address. Only the owner sets it; it has an effect
+ * only when an upstream PROXY is configured. The gateway can no longer see the address the proxy connects to, so a
+ * name that resolves to a loopback or private address is reachable — for a component granted "*", any such name.
+ */
+export const proxyResolves = profile => profile?.network?.proxyResolve === true;
 export const validDomain = value => value === '*' || isDomainPattern(value);
 export const validEnvName = value => isText(value) && ENV_NAME.test(value);
 export const validIdentifier = value => isText(value) && IDENTIFIER.test(value);
@@ -178,8 +185,9 @@ function checkProfile(profile, name, removed) {
   for (const key of ['extraReadOnly', 'extraReadWrite']) list(profile.mount[key], `mount.${key}`, isNormalizedPath);
   shape(profile.env, 'env', ['allowNames']);
   list(profile.env.allowNames, 'env.allowNames', validEnvName);
-  shape(profile.network, 'network', ['allowDomains']);
+  shape(profile.network, 'network', ['allowDomains', 'proxyResolve'], ['proxyResolve']);
   list(profile.network.allowDomains, 'network.allowDomains', validDomain);
+  if (Object.hasOwn(profile.network, 'proxyResolve')) bool(profile.network.proxyResolve, 'network.proxyResolve');
 
   if (!Array.isArray(profile.dashboardApi) || profile.dashboardApi.length > MAX_LIST) throw new ProfileError('dashboardApi');
   const keys = new Set();

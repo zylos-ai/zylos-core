@@ -68,7 +68,7 @@ test('upstream sees an IP CONNECT and rejection never falls back to a hostname',
   t.after(() => proxy.close());
   await assert.rejects(dialPinnedAddress('2606:4700::1111', 443, {
     proxy: parseUpstreamProxy('http://127.0.0.1:' + proxy.address().port),
-  }), /rejected IP CONNECT/);
+  }), /rejected CONNECT/);
   assert.deepEqual(seen, [['[2606:4700::1111]:443', '[2606:4700::1111]:443']]);
 });
 
@@ -1067,6 +1067,100 @@ test('configured upstream proxy receives no connections for denied targets on ei
     }
     assert.equal(resolve.mock.callCount(), 0);
     assert.equal(proxyConnections, 0);
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('owner-enabled proxy resolution sends allowed names to the upstream proxy without local DNS', { timeout: 5000 }, async t => {
+  const { root, sockets, profile, save, record, running, admin } = await runFixture(t);
+  await save({ ...profile, network: { allowDomains: ['*'], proxyResolve: true } });
+  // A CONNECT proxy that records each authority and answers with an echo (port 443) or an HTTP origin (port 80).
+  const seen = [];
+  const tunnels = new Set();
+  const origin = http.createServer((req, res) => res.end('origin ' + req.headers.host + req.url));
+  const proxyServer = http.createServer();
+  proxyServer.on('connect', (request, socket) => {
+    seen.push(request.url);
+    tunnels.add(socket);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (request.url.endsWith(':80')) origin.emit('connection', socket);
+    else socket.on('data', chunk => socket.write(chunk));
+  });
+  proxyServer.listen(0, '127.0.0.1');
+  await once(proxyServer, 'listening', { signal: t.signal });
+  t.after(() => new Promise(resolve => { for (const socket of tunnels) socket.destroy(); proxyServer.close(resolve); }));
+  const resolve = t.mock.fn(async () => { throw Object.assign(new Error('poisoned'), { code: 'ESERVFAIL' }); });
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve,
+    proxy: parseUpstreamProxy('http://127.0.0.1:' + proxyServer.address().port),
+  });
+  let socket;
+  try {
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    const egress = path.join(sockets, 'egress.sock');
+
+    for (const target of ['dev.localhost', '127.0.0.1', '[::1]']) {
+      assert.equal(await connectEgress(sockets, target), 403, target);
+      const denied = await unixHttp(egress, 'http://' + target + '/');
+      assert.equal(JSON.parse(denied.body).code, 'NON_PUBLIC_ADDRESS', target);
+    }
+    assert.deepEqual(seen, []);
+
+    const response = await unixHttp(egress, 'http://api.example.org/path?q=1');
+    assert.equal(response.status, 200);
+    assert.equal(response.body, 'origin api.example.org/path?q=1');
+
+    socket = createConnection(egress);
+    const closed = once(socket, 'close');
+    closed.catch(() => {});
+    await once(socket, 'connect', { signal: t.signal });
+    socket.write('CONNECT api.example.org:443 HTTP/1.1\r\nHost: api.example.org:443\r\n\r\n');
+    assert.match(String((await once(socket, 'data', { signal: t.signal }))[0]), /200 Connection Established/);
+    socket.write('hello');
+    assert.equal(String((await once(socket, 'data', { signal: t.signal }))[0]), 'hello');
+    assert.deepEqual(seen, ['api.example.org:80', 'api.example.org:443']);
+    assert.equal(resolve.mock.callCount(), 0);
+
+    // Turning the option off closes tunnels the proxy resolved, and new names go through the host resolver again.
+    assert.equal((await updateSandboxProfile(root, 'test', { network: { allowDomains: ['*'] } })).status, 200);
+    await closed;
+    assert.equal(await connectEgress(sockets, 'api.example.org'), 502);
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(seen.length, 2);
+  } finally {
+    socket?.destroy();
+    await gateway.close();
+  }
+});
+
+test('plain HTTP through a configured upstream proxy reaches the checked public address', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  const seen = [];
+  const tunnels = new Set();
+  const origin = http.createServer((req, res) => res.end('origin ' + req.headers.host + req.url));
+  const proxyServer = http.createServer();
+  proxyServer.on('connect', (request, socket) => {
+    seen.push(request.url);
+    tunnels.add(socket);
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    origin.emit('connection', socket);
+  });
+  proxyServer.listen(0, '127.0.0.1');
+  await once(proxyServer, 'listening', { signal: t.signal });
+  t.after(() => new Promise(resolve => { for (const socket of tunnels) socket.destroy(); proxyServer.close(resolve); }));
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve: async () => ['9.9.9.9'],
+    proxy: parseUpstreamProxy('http://127.0.0.1:' + proxyServer.address().port),
+  });
+  try {
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+    const response = await unixHttp(path.join(sockets, 'egress.sock'), 'http://example.org/path?q=1');
+    assert.equal(response.status, 200);
+    assert.equal(response.body, 'origin example.org/path?q=1');
+    assert.deepEqual(seen, ['9.9.9.9:80']);
   } finally {
     await gateway.close();
   }

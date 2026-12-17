@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dashboardApiRoute, defaultProfile, deniedGrant, validateProfile } from '../public/js/wb/sandbox-profile.js';
+import { dashboardApiRoute, defaultProfile, deniedGrant, ProfileError, proxyResolves, requestedGrants, validateProfile } from '../public/js/wb/sandbox-profile.js';
 
 test('registered Dashboard API requests map to their grant action', () => {
   const cases = {
@@ -38,6 +38,24 @@ test('Dashboard accepts a public wildcard in a profile and limits denial grants 
   for (const target of ['*', '*.example.com']) {
     assert.equal(deniedGrant({ action: 'network.connect', grantable: true, target }, 'pages'), null);
   }
+});
+
+test('proxy resolution is an optional owner switch that a component cannot request', () => {
+  const profile = defaultProfile('telegram');
+  assert.equal(Object.hasOwn(validateProfile(profile).network, 'proxyResolve'), false);
+  assert.equal(proxyResolves(validateProfile(profile)), false);
+  for (const value of [true, false]) {
+    const network = validateProfile({ ...profile, network: { allowDomains: [], proxyResolve: value } }).network;
+    assert.equal(network.proxyResolve, value);
+    assert.equal(proxyResolves({ network }), value);
+  }
+  for (const value of ['true', 1, null]) {
+    assert.throws(() => validateProfile({ ...profile, network: { allowDomains: [], proxyResolve: value } }),
+      ProfileError, String(value));
+  }
+  assert.throws(() => validateProfile({ ...profile, network: { allowDomains: [], other: true } }), ProfileError);
+  assert.deepEqual(requestedGrants({ domains: ['api.telegram.org'], proxyResolve: true, network: { proxyResolve: true } },
+    'telegram').domains, ['api.telegram.org']);
 });
 
 test('legacy stream and terminal control permissions cannot be granted to components', () => {
