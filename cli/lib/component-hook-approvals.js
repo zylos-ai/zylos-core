@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 import { assertHookComponent, HOOK_EVENTS, hookError, readComponentHook } from './component-hook-declarations.js';
+import { withComponentAdmission } from './sandbox/admission.js';
 import { componentSandboxSelected } from './sandbox/component-command.js';
 import { sourceTreeSha256 } from './sandbox/source-tree.mjs';
 
@@ -48,14 +49,24 @@ function readApproval(root, declaration) {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) return null;
     const approval = JSON.parse(fs.readFileSync(fd, 'utf8'));
-    if (approval?.version === 1 && digestPattern.test(approval.digest) &&
-        validScope(declaration.event, approval.scope)) return approval;
+    if ((approval?.version === 1 || (approval?.version === 2 &&
+        typeof approval.declarationDigest === 'string' && digestPattern.test(approval.declarationDigest))) &&
+        typeof approval.digest === 'string' && digestPattern.test(approval.digest) && validScope(declaration.event, approval.scope)) return approval;
   } catch (error) {
     if (error.code !== 'ENOENT') throw hookError('HOOK_APPROVAL_REQUIRED', 'Component hook approval is unreadable');
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
   return null;
+}
+
+function declarationDigest(metadata) {
+  return createHash('sha256').update(JSON.stringify(metadata)).digest('hex');
+}
+
+function makeApproval(declaration, digest, scope) {
+  const { directory, ...metadata } = declaration;
+  return { version: 2, digest, declarationDigest: declarationDigest(metadata), scope };
 }
 
 export function describeComponentHook(declaration) {
@@ -71,9 +82,19 @@ export function approveComponentHook(root, declaration, digest, scope = 'own_cha
   }
   const description = describeComponentHook(declaration);
   if (description.digest !== digest) throw new Error('Hook changed. Inspect its current digest before approving.');
+  const approval = makeApproval(declaration, digest, scope);
+  withApprovalWrite(root, declaration, () => writeApproval(root, declaration, approval));
+  return approval;
+}
+
+function withApprovalWrite(root, declaration, write) {
+  // Uninstall and sandbox upgrades use the same admission lock on Linux.
+  return process.platform === 'linux' ? withComponentAdmission(root, declaration.component, write) : write();
+}
+
+function writeApproval(root, declaration, approval) {
   const file = approvalFile(root, declaration, true);
   const temporary = file + '.' + randomUUID();
-  const approval = { version: 1, digest, scope };
   try {
     fs.writeFileSync(temporary, JSON.stringify(approval) + '\n', { flag: 'wx', mode: 0o600 });
     fs.renameSync(temporary, file);
@@ -84,7 +105,26 @@ export function approveComponentHook(root, declaration, digest, scope = 'own_cha
       if (error.code !== 'ENOENT') throw error;
     }
   }
-  return approval;
+}
+
+// Compatibility migration from v1 to v2 hook approvals. Once the oldest
+// supported upgrade source is the release that introduced v2 or newer, remove
+// this migration and the v1 runtime source-tree check. Any remaining v1
+// approval, including one that skipped the transition release, then requires
+// the owner to approve the hook again.
+function migrateApproval(root, declaration, approval) {
+  try {
+    return withApprovalWrite(root, declaration, () => {
+      const current = readApproval(root, declaration);
+      if (!isDeepStrictEqual(current, approval)) return current;
+      const migrated = makeApproval(declaration, approval.digest, approval.scope);
+      writeApproval(root, declaration, migrated);
+      return migrated;
+    });
+  } catch (error) {
+    console.error(`[component-hook] Could not migrate ${declaration.component}/${declaration.event} approval: ${error.code ?? error.message}`);
+    return readApproval(root, declaration);
+  }
 }
 
 export function componentHookApprovalRequired(root, component) {
@@ -99,19 +139,30 @@ export function authorizeComponentHook(root, declaration, group) {
       `Component hook ${declaration.component}/${declaration.event} requires current owner approval. Inspect and approve it with zylos sandbox hooks.`);
   };
   const defaultScope = !approvalRequired && (declaration.legacy || declaration.shard) ? 'all' : 'own_channel';
-  const scope = approval?.scope ?? defaultScope;
-  const inScope = scope === 'all' || (scope === 'own_channel'
+  const inScope = (scope = defaultScope) => scope === 'all' || (scope === 'own_channel'
     ? parseSessionGroup(group)?.namespace === declaration.component
     : scope.includes(group));
-  if (!inScope) return null;
-  if (!approvalRequired) return { ...describeComponentHook(declaration), directory: declaration.directory };
+  if (!inScope(approval?.scope)) return null;
+  if (!approvalRequired) return declaration;
   if (!approval) {
     if (declaration.entry) reject();
     return null;
   }
-  let description;
-  try { description = describeComponentHook(declaration); } catch { reject(); }
-  if (approval.digest === description.digest) return { ...description, directory: declaration.directory };
+  const { directory, ...metadata } = declaration;
+  const expectedDeclaration = declarationDigest(metadata);
+  let current = approval;
+  if (approval.version === 1) {
+    let description;
+    try { description = describeComponentHook(declaration); } catch { reject(); }
+    if (approval.digest !== description.digest) {
+      if (declaration.entry) reject();
+      return null;
+    }
+    current = migrateApproval(root, declaration, approval);
+    if (current && !inScope(current.scope)) return null;
+    if (current?.version === 1 && current.digest === description.digest) return declaration;
+  }
+  if (current?.declarationDigest === expectedDeclaration) return declaration;
   if (declaration.entry) reject();
   return null;
 }
@@ -158,13 +209,24 @@ export function renewComponentHookApprovals(root, component, snapshot, { expecte
       const previous = snapshot.get(hookApprovalKey(declaration));
       const current = readApproval(root, declaration);
       const { digest, sourceTreeSha256: installedSource } = describeComponentHook(declaration);
-      if (current?.digest === digest) continue;
-      if (previous && isDeepStrictEqual(previous.declaration, declaration)
-          && (expectedSourceTreeSha256 === undefined || expectedSourceTreeSha256 === installedSource)
-          && isDeepStrictEqual(current, previous.approval)) {
-        approveComponentHook(root, declaration, digest, previous.approval.scope);
-        renewed.push(label);
+      if (current?.digest === digest) {
+        if (current.version === 1) migrateApproval(root, declaration, current);
         continue;
+      }
+      if (previous && isDeepStrictEqual(previous.declaration, declaration)
+          && (expectedSourceTreeSha256 === undefined || expectedSourceTreeSha256 === installedSource)) {
+        const renewedApproval = withApprovalWrite(root, declaration, () => {
+          const latest = readApproval(root, declaration);
+          const prior = previous.approval;
+          const migrated = prior.version === 1 && makeApproval(declaration, prior.digest, prior.scope);
+          if (!isDeepStrictEqual(latest, prior) && !isDeepStrictEqual(latest, migrated)) return false;
+          writeApproval(root, declaration, makeApproval(declaration, digest, prior.scope));
+          return true;
+        });
+        if (renewedApproval) {
+          renewed.push(label);
+          continue;
+        }
       }
     } catch { /* A hook remains unapproved if its approval cannot safely be renewed. */ }
     needApproval.push(label);

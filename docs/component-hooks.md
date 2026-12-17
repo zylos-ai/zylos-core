@@ -94,15 +94,14 @@ an extra wait that starts after every emitter has finished. With one component,
 that tail wait is up to 5 seconds. Compact triggers skip this startup-prompt
 step.
 
-For example, after a missing-predecessor wait of about 4 seconds, an emitter
-that starts an 8-second timer can produce the timeout section around 9.5
-seconds but exit and write its flag only around 12 seconds. Its eventual return
-value is discarded. These are illustrative timings, not exact scheduling
-guarantees. The CLI's 17-second backstop is cleared when the awaited shard
-function returns; it is **not** a promise that leftover work may run safely
-until 17 seconds or that the process will exit then. Runtime hook deadlines are
-another outer limit, not a component-controlled extension of the emitter
-budget.
+The 5,500 ms deadline starts when Core hands control to a shard, after the
+predecessor wait. It includes host authorization, sandbox admission and its
+lock wait, process startup, and the hook. The hook process gets the smaller
+of its declared timeout and the remaining time minus 500 ms. That margin
+reserves time for process cleanup and reporting. Core skips process launch
+when that time is exhausted. If the outer deadline fires, Core signals the
+hook process group before reporting the shard timeout. The CLI's 17-second
+backstop and Runtime hook deadlines still apply.
 
 ## Attachment capability
 
@@ -160,16 +159,26 @@ hosting session. A sessionless send uses Origin in native single mode and
 the resolved destination group otherwise. A hook outside its approved
 scope has no effect.
 
-Static approval binds the declaration text and ID and survives unrelated
-package updates. Script approval also binds `sourceTreeSha256`, calculated
-over regular files and directories in the installed component source,
-excluding `node_modules`. Symlinks and special files in that tree make it
-ineligible for script approval. After a successful sandbox upgrade, Core
-renews approvals that matched the previous source and still have identical
-declarations. The upgrade itself requires owner approval when the new package
-declares script hooks. The upgrade result lists renewed hooks and hooks that
-need review. Out-of-band source edits invalidate existing sandbox approvals.
-An in-scope script with missing or stale approval is
+A version 2 approval stores `version`, `digest`, `declarationDigest`, and
+`scope`. Inspection and approval use the full digest. For a script, it
+includes a hash of the installed source tree excluding `node_modules`.
+Symlinks and special files make that tree ineligible for script approval.
+At runtime, Core checks the approved scope and declaration digest. Edits
+to source files alone do not invalidate a version 2 approval.
+
+The first in-scope run with a version 1 record verifies the full digest
+before replacing the file atomically with a version 2 record in the same
+scope. If a source edit changes the digest, Core leaves the v1 record intact
+and blocks execution until the owner approves the hook again. If replacement
+fails after a successful check, Core logs the failure and uses the verified
+approval for that invocation.
+
+After a successful sandbox upgrade, Core renews approvals that matched the
+previous source and have identical declarations. Both record versions are
+eligible for renewal, and renewals write version 2. The upgrade itself
+requires owner approval when the new package declares script hooks. The
+upgrade result lists renewed hooks and hooks whose full digest could not
+be renewed. An in-scope script with missing or stale runtime approval is
 refused. Startup logs the refusal and omits the shard text. BeforeSend
 refuses the send before storage. Uninstall clears hook approvals and
 legacy shard declarations.
@@ -179,7 +188,7 @@ With a disabled or missing sandbox profile, inspection returns
 checking the stored digest. With no approved scope, named shards cover all
 session groups and the individual `session_start` and `before_send` hooks
 use `own_channel`. An owner can record a scope through the approval command.
-If the sandbox is enabled later, the stored digest must match again.
+If the sandbox is enabled later, Core applies the approval checks above.
 
 ## Script execution
 
@@ -191,13 +200,16 @@ component source directory with only `PATH`, `HOME` and `ZYLOS_DIR` in
 its environment. The subprocess runs with the host user's permissions.
 Core refuses execution if an existing profile is invalid or unreadable.
 
-Both modes recheck the launch-time source digest in the child before
-importing the script. Core passes one JSON object on
+Both modes verify that the entry is a regular source file inside the component
+before importing the script. Core passes one JSON object on
 stdin without injecting session variables or projecting component `.env`
 values into the hook environment. Stdout is limited to 1 MiB, stderr is
 discarded, and Core kills the hook process group when the timeout or output
-limit is reached. Session-start hooks also share the component shard's
-five-second budget.
+limit is reached.
+
+SessionStart hooks share the [shard emitter deadline](#session-start-timing).
+The hook process has at most five seconds to run, with 500 ms reserved for
+cleanup and reporting within the default 5,500 ms emitter budget.
 
 SessionStart input has `version: 1`, `hook_event_name: "SessionStart"`,
 `hook_id`, Core-generated `request_id` and `invocation_id`, and `context`

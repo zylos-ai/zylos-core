@@ -222,13 +222,14 @@ export function componentShardHook(declaration, root) {
   return declaration.hook ?? legacyComponentHook(declaration, root);
 }
 
-async function emitComponentShard(declaration, payload, root) {
+async function emitComponentShard(declaration, payload, root, options) {
   const hook = componentShardHook(declaration, root);
   if (!hook || !fs.existsSync(hook.directory)) return '';
   try {
     const { emitComponentHook } = await import('./component-session-start.js');
-    return await emitComponentHook(root, hook, payload);
+    return await emitComponentHook(root, hook, payload, options);
   } catch (error) {
+    if (error.code === 'HOOK_TIMEOUT') throw error;
     console.error(`[session-start] ${hook.component}: ${error.code ?? 'HOOK_EXEC_FAILED'} ${error.message}`);
     return '';
   }
@@ -249,14 +250,14 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       order: declaration.order,
       budget: declaration.budget,
       source: 'component',
-      emit: payload => emitComponentShard(declaration, payload, zylosDir),
+      emit: (payload, options) => emitComponentShard(declaration, payload, zylosDir, options),
     })),
     {
       name: CORE_SHARD_NAMES.hooks,
       budget: { ...DEFAULT_SHARD_BUDGET },
       source: 'component',
-      emit: async payload =>
-        (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload),
+      emit: async (payload, options) =>
+        (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload, options),
     },
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };

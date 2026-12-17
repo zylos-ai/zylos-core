@@ -12,6 +12,7 @@ import { shardHeader, predecessorWaitNote } from './shard-format.js';
 export { shardHeader } from './shard-format.js';
 import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { isMainModule } from './is-main-module.js';
 import { formatSection } from '../../comm-bridge/scripts/session-format.js';
 import {
@@ -125,10 +126,14 @@ async function logStep({ name, source, status, durationMs, stdoutBytes = 0, extr
   }
 }
 
-function withTimeout(promise, timeoutMs, label) {
+function withTimeout(promise, timeoutMs, label, controller) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+    timer = setTimeout(() => {
+      const error = new Error(`${label} timed out after ${timeoutMs}ms`);
+      controller?.abort(error);
+      reject(error);
+    }, timeoutMs);
     timer.unref?.();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
@@ -435,7 +440,10 @@ export async function runSessionStartShard(name, payload = {}, {
   let status = 'ok';
   let error = null;
   try {
-    const output = await withTimeout(Promise.resolve().then(() => shard.emit(payload)), emitBudgetMs, name);
+    const controller = new AbortController();
+    const deadline = performance.now() + emitBudgetMs;
+    const emit = Promise.resolve().then(() => shard.emit(payload, { deadline, signal: controller.signal }));
+    const output = await withTimeout(emit, emitBudgetMs, name, controller);
     body = output == null ? '' : String(output);
   } catch (err) {
     // Keep the failure visible in the injected stream (and keep the [k/N]

@@ -15,7 +15,7 @@ export function hookTimerChunk(remainingMs) {
  * Parent signal cleanup is for one-shot CLI processes such as c4-send only:
  * the host must not register its own handlers for these signals or invoke hooks concurrently.
  */
-export async function runHookProcess({ command, args = [], input, timeoutMs, cwd, env = process.env }) {
+export async function runHookProcess({ command, args = [], input, timeoutMs, cwd, env = process.env, signal: abortSignal }) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError('timeoutMs must be a finite positive number');
   if (typeof input !== 'string') throw new TypeError('input must be a serialized string');
 
@@ -60,10 +60,20 @@ export async function runHookProcess({ command, args = [], input, timeoutMs, cwd
       clearTimeout(timer);
       terminate();
       removeParentHandlers();
+      abortSignal?.removeEventListener('abort', abort);
       child?.stdin?.destroy();
       child?.stdout?.destroy();
       child?.stderr?.destroy();
       if (!parentSignal) resolve({ stdout: Buffer.concat(output, stdoutBytes).toString('utf8'), exitCode, signal, error, timedOut, outputTooLarge });
+    }
+
+    function abort() {
+      timedOut = true;
+      terminate();
+      // Wait for close before reporting the child outcome.
+      child?.stdin?.destroy();
+      child?.stdout?.destroy();
+      child?.stderr?.destroy();
     }
 
     function deadline() {
@@ -75,14 +85,15 @@ export async function runHookProcess({ command, args = [], input, timeoutMs, cwd
         timer = setTimeout(deadline, hookTimerChunk(remaining));
         return;
       }
-      timedOut = true;
-      terminate();
-      // An inherited descriptor must not keep close pending after termination.
-      child?.stdin?.destroy();
-      child?.stdout?.destroy();
-      child?.stderr?.destroy();
+      abort();
     }
 
+    if (abortSignal?.aborted) {
+      timedOut = true;
+      finish();
+      return;
+    }
+    abortSignal?.addEventListener('abort', abort, { once: true });
     try {
       child = spawn(command, args, { cwd, env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (cause) {

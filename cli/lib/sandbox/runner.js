@@ -23,7 +23,7 @@ import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId
 
 const runner = fileURLToPath(import.meta.url);
 
-export function componentHookProcess(root, { component, directory, entry, sourceTreeSha256, legacy }) {
+export function componentHookProcess(root, { component, directory, entry, legacy }) {
   assertComponentAdmission(root, component);
   let profile;
   try {
@@ -32,7 +32,7 @@ export function componentHookProcess(root, { component, directory, entry, source
     if (error.code !== 'ENOENT') throw error;
   }
   if (!profile?.enabled) {
-    const args = [fileURLToPath(new URL('./hook-entry.mjs', import.meta.url)), sourceTreeSha256, entry];
+    const args = [fileURLToPath(new URL('./hook-entry.mjs', import.meta.url)), entry];
     if (legacy) args.push('legacy');
     return {
       command: process.execPath,
@@ -43,7 +43,7 @@ export function componentHookProcess(root, { component, directory, entry, source
   }
   return {
     command: process.execPath,
-    args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, sourceTreeSha256, legacy: Boolean(legacy) } })],
+    args: [runner, JSON.stringify({ root, name: component, id: randomUUID(), hook: { entry, legacy: Boolean(legacy) } })],
     env: { ZYLOS_DIR: root },
     sandboxed: true,
   };
@@ -199,7 +199,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
     if (hook) {
       command = '/zylos/runtime/bin/node';
-      args = ['/zylos/hook-entry.mjs', hook.sourceTreeSha256, hook.entry];
+      args = ['/zylos/hook-entry.mjs', hook.entry];
       if (hook.legacy) args.push('legacy');
     }
     if (staging && command === undefined) {
