@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { createStore } from '../c4-v2-store.js';
 import { initializeRouter } from '../router/startup.js';
-import { formatConversation } from '../router/format.js';
 import { fixture } from './c4-v2-test-helpers.js';
-import { deliveryFixture } from './helpers/session-delivery-fixture.js';
 import { processFailureContinuation } from '../../../activity-monitor/scripts/failure-continuation.js';
 
 const add = (store, group = 'a') => store.insertConversation('in', group, 'endpoint', 'payload');
@@ -127,32 +125,6 @@ test('stop sends an internal cancellation receipt and the checkpoint frontier pa
   assert.equal(store.createCheckpoint('a', inRow.id, null, { noContent: true }).end_conversation_id, inRow.id);
 });
 
-test('the router honors a stored legacy notice on the first successful delivery only', async t => {
-  const storage = fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: 'single' } }) });
-  const f = deliveryFixture(t, { mode: 'single', storage });
-  const { store } = f;
-  const pasted = [];
-  const deliver = f.delivery;
-  f.deps.session.sendText = async ({ text }) => pasted.push(text);
-  f.deps.formatConversation = (row, options) => formatConversation(row, options);
-  const old = add(store);
-  assert.equal(store.claimConversation(old.id), true);
-  stop(store, 'origin', 'first', 'Old notice');
-  stop(store, 'origin', 'second', 'Verbatim note. 停止。');
-  assert.equal(stop(store, 'origin', 'first', 'Replay must be ignored').cancel.replayed, true);
-  storage.db.prepare("UPDATE queue_cancel_cutoffs SET notice_pending=1 WHERE session_group='origin'").run();
-  const first = add(store);
-  const next = add(store);
-  for (const row of [old, first, next]) {
-    if (row !== old) assert.equal(store.claimConversation(row.id), true);
-    assert.equal((await deliver.deliverConversation(row)).delivered, true, JSON.stringify(f.events));
-  }
-  assert.match(pasted[0], /^payload/);
-  assert.match(pasted[1], /^Verbatim note\. 停止。\npayload/);
-  assert.match(pasted[2], /^payload/);
-  assert.equal(store.getQueueCancellationNotice('origin', next.id), null);
-});
-
 test('cancellation lists external, internal, and system inputs with their source type', t => {
   const { store } = fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: 'single' } }) });
   const external = add(store, 'a');
@@ -221,4 +193,16 @@ test('a later stop supersedes an undelivered stop notice', t => {
   const notes = db.prepare("SELECT status FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
   assert.deepEqual(notes.map(row => row.status), ['superseded', 'pending']);
 
+});
+
+test('a reused pending Escape moves ahead of ordinary controls even without a notice', t => {
+  const { store } = fixture(t);
+  const targetBinding = { expectedRunId: 'current',
+    tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  store.insertControl('older control', { sessionGroup: 'origin', priority: 0, appendAckSuffix: false });
+  const supervisor = store.insertControl('[KEYSTROKE]Escape', {
+    sessionGroup: 'origin', priority: 0, targetBinding, bypassState: true, appendAckSuffix: false,
+  });
+  assert.equal(store.queueBoundInterrupt('origin', { targetBinding, deduplicate: true }).id, supervisor.id);
+  assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['origin'] }).id, supervisor.id);
 });

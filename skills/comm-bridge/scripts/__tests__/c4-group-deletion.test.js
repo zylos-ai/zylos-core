@@ -31,14 +31,13 @@ function fixture(t, db = new Database(':memory:')) {
 const options = { operationId: 'delete-test', actor: 'password:owner', runId: 'old-run', preview: { messages: 2, attachments: 1, files: 3 } };
 const binding = runId => JSON.stringify({ expectedRunId: runId, tmuxTarget: { serverGeneration: 'g', sessionId: '$0', paneId: '%0' } });
 
-test('deleting a stopped group drops its pending notice before the same key is recreated', t => {
+test('deleting a stopped group drops its cutoff before the same key is recreated', t => {
   const { store } = fixture(t);
   store.insertConversation('in', 'telegram', 'room', 'old');
   store.cancelQueued('telegram', { requestId: 'stop', notice: 'old notice', interrupt: { status: 'skipped' } });
   store.beginGroupDeletion('telegram', options);
   assert.equal(store.finalizeGroupDeletion('telegram', { operationId: options.operationId }).retainedMessages, 0);
   const fresh = store.insertConversation('in', 'telegram', 'room', 'fresh');
-  assert.equal(store.getQueueCancellationNotice('telegram', fresh.id), null);
   assert.equal(store.claimConversation(fresh.id), true);
 });
 

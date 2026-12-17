@@ -54,7 +54,8 @@ export const COLUMN_DEFINITIONS = {
     created_at: { type: 'INTEGER', pk: false },
     updated_at: { type: 'INTEGER', pk: false },
     session_group: { type: 'TEXT', pk: false },
-    target_binding: { type: 'TEXT', pk: false }
+    target_binding: { type: 'TEXT', pk: false },
+    escape_input_followed: { type: 'INTEGER', pk: false }
   },
   status_notice_cooldowns: {
     cooldown_key: { type: 'TEXT', pk: true },
@@ -160,9 +161,6 @@ export const COLUMN_DEFINITIONS = {
     session_group: { type: 'TEXT', pk: true },
     cutoff_id: { type: 'INTEGER', pk: false },
     global_cutoff_id: { type: 'INTEGER', pk: false },
-    request_id: { type: 'TEXT', pk: false },
-    notice: { type: 'TEXT', pk: false },
-    notice_pending: { type: 'INTEGER', pk: false },
   },
   queue_cancel_requests: {
     request_id: { type: 'TEXT', pk: true },
@@ -177,6 +175,7 @@ export const TABLES = Object.fromEntries(
 
 export const MIGRATIONS = Object.freeze({
   7: Object.freeze({ to: 8, migrate: migrateToV8, changes: {
+    addColumns: { control_queue: { escape_input_followed: COLUMN_DEFINITIONS.control_queue.escape_input_followed } },
     addTables: {
       queue_cancel_cutoffs: COLUMN_DEFINITIONS.queue_cancel_cutoffs,
       queue_cancel_requests: COLUMN_DEFINITIONS.queue_cancel_requests,

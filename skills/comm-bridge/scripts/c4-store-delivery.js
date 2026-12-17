@@ -39,9 +39,6 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       cancelled: result.cancel.cancelled.map(row => ({ ...row, type: row.type ?? cancelledType(row.channel) })),
     } };
   }
-  function pendingNotice(c, scope, id) {
-    return get(c, 'SELECT request_id AS requestId,notice FROM queue_cancel_cutoffs WHERE session_group=? AND notice_pending=1 AND cutoff_id<?', scope, id) ?? null;
-  }
   // An interrupted delivery may already have pasted the control.
   function expireOrphanControls(c, scope = '', args = []) {
     return all(c, `UPDATE control_queue
@@ -62,10 +59,9 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       const { cutoffId } = get(c, `SELECT max(coalesce(max(id),0),
         coalesce((SELECT cutoff_id FROM queue_cancel_cutoffs WHERE session_group=?),0))
         AS cutoffId FROM conversations WHERE direction='in'${scope}`, group, ...args);
-      run(c, `INSERT INTO queue_cancel_cutoffs(session_group,cutoff_id,global_cutoff_id,request_id,notice,notice_pending)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET cutoff_id=excluded.cutoff_id,
-        global_cutoff_id=max(global_cutoff_id,excluded.global_cutoff_id),request_id=excluded.request_id,
-        notice=excluded.notice,notice_pending=excluded.notice_pending`, group, cutoffId, global ? cutoffId : 0, requestId, notice, 0);
+      run(c, `INSERT INTO queue_cancel_cutoffs(session_group,cutoff_id,global_cutoff_id)
+        VALUES(?,?,?) ON CONFLICT(session_group) DO UPDATE SET cutoff_id=excluded.cutoff_id,
+        global_cutoff_id=max(global_cutoff_id,excluded.global_cutoff_id)`, group, cutoffId, global ? cutoffId : 0);
       const cancelled = all(c, `UPDATE conversations SET status='cancelled'
         WHERE direction='in' AND status='pending' AND id<=?${scope}
         RETURNING id,channel,endpoint_id AS endpoint`, cutoffId, ...args).sort((a, b) => a.id - b.id)
@@ -94,7 +90,6 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       knownGroup(c, group);
       return replay(c, group, requestId);
     }),
-    getQueueCancellationNotice: (group, id) => read(c => pendingNotice(c, group, id)),
     enqueueFailureReceipt: (id, message) => write(c => enqueueReceipt(c, id, null, message)),
     getNextPending: ({ sessionGroups, sessionMode } = {}) => { const filter = groups(sessionGroups); return read(c => get(c, `SELECT * FROM conversations WHERE direction='in' AND status='pending' AND ${deliveryFence(sessionMode)} AND ${pastCutoff}${filter.sql} ORDER BY priority,id LIMIT 1`, ...filter.args) ?? null); },
     claimConversation: (id, { sessionMode } = {}) => write(c => run(c, `UPDATE conversations SET status='running' WHERE id=? AND direction='in' AND status='pending' AND ${deliveryFence(sessionMode)} AND ${pastCutoff}`, id).changes > 0),
@@ -104,12 +99,10 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       if (row?.status === 'cancelled') enqueueReceipt(c, id, 'queue_cancelled');
       return row?.status === 'pending';
     }),
-    markDelivered: (id, { sessionId, sessionGroup, queueCancellationNotice } = {}) => write(c => {
+    markDelivered: (id, { sessionId, sessionGroup } = {}) => write(c => {
       if (sessionGroup !== undefined && sessionGroup !== 'origin') throw dataError('INVALID_ARGS', 'Delivery recording group must be origin');
       const row = get(c, `UPDATE conversations SET status='delivered',session_id=?${sessionGroup === 'origin' ? ",session_group='origin'" : ''} WHERE id=? AND direction='in' AND status='running' RETURNING session_group`, sessionId ?? null, id);
       const changed = !!row;
-      if (changed && queueCancellationNotice) run(c, `UPDATE queue_cancel_cutoffs SET notice_pending=0
-        WHERE session_group=? AND request_id=? AND cutoff_id<?`, row.session_group, queueCancellationNotice, id);
       if (changed && sessionGroup === 'origin') run(c, "INSERT INTO group_heads(session_group,head_id) VALUES('origin',?) ON CONFLICT(session_group) DO UPDATE SET head_id=max(head_id,excluded.head_id)", id);
       return changed;
     }),

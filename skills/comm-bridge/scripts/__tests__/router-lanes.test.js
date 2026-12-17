@@ -131,3 +131,14 @@ test('an Origin drain fence blocks picking and claiming an ungrouped Escape', t 
   f.db.clearDrainFence('origin', { expectedReason: 'manual_restart', expectedRunId: binding.expectedRunId });
   assert.equal(f.db.claimControl(id), true);
 });
+
+test('a single-session lane can deliver inbound with no keyPresent field on its state', async t => {
+  const f = routerFixture(t, { mode: 'single' });
+  f.put('origin');
+  const inbound = f.add('telegram');
+  const router = f.create();
+  await router.initialize();
+  delete router.state.keyPresent;
+  await f.rounds(3);
+  assert.equal(f.row(inbound.id).status, 'delivered');
+});

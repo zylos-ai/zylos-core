@@ -1,12 +1,10 @@
 export function migrateToV8(db) {
   db.exec(`
+    ALTER TABLE control_queue ADD COLUMN escape_input_followed INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE queue_cancel_cutoffs (
       session_group TEXT PRIMARY KEY NOT NULL,
       cutoff_id INTEGER NOT NULL,
-      global_cutoff_id INTEGER NOT NULL DEFAULT 0,
-      request_id TEXT NOT NULL,
-      notice TEXT NOT NULL,
-      notice_pending INTEGER NOT NULL CHECK (notice_pending IN (0,1))
+      global_cutoff_id INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE queue_cancel_requests (
       request_id TEXT PRIMARY KEY NOT NULL,

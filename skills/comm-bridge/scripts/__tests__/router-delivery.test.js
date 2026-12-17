@@ -438,3 +438,28 @@ for (const changed of ['runId', 'runtimeSessionId']) {
     assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
   });
 }
+
+for (const kind of ['conversation', 'stop notice']) {
+  test(`successful ${kind} delivery allows another Escape inside the cooldown`, async t => {
+    let clock = 10000;
+    const storage = fixture(t, { now: () => clock });
+    const f = setup(t, {}, storage);
+    const { session_group: group } = f.message();
+    const { serverGeneration, sessionId, paneId, runId, runtimeSessionId } = f.target;
+    const targetBinding = { expectedRunId: runId, expectedSessionId: runtimeSessionId,
+      tmuxTarget: { serverGeneration, sessionId, paneId } };
+    const stop = () => f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true });
+    const escape = stop();
+    storage.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(escape.id);
+    clock += 1000;
+    if (kind === 'conversation') {
+      assert.equal((await f.create().deliverConversation(f.message())).delivered, true);
+    } else {
+      const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+      const notice = f.control('Stop work', { priority: STOP_NOTICE_PRIORITY, require_idle: 1, session_group: group });
+      assert.equal((await f.create().deliverControl(notice)).delivered, true);
+    }
+    clock += 2000;
+    assert.notEqual(stop().id, escape.id);
+  });
+}

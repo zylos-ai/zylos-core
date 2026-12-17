@@ -33,8 +33,6 @@ test('sandbox accepts stop-all with notice and without a run; rejected fields re
   const result = await action(group, 'interrupt', input);
   assert.deepEqual(result.interrupt, { status: 'skipped', reason: 'no_target', controlId: null });
   assert.deepEqual(result.cancel.cancelled.map(row => row.id), [queued.id]);
-  const fresh = enqueue(store);
-  assert.equal(store.getQueueCancellationNotice(group, fresh.id), null);
   assert.equal(store.getNextPendingControl(undefined, { sessionGroups: [group] }), null);
   const origin = await action('origin', 'interrupt', { ...body, requestId: '280ac919-d446-486c-a010-50134faed6b9' });
   assert.equal(origin.interrupt.status, 'skipped');
@@ -65,7 +63,6 @@ test('main and sandbox return INVALID_NOTICE before mutating the queue and allow
   const result = await action(group, 'interrupt', body);
   assert.equal(result.cancel.replayed, false);
   assert.deepEqual(result.cancel.cancelled.map(row => row.id), [queued.id]);
-  assert.equal(store.getQueueCancellationNotice(group, enqueue(store).id), null);
 });
 
 test('concurrent replays queue one Escape and one standalone notice with the original cutoff', async t => {
@@ -94,7 +91,6 @@ test('concurrent replays queue one Escape and one standalone notice with the ori
   assert.match(note.content, /^\[System note\] The user stopped your current work in this conversation at 13:12 \(\+08:00\)\./);
   assert.equal(note.require_idle, 1);
   assert.equal(note.target_binding, escape.target_binding);
-  assert.equal(store.getQueueCancellationNotice(group, fresh.id), null);
 });
 
 test('Origin still cancels inbound and interrupts the current run even with a stale hint', async t => {
@@ -244,12 +240,12 @@ for (const keyPresent of [true, false]) {
   });
 }
 
-test('a 500-character caller notice is accepted and stored as supplied', async t => {
+test('a caller notice with 500 characters after trimming is accepted and stored trimmed', async t => {
   const { db, store } = fixture(t, { resolveTarget: observe });
   enqueue(store);
   const note = '[系统提示] ' + '文'.repeat(493);
   assert.equal([...note].length, 500);
-  const input = await readSandboxControlBody(json({ ...body, notice: note }), 'interrupt');
+  const input = await readSandboxControlBody(json({ ...body, notice: ` ${note} ` }), 'interrupt');
   await interruptSession(store, group, input, { targetGroup: group });
   assert.equal(db.prepare("SELECT content FROM control_queue WHERE raw_content LIKE 'stop-notice:%'").pluck().get(), note);
 });

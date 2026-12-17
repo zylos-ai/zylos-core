@@ -49,7 +49,7 @@ export function defaultStopNotice(at) {
   const parts = Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, value]));
   const offset = parts.timeZoneName.slice(3).replace('−', '-') || '+00:00';
   return `[System note] The user stopped your current work in this conversation at ${parts.hour}:${parts.minute} (${offset}). ` +
-    'If you were handling a request, stop it, do not resume it, and stop any background tasks you started for it; no reply is needed. ' +
+    'If you were handling a request, stop it, do not resume it, and stop any background tasks you started for it; do not send the user a reply about this. ' +
     'Only that one task is stopped: to-dos you promised to do at a later time, scheduled tasks and other conversations continue as planned. Handle new messages normally.';
 }
 
@@ -99,7 +99,7 @@ export async function interruptSession(store, group, body, { targetGroup, onInte
     if (previous) return interruptResponse(group, previous);
   }
   const { runId, sessionId, ...escape } = await prepareCurrentInterrupt(store, targetGroup, body);
-  const notice = body.notice ?? defaultStopNotice(now());
+  const notice = body.notice?.trim() ?? defaultStopNotice(now());
   let saved;
   if (requestId) {
     saved = store.cancelQueued(group, { requestId, notice, ...escape });

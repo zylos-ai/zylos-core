@@ -79,7 +79,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         AND (json_extract(target_binding,'$.expectedSessionId') IS NULL
           OR ? IS NULL OR json_extract(target_binding,'$.expectedSessionId')=?)
         AND ((status IN ('pending','running') AND (ack_deadline_at IS NULL OR ack_deadline_at>=?))
-          OR (status='done' AND updated_at>?))
+          OR (status='done' AND escape_input_followed=0 AND updated_at>?))
       ORDER BY (status IN ('pending','running')) DESC,id DESC LIMIT 1`,
     escapeGroup, ESCAPE_CONTENT, binding.expectedRunId,
     binding.tmuxTarget.serverGeneration, binding.tmuxTarget.sessionId, binding.tmuxTarget.paneId,
@@ -87,8 +87,9 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     const escape = existing || insert(c, ESCAPE_CONTENT, {
       ...options, sessionGroup: escapeGroup, targetBinding: binding, priority: STOP_ESCAPE_PRIORITY, bypassState: true,
     });
-    if (existing?.session_group === null && existing.status === 'pending') {
+    if (existing?.status === 'pending' && existing.priority !== STOP_ESCAPE_PRIORITY) {
       run(c, 'UPDATE control_queue SET priority=? WHERE id=?', STOP_ESCAPE_PRIORITY, existing.id);
+      queued(group);
     }
     const rawContent = `${STOP_NOTICE_PREFIX}${escape.id}`;
     if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
@@ -113,6 +114,11 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
   return {
     queueBoundInterruptInTransaction: queueBoundInterrupt,
     queueBoundInterrupt: (group, options) => write(c => queueBoundInterrupt(c, group, options)),
+    recordInputAfterEscape: group => write(c => {
+      run(c, `UPDATE control_queue SET escape_input_followed=1
+        WHERE (session_group=? OR (?='origin' AND session_group IS NULL)) AND raw_content=? AND status='done'
+          AND escape_input_followed=0 AND updated_at>?`, group, group, ESCAPE_CONTENT, seconds() - ESCAPE_DEDUP_SECONDS);
+    }),
     insertControl: (content, options) => write(c => insert(c, content, options)),
     recordRunEnd: (sessionGroup, options = {}) => write(c => {
       requireGroup(sessionGroup);
@@ -249,17 +255,12 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         sql = args.length ? `session_group IN (${args.map(() => '?').join(',')})` : '0';
         if (stopOnly && args.length === 1 && args[0] === 'origin') sql = `(${sql} OR session_group IS NULL)`;
       }
-      const pairedEscape = `raw_content=? AND EXISTS (
-        SELECT 1 FROM control_queue AS notice WHERE notice.status='pending'
-          AND notice.raw_content=?||control_queue.id
-      )`;
       return read(c => get(c, `SELECT * FROM control_queue
         WHERE status='pending' AND (available_at IS NULL OR available_at<=?)
           AND ${sql} AND ${unfenced}
-          ${stopOnly ? `AND (priority IN (?,?) OR (${pairedEscape}))` : ''}
-        ORDER BY CASE WHEN ${pairedEscape} THEN ? ELSE priority END,created_at,id LIMIT 1`, current, ...args,
-        ...(stopOnly ? [STOP_ESCAPE_PRIORITY, STOP_NOTICE_PRIORITY, ESCAPE_CONTENT, STOP_NOTICE_PREFIX] : []),
-        ESCAPE_CONTENT, STOP_NOTICE_PREFIX, STOP_ESCAPE_PRIORITY) ?? null);
+          ${stopOnly ? 'AND priority IN (?,?)' : ''}
+        ORDER BY priority,created_at,id LIMIT 1`, current, ...args,
+        ...(stopOnly ? [STOP_ESCAPE_PRIORITY, STOP_NOTICE_PRIORITY] : [])) ?? null);
     },
     getOriginNeed: (current = seconds(), { sessionMode = 'multi' } = {}) => read(c => {
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('INVALID_ARGS', 'Invalid session mode');
