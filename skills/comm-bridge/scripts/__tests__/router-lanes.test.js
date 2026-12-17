@@ -60,9 +60,8 @@ test('stop notice comes after Escape and before other queued input', async t => 
   ]);
 });
 
-test('a pending stop notice cannot wake Origin and survives replacement activation', async t => {
+test('a stop notice expires when fresh input activates a replacement and cannot launch it by itself', async t => {
   const f = routerFixture(t);
-  f.put('origin');
   f.add('a');
   const targetBinding = { expectedRunId: 'old-run', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
   const stop = group => f.db.cancelQueued(group, { requestId: group, notice: 'Stop notice', sendNotice: true, targetBinding });
@@ -80,10 +79,12 @@ test('a pending stop notice cannot wake Origin and survives replacement activati
   const router = f.create();
   await router.initialize();
   await f.rounds(4);
-  assert.equal(f.calls.some(([kind, value]) => kind === 'launch' && value.sessionGroup === 'a'), false);
+  assert.equal(f.calls.some(([kind]) => kind === 'launch'), false);
   const fresh = f.add('a');
   await f.rounds(7);
-  assert.ok(sent.some(([content, runId]) => content === 'Stop notice' && runId === f.scene.get('a').runId && runId !== 'old-run'));
+  assert.deepEqual(sent, []);
+  const notice = f.sqlite.prepare("SELECT status,last_error FROM control_queue WHERE session_group='a' AND content='Stop notice'").get();
+  assert.deepEqual(notice, { status: 'timeout', last_error: 'SESSION_ENDED' });
   assert.equal(f.row(fresh.id).status, 'delivered');
 });
 
@@ -116,4 +117,17 @@ test('unconfigured single Origin dispatches only stop controls to a live session
     targetBinding: { ...binding, expectedRunId: 'replacement' }, deduplicate: true,
   });
   assert.equal(f.db.getControlById(next.id).session_group, null);
+});
+
+test('an Origin drain fence blocks picking and claiming an ungrouped Escape', t => {
+  const f = routerFixture(t, { mode: 'single', keyPresent: false });
+  const binding = { expectedRunId: 'run-origin', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const { id } = f.db.queueBoundInterrupt('origin', { targetBinding: binding, deduplicate: true });
+  const filter = { sessionGroups: ['origin'], stopOnly: true };
+  assert.equal(f.db.getNextPendingControl(undefined, filter).id, id);
+  f.db.setDrainFence('origin', { reason: 'manual_restart', runId: binding.expectedRunId });
+  assert.equal(f.db.getNextPendingControl(undefined, filter), null);
+  assert.equal(f.db.claimControl(id), false);
+  f.db.clearDrainFence('origin', { expectedReason: 'manual_restart', expectedRunId: binding.expectedRunId });
+  assert.equal(f.db.claimControl(id), true);
 });

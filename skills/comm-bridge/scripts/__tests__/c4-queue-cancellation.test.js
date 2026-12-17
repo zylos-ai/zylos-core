@@ -210,19 +210,15 @@ test('Escape dedup ignores undelivered terminal rows and controls bound to anoth
   assert.equal(enqueue('current').id, prior.id, 'a still-pending matching Escape is reused');
 });
 
-test('a later stop supersedes an undelivered stop notice and the replacement expires', t => {
-  let now = 10000;
-  const { db, store } = fixture(t, { now: () => now });
+test('a later stop supersedes an undelivered stop notice', t => {
+  const { db, store } = fixture(t);
   const enqueue = expectedRunId => store.queueBoundInterrupt('origin', {
     targetBinding: { expectedRunId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } },
     notice: 'Stop notice', deduplicate: true,
   });
   enqueue('old');
   enqueue('new');
-  const notes = db.prepare("SELECT status,ack_deadline_at FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
+  const notes = db.prepare("SELECT status FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
   assert.deepEqual(notes.map(row => row.status), ['superseded', 'pending']);
-  assert.equal(notes[1].ack_deadline_at, 1810);
-  db.prepare("UPDATE control_queue SET status='done' WHERE content='[KEYSTROKE]Escape'").run();
-  now = 1811000;
-  assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['origin'] }), null);
+
 });

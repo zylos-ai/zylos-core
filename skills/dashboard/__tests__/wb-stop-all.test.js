@@ -93,7 +93,7 @@ test('concurrent replays queue one Escape and one standalone notice with the ori
   assert.equal(note.content, defaultStopNotice(Date.UTC(2026, 0, 1, 5, 12)));
   assert.match(note.content, /^\[System note\] The user stopped your current work in this conversation at 13:12 \(\+08:00\)\./);
   assert.equal(note.require_idle, 1);
-  assert.equal(note.target_binding, null);
+  assert.equal(note.target_binding, escape.target_binding);
   assert.equal(store.getQueueCancellationNotice(group, fresh.id), null);
 });
 

@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 export const STOP_ESCAPE_PRIORITY = -2;
 export const STOP_NOTICE_PRIORITY = -1;
 export const ESCAPE_DEDUP_SECONDS = 5;
-export const STOP_NOTICE_TTL_SECONDS = 30 * 60;
 const ESCAPE_CONTENT = '[KEYSTROKE]Escape';
 const STOP_NOTICE_PREFIX = 'stop-notice:';
 
@@ -95,8 +94,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
       run(c, `UPDATE control_queue SET status='superseded',updated_at=?
         WHERE session_group=? AND priority=? AND status='pending'`, current, group, STOP_NOTICE_PRIORITY);
-      insert(c, notice, { ...options, rawContent, priority: STOP_NOTICE_PRIORITY, requireIdle: true,
-        ackDeadlineAt: current + STOP_NOTICE_TTL_SECONDS });
+      insert(c, notice, { ...options, rawContent, targetBinding: binding, priority: STOP_NOTICE_PRIORITY, requireIdle: true });
     }
     return { id: escape.id, supersededCount: escape.superseded_count ?? 0,
       ...(escape.target_binding ? { targetBinding: JSON.parse(escape.target_binding) } : {}) };
@@ -253,15 +251,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       }
       const pairedEscape = `raw_content=? AND EXISTS (
         SELECT 1 FROM control_queue AS notice WHERE notice.status='pending'
-          AND notice.raw_content=?||control_queue.id AND notice.ack_deadline_at>=?
+          AND notice.raw_content=?||control_queue.id
       )`;
       return read(c => get(c, `SELECT * FROM control_queue
         WHERE status='pending' AND (available_at IS NULL OR available_at<=?)
-          AND (ack_deadline_at IS NULL OR ack_deadline_at>=?) AND ${sql} AND ${unfenced}
+          AND ${sql} AND ${unfenced}
           ${stopOnly ? `AND (priority IN (?,?) OR (${pairedEscape}))` : ''}
-        ORDER BY CASE WHEN ${pairedEscape} THEN ? ELSE priority END,created_at,id LIMIT 1`, current, current, ...args,
-        ...(stopOnly ? [STOP_ESCAPE_PRIORITY, STOP_NOTICE_PRIORITY, ESCAPE_CONTENT, STOP_NOTICE_PREFIX, current] : []),
-        ESCAPE_CONTENT, STOP_NOTICE_PREFIX, current, STOP_ESCAPE_PRIORITY) ?? null);
+        ORDER BY CASE WHEN ${pairedEscape} THEN ? ELSE priority END,created_at,id LIMIT 1`, current, ...args,
+        ...(stopOnly ? [STOP_ESCAPE_PRIORITY, STOP_NOTICE_PRIORITY, ESCAPE_CONTENT, STOP_NOTICE_PREFIX] : []),
+        ESCAPE_CONTENT, STOP_NOTICE_PREFIX, STOP_ESCAPE_PRIORITY) ?? null);
     },
     getOriginNeed: (current = seconds(), { sessionMode = 'multi' } = {}) => read(c => {
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('INVALID_ARGS', 'Invalid session mode');
@@ -270,15 +268,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         inbound: get(c, `SELECT COUNT(*) AS count, MIN(unixepoch(timestamp)) AS oldestAt
           FROM conversations WHERE direction='in' AND status='pending' AND ${sessionMode === 'single' ? "NOT EXISTS(SELECT 1 FROM drain_fences WHERE drain_fences.session_group=conversations.session_group)" : "session_group='origin'"}`),
         controls: get(c, `SELECT COUNT(*) AS count, MIN(MAX(created_at, COALESCE(available_at, created_at))) AS oldestAt
-          FROM control_queue WHERE status='pending' AND session_group='origin' AND target_binding IS NULL AND priority<>${STOP_NOTICE_PRIORITY}
+          FROM control_queue WHERE status='pending' AND session_group='origin' AND target_binding IS NULL
             AND (available_at IS NULL OR available_at<=?)`, current),
         continuation: { pending: Boolean(ending), oldestAt: ending?.endedAt ?? null },
       };
     }),
     claimControl: id => write(c => run(c, `UPDATE control_queue SET status='running',updated_at=? WHERE id=? AND status='pending' AND ${unfenced}`, seconds(), id).changes > 0),
-    expirePendingControls: (value, { preserveStopNotice = false } = {}) => {
+    expirePendingControls: value => {
       const t = target(value, { allowKeepOrigin: true });
-      return write(c => all(c, `UPDATE control_queue SET status='timeout',last_error='SESSION_ENDED',updated_at=? WHERE status='pending' AND ${t.sql} ${preserveStopNotice ? 'AND priority<>?' : ''} RETURNING id,session_group,raw_content`, seconds(), ...t.args, ...(preserveStopNotice ? [STOP_NOTICE_PRIORITY] : [])));
+      return write(c => all(c, `UPDATE control_queue SET status='timeout',last_error='SESSION_ENDED',updated_at=? WHERE status='pending' AND ${t.sql} RETURNING id,session_group,raw_content`, seconds(), ...t.args));
     },
     expireStaleRunningControls: (value, { deliveredBefore }) => {
       if (!Number.isSafeInteger(deliveredBefore)) throw dataError('INVALID_ARGS', 'deliveredBefore must be integer Unix seconds');

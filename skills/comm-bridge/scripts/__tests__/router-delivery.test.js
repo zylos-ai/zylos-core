@@ -388,7 +388,7 @@ test('only a committed terminal Enter failure notifies the supervisor with the p
   assert.equal(f.row(row.id).retry_count, 2);
 });
 
-test('the stop notice waits for idle and pastes as text on the replacement run', async t => {
+test('the stop notice waits for idle and pastes as text on the original run', async t => {
   const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
   const f = setup(t);
   const row = f.control('[KEYSTROKE]Escape', { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
@@ -396,7 +396,6 @@ test('the stop notice waits for idle and pastes as text on the replacement run',
   f.state.state = 'busy';
   assert.equal((await delivery.deliverControl(row)).blocked, true);
   assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
-  f.target.runId = 'replacement';
   f.state.state = 'idle';
   row.status = 'running';
   assert.equal((await delivery.deliverControl(row)).delivered, true);
@@ -425,3 +424,17 @@ test('an already bracket-prefixed 500-character notice is pasted unchanged', asy
   assert.equal((await f.create().deliverControl(row)).delivered, true);
   assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text), [notice]);
 });
+
+for (const changed of ['runId', 'runtimeSessionId']) {
+  test(`a stop notice expires when the bound ${changed} changes before delivery`, async t => {
+    const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+    const f = setup(t);
+    const targetBinding = { expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
+      tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId } };
+    const row = f.control('Stop notice', { priority: STOP_NOTICE_PRIORITY, require_idle: 1, target_binding: JSON.stringify(targetBinding) });
+    f.target[changed] = 'replacement';
+    assert.equal((await f.create().deliverControl(row)).delivered, false);
+    assert.equal(row.status, 'timeout');
+    assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
+  });
+}
