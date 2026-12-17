@@ -4,10 +4,10 @@ import path from 'node:path';
 import crypto, { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parse, stringify } from 'smol-toml';
-import { parse as parseDotEnv } from 'dotenv';
 import { SIDE_EFFECT_NAMES, buildChain } from '../../../../skills/activity-monitor/scripts/shard-registry.js';
 import { extractScriptPath, hookEntryTarget, HOOK_ENTRY_SCRIPT } from '../../hook-utils.js';
 import { UNSUPPORTED } from '../contract.js';
+import { readLaunchDotenv } from '../session-command.js';
 import { selectToolInput } from '../shared/tool-input.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
@@ -728,14 +728,8 @@ function applyCodexPermissionDefaults(obj, content, bypass) {
 
 export function resolveCodexBypassPermissions(projectDir, opts = {}) {
   if (opts.bypassPermissions != null) return opts.bypassPermissions;
-  if (process.env.CODEX_BYPASS_PERMISSIONS !== undefined) {
-    return process.env.CODEX_BYPASS_PERMISSIONS !== 'false';
-  }
-  try {
-    const env = parseDotEnv(fs.readFileSync(path.join(projectDir, '.env'), 'utf8'));
-    if (env.CODEX_BYPASS_PERMISSIONS !== undefined) return env.CODEX_BYPASS_PERMISSIONS !== 'false';
-  } catch (err) { if (err.code !== 'ENOENT') throw err; }
-  return true;
+  const { CODEX_BYPASS_PERMISSIONS } = readLaunchDotenv(projectDir);
+  return (CODEX_BYPASS_PERMISSIONS ?? process.env.CODEX_BYPASS_PERMISSIONS) !== 'false';
 }
 
 function writeCodexProjectConfigAtomically(configPath, content) {

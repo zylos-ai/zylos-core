@@ -282,6 +282,7 @@ zylos upstream refresh       # 立即刷新所选的远程配置
 
 - 从任意 Git 服务器（GitLab、自建、SSH）安装和升级组件：[Git component sources](docs/git-component-sources.md)（英文）。
 - 让 Core 的 GitHub 请求走你自己的镜像：[Upstream routing](docs/upstream-routing.md)（英文）。
+- 配置 Codex 会话：[Codex 运行时](docs/runtime/codex.md)（英文）。
 
 ### 自定义通道与 OpenClaw
 
