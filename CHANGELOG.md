@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **GPT-6.3 Astra in Dashboard (#2108).** The Codex model picker offers reasoning
+  effort from low through max, and usage estimates include standard and Fast prices.
+
 ## [1.1.4-beta.1] - 2026-12-17
 
 First beta of 1.1.4, on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
