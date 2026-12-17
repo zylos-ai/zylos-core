@@ -11,7 +11,8 @@ const STOP_NOTICE_PREFIX = 'stop-notice:';
 
 export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued }) {
   const fenceColumns = 'session_group AS sessionGroup,reason,run_id AS runId,created_at AS createdAt';
-  const unfenced = "NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=control_queue.session_group OR session_group='*')";
+  const unfenced = `NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=control_queue.session_group OR session_group='*'
+    OR (session_group='origin' AND control_queue.session_group IS NULL AND control_queue.priority=${STOP_ESCAPE_PRIORITY}))`;
   function target(value, { allowKeepOrigin = false } = {}) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError('INVALID_ARGS', 'Choose exactly one control target');
     const keys = Object.keys(value);
@@ -71,7 +72,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     const binding = JSON.parse(normalizeTargetBinding(targetBinding));
     const escapeGroup = baseline().keyPresent ? group : null;
     const existing = deduplicate && get(c, `SELECT * FROM control_queue
-      WHERE (session_group IS ? OR (? IS NULL AND session_group=?)) AND raw_content=?
+      WHERE session_group IS ? AND raw_content=?
         AND json_extract(target_binding,'$.expectedRunId')=?
         AND json_extract(target_binding,'$.tmuxTarget.serverGeneration')=?
         AND json_extract(target_binding,'$.tmuxTarget.sessionId')=?
@@ -81,11 +82,11 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         AND ((status IN ('pending','running') AND (ack_deadline_at IS NULL OR ack_deadline_at>=?))
           OR (status='done' AND updated_at>?))
       ORDER BY (status IN ('pending','running')) DESC,id DESC LIMIT 1`,
-    escapeGroup, escapeGroup, group, ESCAPE_CONTENT, binding.expectedRunId,
+    escapeGroup, ESCAPE_CONTENT, binding.expectedRunId,
     binding.tmuxTarget.serverGeneration, binding.tmuxTarget.sessionId, binding.tmuxTarget.paneId,
     binding.expectedSessionId ?? null, binding.expectedSessionId ?? null, current, current - ESCAPE_DEDUP_SECONDS);
     const escape = existing || insert(c, ESCAPE_CONTENT, {
-      ...options, targetBinding: binding, priority: STOP_ESCAPE_PRIORITY, bypassState: true,
+      ...options, sessionGroup: escapeGroup, targetBinding: binding, priority: STOP_ESCAPE_PRIORITY, bypassState: true,
     });
     if (existing?.session_group === null && existing.status === 'pending') {
       run(c, 'UPDATE control_queue SET priority=? WHERE id=?', STOP_ESCAPE_PRIORITY, existing.id);

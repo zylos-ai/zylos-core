@@ -87,16 +87,33 @@ test('a pending stop notice cannot wake Origin and survives replacement activati
   assert.equal(f.row(fresh.id).status, 'delivered');
 });
 
-test('Origin without a mode key dispatches the stop pair only to a live session', async t => {
+test('unconfigured single Origin dispatches only stop controls to a live session', async t => {
   const f = routerFixture(t, { mode: 'single', keyPresent: false });
   const binding = { expectedRunId: 'run-origin', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
-  const escape = f.db.queueBoundInterrupt('origin', { targetBinding: binding, notice: 'Stop notice', deduplicate: true });
+  const ordinary = f.db.insertControl('ordinary Origin control', { sessionGroup: 'origin', priority: 0, appendAckSuffix: false });
+  const supervisor = f.db.insertControl('[KEYSTROKE]Escape', {
+    targetBinding: binding, priority: 0, bypassState: true, appendAckSuffix: false,
+  });
+  assert.equal(supervisor.session_group, null);
+
+  const idleStop = f.db.queueBoundInterrupt('origin', { targetBinding: binding, deduplicate: true });
+  assert.equal(idleStop.id, supervisor.id);
+  assert.equal(f.db.getNextPendingControl(undefined, { sessionGroups: ['origin'], stopOnly: true }).id, supervisor.id);
+  const busyStop = f.db.queueBoundInterrupt('origin', { targetBinding: binding, notice: 'Stop notice', deduplicate: true });
+  assert.equal(busyStop.id, supervisor.id);
   const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop notice');
+
   const router = f.create();
   await router.initialize();
   await f.rounds(3);
   assert.equal(f.calls.some(([kind]) => kind === 'launch' || kind === 'control'), false);
   f.put('origin');
   await f.rounds(4);
-  assert.deepEqual(f.calls.filter(([kind]) => kind === 'control'), [['control', escape.id], ['control', note.id]]);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'control'), [['control', supervisor.id], ['control', note.id]]);
+  assert.equal(f.db.getControlById(ordinary.id).status, 'pending');
+
+  const next = f.db.queueBoundInterrupt('origin', {
+    targetBinding: { ...binding, expectedRunId: 'replacement' }, deduplicate: true,
+  });
+  assert.equal(f.db.getControlById(next.id).session_group, null);
 });

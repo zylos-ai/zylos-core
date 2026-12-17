@@ -16,6 +16,8 @@ test('Origin interrupt and nudge use configured scopes accepted by C4', async t 
   fs.mkdirSync(configDir, { recursive: true });
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.symlinkSync(fileURLToPath(new URL('./helpers/origin-control-child.js', import.meta.url)), script);
+  fs.symlinkSync(fileURLToPath(new URL('./helpers/origin-interrupt-store.js', import.meta.url)),
+    path.join(path.dirname(script), 'c4-db.js'));
   for (const session_mode of ['single', 'multi', undefined]) {
     fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ session_mode }));
     const detail = projectGroup({ sessionGroup: session_mode === 'multi' ? 'origin' : null,
