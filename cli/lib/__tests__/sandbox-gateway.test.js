@@ -980,7 +980,10 @@ test('wildcard egress admits public tunnels, rejects non-public addresses, and c
         v6: async () => { throw Object.assign(new Error('No IPv6'), { code: 'ENODATA' }); },
         interfaces: () => ({}),
       }),
-      dial: async () => {
+      dial: async (address, port, { proxy }) => {
+        assert.equal(address, '9.9.9.9');
+        assert.equal(port, 443);
+        assert.equal(proxy, undefined);
         const socket = createConnection(upstream.address().port, '127.0.0.1');
         await once(socket, 'connect', { signal: t.signal });
         return socket;
@@ -1035,6 +1038,39 @@ async function unixHttp(socketPath, target, { method = 'GET', headers, chunks = 
     req.end();
   });
 }
+
+test('configured upstream proxy receives no connections for denied targets on either egress path', { timeout: 5000 }, async t => {
+  const { root, sockets, record, running, admin } = await runFixture(t);
+  let proxyConnections = 0;
+  const upstream = createServer(socket => {
+    proxyConnections++;
+    socket.destroy();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening', { signal: t.signal });
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const resolve = t.mock.fn(async () => ['9.9.9.9']);
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve,
+    proxy: parseUpstreamProxy('http://127.0.0.1:' + upstream.address().port),
+  });
+  try {
+    assert.equal((await admin('register', { id: record.id })).status, 200);
+    running();
+
+    for (const target of ['127.0.0.1', '10.0.0.1', '[::1]', '[2001::6ca0:a36a]', 'other.example']) {
+      assert.equal(await connectEgress(sockets, target), 403, target);
+      const response = await unixHttp(path.join(sockets, 'egress.sock'), 'http://' + target + '/');
+      assert.equal(response.status, 403, target);
+      assert.equal(JSON.parse(response.body).code,
+        target === 'other.example' ? 'SANDBOX_PERMISSION_DENIED' : 'NON_PUBLIC_ADDRESS', target);
+    }
+    assert.equal(resolve.mock.callCount(), 0);
+    assert.equal(proxyConnections, 0);
+  } finally {
+    await gateway.close();
+  }
+});
 
 test('public addresses configured on a host interface are rejected in both families', async () => {
   const interfaces = () => ({ eth0: [{ address: '9.9.9.9' }, { address: '2606:4700:0:0::1111' }] });
