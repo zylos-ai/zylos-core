@@ -21,6 +21,11 @@ changes and fixes the stop notice that could stall queued input in Claude Code.
   `control_queue.escape_input_followed` column. To return to 1.1.3 after migration,
   restore the pre-upgrade C4 database with the 1.1.3 installation. Dashboard remains
   at schema 33 and scheduler at schema 4. npm dependencies carry over from 1.1.3.
+- **Hook approval rollback (#2104).** On the first eligible hook run, Core
+  migrates a matching version 1 approval record to version 2. Core 1.1.3
+  reads only version 1 records, so after rolling back to 1.1.3, restore the
+  pre-upgrade hook approval records or have the owner approve the affected
+  hooks again. Until then, 1.1.3 treats the migrated hooks as unapproved.
 - **Interrupt run IDs (#2088, #2094).** The main and sandbox interrupt routes and
   Origin bind Escape to the session Core currently observes, even if the supplied
   `runId` is stale or omitted. Callers that relied on `TARGET_REQUIRED` should
@@ -57,6 +62,11 @@ changes and fixes the stop notice that could stall queued input in Claude Code.
 - **Escape deduplication (#2088, #2094).** Every interrupt requests Escape for the
   current session. Repeated requests within five seconds reuse the same Escape
   until Core pastes fresh input into that session.
+- **Component hook approvals (#2104).** At runtime, Core checks the approved
+  scope and the hook declaration digest for version 2 records. Source edits
+  alone leave the approval valid. Inspection and approval still use the full
+  digest, which includes the source tree for script hooks. Startup shards use
+  a shared deadline for their hooks.
 
 ### Fixed
 
@@ -72,8 +82,6 @@ changes and fixes the stop notice that could stall queued input in Claude Code.
   PM2 registration fields when starting managed services through lifecycle paths.
 - **Host channel sender cleanup (#2102).** C4 cleans up host channel senders on
   termination.
-- **Component startup hooks (#2104).** Core skips source-tree scans for approved
-  hooks and enforces a shared deadline for hooks in a startup shard.
 
 ### Known limitations
 
@@ -81,7 +89,8 @@ changes and fixes the stop notice that could stall queued input in Claude Code.
   the stop and were cancelled later.
 - Background agents or commands may continue after the main turn becomes idle.
   Stop notices are sent only for an active turn.
-- Live Codex Escape behavior remains unverified.
+- Stop notice timing has not been verified against live Claude Code, Codex,
+  or Antigravity sessions. Live Codex Escape behavior also remains unverified.
 
 ### Internal
 
