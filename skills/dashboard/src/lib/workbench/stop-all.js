@@ -48,36 +48,79 @@ export function defaultStopNotice(at) {
   });
   const parts = Object.fromEntries(format.formatToParts(at).map(({ type, value }) => [type, value]));
   const offset = parts.timeZoneName.slice(3).replace('−', '-') || '+00:00';
-  return `[System note] The owner stopped all of your earlier replies in this conversation at ${parts.hour}:${parts.minute} (${offset}). ` +
-    'Do not continue the interrupted task or any earlier unanswered message; if background tasks you started are still running, stop them. ' +
-    'Handle new messages normally from this one on; if a new message explicitly asks you to continue earlier work, follow it.';
+  return `[System note] The user stopped your current work in this conversation at ${parts.hour}:${parts.minute} (${offset}). ` +
+    'If you were handling a request, stop it, do not resume it, and stop any background tasks you started for it; no reply is needed. ' +
+    'Only that one task is stopped: to-dos you promised to do at a later time, scheduled tasks and other conversations continue as planned. Handle new messages normally.';
 }
 
 export function loadQueueCancellationStore(zylosDir) {
   return import(pathToFileURL(path.join(zylosDir, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-db.js')).href);
 }
 
-export async function stopAll(store, group, body, submitEscape, now) {
-  const requestId = body.requestId.toLowerCase();
-  const initial = body.runId
-    ? { status: 'unknown', reason: 'RESULT_UNKNOWN', controlId: null }
-    : { status: 'skipped', reason: 'no_target', controlId: null };
-  const saved = store.cancelQueued(group, { requestId, notice: body.notice ?? defaultStopNotice(now()), interrupt: initial });
-  if (saved.cancel.replayed || !body.runId) return { ...saved, ok: true };
+async function sendReceipts(zylosDir, cancelled, requestId) {
+  const module = path.join(zylosDir, '.claude', 'skills', 'comm-bridge', 'scripts', 'c4-status-notice.js');
+  const { sendQueueCancellationReceipts } = await import(pathToFileURL(module).href);
+  await sendQueueCancellationReceipts(cancelled, requestId);
+}
 
-  // The cancellation is committed before Escape. A replay during submission
-  // reads the durable unknown result and never submits a second key.
-  let legacy;
-  try { legacy = await submitEscape(); } catch { return { ...saved, ok: true }; }
-  const interrupt = legacy.ok
-    ? { status: 'queued', reason: null, controlId: legacy.controlId }
-    : legacy.unknown || legacy.submission === 'unknown' ? initial : {
-      status: 'rejected', reason: legacy.rejectionCode ?? legacy.error?.code ?? legacy.error ?? 'RESULT_UNKNOWN',
-      controlId: null, currentRunId: legacy.currentRunId ?? null,
-    };
-  const { ok, error, ...fields } = legacy;
-  const result = { ...fields, ...saved, interrupt };
-  try { store.recordQueueCancellationInterrupt(group, requestId, result); }
-  catch { return { ...saved, ok: true }; }
-  return { ...result, ok: true };
+async function prepareEscape(store, targetGroup, body) {
+  if (!body.runId) return { interrupt: { status: 'skipped', reason: 'no_target', controlId: null } };
+  try {
+    const targetBinding = await store.buildTargetBinding({
+      sessionGroup: targetGroup, expectedRunId: body.runId, expectedSessionId: body.sessionId,
+    });
+    return { targetBinding };
+  } catch (error) {
+    return { interrupt: {
+      status: 'rejected', reason: error.code ?? 'RESULT_UNKNOWN', controlId: null,
+      currentRunId: error.runId ?? null,
+    } };
+  }
+}
+
+export async function prepareCurrentInterrupt(store, targetGroup, body) {
+  try {
+    const current = await store.observeCurrentInterruptTarget(targetGroup);
+    return { targetBinding: current.targetBinding, deduplicate: true, sendNotice: current.busy,
+      runId: current.runId, sessionId: current.sessionId };
+  } catch (error) {
+    if (error.code === 'TARGET_NOT_RUNNING' && !body.runId) {
+      return { interrupt: { status: 'skipped', reason: 'no_target', controlId: null } };
+    }
+    return { interrupt: { status: 'rejected', reason: error.code ?? 'RESULT_UNKNOWN',
+      controlId: null, currentRunId: error.runId ?? null } };
+  }
+}
+
+function stopResponse(group, saved) {
+  const { escapeData, ...result } = saved;
+  if (!escapeData) return { ...result, ok: true };
+  const first = { ok: true, data: escapeData, controlId: escapeData.id, control: 'escape',
+    submission: 'submitted', rejectionCode: null, currentRunId: null };
+  if (group === 'origin') first.targetChanged = false;
+  const { ok, ...fields } = first;
+  return { ...fields, steps: [first], ...result, ok,
+    ...(group === 'origin' ? { messageKey: 'result.interrupt_submitted', messageParams: { code: 'unknown' } } : {}) };
+}
+
+export async function stopAll(store, group, body, { targetGroup, onInterrupt, now, zylosDir,
+  prepareInterrupt = prepareEscape,
+  sendCancellationReceipts = (cancelled, requestId) => sendReceipts(zylosDir, cancelled, requestId) }) {
+  const requestId = body.requestId.toLowerCase();
+  const previous = store.getQueueCancellationReplay(group, requestId);
+  if (previous) return stopResponse(group, previous);
+
+  const { runId = body.runId, sessionId = body.sessionId ?? null, ...escape } = await prepareInterrupt(store, targetGroup, body);
+  const saved = store.cancelQueued(group, { requestId, notice: body.notice ?? defaultStopNotice(now()), ...escape });
+  if (!saved.cancel.replayed) {
+    if (group !== 'origin' && saved.interrupt.status === 'queued') {
+      try { onInterrupt({ sessionGroup: group, runId, sessionId,
+        controlId: saved.interrupt.controlId, at: now() }); } catch { /* Recording cannot change the result. */ }
+    }
+    if (saved.cancel.count > 0) {
+      void Promise.resolve().then(() => sendCancellationReceipts(saved.cancel.cancelled, requestId))
+        .catch(error => console.error('Could not send queue cancellation receipts:', error.message));
+    }
+  }
+  return stopResponse(group, saved);
 }

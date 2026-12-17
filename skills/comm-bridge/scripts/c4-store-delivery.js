@@ -6,7 +6,7 @@ const pastCutoff = `id > max(
   coalesce((SELECT global_cutoff_id FROM queue_cancel_cutoffs WHERE session_group='origin'),0)
 )`;
 
-export function deliveryFunctions({ read, write, snapshot, get, all, run, seconds, insert, knownGroup, baseline }) {
+export function deliveryFunctions({ read, write, snapshot, get, all, run, seconds, insert, knownGroup, baseline, queueBoundInterruptInTransaction }) {
   const unfenced = "NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=conversations.session_group OR session_group='*')";
   const deliveryFence = mode => `${unfenced}${mode === 'single' ? " AND NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group='origin')" : ''}`;
   function groups(values) {
@@ -42,7 +42,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       RETURNING id, session_group`, seconds(), ...args);
   }
   return {
-    cancelQueued: (group, { requestId, notice, interrupt }) => write(c => {
+    cancelQueued: (group, { requestId, notice, interrupt, targetBinding, deduplicate = false, sendNotice = true }) => write(c => {
       knownGroup(c, group);
       const previous = replay(c, group, requestId);
       if (previous) return previous;
@@ -55,9 +55,9 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
         coalesce((SELECT cutoff_id FROM queue_cancel_cutoffs WHERE session_group=?),0))
         AS cutoffId FROM conversations WHERE direction='in'${scope}`, group, ...args);
       run(c, `INSERT INTO queue_cancel_cutoffs(session_group,cutoff_id,global_cutoff_id,request_id,notice,notice_pending)
-        VALUES(?,?,?,?,?,1) ON CONFLICT(session_group) DO UPDATE SET cutoff_id=excluded.cutoff_id,
+        VALUES(?,?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET cutoff_id=excluded.cutoff_id,
         global_cutoff_id=max(global_cutoff_id,excluded.global_cutoff_id),request_id=excluded.request_id,
-        notice=excluded.notice,notice_pending=1`, group, cutoffId, global ? cutoffId : 0, requestId, notice);
+        notice=excluded.notice,notice_pending=excluded.notice_pending`, group, cutoffId, global ? cutoffId : 0, requestId, notice, 0);
       const cancelled = all(c, `UPDATE conversations SET status='cancelled'
         WHERE direction='in' AND status='pending' AND id<=?${scope}
         RETURNING id,channel,endpoint_id AS endpoint`, cutoffId, ...args).sort((a, b) => a.id - b.id);
@@ -67,15 +67,22 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
           AND require_idle=1 AND bypass_state=0 AND available_at IS NOT NULL AND ack_deadline_at IS NULL
           AND json_extract(target_binding,'$.expectedSessionId') IS NOT NULL${scope}`, seconds(), ...args);
       for (const row of cancelled) enqueueReceipt(c, row.id, 'queue_cancelled');
-      const result = { cancel: { cutoffId, count: cancelled.length, cancelled, replayed: false }, interrupt };
+      let escapeData;
+      if (targetBinding) {
+        escapeData = queueBoundInterruptInTransaction(c, group, {
+          targetBinding, deduplicate, notice: sendNotice ? notice : undefined,
+        });
+        interrupt = { status: 'queued', reason: null, controlId: escapeData.id };
+      }
+      const result = { cancel: { cutoffId, count: cancelled.length, cancelled, replayed: false }, interrupt, ...(escapeData ? { escapeData } : {}) };
       run(c, 'DELETE FROM queue_cancel_requests WHERE created_at<?', seconds() - 86400);
       run(c, 'INSERT INTO queue_cancel_requests(request_id,session_group,created_at,result) VALUES(?,?,?,?)',
         requestId, group, seconds(), JSON.stringify(result));
       return result;
     }),
-    recordQueueCancellationInterrupt: (group, requestId, result) => write(c => {
-      run(c, 'UPDATE queue_cancel_requests SET result=? WHERE session_group=? AND request_id=?',
-        JSON.stringify(result), group, requestId);
+    getQueueCancellationReplay: (group, requestId) => snapshot(c => {
+      knownGroup(c, group);
+      return replay(c, group, requestId);
     }),
     getQueueCancellationNotice: (group, id) => read(c => pendingNotice(c, group, id)),
     enqueueFailureReceipt: (id, message) => write(c => enqueueReceipt(c, id, null, message)),

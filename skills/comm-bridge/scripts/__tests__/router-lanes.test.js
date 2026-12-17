@@ -36,3 +36,53 @@ test('recovery control before startup prompt before triggering conversation; cle
   assert.equal(f.row(later.id).session_id, 'clear-id');
   assert.equal(f.calls.findIndex(x => x[0] === 'control' && x[1] === prompt2.id) < f.calls.findIndex(x => x[0] === 'conversation' && x[1] === later.id), true);
 });
+
+test('stop notice comes after Escape and before other queued input', async t => {
+  const f = routerFixture(t);
+  f.put('origin');
+  const live = f.put('a');
+  f.add('a');
+  const normal = f.db.insertControl('older control', { sessionGroup: 'a', priority: 0, appendAckSuffix: false });
+  const stopped = f.db.cancelQueued('a', { requestId: 'stop', notice: 'Stop your earlier work',
+    targetBinding: { expectedRunId: live.runId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } } });
+  const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop your earlier work');
+  const fresh = f.add('a');
+  const deliver = f.deps.deliverControl;
+  f.deps.deliverControl = async (row, target) => {
+    await deliver(row, target);
+    return { delivered: true };
+  };
+  const router = f.create();
+  await router.initialize();
+  await f.rounds(5);
+  assert.deepEqual(f.calls.filter(([kind]) => ['control', 'conversation'].includes(kind)), [
+    ['control', stopped.interrupt.controlId], ['control', note.id], ['control', normal.id], ['conversation', fresh.id],
+  ]);
+});
+
+test('a pending stop notice cannot wake Origin and survives replacement activation', async t => {
+  const f = routerFixture(t);
+  f.put('origin');
+  f.add('a');
+  const targetBinding = { expectedRunId: 'old-run', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const stop = group => f.db.cancelQueued(group, { requestId: group, notice: 'Stop notice', targetBinding });
+  stop('origin');
+  const { interrupt } = stop('a');
+  f.sqlite.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(interrupt.controlId);
+  assert.equal(f.db.getOriginNeed().controls.count, 0);
+  const sent = [];
+  const deliver = f.deps.deliverControl;
+  f.deps.deliverControl = async (row, target) => {
+    sent.push([row.content, target.runId]);
+    await deliver(row, target);
+    return { delivered: true };
+  };
+  const router = f.create();
+  await router.initialize();
+  await f.rounds(4);
+  assert.equal(f.calls.some(([kind, value]) => kind === 'launch' && value.sessionGroup === 'a'), false);
+  const fresh = f.add('a');
+  await f.rounds(7);
+  assert.ok(sent.some(([content, runId]) => content === 'Stop notice' && runId === f.scene.get('a').runId && runId !== 'old-run'));
+  assert.equal(f.row(fresh.id).status, 'delivered');
+});

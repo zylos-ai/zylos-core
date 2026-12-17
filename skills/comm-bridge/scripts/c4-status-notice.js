@@ -14,6 +14,7 @@ export function statusNoticeKey(record, route = {}) {
   const health = route.health || 'unavailable';
   return 'v2:' + JSON.stringify([record.channel, normalizeStatusEndpoint(record.endpoint_id),
     record.session_group ?? null, route.runtime || 'unknown', health, route.reason || health,
+    ...(route.context === 'queue_cancelled' ? [route.requestId] : []),
     ...(route.noticeCode === 'capacity_wait' && Number.isSafeInteger(route.waitStartedAtMs)
       ? [route.waitStartedAtMs] : [])]);
 }
@@ -81,4 +82,20 @@ export function createStatusNoticeSender({ db = defaultDb, spawn = spawnChild,
     return { outcome: result.outcome, key: claim.key, exitCode: result.exitCode ?? null, signal: result.signal ?? null,
       ...(result.outcome === 'sent' ? {} : { code: `UNHEALTHY_NOTIFY_${result.outcome.toUpperCase()}` }) };
   };
+}
+
+const queueCancellationReceiptExcludedChannels = new Set(['internal', 'system', 'void', 'control', 'scheduler']);
+
+export async function sendQueueCancellationReceipts(cancelled, requestId, sendStatusNotice = createStatusNoticeSender()) {
+  const destinations = new Map();
+  for (const { id, channel, endpoint } of cancelled) {
+    if (!endpoint || queueCancellationReceiptExcludedChannels.has(channel)) continue;
+    const key = JSON.stringify([channel, normalizeStatusEndpoint(endpoint)]);
+    const previous = destinations.get(key);
+    const record = !previous || id > previous.record.id ? { id, channel, endpoint_id: endpoint } : previous.record;
+    destinations.set(key, { record, count: (previous?.count ?? 0) + 1 });
+  }
+  return Promise.allSettled([...destinations.values()].map(async ({ record, count }) => {
+    return sendStatusNotice(record, { context: 'queue_cancelled', health: 'queue_cancelled', count, requestId });
+  }));
 }

@@ -1,6 +1,13 @@
 import { dataError, requireGroup, parseSessionGroup } from './c4-session-group.js';
 import { normalizeTargetBinding } from './c4-target-binding.js';
 import { fileURLToPath } from 'node:url';
+// Reserved priorities for the atomic stop-all pair. Ordinary enqueue uses nonnegative priorities.
+export const STOP_ESCAPE_PRIORITY = -2;
+export const STOP_NOTICE_PRIORITY = -1;
+export const ESCAPE_DEDUP_SECONDS = 5;
+const ESCAPE_CONTENT = '[KEYSTROKE]Escape';
+const STOP_NOTICE_PREFIX = 'stop-notice:';
+
 export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued }) {
   const fenceColumns = 'session_group AS sessionGroup,reason,run_id AS runId,created_at AS createdAt';
   const unfenced = "NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=control_queue.session_group OR session_group='*')";
@@ -35,23 +42,45 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
   }
   // createdAt: the caller's own reading of now (Unix seconds) when it derived ackDeadlineAt or availableAt from it,
   // so the stored window is exactly the requested number of seconds; otherwise the store reads the clock.
-  function insert(c, content, { sessionGroup = null, targetBinding = null, priority = 3, requireIdle = false, bypassState = false, ackDeadlineAt = null, availableAt = null, appendAckSuffix = true, createdAt = null } = {}) {
+  function insert(c, content, { sessionGroup = null, targetBinding = null, priority = 3, requireIdle = false, bypassState = false, ackDeadlineAt = null, availableAt = null, appendAckSuffix = true, createdAt = null, rawContent = content } = {}) {
     const current = createdAt ?? seconds();
     const open = get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'");
     if (sessionGroup === null) {
       let config; try { config = baseline(); } catch (cause) { throw dataError('CONTROL_TARGET_REQUIRED', 'A control target is required when configuration cannot be read', { cause }); }
       if (open || config.keyPresent || config.sessionMode !== 'single') throw dataError('CONTROL_TARGET_REQUIRED', 'A control target is required after migration or during transition');
     } else requireGroup(sessionGroup);
-    if (sessionGroup !== null && (appendAckSuffix || / ---- ack via:/.test(content)) && ackDeadlineAt === null) throw dataError('ACK_DEADLINE_REQUIRED', 'Targeted acknowledged controls require a deadline');
+    if (sessionGroup !== null && (appendAckSuffix || priority !== STOP_NOTICE_PRIORITY && / ---- ack via:/.test(content)) && ackDeadlineAt === null) throw dataError('ACK_DEADLINE_REQUIRED', 'Targeted acknowledged controls require a deadline');
     const binding = normalizeTargetBinding(targetBinding);
-    const superseded = run(c, "UPDATE control_queue SET status='superseded',updated_at=?,last_error=NULL WHERE status='pending' AND raw_content=? AND session_group IS ? AND target_binding IS ?", current, content, sessionGroup, binding).changes;
-    const id = Number(run(c, `INSERT INTO control_queue(raw_content,content,priority,require_idle,bypass_state,ack_deadline_at,status,retry_count,available_at,last_error,created_at,updated_at,session_group,target_binding) VALUES(?,?,?,?,?,?,'pending',0,?,NULL,?,?,?,?)`, content, content, priority, requireIdle ? 1 : 0, bypassState ? 1 : 0, ackDeadlineAt, availableAt, current, current, sessionGroup, binding).lastInsertRowid);
+    const superseded = priority === STOP_NOTICE_PRIORITY ? 0 : run(c, `UPDATE control_queue
+      SET status='superseded',updated_at=?,last_error=NULL
+      WHERE status='pending' AND raw_content=? AND session_group IS ? AND target_binding IS ?
+        AND priority<>? AND (priority<>? OR priority=?)`,
+    current, rawContent, sessionGroup, binding, STOP_NOTICE_PRIORITY, STOP_ESCAPE_PRIORITY, priority).changes;
+    const id = Number(run(c, `INSERT INTO control_queue(raw_content,content,priority,require_idle,bypass_state,ack_deadline_at,status,retry_count,available_at,last_error,created_at,updated_at,session_group,target_binding) VALUES(?,?,?,?,?,?,'pending',0,?,NULL,?,?,?,?)`, rawContent, content, priority, requireIdle ? 1 : 0, bypassState ? 1 : 0, ackDeadlineAt, availableAt, current, current, sessionGroup, binding).lastInsertRowid);
     if (appendAckSuffix) run(c, 'UPDATE control_queue SET content=? WHERE id=?', `${content} ---- ack via: node ${fileURLToPath(new URL('./c4-control.js', import.meta.url))} ack --id ${id}`, id);
     if (sessionGroup !== null) {
       const queuedAt = seconds();
       if ((availableAt === null || availableAt <= queuedAt) && (ackDeadlineAt === null || ackDeadlineAt >= queuedAt)) queued(sessionGroup);
     }
     return { ...get(c, 'SELECT * FROM control_queue WHERE id=?', id), superseded_count: superseded };
+  }
+  function queueBoundInterrupt(c, group, { targetBinding, notice, deduplicate = false }) {
+    const options = { sessionGroup: group, appendAckSuffix: false };
+    const horizon = seconds() - ESCAPE_DEDUP_SECONDS;
+    const escapeGroup = baseline().keyPresent ? group : null;
+    const existing = deduplicate && get(c, `SELECT * FROM control_queue
+      WHERE (session_group IS ? OR (? IS NULL AND session_group=?)) AND raw_content=?
+        AND (status IN ('pending','running') OR created_at>? OR (status='done' AND updated_at>?))
+      ORDER BY (status IN ('pending','running')) DESC,id DESC LIMIT 1`, escapeGroup, escapeGroup, group, ESCAPE_CONTENT, horizon, horizon);
+    const escape = existing || insert(c, ESCAPE_CONTENT, {
+      ...options, targetBinding, priority: STOP_ESCAPE_PRIORITY, bypassState: true,
+    });
+    const rawContent = `${STOP_NOTICE_PREFIX}${escape.id}`;
+    if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
+      insert(c, notice, { ...options, rawContent, priority: STOP_NOTICE_PRIORITY, requireIdle: true });
+    }
+    return { id: escape.id, supersededCount: escape.superseded_count ?? 0,
+      ...(escape.target_binding ? { targetBinding: JSON.parse(escape.target_binding) } : {}) };
   }
   function clear(c, group, { expectedReason, expectedRunId } = {}, conditional = false) {
     requireGroup(group, { global: true });
@@ -65,6 +94,8 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     run(c, 'DELETE FROM drain_fences WHERE session_group=?', group);
   }
   return {
+    queueBoundInterruptInTransaction: queueBoundInterrupt,
+    queueBoundInterrupt: (group, options) => write(c => queueBoundInterrupt(c, group, options)),
     insertControl: (content, options) => write(c => insert(c, content, options)),
     recordRunEnd: (sessionGroup, options = {}) => write(c => {
       requireGroup(sessionGroup);
@@ -200,7 +231,11 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         sessionGroups.forEach(g => requireGroup(g)); args = sessionGroups;
         sql = args.length ? `session_group IN (${args.map(() => '?').join(',')})` : '0';
       }
-      return read(c => get(c, `SELECT * FROM control_queue WHERE status='pending' AND (available_at IS NULL OR available_at<=?) AND ${sql} AND ${unfenced} ORDER BY priority,created_at,id LIMIT 1`, current, ...args) ?? null);
+      return read(c => get(c, `SELECT * FROM control_queue WHERE status='pending' AND (available_at IS NULL OR available_at<=?) AND ${sql} AND ${unfenced} ORDER BY CASE WHEN raw_content=? AND EXISTS (
+        SELECT 1 FROM control_queue AS notice WHERE notice.status='pending'
+        AND notice.raw_content=?||control_queue.id
+      ) THEN ? ELSE priority END,created_at,id LIMIT 1`, current, ...args,
+      ESCAPE_CONTENT, STOP_NOTICE_PREFIX, STOP_ESCAPE_PRIORITY) ?? null);
     },
     getOriginNeed: (current = seconds(), { sessionMode = 'multi' } = {}) => read(c => {
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('INVALID_ARGS', 'Invalid session mode');
@@ -209,15 +244,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         inbound: get(c, `SELECT COUNT(*) AS count, MIN(unixepoch(timestamp)) AS oldestAt
           FROM conversations WHERE direction='in' AND status='pending' AND ${sessionMode === 'single' ? "NOT EXISTS(SELECT 1 FROM drain_fences WHERE drain_fences.session_group=conversations.session_group)" : "session_group='origin'"}`),
         controls: get(c, `SELECT COUNT(*) AS count, MIN(MAX(created_at, COALESCE(available_at, created_at))) AS oldestAt
-          FROM control_queue WHERE status='pending' AND session_group='origin' AND target_binding IS NULL
+          FROM control_queue WHERE status='pending' AND session_group='origin' AND target_binding IS NULL AND priority<>${STOP_NOTICE_PRIORITY}
             AND (available_at IS NULL OR available_at<=?)`, current),
         continuation: { pending: Boolean(ending), oldestAt: ending?.endedAt ?? null },
       };
     }),
     claimControl: id => write(c => run(c, `UPDATE control_queue SET status='running',updated_at=? WHERE id=? AND status='pending' AND ${unfenced}`, seconds(), id).changes > 0),
-    expirePendingControls: value => {
+    expirePendingControls: (value, { preserveStopNotice = false } = {}) => {
       const t = target(value, { allowKeepOrigin: true });
-      return write(c => all(c, `UPDATE control_queue SET status='timeout',last_error='SESSION_ENDED',updated_at=? WHERE status='pending' AND ${t.sql} RETURNING id,session_group,raw_content`, seconds(), ...t.args));
+      return write(c => all(c, `UPDATE control_queue SET status='timeout',last_error='SESSION_ENDED',updated_at=? WHERE status='pending' AND ${t.sql} ${preserveStopNotice ? 'AND priority<>?' : ''} RETURNING id,session_group,raw_content`, seconds(), ...t.args, ...(preserveStopNotice ? [STOP_NOTICE_PRIORITY] : [])));
     },
     expireStaleRunningControls: (value, { deliveredBefore }) => {
       if (!Number.isSafeInteger(deliveredBefore)) throw dataError('INVALID_ARGS', 'deliveredBefore must be integer Unix seconds');

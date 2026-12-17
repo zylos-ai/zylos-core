@@ -127,7 +127,7 @@ test('stop sends an internal cancellation receipt and the checkpoint frontier pa
   assert.equal(store.createCheckpoint('a', inRow.id, null, { noContent: true }).end_conversation_id, inRow.id);
 });
 
-test('the router pastes the latest pending notice verbatim on the first successful delivery only', async t => {
+test('the router honors a stored legacy notice on the first successful delivery only', async t => {
   const storage = fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: 'single' } }) });
   const f = deliveryFixture(t, { mode: 'single', storage });
   const { store } = f;
@@ -140,6 +140,7 @@ test('the router pastes the latest pending notice verbatim on the first successf
   stop(store, 'origin', 'first', 'Old notice');
   stop(store, 'origin', 'second', 'Verbatim note. 停止。');
   assert.equal(stop(store, 'origin', 'first', 'Replay must be ignored').cancel.replayed, true);
+  storage.db.prepare("UPDATE queue_cancel_cutoffs SET notice_pending=1 WHERE session_group='origin'").run();
   const first = add(store);
   const next = add(store);
   for (const row of [old, first, next]) {
@@ -150,4 +151,52 @@ test('the router pastes the latest pending notice verbatim on the first successf
   assert.match(pasted[1], /^Verbatim note\. 停止。\npayload/);
   assert.match(pasted[2], /^payload/);
   assert.equal(store.getQueueCancellationNotice('origin', next.id), null);
+});
+
+test('cancellation receipts count external input per channel and address and reply to the newest message', async () => {
+  const { sendQueueCancellationReceipts } = await import('../c4-status-notice.js');
+  const { messageForStatus } = await import('../status-notice-templates.js');
+  const sent = [];
+  const send = async (target, route) => sent.push([target, route.count, route.requestId]);
+  const input = [
+    { id: 1, channel: 'openmax', endpoint: 'topic|type:group-topic|msg:old|req:1' },
+    { id: 3, channel: 'telegram', endpoint: 'topic|parent:12' },
+    { id: 4, channel: 'internal', endpoint: 'other' },
+    { id: 6, channel: 'openmax', endpoint: 'topic|msg:new|type:group-topic|parent:2' },
+    { id: 7, channel: 'control', endpoint: 'topic' },
+  ];
+  await sendQueueCancellationReceipts(input, 'request', send);
+  assert.deepEqual(sent, [
+    [{ id: 6, channel: 'openmax', endpoint_id: input[3].endpoint }, 2, 'request'],
+    [{ id: 3, channel: 'telegram', endpoint_id: input[1].endpoint }, 1, 'request'],
+  ]);
+  sent.length = 0;
+  await sendQueueCancellationReceipts(input.filter(row => row.channel === 'internal'), 'internal', send);
+  assert.deepEqual(sent, []);
+  const route = { context: 'queue_cancelled', count: 2 };
+  assert.equal(messageForStatus(route, {}, 'zh'), '已停止：这里有 2 条消息未处理。');
+  assert.equal(messageForStatus(route, {}, 'en'), 'Stopped. 2 messages here were left unprocessed.');
+});
+
+test('failure to enqueue the stop notice rolls back Escape, cancellation, and its receipt', t => {
+  const { db, store } = fixture(t);
+  const inbound = add(store);
+  const targetBinding = {
+    expectedRunId: 'observed', expectedSessionId: 'session',
+    tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' },
+  };
+  const options = { requestId: 'atomic', notice: 'Continue', targetBinding };
+  db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON control_queue
+    WHEN NEW.content='Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
+  assert.throws(() => store.cancelQueued('a', options), /test rejects notice/);
+  assert.equal(store.getNextPending().id, inbound.id);
+  assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['a'] }), null);
+  assert.equal(store.getQueueCancellationReplay('a', options.requestId), null);
+
+  db.exec('DROP TRIGGER fail_stop_notice');
+  const result = store.cancelQueued('a', options);
+  assert.equal(result.interrupt.status, 'queued');
+  assert.equal(status(db, inbound.id), 'cancelled');
+  stop(store, 'a', 'second-stop');
+  assert.equal(db.prepare("SELECT status FROM control_queue WHERE content='Continue'").pluck().get(), 'pending');
 });

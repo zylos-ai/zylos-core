@@ -7,6 +7,7 @@ const { openTmuxConnection } = await loadCoreModule('runtime/tmux-connection.js'
 const { groupRunDir } = await loadCoreModule('session-group-paths.js');
 const { buildKickPrompt } = await loadCoreModule('runtime/kick-prompt.js');
 const { resolveSessionTarget, revalidateSessionTarget } = await loadCoreModule('runtime/session-target.js');
+import { STOP_NOTICE_PRIORITY } from '../c4-store-control.js';
 import { PeriodicEnter } from '../periodic-enter.js';
 import { sanitizeMessage } from '../c4-utils.js';
 import { queueNotice } from './format.js';
@@ -28,9 +29,9 @@ export function getDeliveryDelay(bytes) {
 export function getHeartbeatPhase(content) { return String(content || '').match(/\[phase=([a-z_-]+)\]/i)?.[1]?.toLowerCase() ?? 'unknown'; }
 export function isRecoveryHeartbeatPhase(phase) { return phase === 'recovery' || phase === 'post_restart'; }
 export function isBypassState(item) { return item.type === 'control' && item.bypass_state === 1; }
-export function isKeystrokeControl(item) { return item.type === 'control' && (item.content || '').startsWith('[KEYSTROKE]'); }
+export function isKeystrokeControl(item) { return item.type === 'control' && item.priority !== STOP_NOTICE_PRIORITY && (item.content || '').startsWith('[KEYSTROKE]'); }
 export function parseKeystrokeKey(content) { return (content || '').slice('[KEYSTROKE]'.length).trim(); }
-export function isExitLifecycleControl(item, runtime) { return item.type === 'control' && SUPPORTED_RUNTIMES.includes(runtime) && item.content === '/exit'; }
+export function isExitLifecycleControl(item, runtime) { return item.type === 'control' && item.priority !== STOP_NOTICE_PRIORITY && SUPPORTED_RUNTIMES.includes(runtime) && item.content === '/exit'; }
 export function shouldAutoAckHeartbeat({ item, agentState, procState, confirmedActive }) {
   return Boolean(item?.content?.includes('Heartbeat check') && !isRecoveryHeartbeatPhase(getHeartbeatPhase(item.content)) &&
     agentState?.healthy === true && !offline(agentState.state) && procState?.alive === true && confirmedActive);
@@ -166,6 +167,7 @@ export function createDelivery(deps, configuration = {}) {
     const single = deps.getSessionMode() === 'single';
     const group = single ? 'origin' : row.session_group;
     const binding=type==='control' && row.target_binding ? (typeof row.target_binding==='string'?JSON.parse(row.target_binding):row.target_binding) : null;
+    const standaloneStopNotice = type === 'control' && row.priority === STOP_NOTICE_PRIORITY;
     const continuation=type==='control' && row.content==='Continue' && row.require_idle===1 && binding?.expectedRunId && binding?.expectedSessionId;
     const fields = { session_group: group, [type === 'control' ? 'control_id' : 'conversation_id']: row.id };
     const emit = (event, details = {}) => diagnostic(event, { ...fields, ...details });
@@ -332,7 +334,7 @@ export function createDelivery(deps, configuration = {}) {
             : gateCode === 'runtime_unavailable' ? `runtime_${publicHealth}` : gateCode;
         } else {
           finishWait(row, type, 'resumed', { ...fields });
-          const content = row.content || '';
+          const content = standaloneStopNotice && row.content.startsWith('/') ? `[System note] ${row.content}` : row.content || '';
           if (bypass && shouldAutoAckHeartbeat({ item, agentState: { state: state.state, healthy: !offline(state.state) }, procState: state.proc,
             confirmedActive: state.active_tools > 0 && Number.isFinite(state.last_api_activity) && now() / 1000 - state.last_api_activity < 60 })) {
             result = 'ack';
@@ -345,7 +347,7 @@ export function createDelivery(deps, configuration = {}) {
             const notice = type === 'conversation' ? queueNotice(row, now()) : '';
             let sanitized;
             const clearSource = runtime.switch.clearFiresSessionStart === false
-              && type === 'control' && content === runtime.switch.command;
+              && type === 'control' && !standaloneStopNotice && content === runtime.switch.command;
             if (clearSource) {
               await revalidate(bound());
               const directory = groupRunDir(group ?? 'origin');
@@ -358,7 +360,7 @@ export function createDelivery(deps, configuration = {}) {
               const message = type === 'conversation'
                 ? deps.formatConversation(row, { pasteCharThreshold: runtime.input.pasteCharThreshold,
                   notice: stopNotice ? `${stopNotice.notice}\n${notice}` : notice })
-                : content.startsWith('/') || continuation ? content : `Meanwhile, ${content}`;
+                : content.startsWith('/') || continuation || standaloneStopNotice ? content : `Meanwhile, ${content}`;
               sanitized = sanitizeMessage(message);
               pasteStarted = true;
               return deps.session.sendText({ ...bound(), runtime: target.runtime, text: sanitized, bracketedPaste: BRACKETED_PASTE_ENABLED });
@@ -394,7 +396,7 @@ export function createDelivery(deps, configuration = {}) {
               if (!await verify()) throw failure('ENTER_UNVERIFIED');
             }
             schedulePeriodic();
-            result = type === 'conversation' ? 'delivered' : content.includes('---- ack via:') ? 'submitted' : 'ack';
+            result = type === 'conversation' ? 'delivered' : !standaloneStopNotice && content.includes('---- ack via:') ? 'submitted' : 'ack';
             typed = type === 'control' && !content.startsWith('/');
             if (row.require_idle === 1) await idleSettlement();
             else if (notice) await waitForIdle(options.idleHoldMs);

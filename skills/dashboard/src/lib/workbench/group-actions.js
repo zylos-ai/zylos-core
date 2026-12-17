@@ -32,7 +32,7 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
   loadCoreModule = defaultLoadCoreModule, handleCoreAction = defaultHandleCoreAction,
   execute = promisify(execFile), env = process.env, now = Date.now,
   sleep = setTimeout, uuid = crypto.randomUUID, onInterrupt = () => {},
-  loadCancellationStore = loadQueueCancellationStore } = {}) {
+  loadCancellationStore = loadQueueCancellationStore, sendCancellationReceipts } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
   async function control(content, target) {
@@ -133,13 +133,18 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
     if (!body.cancelQueued) return groupAction(key, action, body);
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
     const { readSessionMode } = await loadCoreModule('config.js');
-    const { mode } = readSessionMode();
+    const { mode, keyPresent } = readSessionMode();
     if (key !== 'origin' && mode !== 'multi') throw invalid('not_multi', 'Group actions require multi mode', 409);
     if (key === 'origin' && body.sessionGroup !== undefined && body.sessionGroup !== (mode === 'multi' ? 'origin' : null)) {
       throw invalid('TARGET_SCOPE_MISMATCH', 'Refresh the Origin target before submitting');
     }
     const store = await loadCancellationStore(zylosDir);
-    try { return await stopAll(store, key, body, () => groupAction(key, action, body), now); }
+    try {
+      return await stopAll(store, key, body, {
+        targetGroup: key === 'origin' && !keyPresent ? null : key,
+        onInterrupt, now, zylosDir, sendCancellationReceipts,
+      });
+    }
     catch (error) {
       if (error.code === 'INVALID_ARGUMENT') throw invalid(error.code, error.message);
       if (error.code === 'SESSION_GROUP_NOT_FOUND') throw invalid(error.code, error.message, 404);

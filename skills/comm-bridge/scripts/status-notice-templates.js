@@ -108,6 +108,10 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
     if (language === undefined) language = current.language;
   }
   config = config && typeof config === 'object' ? config : {};
+  if (context === 'queue_cancelled') return renderNotice({
+    zh: `已停止：这里有 ${count} 条消息未处理。`,
+    en: `Stopped. ${count === 1 ? '1 message here was' : `${count} messages here were`} left unprocessed.`,
+  }, { language });
   const now = Date.now();
   const currentNotice = quotaNoticeAt({ noticeCode, resetAt, quotaPools }, now);
   const category = Object.hasOwn(DEFAULTS, currentNotice.noticeCode) ? currentNotice.noticeCode

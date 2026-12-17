@@ -1,3 +1,5 @@
+import { STOP_NOTICE_PRIORITY } from '../c4-store-control.js';
+
 /** One in-memory execution slot per group. No waiting lane owns another lane. */
 export function createLane(context, group) {
   const { state, deps, diagnostic, now, inFlightControls } = context;
@@ -56,7 +58,7 @@ export function createLane(context, group) {
     const control = deps.db.getNextPendingControl(Math.floor(now() / 1000), filter);
     // Recovery controls are already priority-zero and bypass-gated by their
     // producers. They must not wait behind a health-blocked startup prompt.
-    if (control?.bypass_state && !startupIds.includes(control.id)) {
+    if ((control?.bypass_state || control?.priority === STOP_NOTICE_PRIORITY) && !startupIds.includes(control.id)) {
       return (await sendControl(control, live)).delivered;
     }
     while (startupIds.length) {

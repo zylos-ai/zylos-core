@@ -169,7 +169,7 @@ export function createActivationManager(context) {
       if (resident) { state.resident.failures++; state.resident.absentSince = null; state.resident.readySince = null; }
       try {
         if (!resident) {
-          for (const row of deps.db.expirePendingControls({ sessionGroup: group })) {
+          for (const row of deps.db.expirePendingControls({ sessionGroup: group }, { preserveStopNotice: true })) {
             diagnostic('control_expired', { session_group: group, control_id: row.id });
           }
         }
@@ -258,7 +258,7 @@ export function createActivationManager(context) {
       state.live.set(group, latest);
       if (latest.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null || deps.db.getNextPending({ sessionGroups: [group] })) return;
       if (!deps.db.listPendingContinuations().some(row => row.sessionGroup === group)) return;
-      for (const row of deps.db.expirePendingControls({ sessionGroup: group })) diagnostic('control_expired', { session_group: group, control_id: row.id });
+      for (const row of deps.db.expirePendingControls({ sessionGroup: group }, { preserveStopNotice: true })) diagnostic('control_expired', { session_group: group, control_id: row.id });
       activation.launchStarted = true;
       try {
         context.continuationRestarts.started(group);

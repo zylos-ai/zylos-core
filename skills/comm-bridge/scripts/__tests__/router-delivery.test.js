@@ -387,3 +387,20 @@ test('only a committed terminal Enter failure notifies the supervisor with the p
   assert.equal(notifications.length, 1, 'a lost conditional transition cannot repeat the notification');
   assert.equal(f.row(row.id).retry_count, 2);
 });
+
+test('the stop notice waits for idle and pastes as text on the replacement run', async t => {
+  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
+  const f = setup(t);
+  const row = f.control('[KEYSTROKE]Escape', { priority: STOP_NOTICE_PRIORITY, require_idle: 1 });
+  const delivery = f.create();
+  f.state.state = 'busy';
+  assert.equal((await delivery.deliverControl(row)).blocked, true);
+  assert.equal(f.calls.some(([kind]) => kind === 'paste' || kind === 'keys'), false);
+  f.target.runId = 'replacement';
+  f.state.state = 'idle';
+  row.status = 'running';
+  assert.equal((await delivery.deliverControl(row)).delivered, true);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'paste').map(([, { text }]) => text), ['[KEYSTROKE]Escape']);
+  assert.equal(f.calls.some(([kind, args]) => kind === 'keys' && args.keys.includes('Escape')), false);
+  assert.equal(row.status, 'done');
+});
