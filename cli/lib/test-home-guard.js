@@ -17,7 +17,12 @@ function resolveDirectory(directory) {
 }
 
 export function assertIsolatedTestHome() {
-  if (process.env.NODE_TEST_CONTEXT === undefined) return;
+  // Node sets the context for isolated workers. The test flag and entry
+  // filename also cover single-process runs and direct execution via node.
+  const isNodeTest = process.env.NODE_TEST_CONTEXT !== undefined ||
+    process.execArgv.includes('--test') ||
+    /\.test\.[cm]?js$/.test(process.argv[1] ?? '');
+  if (!isNodeTest) return;
 
   const root = process.env[TEST_RUN_ROOT];
   const home = process.env.HOME;

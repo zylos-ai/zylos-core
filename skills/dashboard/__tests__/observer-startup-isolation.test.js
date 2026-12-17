@@ -23,9 +23,8 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
   for (const key of ['ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[key]?.startsWith(path.dirname(runnerHome) + path.sep), `${key} uses runner isolation`);
   }
-  // Choose fixture paths independently of the caller's TMPDIR length.
-  const temporaryRoot = fs.realpathSync(fs.existsSync('/dev/shm') ? '/dev/shm' : '/tmp');
-  const root = fs.mkdtempSync(path.join(temporaryRoot, 'zds-'));
+  // Allocate directly under the run root to keep the control socket short.
+  const root = fs.mkdtempSync(path.join(path.dirname(runnerHome), 'zds-'));
   fs.chmodSync(root, 0o700);
   const controlFailure = failure === 'missing' || failure === 'long';
   const zylosDir = path.join(root, controlFailure ? 'data-'.repeat(25) : 'z');

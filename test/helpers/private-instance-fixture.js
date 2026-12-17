@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import { TEST_RUN_ROOT } from '../../cli/lib/test-home-guard.js';
 
 export function createPrivateFixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'i-')));
   const env = {
     PATH: process.env.PATH, HOME: path.join(root, 'home'), ZYLOS_DIR: path.join(root, 'instance'),
     PM2_HOME: path.join(root, 'pm2'), TMPDIR: path.join(root, 'tmp'), TMUX_TMPDIR: path.join(root, 'tmp'),
+    [TEST_RUN_ROOT]: process.env[TEST_RUN_ROOT],
     ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
     ...(process.env.TEST_TMUX_BIN ? { TEST_TMUX_BIN: process.env.TEST_TMUX_BIN } : {}),
   };

@@ -36,7 +36,7 @@ function copyCore(root) {
   fs.copyFileSync(path.join(packageRoot, 'package.json'), path.join(root, 'package.json'));
   fs.copyFileSync(path.join(packageRoot, 'cli/zylos.js'), path.join(root, 'cli/zylos.js'));
   fs.chmodSync(path.join(root, 'cli/zylos.js'), 0o755);
-  for (const file of ['config.js', 'config-store.js', 'config-lock.js']) {
+  for (const file of ['config.js', 'config-store.js', 'config-lock.js', 'test-home-guard.js']) {
     fs.copyFileSync(path.join(packageRoot, 'cli/lib', file), path.join(root, 'cli/lib', file));
   }
   return root;

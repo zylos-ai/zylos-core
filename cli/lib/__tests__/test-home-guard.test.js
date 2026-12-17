@@ -8,9 +8,18 @@ import { fileURLToPath } from 'node:url';
 
 const hostTest = fileURLToPath(new URL('./host-component-start.test.js', import.meta.url));
 
-for (const scenario of ['without the runner', 'with HOME outside the run', 'with ZYLOS_DIR outside the run',
-  'with a ZYLOS_DIR symlink escaping the run']) {
-  test(`direct host component test rejects an unsafe environment ${scenario}`, t => {
+const cases = [
+  { scenario: 'without the runner', flags: ['--test'] },
+  { scenario: 'without the runner', flags: [] },
+  { scenario: 'without the runner', flags: ['--test', '--experimental-test-isolation=none'] },
+  { scenario: 'with HOME outside the run', flags: ['--test'] },
+  { scenario: 'with ZYLOS_DIR outside the run', flags: ['--test'] },
+  { scenario: 'with a ZYLOS_DIR symlink escaping the run', flags: ['--test'] },
+];
+
+for (const { scenario, flags } of cases) {
+  const command = ['node', ...flags, path.basename(hostTest)].join(' ');
+  test(`${command} rejects an unsafe environment ${scenario}`, t => {
     const fixture = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'test-home-guard-')));
     t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
     const fakeHome = path.join(fixture, 'installed-home');
@@ -52,7 +61,7 @@ for (const scenario of ['without the runner', 'with HOME outside the run', 'with
 
     // Remove the preload that the outer runner adds to children so Node starts
     // the exact test entry point with only the synthetic paths above.
-    const result = spawnSync('env', ['-u', 'NODE_OPTIONS', process.execPath, '--test', hostTest], {
+    const result = spawnSync('env', ['-u', 'NODE_OPTIONS', process.execPath, ...flags, hostTest], {
       encoding: 'utf8', env, timeout: 10000,
     });
     assert.ifError(result.error);
