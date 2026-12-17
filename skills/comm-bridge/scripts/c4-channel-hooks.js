@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { loadCoreModule } from './router/core-modules.js';
 import { resolveCoreConfigModule } from './core-config-loader.js';
@@ -20,11 +21,15 @@ export function readBeforeSendHook(channel, { skillsDir } = {}) {
 }
 
 export async function runApprovedScript(root, approval, input, {
-  run = runHookProcess, timeoutMs = approval.timeoutMs,
+  run = runHookProcess, timeoutMs = approval.timeoutMs, deadline = Infinity, signal,
 } = {}) {
   const { componentHookProcess } = await loadCoreModule('sandbox/runner.js');
   const { sandboxed, ...processOptions } = componentHookProcess(root, approval);
-  const result = await run({ ...processOptions, input: JSON.stringify(input), timeoutMs });
+  const serialized = JSON.stringify(input);
+  const remaining = Math.min(timeoutMs, deadline - performance.now());
+  if (signal?.aborted || remaining <= 0) throw sendError('HOOK_TIMEOUT', 'Component hook timed out');
+  const result = await run({ ...processOptions, input: serialized, timeoutMs: remaining,
+    ...(signal && { signal }) });
   return readHookOutput(result, sandboxed);
 }
 
