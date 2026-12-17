@@ -67,6 +67,23 @@ export function isNormalizedPath(value) {
 }
 
 const isDomainPattern = value => isText(value) && DOMAIN.test(value);
+/** Whether an allowDomains rule matches a lower-case host name: "*" any name, "*.x" a subdomain of x, else exactly. */
+export function domainRuleMatches(value, domain) {
+  const rule = value.toLowerCase();
+  if (rule === '*') return true;
+  return rule.startsWith('*.') ? domain.endsWith(rule.slice(1)) : domain === rule;
+}
+
+/**
+ * Whether the gateway hands this host name to the upstream proxy to resolve, instead of resolving it on the host and
+ * connecting to a checked public address. Only the owner sets network.proxyResolve; it has an effect only when an
+ * upstream PROXY is configured, and only for names an entry other than "*" allows. A name allowed only by "*" is
+ * still resolved on the host and checked, so "*" cannot reach host or private services through the proxy. The gateway
+ * cannot see the address the proxy connects to, so a listed name that resolves to a loopback or private address is
+ * reachable.
+ */
+export const proxyResolves = (profile, domain) => profile?.network?.proxyResolve === true &&
+  profile.network.allowDomains.some(rule => rule !== '*' && domainRuleMatches(rule, domain));
 export const validDomain = value => value === '*' || isDomainPattern(value);
 export const validEnvName = value => isText(value) && ENV_NAME.test(value);
 export const validIdentifier = value => isText(value) && IDENTIFIER.test(value);
@@ -178,8 +195,9 @@ function checkProfile(profile, name, removed) {
   for (const key of ['extraReadOnly', 'extraReadWrite']) list(profile.mount[key], `mount.${key}`, isNormalizedPath);
   shape(profile.env, 'env', ['allowNames']);
   list(profile.env.allowNames, 'env.allowNames', validEnvName);
-  shape(profile.network, 'network', ['allowDomains']);
+  shape(profile.network, 'network', ['allowDomains', 'proxyResolve'], ['proxyResolve']);
   list(profile.network.allowDomains, 'network.allowDomains', validDomain);
+  if (Object.hasOwn(profile.network, 'proxyResolve')) bool(profile.network.proxyResolve, 'network.proxyResolve');
 
   if (!Array.isArray(profile.dashboardApi) || profile.dashboardApi.length > MAX_LIST) throw new ProfileError('dashboardApi');
   const keys = new Set();

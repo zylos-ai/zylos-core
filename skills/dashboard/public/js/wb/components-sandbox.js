@@ -839,6 +839,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     }));
     channel.append(channelHead,
       stringList(draft, ['network', 'allowDomains'], { label: t('wb.cs.sbx.field.domains'), placeholder: 'api.example.com', valid: validDomain }),
+      proxyResolveToggle(draft),
       apiTiers(draft),
       messaging, control,
       toggle(t('wb.cs.sbx.field.autoUpgrade'), draft.autoUpgrade === true, value => { draft.autoUpgrade = value; renderSide(); },
@@ -856,6 +857,17 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ...(current.publicWebError || current.publicWebNotice ? [status(current.publicWebError || current.publicWebNotice, 'cs-sbx-note cs-error')] : []),
       chipList({ label: t('wb.cs.sbx.field.hooks'), values: draft.hooks.approved, readOnly: true, valid: () => false }));
     return [channel, boundary];
+  }
+
+  // Optional profile field: written only while on, so a profile with it off stays readable by an older Core.
+  function proxyResolveToggle(draft) {
+    const note = node('div', undefined, 'cs-sbx-note cs-sbx-proxy');
+    note.append(node('p', t('wb.cs.sbx.proxyResolve.rule')), node('p', t('wb.cs.sbx.proxyResolve.risk'), 'cs-sbx-risk'));
+    return toggle(t('wb.cs.sbx.field.proxyResolve'), draft.network.proxyResolve === true, checked => {
+      if (checked) draft.network.proxyResolve = true;
+      else delete draft.network.proxyResolve;
+      renderSide();
+    }, note);
   }
 
   function autoUpgradeNote() {
