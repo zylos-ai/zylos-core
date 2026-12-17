@@ -107,6 +107,11 @@ function writeApproval(root, declaration, approval) {
   }
 }
 
+// Compatibility migration from v1 to v2 hook approvals. Once the oldest
+// supported upgrade source is the release that introduced v2 or newer, remove
+// this migration and the v1 runtime source-tree check. Any remaining v1
+// approval, including one that skipped the transition release, then requires
+// the owner to approve the hook again.
 function migrateApproval(root, declaration, approval) {
   try {
     return withApprovalWrite(root, declaration, () => {

@@ -168,9 +168,10 @@ to source files alone do not invalidate a version 2 approval.
 
 The first in-scope run with a version 1 record verifies the full digest
 before replacing the file atomically with a version 2 record in the same
-scope. A mismatch leaves the existing file intact and blocks execution. If
-replacement fails after a successful check, Core logs the failure and uses
-the verified approval for that invocation.
+scope. If a source edit changes the digest, Core leaves the v1 record intact
+and blocks execution until the owner approves the hook again. If replacement
+fails after a successful check, Core logs the failure and uses the verified
+approval for that invocation.
 
 After a successful sandbox upgrade, Core renews approvals that matched the
 previous source and have identical declarations. Both record versions are
