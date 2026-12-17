@@ -7,14 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.1.4] - 2026-12-17
+## [1.1.4-beta.1] - 2026-12-17
 
-Patch release on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
+First beta of 1.1.4, on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
 in the current session, tells a busy agent once that its current task was stopped, and can cancel
 the messages still waiting in that conversation's queue (#2088).
 
 ### Upgrade notes
-- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- Run `zylos upgrade --self --version 1.1.4-beta.1` (or `zylos upgrade --self --beta`). In Docker,
+  run it inside the container.
 - **C4 database migration 7 → 8.** C4 migrates `comm-bridge/c4.db` from schema v7 to v8. It adds
   two tables, `queue_cancel_cutoffs` and `queue_cancel_requests`, and the column
   `control_queue.escape_input_followed`. To return to 1.1.3 after migration, restore the
