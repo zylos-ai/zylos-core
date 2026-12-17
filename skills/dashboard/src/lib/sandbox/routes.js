@@ -86,6 +86,7 @@ function fail(res, status, code, extra = {}) {
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
   reconcilePublicRoutes = async () => undefined, controlTarget = async () => null,
+  peerAvailability = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -399,6 +400,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
         isolation: isolation(name, saved.profile),
         hostDefaults: await hostDefaults(name, saved.profile),
+        peerAvailability: await peerAvailability(),
         paths: { root: zylosDir, home }, lastUsedAt: lastUsed(zylosDir, name),
       });
       return true;
