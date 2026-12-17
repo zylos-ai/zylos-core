@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sendOwnerAlert } from '../c4-owner-alert.js';
 
 const CLI_PATH = fileURLToPath(new URL('../c4-send.js', import.meta.url));
 const DB_CLI_PATH = fileURLToPath(new URL('../c4-db.js', import.meta.url));
@@ -86,6 +89,64 @@ describe('c4-send basic', () => {
     });
   });
 
+});
+
+function setupHangingSender(t, onTerminate) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'c4-host-sender-'));
+  const dir = path.join(root, '.claude/skills/mock-channel/scripts');
+  const pidFile = path.join(root, 'sender.pid');
+  const readPid = () => Number(fs.readFileSync(pidFile, 'utf8'));
+  t.after(() => {
+    try {
+      if (fs.existsSync(pidFile)) process.kill(readPid(), 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'send.js'), `
+    import fs from 'node:fs';
+    ${onTerminate ? `process.on('SIGTERM', () => { ${onTerminate} });` : ''}
+    setInterval(() => {}, 1000);
+    fs.writeFileSync(${JSON.stringify(pidFile + '.tmp')}, String(process.pid));
+    fs.renameSync(${JSON.stringify(pidFile + '.tmp')}, ${JSON.stringify(pidFile)});
+  `);
+  return {
+    env: { ...process.env, ZYLOS_DIR: root },
+    target: { channel: 'mock-channel', endpoint: 'endpoint1' },
+    readPid,
+    async waitForStart() {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (fs.existsSync(pidFile)) return readPid();
+        await delay(10);
+      }
+      assert.fail('Mock sender did not start');
+    },
+  };
+}
+
+it('owner alert timeout reaps a hanging host sender', { timeout: 8000 }, async t => {
+  const { env, target, readPid } = setupHangingSender(t);
+  await assert.rejects(sendOwnerAlert(target, 'Hello', { env, signal: t.signal, timeout: 3000 }),
+    { code: 'OWNER_NOTICE_SEND_UNKNOWN' });
+  assert.throws(() => process.kill(readPid(), 0), { code: 'ESRCH' });
+});
+
+it('SIGTERM lets a host sender clean up and waits for it to exit', async t => {
+  const { env, target, waitForStart } = setupHangingSender(t, 'setTimeout(() => process.exit(7), 50);');
+  const child = spawn(process.execPath, [CLI_PATH, target.channel, target.endpoint], {
+    env, stdio: ['pipe', 'ignore', 'ignore'], timeout: 5000, killSignal: 'SIGKILL',
+  });
+  const exited = once(child, 'close');
+  child.stdin.end('Hello\n');
+  const pid = await waitForStart();
+  child.kill('SIGTERM');
+  const result = await exited;
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.deepEqual(result, [7, null]);
+  assert.deepEqual(dbRecent(env).map(row => [row.status, row.delivery_action]), [['failed', 'send_failed']]);
 });
 
 // -- attachment line endings --

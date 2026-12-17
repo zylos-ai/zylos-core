@@ -205,16 +205,18 @@ export function deliverExternal(target, recorded, delivered, { api, env = proces
     const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
     const stop = () => child.kill('SIGKILL');
     const forward = () => child.kill('SIGTERM');
-    if (sandbox) {
-      process.on('exit', stop);
-      for (const signal of signals) process.on(signal, forward);
-    }
-    child.once('error', spawnFailed);
+    const cleanup = () => {
+      process.off('exit', stop);
+      for (const signal of signals) process.off(signal, forward);
+    };
+    process.on('exit', stop);
+    for (const signal of signals) process.on(signal, forward);
+    child.once('error', error => {
+      cleanup();
+      spawnFailed(error);
+    });
     child.once('close', (code, signal) => {
-      if (sandbox) {
-        process.off('exit', stop);
-        for (const signal of signals) process.off(signal, forward);
-      }
+      cleanup();
       if (settled) return;
       if (sandbox && code === UPGRADE_BLOCKED_EXIT) { fail('spawn_failed', upgradeBlocked()); return; }
       if (sandbox && signal === 'SIGKILL') {
