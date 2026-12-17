@@ -207,6 +207,10 @@ values into the hook environment. Stdout is limited to 1 MiB, stderr is
 discarded, and Core kills the hook process group when the timeout or output
 limit is reached.
 
+SessionStart hooks share the [shard emitter deadline](#session-start-timing).
+The hook process has at most five seconds to run, with 500 ms reserved for
+cleanup and reporting within the default 5,500 ms emitter budget.
+
 SessionStart input has `version: 1`, `hook_event_name: "SessionStart"`,
 `hook_id`, Core-generated `request_id` and `invocation_id`, and `context`
 with `component`, `session_group`, and available `session_id` and `source`.

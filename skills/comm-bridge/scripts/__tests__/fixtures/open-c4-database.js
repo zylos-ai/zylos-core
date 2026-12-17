@@ -1,6 +1,9 @@
 import os from 'node:os';
 
 const [firstRoot, restoredRoot, accountHome] = process.argv.slice(2);
+// Bind Core configuration to the runner's safe paths before this probe
+// substitutes the account home and database target for the C4 check.
+await import('../../../../../cli/lib/config.js');
 if (accountHome) {
   const info = os.userInfo();
   os.userInfo = () => ({ ...info, homedir: accountHome });

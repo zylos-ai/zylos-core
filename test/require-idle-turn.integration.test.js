@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // Bind import-time database/config paths independently of other test files.
-const fileRoot = fs.mkdtempSync('/tmp/idle-turn-file-');
+const fileRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-turn-file-'));
 after(() => fs.rmSync(fileRoot, { recursive: true, force: true }));
 for (const [key, directory] of Object.entries({
   HOME: 'home', ZYLOS_DIR: 'home/zylos', PM2_HOME: 'home/.pm2', TMPDIR: 'tmp',

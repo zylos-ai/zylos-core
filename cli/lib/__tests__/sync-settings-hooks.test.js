@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { assertIsolatedTestHome } from '../test-home-guard.js';
 import { writePaneProcess } from '../runtime/pane-process.js';
 import { readProcessStart } from '../../../skills/activity-monitor/scripts/claude-pid.js';
 
@@ -26,6 +27,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INIT_MODULE_PATH = path.join(__dirname, '..', '..', 'commands', 'init.js');
 
 function fixtureZylosDir() {
+  assertIsolatedTestHome();
   return path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 }
 

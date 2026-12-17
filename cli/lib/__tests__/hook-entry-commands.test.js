@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { desiredClaudeHooks, syncHooks } from '../runtime/claude/hooks.js';
 import { codexHooksPath, installCoreCodexHook } from '../runtime/codex/hooks.js';
 import { HOOK_ENTRY_SCRIPT, hookEntryTarget } from '../hook-utils.js';
+import { assertIsolatedTestHome } from '../test-home-guard.js';
+
+assertIsolatedTestHome();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
