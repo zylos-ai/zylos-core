@@ -84,8 +84,8 @@ approval, use `npm test` to run the default suite.
 
 Tests never touch a live instance. The Node test runner sets `HOME` and
 `ZYLOS_DIR` to fresh temporary directories before any test module loads; do not
-bypass this runner. Tests may override these defaults with their own isolated
-fixtures. On a machine running a live Zylos instance, run `npm install`, `npm ci`,
+run test files directly with `node --test`. Tests may override these defaults
+with isolated fixtures under the current run’s temporary root. On a machine running a live Zylos instance, run `npm install`, `npm ci`,
 or `npm test` only in an isolated environment: a separate Unix user, or temporary
 `HOME` and `ZYLOS_DIR` with `--ignore-scripts`. The package's `postinstall` syncs
 skills into `ZYLOS_DIR`. With lifecycle scripts disabled, provision required test

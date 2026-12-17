@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { configUnreadable, readConfigStrict } from './config-store.js';
 import { updateConfigWithLock } from './config-lock.js';
+import { assertIsolatedTestHome } from './test-home-guard.js';
+
+assertIsolatedTestHome();
 
 export const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(process.env.HOME, 'zylos');
 export const SKILLS_DIR = path.join(ZYLOS_DIR, '.claude', 'skills');

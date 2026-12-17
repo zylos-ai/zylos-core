@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 // daemon, database, tmux or network; child validates paths before product import.
 // The bounded child and all PM2 stand-ins exit before fixture teardown.
 for (const mode of ['ecosystem', 'fallback', 'init']) test(`${mode} service startup omits session and component identity in PM2 children`, { timeout: 15000 }, t => {
-  const root = fs.mkdtempSync('/tmp/pm2-start-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pm2-start-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bin = path.join(root, 'bin'), capture = path.join(root, 'captured.jsonl');
   const env = { ...process.env, HOME: path.join(root, 'home'), ZYLOS_DIR: path.join(root, 'zylos'),

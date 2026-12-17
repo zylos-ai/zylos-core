@@ -9,6 +9,9 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fixture } from './c4-v2-test-helpers.js';
 import { ipcRoute, queryRoute } from '../c4-entry-route.js';
+import { assertIsolatedTestHome } from '../../../../cli/lib/test-home-guard.js';
+
+assertIsolatedTestHome();
 
 const scripts = new URL('../', import.meta.url);
 const moduleURL = name => new URL(name, scripts).href;
