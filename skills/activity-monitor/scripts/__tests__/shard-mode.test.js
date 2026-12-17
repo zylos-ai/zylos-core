@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { runHookProcess } from '../../../comm-bridge/scripts/c4-hook-process.js';
 
 import {
   CORE_SHARDS,
@@ -306,3 +307,34 @@ describe('runSessionStartShard (side effects)', () => {
 
 });
 
+
+it('outer shard timeout stops a running hook before it can write a late marker', async () => {
+  const tmpdir = makeTmpdir();
+  const output = tempStdout();
+  const started = path.join(tmpdir, 'started');
+  const late = path.join(tmpdir, 'late');
+  let hook;
+  const chain = fakeChain([{
+    name: 'slow-shard',
+    emit(_payload, { signal } = {}) {
+      hook = runHookProcess({
+        command: process.execPath,
+        args: ['--input-type=module', '-e', `
+          import fs from 'node:fs';
+          fs.writeFileSync(${JSON.stringify(started)}, '');
+          setTimeout(() => fs.writeFileSync(${JSON.stringify(late)}, ''), 1000);
+        `],
+        input: '{}', timeoutMs: 3000, signal,
+      });
+      return hook.then(({ stdout }) => stdout);
+    },
+  }]);
+  await runSessionStartShard('slow-shard', { session_id: 'regression' }, {
+    tmpdir, stdout: output.stdout, resolveShardImpl: fakeResolver(chain),
+    emitBudgetMs: 750, registerExitFlagImpl() {},
+  });
+  assert.match(output.read(), /timed out/);
+  assert.ok(fs.existsSync(started), 'the child must have started');
+  assert.equal((await hook).timedOut, true);
+  assert.equal(fs.existsSync(late), false);
+});

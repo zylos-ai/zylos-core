@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { readComponentHook } from '../component-hook-declarations.js';
@@ -58,7 +59,7 @@ test('the startup shard emits only currently approved static content in its auth
   assert.equal(await shard.emit({}), '');
 });
 
-test('before-send scripts require a matching source tree approval within scope', async t => {
+test('before-send scripts require a matching declaration approval within scope', async t => {
   const f = fixture(t, { before_send: { hook_id: 'check', entry: 'hook.mjs', timeout_ms: 300 } });
   setProfile(f, true);
   const request = { channel: 'example', endpoint: 'recipient' };
@@ -76,9 +77,11 @@ test('before-send scripts require a matching source tree approval within scope',
   fs.mkdirSync(dependencies);
   fs.writeFileSync(path.join(dependencies, 'dependency.mjs'), '');
   assert.equal((await invoke('example:recipient')).decision, 'continue');
-  fs.writeFileSync(path.join(f.component, 'other.mjs'), 'package update');
+  fs.symlinkSync('hook.mjs', path.join(f.component, 'unrelated-link'));
+  assert.equal((await invoke('example:recipient')).decision, 'continue');
+  f.manifest({ before_send: { hook_id: 'changed', entry: 'hook.mjs', timeout_ms: 300 } });
   await assert.rejects(invoke('example:recipient'), { code: 'HOOK_APPROVAL_REQUIRED' });
-  assert.equal(runs, 1);
+  assert.equal(runs, 2);
 });
 
 test('only a versioned text result crosses the session-start subprocess boundary', async t => {
@@ -162,7 +165,7 @@ test('explicit startup all approval covers Origin and new sessions for declared 
     const approval = await approveFromCli(t, f, event, digest, 'all');
     assert.equal(approval.scope, 'all');
     for (const group of ['origin', 'telegram:future-room']) {
-      assert.equal(authorizeComponentHook(f.root, declaration, group).digest, digest);
+      assert.deepEqual(authorizeComponentHook(f.root, declaration, group), declaration);
     }
   }
 });
@@ -219,18 +222,30 @@ test('approved script hooks share host execution when sandboxing is off', async 
   }
 });
 
-test('the host child rechecks its source tree before importing the hook', async t => {
+test('host hook authorization and child launch skip the source tree scan', async t => {
   const f = fixture(t, { session_start: { hook_id: 'rules', entry: 'hook.mjs', timeout_ms: 1000 } });
-  const declaration = f.read('session_start');
-  f.approve('session_start');
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), 'process.stdout.write(JSON.stringify({ version: 1, text: "Context" }));');
+  // The full-tree walker rejects symlinks, even away from the entry path.
+  fs.symlinkSync('hook.mjs', path.join(f.component, 'unrelated-link'));
   const env = { ZYLOS_SESSION_GROUP: 'example:room' };
+  assert.equal(await emitComponentHook(f.root, f.read('session_start'), {}, { env }), 'Context');
+});
+
+test('startup caps the subprocess by the remaining deadline and skips an exhausted budget', async t => {
+  const f = fixture(t, { session_start: { hook_id: 'rules', entry: 'hook.mjs', timeout_ms: 1000 } });
+  const env = { ZYLOS_SESSION_GROUP: 'example:room' };
+  const declaration = f.read('session_start');
+  const run = t.mock.fn(async options => {
+    assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 350, options.timeoutMs);
+    return { exitCode: 0, stdout: '{"version":1,"text":"Context"}' };
+  });
+  assert.equal(await emitComponentHook(f.root, declaration, {}, {
+    deadline: performance.now() + 850, env, run,
+  }), 'Context');
   await assert.rejects(emitComponentHook(f.root, declaration, {}, {
-    env,
-    run(options) {
-      fs.writeFileSync(path.join(f.component, 'hook.mjs'), 'process.stdout.write(\'{"version":1,"text":"Changed"}\');');
-      return runHookProcess(options);
-    },
-  }), { code: 'HOOK_EXEC_FAILED' });
+    deadline: performance.now() + 400, env, run,
+  }), { code: 'HOOK_TIMEOUT' });
+  assert.equal(run.mock.callCount(), 1);
 });
 
 test('approved host scripts obey the shared deadline', async t => {
@@ -341,15 +356,21 @@ test('sandbox upgrades renew matching script declarations and preserve the chose
     approveComponentHook(f.root, declaration, digest, scope);
     return digest;
   });
+  const existingFile = path.join(f.root, 'sandbox/hook-approvals/example.before_send.json');
+  fs.writeFileSync(existingFile, JSON.stringify({ version: 1, digest: digests[0], scope }));
   const snapshot = snapshotComponentHookApprovals(f.root, 'example');
+  assert.deepEqual(new Set([...snapshot.values()].map(({ approval }) => approval.version)), new Set([1, 2]));
   fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// upgraded');
   const report = renewComponentHookApprovals(f.root, 'example', snapshot);
   assert.deepEqual(report.renewed.sort(), ['before_send', 'session_start', 'session_start:legacy', 'session_start:template']);
   assert.deepEqual(report.needApproval, []);
   for (const [index, declaration] of declarations.entries()) {
-    const approval = authorizeComponentHook(f.root, declaration, scope[0]);
+    const { approval } = [...snapshotComponentHookApprovals(f.root, 'example').values()]
+      .find(record => JSON.stringify(record.declaration) === JSON.stringify(declaration));
+    assert.equal(approval.version, 2);
     assert.equal(approval.digest, describeComponentHook(declaration).digest);
     assert.notEqual(approval.digest, digests[index]);
+    assert.deepEqual(authorizeComponentHook(f.root, declaration, scope[0]), declaration);
     assert.equal(authorizeComponentHook(f.root, declaration, 'example:outside'), null);
   }
 });
@@ -380,15 +401,17 @@ test('renewal refuses changed, new, stale, and unbound scripts', async t => {
       assert.deepEqual(report.needApproval.sort(), ['session_start:new', 'session_start:template']);
       assert.match(report.message, /need approval: /);
       assert.ok(report.inspect.includes('zylos sandbox hooks inspect example session_start:template'));
-      for (const name of ['template', 'new']) {
-        assert.throws(() => authorizeComponentHook(f.root, packagedDeclaration(f, name), 'example:room'),
+      assert.throws(() => authorizeComponentHook(f.root, packagedDeclaration(f, 'new'), 'example:room'),
+        { code: 'HOOK_APPROVAL_REQUIRED' });
+      if (Object.keys(change).length) {
+        assert.throws(() => authorizeComponentHook(f.root, packagedDeclaration(f, 'template'), 'example:room'),
           { code: 'HOOK_APPROVAL_REQUIRED' });
       }
     });
   }
 });
 
-test('direct emitter edits invalidate sandbox approvals and inspection returns the new digest', async t => {
+test('inspect refreshes the source digest while runtime binds the declaration', async t => {
   const f = fixture(t, { session_start_shards: [shard] });
   setProfile(f, true);
   const declaration = packagedDeclaration(f);
@@ -397,8 +420,8 @@ test('direct emitter edits invalidate sandbox approvals and inspection returns t
   const options = { env: { ZYLOS_SESSION_GROUP: 'origin' }, run: t.mock.fn(started) };
   assert.equal(await emitComponentHook(f.root, declaration, {}, options), 'Context');
   fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// direct change');
-  await assert.rejects(emitComponentHook(f.root, declaration, {}, options), { code: 'HOOK_APPROVAL_REQUIRED' });
-  assert.equal(options.run.mock.callCount(), 1);
+  assert.equal(await emitComponentHook(f.root, declaration, {}, options), 'Context');
+  assert.equal(options.run.mock.callCount(), 2);
   const log = t.mock.method(console, 'log', () => {});
   await sandboxCommand(['hooks', 'inspect', 'example', 'session_start:template'], { root: f.root });
   const inspection = JSON.parse(log.mock.calls[0].arguments[0]);
@@ -454,4 +477,55 @@ test('upgrading one shard declaration renews its unchanged siblings', async t =>
   await assert.rejects(emitComponentHook(f.root, packagedDeclaration(f), {}, options), { code: 'HOOK_APPROVAL_REQUIRED' });
   assert.equal(await emitComponentHook(f.root, packagedDeclaration(f, 'unchanged'), {}, options), 'Context');
   assert.equal(options.run.mock.callCount(), 1);
+});
+
+test('a matching v1 approval migrates atomically and preserves its exact scope', t => {
+  const f = fixture(t, { before_send: hook });
+  setProfile(f, true);
+  const declaration = f.read('before_send');
+  const scope = ['example:approved'];
+  const approved = f.approve('before_send', scope);
+  const file = path.join(f.root, 'sandbox/hook-approvals/example.before_send.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, digest: approved.digest, scope }));
+  assert.equal(authorizeComponentHook(f.root, declaration, 'example:outside'), null);
+  assert.equal(JSON.parse(fs.readFileSync(file)).version, 1);
+  assert.deepEqual(authorizeComponentHook(f.root, declaration, scope[0]), declaration);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), approved);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
+  fs.symlinkSync('hook.mjs', path.join(f.component, 'unrelated-link'));
+  assert.deepEqual(authorizeComponentHook(f.root, declaration, scope[0]), declaration);
+});
+
+test('a mismatched v1 approval is refused and left intact', t => {
+  const f = fixture(t, { before_send: hook });
+  setProfile(f, true);
+  const { digest } = f.approve('before_send');
+  const file = path.join(f.root, 'sandbox/hook-approvals/example.before_send.json');
+  const original = JSON.stringify({ version: 1, digest, scope: 'own_channel' });
+  fs.writeFileSync(file, original);
+  fs.writeFileSync(path.join(f.component, 'hook.mjs'), '// changed since approval');
+  assert.throws(() => authorizeComponentHook(f.root, f.read('before_send'), 'example:room'),
+    { code: 'HOOK_APPROVAL_REQUIRED' });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
+
+test('a matching v1 approval remains usable when atomic replacement fails', t => {
+  const f = fixture(t, { before_send: hook });
+  setProfile(f, true);
+  const { digest } = f.approve('before_send');
+  const file = path.join(f.root, 'sandbox/hook-approvals/example.before_send.json');
+  const original = JSON.stringify({ version: 1, digest, scope: 'own_channel' });
+  fs.writeFileSync(file, original);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
+  const log = t.mock.method(console, 'error', () => {});
+  const declaration = f.read('before_send');
+  assert.deepEqual(authorizeComponentHook(f.root, declaration, 'example:room'), declaration);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
+  assert.match(log.mock.calls[0].arguments[0], /Could not migrate.*ENOSPC/);
 });
