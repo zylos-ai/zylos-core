@@ -75,9 +75,7 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--symlink', '/zylos/data', '/zylos/components/' + profile.name,
     '--chdir', '/zylos/component', '--setenv', 'HOME', '/home/component');
   if (hook) {
-    for (const file of ['hook-entry.mjs', 'source-tree.mjs']) {
-      args.push('--ro-bind', fileURLToPath(new URL(file, import.meta.url)), '/zylos/' + file);
-    }
+    args.push('--ro-bind', fileURLToPath(new URL('hook-entry.mjs', import.meta.url)), '/zylos/hook-entry.mjs');
   }
   if (profile.mount.persistentHome) {
     const home = path.join(data, 'sandbox-home');

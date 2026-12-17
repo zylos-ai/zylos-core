@@ -136,18 +136,26 @@ export function authorizeComponentHook(root, declaration, group) {
     ? parseSessionGroup(group)?.namespace === declaration.component
     : scope.includes(group));
   if (!inScope(approval?.scope)) return null;
-  if (!approvalRequired) return { ...describeComponentHook(declaration), directory: declaration.directory };
+  if (!approvalRequired) return declaration;
   if (!approval) {
     if (declaration.entry) reject();
     return null;
   }
-  let description;
-  try { description = describeComponentHook(declaration); } catch { reject(); }
-  if (approval.digest === description.digest) {
-    const current = approval.version === 1 ? migrateApproval(root, declaration, approval) : approval;
+  const { directory, ...metadata } = declaration;
+  const expectedDeclaration = declarationDigest(metadata);
+  let current = approval;
+  if (approval.version === 1) {
+    let description;
+    try { description = describeComponentHook(declaration); } catch { reject(); }
+    if (approval.digest !== description.digest) {
+      if (declaration.entry) reject();
+      return null;
+    }
+    current = migrateApproval(root, declaration, approval);
     if (current && !inScope(current.scope)) return null;
-    if (current?.digest === description.digest) return { ...description, directory: declaration.directory };
+    if (current?.version === 1 && current.digest === description.digest) return declaration;
   }
+  if (current?.declarationDigest === expectedDeclaration) return declaration;
   if (declaration.entry) reject();
   return null;
 }

@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sourceTreeSha256 } from './source-tree.mjs';
 
-const [digest, entry, legacy] = process.argv.slice(2);
-const component = process.cwd();
-if (sourceTreeSha256(component) !== digest) {
-  throw new Error('Component hook source changed after approval');
+const [entry, legacy] = process.argv.slice(2);
+const component = fs.realpathSync(process.cwd());
+if (!entry || /[\\\0]/.test(entry) ||
+    entry.split('/').some(part => !part || ['.', '..', 'node_modules'].includes(part))) {
+  throw new Error('Component hook entry must be relative to its component');
 }
 const script = path.join(component, entry);
+if (fs.realpathSync(script) !== script || !fs.statSync(script).isFile()) {
+  throw new Error('Component hook entry must be a regular source file inside the component');
+}
 process.argv = [process.execPath, script];
 const module = await import(pathToFileURL(script).href);
 if (legacy) {
