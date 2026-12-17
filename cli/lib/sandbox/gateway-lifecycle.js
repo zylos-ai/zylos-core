@@ -7,7 +7,7 @@ import { setTimeout } from 'node:timers/promises';
 import { componentSandboxSelected } from './component-command.js';
 import { ensurePrivateDirectory, readSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { gatewayRequest } from './gateway-client.js';
-import { componentPm2Environment } from '../pm2.js';
+import { componentPm2Environment, ecosystemStartEnvironment } from '../pm2.js';
 import { pm2SaveIsBlocked, savePm2ProcessList } from '../pm2-save.js';
 
 const exec = promisify(execFile);
@@ -103,7 +103,7 @@ export async function ensureSandboxGateway(root, { restart = false, runPm2 = exe
       const env = componentPm2Environment({ ...process.env, ZYLOS_DIR: root, ZYLOS_SANDBOX_GATEWAY: '1' });
       try {
         await runPm2('pm2', ['startOrRestart', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
-          { env, timeout: 15_000 });
+          { env: ecosystemStartEnvironment(env), timeout: 15_000 });
       } catch {
         throw new Error('Could not start sandbox gateway through PM2');
       }

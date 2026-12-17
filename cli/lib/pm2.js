@@ -31,7 +31,7 @@ const PM2_APP_ENV_KEYS = [
   'km_link', 'PM2_INTERACTOR_PROCESSING',
 ];
 
-function ecosystemStartEnvironment(env) {
+export function ecosystemStartEnvironment(env) {
   if (!Object.hasOwn(env, 'pm_id')) return env;
   const childEnv = { ...env };
   for (const key of PM2_APP_ENV_KEYS) delete childEnv[key];
