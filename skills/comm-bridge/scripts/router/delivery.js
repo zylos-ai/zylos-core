@@ -7,7 +7,7 @@ const { openTmuxConnection } = await loadCoreModule('runtime/tmux-connection.js'
 const { groupRunDir } = await loadCoreModule('session-group-paths.js');
 const { buildKickPrompt } = await loadCoreModule('runtime/kick-prompt.js');
 const { resolveSessionTarget, revalidateSessionTarget } = await loadCoreModule('runtime/session-target.js');
-import { STOP_NOTICE_PRIORITY } from '../c4-store-control.js';
+import { STOP_NOTICE_PRIORITY, stopNoticeEscapeId } from '../c4-stop-notice.js';
 import { PeriodicEnter } from '../periodic-enter.js';
 import { sanitizeMessage } from '../c4-utils.js';
 import { queueNotice } from './format.js';
@@ -168,8 +168,19 @@ export function createDelivery(deps, configuration = {}) {
   async function deliver(row, type) {
     const single = deps.getSessionMode() === 'single';
     const group = single ? 'origin' : row.session_group;
-    const binding=type==='control' && row.target_binding ? (typeof row.target_binding==='string'?JSON.parse(row.target_binding):row.target_binding) : null;
-    const standaloneStopNotice = type === 'control' && row.priority === STOP_NOTICE_PRIORITY;
+    const escapeId = type === 'conversation' ? stopNoticeEscapeId(row) : null;
+    const legacyStopNotice = type === 'control' && row.priority === STOP_NOTICE_PRIORITY;
+    const standaloneStopNotice = legacyStopNotice || escapeId !== null;
+    const escape = escapeId === null ? null : deps.db.getControlById(escapeId);
+    if (escapeId !== null && escape?.status !== 'done') {
+      // Only a settled Escape authorizes live delivery. The record remains available at startup.
+      if (escape?.status === 'pending' || escape?.status === 'running') deps.db.requeueConversation(row.id);
+      else deps.db.expireStopNotice(row.id);
+      return { delivered: false, blocked: true };
+    }
+    const rawBinding = type === 'control' ? row.target_binding : escape?.target_binding;
+    const binding = typeof rawBinding === 'string' ? JSON.parse(rawBinding) : rawBinding;
+    const expectedSessionId = escapeId === null ? binding?.expectedSessionId : row.session_id ?? binding?.expectedSessionId;
     // Notices queued by beta.1 still carry require_idle.
     const requiresIdle = row.require_idle === 1 && !standaloneStopNotice;
     const continuation=type==='control' && row.content==='Continue' && row.require_idle===1 && binding?.expectedRunId && binding?.expectedSessionId;
@@ -298,11 +309,10 @@ export function createDelivery(deps, configuration = {}) {
         target = await resolve({ sessionGroup: group, connection });
         initial = false;
         Object.assign(fields, { runId: target.runId, runtime: target.runtime });
-        if (type === 'control' && row.target_binding != null) {
-          const binding = typeof row.target_binding === 'string' ? JSON.parse(row.target_binding) : row.target_binding;
+        if (binding) {
           if (binding.expectedRunId !== target.runId ||
             ['serverGeneration', 'sessionId', 'paneId'].some(key => binding.tmuxTarget[key] !== target[key]) ||
-            (binding.expectedSessionId != null && binding.expectedSessionId !== target.runtimeSessionId)) throw failure('RUNID_MISMATCH');
+            (expectedSessionId != null && expectedSessionId !== target.runtimeSessionId)) throw failure('RUNID_MISMATCH');
         }
         if (target.ready) runtime = await find(target.runtime);
         if (!target.ready) { gateCode = 'wait_ready'; }
@@ -341,7 +351,7 @@ export function createDelivery(deps, configuration = {}) {
         } else {
           finishWait(row, type, 'resumed', { ...fields });
           const rawContent = row.content || '';
-          const content = standaloneStopNotice && !rawContent.startsWith('[')
+          const content = legacyStopNotice && !rawContent.startsWith('[')
             ? STOP_NOTICE_PREFIX + rawContent : rawContent;
           if (bypass && shouldAutoAckHeartbeat({ item, agentState: { state: state.state, healthy: !offline(state.state) }, procState: state.proc,
             confirmedActive: state.active_tools > 0 && Number.isFinite(state.last_api_activity) && now() / 1000 - state.last_api_activity < 60 })) {
@@ -352,7 +362,7 @@ export function createDelivery(deps, configuration = {}) {
             result = 'ack';
           } else {
             if (type === 'control' && content.startsWith('/')) periodic.reset('slash_control');
-            const notice = type === 'conversation' ? queueNotice(row, now()) : '';
+            const notice = type === 'conversation' && !standaloneStopNotice ? queueNotice(row, now()) : '';
             let sanitized;
             const clearSource = runtime.switch.clearFiresSessionStart === false
               && type === 'control' && !standaloneStopNotice && content === runtime.switch.command;
@@ -432,6 +442,7 @@ export function createDelivery(deps, configuration = {}) {
       if (isIdentityError(code) || (initial && code === 'TMUX_UNAVAILABLE')) {
         if (type === 'control' && row.target_binding != null && isIdentityError(code)) deps.db.failStaleTargetControl(row.id);
         else if (type === 'control') deps.db.requeueControl(row.id, code);
+        else if (standaloneStopNotice && isIdentityError(code)) deps.db.expireStopNotice(row.id);
         else deps.db.requeueConversation(row.id);
       } else if (type === 'control') deps.db.retryOrFailControl(row.id, code, CONTROL_MAX_RETRIES);
       else if (!pasteStarted) {
@@ -441,7 +452,7 @@ export function createDelivery(deps, configuration = {}) {
       } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
-        if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
+        if (!standaloneStopNotice && transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
         if (!transition.changed) emit('conditional_write_lost', { operation: 'failDelivery' });
         else if (transition.status === 'failed' && code === 'ENTER_UNVERIFIED' && pastedAt !== null) {
           try { Promise.resolve(deps.notifyDeliveryFailed?.({ conversationId: row.id, sessionGroup: group,

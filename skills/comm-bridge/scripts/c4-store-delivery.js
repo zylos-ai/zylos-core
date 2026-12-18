@@ -1,10 +1,11 @@
 import { dataError, requireGroup } from './c4-session-group.js';
 import { messageForFailureReceipt } from './failure-receipt-template.js';
 import { MAX_RETRIES } from './c4-config.js';
-const pastCutoff = `id > max(
+import { stopNoticeSql } from './c4-stop-notice.js';
+const pastCutoff = `((${stopNoticeSql}) OR id > max(
   coalesce((SELECT cutoff_id FROM queue_cancel_cutoffs WHERE session_group=conversations.session_group),0),
   coalesce((SELECT global_cutoff_id FROM queue_cancel_cutoffs WHERE session_group='origin'),0)
-)`;
+))`;
 
 const systemChannels = new Set(['system', 'void', 'control', 'scheduler']);
 function cancelledType(channel) {
@@ -63,7 +64,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
         VALUES(?,?,?) ON CONFLICT(session_group) DO UPDATE SET cutoff_id=excluded.cutoff_id,
         global_cutoff_id=max(global_cutoff_id,excluded.global_cutoff_id)`, group, cutoffId, global ? cutoffId : 0);
       const cancelled = all(c, `UPDATE conversations SET status='cancelled'
-        WHERE direction='in' AND status='pending' AND id<=?${scope}
+        WHERE direction='in' AND status='pending' AND NOT (${stopNoticeSql}) AND id<=?${scope}
         RETURNING id,channel,endpoint_id AS endpoint`, cutoffId, ...args).sort((a, b) => a.id - b.id)
         .map(row => ({ ...row, type: cancelledType(row.channel) }));
       run(c, 'UPDATE run_endings SET continuation_pending=0,evict_exempt=0 WHERE session_group=? AND continuation_pending=1', group);
@@ -91,7 +92,16 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       return replay(c, group, requestId);
     }),
     enqueueFailureReceipt: (id, message) => write(c => enqueueReceipt(c, id, null, message)),
-    getNextPending: ({ sessionGroups, sessionMode } = {}) => { const filter = groups(sessionGroups); return read(c => get(c, `SELECT * FROM conversations WHERE direction='in' AND status='pending' AND ${deliveryFence(sessionMode)} AND ${pastCutoff}${filter.sql} ORDER BY priority,id LIMIT 1`, ...filter.args) ?? null); },
+    getNextPending: ({ sessionGroups, sessionMode, stopNotices } = {}) => {
+      const filter = groups(sessionGroups);
+      const noticeFilter = stopNotices === 'only' ? ` AND (${stopNoticeSql})`
+        : stopNotices === 'exclude' ? ` AND NOT (${stopNoticeSql})` : '';
+      return read(c => get(c, `SELECT * FROM conversations WHERE direction='in' AND status='pending'
+        AND ${deliveryFence(sessionMode)} AND ${pastCutoff}${filter.sql}${noticeFilter}
+        ORDER BY priority,id LIMIT 1`, ...filter.args) ?? null);
+    },
+    expireStopNotice: id => write(c => run(c, `UPDATE conversations SET status='cancelled'
+      WHERE id=? AND status='running' AND ${stopNoticeSql}`, id).changes > 0),
     claimConversation: (id, { sessionMode } = {}) => write(c => run(c, `UPDATE conversations SET status='running' WHERE id=? AND direction='in' AND status='pending' AND ${deliveryFence(sessionMode)} AND ${pastCutoff}`, id).changes > 0),
     requeueConversation: id => write(c => {
       const row = get(c, `UPDATE conversations SET status=CASE WHEN ${pastCutoff} THEN 'pending' ELSE 'cancelled' END
@@ -111,7 +121,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       if (!['delivery_failed', 'launch_failed', 'ready_timeout', 'delivery_unverified'].includes(reason)) throw dataError('INVALID_ARGS', 'Invalid delivery failure reason');
       const row = get(c, `UPDATE conversations SET retry_count=retry_count+1,
         status=CASE WHEN NOT (${pastCutoff}) THEN 'cancelled' WHEN retry_count+1>=? THEN 'failed' ELSE 'pending' END,
-        delivery_action=CASE WHEN ${pastCutoff} AND retry_count+1>=? AND COALESCE(delivery_action,'')<>'failure_receipt' THEN ? ELSE delivery_action END
+        delivery_action=CASE WHEN NOT (${stopNoticeSql}) AND ${pastCutoff} AND retry_count+1>=? AND COALESCE(delivery_action,'')<>'failure_receipt' THEN ? ELSE delivery_action END
         WHERE id=? AND direction='in' AND status='running' RETURNING status,retry_count AS retryCount`, maxRetries, maxRetries, reason, id);
       if (row?.status === 'failed') enqueueReceipt(c, id, reason);
       if (row?.status === 'cancelled') enqueueReceipt(c, id, 'queue_cancelled');
@@ -163,7 +173,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       }
       return { groups: [...queues.values()].sort((a, b) => Buffer.compare(Buffer.from(a.sessionGroup), Buffer.from(b.sessionGroup))), globalFence };
     }),
-    listPendingSessionGroups: () => read(c => all(c, `WITH pending AS (SELECT session_group,id,priority,ROW_NUMBER() OVER(PARTITION BY session_group ORDER BY priority,id) AS rn,COUNT(*) OVER(PARTITION BY session_group) AS count FROM conversations WHERE direction='in' AND status='pending' AND session_group<>'' AND ${unfenced} AND ${pastCutoff}) SELECT session_group AS sessionGroup,id AS headId,priority AS headPriority,count FROM pending WHERE rn=1 ORDER BY priority,id`)),
+    listPendingSessionGroups: ({ excludeStopNotices = false } = {}) => read(c => all(c, `WITH pending AS (SELECT session_group,id,priority,ROW_NUMBER() OVER(PARTITION BY session_group ORDER BY priority,id) AS rn,COUNT(*) OVER(PARTITION BY session_group) AS count FROM conversations WHERE direction='in' AND status='pending' AND session_group<>'' AND ${unfenced} AND ${pastCutoff}${excludeStopNotices ? ` AND NOT (${stopNoticeSql})` : ''}) SELECT session_group AS sessionGroup,id AS headId,priority AS headPriority,count FROM pending WHERE rn=1 ORDER BY priority,id`)),
     countRunningConversations: group => { requireGroup(group); return read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE session_group=? AND direction='in' AND status='running'", group).n); },
     countGlobalRunningConversations: () => read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE direction='in' AND status='running'").n),
     hasOutboundAfter: (group, id) => { requireGroup(group); return read(c => !!get(c, "SELECT 1 FROM conversations WHERE session_group=? AND id>? AND direction='out' LIMIT 1", group, id)); },

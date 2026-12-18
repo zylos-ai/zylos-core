@@ -100,18 +100,41 @@ for (const stopAll of [false, true]) {
     const controlId = stopAll
       ? router.db.cancelQueued(group, { requestId: 'stop', targetBinding, notice, sendNotice: true }).interrupt.controlId
       : router.db.queueBoundInterrupt(group, { targetBinding, notice, deduplicate: true }).id;
-    const noticeRow = router.sqlite.prepare('SELECT id,require_idle FROM control_queue WHERE content=?').get(notice);
-    if (!stopAll) router.sqlite.prepare('UPDATE control_queue SET require_idle=1 WHERE id=?').run(noticeRow.id);
+    const noticeRow = router.sqlite.prepare('SELECT id,require_idle FROM conversations WHERE content=?').get(notice);
     const next = router.add(group);
     await router.rounds(4);
 
     assert.equal(router.db.getControlById(controlId).status, 'done');
-    assert.deepEqual(actions.map(action => action.input), ['Escape', notice, 'safe:body']);
+    assert.deepEqual(actions.map(action => action.input), ['Escape', 'safe:' + notice, 'safe:body']);
     assert.equal(actions[1].at - actions[0].at, 1000);
     assert.ok(actions[2].at - actions[0].at < 5000);
-    assert.equal(router.db.getControlById(noticeRow.id).status, 'done');
+    assert.equal(router.row(noticeRow.id).status, 'delivered');
     assert.equal(router.row(next.id).status, 'delivered');
     assert.equal(noticeRow.require_idle, 0, 'new notices are persisted without the idle gate');
+  });
+}
+
+for (const changed of ['runId', 'runtimeSessionId']) {
+  test(`a recorded stop stays in history when the target ${changed} changes`, async t => {
+    const database = fixture(t);
+    const f = setup(t, {}, database);
+    const group = 'origin';
+    const { id } = f.store.queueBoundInterrupt(group, {
+      notice: 'Stop old work',
+      targetBinding: {
+        expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
+        tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId },
+      },
+    });
+    database.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(id);
+    f.deps.db.getControlById = id => database.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id);
+    const note = f.store.getNextPending();
+    assert.equal(f.store.claimConversation(note.id), true);
+    f.target[changed] = 'replacement';
+    assert.equal((await f.create().deliverConversation(note)).delivered, false);
+    assert.equal(f.calls.some(([kind]) => kind === 'paste'), false);
+    assert.equal(f.row(note.id).status, 'cancelled');
+    assert.deepEqual(f.store.getRecentDeliveredConversations(group, { limit: 6 }).rows.map(row => row.id), [note.id]);
   });
 }
 

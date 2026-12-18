@@ -142,7 +142,7 @@ export function createStore(database, dependencies = {}) {
   function insert(c, direction, channel, endpointId, content, group, options = {}) {
     const status = options.status ?? (direction === 'in' ? 'pending' : 'delivered');
     const result = run(c, `INSERT INTO conversations(direction,channel,endpoint_id,content,status,delivery_action,priority,require_idle,session_group,session_id)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`, direction, channel, endpointId ?? null, content, status, options.deliveryAction ?? null, options.priority ?? 3, options.requireIdle ? 1 : 0, group, direction === 'out' ? options.sessionId ?? null : null);
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, direction, channel, endpointId ?? null, content, status, options.deliveryAction ?? null, options.priority ?? 3, options.requireIdle ? 1 : 0, group, options.sessionId ?? null);
     const id = Number(result.lastInsertRowid);
     advanceHead(c, group, id);
     if (direction === 'in' && status === 'pending') queued(group);
@@ -183,7 +183,9 @@ export function createStore(database, dependencies = {}) {
           (!exists(c, recordGroup) || hosting.effectiveGroup(c, group) !== recordGroup && group !== recordGroup)) {
         throw dataError('CROSS_SESSION_OUTBOUND', `Address belongs to "${group}". Nothing was sent or recorded. Ask that thread to deliver the message.`);
       }
-      return insert(c, direction, channel, endpointId, content, recordGroup ?? group, options);
+      return insert(c, direction, channel, endpointId, content, recordGroup ?? group, {
+        ...options, sessionId: direction === 'out' ? options.sessionId : undefined,
+      });
     }),
     insertInternalMessage: (senderGroup, targetGroup, content, { sessionId } = {}) => write(c => {
       if (!senderGroup) throw dataError('NO_SENDER_GROUP', 'Sender session group is required');

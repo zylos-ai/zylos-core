@@ -45,7 +45,7 @@ test('stop notice comes after Escape and before other queued input', async t => 
   const normal = f.db.insertControl('older control', { sessionGroup: 'a', priority: 0, appendAckSuffix: false });
   const stopped = f.db.cancelQueued('a', { requestId: 'stop', notice: 'Stop your earlier work', sendNotice: true,
     targetBinding: { expectedRunId: live.runId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } } });
-  const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop your earlier work');
+  const note = f.sqlite.prepare('SELECT id FROM conversations WHERE content=?').get('[System note] Stop your earlier work');
   const fresh = f.add('a');
   const deliver = f.deps.deliverControl;
   f.deps.deliverControl = async (row, target) => {
@@ -56,7 +56,7 @@ test('stop notice comes after Escape and before other queued input', async t => 
   await router.initialize();
   await f.rounds(5);
   assert.deepEqual(f.calls.filter(([kind]) => ['control', 'conversation'].includes(kind)), [
-    ['control', stopped.interrupt.controlId], ['control', note.id], ['control', normal.id], ['conversation', fresh.id],
+    ['control', stopped.interrupt.controlId], ['control', normal.id], ['conversation', note.id], ['conversation', fresh.id],
   ]);
 });
 
@@ -69,6 +69,13 @@ test('a stop notice expires when fresh input activates a replacement and cannot 
   const { interrupt } = stop('a');
   f.sqlite.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(interrupt.controlId);
   assert.equal(f.db.getOriginNeed().controls.count, 0);
+  const note = f.db.getNextPending({ sessionGroups: ['a'] });
+  const deliverConversation = f.deps.deliverConversation;
+  f.deps.deliverConversation = async (row, live) => {
+    if (row.id !== note.id) return deliverConversation(row, live);
+    assert.notEqual(live.runId, targetBinding.expectedRunId);
+    f.db.expireStopNotice(row.id);
+  };
   const sent = [];
   const deliver = f.deps.deliverControl;
   f.deps.deliverControl = async (row, target) => {
@@ -83,8 +90,7 @@ test('a stop notice expires when fresh input activates a replacement and cannot 
   const fresh = f.add('a');
   await f.rounds(7);
   assert.deepEqual(sent, []);
-  const notice = f.sqlite.prepare("SELECT status,last_error FROM control_queue WHERE session_group='a' AND content='Stop notice'").get();
-  assert.deepEqual(notice, { status: 'timeout', last_error: 'SESSION_ENDED' });
+  assert.equal(f.row(note.id).status, 'cancelled');
   assert.equal(f.row(fresh.id).status, 'delivered');
 });
 
@@ -102,7 +108,7 @@ test('unconfigured single Origin dispatches only stop controls to a live session
   assert.equal(f.db.getNextPendingControl(undefined, { sessionGroups: ['origin'], stopOnly: true }).id, supervisor.id);
   const busyStop = f.db.queueBoundInterrupt('origin', { targetBinding: binding, notice: 'Stop notice', deduplicate: true });
   assert.equal(busyStop.id, supervisor.id);
-  const note = f.sqlite.prepare('SELECT id FROM control_queue WHERE content=?').get('Stop notice');
+  const note = f.sqlite.prepare('SELECT id FROM conversations WHERE content=?').get('[System note] Stop notice');
 
   const router = f.create();
   await router.initialize();
@@ -110,7 +116,8 @@ test('unconfigured single Origin dispatches only stop controls to a live session
   assert.equal(f.calls.some(([kind]) => kind === 'launch' || kind === 'control'), false);
   f.put('origin');
   await f.rounds(4);
-  assert.deepEqual(f.calls.filter(([kind]) => kind === 'control'), [['control', supervisor.id], ['control', note.id]]);
+  assert.deepEqual(f.calls.filter(([kind]) => ['control', 'conversation'].includes(kind)),
+    [['control', supervisor.id], ['conversation', note.id]]);
   assert.equal(f.db.getControlById(ordinary.id).status, 'pending');
 
   const next = f.db.queueBoundInterrupt('origin', {

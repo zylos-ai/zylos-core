@@ -24,6 +24,23 @@ test('a Dashboard reply address clears the pending startup reply for its convers
   assert.equal(store.hasPendingStartupReply('dash:dialog', { since }), false);
 });
 
+test('a stop notice does not trigger a reply prompt or affect other endpoints', t => {
+  const { store } = fixture(t);
+  const group = 'origin';
+  const options = { since: '2026-01-01T00:00:00Z' };
+  const targetBinding = { expectedRunId: 'old-run', expectedSessionId: 'old-session',
+    tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const add = (direction, endpoint) => store.insertConversation(direction, 'dashboard', endpoint, 'message',
+    direction === 'out' ? { recordGroup: group } : {});
+  add('in', 'origin');
+  store.queueBoundInterrupt(group, { targetBinding, notice: 'Stop' });
+  assert.equal(store.hasPendingStartupReply(group, options), true, 'older request still needs judgment');
+  add('out', 'origin');
+  assert.equal(store.hasPendingStartupReply(group, options), false, 'notice alone does not count');
+  store.insertConversation('in', 'system', 'another-endpoint', 'new request');
+  assert.equal(store.hasPendingStartupReply(group, options), true, 'another endpoint can trigger a reply');
+});
+
 test('checkpoint rejects gap, regression, per-group head overflow and invalid summaries without writes', t => {
   const { store, seed, cps } = fixture(t);
   seed(9); seed(10, 'foo', 'pending'); seed(20); seed(100, 'bar');

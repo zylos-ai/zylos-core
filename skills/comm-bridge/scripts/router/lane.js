@@ -6,6 +6,7 @@ export function createLane(context, group) {
   const filter = { sessionGroups: [group] };
   const modeOptions = { sessionMode: state.mode };
   const conversationFilter = { ...(state.mode === 'multi' ? filter : {}), ...modeOptions };
+  const activationFilter = { ...conversationFilter, stopNotices: 'exclude' };
   let working = null;
   let startupIdentity = null;
   let startupIds = [];
@@ -98,11 +99,15 @@ export function createLane(context, group) {
   }
   async function step() {
     if (state.mode === 'single' && state.keyPresent === false) {
-      // During migration, only stop controls for an already-running Origin can go out.
-      const row = deps.db.getNextPendingControl(Math.floor(now() / 1000), { ...filter, stopOnly: true });
-      if (!row) return;
+      // During migration, only stop traffic for an already-running Origin can go out.
+      const control = deps.db.getNextPendingControl(Math.floor(now() / 1000), { ...filter, stopOnly: true });
+      const notice = control ? null : deps.db.getNextPending({ ...conversationFilter, stopNotices: 'only' });
+      if (!control && !notice) return;
       const live = await deps.readLiveIdentity(group);
-      if (live?.present && live.ready && live.runId) await sendControl(row, live);
+      if (!live?.present || !live.ready || !live.runId) return;
+      if (control) await sendControl(control, live);
+      else if (deps.canAttemptDelivery?.(notice, 'conversation') !== false &&
+          deps.db.claimConversation(notice.id, modeOptions)) await deliverConversation(notice, live);
       return;
     }
     const activation = state.activations.get(group);
@@ -137,7 +142,7 @@ export function createLane(context, group) {
     if (group === 'origin') {
       state.resident.readySince = null;
       state.resident.absentSince ??= now();
-      const row = deps.db.getNextPending(conversationFilter);
+      const row = deps.db.getNextPending(activationFilter);
       if (!row) {
         const need = deps.db.getOriginNeed(Math.floor(now() / 1000), { sessionMode: state.mode });
         if (need.controls.count === 0 && !need.continuation?.pending) return;
@@ -146,7 +151,7 @@ export function createLane(context, group) {
       if (now() - state.resident.absentSince >= delay) await context.activation.begin(group, null);
       return;
     }
-    const row = deps.db.getNextPending(conversationFilter);
+    const row = deps.db.getNextPending(activationFilter);
     if (!row) {
       if (state.continuations.has(group)) await context.activation.beginContinuation(group);
       else context.capacityWaits.clear(group);

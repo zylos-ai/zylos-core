@@ -1,14 +1,14 @@
 import { dataError, requireGroup, parseSessionGroup } from './c4-session-group.js';
 import { normalizeTargetBinding } from './c4-target-binding.js';
+import { STOP_NOTICE_PRIORITY, STOP_NOTICE_ACTION_PREFIX, stopNoticeSql } from './c4-stop-notice.js';
 import { fileURLToPath } from 'node:url';
-// Reserved priorities for the atomic stop-all pair. Ordinary enqueue uses nonnegative priorities.
+// Keep the legacy notice priority exported for queued controls from older Core versions.
+export { STOP_NOTICE_PRIORITY };
 export const STOP_ESCAPE_PRIORITY = -2;
-export const STOP_NOTICE_PRIORITY = -1;
 export const ESCAPE_DEDUP_SECONDS = 5;
 const ESCAPE_CONTENT = '[KEYSTROKE]Escape';
-const STOP_NOTICE_PREFIX = 'stop-notice:';
 
-export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued }) {
+export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued, insert: insertConversation }) {
   const fenceColumns = 'session_group AS sessionGroup,reason,run_id AS runId,created_at AS createdAt';
   const unfenced = `NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=control_queue.session_group OR session_group='*'
     OR (session_group='origin' AND control_queue.session_group IS NULL AND control_queue.priority=${STOP_ESCAPE_PRIORITY}))`;
@@ -91,11 +91,15 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       run(c, 'UPDATE control_queue SET priority=? WHERE id=?', STOP_ESCAPE_PRIORITY, existing.id);
       queued(group);
     }
-    const rawContent = `${STOP_NOTICE_PREFIX}${escape.id}`;
-    if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
-      run(c, `UPDATE control_queue SET status='superseded',updated_at=?
-        WHERE session_group=? AND priority=? AND status='pending'`, current, group, STOP_NOTICE_PRIORITY);
-      insert(c, notice, { ...options, rawContent, targetBinding: binding, priority: STOP_NOTICE_PRIORITY });
+    const deliveryAction = STOP_NOTICE_ACTION_PREFIX + escape.id;
+    if (notice !== undefined && !get(c, `SELECT 1 FROM conversations
+      WHERE session_group=? AND ${stopNoticeSql} AND delivery_action=?`, group, deliveryAction)) {
+      run(c, `UPDATE conversations SET status='cancelled'
+        WHERE session_group=? AND status='pending' AND ${stopNoticeSql}`, group);
+      const content = notice.startsWith('[') ? notice : '[System note] ' + notice;
+      insertConversation(c, 'in', 'system', '', content, group, {
+        deliveryAction, priority: STOP_NOTICE_PRIORITY, sessionId: binding.expectedSessionId,
+      });
     }
     return { id: escape.id, supersededCount: escape.superseded_count ?? 0,
       ...(escape.target_binding ? { targetBinding: JSON.parse(escape.target_binding) } : {}) };
@@ -267,7 +271,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       const ending = get(c, "SELECT ended_at AS endedAt FROM run_endings WHERE session_group='origin' AND continuation_pending=1");
       return {
         inbound: get(c, `SELECT COUNT(*) AS count, MIN(unixepoch(timestamp)) AS oldestAt
-          FROM conversations WHERE direction='in' AND status='pending' AND ${sessionMode === 'single' ? "NOT EXISTS(SELECT 1 FROM drain_fences WHERE drain_fences.session_group=conversations.session_group)" : "session_group='origin'"}`),
+          FROM conversations WHERE direction='in' AND status='pending' AND NOT (${stopNoticeSql}) AND ${sessionMode === 'single' ? "NOT EXISTS(SELECT 1 FROM drain_fences WHERE drain_fences.session_group=conversations.session_group)" : "session_group='origin'"}`),
         controls: get(c, `SELECT COUNT(*) AS count, MIN(MAX(created_at, COALESCE(available_at, created_at))) AS oldestAt
           FROM control_queue WHERE status='pending' AND session_group='origin' AND target_binding IS NULL
             AND (available_at IS NULL OR available_at<=?)`, current),

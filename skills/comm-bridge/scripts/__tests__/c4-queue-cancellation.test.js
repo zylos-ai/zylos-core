@@ -148,8 +148,8 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
     tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' },
   };
   const options = { requestId: 'atomic', notice: 'Continue', sendNotice: true, targetBinding };
-  db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON control_queue
-    WHEN NEW.content='Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
+  db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON conversations
+    WHEN NEW.content='[System note] Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
   assert.throws(() => store.cancelQueued('a', options), /test rejects notice/);
   assert.equal(store.getNextPending().id, inbound.id);
   assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['a'] }), null);
@@ -160,7 +160,7 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
   assert.equal(result.interrupt.status, 'queued');
   assert.equal(status(db, inbound.id), 'cancelled');
   stop(store, 'a', 'second-stop');
-  assert.equal(db.prepare("SELECT status FROM control_queue WHERE content='Continue'").pluck().get(), 'pending');
+  assert.equal(db.prepare("SELECT status FROM conversations WHERE content='[System note] Continue'").pluck().get(), 'pending');
 });
 
 test('Escape dedup ignores undelivered terminal rows and controls bound to another run', t => {
@@ -190,8 +190,8 @@ test('a later stop supersedes an undelivered stop notice', t => {
   });
   enqueue('old');
   enqueue('new');
-  const notes = db.prepare("SELECT status FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
-  assert.deepEqual(notes.map(row => row.status), ['superseded', 'pending']);
+  const notes = db.prepare("SELECT status FROM conversations WHERE delivery_action LIKE 'stop-notice:%' ORDER BY id").all();
+  assert.deepEqual(notes.map(row => row.status), ['cancelled', 'pending']);
 
 });
 

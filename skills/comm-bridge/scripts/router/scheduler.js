@@ -80,7 +80,7 @@ export function createRouter(dependencies, configuration = {}) {
       if (candidate.continuation) context.capacityWaits.wait(group);
       return false;
     }
-    const inbound = deps.db.listPendingSessionGroups();
+    const inbound = deps.db.listPendingSessionGroups({ excludeStopNotices: true });
     const inboundGroups = new Set(inbound.map(row => row.sessionGroup));
     const candidates = [
       ...inbound.map(row => ({ ...row, candidateId: row.headId, continuation: false })),

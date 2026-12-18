@@ -152,7 +152,7 @@ export function createActivationManager(context) {
         const live = await deps.readLiveIdentity(group);
         state.live.set(group, live);
         if (live.present) return;
-        const current = deps.db.getNextPending({ sessionGroups: [group] });
+        const current = deps.db.getNextPending({ sessionGroups: [group], stopNotices: 'exclude' });
         if (!current || current.id !== candidate.id) return;
         if (!deps.db.claimConversation(current.id)) return;
       } else {
@@ -216,7 +216,7 @@ export function createActivationManager(context) {
       const live = await deps.readLiveIdentity(group);
       state.live.set(group, live);
       if (live.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) return;
-      if (deps.db.getNextPending({ sessionGroups: [group] })) return;
+      if (deps.db.getNextPending({ sessionGroups: [group], stopNotices: 'exclude' })) return;
       const current = deps.db.listPendingContinuations().find(row => row.sessionGroup === group);
       if (!current) return;
       opportunity = context.acquireOpportunity(group, { id: group, continuation: true });
@@ -256,7 +256,7 @@ export function createActivationManager(context) {
       }
       const latest = await deps.readLiveIdentity(group);
       state.live.set(group, latest);
-      if (latest.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null || deps.db.getNextPending({ sessionGroups: [group] })) return;
+      if (latest.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null || deps.db.getNextPending({ sessionGroups: [group], stopNotices: 'exclude' })) return;
       if (!deps.db.listPendingContinuations().some(row => row.sessionGroup === group)) return;
       for (const row of deps.db.expirePendingControls({ sessionGroup: group })) diagnostic('control_expired', { session_group: group, control_id: row.id });
       activation.launchStarted = true;
