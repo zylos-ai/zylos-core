@@ -101,12 +101,14 @@ export function createLane(context, group) {
     if (state.mode === 'single' && state.keyPresent === false) {
       // During migration, only stop traffic for an already-running Origin can go out.
       const control = deps.db.getNextPendingControl(Math.floor(now() / 1000), { ...filter, stopOnly: true });
-      const notice = control ? null : deps.db.getNextPending({ ...conversationFilter, stopNotices: 'only' });
-      if (!control && !notice) return;
+      const notices = deps.db.listPendingStopNotices();
+      if (!control && !notices.length) return;
       const live = await deps.readLiveIdentity(group);
+      context.reconcileStopNotices(notices, new Map([[group, live]]));
       if (!live?.present || !live.ready || !live.runId) return;
+      const notice = control ? null : deps.db.getNextPending({ ...conversationFilter, stopNotices: 'only' });
       if (control) await sendControl(control, live);
-      else if (deps.canAttemptDelivery?.(notice, 'conversation') !== false &&
+      else if (notice && deps.canAttemptDelivery?.(notice, 'conversation') !== false &&
           deps.db.claimConversation(notice.id, modeOptions)) await deliverConversation(notice, live);
       return;
     }

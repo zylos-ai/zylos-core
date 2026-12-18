@@ -2,7 +2,8 @@ import { dataError, requireGroup } from './c4-session-group.js';
 import { stopNoticeSql } from './c4-stop-notice.js';
 import { dashboardConversationIdSql } from './dashboard-endpoint.js';
 export function progressFunctions({ read, write, snapshot, get, all, run, dependencies }) {
-  const loadable = "((direction='in' AND status='delivered') OR direction='out')";
+  const loadable = `((direction='in' AND status='delivered') OR direction='out'
+    OR ((${stopNoticeSql}) AND status IN ('cancelled','failed','switch_absorbed')))`;
   const scope = group => group === '*' ? { sql: '', args: [] } : { sql: ' AND session_group=?', args: [requireGroup(group)] };
   const baseline = c => get(c, "SELECT COALESCE(end_conversation_id,0) AS n FROM checkpoints WHERE session_group='*' ORDER BY id DESC LIMIT 1")?.n ?? 0;
   const coverage = (c, group) => Math.max(group === '*' ? 0 : baseline(c), get(c, 'SELECT COALESCE(MAX(end_conversation_id),0) AS n FROM checkpoints WHERE session_group=?', group).n);

@@ -70,12 +70,6 @@ test('a stop notice expires when fresh input activates a replacement and cannot 
   f.sqlite.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(interrupt.controlId);
   assert.equal(f.db.getOriginNeed().controls.count, 0);
   const note = f.db.getNextPending({ sessionGroups: ['a'] });
-  const deliverConversation = f.deps.deliverConversation;
-  f.deps.deliverConversation = async (row, live) => {
-    if (row.id !== note.id) return deliverConversation(row, live);
-    assert.notEqual(live.runId, targetBinding.expectedRunId);
-    f.db.expireStopNotice(row.id);
-  };
   const sent = [];
   const deliver = f.deps.deliverControl;
   f.deps.deliverControl = async (row, target) => {
@@ -87,6 +81,13 @@ test('a stop notice expires when fresh input activates a replacement and cannot 
   await router.initialize();
   await f.rounds(4);
   assert.equal(f.calls.some(([kind]) => kind === 'launch'), false);
+  assert.equal(f.row(note.id).status, 'cancelled');
+  assert.deepEqual(f.db.listPendingSessionGroups(), []);
+  assert.equal(f.db.listGroupQueues({ sessionGroups: ['a'] }).groups[0]?.pending.count ?? 0, 0);
+  const history = f.db.getUnsummarizedConversations('a', { upToConversationId: note.id });
+  assert.deepEqual(history.map(row => row.id), [note.id]);
+  assert.equal(f.db.createCheckpoint('a', note.id, 'stop recorded').end_conversation_id, note.id);
+  assert.deepEqual(f.db.getRecentDeliveredConversations('a', { limit: 6 }).rows.map(row => row.id), [note.id]);
   const fresh = f.add('a');
   await f.rounds(7);
   assert.deepEqual(sent, []);
@@ -110,10 +111,15 @@ test('unconfigured single Origin dispatches only stop controls to a live session
   assert.equal(busyStop.id, supervisor.id);
   const note = f.sqlite.prepare('SELECT id FROM conversations WHERE content=?').get('[System note] Stop notice');
 
+  const observe = f.deps.readLiveIdentity;
+  let observable = false;
+  f.deps.readLiveIdentity = async group => observable ? observe(group) : undefined;
   const router = f.create();
   await router.initialize();
   await f.rounds(3);
   assert.equal(f.calls.some(([kind]) => kind === 'launch' || kind === 'control'), false);
+  assert.equal(f.row(note.id).status, 'pending');
+  observable = true;
   f.put('origin');
   await f.rounds(4);
   assert.deepEqual(f.calls.filter(([kind]) => ['control', 'conversation'].includes(kind)),

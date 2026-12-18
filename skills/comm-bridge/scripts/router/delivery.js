@@ -445,7 +445,7 @@ export function createDelivery(deps, configuration = {}) {
         else if (standaloneStopNotice && isIdentityError(code)) deps.db.expireStopNotice(row.id);
         else deps.db.requeueConversation(row.id);
       } else if (type === 'control') deps.db.retryOrFailControl(row.id, code, CONTROL_MAX_RETRIES);
-      else if (!pasteStarted) {
+      else if (!pasteStarted && !standaloneStopNotice) {
         const requeued = deps.db.requeueConversation(row.id);
         return { delivered: false, blocked: true, state: state.state,
           ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
@@ -454,7 +454,7 @@ export function createDelivery(deps, configuration = {}) {
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
         if (!standaloneStopNotice && transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
         if (!transition.changed) emit('conditional_write_lost', { operation: 'failDelivery' });
-        else if (transition.status === 'failed' && code === 'ENTER_UNVERIFIED' && pastedAt !== null) {
+        else if (!standaloneStopNotice && transition.status === 'failed' && code === 'ENTER_UNVERIFIED' && pastedAt !== null) {
           try { Promise.resolve(deps.notifyDeliveryFailed?.({ conversationId: row.id, sessionGroup: group,
             runId: target.runId, sessionId: target.runtimeSessionId, runtime: target.runtime, pastedAt })).catch(() => {}); } catch {}
         }

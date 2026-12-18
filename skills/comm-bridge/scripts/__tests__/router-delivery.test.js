@@ -452,6 +452,33 @@ test('stop before delivery requeues the claimed row without tmux I/O', async t =
   });
 });
 
+test('a stop notice with exhausted Enter retries is retained without notifications or receipts', async t => {
+  const database = fixture(t);
+  const f = setup(t, {}, database);
+  const { id } = f.store.queueBoundInterrupt('origin', {
+    notice: 'Stop earlier work',
+    targetBinding: { expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
+      tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId } },
+  });
+  database.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(id);
+  f.deps.db.getControlById = id => database.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id);
+  f.adapter.sendKeys = async () => { throw error('ENTER_UNVERIFIED'); };
+  const alerts = [];
+  f.deps.notifyDeliveryFailed = fact => alerts.push(fact);
+  f.deps.sendFailureAlert = row => alerts.push(row);
+  const note = f.store.getNextPending();
+  const delivery = f.create();
+  for (const expected of ['pending', 'failed']) {
+    assert.equal(f.store.claimConversation(note.id), true);
+    assert.equal((await delivery.deliverConversation(note)).delivered, false);
+    assert.equal(f.row(note.id).status, expected);
+  }
+  assert.equal(f.row(note.id).delivery_action, note.delivery_action);
+  assert.deepEqual(alerts, []);
+  assert.equal(f.store.getNextPending(), null);
+  assert.deepEqual(f.store.getUnsummarizedConversations('origin', { upToConversationId: note.id }).map(row => row.id), [note.id]);
+});
+
 test('only a committed terminal Enter failure notifies the supervisor with the pasted run identity', async t => {
   const f = setup(t), row = f.message(), notifications = [];
   f.adapter.sendKeys = async () => { throw error('ENTER_UNVERIFIED'); };

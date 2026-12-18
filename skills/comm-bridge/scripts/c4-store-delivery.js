@@ -100,8 +100,10 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
         AND ${deliveryFence(sessionMode)} AND ${pastCutoff}${filter.sql}${noticeFilter}
         ORDER BY priority,id LIMIT 1`, ...filter.args) ?? null);
     },
-    expireStopNotice: id => write(c => run(c, `UPDATE conversations SET status='cancelled'
-      WHERE id=? AND status='running' AND ${stopNoticeSql}`, id).changes > 0),
+    listPendingStopNotices: () => read(c => all(c, `SELECT id,channel,endpoint_id,priority,delivery_action,session_group,session_id
+      FROM conversations WHERE status='pending' AND (${stopNoticeSql})`)),
+    expireStopNotice: (id, { pending = false } = {}) => write(c => run(c, `UPDATE conversations SET status='cancelled'
+      WHERE id=? AND status=? AND ${stopNoticeSql}`, id, pending ? 'pending' : 'running').changes > 0),
     claimConversation: (id, { sessionMode } = {}) => write(c => run(c, `UPDATE conversations SET status='running' WHERE id=? AND direction='in' AND status='pending' AND ${deliveryFence(sessionMode)} AND ${pastCutoff}`, id).changes > 0),
     requeueConversation: id => write(c => {
       const row = get(c, `UPDATE conversations SET status=CASE WHEN ${pastCutoff} THEN 'pending' ELSE 'cancelled' END
@@ -131,10 +133,12 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
     recoverOrphanRunning: () => write(c => {
       const result = { requeued: { ids: [], count: 0 }, retryExhausted: { ids: [], count: 0 } };
       const rows = all(c, `UPDATE conversations SET
-        status=CASE WHEN NOT (${pastCutoff}) THEN 'cancelled' WHEN retry_count+1>=? THEN 'failed' ELSE 'pending' END,
-        delivery_action=CASE WHEN ${pastCutoff} AND COALESCE(delivery_action,'')<>'failure_receipt' AND retry_count+1>=? THEN 'orphan_retry_exhausted' ELSE delivery_action END,
+        status=CASE WHEN NOT (${pastCutoff}) OR ((${stopNoticeSql}) AND retry_count+1>=?) THEN 'cancelled'
+          WHEN retry_count+1>=? THEN 'failed' ELSE 'pending' END,
+        delivery_action=CASE WHEN NOT (${stopNoticeSql}) AND ${pastCutoff} AND COALESCE(delivery_action,'')<>'failure_receipt'
+          AND retry_count+1>=? THEN 'orphan_retry_exhausted' ELSE delivery_action END,
         retry_count=retry_count+1
-        WHERE direction='in' AND status='running' RETURNING id,status,delivery_action`, MAX_RETRIES, MAX_RETRIES);
+        WHERE direction='in' AND status='running' RETURNING id,status,delivery_action`, MAX_RETRIES, MAX_RETRIES, MAX_RETRIES);
       for (const row of rows.sort((a,b) => a.id-b.id)) {
         if (row.status === 'cancelled') {
           enqueueReceipt(c, row.id, 'queue_cancelled');
@@ -173,7 +177,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       }
       return { groups: [...queues.values()].sort((a, b) => Buffer.compare(Buffer.from(a.sessionGroup), Buffer.from(b.sessionGroup))), globalFence };
     }),
-    listPendingSessionGroups: ({ excludeStopNotices = false } = {}) => read(c => all(c, `WITH pending AS (SELECT session_group,id,priority,ROW_NUMBER() OVER(PARTITION BY session_group ORDER BY priority,id) AS rn,COUNT(*) OVER(PARTITION BY session_group) AS count FROM conversations WHERE direction='in' AND status='pending' AND session_group<>'' AND ${unfenced} AND ${pastCutoff}${excludeStopNotices ? ` AND NOT (${stopNoticeSql})` : ''}) SELECT session_group AS sessionGroup,id AS headId,priority AS headPriority,count FROM pending WHERE rn=1 ORDER BY priority,id`)),
+    listPendingSessionGroups: () => read(c => all(c, `WITH pending AS (SELECT session_group,id,priority,ROW_NUMBER() OVER(PARTITION BY session_group ORDER BY priority,id) AS rn,COUNT(*) OVER(PARTITION BY session_group) AS count FROM conversations WHERE direction='in' AND status='pending' AND session_group<>'' AND ${unfenced} AND ${pastCutoff} AND NOT (${stopNoticeSql})) SELECT session_group AS sessionGroup,id AS headId,priority AS headPriority,count FROM pending WHERE rn=1 ORDER BY priority,id`)),
     countRunningConversations: group => { requireGroup(group); return read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE session_group=? AND direction='in' AND status='running'", group).n); },
     countGlobalRunningConversations: () => read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE direction='in' AND status='running'").n),
     hasOutboundAfter: (group, id) => { requireGroup(group); return read(c => !!get(c, "SELECT 1 FROM conversations WHERE session_group=? AND id>? AND direction='out' LIMIT 1", group, id)); },
