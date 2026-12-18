@@ -106,6 +106,22 @@ group deletion, or an expired held slot). TTL reclaim and memory-pressure
 reclaim still apply to exempt groups. When every running group is exempt,
 waiting groups stay queued with the usual capacity notice.
 
+A group started with `zylos group start --ttl-exempt` is skipped by idle TTL
+reclaim, so it stays warm however long it is idle. Use it for a session that
+must answer without a cold start, and mark only that session: an exempt
+group holds its slot until something else ends its run. Only automatic idle TTL is
+skipped. Memory-pressure reclaim, voluntary release and `zylos group delete`
+still end the run. The mark does not exempt the group from capacity
+eviction; pass `--evict-exempt` as well for that. For an already-running group,
+the supervisor applies the mark to the current slot, and a true `ttlExempt` in
+the CLI output confirms it. The mark lives on the occupancy row with the same
+lifetime as the eviction exemption: it carries over to a continuation that
+takes the held slot and ends when the slot is released (eviction,
+memory-pressure reclaim, release, group deletion, or an expired held slot).
+Use `zylos group ttl-exempt clear --group <full-group-name>` to clear it while
+the session keeps running; the result and exit codes match
+`zylos group evict-exempt clear`.
+
 Capacity eviction (a waiting group needs a slot) and memory-pressure reclaim
 first send the same pre-reclaim check to the selected group, but with a
 60-second acknowledgement deadline. When the deadline passes first, eviction

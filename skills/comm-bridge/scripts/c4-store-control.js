@@ -134,7 +134,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         const current = seconds();
         const open = get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'");
         const continuationPending = !open && (['upgrade', 'auth', 'model_config', 'unexpected'].includes(reason) || (reason === 'manual_restart' && sessionGroup !== 'origin')) ? 1 : 0;
-        run(c, 'INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES(?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,reason=excluded.reason,ended_at=excluded.ended_at,continuation_pending=excluded.continuation_pending,evict_exempt=0', sessionGroup, runId, reason, current, continuationPending);
+        run(c, 'INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES(?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,reason=excluded.reason,ended_at=excluded.ended_at,continuation_pending=excluded.continuation_pending,evict_exempt=0,ttl_exempt=0', sessionGroup, runId, reason, current, continuationPending);
         if (['ttl', 'evict', 'release'].includes(reason)) run(c, 'DELETE FROM slot_occupancy WHERE session_group=? AND run_id=?', sessionGroup, runId);
         else run(c, "UPDATE slot_occupancy SET state='held',held_until=? WHERE session_group=? AND run_id=? AND state='running'", current + 120, sessionGroup, runId);
       }
@@ -148,25 +148,26 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       multiSlots();
       const current = seconds();
       run(c, "DELETE FROM slot_occupancy WHERE state='held' AND held_until<=?", current);
-      const prior = get(c, `SELECT ${slotColumns},evict_exempt AS evictExempt FROM slot_occupancy WHERE session_group=?`, sessionGroup);
+      const prior = get(c, `SELECT ${slotColumns},evict_exempt AS evictExempt,ttl_exempt AS ttlExempt FROM slot_occupancy WHERE session_group=?`, sessionGroup);
       if (prior?.state === 'running') return { taken: false, reason: 'own_running' };
-      const pendingExemption = get(c, 'SELECT evict_exempt FROM run_endings WHERE session_group=? AND continuation_pending=1', sessionGroup)?.evict_exempt ?? 0;
+      const pending = get(c, 'SELECT evict_exempt,ttl_exempt FROM run_endings WHERE session_group=? AND continuation_pending=1', sessionGroup);
+      const pendingExemption = pending?.evict_exempt ?? 0, pendingTtlExemption = pending?.ttl_exempt ?? 0;
       if (prior) {
-        run(c, "UPDATE slot_occupancy SET run_id=?,state='running',held_until=NULL,created_at=?,evict_exempt=max(evict_exempt,?) WHERE session_group=?", runId, current, pendingExemption, sessionGroup);
+        run(c, "UPDATE slot_occupancy SET run_id=?,state='running',held_until=NULL,created_at=?,evict_exempt=max(evict_exempt,?),ttl_exempt=max(ttl_exempt,?) WHERE session_group=?", runId, current, pendingExemption, pendingTtlExemption, sessionGroup);
         return { taken: true, prior };
       }
       if (get(c, 'SELECT count(*) AS count FROM slot_occupancy').count >= k) return { taken: false, reason: 'full' };
-      run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,evict_exempt) VALUES(?,?,'running',NULL,?,?)", sessionGroup, runId, current, pendingExemption);
+      run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,evict_exempt,ttl_exempt) VALUES(?,?,'running',NULL,?,?,?)", sessionGroup, runId, current, pendingExemption, pendingTtlExemption);
       return { taken: true, prior: null };
     }),
     releaseSlot: (sessionGroup, options) => write(c => {
       slotGroup(sessionGroup); slotOptions(options, ['runId', 'prior']);
       const { runId, prior } = options; slotRun(runId); multiSlots();
       if (prior !== null) {
-        slotOptions(prior, ['sessionGroup', 'runId', 'state', 'heldUntil', 'createdAt', 'evictExempt']);
+        slotOptions(prior, ['sessionGroup', 'runId', 'state', 'heldUntil', 'createdAt', 'evictExempt', 'ttlExempt']);
         slotRun(prior.runId);
-        if (prior.sessionGroup !== sessionGroup || prior.state !== 'held' || !Number.isSafeInteger(prior.heldUntil) || !Number.isSafeInteger(prior.createdAt) || (prior.evictExempt !== undefined && ![0, 1].includes(prior.evictExempt))) throw dataError('INVALID_ARGS', 'Invalid prior held slot');
-        return { released: run(c, "UPDATE slot_occupancy SET run_id=?,state='held',held_until=?,created_at=?,evict_exempt=coalesce(?,evict_exempt) WHERE session_group=? AND run_id=? AND state='running'", prior.runId, prior.heldUntil, prior.createdAt, prior.evictExempt ?? null, sessionGroup, runId).changes > 0 };
+        if (prior.sessionGroup !== sessionGroup || prior.state !== 'held' || !Number.isSafeInteger(prior.heldUntil) || !Number.isSafeInteger(prior.createdAt) || [prior.evictExempt, prior.ttlExempt].some(value => value !== undefined && ![0, 1].includes(value))) throw dataError('INVALID_ARGS', 'Invalid prior held slot');
+        return { released: run(c, "UPDATE slot_occupancy SET run_id=?,state='held',held_until=?,created_at=?,evict_exempt=coalesce(?,evict_exempt),ttl_exempt=coalesce(?,ttl_exempt) WHERE session_group=? AND run_id=? AND state='running'", prior.runId, prior.heldUntil, prior.createdAt, prior.evictExempt ?? null, prior.ttlExempt ?? null, sessionGroup, runId).changes > 0 };
       }
       return { released: run(c, "DELETE FROM slot_occupancy WHERE session_group=? AND run_id=? AND state='running'", sessionGroup, runId).changes > 0 };
     }),
@@ -183,8 +184,8 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,?,'running',NULL,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,state='running',held_until=NULL,created_at=excluded.created_at", sessionGroup, runId, seconds());
       return { adopted: true };
     }),
-    listSlotOccupancy: () => read(c => all(c, `SELECT ${slotColumns},evict_exempt AS evictExempt FROM slot_occupancy WHERE state='running' OR held_until>? ORDER BY session_group COLLATE BINARY`, seconds())
-      .map(row => ({ ...row, evictExempt: row.evictExempt === 1 }))),
+    listSlotOccupancy: () => read(c => all(c, `SELECT ${slotColumns},evict_exempt AS evictExempt,ttl_exempt AS ttlExempt FROM slot_occupancy WHERE state='running' OR held_until>? ORDER BY session_group COLLATE BINARY`, seconds())
+      .map(row => ({ ...row, evictExempt: row.evictExempt === 1, ttlExempt: row.ttlExempt === 1 }))),
     // The mark lives on the occupancy row: a run that takes over a held row keeps it,
     // and every path that deletes the row (ttl, evict, release, deletion, held expiry) clears it.
     markSlotEvictExempt: (sessionGroup, options) => write(c => {
@@ -195,6 +196,17 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     clearSlotEvictExempt: sessionGroup => write(c => {
       slotGroup(sessionGroup);
       return get(c, "UPDATE slot_occupancy SET evict_exempt=0 WHERE session_group=? AND state='running' RETURNING run_id AS runId", sessionGroup) ?? null;
+    }),
+    // The idle-TTL exemption lives on the same row with the same lifetime; it does not affect capacity
+    // eviction or memory-pressure reclaim, and the eviction exemption does not affect idle TTL.
+    markSlotTtlExempt: (sessionGroup, options) => write(c => {
+      slotGroup(sessionGroup); slotOptions(options, ['runId']);
+      const { runId } = options; slotRun(runId); multiSlots();
+      return { marked: run(c, "UPDATE slot_occupancy SET ttl_exempt=1 WHERE session_group=? AND run_id=? AND state='running'", sessionGroup, runId).changes > 0 };
+    }),
+    clearSlotTtlExempt: sessionGroup => write(c => {
+      slotGroup(sessionGroup);
+      return get(c, "UPDATE slot_occupancy SET ttl_exempt=0 WHERE session_group=? AND state='running' RETURNING run_id AS runId", sessionGroup) ?? null;
     }),
     pruneSlots: options => write(c => {
       slotOptions(options, ['orphans', 'minAgeSeconds']);
@@ -225,14 +237,18 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       run(c, `UPDATE slot_occupancy SET evict_exempt=1 WHERE session_group=? AND run_id=? AND state='running'
         AND EXISTS (SELECT 1 FROM run_endings WHERE session_group=? AND continuation_pending=1 AND evict_exempt=1 AND run_id<>?)`,
         sessionGroup, runId, sessionGroup, runId);
-      return { cleared: run(c, 'UPDATE run_endings SET continuation_pending=0,evict_exempt=0 WHERE session_group=? AND continuation_pending=1 AND run_id<>?', sessionGroup, runId).changes > 0 };
+      run(c, `UPDATE slot_occupancy SET ttl_exempt=1 WHERE session_group=? AND run_id=? AND state='running'
+        AND EXISTS (SELECT 1 FROM run_endings WHERE session_group=? AND continuation_pending=1 AND ttl_exempt=1 AND run_id<>?)`,
+        sessionGroup, runId, sessionGroup, runId);
+      return { cleared: run(c, 'UPDATE run_endings SET continuation_pending=0,evict_exempt=0,ttl_exempt=0 WHERE session_group=? AND continuation_pending=1 AND run_id<>?', sessionGroup, runId).changes > 0 };
     }),
     // A requested start reuses the continuation marker, so the Router starts the group like any
     // other continuation. An existing ending keeps its run identity and reason.
     markGroupStart: (sessionGroup, options) => write(c => {
-      slotGroup(sessionGroup); slotOptions(options, ['requestId', 'config', 'evictExempt']);
-      const { requestId, config, evictExempt = false } = options; slotRun(requestId);
+      slotGroup(sessionGroup); slotOptions(options, ['requestId', 'config', 'evictExempt', 'ttlExempt']);
+      const { requestId, config, evictExempt = false, ttlExempt = false } = options; slotRun(requestId);
       if (typeof evictExempt !== 'boolean') throw dataError('INVALID_ARGS', 'Invalid eviction exemption');
+      if (typeof ttlExempt !== 'boolean') throw dataError('INVALID_ARGS', 'Invalid idle TTL exemption');
       if (baseline().sessionMode !== 'multi') throw dataError('not_multi', 'Group starts require multi mode');
       if (get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'") ||
           get(c, "SELECT 1 FROM drain_fences WHERE session_group='*'")) {
@@ -242,11 +258,11 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         throw dataError('fence_conflict', 'The group is fenced');
       }
       applyStart(c, sessionGroup, config);
-      if (run(c, 'UPDATE run_endings SET continuation_pending=1,evict_exempt=max(?,continuation_pending * evict_exempt) WHERE session_group=?', Number(evictExempt), sessionGroup).changes) return { marked: true, created: false };
-      run(c, "INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending,evict_exempt) VALUES(?,?,'start',?,1,?)", sessionGroup, requestId, seconds(), Number(evictExempt));
+      if (run(c, 'UPDATE run_endings SET continuation_pending=1,evict_exempt=max(?,continuation_pending * evict_exempt),ttl_exempt=max(?,continuation_pending * ttl_exempt) WHERE session_group=?', Number(evictExempt), Number(ttlExempt), sessionGroup).changes) return { marked: true, created: false };
+      run(c, "INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending,evict_exempt,ttl_exempt) VALUES(?,?,'start',?,1,?,?)", sessionGroup, requestId, seconds(), Number(evictExempt), Number(ttlExempt));
       return { marked: true, created: true };
     }),
-    clearContinuationsExceptOrigin: () => write(c => ({ cleared: run(c, "UPDATE run_endings SET continuation_pending=0,evict_exempt=0 WHERE continuation_pending=1 AND session_group<>'origin'").changes })),
+    clearContinuationsExceptOrigin: () => write(c => ({ cleared: run(c, "UPDATE run_endings SET continuation_pending=0,evict_exempt=0,ttl_exempt=0 WHERE continuation_pending=1 AND session_group<>'origin'").changes })),
     getNextPendingControl: (current = seconds(), { sessionGroups, stopOnly = false } = {}) => {
       let sql = 'session_group IS NULL', args = [];
       if (sessionGroups !== undefined) {

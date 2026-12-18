@@ -51,7 +51,7 @@ export function validateReply(request, reply) {
       return reply.ok ? reply.result === 'accepted'
         : reply.result === 'rejected' && oneOf(reply.reason, ['no_preparation', 'run_changed', 'reclaim_started', 'preparation_expired', 'restart_pending', 'requests_unreadable']);
     case 'start_group':
-      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) && (!Object.hasOwn(reply, 'evictExempt') || typeof reply.evictExempt === 'boolean') : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
+      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) && ['evictExempt', 'ttlExempt'].every(key => !Object.hasOwn(reply, key) || typeof reply[key] === 'boolean') : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
         : reply.result === 'rejected' && oneOf(reply.reason, startReasons);
     case 'manual_restart':
       return reply.ok ? oneOf(reply.result, ['accepted', 'already_accepted', 'already_stopped'])
