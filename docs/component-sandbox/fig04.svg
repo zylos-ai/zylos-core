@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="Skill 型命令的执行路径：agent 读 SKILL.md，由 Claude Code 或 Codex 直接在主机上起进程，不经过 Zylos；三个可选接管点都不是硬边界" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="gCk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="gCr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker>
+<marker id="gCg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1A7F37"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Skill 型命令的执行路径</text>
+<text x="20" y="52" font-size="13" fill="#57606A">进程由 Claude Code / Codex 直接在主机上起，不经过 Zylos；三个可选接管点都不是硬边界</text>
+<g font-size="12">
+<rect x="20" y="86" width="170" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="36" y="110" font-size="14" font-weight="700">agent</text><text x="36" y="130" fill="#57606A">读 SKILL.md 拼命令</text>
+<rect x="300" y="86" width="200" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="316" y="110" font-size="14" font-weight="700">Claude Code / Codex</text><text x="316" y="130" fill="#57606A">执行命令</text>
+<rect x="620" y="86" width="320" height="56" rx="6" fill="#FFEBE9" stroke="#CF222E"/>
+<text x="636" y="110" font-size="14" font-weight="700">主机进程 node …/scripts/x.js</text><text x="636" y="130" fill="#CF222E">用户身份：.env、记忆、网络都不受限</text>
+<rect x="614" y="174" width="332" height="44" rx="8" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<text x="636" y="201" font-size="14" font-weight="700">组件沙箱</text><text x="706" y="201" fill="#57606A">经执行桥，权限 = profile</text>
+<circle cx="245" cy="114" r="11" fill="#2F6FEB"/><text x="245" y="118" text-anchor="middle" fill="#fff" font-weight="700">1</text>
+<circle cx="400" cy="74" r="11" fill="#2F6FEB"/><text x="400" y="78" text-anchor="middle" fill="#fff" font-weight="700">2</text>
+<circle cx="780" cy="74" r="11" fill="#2F6FEB"/><text x="780" y="78" text-anchor="middle" fill="#fff" font-weight="700">3</text>
+</g>
+<g stroke="#CF222E" stroke-width="1.5" fill="none"><path d="M500,114 L618,114" marker-end="url(#gCr)"/></g>
+<text x="516" y="106" font-size="12" fill="#CF222E">没走统一入口</text>
+<g stroke="#1F2328" stroke-width="1.5" fill="none"><path d="M190,114 L232,114"/><path d="M258,114 L298,114" marker-end="url(#gCk)"/></g>
+<g stroke="#1A7F37" stroke-width="1.5" fill="none"><path d="M500,130 L560,130 L560,196 L612,196" marker-end="url(#gCg)"/></g>
+<text x="568" y="164" font-size="12" fill="#1A7F37">经 exec</text>
+<g font-size="12">
+<rect x="20" y="236" width="920" height="56" rx="6" fill="#F6F8FA" stroke="#D0D7DE"/>
+<circle cx="40" cy="256" r="9" fill="#2F6FEB"/><text x="40" y="260" text-anchor="middle" fill="#fff" font-weight="700">1</text>
+<text x="56" y="260"><tspan font-weight="700">统一入口 exec</tspan>：靠约定，漏加就在主机上跑</text>
+<circle cx="340" cy="256" r="9" fill="#2F6FEB"/><text x="340" y="260" text-anchor="middle" fill="#fff" font-weight="700">2</text>
+<text x="356" y="260"><tspan font-weight="700">执行前钩子</tspan>：每条命令都经过，组件和文档不用改</text>
+<circle cx="680" cy="256" r="9" fill="#2F6FEB"/><text x="680" y="260" text-anchor="middle" fill="#fff" font-weight="700">3</text>
+<text x="696" y="260"><tspan font-weight="700">入口换成转发器</tspan>：要挪代码，代价大</text>
+<text x="56" y="282" fill="#CF222E">三者都挡不住存心绕过：agent 和组件是同一个系统账号，能直接读、直接运行组件代码</text>
+</g>
+</svg>

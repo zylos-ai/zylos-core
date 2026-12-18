@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 444" role="img" aria-label="主机目录到沙箱路径的挂载：代码只读，数据、HOME 和共享目录可写且持久，/tmp 临时；密钥、记忆、workspace 其余部分、其他组件不挂载" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">目录挂载</text>
+<text x="20" y="52" font-size="13" fill="#57606A">沙箱销毁时只丢进程和 /tmp；代码、依赖、数据、HOME、共享目录都留在主机目录</text>
+<g font-size="12" fill="#57606A"><text x="20" y="88">主机目录</text><text x="420" y="88">方式</text><text x="620" y="88">沙箱内路径</text></g>
+<rect x="600" y="96" width="340" height="280" rx="10" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.6" stroke-dasharray="7 4"/>
+<g font-size="12">
+<rect x="20" y="108" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="131" font-family="monospace">/usr /lib /bin /etc/ssl/certs</text>
+<rect x="20" y="152" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="175" font-family="monospace">~/zylos/.claude/skills/&lt;组件&gt;/</text>
+<rect x="20" y="196" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="219" font-family="monospace">~/zylos/components/&lt;组件&gt;/</text>
+<rect x="20" y="240" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="263" font-family="monospace">~/zylos/components/&lt;组件&gt;/sandbox-home/</text>
+<rect x="20" y="284" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="307">内存临时盘</text>
+<rect x="620" y="108" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="131"><tspan font-family="monospace">同路径</tspan>　系统文件</text>
+<rect x="620" y="152" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="175"><tspan font-family="monospace">/zylos/component</tspan>　代码 + 依赖</text>
+<rect x="620" y="196" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="219"><tspan font-family="monospace">/zylos/data</tspan>　数据、运行目录</text>
+<rect x="620" y="240" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="263"><tspan font-family="monospace">/home/component</tspan>　HOME</text>
+<rect x="620" y="284" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="307"><tspan font-family="monospace">/tmp</tspan>　沙箱结束即清空</text>
+<rect x="20" y="328" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="351" font-family="monospace">~/zylos/workspace/share/&lt;组件&gt;/</text>
+<rect x="620" y="328" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="351"><tspan font-family="monospace">同路径</tspan>　共享目录（4.6）</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M380,126 L618,126" marker-end="url(#g11)"/><path d="M380,170 L618,170" marker-end="url(#g11)"/><path d="M380,214 L618,214" marker-end="url(#g11)"/><path d="M380,258 L618,258" marker-end="url(#g11)"/><path d="M380,302 L618,302" marker-end="url(#g11)"/><path d="M380,346 L618,346" marker-end="url(#g11)"/>
+</g>
+<g font-size="12">
+<rect x="430" y="117" width="60" height="18" rx="9" fill="#F6F8FA" stroke="#8C959F"/><text x="460" y="130" text-anchor="middle">只读</text>
+<rect x="430" y="161" width="60" height="18" rx="9" fill="#F6F8FA" stroke="#8C959F"/><text x="460" y="174" text-anchor="middle">只读</text>
+<rect x="430" y="205" width="60" height="18" rx="9" fill="#DAFBE1" stroke="#1A7F37"/><text x="460" y="218" text-anchor="middle">可写</text>
+<rect x="430" y="249" width="60" height="18" rx="9" fill="#DAFBE1" stroke="#1A7F37"/><text x="460" y="262" text-anchor="middle">可写</text>
+<rect x="430" y="293" width="60" height="18" rx="9" fill="#DAFBE1" stroke="#1A7F37"/><text x="460" y="306" text-anchor="middle">可写</text>
+<rect x="430" y="337" width="60" height="18" rx="9" fill="#DAFBE1" stroke="#1A7F37"/><text x="460" y="350" text-anchor="middle">可写</text>
+</g>
+<rect x="20" y="388" width="360" height="40" rx="6" fill="#FFEBE9" stroke="#CF222E"/>
+<text x="34" y="413" font-size="12"><tspan font-family="monospace">.env</tspan>、记忆、c4.db、workspace 其余部分、其他组件</text>
+<text x="400" y="413" font-size="13" font-weight="700" fill="#CF222E">✕ 不挂载</text>
+</svg>

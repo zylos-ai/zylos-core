@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 200" role="img" aria-label="交付顺序：修 #2065，第一次发版让安装授权生效，第二次发版加执行桥，之后组件合入" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g12" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">交付顺序</text>
+<text x="20" y="52" font-size="13" fill="#57606A">第一次发版后授权生效；第二次发版后 agent 才能调沙箱组件</text>
+<g font-size="12">
+<rect x="20" y="80" width="160" height="96" rx="6" fill="#fff" stroke="#8C959F"/>
+<text x="36" y="106" font-size="14" font-weight="700">前置</text><text x="36" y="130">#2065</text><text x="36" y="150" fill="#57606A">网关识别 HTTPS_PROXY</text>
+<rect x="208" y="80" width="176" height="96" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="224" y="106" font-size="14" font-weight="700">第一次发版</text><text x="224" y="130">Core 1–5</text><text x="224" y="150" fill="#57606A">清单、安装、网络、升级</text>
+<rect x="412" y="80" width="176" height="96" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
+<text x="428" y="106" font-size="14" font-weight="700">第二次发版</text><text x="428" y="130">Core 6 + #2043</text><text x="428" y="150" fill="#57606A">执行桥、文件进出</text>
+<rect x="616" y="80" width="160" height="96" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="632" y="106" font-size="14" font-weight="700">组件合入</text><text x="632" y="130">lark、feishu、wecom</text><text x="632" y="150" fill="#57606A">正式进沙箱</text>
+<rect x="804" y="80" width="136" height="96" rx="6" fill="#F6F8FA" stroke="#8C959F"/>
+<text x="820" y="106" font-size="14" font-weight="700" fill="#57606A">之后</text><text x="820" y="130" fill="#57606A">seccomp</text><text x="820" y="150" fill="#57606A">资源上限 #2077</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M180,128 L206,128" marker-end="url(#g12)"/><path d="M384,128 L410,128" marker-end="url(#g12)"/><path d="M588,128 L614,128" marker-end="url(#g12)"/><path d="M776,128 L802,128" marker-end="url(#g12)"/>
+</g>
+</svg>

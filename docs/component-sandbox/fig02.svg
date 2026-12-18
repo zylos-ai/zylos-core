@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" role="img" aria-label="同一个组件装在主机上能访问用户的全部资源；装在沙箱里只能经网关访问批准的域名，其余都不可达" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs>
+<marker id="g1r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker>
+<marker id="g1g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1A7F37"/></marker>
+</defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">同一个组件：装在主机上 vs 装在沙箱里</text>
+<text x="20" y="52" font-size="13" fill="#57606A">主机上，组件能访问用户能访问的一切；沙箱里，只剩经网关访问批准的域名这一条路</text>
+
+<!-- LEFT -->
+<text x="20" y="86" font-size="14" font-weight="700" fill="#CF222E">现状：主机</text>
+<rect x="20" y="216" width="150" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
+<text x="95" y="240" text-anchor="middle" font-size="14" font-weight="700">lark 组件</text>
+<text x="95" y="260" text-anchor="middle" font-size="12" fill="#57606A">以用户身份运行</text>
+<g font-size="13" fill="#1F2328">
+<rect x="290" y="100" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="121">任意网站</text>
+<rect x="290" y="140" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="161">.env 全部密钥</text>
+<rect x="290" y="180" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="201">记忆、聊天库</text>
+<rect x="290" y="220" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="241">workspace</text>
+<rect x="290" y="260" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="281">其他组件</text>
+<rect x="290" y="300" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="321">内网、本机服务</text>
+<rect x="290" y="340" width="170" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="304" y="361">全局 npm 环境</text>
+</g>
+<g stroke="#CF222E" stroke-width="1.3" fill="none">
+<path d="M170,236 L288,116" marker-end="url(#g1r)"/>
+<path d="M170,240 L288,156" marker-end="url(#g1r)"/>
+<path d="M170,242 L288,196" marker-end="url(#g1r)"/>
+<path d="M170,244 L288,236" marker-end="url(#g1r)"/>
+<path d="M170,248 L288,276" marker-end="url(#g1r)"/>
+<path d="M170,250 L288,316" marker-end="url(#g1r)"/>
+<path d="M170,254 L288,356" marker-end="url(#g1r)"/>
+</g>
+
+<line x1="490" y1="80" x2="490" y2="400" stroke="#D0D7DE"/>
+
+<!-- RIGHT -->
+<text x="510" y="86" font-size="14" font-weight="700" fill="#1A7F37">目标：沙箱</text>
+<rect x="510" y="96" width="196" height="296" rx="10" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.6" stroke-dasharray="7 4"/>
+<text x="522" y="384" font-size="12" fill="#2F6FEB">bwrap 隔离</text>
+<rect x="530" y="216" width="150" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
+<text x="605" y="240" text-anchor="middle" font-size="14" font-weight="700">lark 组件</text>
+<text x="605" y="260" text-anchor="middle" font-size="12" fill="#57606A">只按 profile 运行</text>
+<g font-size="12" fill="#57606A">
+<rect x="530" y="284" width="150" height="26" rx="5" fill="#fff" stroke="#D0D7DE"/><text x="605" y="302" text-anchor="middle">自己的数据、HOME</text>
+<rect x="530" y="318" width="150" height="26" rx="5" fill="#fff" stroke="#D0D7DE"/><text x="605" y="336" text-anchor="middle">批准的环境变量</text>
+</g>
+<rect x="690" y="100" width="62" height="32" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
+<text x="721" y="121" text-anchor="middle" font-size="12" font-weight="700">网关</text>
+<path d="M605,214 L605,116 L688,116" stroke="#1A7F37" stroke-width="1.5" fill="none" marker-end="url(#g1g)"/>
+<path d="M752,116 L778,116" stroke="#1A7F37" stroke-width="1.5" fill="none" marker-end="url(#g1g)"/>
+<g font-size="13">
+<rect x="780" y="100" width="170" height="32" rx="6" fill="#DAFBE1" stroke="#1A7F37"/><text x="794" y="121" fill="#1F2328">批准的域名</text>
+<g fill="#8C959F">
+<rect x="780" y="140" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="161">.env 全部密钥</text>
+<rect x="780" y="180" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="201">记忆、聊天库</text>
+<rect x="780" y="220" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="241">workspace</text>
+<rect x="780" y="260" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="281">其他组件</text>
+<rect x="780" y="300" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="321">内网、本机服务</text>
+<rect x="780" y="340" width="170" height="32" rx="6" fill="#fff" stroke="#D0D7DE"/><text x="794" y="361">全局 npm 环境</text>
+</g>
+</g>
+<g font-size="14" font-weight="700" fill="#CF222E" text-anchor="middle">
+<text x="935" y="161">✕</text><text x="935" y="201">✕</text><text x="935" y="241">✕</text><text x="935" y="281">✕</text><text x="935" y="321">✕</text><text x="935" y="361">✕</text>
+</g>
+<path d="M772,144 L766,144 L766,288 L772,288" stroke="#8C959F" fill="none"/><text x="760" y="220" font-size="12" fill="#57606A" text-anchor="end">不挂载</text>
+<text x="772" y="320" font-size="12" fill="#57606A" text-anchor="end">网关拒绝</text>
+<text x="772" y="360" font-size="12" fill="#57606A" text-anchor="end">只读</text>
+</svg>
