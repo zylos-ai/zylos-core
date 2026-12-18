@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
+
 ## [1.1.4] - 2026-12-18
 
 Patch release on top of 1.1.3. The interrupt action can stop a running conversation,

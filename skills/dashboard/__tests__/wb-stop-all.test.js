@@ -180,21 +180,59 @@ test('a supervisor Escape is reused and stays ahead of a newly queued stop notic
   assert.equal(db.prepare('SELECT COUNT(*) FROM control_queue').pluck().get(), 2);
 });
 
-test('a current idle session gets Escape only and an absent session gets no controls', async t => {
-  let present = true;
-  const { db, store } = fixture(t, { resolveTarget: async input => present ? { ...await observe(input), busy: false } : null });
+for (const cancelQueued of [false, true]) {
+  const action = cancelQueued ? 'stop with queue cancellation' : 'ordinary interrupt';
+  const input = cancelQueued ? body : {};
+
+  test(`${action} queues a notice bound to the same READY identity as Escape for an idle session`, async t => {
+    const { db, store } = fixture(t, {
+      resolveTarget: async options => ({ ...await observe(options), busy: false }),
+    });
+    enqueue(store);
+    const result = await interruptSession(store, group, input, { targetGroup: group, now: () => 0 });
+    const controls = db.prepare('SELECT * FROM control_queue ORDER BY priority').all();
+    assert.equal(controls.length, 2);
+    const [escape, notice] = controls;
+    assert.equal(result.controlId, escape.id);
+    assert.equal(escape.content, '[KEYSTROKE]Escape');
+    assert.equal(notice.content, defaultStopNotice(0));
+    assert.equal(notice.target_binding, escape.target_binding);
+    assert.equal(notice.require_idle, 0);
+    assert.deepEqual(result.data.targetBinding, {
+      expectedRunId: 'observed', expectedSessionId: 'session',
+      tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' },
+    });
+  });
+
+  test(`${action} queues only Escape for a starting session`, async t => {
+    const { db, store } = fixture(t, {
+      resolveTarget: async options => ({ ...await observe(options), currentSession: null, busy: false }),
+    });
+    enqueue(store);
+    const result = await interruptSession(store, group, input, { targetGroup: group });
+    assert.equal(result.submission, 'submitted');
+    assert.equal(result.data.targetBinding.expectedRunId, 'observed');
+    assert.equal(result.data.targetBinding.expectedSessionId, undefined);
+    assert.deepEqual(db.prepare('SELECT content FROM control_queue').pluck().all(), ['[KEYSTROKE]Escape']);
+  });
+}
+
+test('an absent session gets no controls from either stop entry point', async t => {
+  const { db, store } = fixture(t, { resolveTarget: async () => null });
   enqueue(store);
   const invoke = (requestId, hints) => interruptSession(store, group, { cancelQueued: true, requestId, ...hints }, {
     targetGroup: group, onInterrupt: () => {},
     now: Date.now,
   });
-  assert.equal((await invoke('idle')).interrupt.status, 'queued');
-  assert.deepEqual(db.prepare('SELECT content FROM control_queue').pluck().all(), ['[KEYSTROKE]Escape']);
-  present = false;
-  assert.deepEqual((await invoke('absent')).interrupt, { status: 'skipped', reason: 'no_target', controlId: null });
+  const ordinary = await interruptSession(store, group, {}, { targetGroup: group });
+  assert.equal(ordinary.rejectionCode, 'TARGET_NOT_RUNNING');
+  const stopped = await invoke('absent');
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.cancel.count, 1);
+  assert.deepEqual(stopped.interrupt, { status: 'skipped', reason: 'no_target', controlId: null });
   assert.deepEqual((await invoke('absent-hint', { runId: 'gone' })).interrupt,
     { status: 'rejected', reason: 'TARGET_NOT_RUNNING', controlId: null, currentRunId: null });
-  assert.equal(db.prepare('SELECT COUNT(*) FROM control_queue').pluck().get(), 1);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM control_queue').pluck().get(), 0);
 });
 
 test('ordinary group interrupt and stop-all share one Escape and notice', async t => {
