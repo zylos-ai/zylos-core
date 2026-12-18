@@ -70,6 +70,7 @@ test('a stop notice expires when fresh input activates a replacement and cannot 
   f.sqlite.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(interrupt.controlId);
   assert.equal(f.db.getOriginNeed().controls.count, 0);
   const note = f.db.getNextPending({ sessionGroups: ['a'] });
+  assert.equal(f.db.listPendingSessionGroups().some(row => row.sessionGroup === 'a'), false);
   const sent = [];
   const deliver = f.deps.deliverControl;
   f.deps.deliverControl = async (row, target) => {
