@@ -1,4 +1,3 @@
-import { stopNoticeEscapeId } from '../c4-stop-notice.js';
 import { loadCoreModule } from './core-modules.js';
 const { tmuxNameForGroup, groupFromTmuxName } = await loadCoreModule('session-group-paths.js');
 import { createLane } from './lane.js';
@@ -136,37 +135,18 @@ export function createRouter(dependencies, configuration = {}) {
       } else state.resident.readySince = null;
     }
   }
-  context.reconcileStopNotices = (notices, identities) => {
-    for (const notice of notices) {
-      const group = state.mode === 'single' ? 'origin' : notice.session_group;
-      const live = identities.get(group);
-      if (!live) continue;
-      const escape = deps.db.getControlById(stopNoticeEscapeId(notice));
-      const binding = escape?.target_binding && JSON.parse(escape.target_binding);
-      const sessionId = notice.session_id ?? binding?.expectedSessionId;
-      if (live.present === false || !binding ||
-          (live.runId && live.runId !== binding.expectedRunId) ||
-          (live.ready && live.sessionId && sessionId && live.sessionId !== sessionId)) {
-        deps.db.expireStopNotice(notice.id, { pending: true });
-      }
-    }
-  };
   context.refreshScene = async (requested = [], { startup = false } = {}) => {
     try {
-      // Capture the rows before observing the scene so a stale observation cannot retire a newer stop.
-      const notices = deps.db.listPendingStopNotices();
-      const noticeGroups = state.mode === 'single' ? [] : notices.map(row => row.session_group);
       const sessions = state.mode === 'single' ? [] : await deps.listGroupTmuxSessions();
       const groups = state.mode === 'single' ? new Set(['origin']) :
         new Set(sessions.filter(row => groupFromTmuxName(row.tmuxName) === row.sessionGroup).map(row => row.sessionGroup));
       state.listed = groups;
-      const wanted = new Set([...groups, ...state.live.keys(), ...requested, ...noticeGroups, 'origin']);
+      const wanted = new Set([...groups, ...state.live.keys(), ...requested, 'origin']);
       const observation = Promise.resolve().then(() => deps.readLiveIdentities([...wanted])).then(identities => {
         for (const group of wanted) {
           if (!identities.get(group)) throw new Error('Batch identity observation is incomplete');
         }
         for (const group of wanted) acceptObservation(group, identities.get(group));
-        context.reconcileStopNotices(notices, identities);
         state.sceneObservable = true;
       }).catch(error => {
         state.sceneObservable = false; state.live.clear();

@@ -39,7 +39,7 @@ function copyDependency(name, fromPackage, targetModules) {
   }
 }
 
-// Package/deployed module graph boundary: run for CLI packaging or Router imports and dependency changes;
+// Package/deployed module graph boundary: run for CLI packaging or Router imports;
 // skip unrelated notice wording. Official runner and fixture isolate HOME,
 // ZYLOS_DIR, PM2_HOME, short TMPDIR/socket and SQLite; no live tmux/PM2/network.
 // Child commands have deadlines and fixture removal follows their completion.
@@ -128,7 +128,6 @@ test('packed global CLI starts without installed skill dependencies', async t =>
         db: {
           recoverOrphanRunning: () => ({ requeued: { ids: [] }, retryExhausted: { ids: [] } }),
           listPendingSessionGroups: () => [{ sessionGroup: 'probe', headPriority: 0, headId: 1 }],
-          listPendingStopNotices: empty,
           listPendingContinuations: () => [], listSlotOccupancy: () => [],
           takeSlot: () => ({ taken: true, prior: null }), releaseSlot: () => ({ released: true }),
           getNextPending: filter => filter?.sessionGroups?.includes('probe') ? { id: 1, session_group: 'probe' } : null,

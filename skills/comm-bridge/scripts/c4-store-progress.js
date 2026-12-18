@@ -1,9 +1,7 @@
 import { dataError, requireGroup } from './c4-session-group.js';
-import { stopNoticeSql } from './c4-stop-notice.js';
 import { dashboardConversationIdSql } from './dashboard-endpoint.js';
 export function progressFunctions({ read, write, snapshot, get, all, run, dependencies }) {
-  const loadable = `((direction='in' AND status='delivered') OR direction='out'
-    OR ((${stopNoticeSql}) AND status IN ('cancelled','failed','switch_absorbed')))`;
+  const loadable = "((direction='in' AND status='delivered') OR direction='out')";
   const scope = group => group === '*' ? { sql: '', args: [] } : { sql: ' AND session_group=?', args: [requireGroup(group)] };
   const baseline = c => get(c, "SELECT COALESCE(end_conversation_id,0) AS n FROM checkpoints WHERE session_group='*' ORDER BY id DESC LIMIT 1")?.n ?? 0;
   const coverage = (c, group) => Math.max(group === '*' ? 0 : baseline(c), get(c, 'SELECT COALESCE(MAX(end_conversation_id),0) AS n FROM checkpoints WHERE session_group=?', group).n);
@@ -70,8 +68,7 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
     // C4 stores UTC text today. Imported history can also contain Unix seconds.
     const clock = "CASE WHEN typeof(timestamp) IN ('integer','real') THEN julianday(timestamp,'unixepoch') ELSE julianday(timestamp) END";
     const after = afterTimestamp === undefined ? [] : [afterTimestamp];
-    // Stop notices are historical facts as soon as committed, including after live delivery expires.
-    const filter = `(${loadable} OR (${stopNoticeSql}))${f.sql}${after.length ? ` AND ${clock}>julianday(?)` : ''}`;
+    const filter = `${loadable}${f.sql}${after.length ? ` AND ${clock}>julianday(?)` : ''}`;
     const rows = all(c, `SELECT * FROM conversations WHERE ${filter} ORDER BY ${clock} DESC, id DESC${l.sql}`,
       ...f.args, ...after, ...l.args).reverse();
     // An incomplete tail needs the count and ID bounds of the older rows,
@@ -94,7 +91,6 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
       SELECT MAX(id) FROM conversations
       WHERE julianday(timestamp)>=julianday(?)${f.sql}
         AND NOT (direction='out' AND COALESCE(delivery_action,'')='system_notice')
-        AND NOT (${stopNoticeSql})
       GROUP BY channel, CASE WHEN channel='dashboard' THEN ${dashboardConversationIdSql('endpoint_id')} ELSE endpoint_id END
     ) LIMIT 1`, since, ...f.args);
   }

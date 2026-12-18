@@ -159,8 +159,9 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
   const result = store.cancelQueued('a', options);
   assert.equal(result.interrupt.status, 'queued');
   assert.equal(status(db, inbound.id), 'cancelled');
-  stop(store, 'a', 'second-stop');
-  assert.equal(db.prepare("SELECT status FROM conversations WHERE content='[System note] Continue'").pluck().get(), 'pending');
+  const notice = store.getNextPending({ sessionGroups: ['a'] });
+  assert.ok(notice.id > result.cancel.cutoffId);
+  assert.equal(notice.content, '[System note] Continue');
 });
 
 test('Escape dedup ignores undelivered terminal rows and controls bound to another run', t => {
@@ -180,19 +181,6 @@ test('Escape dedup ignores undelivered terminal rows and controls bound to anoth
   assert.notEqual(enqueue('replacement').id, prior.id);
   now += 6000;
   assert.equal(enqueue('current').id, prior.id, 'a still-pending matching Escape is reused');
-});
-
-test('a later stop supersedes an undelivered stop notice', t => {
-  const { db, store } = fixture(t);
-  const enqueue = expectedRunId => store.queueBoundInterrupt('origin', {
-    targetBinding: { expectedRunId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } },
-    notice: 'Stop notice', deduplicate: true,
-  });
-  enqueue('old');
-  enqueue('new');
-  const notes = db.prepare("SELECT status FROM conversations WHERE delivery_action LIKE 'stop-notice:%' ORDER BY id").all();
-  assert.deepEqual(notes.map(row => row.status), ['cancelled', 'pending']);
-
 });
 
 test('a reused pending Escape moves ahead of ordinary controls even without a notice', t => {

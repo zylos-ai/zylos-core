@@ -114,30 +114,6 @@ for (const stopAll of [false, true]) {
   });
 }
 
-for (const changed of ['runId', 'runtimeSessionId']) {
-  test(`a recorded stop stays in history when the target ${changed} changes`, async t => {
-    const database = fixture(t);
-    const f = setup(t, {}, database);
-    const group = 'origin';
-    const { id } = f.store.queueBoundInterrupt(group, {
-      notice: 'Stop old work',
-      targetBinding: {
-        expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
-        tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId },
-      },
-    });
-    database.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(id);
-    f.deps.db.getControlById = id => database.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id);
-    const note = f.store.getNextPending();
-    assert.equal(f.store.claimConversation(note.id), true);
-    f.target[changed] = 'replacement';
-    assert.equal((await f.create().deliverConversation(note)).delivered, false);
-    assert.equal(f.calls.some(([kind]) => kind === 'paste'), false);
-    assert.equal(f.row(note.id).status, 'cancelled');
-    assert.deepEqual(f.store.getRecentDeliveredConversations(group, { limit: 6 }).rows.map(row => row.id), [note.id]);
-  });
-}
-
 for (const group of ['origin', 'a']) {
   test(`runtime outage holds ${group} messages until healthy and ready, then delivers in order`, async t => {
     const router = routerFixture(t);
@@ -452,33 +428,6 @@ test('stop before delivery requeues the claimed row without tmux I/O', async t =
   });
 });
 
-test('a stop notice with exhausted Enter retries is retained without notifications or receipts', async t => {
-  const database = fixture(t);
-  const f = setup(t, {}, database);
-  const { id } = f.store.queueBoundInterrupt('origin', {
-    notice: 'Stop earlier work',
-    targetBinding: { expectedRunId: f.target.runId, expectedSessionId: f.target.runtimeSessionId,
-      tmuxTarget: { serverGeneration: f.target.serverGeneration, sessionId: f.target.sessionId, paneId: f.target.paneId } },
-  });
-  database.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(id);
-  f.deps.db.getControlById = id => database.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id);
-  f.adapter.sendKeys = async () => { throw error('ENTER_UNVERIFIED'); };
-  const alerts = [];
-  f.deps.notifyDeliveryFailed = fact => alerts.push(fact);
-  f.deps.sendFailureAlert = row => alerts.push(row);
-  const note = f.store.getNextPending();
-  const delivery = f.create();
-  for (const expected of ['pending', 'failed']) {
-    assert.equal(f.store.claimConversation(note.id), true);
-    assert.equal((await delivery.deliverConversation(note)).delivered, false);
-    assert.equal(f.row(note.id).status, expected);
-  }
-  assert.equal(f.row(note.id).delivery_action, note.delivery_action);
-  assert.deepEqual(alerts, []);
-  assert.equal(f.store.getNextPending(), null);
-  assert.deepEqual(f.store.getUnsummarizedConversations('origin', { upToConversationId: note.id }).map(row => row.id), [note.id]);
-});
-
 test('only a committed terminal Enter failure notifies the supervisor with the pasted run identity', async t => {
   const f = setup(t), row = f.message(), notifications = [];
   f.adapter.sendKeys = async () => { throw error('ENTER_UNVERIFIED'); };
@@ -549,7 +498,6 @@ for (const changed of ['runId', 'runtimeSessionId']) {
 }
 
 test('a stop notice preserves Escape deduplication until fresh user input is pasted', async t => {
-  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
   let clock = 10000;
   const storage = fixture(t, { now: () => clock });
   const f = setup(t, {}, storage);
@@ -560,11 +508,12 @@ test('a stop notice preserves Escape deduplication until fresh user input is pas
   const targetBinding = { expectedRunId: runId, expectedSessionId: runtimeSessionId,
     tmuxTarget: { serverGeneration, sessionId, paneId } };
   const stop = () => f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true });
-  const escape = stop();
+  const escape = f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true, notice: 'Stop work' });
   storage.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(escape.id);
   const delivery = f.create();
-  const notice = f.control('Stop work', { priority: STOP_NOTICE_PRIORITY, session_group: group });
-  assert.equal((await delivery.deliverControl(notice)).delivered, true);
+  const notice = f.store.getNextPending({ sessionGroups: [group] });
+  assert.ok(f.store.claimConversation(notice.id));
+  assert.equal((await delivery.deliverConversation(notice)).delivered, true);
   assert.ok(clock - 10000 < 5000);
   assert.equal(stop().id, escape.id);
   assert.equal((await delivery.deliverConversation(f.message())).delivered, true);

@@ -82,7 +82,7 @@ test('concurrent replays queue one Escape and one standalone notice with the ori
   const replay = await action(group, 'interrupt', { ...input, notice: 'replay ignored' });
   assert.deepEqual(replay, { ...initial, cancel: { ...initial.cancel, replayed: true } });
   assert.equal(replay.cancel.cutoffId, first.id);
-  assert.equal(store.getNextPending({ stopNotices: 'exclude' }).id, fresh.id);
+  assert.equal(db.prepare('SELECT status FROM conversations WHERE id=?').pluck().get(fresh.id), 'pending');
 
   const [escape] = db.prepare('SELECT * FROM control_queue').all();
   const note = store.getNextPending();
@@ -96,8 +96,7 @@ test('concurrent replays queue one Escape and one standalone notice with the ori
   assert.equal(note.content, defaultStopNotice(Date.UTC(2026, 0, 1, 5, 12)));
   assert.match(note.content, /^\[System note\] The user stopped your current work in this conversation at 13:12 \(\+08:00\)\./);
   assert.equal(note.require_idle, 0);
-  assert.equal(note.delivery_action, `stop-notice:${escape.id}`);
-  assert.equal(note.session_id, 'session');
+  assert.equal(note.session_id, null);
 });
 
 test('Origin still cancels inbound and interrupts the current run even with a stale hint', async t => {
@@ -185,7 +184,7 @@ test('a supervisor Escape is reused and stays ahead of a newly queued stop notic
   assert.equal(result.interrupt.controlId, supervisor.id);
   assert.equal(store.getNextPendingControl(undefined, { sessionGroups: [group] }).id, supervisor.id);
   assert.equal(db.prepare('SELECT COUNT(*) FROM control_queue').pluck().get(), 1);
-  assert.equal(store.getNextPending().delivery_action, `stop-notice:${supervisor.id}`);
+  assert.equal(store.getNextPending().priority, -1);
 });
 
 for (const cancelQueued of [false, true]) {
@@ -205,8 +204,7 @@ for (const cancelQueued of [false, true]) {
     assert.equal(result.controlId, escape.id);
     assert.equal(escape.content, '[KEYSTROKE]Escape');
     assert.equal(notice.content, defaultStopNotice(0));
-    assert.equal(notice.delivery_action, `stop-notice:${escape.id}`);
-    assert.equal(notice.session_id, 'session');
+    assert.equal(notice.session_id, null);
     assert.equal(notice.require_idle, 0);
     assert.deepEqual(result.data.targetBinding, {
       expectedRunId: 'observed', expectedSessionId: 'session',
@@ -245,20 +243,44 @@ test('an absent session gets no controls from either stop entry point', async t 
   assert.equal(db.prepare('SELECT COUNT(*) FROM control_queue').pluck().get(), 0);
 });
 
-test('ordinary group interrupt and stop-all share one Escape and notice', async t => {
+test('stop-all replaces a cancelled pending notice when it reuses Escape', async t => {
   const { db, store } = fixture(t, { resolveTarget: observe });
   const inbound = enqueue(store);
   const action = createGroupActions({ loadCancellationStore: async () => store,
     loadCoreModule: async () => ({ readSessionMode }) });
-  const ordinary = await action(group, 'interrupt', {});
-  assert.equal(ordinary.ok, true);
-  assert.equal(ordinary.cancel, undefined);
-  assert.equal(store.getNextPending({ stopNotices: 'exclude' }).id, inbound.id);
-  const stopped = await action(group, 'interrupt', { ...body, runId: 'stale' });
-  assert.equal(stopped.interrupt.controlId, ordinary.controlId);
-  assert.equal(stopped.cancel.count, 1);
-  assert.equal(db.prepare('SELECT count(*) FROM control_queue').pluck().get(), 1);
-  assert.equal(db.prepare("SELECT count(*) FROM conversations WHERE channel='system'").pluck().get(), 1);
+  const first = await action(group, 'interrupt', body);
+  const original = store.getNextPending();
+  assert.ok(original.id > inbound.id);
+
+  const second = await action(group, 'interrupt', {
+    ...body, requestId: '5656af56-1571-4703-8630-3165572c847b',
+  });
+  assert.equal(second.interrupt.controlId, first.interrupt.controlId);
+  assert.deepEqual(second.cancel.cancelled.map(row => row.id), [original.id]);
+  const pending = db.prepare("SELECT id FROM conversations WHERE direction='in' AND status='pending'").pluck().all();
+  assert.equal(pending.length, 1);
+  assert.ok(pending[0] > second.cancel.cutoffId);
+});
+
+test('stop-all reuses Escape without replacing a delivered notice', async t => {
+  let clock = 10000;
+  const { db, store } = fixture(t, { resolveTarget: observe, now: () => clock });
+  enqueue(store);
+  const action = createGroupActions({ loadCancellationStore: async () => store,
+    loadCoreModule: async () => ({ readSessionMode }) });
+  const first = await action(group, 'interrupt', body);
+  db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(first.interrupt.controlId);
+  const notice = store.getNextPending();
+  assert.equal(store.claimConversation(notice.id), true);
+  assert.equal(store.markDelivered(notice.id, { sessionId: 'session' }), true);
+
+  clock += 1000;
+  const second = await action(group, 'interrupt', {
+    ...body, requestId: '5656af56-1571-4703-8630-3165572c847b',
+  });
+  assert.equal(second.interrupt.controlId, first.interrupt.controlId);
+  assert.equal(store.getNextPending(), null);
+  assert.deepEqual(db.prepare("SELECT id FROM conversations WHERE channel='system'").pluck().all(), [notice.id]);
 });
 
 for (const keyPresent of [true, false]) {
@@ -298,5 +320,5 @@ test('a caller notice with 500 characters after trimming is accepted and stored 
   assert.equal([...note].length, 500);
   const input = await readSandboxControlBody(json({ ...body, notice: ` ${note} ` }), 'interrupt');
   await interruptSession(store, group, input, { targetGroup: group });
-  assert.equal(db.prepare("SELECT content FROM conversations WHERE delivery_action LIKE 'stop-notice:%'").pluck().get(), note);
+  assert.equal(db.prepare("SELECT content FROM conversations WHERE channel='system' AND endpoint_id=''").pluck().get(), note);
 });

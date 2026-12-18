@@ -195,41 +195,6 @@ describe('c4-session-init', () => {
     });
   });
 
-  it('includes a recorded stop before delivery when a replacement session loads its context', () => {
-    withTmpDir(({ tmpDir, env }) => {
-      const group = 'telegram:room';
-      const handoff = path.join(tmpDir, 'memory/session-groups', group, 'handoff.md');
-      fs.mkdirSync(path.dirname(handoff), { recursive: true });
-      fs.writeFileSync(handoff, 'prior context');
-      fs.utimesSync(handoff, 1, 1);
-      const setup = spawnSync(process.execPath, ['--input-type=module', '-e', `
-        const db = await import(${JSON.stringify(new URL('../c4-db.js', import.meta.url).href)});
-        const { createStore } = await import(${JSON.stringify(new URL('../c4-v2-store.js', import.meta.url).href)});
-        const store = createStore(db.getDb(), { validateComponent: () => true,
-          readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
-        const request = store.insertConversation('in', 'telegram', 'room', 'REQUEST-BEFORE-STOP', { groupName: 'room' });
-        store.claimConversation(request.id);
-        store.markDelivered(request.id, { sessionId: 'old-session' });
-        store.queueBoundInterrupt('${group}', {
-          notice: 'STOP-PERSISTED',
-          targetBinding: { expectedRunId: 'old-run', expectedSessionId: 'old-session',
-            tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } },
-        });
-        store.insertConversation('in', 'telegram', 'room', 'ORDINARY-PENDING', { groupName: 'room' });
-        const foreign = store.insertConversation('in', 'telegram', 'other', 'OTHER-SCOPE', { groupName: 'other' });
-        store.claimConversation(foreign.id);
-        store.markDelivered(foreign.id);
-        if (!store.getNextPending({ sessionGroups: ['${group}'] })?.content.includes('STOP-PERSISTED')) throw new Error('Notice must be pending');
-        db.close();
-      `], { env, encoding: 'utf8', timeout: 15000 });
-      assert.equal(setup.status, 0, setup.stderr);
-      const result = cli([], { ...env, ZYLOS_SESSION_GROUP: group });
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /REQUEST-BEFORE-STOP[\s\S]*STOP-PERSISTED/);
-      assert.doesNotMatch(result.stdout, /ORDINARY-PENDING|OTHER-SCOPE/);
-    });
-  });
-
   it('uses the scope handoff mtime as a strict cutoff, independent of checkpoints', () => {
     withTmpDir(({ tmpDir, env }) => {
       const group = 'telegram:room';
