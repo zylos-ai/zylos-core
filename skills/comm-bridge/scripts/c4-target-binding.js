@@ -30,7 +30,7 @@ export function createTargetBindingBuilder({ baseline, snapshot, knownGroup, get
       if (get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'")) throw dataError('TRANSITION_OPEN', 'A mode transition is in progress');
     });
     if (typeof resolveTarget !== 'function') throw dataError('TARGET_SNAPSHOT_UNKNOWN', 'Core target resolver has not been connected');
-    const target = await resolveTarget({ sessionGroup, sessionMode, ...(current ? { includeStatus: true } : {}) });
+    const target = await resolveTarget({ sessionGroup, sessionMode });
     if (!target) throw dataError('TARGET_NOT_RUNNING', 'The target session is not running');
     if (!current && target.runId !== expectedRunId) throw dataError('TARGET_MISMATCH', 'The target run has changed', { runId: target.runId ?? null });
     if (!target.runtime || target.runtime === 'unknown') throw dataError('TARGET_SNAPSHOT_UNKNOWN', 'The target runtime cannot be identified');
@@ -40,7 +40,7 @@ export function createTargetBindingBuilder({ baseline, snapshot, knownGroup, get
     if (expectedSessionId != null && target.currentSession.sessionId !== expectedSessionId) throw dataError('STALE_TARGET', 'The target session has changed');
     const binding = normalizeTargetBinding({ expectedRunId: target.runId, tmuxTarget: target.tmuxTarget,
       expectedSessionId: current ? target.currentSession?.sessionId : expectedSessionId });
-    return current ? { targetBinding: binding, busy: target.busy === true,
+    return current ? { targetBinding: binding,
       runId: target.runId, sessionId: target.currentSession?.sessionId ?? null } : binding;
   };
 }

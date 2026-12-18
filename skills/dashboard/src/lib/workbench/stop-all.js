@@ -60,7 +60,7 @@ export function loadQueueCancellationStore(zylosDir) {
 async function prepareCurrentInterrupt(store, targetGroup, body) {
   try {
     const current = await store.observeCurrentInterruptTarget(targetGroup);
-    return { targetBinding: current.targetBinding, deduplicate: true, sendNotice: current.busy,
+    return { targetBinding: current.targetBinding, deduplicate: true, sendNotice: Boolean(current.sessionId),
       runId: current.runId, sessionId: current.sessionId };
   } catch (error) {
     if (error.code === 'TARGET_NOT_RUNNING' && body.cancelQueued && !body.runId) {

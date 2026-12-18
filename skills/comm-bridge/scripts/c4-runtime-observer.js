@@ -36,7 +36,7 @@ export function runningObservationFromTarget(target, { sessionGroup, sessionMode
 // executor, pins one target, and uses guarded asynchronous command timeouts.
 export function createCoreObserver({ tmux = {} } = {}) {
   async function observe(method, options) {
-    const { sessionGroup = null, sessionMode, includeStatus = false } = options ?? {};
+    const { sessionGroup = null, sessionMode } = options ?? {};
     if (!['single', 'multi'].includes(sessionMode)) throw Object.assign(new Error('Invalid session mode'), { code: 'INVALID_ARGS' });
     const [{ openTmuxConnection }, { observeSessionTarget, revalidateSessionTarget }, { SUPPORTED_RUNTIMES }] = await loadCoreRuntime();
     let connection;
@@ -44,21 +44,11 @@ export function createCoreObserver({ tmux = {} } = {}) {
       connection = await openTmuxConnection(tmux);
       const target = await observeSessionTarget({ sessionGroup, connection });
       if (!target.present) return method === 'running' ? { hasProcess: false } : null;
-      let busy = false;
-      if (includeStatus && target.ready) {
-        const lib = path.dirname(resolveCoreConfigModule());
-        const [{ groupRunDir }, { readJsonSample, sampleResult }] = await Promise.all([
-          import(pathToFileURL(path.join(lib, 'session-group-paths.js')).href),
-          import(pathToFileURL(path.join(lib, 'session-usage-reader.js')).href),
-        ]);
-        const sample = readJsonSample(path.join(groupRunDir(sessionGroup ?? 'origin'), 'agent-status.json'), 'status');
-        busy = sampleResult(sample, target, target, 5000, Date.now()).value?.state === 'busy';
-      }
       await revalidateSessionTarget({ connection, target });
       if (method === 'running') {
         return runningObservationFromTarget(target, { sessionGroup, sessionMode }, SUPPORTED_RUNTIMES);
       }
-      return { runId: target.runId, runtime: target.runtime, ...(includeStatus ? { busy } : {}),
+      return { runId: target.runId, runtime: target.runtime,
         sessionGroup: target.rawF2.ZYLOS_SESSION_GROUP,
         currentSession: target.f3,
         tmuxTarget: { serverGeneration: target.serverGeneration, sessionId: target.tmuxSessionId, paneId: target.paneId } };
