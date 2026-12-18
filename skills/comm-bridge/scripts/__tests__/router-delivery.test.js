@@ -100,16 +100,15 @@ for (const stopAll of [false, true]) {
     const controlId = stopAll
       ? router.db.cancelQueued(group, { requestId: 'stop', targetBinding, notice, sendNotice: true }).interrupt.controlId
       : router.db.queueBoundInterrupt(group, { targetBinding, notice, deduplicate: true }).id;
-    const noticeRow = router.sqlite.prepare('SELECT id,require_idle FROM control_queue WHERE content=?').get(notice);
-    if (!stopAll) router.sqlite.prepare('UPDATE control_queue SET require_idle=1 WHERE id=?').run(noticeRow.id);
+    const noticeRow = router.sqlite.prepare('SELECT id,require_idle FROM conversations WHERE content=?').get(notice);
     const next = router.add(group);
     await router.rounds(4);
 
     assert.equal(router.db.getControlById(controlId).status, 'done');
-    assert.deepEqual(actions.map(action => action.input), ['Escape', notice, 'safe:body']);
+    assert.deepEqual(actions.map(action => action.input), ['Escape', 'safe:' + notice, 'safe:body']);
     assert.equal(actions[1].at - actions[0].at, 1000);
     assert.ok(actions[2].at - actions[0].at < 5000);
-    assert.equal(router.db.getControlById(noticeRow.id).status, 'done');
+    assert.equal(router.row(noticeRow.id).status, 'delivered');
     assert.equal(router.row(next.id).status, 'delivered');
     assert.equal(noticeRow.require_idle, 0, 'new notices are persisted without the idle gate');
   });
@@ -499,7 +498,6 @@ for (const changed of ['runId', 'runtimeSessionId']) {
 }
 
 test('a stop notice preserves Escape deduplication until fresh user input is pasted', async t => {
-  const { STOP_NOTICE_PRIORITY } = await import('../c4-store-control.js');
   let clock = 10000;
   const storage = fixture(t, { now: () => clock });
   const f = setup(t, {}, storage);
@@ -510,11 +508,12 @@ test('a stop notice preserves Escape deduplication until fresh user input is pas
   const targetBinding = { expectedRunId: runId, expectedSessionId: runtimeSessionId,
     tmuxTarget: { serverGeneration, sessionId, paneId } };
   const stop = () => f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true });
-  const escape = stop();
+  const escape = f.store.queueBoundInterrupt(group, { targetBinding, deduplicate: true, notice: 'Stop work' });
   storage.db.prepare("UPDATE control_queue SET status='done' WHERE id=?").run(escape.id);
   const delivery = f.create();
-  const notice = f.control('Stop work', { priority: STOP_NOTICE_PRIORITY, session_group: group });
-  assert.equal((await delivery.deliverControl(notice)).delivered, true);
+  const notice = f.store.getNextPending({ sessionGroups: [group] });
+  assert.ok(f.store.claimConversation(notice.id));
+  assert.equal((await delivery.deliverConversation(notice)).delivered, true);
   assert.ok(clock - 10000 < 5000);
   assert.equal(stop().id, escape.id);
   assert.equal((await delivery.deliverConversation(f.message())).delivered, true);

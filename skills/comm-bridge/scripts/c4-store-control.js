@@ -1,14 +1,14 @@
 import { dataError, requireGroup, parseSessionGroup } from './c4-session-group.js';
 import { normalizeTargetBinding } from './c4-target-binding.js';
 import { fileURLToPath } from 'node:url';
-// Reserved priorities for the atomic stop-all pair. Ordinary enqueue uses nonnegative priorities.
-export const STOP_ESCAPE_PRIORITY = -2;
+// Reserved priority for inbound Stop notices and legacy Stop controls.
 export const STOP_NOTICE_PRIORITY = -1;
+export const STOP_ESCAPE_PRIORITY = -2;
 export const ESCAPE_DEDUP_SECONDS = 5;
 const ESCAPE_CONTENT = '[KEYSTROKE]Escape';
-const STOP_NOTICE_PREFIX = 'stop-notice:';
+const STOP_NOTICE_ACTION_PREFIX = 'stop-notice:';
 
-export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued }) {
+export function controlFunctions({ read, write, get, all, run, seconds, baseline, applyStart, queued, insert: insertConversation }) {
   const fenceColumns = 'session_group AS sessionGroup,reason,run_id AS runId,created_at AS createdAt';
   const unfenced = `NOT EXISTS(SELECT 1 FROM drain_fences WHERE session_group=control_queue.session_group OR session_group='*'
     OR (session_group='origin' AND control_queue.session_group IS NULL AND control_queue.priority=${STOP_ESCAPE_PRIORITY}))`;
@@ -91,11 +91,13 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       run(c, 'UPDATE control_queue SET priority=? WHERE id=?', STOP_ESCAPE_PRIORITY, existing.id);
       queued(group);
     }
-    const rawContent = `${STOP_NOTICE_PREFIX}${escape.id}`;
-    if (notice !== undefined && !get(c, 'SELECT 1 FROM control_queue WHERE session_group=? AND raw_content=?', group, rawContent)) {
-      run(c, `UPDATE control_queue SET status='superseded',updated_at=?
-        WHERE session_group=? AND priority=? AND status='pending'`, current, group, STOP_NOTICE_PRIORITY);
-      insert(c, notice, { ...options, rawContent, targetBinding: binding, priority: STOP_NOTICE_PRIORITY });
+    const deliveryAction = STOP_NOTICE_ACTION_PREFIX + escape.id;
+    if (notice !== undefined && !get(c, `SELECT 1 FROM conversations
+      WHERE session_group=? AND delivery_action=? AND status<>'cancelled'`, group, deliveryAction)) {
+      const content = notice.startsWith('[') ? notice : '[System note] ' + notice;
+      insertConversation(c, 'in', 'system', '', content, group, {
+        deliveryAction, priority: STOP_NOTICE_PRIORITY,
+      });
     }
     return { id: escape.id, supersededCount: escape.superseded_count ?? 0,
       ...(escape.target_binding ? { targetBinding: JSON.parse(escape.target_binding) } : {}) };
