@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 270" role="img" aria-label="沙箱安装七步：用户确认前不执行任何组件代码；依赖在临时沙箱里只连 npm 源和刚批准的域名安装，缺域名则整体放弃" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g5k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="g5r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">沙箱安装</text>
+<text x="20" y="52" font-size="13" fill="#57606A">用户确认前不执行组件的任何代码；依赖只能连 npm 源和刚批准的域名</text>
+<g font-size="12" fill="#57606A"><text x="20" y="84">不执行组件代码</text><text x="404" y="84">临时沙箱内</text><text x="532" y="84">主机</text></g>
+<line x1="20" y1="90" x2="380" y2="90" stroke="#D0D7DE"/><line x1="404" y1="90" x2="508" y2="90" stroke="#D0D7DE"/><line x1="532" y1="90" x2="940" y2="90" stroke="#D0D7DE"/>
+<g font-size="12">
+<rect x="20" y="104" width="104" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="72" y="132" text-anchor="middle" font-size="14" font-weight="700">① 下载</text><text x="72" y="156" text-anchor="middle" fill="#57606A">到暂存目录</text>
+<rect x="148" y="104" width="104" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="200" y="132" text-anchor="middle" font-size="14" font-weight="700">② 读清单</text><text x="200" y="156" text-anchor="middle" fill="#57606A">生成卡片</text>
+<rect x="276" y="104" width="104" height="72" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
+<text x="328" y="132" text-anchor="middle" font-size="14" font-weight="700">③ 用户确认</text><text x="328" y="156" text-anchor="middle" fill="#57606A">逐项勾选</text>
+<rect x="398" y="98" width="116" height="84" rx="8" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<rect x="404" y="104" width="104" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="456" y="132" text-anchor="middle" font-size="14" font-weight="700">④ 装依赖</text><text x="456" y="156" text-anchor="middle" fill="#57606A">npm install</text>
+<rect x="532" y="104" width="128" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="596" y="132" text-anchor="middle" font-size="14" font-weight="700">⑤ 改名</text><text x="596" y="156" text-anchor="middle" fill="#57606A">成为代码目录</text>
+<rect x="684" y="104" width="120" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="744" y="132" text-anchor="middle" font-size="14" font-weight="700">⑥ 写 profile</text><text x="744" y="156" text-anchor="middle" fill="#57606A">只写勾选项</text>
+<rect x="828" y="104" width="112" height="72" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="884" y="132" text-anchor="middle" font-size="14" font-weight="700">⑦ 起服务</text><text x="884" y="156" text-anchor="middle" fill="#57606A">PM2 拉起</text>
+<rect x="352" y="214" width="208" height="44" rx="6" fill="#FFEBE9" stroke="#CF222E"/>
+<text x="456" y="241" text-anchor="middle">停止，删除暂存目录，告诉用户</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M124,140 L146,140" marker-end="url(#g5k)"/><path d="M252,140 L274,140" marker-end="url(#g5k)"/><path d="M380,140 L402,140" marker-end="url(#g5k)"/><path d="M508,140 L530,140" marker-end="url(#g5k)"/><path d="M660,140 L682,140" marker-end="url(#g5k)"/><path d="M804,140 L826,140" marker-end="url(#g5k)"/>
+</g>
+<path d="M456,182 L456,212" stroke="#CF222E" stroke-width="1.5" fill="none" marker-end="url(#g5r)"/>
+<rect x="464" y="188" width="108" height="18" fill="#fff"/><text x="468" y="202" font-size="12" fill="#CF222E">要连未批准的域名</text>
+</svg>

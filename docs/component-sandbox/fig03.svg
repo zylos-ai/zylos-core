@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 346" role="img" aria-label="服务型组件四条执行路径：现状全部落在主机；Sandbox 模式下服务、agent 命令、C4 发消息进服务沙箱，安装依赖和 hook 进临时沙箱" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="gBk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="gBr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">服务型：四条执行路径</text>
+<text x="20" y="52" font-size="13" fill="#57606A">现状全部落在主机；Sandbox 模式下全部进该组件的沙箱，入口都在主机上的 Core</text>
+<g font-size="12" fill="#57606A"><text x="20" y="84">现状（Host 模式）</text><text x="440" y="84">Sandbox 模式</text></g>
+<line x1="20" y1="90" x2="400" y2="90" stroke="#D0D7DE"/><line x1="440" y1="90" x2="940" y2="90" stroke="#D0D7DE"/>
+<line x1="420" y1="100" x2="420" y2="300" stroke="#D0D7DE" stroke-dasharray="3 3"/>
+<g font-size="12">
+<rect x="20" y="102" width="140" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="32" y="125">PM2 起服务</text>
+<rect x="20" y="152" width="140" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="32" y="175">agent 调命令</text>
+<rect x="20" y="202" width="140" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="32" y="225">C4 发消息</text>
+<rect x="20" y="252" width="140" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="32" y="275">安装依赖 / hook</text>
+<rect x="216" y="102" width="184" height="186" rx="8" fill="#FFEBE9" stroke="#CF222E"/>
+<text x="232" y="132" font-size="14" font-weight="700" fill="#1F2328">主机</text>
+<text x="232" y="158" fill="#1F2328">以用户身份运行</text>
+<text x="232" y="182" fill="#57606A">可读 .env 全部密钥</text>
+<text x="232" y="202" fill="#57606A">可读写记忆、workspace、</text>
+<text x="232" y="220" fill="#57606A">其他组件</text>
+<text x="232" y="244" fill="#57606A">网络不受限</text>
+
+<rect x="440" y="102" width="120" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="452" y="125">PM2 起服务</text>
+<rect x="440" y="152" width="120" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="452" y="175">agent 调命令</text>
+<rect x="440" y="202" width="120" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="452" y="225">C4 发消息</text>
+<rect x="440" y="252" width="120" height="36" rx="6" fill="#fff" stroke="#1F2328"/><text x="452" y="275">安装依赖 / hook</text>
+<rect x="620" y="102" width="100" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="670" y="125" text-anchor="middle" font-weight="700">运行器</text>
+<rect x="620" y="152" width="100" height="86" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/><text x="670" y="190" text-anchor="middle" font-weight="700">执行桥</text><text x="670" y="208" text-anchor="middle" fill="#2F6FEB">新增</text>
+<rect x="620" y="252" width="100" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="670" y="275" text-anchor="middle" font-weight="700">安装器</text>
+<rect x="800" y="102" width="140" height="136" rx="8" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<text x="814" y="128" font-size="14" font-weight="700">服务沙箱</text><text x="814" y="148" fill="#57606A">常驻</text><text x="814" y="166" fill="#57606A">权限 = profile</text>
+<rect x="800" y="252" width="140" height="36" rx="8" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<text x="814" y="275" font-size="14" font-weight="700">临时沙箱</text><text x="880" y="275" fill="#57606A">用完即删</text>
+</g>
+<g stroke="#CF222E" stroke-width="1.5" fill="none">
+<path d="M160,120 L214,120" marker-end="url(#gBr)"/><path d="M160,170 L214,170" marker-end="url(#gBr)"/><path d="M160,220 L214,220" marker-end="url(#gBr)"/><path d="M160,270 L214,270" marker-end="url(#gBr)"/>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M560,120 L618,120" marker-end="url(#gBk)"/><path d="M720,120 L798,120" marker-end="url(#gBk)"/>
+<path d="M560,170 L618,170" marker-end="url(#gBk)"/><path d="M560,220 L618,220" marker-end="url(#gBk)"/>
+<path d="M720,195 L798,195" marker-end="url(#gBk)"/>
+<path d="M560,270 L618,270" marker-end="url(#gBk)"/><path d="M720,270 L798,270" marker-end="url(#gBk)"/>
+</g>
+<g font-size="12"><text x="728" y="113">拉起</text><text x="566" y="164">exec</text><text x="566" y="214">send.js</text><text x="724" y="188">exec.sock</text><text x="726" y="263">起沙箱</text></g>
+<text x="440" y="314" font-size="12" fill="#57606A">沙箱内只有自己的代码（只读）、数据、HOME 和批准的变量；</text><text x="440" y="332" font-size="12" fill="#57606A">网络只到批准的域名（安装依赖时另加 npm 源）；文件经 share/&lt;组件&gt;/ 交换</text>
+</svg>

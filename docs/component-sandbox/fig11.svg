@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-label="出站请求经网关两次检查：域名在 profile 里，且在主机解析出的地址全是公网地址，才连接；否则拒绝并记录" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs>
+<marker id="g8k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="g8g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1A7F37"/></marker>
+<marker id="g8r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker>
+</defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">一次出站请求</text>
+<text x="20" y="52" font-size="13" fill="#57606A">网关做两次检查：域名在 profile 里，且在主机解析出的地址全是公网地址</text>
+
+<rect x="20" y="72" width="200" height="356" rx="10" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.6" stroke-dasharray="7 4"/>
+<text x="32" y="420" font-size="12" fill="#2F6FEB">沙箱：无路由、无 DNS</text>
+<g font-size="13">
+<rect x="40" y="84" width="160" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="120" y="107" text-anchor="middle" font-weight="700">组件进程</text>
+<rect x="340" y="84" width="160" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="420" y="107" text-anchor="middle" font-weight="700">网关（主机）</text>
+<rect x="580" y="84" width="140" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="650" y="107" text-anchor="middle" font-weight="700">主机 DNS</text>
+<rect x="780" y="84" width="160" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="860" y="107" text-anchor="middle" font-weight="700">目标网站</text>
+</g>
+<g stroke="#D0D7DE" stroke-width="1"><line x1="120" y1="120" x2="120" y2="404"/><line x1="420" y1="120" x2="420" y2="404"/><line x1="650" y1="120" x2="650" y2="404"/><line x1="860" y1="120" x2="860" y2="404"/></g>
+
+<g font-size="12">
+<path d="M120,148 L418,148" stroke="#1F2328" stroke-width="1.5" fill="none" marker-end="url(#g8k)"/>
+<text x="132" y="141">① 请求 api.example.com（:18080 → entry.mjs → unix socket）</text>
+<rect x="430" y="162" width="200" height="28" rx="5" fill="#fff" stroke="#1F2328"/><text x="442" y="181">② 域名在 profile 里？</text>
+<path d="M420,214 L648,214" stroke="#1F2328" stroke-width="1.5" fill="none" marker-end="url(#g8k)"/>
+<text x="432" y="207">③ 解析域名</text>
+<path d="M650,240 L422,240" stroke="#8C959F" stroke-width="1.2" fill="none" marker-end="url(#g8k)"/>
+<text x="548" y="234" fill="#57606A">IP 地址</text>
+<rect x="430" y="254" width="220" height="28" rx="5" fill="#fff" stroke="#1F2328"/><text x="442" y="273">④ 全是公网地址？</text>
+<path d="M420,318 L858,318" stroke="#1A7F37" stroke-width="1.5" fill="none" marker-end="url(#g8g)"/>
+<text x="432" y="311" fill="#1A7F37">⑤ 两项都是：连接</text>
+<path d="M420,370 L122,370" stroke="#CF222E" stroke-width="1.5" fill="none" marker-end="url(#g8r)"/>
+<text x="140" y="363" fill="#CF222E">任一项否：拒绝，写拦截日志</text>
+</g>
+<g font-size="12" fill="#57606A">
+<text x="440" y="398">② 否：用户可事后放行该域名（写入 profile）</text>
+<text x="440" y="418">④ 否：内网、本机、云元数据地址，只记录，不可放行</text>
+</g>
+</svg>

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-label="命令执行位置：命令只进运行中的服务沙箱，其他状态等待、排队或报错；安装依赖和 hook 用临时沙箱" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g9k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">一条命令在哪执行</text>
+<text x="20" y="52" font-size="13" fill="#57606A">命令进组件常驻的服务沙箱，不另起；安装依赖和 hook 用临时沙箱</text>
+<g font-size="12">
+<rect x="20" y="96" width="180" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="36" y="120" font-size="14" font-weight="700">agent 命令 / send.js</text><text x="36" y="140" fill="#57606A">Sandbox 模式组件</text>
+<rect x="380" y="96" width="180" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="396" y="120" font-size="14" font-weight="700">服务状态</text><text x="396" y="140" fill="#57606A">PM2 记录</text>
+<rect x="740" y="80" width="200" height="40" rx="6" fill="#DAFBE1" stroke="#1A7F37"/><text x="756" y="105"><tspan font-weight="700">运行中</tspan>　进服务沙箱</text>
+<rect x="740" y="128" width="200" height="40" rx="6" fill="#fff" stroke="#8C959F"/><text x="756" y="153"><tspan font-weight="700">重启中</tspan>　等就绪 ≤10 秒</text>
+<rect x="740" y="176" width="200" height="40" rx="6" fill="#fff" stroke="#8C959F"/><text x="756" y="201"><tspan font-weight="700">并发满</tspan>　排队</text>
+<rect x="740" y="224" width="200" height="40" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="756" y="249"><tspan font-weight="700">已停止</tspan>　报错</text>
+<rect x="260" y="208" width="180" height="56" rx="6" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<text x="276" y="232" font-size="14" font-weight="700">临时沙箱</text><text x="276" y="252" fill="#57606A">用完销毁</text>
+<rect x="20" y="208" width="180" height="56" rx="6" fill="#fff" stroke="#8C959F"/>
+<text x="36" y="232" font-size="14" font-weight="700">安装依赖 / hook</text><text x="36" y="252" fill="#57606A">Core 发起</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M200,124 L378,124" marker-end="url(#g9k)"/>
+<path d="M200,236 L258,236" marker-end="url(#g9k)"/>
+<path d="M560,124 L710,124 L710,100 L738,100" marker-end="url(#g9k)"/>
+<path d="M710,124 L710,148 L738,148" marker-end="url(#g9k)"/>
+<path d="M710,148 L710,196 L738,196" marker-end="url(#g9k)"/>
+<path d="M710,196 L710,244 L738,244" marker-end="url(#g9k)"/>
+</g>
+<g font-size="12"><text x="232" y="116">经执行桥</text></g>
+<text x="740" y="292" font-size="12" fill="#57606A">四种情况都不新建沙箱，没有 --fresh</text>
+</svg>
