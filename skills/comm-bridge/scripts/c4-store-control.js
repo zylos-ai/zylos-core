@@ -1,7 +1,7 @@
 import { dataError, requireGroup, parseSessionGroup } from './c4-session-group.js';
 import { normalizeTargetBinding } from './c4-target-binding.js';
 import { fileURLToPath } from 'node:url';
-// Keep the legacy notice priority exported for queued controls from older Core versions.
+// Reserved priority for inbound Stop notices and legacy Stop controls.
 export const STOP_NOTICE_PRIORITY = -1;
 export const STOP_ESCAPE_PRIORITY = -2;
 export const ESCAPE_DEDUP_SECONDS = 5;

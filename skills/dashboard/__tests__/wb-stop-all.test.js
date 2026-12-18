@@ -303,13 +303,13 @@ for (const keyPresent of [true, false]) {
     assert.equal(result.data.targetBinding.expectedRunId, 'observed');
     assert.equal((await invoke({ runId: 'stale' })).controlId, result.controlId);
     assert.equal(db.prepare('SELECT count(*) FROM control_queue').pluck().get(), 1);
-  assert.equal(db.prepare("SELECT count(*) FROM conversations WHERE channel='system'").pluck().get(), 1);
+    assert.equal(db.prepare("SELECT count(*) FROM conversations WHERE channel='system'").pluck().get(), 1);
     present = false;
     const absent = await invoke({});
     assert.equal(absent.submission, 'rejected');
     assert.equal(absent.rejectionCode, 'TARGET_NOT_RUNNING');
     assert.equal(db.prepare('SELECT count(*) FROM control_queue').pluck().get(), 1);
-  assert.equal(db.prepare("SELECT count(*) FROM conversations WHERE channel='system'").pluck().get(), 1);
+    assert.equal(db.prepare("SELECT count(*) FROM conversations WHERE channel='system'").pluck().get(), 1);
   });
 }
 
