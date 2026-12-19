@@ -23,6 +23,7 @@ import { updateSandboxProfile } from '../sandbox/profile-control.js';
 import { deniedGrant } from '../sandbox/policy.js';
 import { createPm2Helpers } from '../pm2.js';
 import { startSandboxGateway } from '../sandbox/host-gateway.js';
+import { configureUpstreamProxies } from '../sandbox/upstream-proxy.js';
 import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
@@ -1039,27 +1040,19 @@ async function unixHttp(socketPath, target, { method = 'GET', headers, chunks = 
   });
 }
 
-// A test-only copy of this file also runs on main. Use the original gateway
-// configuration there so the cases fail on behavior rather than on import.
-const upstreamConfig = await import('../sandbox/upstream-proxy.js').catch(error => {
-  if (error.code !== 'ERR_MODULE_NOT_FOUND' ||
-      !error.message.includes('/sandbox/upstream-proxy.js')) throw error;
-  return null;
-});
-
 function gatewayProxyOptions(settings, diagnostics = {}) {
-  if (!upstreamConfig) return { proxy: parseUpstreamProxy(settings.PROXY ?? diagnostics.env?.PROXY) };
-  return { proxies: upstreamConfig.configureUpstreamProxies(settings, {
+  return { proxies: configureUpstreamProxies(settings, {
     env: {}, log: () => {}, warn: () => {}, ...diagnostics,
   }) };
 }
 
-for (const [name, expectedProxy, expectedDirect] of [
-  ['HTTPS_PROXY', ['9.9.9.9:443'], [80]],
-  ['HTTP_PROXY', ['9.9.9.9:80'], [443]],
-  ['PROXY', [], [443, 80]],
+for (const [label, name, expectedProxy, expectedDirect, invalid] of [
+  ['HTTPS_PROXY', 'HTTPS_PROXY', ['9.9.9.9:443'], [80]],
+  ['HTTP_PROXY', 'HTTP_PROXY', ['9.9.9.9:80'], [443]],
+  ['PROXY', 'PROXY', [], [443, 80]],
+  ['invalid HTTPS_PROXY', 'HTTPS_PROXY', [], [443, 80], 'socks5://fake-user:fake-pass@127.0.0.1:7890'],
 ]) {
-  test(`upstream environment: only ${name} is set`, { timeout: 5000 }, async t => {
+  test(`upstream environment: only ${label} is set`, { timeout: 5000 }, async t => {
     const { root, sockets, record, running, admin } = await runFixture(t);
     const seen = [];
     const direct = [];
@@ -1085,7 +1078,7 @@ for (const [name, expectedProxy, expectedDirect] of [
     }
     const gateway = await startSandboxGateway({
       root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve: async () => ['9.9.9.9'],
-      ...gatewayProxyOptions({ [name]: 'http://127.0.0.1:' + upstream.address().port }, {
+      ...gatewayProxyOptions({ [name]: invalid ?? 'http://127.0.0.1:' + upstream.address().port }, {
         warn: warning => warnings.push(warning),
       }),
       dial: async (address, port, options) => {
@@ -1110,7 +1103,10 @@ for (const [name, expectedProxy, expectedDirect] of [
       assert.equal(response.body, 'origin');
       assert.deepEqual(seen, expectedProxy);
       assert.deepEqual(direct, expectedDirect);
-      if (name === 'PROXY') assert.match(warnings.join(' '), /no longer reads PROXY/);
+      if (invalid) {
+        assert.match(warnings.join(' '), /skipped HTTPS_PROXY/);
+        assert.doesNotMatch(warnings.join(' '), /fake-user|fake-pass|127[.]0[.]0[.]1/);
+      } else if (name === 'PROXY') assert.match(warnings.join(' '), /no longer reads PROXY/);
       else if (name === 'HTTP_PROXY') assert.match(warnings.join(' '), /Set HTTPS_PROXY/);
       else assert.deepEqual(warnings, []);
     } finally {
@@ -1150,9 +1146,23 @@ test('upstream environment: ignores the gateway listener and empty values', () =
   assert.equal(gatewayProxyOptions({ HTTP_PROXY: 'http://127.0.0.1:18080' }).proxies?.http, null);
 });
 
+test('upstream environment: skips invalid values before selecting the lowercase variable', () => {
+  const warnings = [];
+  const { proxies } = gatewayProxyOptions({
+    HTTPS_PROXY: '127.0.0.1:7890',
+    https_proxy: 'http://connect.example',
+    HTTP_PROXY: 'socks5://127.0.0.1:7890',
+    http_proxy: 'http://plain.example',
+  }, { warn: line => warnings.push(line) });
+  assert.equal(proxies.connect.hostname, 'connect.example');
+  assert.equal(proxies.http.hostname, 'plain.example');
+  assert.match(warnings.join(' '), /skipped HTTPS_PROXY/);
+  assert.match(warnings.join(' '), /skipped HTTP_PROXY/);
+});
+
 function sameUpstream(server) {
   const value = 'http://127.0.0.1:' + server.address().port;
-  return gatewayProxyOptions({ HTTPS_PROXY: value, HTTP_PROXY: value, PROXY: value });
+  return { proxies: { connect: new URL(value), http: new URL(value) } };
 }
 
 test('configured upstream proxy receives no connections for denied targets on either egress path', { timeout: 5000 }, async t => {

@@ -14,14 +14,19 @@ export async function readProxySettings(root) {
   }
 }
 
-function selectProxy(names, settings, env) {
+function selectProxy(names, settings, env, warnings) {
   for (const name of names) {
     const value = settings[name]?.trim() || env[name]?.trim();
     if (!value) continue;
-    const url = URL.canParse(value) && new URL(value);
-    if (url && url.port === '18080' &&
+    let url;
+    try { url = parseUpstreamProxy(value); }
+    catch {
+      warnings.push('The sandbox gateway skipped ' + name + ' because it is not a valid HTTP or HTTPS proxy URL.');
+      continue;
+    }
+    if (url.port === '18080' &&
         ['127.0.0.1', 'localhost', 'localhost.', '[::ffff:7f00:1]'].includes(url.hostname)) continue;
-    return { name, value };
+    return { name, url };
   }
   return null;
 }
@@ -39,23 +44,26 @@ function proxyWarning(settings, connect) {
     : null;
 }
 
+function resolveUpstreamProxies(settings, env) {
+  const warnings = [];
+  const connect = selectProxy(CONNECT_NAMES, settings, env, warnings);
+  const http = selectProxy(HTTP_NAMES, settings, env, warnings);
+  const missing = proxyWarning(settings, connect);
+  if (missing) warnings.push(missing);
+  return { connect, http, warning: warnings.join(' ') || null };
+}
+
 export async function sandboxProxyWarning(root) {
   const settings = await readProxySettings(root);
-  return proxyWarning(settings, selectProxy(CONNECT_NAMES, settings, process.env));
+  return resolveUpstreamProxies(settings, process.env).warning;
 }
 
 export function configureUpstreamProxies(settings, { env = process.env, log = console.info, warn = console.warn } = {}) {
-  const connect = selectProxy(CONNECT_NAMES, settings, env);
-  const http = selectProxy(HTTP_NAMES, settings, env);
-  const warning = proxyWarning(settings, connect);
+  const { connect, http, warning } = resolveUpstreamProxies(settings, env);
   if (warning) warn(warning);
-  const proxies = {
-    connect: parseUpstreamProxy(connect?.value),
-    http: parseUpstreamProxy(http?.value),
-  };
-  for (const [kind, selected, url] of [['CONNECT', connect, proxies.connect], ['HTTP', http, proxies.http]]) {
-    log(url ? `Sandbox gateway ${kind} upstream via ${selected.name} (${url.origin})`
-      : `Sandbox gateway ${kind} upstream unset`);
+  for (const [kind, selected] of [['CONNECT', connect], ['HTTP', http]]) {
+    log(selected ? 'Sandbox gateway ' + kind + ' upstream via ' + selected.name + ' (' + selected.url.origin + ')'
+      : 'Sandbox gateway ' + kind + ' upstream unset');
   }
-  return proxies;
+  return { connect: connect?.url ?? null, http: http?.url ?? null };
 }

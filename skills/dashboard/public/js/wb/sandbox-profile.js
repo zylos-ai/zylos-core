@@ -77,7 +77,7 @@ export function domainRuleMatches(value, domain) {
 /**
  * Whether the gateway hands this host name to the upstream proxy to resolve, instead of resolving it on the host and
  * connecting to a checked public address. Only the owner sets network.proxyResolve; it has an effect only when an
- * upstream PROXY is configured, and only for names an entry other than "*" allows. A name allowed only by "*" is
+ * upstream proxy for the request kind is configured, and only for names an entry other than "*" allows. A name allowed only by "*" is
  * still resolved on the host and checked, so "*" cannot reach host or private services through the proxy. The gateway
  * cannot see the address the proxy connects to, so a listed name that resolves to a loopback or private address is
  * reachable.
