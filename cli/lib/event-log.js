@@ -53,7 +53,7 @@ function* reverseLines(fd, size, chunkSize=64*1024) {
  * later compact or clear start has a later ts). Scans backwards and stops at
  * rows older than `notBefore` (the launch time), so it reads only this run's
  * tail. Null when the run has not reached SessionStart or the file is absent.
- * If rotation hides the launch row, the router keeps its fixed 30-second deadline.
+ * If rotation hides the launch row, the router uses readyTimeoutMs (30 s by default).
  */
 export function findLaunchSessionStart(file,{runId,notBefore=0}={}) {
  if(typeof runId!=='string' || !runId)return null;
