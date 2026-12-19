@@ -47,12 +47,16 @@ function setup(t) {
 const index = (events, name) => events.findIndex(([event]) => event === name);
 const timeOf = (events, name) => events.find(([event]) => event === name)?.[1];
 
-function chainOf(length) {
+function chainOf(length, { emitMs = 0, onEmitted = () => {} } = {}) {
   return Array.from({ length }, (_, chainIndex) => ({
     name: `shard-${chainIndex}`,
     chainIndex,
     budget: { ...DEFAULT_SHARD_BUDGET },
-    emit: async () => `body ${chainIndex}`,
+    emit: async () => {
+      if (emitMs) await new Promise(resolve => setTimeout(resolve, emitMs));
+      onEmitted(chainIndex);
+      return `body ${chainIndex}`;
+    },
   }));
 }
 
@@ -72,8 +76,8 @@ const flagAt = (atMs) => () => new Promise((resolve) => {
 
 const payload = { session_id: 'sess-ready', source: 'startup' };
 
-function runShard(t, f, name, { chainLength, tailFlagAtMs, enqueueMs = 1000, identityMs = 0 }) {
-  const chain = chainOf(chainLength);
+function runShard(t, f, name, { chainLength, tailFlagAtMs, enqueueMs = 1000, identityMs = 0, emitMs = 0 }) {
+  const chain = chainOf(chainLength, { emitMs, onEmitted: () => f.at('emitted') });
   const enqueue = () => new Promise(resolve => setTimeout(() => {
     f.at('control-enqueued');
     resolve({ startupControlIds: [57151] });
@@ -142,12 +146,31 @@ test('the in-flight deferral is bounded by the grace period', async (t) => {
   assert.deepEqual(f.events, [['exit', 19_000]]);
 });
 
-test('control: a content shard still exits at the fixed 17 s backstop', async (t) => {
+test('control: an early content shard keeps the 17 s floor', async (t) => {
   const f = setup(t);
-  // Predecessor flag never arrives and no deadline would fire: only the backstop ends it.
-  runShard(t, f, 'shard-15', { chainLength: 16, tailFlagAtMs: null });
+  // Position 10: ladder 10 s + emit 5.5 s + margin 1 s = 16.5 s, below the floor.
+  // Its predecessor flag never arrives: only the backstop ends it.
+  runShard(t, f, 'shard-10', { chainLength: 16, tailFlagAtMs: null });
   await advance(t, 25_000);
   assert.deepEqual(f.events, [['exit', 17_000]]);
+});
+
+test('a tail content shard is backstopped at its ladder deadline + emit budget + margin', async (t) => {
+  const f = setup(t);
+  runShard(t, f, 'shard-15', { chainLength: 16, tailFlagAtMs: null });
+  await advance(t, 30_000);
+  assert.deepEqual(f.events, [['exit', 15 * 1000 + 5_500 + 1_000]]);
+  assert.equal(orchestrator.contentShardBackstopMs(15, { linkMs: 1000 }), 21_500);
+  assert.equal(orchestrator.contentShardBackstopMs(12, { linkMs: 1000 }), 18_500);
+  assert.equal(orchestrator.contentShardBackstopMs(10, { linkMs: 1000 }), 17_000);
+});
+
+test('a content shard at position 13 whose predecessor speaks at 13 s finishes a 5 s emit instead of being killed at 17 s', async (t) => {
+  const f = setup(t);
+  const run = runShard(t, f, 'shard-13', { chainLength: 16, tailFlagAtMs: 13_000, emitMs: 5_000 });
+  await advance(t, 19_000);
+  await run;
+  assert.deepEqual(f.events, [['emitted', 18_000]], 'emits at 18 s with no backstop exit before it');
 });
 
 test('control: a start-prompt shard with a short chain keeps the 17 s backstop', async (t) => {

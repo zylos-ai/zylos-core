@@ -306,26 +306,32 @@ export function createActivationManager(context) {
     activation.slotTaken = false; context.refreshSlots();
   }
 
-  // READY deadline for one activation. Without a chain-start record it is the
-  // fixed readyTimeoutMs from the launch: that also bounds a session whose
-  // SessionStart chain never starts. Once the readiness-publishing hook has
-  // recorded when its own window started and how long it is, the deadline is
-  // never before that window ends plus two router polls: one poll to observe
-  // READY and one to deliver it (the delivery happens on the tick after the one
-  // that observes READY; see the ready-wake fix).
+  // READY deadline for one activation. Until the runtime has reached
+  // SessionStart it is the fixed readyTimeoutMs from the launch, which also
+  // bounds a session whose chain never starts. Once this run's SessionStart is
+  // recorded (the activity hook's session_start row), the deadline is never
+  // before the hooks' READY window, measured from that start, ends plus two
+  // router polls: one poll to observe READY and one to deliver it (delivery
+  // happens on the tick after the one that observes READY; see the ready-wake
+  // fix). The window is computed now from the current chain, so newly
+  // installed components count without a router restart.
   function readyDeadline(activation) {
     const base = activation.startedAt + options.readyTimeoutMs;
-    const chain = activation.chainStart;
-    if (!chain) return base;
-    return Math.max(base, chain.startedAt + chain.windowMs + 2 * options.pollIntervalMs);
+    const start = activation.sessionStart;
+    if (!start) return base;
+    return Math.max(base, start.ts + start.windowMs + 2 * options.pollIntervalMs);
   }
 
-  // Read once the fixed deadline has passed; a record for another run is ignored.
-  async function observeChainStart(activation) {
-    if (activation.chainStart || typeof deps.readChainStart !== 'function') return;
+  // Read once, when the fixed deadline has passed. Rows from another run and
+  // subagent starts are ignored by the reader.
+  async function observeSessionStart(activation) {
+    if (activation.sessionStartRead || typeof deps.readSessionStart !== 'function') return;
+    activation.sessionStartRead = true;
     try {
-      const record = await deps.readChainStart(activation.group);
-      if (record?.runId === activation.runId) activation.chainStart = record;
+      const ts = await deps.readSessionStart(activation.group, { runId: activation.runId, notBefore: activation.startedAt });
+      if (!Number.isSafeInteger(ts)) return;
+      const windowMs = await deps.readyWindowMs(activation.launchConfig?.runtime);
+      if (Number.isSafeInteger(windowMs) && windowMs > 0) activation.sessionStart = { ts, windowMs };
     } catch { /* unreadable: keep the fixed deadline */ }
   }
 
@@ -348,7 +354,7 @@ export function createActivationManager(context) {
       // Periodic readiness follows the shared scene snapshot. Cleanup reacquires
       // a fresh identity immediately before the existing guarded stop action.
       // Launch completion also keeps its original immediate identity check.
-      if (!activation.launchError && now() - activation.startedAt >= options.readyTimeoutMs) await observeChainStart(activation);
+      if (!activation.launchError && now() - activation.startedAt >= options.readyTimeoutMs) await observeSessionStart(activation);
       const converging = Boolean(activation.launchError) || now() >= readyDeadline(activation);
       const live = converging || afterLaunch ? await deps.readLiveIdentity(group) : state.live.get(group);
       if (converging || afterLaunch) state.live.set(group, live);

@@ -31,42 +31,33 @@ import {
   writeFlag,
 } from './shard-sequencer.js';
 import { exitCriticalInFlight } from './exit-guard.js';
+import {
+  DEFAULT_TOTAL_BUDGET_MS,
+  EXIT_CRITICAL_GRACE_MS,
+  SHARD_EMIT_BUDGET_MS,
+  STARTUP_PROMPT_BUDGET_MS,
+  contentShardBackstopMs,
+  startPromptBackstopMs,
+} from './startup-clock.js';
 
-export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
+// Every startup deadline is derived from the chain length in startup-clock.js.
+export {
+  DEFAULT_TOTAL_BUDGET_MS,
+  EXIT_CRITICAL_GRACE_MS,
+  SHARD_EMIT_BUDGET_MS,
+  contentShardBackstopMs,
+  startPromptBackstopMs,
+} from './startup-clock.js';
 export const STEP_BUDGETS_MS = {
   memoryInject: 5_500,
   c4SessionInit: 5_500,
   foreground: 3_000,
-  startupPrompt: 3_000,
+  startupPrompt: STARTUP_PROMPT_BUDGET_MS,
 };
-export const SHARD_EMIT_BUDGET_MS = 5_500;
 // Per-user root for the same reason as the flag root (see perUserSuffix in
 // shard-sequencer.js): a fixed name under shared /tmp is unwritable for the
 // second zylos user on a multi-user host.
 const SPILL_ROOT_NAME = `zylos-shard-spill-${perUserSuffix()}`;
-
-// The start-prompt shard publishes readiness only after waiting for the chain
-// tail, so its backstop must cover that ladder wait plus its own step budget.
-export const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
-// Upper bound on how long a firing backstop waits for an in-flight readiness
-// publication (see exit-guard.js) before exiting anyway.
-export const EXIT_CRITICAL_GRACE_MS = 2_000;
-
-/**
- * Total backstop for the readiness-publishing (start-prompt) shard process:
- * the chain-tail ladder deadline it may legitimately wait, plus the
- * startup-prompt step budget, plus a margin. Never below the default.
- */
-export function startPromptBackstopMs(chainLength, {
-  linkMs = tLinkMs(),
-  budgets = STEP_BUDGETS_MS,
-  marginMs = START_PROMPT_BACKSTOP_MARGIN_MS,
-} = {}) {
-  return Math.max(
-    DEFAULT_TOTAL_BUDGET_MS,
-    ladderDeadlineMs(chainLength, linkMs) + budgets.startupPrompt + marginMs,
-  );
-}
 
 /**
  * Process-wide backstop measured from installation. `extendTo(totalMs)` moves
@@ -289,12 +280,6 @@ async function runStartupPrompt(payload) {
   return publishBootstrapReady(payload);
 }
 
-async function runChainStart(payload, window) {
-  if (!process.env.ZYLOS_RUN_ID) return { skipped: true, reason: 'identity_missing' };
-  const { publishChainStart } = await import('./bootstrap-chain.js');
-  return publishChainStart(payload, window);
-}
-
 export async function runSessionStartOrchestrator(payload = {}, {
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
   budgets = STEP_BUDGETS_MS,
@@ -305,7 +290,6 @@ export async function runSessionStartOrchestrator(payload = {}, {
     c4SessionInit: runC4SessionInit,
     foreground: runForeground,
     startupPrompt: runStartupPrompt,
-    chainStart: runChainStart,
   },
 } = {}) {
   const source = payload?.source || null;
@@ -429,18 +413,6 @@ async function runShardSideEffect(name, payload, {
   // content shards) must not kill it during its legitimate chain-tail wait or
   // its own step: extend it to the ladder deadline + step budget + margin.
   backstop?.extendTo(startPromptBackstopMs(chain.length, { linkMs, budgets }));
-  // Tell the router when this hook's window started and how long it is, so its
-  // READY deadline is measured from here rather than from the launch (the gap
-  // is runtime start-up and varies by host and load). Best effort: without the
-  // record the router keeps its fixed deadline.
-  try {
-    const startedAt = backstop?.startedAt ?? Date.now();
-    const deadlineMs = backstop?.deadlineMs ?? startPromptBackstopMs(chain.length, { linkMs, budgets });
-    await actions.chainStart?.(payload, { startedAt, windowMs: deadlineMs + EXIT_CRITICAL_GRACE_MS });
-  } catch (error) {
-    console.error(`[session-start-orchestrator] chain-start record failed: ${error.message}`);
-  }
-
   let waitExtra = '';
   const tail = chain.at(-1);
   if (tail && sessionId) {
@@ -480,7 +452,6 @@ export async function runSessionStartShard(name, payload = {}, {
   actions = {
     foreground: runForeground,
     startupPrompt: runStartupPrompt,
-    chainStart: runChainStart,
   },
 } = {}) {
   const source = payload?.source || null;
@@ -518,6 +489,11 @@ export async function runSessionStartShard(name, payload = {}, {
 
   const { shard, chain } = resolved;
   const startMs = Date.now();
+  // A content shard may legitimately wait its ladder deadline for the
+  // predecessor and then emit for its full budget. Past position ~12 that
+  // exceeds the default backstop, which would kill the shard mid-emit and drop
+  // its section without the UNAVAILABLE notice.
+  backstop?.extendTo(contentShardBackstopMs(shard.chainIndex, { linkMs, emitBudgetMs }));
 
   // Serialize: wait for the predecessor's flag with this shard's ladder
   // deadline. No session id means no isolation key, so skip serialization
