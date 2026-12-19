@@ -27,8 +27,18 @@ import {
   SIDE_EFFECT_NAMES,
   buildChain,
 } from '../../skills/activity-monitor/scripts/shard-registry.js';
+import {
+  DEFAULT_TOTAL_BUDGET_MS,
+  SHARD_EMIT_BUDGET_MS,
+  STEP_BUDGETS_MS,
+} from '../../skills/activity-monitor/scripts/session-start-orchestrator.js';
+import { ladderDeadlineMs } from '../../skills/activity-monitor/scripts/shard-sequencer.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
+const ASSEMBLER_TIMEOUT_SECONDS = 20;
+const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
+const EXIT_CRITICAL_GRACE_MS = 2_000;
+const CLAUDE_HOOK_CLEANUP_MARGIN_MS = 3_000;
 
 // Remove retired hook paths only after the minimum supported upgrade version has removed them from settings.
 export const CORE_MANAGED_HOOKS = new Set([
@@ -90,10 +100,20 @@ export function desiredSessionStartHooks({
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
   const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
+  const lastContentBudgetMs = ladderDeadlineMs(chain.length - 1) + SHARD_EMIT_BUDGET_MS;
+  // Core #2046 budgets start-prompt for the full tail wait, the step, and
+  // exit-critical READY publication. Give Claude's outer deadline extra time.
+  const startPromptBudgetMs = Math.max(
+    DEFAULT_TOTAL_BUDGET_MS,
+    ladderDeadlineMs(chain.length) + STEP_BUDGETS_MS.startupPrompt + START_PROMPT_BACKSTOP_MARGIN_MS,
+  ) + EXIT_CRITICAL_GRACE_MS;
+  const shardTimeoutSeconds = Math.ceil(
+    (Math.max(lastContentBudgetMs, startPromptBudgetMs) + CLAUDE_HOOK_CLEANUP_MARGIN_MS) / 1_000,
+  );
   const hooks = names.map(name => ({
     type: 'command',
     command: `${orchestrator} --shard ${name}`,
-    timeout: 20000,
+    timeout: shardTimeoutSeconds,
   }));
   // postinstall can run before `zylos init` materializes the assembler.
   // Do not publish a hook that cannot execute; init syncs again after deploy.
@@ -112,7 +132,7 @@ export function canonicalAssemblerEntry({ zylosDir = ZYLOS_DIR } = {}) {
       '--user', JSON.stringify(userPath),
       '--output', JSON.stringify(path.join(root, 'CLAUDE.md')),
     ].join(' '),
-    timeout: 20000,
+    timeout: ASSEMBLER_TIMEOUT_SECONDS,
   };
 }
 
