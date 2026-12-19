@@ -24,6 +24,50 @@ function startUnready(f, input) {
   return { launchTiming: { launch_ms: 1 } };
 }
 
+function queueContinuation(f, group) {
+  const previous = f.add(group);
+  f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
+  f.db.recordRunEnd(group, { runId: `old-${group}`, reason: 'unexpected' });
+}
+
+async function pollWhileBlocked(f) {
+  for (let i = 0; i < 3; i++) {
+    f.router.tick();
+    await flush();
+  }
+}
+
+async function queueFirstLaunch(f, trigger) {
+  if (trigger === 'message') {
+    f.add('a');
+  } else {
+    queueContinuation(f, 'a');
+    await f.rounds(2);
+    f.advance(5000);
+  }
+}
+
+async function setupBlockedPreflight(t, trigger, gate) {
+  const f = await setup(t, startUnready, { originReady: false });
+  f.health.set('claude', { health: 'recovering' });
+  const submit = f.deps.submit;
+  let preflight;
+  f.deps.submit = async request => {
+    if (request.sessionGroup === 'a') {
+      preflight = request;
+      if (await gate.promise === 'reject') {
+        return { kind: 'rejected', sent: true, reply: { ...request, ok: false, code: 'probe_inflight' } };
+      }
+    }
+    return submit(request);
+  };
+  await queueFirstLaunch(f, trigger);
+  await pollWhileBlocked(f);
+  assert.equal(preflight?.type, 'start_attempt');
+  assert.deepEqual(launchedGroups(f), []);
+  return { f, runId: preflight.runId };
+}
+
 test('launch-only wait keeps messages pending and leaves Origin and live delivery independent', async t => {
   const f = await setup(t, startUnready, { originReady: false });
   await f.rounds(2);
@@ -68,9 +112,7 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
 test('a later continuation cannot take the last launch position ahead of the queue head', async t => {
   const f = await setup(t, startUnready);
   for (const group of ['b', 'c']) {
-    const previous = f.add(group);
-    f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
-    f.db.recordRunEnd(group, { runId: `old-${group}`, reason: 'unexpected' });
+    queueContinuation(f, group);
   }
   f.add('a');
   await f.rounds(3);
@@ -152,6 +194,114 @@ for (const exit of ['READY', 'launch failure', 'READY timeout']) {
   });
 }
 
+for (const trigger of ['message', 'continuation']) {
+  test(`the next group starts after a ${trigger} launch reports NAME_CONFLICT`, async t => {
+    const conflict = deferred();
+    const f = await setup(t, async (fixture, input) => {
+      if (input.sessionGroup === 'a') {
+        await conflict.promise;
+        throw Object.assign(new Error('session already exists'), { code: 'NAME_CONFLICT' });
+      }
+      return startUnready(fixture, input);
+    });
+    try {
+      await queueFirstLaunch(f, trigger);
+      await pollWhileBlocked(f);
+      const waiting = f.add('b');
+      await pollWhileBlocked(f);
+      assert.deepEqual(launchedGroups(f), ['a']);
+      assert.equal(f.row(waiting.id).status, 'pending');
+
+      f.put('a', { runId: 'competing-run' });
+      conflict.resolve();
+      await f.rounds(3);
+      assert.deepEqual(launchedGroups(f), ['a', 'b']);
+    } finally {
+      conflict.resolve();
+    }
+  });
+
+  test(`the next group starts after a ${trigger} start_attempt is rejected`, async t => {
+    const gate = deferred();
+    try {
+      const { f } = await setupBlockedPreflight(t, trigger, gate);
+      const waiting = f.add('b');
+      await pollWhileBlocked(f);
+      assert.deepEqual(launchedGroups(f), []);
+      assert.equal(f.row(waiting.id).status, 'pending');
+
+      gate.resolve('reject');
+      await f.rounds(3);
+      assert.ok(f.events.some(event => event.session_group === 'a' && event.event === 'wait_health' &&
+        event.code === 'probe_inflight'));
+      assert.deepEqual(launchedGroups(f), ['b']);
+    } finally {
+      gate.resolve();
+    }
+  });
+}
+
+test('a continuation gets a full READY window after slow start_attempt preflight', async t => {
+  const gate = deferred();
+  try {
+    const { f } = await setupBlockedPreflight(t, 'continuation', gate);
+    f.advance(f.options.readyTimeoutMs + 1);
+    gate.resolve();
+    await f.rounds(2);
+    assert.deepEqual(launchedGroups(f), ['a']);
+    assert.ok(!f.calls.some(([kind]) => kind === 'stop'));
+
+    f.advance(f.options.readyTimeoutMs - 1);
+    await f.rounds(2);
+    assert.ok(!f.calls.some(([kind]) => kind === 'stop'));
+    f.advance(1);
+    await f.rounds(2);
+    const [launch] = launches(f);
+    assert.ok(f.calls.some(([kind, input]) => kind === 'stop' && input.expectedRunId === launch.runId));
+    assert.ok(f.events.some(event => event.session_group === 'a' && event.event === 'session_launch_failed' &&
+      event.cause === 'ready_timeout'));
+  } finally {
+    gate.resolve();
+  }
+});
+
+test('a continuation blocked in start_attempt emits one launch_pending alert at the READY timeout', async t => {
+  const gate = deferred();
+  try {
+    const { f, runId } = await setupBlockedPreflight(t, 'continuation', gate);
+    const alerts = () => f.calls.filter(([kind, event]) => kind === 'alert' && event === 'launch_pending');
+    f.advance(f.options.readyTimeoutMs - 1);
+    await pollWhileBlocked(f);
+    assert.deepEqual(alerts(), []);
+
+    f.advance(1);
+    await pollWhileBlocked(f);
+    assert.deepEqual(launchedGroups(f), []);
+    assert.deepEqual(alerts(), [['alert', 'launch_pending', { sessionGroup: 'a', runId }]]);
+  } finally {
+    gate.resolve();
+  }
+});
+
+test('a group with a held pool slot still waits for a launch position', async t => {
+  const f = await setup(t, startUnready, { poolSize: 2 });
+  f.add('a');
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a']);
+
+  assert.equal(f.db.takeSlot('b', { runId: 'old-b', k: 2 }).taken, true);
+  f.db.recordRunEnd('b', { runId: 'old-b', reason: 'unexpected' });
+  const waiting = f.add('b');
+  await f.rounds(3);
+  assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'b').state, 'held');
+  assert.equal(f.row(waiting.id).status, 'pending');
+  assert.deepEqual(launchedGroups(f), ['a']);
+
+  f.put('a', { runId: launches(f)[0].runId });
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a', 'b']);
+});
+
 test('a real pool shortage still enters the capacity notice path when the launch limit is reached', async t => {
   const f = await setup(t, startUnready, { poolSize: 1 });
   f.add('a');
@@ -172,11 +322,7 @@ for (const exit of ['READY', 'launch failure']) {
       return startUnready(fixture, input);
     });
     try {
-      const previous = f.add('a');
-      f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
-      f.db.recordRunEnd('a', { runId: 'old-a', reason: 'unexpected' });
-      await f.rounds(2);
-      f.advance(5000);
+      await queueFirstLaunch(f, 'continuation');
       for (let i = 0; i < 4 && !launches(f).length; i++) { f.router.tick(); await flush(); }
       assert.deepEqual(launchedGroups(f), ['a']);
       const waiting = f.add('b');

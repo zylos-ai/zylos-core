@@ -145,10 +145,6 @@ export function createRouter(dependencies, configuration = {}) {
   };
   function acceptObservation(group, live) {
     state.live.set(group, live);
-    const activation = state.activations.get(group);
-    if (activation?.launchStarted && live.present && live.ready && live.runId === activation.runId) {
-      context.releaseLaunch(group);
-    }
     context.continuationRestarts.observe(group, live);
     context.clearContinuation(group, live);
     if (group === 'origin') {

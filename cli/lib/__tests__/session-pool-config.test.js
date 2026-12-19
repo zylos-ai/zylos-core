@@ -146,6 +146,10 @@ test('CPU quota lookup terminates at v2 and v1 cgroup namespace roots', async ()
       '/sys/fs/cgroup/cpu/cpu.cfs_quota_us': '400000',
       '/sys/fs/cgroup/cpu/cpu.cfs_period_us': '100000',
     }, 4],
+    ['2:cpu,cpuacct:/', {
+      '/sys/fs/cgroup/cpu/cpu.cfs_quota_us': '-1',
+      '/sys/fs/cgroup/cpu/cpu.cfs_period_us': '100000',
+    }, null],
     ['2:cpu,cpuacct:/', { '/sys/fs/cgroup/cpu/cpu.cfs_quota_us': '-2' }, null],
   ]) {
     const attempted = [];
