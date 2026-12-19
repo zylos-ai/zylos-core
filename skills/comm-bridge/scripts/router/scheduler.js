@@ -83,7 +83,8 @@ export function createRouter(dependencies, configuration = {}) {
       if (candidate.continuation) context.capacityWaits.wait(group);
       return false;
     }
-    if (launchPositions.size >= options.launchConcurrency) return false;
+    const launchAvailable = options.launchConcurrency - launchPositions.size;
+    if (launchAvailable <= 0) return false;
     if (owned) {
       if (!state.sceneObservable || owned.state !== 'held') return false;
       return reserveLaunch(group);
@@ -105,7 +106,8 @@ export function createRouter(dependencies, configuration = {}) {
       !state.live.get(row.sessionGroup)?.present && !state.activations.has(row.sessionGroup) && !opportunities.has(row.sessionGroup) &&
       (row.continuation || context.deliveryBackoff.mayAttempt(row.sessionGroup)) &&
       attemptedRound.get(row.sessionGroup) !== state.round);
-    const selected = eligible.slice(0, slots).some(row => row.sessionGroup === group && row.candidateId === candidate.id && row.continuation === Boolean(candidate.continuation));
+    const selected = eligible.slice(0, Math.min(slots, launchAvailable)).some(row =>
+      row.sessionGroup === group && row.candidateId === candidate.id && row.continuation === Boolean(candidate.continuation));
     if (!selected) return false;
     return reserveLaunch(group);
   };
@@ -327,7 +329,7 @@ export function createRouter(dependencies, configuration = {}) {
     const ordered = state.mode === 'single' ? ['origin'] : ['origin', ...pending.sort((a,b) => a.headPriority-b.headPriority || a.headId-b.headId).map(row => row.sessionGroup), ...continuations.sort((a,b) => a.endedAt-b.endedAt || (a.sessionGroup < b.sessionGroup ? -1 : a.sessionGroup > b.sessionGroup ? 1 : 0)).map(row => row.sessionGroup), ...wanted];
     for (const group of new Set(ordered)) {
       const active = state.activations.get(group);
-      if (active && !active.launchSettled && now() - active.startedAt >= options.readyTimeoutMs && !active.warned) {
+      if (active && !active.launchSettled && now() - active.createdAt >= options.readyTimeoutMs && !active.warned) {
         active.warned = true; diagnostic('stop_unconfirmed', { session_group: group, runId: active.runId, reason: 'launch_pending' });
         deps.alert?.('launch_pending', { sessionGroup: group, runId: active.runId });
       }

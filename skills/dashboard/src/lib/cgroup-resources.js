@@ -98,7 +98,8 @@ export function createCgroupCollector({
     return 'none';
   }
 
-  const readCpuLimitCores = () => readCgroupCpuQuota({ cgroupRoot, readFile });
+  // Pair root quota with root CPU usage. Router admission follows the process hierarchy.
+  const readCpuLimitCores = () => readCgroupCpuQuota({ cgroupRoot, readFile, rootOnly: true });
 
   // Cumulative CPU time in microseconds (v1 cpuacct.usage is nanoseconds).
   function readCpuUsageUsec() {

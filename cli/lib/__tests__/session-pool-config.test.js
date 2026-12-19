@@ -128,6 +128,7 @@ test('launch concurrency uses the tightest nested CPU quota, floored to at least
   };
   const options = { readFile, availableParallelism: () => 32, env: {}, config: {} };
   assert.equal(resolveSessionLaunchConcurrency(options), 8);
+  assert.equal(resolveSessionLaunchConcurrency({ ...options, availableParallelism: () => 4 }), 4);
   assert.equal(resolveSessionLaunchConcurrency({ ...options, config: { session_launch_concurrency: 3 } }), 3);
   assert.equal(resolveSessionLaunchConcurrency({ ...options, config: { session_launch_concurrency: 3 },
     env: { ZYLOS_SESSION_LAUNCH_CONCURRENCY: '2' } }), 2);
@@ -135,4 +136,27 @@ test('launch concurrency uses the tightest nested CPU quota, floored to at least
   assert.equal(resolveSessionLaunchConcurrency(options), 1);
   files['/sys/fs/cgroup/tenant/cpu.max'] = files['/sys/fs/cgroup/tenant/worker/cpu.max'] = 'max 100000';
   assert.equal(resolveSessionLaunchConcurrency(options), 32);
+});
+
+test('CPU quota lookup terminates at v2 and v1 cgroup namespace roots', async () => {
+  const { readCgroupCpuQuota } = await import('../cgroup-cpu.js');
+  for (const [membership, quotas, expected] of [
+    ['0::/', { '/sys/fs/cgroup/cpu.max': '800000 100000' }, 8],
+    ['2:cpu,cpuacct:/', {
+      '/sys/fs/cgroup/cpu/cpu.cfs_quota_us': '400000',
+      '/sys/fs/cgroup/cpu/cpu.cfs_period_us': '100000',
+    }, 4],
+    ['2:cpu,cpuacct:/', { '/sys/fs/cgroup/cpu/cpu.cfs_quota_us': '-2' }, null],
+  ]) {
+    const attempted = [];
+    const readFile = file => {
+      attempted.push(file);
+      if (file === '/proc/self/cgroup') return membership;
+      if (!Object.hasOwn(quotas, file)) throw new Error('Missing fixture file');
+      return quotas[file];
+    };
+    assert.deepEqual(readCgroupCpuQuota({ readFile }), { found: true, limitCores: expected });
+    assert.ok(attempted.every(file => file === '/proc/self/cgroup' || file.startsWith('/sys/fs/cgroup/')));
+    assert.equal(new Set(attempted).size, attempted.length);
+  }
 });

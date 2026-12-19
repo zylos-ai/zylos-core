@@ -185,7 +185,8 @@ export function resolveSessionLaunchConcurrency(options = {}) {
   const configured = positiveInteger(config?.session_launch_concurrency);
   if (configured !== null) return configured;
   const { limitCores } = readCgroupCpuQuota(options);
-  return Math.max(1, Math.floor(limitCores ?? (options.availableParallelism ?? os.availableParallelism)()));
+  const available = (options.availableParallelism ?? os.availableParallelism)();
+  return Math.max(1, Math.floor(Math.min(limitCores ?? available, available)));
 }
 
 /** Environment overrides the single persisted fixed-capacity setting. */

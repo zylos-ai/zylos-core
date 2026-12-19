@@ -161,7 +161,7 @@ export function createActivationManager(context) {
         if (live.present) return;
       }
       runId ??= uuid();
-      const activation = { group, runId, launchConfig, message: candidate ?? null,
+      const activation = { group, runId, launchConfig, createdAt: now(), message: candidate ?? null,
         resident, slotPrior: slot?.prior, slotTaken: slot?.taken === true, launchStarted: false, launchSettled: false, launchError: null };
       state.activations.set(group, activation);
       slot = null; // The activation now owns release/convergence.
@@ -236,7 +236,7 @@ export function createActivationManager(context) {
       // A configured start can commit after the first read but before slot acquisition.
       // After taking the slot, that path can no longer replace these overrides.
       if (!sameLaunchConfig(launchConfig, deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode }))) return;
-      activation = { group, runId, launchConfig, message: null,
+      activation = { group, runId, launchConfig, createdAt: now(), message: null,
         resident: false, continuation: true, slotTaken: true, slotPrior: slot.prior, launchStarted: false, launchSettled: false, launchError: null };
       state.activations.set(group, activation);
       slot = null; // The activation now owns release/convergence.
@@ -372,7 +372,6 @@ export function createActivationManager(context) {
         return;
       }
       if (!activation.launchError && now() < readyDeadline(activation)) return;
-      context.releaseLaunch(group);
       recordFailureTiming(activation);
       await deps.session.stop({
         tmuxName: context.tmuxName(group), expectedRunId: activation.runId,
@@ -386,6 +385,7 @@ export function createActivationManager(context) {
       deps.alert?.('stop_unconfirmed', { sessionGroup: group, runId: activation.runId });
       return;
     }
+    context.releaseLaunch(group);
     releaseSlot(activation);
     const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
       : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };

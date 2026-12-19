@@ -29,6 +29,7 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
   f.put('running');
   f.add('a');
   const waiting = f.add('b');
+  const last = f.add('c');
   const delivered = f.add('running');
   await f.rounds(3);
   assert.deepEqual(launchedGroups(f), ['a']);
@@ -56,6 +57,7 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
   await f.rounds(2);
   assert.deepEqual(launchedGroups(f), ['a', 'origin', 'b']);
   assert.equal(f.router.state.activations.get('b').startedAt, beganAt);
+  assert.equal(f.row(last.id).status, 'pending');
   assert.ok(!f.calls.some(([kind]) => kind === 'stop'));
 });
 
@@ -114,3 +116,65 @@ test('a real pool shortage still enters the capacity notice path when the launch
   assert.deepEqual(launchedGroups(f), ['a']);
   assert.ok(f.events.some(event => event.session_group === 'b' && event.event === 'wait_capacity'));
 });
+
+for (const exit of ['READY', 'launch failure']) {
+  test(`a continuation occupies a launch position until ${exit}`, async t => {
+    const fail = deferred();
+    const f = await setup(t, async (fixture, input) => {
+      if (input.sessionGroup === 'a' && exit === 'launch failure') {
+        await fail.promise;
+        throw new Error('continuation launch failed');
+      }
+      return startUnready(fixture, input);
+    });
+    try {
+      const previous = f.add('a');
+      f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
+      f.db.recordRunEnd('a', { runId: 'old-a', reason: 'unexpected' });
+      await f.rounds(2);
+      f.advance(5000);
+      for (let i = 0; i < 4 && !launches(f).length; i++) { f.router.tick(); await flush(); }
+      assert.deepEqual(launchedGroups(f), ['a']);
+      const waiting = f.add('b');
+      for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
+      assert.deepEqual(launchedGroups(f), ['a']);
+      assert.equal(f.row(waiting.id).status, 'pending');
+      if (exit === 'READY') f.put('a', { runId: launches(f)[0].runId });
+      else fail.resolve();
+      await f.rounds(3);
+      assert.deepEqual(launchedGroups(f), ['a', 'b']);
+    } finally {
+      fail.resolve();
+    }
+  });
+}
+
+for (const cleanup of ['confirmed', 'unconfirmed']) {
+  test(`a timed-out launch releases its position after cleanup is ${cleanup}`, async t => {
+    const stopped = deferred();
+    let stopping = false;
+    const f = await setup(t, startUnready);
+    const stop = f.deps.session.stop;
+    f.deps.session.stop = async input => {
+      stopping = true;
+      await stopped.promise;
+      if (cleanup === 'unconfirmed') throw new Error('stop not confirmed');
+      await stop(input);
+    };
+    try {
+      f.add('a');
+      f.add('b');
+      await f.rounds(3);
+      assert.deepEqual(launchedGroups(f), ['a']);
+      f.advance(1000);
+      for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
+      assert.ok(stopping);
+      assert.deepEqual(launchedGroups(f), ['a']);
+      stopped.resolve();
+      await f.rounds(3);
+      assert.deepEqual(launchedGroups(f), ['a', 'b']);
+    } finally {
+      stopped.resolve();
+    }
+  });
+}
