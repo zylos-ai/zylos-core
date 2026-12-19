@@ -176,6 +176,8 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
       const { ok, data } = await request('POST', `/api/device-pairing/requests/${current.userCode}/${action}`,
         action === 'approve' ? { permissions } : {});
       if (!ok) { say(errorKey(data, 'wb.settings.pair.error.decide'), 'error'); return; }
+      // A 200 that is not the server's own confirmation (a login page, another service) proves nothing was saved.
+      if (data?.ok !== true) { say('wb.settings.pair.error.unknown', 'error'); return; }
       const name = current.deviceName;
       clearReview();
       input.value = '';
