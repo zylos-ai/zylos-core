@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { DEFAULT_GATEWAY_RPC_LIMIT } from '../sandbox/limits.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { assertStagedSourceHash, hashComponentSourceTree, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../sandbox/staging.js';
@@ -15,7 +16,7 @@ function fixture(t) {
   return root;
 }
 
-function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false } = {}) {
+function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false, json = true } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
@@ -65,7 +66,7 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false 
   `;
   const env = { ...process.env, ZYLOS_DIR: zylos, HOME: home };
   const run = (...extra) => spawnSync(process.execPath,
-    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, ...(host ? [] : ['--sandbox']), '--json', ...extra],
+    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, ...(host ? [] : ['--sandbox']), ...(json ? ['--json'] : []), ...extra],
     { env, encoding: 'utf8', timeout: 10000 });
   return {
     run, zylos, home,
@@ -197,6 +198,10 @@ test('host preview distinguishes default, selectable and unenforced permissions'
     runComponentAdd(t, permissionDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, { host: true });
   const preview = output(run('--check'));
   assert.equal(preview.mode, 'host');
+  assert.match(preview.reply, /Warning: Third-party component/);
+  assert.match(preview.reply, /dashboard:groups\.counts \(enabled by default\)/);
+  assert.match(preview.reply, /domain:\* \(all public domains, unrestricted on Host\)/);
+  assert.match(preview.reply, /--approve/);
   assert.deepEqual(preview.items, [
     { id: 'env:TEST_KEY', kind: 'env', value: 'TEST_KEY', sensitive: false, enforced: false },
     { id: 'domain:a.com', kind: 'domain', value: 'a.com', sensitive: false, enforced: false },
@@ -224,6 +229,9 @@ for (const mode of ['approve', 'decline', 'yes', 'legacy JSON']) {
     if (mode === 'approve' || mode === 'decline') {
       const decline = mode === 'decline' ? ['--decline', 'dashboard:groups.read@preview-test'] : [];
       const preview = output(run('--check', ...decline));
+      const scoped = preview.dashboardApi.find(item => item.action === 'groups.read');
+      assert.deepEqual(scoped.scope, { channel: 'preview-test' });
+      assert.equal(scoped.selected, mode === 'approve');
       previews++;
       args = ['--approve', preview.approvalDigest, ...decline];
     }
@@ -246,6 +254,45 @@ for (const mode of ['approve', 'decline', 'yes', 'legacy JSON']) {
     if (previews) assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
   });
 }
+
+for (const [mode, host, decline] of [
+  ['Host with default grants', true, ['--decline', 'dashboard:groups.read@preview-test']],
+  ['Host with a sensitive grant', true, []],
+  ['sandbox', false, []],
+]) {
+  test(`staged reinstall replaces the retained uninstall profile in ${mode} mode`, t => {
+    const { run, zylos } = runComponentAdd(t, permissionDeclaration, undefined, { host });
+    const file = path.join(zylos, profilePath);
+    for (const directory of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
+      fs.mkdirSync(path.join(zylos, directory), { mode: 0o700 });
+    }
+    const leftover = { ...defaultProfile('preview-test'), enabled: true, autoUpgrade: true };
+    fs.writeFileSync(file, JSON.stringify(leftover), { mode: 0o600 });
+    const preview = output(run('--check', ...decline));
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), leftover);
+    assert.equal(output(run('--approve', preview.approvalDigest, ...decline)).success, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), preview.profile);
+    assert.equal(preview.profile.enabled, !host);
+    assert.equal(preview.profile.autoUpgrade, false);
+    if (host) {
+      const grants = output(run('--inspect-host-grants')).dashboardApi;
+      assert.deepEqual(grants, decline.length
+        ? defaultHostGrants : [defaultHostGrants[0], sensitiveHostGrant, defaultHostGrants[1]]);
+    }
+  });
+}
+
+test('host add without flags installs directly when stdin is not a TTY', t => {
+  const { run, zylos, acquisitions } =
+    runComponentAdd(t, permissionDeclaration, undefined, { host: true, json: false });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const components = JSON.parse(fs.readFileSync(path.join(zylos, '.zylos/components.json'), 'utf8'));
+  assert.equal(components['preview-test'].type, 'declarative');
+  assert.equal(fs.existsSync(path.join(zylos, installedSkill, 'SKILL.md')), true);
+  assert.equal(fs.existsSync(path.join(zylos, profilePath)), false);
+  assert.equal(acquisitions(), 1);
+});
 
 test('component list shows sandbox selection and handles unreadable profiles', t => {
   const root = fixture(t);

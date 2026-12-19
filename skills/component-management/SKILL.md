@@ -130,7 +130,7 @@ When present, collect `config.required` values and pipe them as stdin JSON to th
 
 ## C4 Mode (IM Channels)
 
-When user sends requests via C4 comm-bridge (Telegram, Lark, etc.), use streamlined flows with two-step confirmation. Replies must be plain text (no markdown).
+When a user sends a request via C4 comm-bridge, preview the change and wait for confirmation. Use an install approval card when the channel supports it. Use plain text on channels without cards.
 
 ### Detecting C4 Mode
 
@@ -147,7 +147,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 
 ### C4 Command Mapping
 
-**CRITICAL: "add \<name\>" and "upgrade \<name\>" MUST ONLY run --check. NEVER execute install/upgrade without the word "confirm" in the user's message.**
+**An initial add or upgrade request runs only the preview. Install after the user confirms the mode and permission choices. For upgrades, wait for the user's explicit confirm command.**
 
 `--check` is for preview and analysis only. `upgrade <name> confirm` and `upgrade zylos confirm` always download a fresh package. Do not pass `--temp-dir`; the CLI rejects it.
 
@@ -164,8 +164,8 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 | auto-upgrade \<name\> on | Explain the risk and ask the owner to confirm |
 | auto-upgrade \<name\> on confirm | `zylos sandbox auto-upgrade <name> on` after the owner confirms the explained change |
 | auto-upgrade \<name\> off | `zylos sandbox auto-upgrade <name> off` at the owner's request |
-| add \<name\> | `zylos add <name> --check --json` **(CHECK ONLY)** |
-| add \<name\> confirm | `zylos add <name> --json` |
+| add \<name\> | Run `zylos add <name> --check --json` and preview `--sandbox` when eligible. Present the installation mode and permissions for approval. |
+| Install approval by card or explicit text confirmation | `zylos add <name> [--sandbox] --json --approve <approvalDigest> [--decline <id> …]`. If the user unchecks any items, first preview again with the same mode and `--decline` arguments and use the new digest. |
 | upgrade zylos | `zylos upgrade --self --check --json` **(CHECK ONLY)** |
 | upgrade zylos confirm | `zylos upgrade --self --yes --json` |
 | upgrade zylos beta | `zylos upgrade --self --check --beta --json` **(CHECK ONLY)** |
@@ -176,10 +176,10 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 
 ### C4 Output Formatting
 
-- Plain text only, no markdown
+- Use plain text for channels without cards.
 - For `info --json`: format as `<name> v<version>\nType: <type>\nRepo: <repo>\nService: <name> (<status>)`
-- For `add --check --json`: format as `<name> (v<version>)\n<description>\nType: <type>\nRepo: <repo>`, ask user to confirm
-- For `add --json` (install result): format as `<name> installed (v<version>)`, mention required config if any
+- For add previews, use the approval content in [Install Workflow](references/install.md). On a plain-text channel, show the same content with numbered choices. Ask the user to reply `add <name> confirm` to accept the presented mode and all choices as listed, or to confirm the mode and name the items to uncheck.
+- For an approved install result: format as `<name> installed (v<version>)`, mention required config if any
 - For `check --json`: format as `<name>: <current> -> <latest>`, actively analyze changes
 - For upgrade result: format as `<name> upgraded: <from> -> <to>`, include change summary
 - For errors: when JSON has both `error` and `message` fields, display `message` (human-readable)
@@ -188,7 +188,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 
 | Aspect | Claude Session | C4 |
 |--------|---------------|-----|
-| Confirmation | Ask in a reply and wait for the user's next message (never a blocking dialog) | Two-step: preview + "confirm" command |
-| Output format | Rich (emoji, formatting) | Plain text only |
+| Confirmation | Ask in a reply and wait for the user's next message (never a blocking dialog) | Preview followed by card or explicit text confirmation |
+| Output format | Rich (emoji, formatting) | Install card where supported, plain text elsewhere |
 | Config collection | Ask in a reply; user provides values in follow-up messages (never blocking prompts) | User provides via follow-up messages |
 | Upgrade eval | Claude evaluation runs | Skipped (--skip-eval) |

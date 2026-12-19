@@ -26,7 +26,7 @@ import path from 'node:path';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
-import { dashboardApiAction } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { dashboardApiAction, grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { addedPermissions, applyPermissions } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
 import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
@@ -281,7 +281,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
   // 3. Gather component info from registry
   const regInfo = await loadTargetRegistryInfo(resolved);
 
-  const interactiveHost = !skipConfirm && !jsonOutput;
+  const interactiveHost = !skipConfirm && !jsonOutput && process.stdin.isTTY;
   if (resolved.source && (sandbox || checkOnly || approval || declines.length || interactiveHost)) {
     return addStagedComponent(resolved, {
       branch, jsonOutput, checkOnly, skipConfirm, sandbox, approval, declines, regInfo, fileFlagError, syncRuntimeHooks,
@@ -305,17 +305,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
         deliveredVia: resolved.deliveredVia || null,
         isThirdParty: resolved.isThirdParty || false,
       };
-      let reply = `${resolved.name}`;
-      if (branch) reply += ` (branch: ${branch})`;
-      else if (resolved.version) reply += ` (v${resolved.version})`;
-      if (regInfo.description) reply += `\n${regInfo.description}`;
-      reply += `\nType: ${regInfo.type || 'unknown'}`;
-      reply += `\n${resolved.sourceReplyLabel}: ${resolved.sourceLabel}`;
-      if (resolved.deliveredVia) {
-        reply += `\nFile: ${resolved.deliveredVia.path}`;
-        reply += `\nChecksum: ${resolved.deliveredVia.verified ? 'sha256 verified' : 'NOT VERIFIED (--trust-file)'}`;
-      }
-      if (resolved.isThirdParty) reply += '\nWarning: Third-party component';
+      let reply = componentPreviewReply(resolved, output);
       if (fetchFailed) {
         output.error = resolved.fetchErrorCode || 'fetch_failed';
         output.message = resolved.fetchError;
@@ -497,13 +487,41 @@ async function installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOut
   }
 }
 
+function componentPreviewReply(resolved, { branch, version, description, type }) {
+  const lines = [resolved.name + (branch ? ` (branch: ${branch})` : version ? ` (v${version})` : '')];
+  if (description) lines.push(description);
+  lines.push(`Type: ${type || 'unknown'}`, `${resolved.sourceReplyLabel}: ${resolved.sourceLabel}`);
+  if (resolved.deliveredVia) {
+    const { path, verified } = resolved.deliveredVia;
+    lines.push(`File: ${path}`, `Checksum: ${verified ? 'sha256 verified' : 'NOT VERIFIED (--trust-file)'}`);
+  }
+  if (resolved.isThirdParty) lines.push('Warning: Third-party component');
+  return lines.join('\n');
+}
+
+function installPermissionSummary(items, declines, sandbox) {
+  const lines = [`Installation mode: ${sandbox ? 'Sandbox' : 'Host'}`];
+  if (!items.length) return [...lines, 'No additional permissions requested.'].join('\n');
+  lines.push('Requested permissions:');
+  for (const item of items) {
+    const details = [];
+    if (item.wildcard) details.push('all public domains');
+    if (item.sensitive) details.push('sensitive');
+    if (item.hostDefault) details.push('enabled by default');
+    else if (item.enforced === false) details.push('unrestricted on Host');
+    else details.push(declines.includes(item.id) ? 'declined' : 'selected');
+    lines.push(`- ${item.id} (${details.join(', ')})`);
+  }
+  return lines.join('\n');
+}
+
 async function addStagedComponent(resolved, {
   branch, jsonOutput, checkOnly, skipConfirm, sandbox, approval, declines, regInfo, fileFlagError, syncRuntimeHooks,
 }) {
   const name = resolved.name;
   const skillDir = path.join(SKILLS_DIR, name);
   const profileFile = componentProfilePath(ZYLOS_DIR, name);
-  let staged, failure, releaseGateway, hostPublished = false;
+  let staged, failure, releaseGateway, restoreProfile, hostPublished = false;
   try {
     staged = await prepareComponentStaging({
       root: ZYLOS_DIR, name, opId: randomUUID(), source: resolved.acquisition || resolved.source, host: !sandbox,
@@ -539,12 +557,13 @@ async function addStagedComponent(resolved, {
       throw Object.assign(new Error(`Permission item cannot be declined: ${invalid}`), { code: 'invalid_decline' });
     }
     const selected = selectable.filter(item => !declines.includes(item.id));
-    const { targetProfile } = applyPermissions(ZYLOS_DIR, name, preview.profile, selected);
+    const defaultInstallProfile = preview.profile;
+    const { targetProfile } = applyPermissions(ZYLOS_DIR, name, defaultInstallProfile, selected);
     preview.profile = targetProfile;
     preview.dashboardApi = preview.dashboardApi.map(item => ({
       ...item,
       selected: item.selected || items.some(permission => permission.kind === 'dashboard' &&
-        permission.value.action === item.action && (permission.hostDefault || selected.includes(permission))),
+        grantKey(permission.value) === grantKey(item) && (permission.hostDefault || selected.includes(permission))),
     }));
     const targetProfileHash = hashUpgradeProfile(targetProfile);
     const { artifactSha256, sourceTreeSha256 } = staged;
@@ -562,7 +581,8 @@ async function addStagedComponent(resolved, {
       };
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
-        success: true, approvalRequired: true, ...metadata, reply: message,
+        success: true, approvalRequired: true, ...metadata,
+        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
       }, null, 2));
       else console.log(JSON.stringify({ component: name, ...metadata }, null, 2));
       if (checkOnly || jsonOutput || skipConfirm || (sandbox && !process.stdin.isTTY)) {
@@ -588,20 +608,21 @@ async function addStagedComponent(resolved, {
       }
     };
     if (!sandbox) {
-      assertNotInstalled();
-      if (fs.lstatSync(profileFile, { throwIfNoEntry: false })) {
-        throw new Error('A component profile already exists');
-      }
-      fs.mkdirSync(path.dirname(skillDir), { recursive: true });
-      fs.renameSync(staged.directory, skillDir);
-      hostPublished = true;
-      fs.chmodSync(skillDir, staged.directoryMode);
+      withHostInstallAdmission(name, () => {
+        assertNotInstalled();
+        if ((approval && selected.length) || fs.lstatSync(profileFile, { throwIfNoEntry: false })) {
+          restoreProfile = replaceInstallProfile(name, profileFile, approval ? targetProfile : defaultInstallProfile);
+        }
+        fs.mkdirSync(path.dirname(skillDir), { recursive: true });
+        fs.renameSync(staged.directory, skillDir);
+        hostPublished = true;
+        fs.chmodSync(skillDir, staged.directoryMode);
+      });
       const acquired = staged.downloadResult;
       removeComponentStaging(ZYLOS_DIR, name, staged.staging);
       staged = undefined;
-      const hostProfile = approval && selected.length ? targetProfile : undefined;
       await installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired,
-        { syncRuntimeHooks, hostProfile });
+        { syncRuntimeHooks, stagedHost: true });
       return;
     }
 
@@ -613,7 +634,7 @@ async function addStagedComponent(resolved, {
     withComponentAdmission(ZYLOS_DIR, name, () => {
       assertNotInstalled();
       assertStagedSourceHash(staged.directory, sourceTreeSha256);
-      writeNewComponentProfile(profileFile, targetProfile);
+      restoreProfile = replaceInstallProfile(name, profileFile, targetProfile);
     });
 
     // Publish the profile to the gateway before making installed code visible.
@@ -635,13 +656,12 @@ async function addStagedComponent(resolved, {
         }
       });
     } catch (cause) {
-      const removed = withComponentAdmission(ZYLOS_DIR, name, () => {
+      const restored = withComponentAdmission(ZYLOS_DIR, name, () => {
         assertComponentAdmission(ZYLOS_DIR, name);
         if (!profileStillApproved() || Object.hasOwn(loadComponents(), name) || fs.existsSync(skillDir)) return false;
-        fs.unlinkSync(profileFile);
-        return true;
+        return restoreProfile();
       });
-      if (removed) await reloadSandboxGateway(ZYLOS_DIR, 'component:' + name);
+      if (restored) await reloadSandboxGateway(ZYLOS_DIR, 'component:' + name);
       throw cause;
     }
     removeComponentStaging(ZYLOS_DIR, name, staged.staging);
@@ -649,7 +669,13 @@ async function addStagedComponent(resolved, {
     staged = undefined;
     await installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired, { staged: true, syncRuntimeHooks });
   } catch (cause) {
-    if (hostPublished && !Object.hasOwn(loadComponents(), name)) cleanup(skillDir);
+    if (!sandbox && (hostPublished || restoreProfile)) {
+      withHostInstallAdmission(name, () => {
+        if (Object.hasOwn(loadComponents(), name)) return;
+        if (hostPublished) cleanup(skillDir);
+        restoreProfile?.();
+      });
+    }
     failure = cause;
   } finally {
     try {
@@ -665,14 +691,38 @@ async function addStagedComponent(resolved, {
   if (failure) fileFlagError(failure.code || (sandbox ? 'sandbox_install_failed' : 'host_install_failed'), failure.message, failure.details);
 }
 
-function writeNewComponentProfile(profileFile, profile) {
+// Match uninstall's admission handling on hosts without Linux flock.
+function withHostInstallAdmission(name, operation) {
+  if (process.platform === 'linux') return withComponentAdmission(ZYLOS_DIR, name, operation);
+  return operation();
+}
+
+function replaceInstallProfile(name, profileFile, profile) {
+  let previous;
+  try { previous = readComponentProfile(ZYLOS_DIR, name); }
+  catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'INVALID_SANDBOX_PROFILE') throw error;
+  }
+  const written = writeInstallProfile(profileFile, profile);
+  return () => {
+    const current = fs.lstatSync(profileFile, { throwIfNoEntry: false });
+    if (current?.ino !== written.ino || current.dev !== written.dev) return false;
+    if (previous) writeInstallProfile(profileFile, previous);
+    else fs.unlinkSync(profileFile);
+    return true;
+  };
+}
+
+function writeInstallProfile(profileFile, profile) {
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     ensurePrivateDirectory(path.join(ZYLOS_DIR, dir));
   }
   const temporary = profileFile + '.' + randomUUID() + '.tmp';
   try {
     fs.writeFileSync(temporary, JSON.stringify(profile, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    fs.linkSync(temporary, profileFile);
+    const written = fs.lstatSync(temporary);
+    fs.renameSync(temporary, profileFile);
+    return written;
   } finally {
     try { fs.unlinkSync(temporary); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -685,7 +735,7 @@ function writeNewComponentProfile(profileFile, profile) {
  * JSON mode: mechanical install only, outputs metadata for Claude.
  */
 async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired,
-  { staged = false, syncRuntimeHooks, hostProfile } = {}) {
+  { staged = false, syncRuntimeHooks, stagedHost = false } = {}) {
   if (!jsonOutput) console.log(`\n${heading('Installing (declarative)...')}`);
 
   const skill = parseSkillMd(skillDir);
@@ -726,6 +776,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
         });
         if (!jsonOutput) console.log(`  ${success('npm install complete.')}`);
       } catch (err) {
+        if (stagedHost) {
+          throw Object.assign(new Error(`npm install failed: ${err.message}`), { code: 'npm_install_failed' });
+        }
         if (jsonOutput) {
           console.log(JSON.stringify({
             action: 'add', component: resolved.name, success: false,
@@ -761,14 +814,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
   components[resolved.name] = componentEntry;
-  const hostProfileFile = hostProfile && componentProfilePath(ZYLOS_DIR, resolved.name);
-  if (hostProfileFile) writeNewComponentProfile(hostProfileFile, hostProfile);
-  try {
-    saveComponents(components);
-  } catch (error) {
-    if (hostProfileFile) fs.unlinkSync(hostProfileFile);
-    throw error;
-  }
+  saveComponents(components);
 
   // Step 4: Create bin symlinks
   const binResult = staged ? null : linkBins(skillDir, fm.bin);

@@ -16,7 +16,7 @@ zylos add <component> --check --json
 
 If the manifest declares sandbox confinement without system packages, also preview the sandbox install with `--sandbox`. Use the CLI's eligibility result to decide whether to offer the sandbox. Recommend the sandbox when available.
 
-Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
+Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Show a third-party warning when `isThirdParty` is true. When `deliveredVia` is present, show its file path and the checksum status (**Verified** or **NOT VERIFIED**). Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
 
 > After approval, the agent can also use these permissions through this component.
 
@@ -89,7 +89,7 @@ If the hook fails, investigate and fix the issue.
 
 ## C4 Mode
 
-Use the same preview, single approval card, and digest-based installation from Session Mode. After the user submits the card, use the selected mode and permission IDs to run Step 2.
+Use the same preview, single approval card, and digest-based installation from Session Mode on channels that support cards. On plain-text channels, present the same information with numbered permission choices and identify the mode being offered or recommended. The user can reply with `add <name> confirm` to accept the mode and choices as presented, or explicitly confirm the mode and name the items to uncheck. Use the approved mode and permission IDs to run Step 2.
 
 ### Post-Install Actions
 
