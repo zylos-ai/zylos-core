@@ -42,7 +42,12 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     });
   }
 
-  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes };
+  async function proxyWarning() {
+    const { sandboxProxyWarning } = await import(pathToFileURL(module('upstream-proxy.js')).href);
+    return sandboxProxyWarning(zylosDir);
+  }
+
+  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes, proxyWarning };
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {

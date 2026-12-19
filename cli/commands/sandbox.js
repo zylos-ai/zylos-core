@@ -1,6 +1,7 @@
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { ZYLOS_DIR } from '../lib/config.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
+import { sandboxProxyWarning } from '../lib/sandbox/upstream-proxy.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, readNetworkErrors, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import path from 'node:path';
@@ -63,6 +64,10 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       } else result = { status: 200, ok: true };
     } else if (args.length === 2 && component.test(name) && action === 'profile') result = await loadPolicy(root, name);
     else if (args.length === 2 && component.test(name) && ['enable', 'disable'].includes(action)) {
+      if (action === 'enable') {
+        const warning = await sandboxProxyWarning(root).catch(() => null);
+        if (warning) console.warn(warning);
+      }
       result = await updateSandboxProfile(root, name, { enabled: action === 'enable' });
     } else if (args.length === 3 && component.test(name) && action === 'auto-upgrade' && ['on', 'off'].includes(value)) {
       result = await updateSandboxProfile(root, name, { autoUpgrade: value === 'on' });
