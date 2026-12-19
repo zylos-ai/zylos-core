@@ -1109,7 +1109,7 @@ Settings or through the API key management routes.
 |---|---|---|
 | `POST /api/device-pairing` | Public. JSON `{clientName,deviceName,permissions}`. Each name is nonblank text, 1–64 characters. `permissions` is a nonempty array of known custom permission names. Example `{"clientName":"G2","deviceName":"Living-room G2","permissions":["conversations.read","conversations.send"]}`. Returns 201 `{ok:true,pairingSecret,userCode,verificationPath,expiresAt,interval:5}`. | 400 `invalid_parameter` with `error.param`, 401 `unauthorized` without a configured password, 403 `remote_chat_disabled` while the remote switch is off, 429 `pairing_limit` when the request table is full. |
 | `POST /api/device-pairing/claim` | Public. JSON `{pairingSecret}`. Returns `{ok:true,apiKey,key}` on the first successful claim. The `key` metadata matches `POST /api/keys`. Its `device-<slug>-<4 hex digits>` name follows the existing API key naming rules and its scope contains exactly the approved permissions. | 409 `pairing_pending`, 403 `pairing_denied`, 404 `pairing_not_found` for an unknown secret, an expired request or a previous successful claim, 500 `failed_to_save_key` if the key could not be saved. |
-| `GET /api/device-pairing/requests/:userCode` | Local owner and same origin. Returns `{userCode,clientName,deviceName,permissions,status,createdAt,expiresAt,remoteChatAllowed}`. `permissions` lists the requested permissions, `status` is `pending`, `approved` or `denied`, and both timestamps are ISO 8601. Example `GET /api/device-pairing/requests/BCDF-GHJK`. | 404 `pairing_not_found` for an unknown or expired request. |
+| `GET /api/device-pairing/requests/:userCode` | Local owner and same origin. Returns `{userCode,clientName,deviceName,permissions,status,createdAt,expiresAt,remoteChatAllowed}`. `permissions` lists the requested permissions, `status` is `pending`, `approved` or `denied`, and both timestamps are ISO 8601, and `remoteChatAllowed` is a boolean. Example `GET /api/device-pairing/requests/BCDF-GHJK`. | 404 `pairing_not_found` for an unknown or expired request. |
 | `POST /api/device-pairing/requests/:userCode/approve` | Local owner and same origin. JSON `{permissions}` with a nonempty subset of the requested permissions. Returns `{ok:true}`. | 400 `invalid_parameter` with `error.param:"permissions"`, 404 `pairing_not_found`, 409 `pairing_not_pending`. |
 | `POST /api/device-pairing/requests/:userCode/deny` | Local owner and same origin. Send `{}`. Returns `{ok:true}`. | 404 `pairing_not_found`, 409 `pairing_not_pending`. |
 
@@ -1140,8 +1140,10 @@ session token on authenticated API calls and read the chat stream with
 
 Those methods and paths receive `Access-Control-Allow-Origin: *` and
 `Access-Control-Allow-Headers: Authorization, Content-Type, X-Zylos-Locale`.
-Matching OPTIONS preflights return 204 before sign-in and list the methods
-available at that path. Credentialed CORS is disabled. The local pairing
+Matching OPTIONS preflights return 204 before sign-in. They list `POST` for
+the pairing and token routes, `GET` for the chat stream, and `GET` plus the
+write method the path accepts (`POST` for send, `PUT` for read) for
+conversation paths. Credentialed CORS is disabled. The local pairing
 review routes use the same-origin session described above.
 
 ## Conversations
