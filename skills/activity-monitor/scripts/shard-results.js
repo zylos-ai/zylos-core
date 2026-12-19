@@ -6,13 +6,21 @@ import {
   DEFAULT_POLL_INTERVAL_MS, defaultFreshAfterMs, ensureOwnedFlagDirectory, ensureSessionFlagDirectory,
 } from './shard-sequencer.js';
 
+function unlinkIfPresent(file) {
+  try {
+    fs.unlinkSync(file);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 function atomicWrite(file, content) {
   const temp = `${file}.${randomUUID()}.tmp`;
   fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
   try {
     fs.renameSync(temp, file);
   } finally {
-    fs.rmSync(temp, { force: true });
+    unlinkIfPresent(temp);
   }
 }
 
@@ -48,9 +56,9 @@ export async function consumeShardResult({ directory, source, name, cutoff }) {
     }
   } finally {
     if (fs.existsSync(request) && fs.readFileSync(request, 'utf8') === `${process.pid}:${receipt}`) {
-      fs.rmSync(request, { force: true });
+      unlinkIfPresent(request);
     }
-    fs.rmSync(result, { force: true });
+    unlinkIfPresent(result);
   }
 }
 

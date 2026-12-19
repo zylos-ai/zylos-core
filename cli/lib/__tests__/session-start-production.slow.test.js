@@ -193,7 +193,7 @@ for (const [runtime, getHooks] of [
 }
 
 
-describe('SessionStart production review regressions', () => {
+describe('SessionStart producer fallback and cleanup', () => {
   it('repairs an owned group-writable flag root and keeps using the producer', { timeout: 12_000 }, async t => {
     const { chain, root, run } = fixture(t, claudeHooks);
     const flags = flagRoot({ tmpdir: root });
@@ -257,7 +257,7 @@ describe('SessionStart production review regressions', () => {
 });
 
 
-describe('SessionStart DGX regressions', () => {
+describe('SessionStart slot ordering under slow hook loading', () => {
   it('retains all ten slots in order after six seconds of hook loading', { timeout: 20_000 }, async t => {
     const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const { results, ready, start } = await run({ loadMs: 6000 });
