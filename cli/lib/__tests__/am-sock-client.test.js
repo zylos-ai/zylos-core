@@ -40,6 +40,8 @@ test('validates all five reply branches and mandatory relationships', () => {
     ['start_group', { ok: true, result: 'accepted' }, true],
     ['start_group', { ok: true, result: 'no_capacity' }, true],
     ['start_group', { ok: true, result: 'already_running', runId: 'r1' }, true],
+    ['start_group', { ok: true, result: 'already_running', runId: 'r1', evictExempt: false, ttlExempt: true }, true],
+    ['start_group', { ok: true, result: 'already_running', runId: 'r1', ttlExempt: 'true' }, false],
     ['start_group', { ok: true, result: 'already_running' }, false],
     ['start_group', { ok: true, result: 'accepted', runId: 'r1' }, false],
     ['start_group', { ok: false, result: 'rejected', reason: 'fence_conflict' }, true],

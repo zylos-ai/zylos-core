@@ -516,9 +516,10 @@ export class SupervisorLifecycle {
           return reject('start_config_conflict');
         }
       }
-      const exemption = request.evictExempt === true
-        ? { evictExempt: (await this.d.db.markSlotEvictExempt(group, { runId: scene.runId })).marked }
-        : {};
+      const exemption = {
+        ...(request.evictExempt === true ? { evictExempt: (await this.d.db.markSlotEvictExempt(group, { runId: scene.runId })).marked } : {}),
+        ...(request.ttlExempt === true ? { ttlExempt: (await this.d.db.markSlotTtlExempt(group, { runId: scene.runId })).marked } : {}),
+      };
       return { ok: true, result: 'already_running', runId: scene.runId, ...exemption };
     }
     if (context.configuration.capacityUnavailable === true) return reject('capacity_unavailable');
@@ -530,7 +531,7 @@ export class SupervisorLifecycle {
       await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'no_capacity' });
       return { ok: true, result: 'no_capacity' };
     }
-    try { await this.d.db.markGroupStart(group, { requestId: request.requestId, config, evictExempt: request.evictExempt }); }
+    try { await this.d.db.markGroupStart(group, { requestId: request.requestId, config, evictExempt: request.evictExempt, ttlExempt: request.ttlExempt }); }
     catch (cause) {
       if (START_CONFIG_REJECTIONS.has(cause.code)) return reject(cause.code);
       throw cause;
@@ -626,6 +627,9 @@ export class SupervisorLifecycle {
       return;
     }
     if (now - last < ttl) return;
+    // A group started with --ttl-exempt keeps its slot through idle TTL for as long as the mark is on its
+    // occupancy row. Only this automatic reclaim is skipped: eviction, memory pressure and release still apply.
+    if (await this.ttlExempt(scene)) { this.ttlPreparation.delete(group); return; }
     if (preparation) {
       if (!await this.preparationControlsSettled(preparation)) return;
       if (this.activeSubagents(scene, context) || !this.idle(scene)) return;
@@ -637,6 +641,12 @@ export class SupervisorLifecycle {
     if (oldUnique(scene, context)) { await this.beginReclaim(scene, 'ttl', context); return; }
     const control = await this.enqueueReclaimCheck(scene, context);
     if (control) this.ttlPreparation.set(group, { controlIds: [control.id], runId: scene.runId, at: control.at });
+  }
+
+  async ttlExempt(scene) {
+    if (scene.sessionGroup === 'origin') return false;
+    return (await this.d.db.listSlotOccupancy()).some(row => row.sessionGroup === scene.sessionGroup
+      && row.runId === scene.runId && row.state === 'running' && row.ttlExempt === true);
   }
 
   async checkEviction(scenes, context) {

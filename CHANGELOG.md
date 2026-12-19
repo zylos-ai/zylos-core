@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Idle TTL exemption for a started group.** `zylos group start --group <group> --ttl-exempt`
+  keeps the group's run from being reclaimed by idle TTL, for example to keep one call-handling
+  session warm. Memory-pressure reclaim, voluntary release and group deletion still apply, and the
+  mark follows the run's slot: a restart that relaunches into the held slot keeps it, and a release,
+  reclaim, deletion or expired held slot drops it (run the start command again to re-apply it). It is
+  independent of `--evict-exempt`.
+  `zylos group ttl-exempt clear --group <group>` removes the mark while the session keeps running.
+  The C4 schema moves to version 9 (adds `ttl_exempt` to `slot_occupancy` and `run_endings`).
+
 ### Fixed
 
 - **Dashboard unread messages (#2123).** The Mine badges, unread divider and browser title count now reflect replies to each conversation's own Dashboard address, including Origin in either session mode.

@@ -500,6 +500,8 @@ export const adoptSlot = (...args) => store.adoptSlot(...args);
 export const listSlotOccupancy = (...args) => store.listSlotOccupancy(...args);
 export const markSlotEvictExempt = (...args) => store.markSlotEvictExempt(...args);
 export const clearSlotEvictExempt = (...args) => store.clearSlotEvictExempt(...args);
+export const markSlotTtlExempt = (...args) => store.markSlotTtlExempt(...args);
+export const clearSlotTtlExempt = (...args) => store.clearSlotTtlExempt(...args);
 export const pruneSlots = (...args) => store.pruneSlots(...args);
 export const recordRunEnd = (...args) => store.recordRunEnd(...args);
 export const listRunEndings = (...args) => store.listRunEndings(...args);
