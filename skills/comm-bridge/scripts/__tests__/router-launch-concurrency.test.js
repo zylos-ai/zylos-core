@@ -147,17 +147,10 @@ test('a later continuation cannot take the last launch position ahead of the que
   }
 });
 
-for (const exit of ['READY', 'launch failure', 'READY timeout']) {
+for (const exit of ['READY', 'READY timeout']) {
   test(`the next pending group starts when the first exits with ${exit}`, async t => {
-    const firstLaunch = deferred();
     const delivery = deferred();
-    const f = await setup(t, async (fixture, input) => {
-      if (input.sessionGroup === 'a' && exit === 'launch failure') {
-        await firstLaunch.promise;
-        throw Object.assign(new Error('launch failed'), { launchTiming: { launch_ms: 1 } });
-      }
-      return startUnready(fixture, input);
-    });
+    const f = await setup(t, startUnready);
     const deliver = f.deps.deliverConversation;
     f.deps.deliverConversation = async (row, live) => {
       if (live.sessionId === 'session-a' && exit === 'READY') await delivery.promise;
@@ -166,12 +159,7 @@ for (const exit of ['READY', 'launch failure', 'READY timeout']) {
     try {
       f.add('a');
       f.add('b');
-      if (exit === 'launch failure') {
-        // A deferred launch remains in the first lane while the second is observed.
-        for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
-      } else {
-        await f.rounds(3);
-      }
+      await f.rounds(3);
       assert.deepEqual(launchedGroups(f), ['a']);
       const [first] = launches(f);
       if (exit === 'READY') {
@@ -179,8 +167,7 @@ for (const exit of ['READY', 'launch failure', 'READY timeout']) {
         f.router.wake('a');
         for (let i = 0; i < 3; i++) await flush();
       } else {
-        if (exit === 'launch failure') firstLaunch.resolve();
-        else f.advance(1000);
+        f.advance(1000);
         await f.rounds(3);
       }
       assert.deepEqual(launchedGroups(f), ['a', 'b']);
@@ -188,7 +175,6 @@ for (const exit of ['READY', 'launch failure', 'READY timeout']) {
         assert.ok(f.events.some(event => event.event === 'session_launch_failed' && event.cause === 'ready_timeout'));
       }
     } finally {
-      firstLaunch.resolve();
       delivery.resolve();
     }
   });
@@ -311,33 +297,19 @@ test('a real pool shortage still enters the capacity notice path when the launch
   assert.ok(f.events.some(event => event.session_group === 'b' && event.event === 'wait_capacity'));
 });
 
-for (const exit of ['READY', 'launch failure']) {
-  test(`a continuation occupies a launch position until ${exit}`, async t => {
-    const fail = deferred();
-    const f = await setup(t, async (fixture, input) => {
-      if (input.sessionGroup === 'a' && exit === 'launch failure') {
-        await fail.promise;
-        throw new Error('continuation launch failed');
-      }
-      return startUnready(fixture, input);
-    });
-    try {
-      await queueFirstLaunch(f, 'continuation');
-      for (let i = 0; i < 4 && !launches(f).length; i++) { f.router.tick(); await flush(); }
-      assert.deepEqual(launchedGroups(f), ['a']);
-      const waiting = f.add('b');
-      for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
-      assert.deepEqual(launchedGroups(f), ['a']);
-      assert.equal(f.row(waiting.id).status, 'pending');
-      if (exit === 'READY') f.put('a', { runId: launches(f)[0].runId });
-      else fail.resolve();
-      await f.rounds(3);
-      assert.deepEqual(launchedGroups(f), ['a', 'b']);
-    } finally {
-      fail.resolve();
-    }
-  });
-}
+test('a continuation occupies a launch position until READY', async t => {
+  const f = await setup(t, startUnready);
+  await queueFirstLaunch(f, 'continuation');
+  for (let i = 0; i < 4 && !launches(f).length; i++) { f.router.tick(); await flush(); }
+  assert.deepEqual(launchedGroups(f), ['a']);
+  const waiting = f.add('b');
+  for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
+  assert.deepEqual(launchedGroups(f), ['a']);
+  assert.equal(f.row(waiting.id).status, 'pending');
+  f.put('a', { runId: launches(f)[0].runId });
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a', 'b']);
+});
 
 for (const trigger of ['message', 'continuation']) {
   test(`a failed ${trigger} launch releases its position only after cleanup`, async t => {
