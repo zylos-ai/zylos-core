@@ -159,14 +159,21 @@ numbered section using the configured character and token limits, including any
 predecessor wait note. An over-budget body is written in full to the spill
 file.
 
-For a zero-based slot `k`, the predecessor wait ends at `k × T_LINK` and the
-result cutoff is `k × T_LINK + 5.5 s`, measured from the hook process start.
-The producer gives each emitter up to 5.5 seconds and caps that budget at the
-time left in the slot. A slow earlier emitter can use part of a later slot's
-window. At the cutoff the consumer emits a numbered `UNAVAILABLE` section
-if its result is missing. A completion flag is written on hook exit, after
-stdout. If the predecessor misses its wait deadline, the hook includes the
-wait note and continues with its result.
+For a zero-based slot `k`, the result cutoff is `k × T_LINK + 5.5 s` from
+the hook process start. The producer gives each emitter up to 5.5 seconds
+within that cutoff. A slow earlier emitter can use part of a later slot's
+window. At its cutoff a consumer emits a numbered `UNAVAILABLE` section if
+its result is missing. A consumer that has a result can wait for its
+predecessor to finish through the predecessor's slot cutoff plus a short
+polling allowance, within its own cutoff. If that wait expires, the header
+records it. When consumers are missing, the producer stops waiting for
+registration at its original predecessor deadline and emits its own slot.
+The hook writes its completion flag on exit, after flushing stdout.
+
+A content hook runs its own configured emitter when its payload lacks a
+session ID or the result directory cannot be opened. Opening a session's
+flag directory refreshes its age so an active session stays eligible for
+context injection during compact.
 
 The foreground hook runs separately. The startup-prompt hook waits up to
 `N × T_LINK` for the configured tail, then runs its startup step. Its backstop

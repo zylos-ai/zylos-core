@@ -80,8 +80,10 @@ commands kept in chain order. Core also uses per-session completion flags on
 both runtimes to coordinate the shard chain. A flag is written when that
 shard's hook process exits, after its stdout has been written.
 
-For content shard **k** (1-based position), the predecessor wait lasts up to
-`(k - 1) × T_LINK` and its result cutoff is `(k - 1) × T_LINK + 5.5 s`.
+For content shard **k** (1-based position), the result cutoff is
+`(k - 1) × T_LINK + 5.5 s`. A hook with a result can wait for its
+predecessor to finish through that predecessor's cutoff plus a short
+polling allowance, within its own cutoff.
 The final content hook produces the slots in sequence, giving each emitter
 the smaller of 5.5 seconds and the remaining time until its cutoff. An earlier
 slow emitter can leave less time for later slots. A consumer emits

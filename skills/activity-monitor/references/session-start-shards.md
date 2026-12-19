@@ -164,9 +164,9 @@ The final content hook computes the configured shards in sequence and
 publishes each result for its own consumer hook. Each emitter has up to 5.5
 seconds, capped by the original predecessor wait plus 5.5 seconds from
 process start. For example, the first component shard is at position 6 by
-default. Its predecessor wait lasts up to 5 seconds and its result cutoff is
-10.5 seconds. A consumer whose result misses that cutoff emits
-`UNAVAILABLE`.
+default. Its result cutoff is 10.5 seconds. It can wait within that cutoff
+for its predecessor to finish its own slot. A consumer whose result misses
+its cutoff emits `UNAVAILABLE`.
 Timing details are in
 [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
 

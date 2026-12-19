@@ -603,56 +603,72 @@ function parseSlotArg(argv, name) {
     throw new Error('Invalid generated SessionStart chain');
   }
   if (Object.values(SIDE_EFFECT_NAMES).includes(name)) return slot;
+  const budget = normalizeShardBudget(slot.budget);
   if (!validName.test(name) || !Number.isSafeInteger(slot.index) ||
-      slot.index < 0 || slot.index >= slot.total || !normalizeShardBudget(slot.budget) ||
+      slot.index < 0 || slot.index >= slot.total || !budget ||
       (slot.produce && (!Array.isArray(slot.produce) || slot.index !== slot.total - 1 ||
         slot.produce.length !== slot.total || slot.produce.at(-1) !== name ||
         slot.produce.some(entry => !validName.test(entry))))) {
     throw new Error('Invalid generated SessionStart slot');
   }
-  return slot;
+  return { ...slot, budget };
 }
 
-async function produceShards(names, payload, { directory, source, slotCutoff, emitBudgetMs, zylosDir }) {
+async function resolveEmitters(zylosDir) {
+  const { buildChain } = await import('./shard-registry.js');
+  const { chain, warnings } = buildChain({ zylosDir });
+  for (const warning of warnings) {
+    console.error(`[session-start-orchestrator] shard declaration warning: ${warning}`);
+  }
+  return new Map(chain.map(shard => [shard.name, shard]));
+}
+
+function emitConfiguredShard(emitters, name, payload, budget) {
+  const shard = emitters.get(name);
+  return shard ? emitShard(shard, payload, budget, { keepAlive: true })
+    : unavailable(name, 'failed', 'shard declaration is missing');
+}
+
+async function produceShards(names, payload, { directory, source, slotCutoff, retryUntil, emitBudgetMs, zylosDir }) {
   const pending = new Map();
+  let missingReaders = false;
   const flush = () => {
     for (const [name, entry] of pending) {
       try {
-        if (publishShardResult({ directory, source, name, ...entry })) pending.delete(name);
+        if (Date.now() >= entry.cutoff) {
+          missingReaders = true;
+          pending.delete(name);
+        } else if (publishShardResult({ directory, source, name, ...entry })) {
+          pending.delete(name);
+        }
       } catch (error) {
         console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);
+        missingReaders = true;
         pending.delete(name);
       }
     }
   };
-  const timer = directory ? setInterval(flush, DEFAULT_POLL_INTERVAL_MS) : null;
-  timer?.unref();
+  const timer = setInterval(flush, DEFAULT_POLL_INTERVAL_MS);
+  timer.unref();
   try {
-    const { buildChain } = await import('./shard-registry.js');
-    const { chain, warnings } = buildChain({ zylosDir });
-    for (const warning of warnings) {
-      console.error(`[session-start-orchestrator] shard declaration warning: ${warning}`);
-    }
-    const emitters = new Map(chain.map(shard => [shard.name, shard]));
+    const emitters = await resolveEmitters(zylosDir);
     for (const [index, name] of names.entries()) {
-      const shard = emitters.get(name);
       const cutoff = slotCutoff(index);
       const budget = Math.min(emitBudgetMs, cutoff - Date.now());
-      const result = shard ? await emitShard(shard, payload, budget, { keepAlive: true })
-        : unavailable(name, 'failed', 'shard declaration is missing');
+      const result = await emitConfiguredShard(emitters, name, payload, budget);
       if (index === names.length - 1) {
-        // Allow any still-starting readers to register before their own
-        // cutoff. Readers already holding output can exit independently.
+        // Give late consumers a chance to register without holding the tail
+        // past its original predecessor wait just for missing readers.
         while (pending.size > 0) {
           flush();
-          if (pending.size > 0) await sleep(DEFAULT_POLL_INTERVAL_MS);
+          const remaining = retryUntil - Date.now();
+          if (pending.size === 0 || remaining <= 0) break;
+          await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
         }
-        return result;
+        return { result, missingReaders: missingReaders || pending.size > 0 };
       }
-      if (directory) {
-        pending.set(name, { result, cutoff });
-        flush();
-      }
+      pending.set(name, { result, cutoff });
+      flush();
     }
   } finally {
     clearInterval(timer);
@@ -678,35 +694,44 @@ async function runGeneratedShard(name, slot, payload, {
 
   const { index, total, budget, predecessor } = slot;
   backstop?.extendTo(contentShardBackstopMs(index, { linkMs, emitBudgetMs }));
-  const slotCutoff = position => PROCESS_START_MS + ladderDeadlineMs(position, linkMs) + emitBudgetMs;
+  const ladderCutoff = position => PROCESS_START_MS + ladderDeadlineMs(position, linkMs);
+  const slotCutoff = position => ladderCutoff(position) + emitBudgetMs;
   let directory = null;
   try {
-    if (slot.produce) sweepStaleFlags(sequencerOptions);
     if (sessionId) directory = shardResultDirectory(sessionId, sequencerOptions);
+    if (slot.produce) sweepStaleFlags({ ...sequencerOptions, activeSessionId: sessionId });
   } catch (error) {
     console.error(`[session-start-orchestrator] shard results unavailable: ${error.message}`);
   }
-  const waiter = predecessor && sessionId ? waitForFlag(sessionId, predecessor, {
-    deadlineMs: Math.max(0, PROCESS_START_MS + ladderDeadlineMs(index, linkMs) - Date.now()),
-    ...sequencerOptions,
-  }) : null;
+
   let result;
-  if (slot.produce) {
-    const names = directory ? slot.produce : [name];
-    const cutoff = directory ? slotCutoff : () => slotCutoff(index);
-    try {
-      result = await produceShards(names, payload, { directory, source, slotCutoff: cutoff, emitBudgetMs, zylosDir });
-    } catch (error) {
-      result = unavailable(name, 'failed', error);
-    }
-  } else if (directory) {
-    try {
+  let missingReaders = false;
+  try {
+    if (!directory) {
+      const emitters = await resolveEmitters(zylosDir);
+      result = await emitConfiguredShard(emitters, name, payload, Math.min(emitBudgetMs, slotCutoff(index) - Date.now()));
+    } else if (slot.produce) {
+      ({ result, missingReaders } = await produceShards(slot.produce, payload, {
+        directory, source, slotCutoff, retryUntil: ladderCutoff(index), emitBudgetMs, zylosDir,
+      }));
+    } else {
       result = await consumeShardResult({ directory, source, name, cutoff: slotCutoff(index) });
-    } catch (error) {
-      console.error(`[session-start-orchestrator] cannot read "${name}": ${error.message}`);
     }
+  } catch (error) {
+    result = unavailable(name, 'failed', error);
   }
-  const wait = await waiter;
+
+  let wait = null;
+  if (directory && predecessor) {
+    const cutoff = missingReaders ? ladderCutoff(index) : Math.min(slotCutoff(index),
+      Math.max(ladderCutoff(index), slotCutoff(index - 1) + 2 * DEFAULT_POLL_INTERVAL_MS));
+    // Wait after reading the result so a predecessor still inside its slot
+    // has time to output and exit, even if the two results arrived together.
+    wait = await waitForFlag(sessionId, predecessor, {
+      deadlineMs: Math.max(0, cutoff - Date.now()),
+      ...sequencerOptions,
+    });
+  }
   await outputShard({
     shard: { name, chainIndex: index, budget }, total, source, sessionId, sequencerOptions, startMs, stdout,
     waitNote: wait && !wait.ok ? predecessorWaitNote(predecessor, wait.waitedMs) : '',
@@ -750,6 +775,11 @@ async function main() {
   const backstop = installProcessBackstop(Object.values(SIDE_EFFECT_NAMES).includes(shardName)
     ? {} : { startedAt: PROCESS_START_MS });
   await runGeneratedShard(shardName, slot, await readStdinPayload(), { backstop });
+  if (!Object.values(SIDE_EFFECT_NAMES).includes(shardName)) {
+    // stdout and the timing diagnostic are already written. A timed-out
+    // emitter may leave active handles, so finish and publish the exit flag.
+    process.exit(0);
+  }
 }
 
 if (isMainModule(import.meta.url)) {

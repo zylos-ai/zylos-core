@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { DEFAULT_POLL_INTERVAL_MS, defaultFreshAfterMs, flagRoot, sessionFlagDir } from './shard-sequencer.js';
+import {
+  DEFAULT_POLL_INTERVAL_MS, defaultFreshAfterMs, ensureOwnedFlagDirectory, ensureSessionFlagDirectory,
+} from './shard-sequencer.js';
 
 function atomicWrite(file, content) {
-  const temp = `${file}.${process.pid}.tmp`;
+  const temp = `${file}.${randomUUID()}.tmp`;
   fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
   try {
     fs.renameSync(temp, file);
@@ -15,21 +17,10 @@ function atomicWrite(file, content) {
 }
 
 export function shardResultDirectory(sessionId, options) {
-  const root = flagRoot(options);
-  const session = sessionFlagDir(sessionId, options);
-  if (path.dirname(session) !== root) throw new Error('Invalid shard result session directory');
-  for (const dir of [root, session, path.join(session, 'results')]) {
-    try {
-      fs.mkdirSync(dir, { mode: 0o700 });
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o022)) {
-      throw new Error('Untrusted shard result directory');
-    }
-  }
-  return path.join(session, 'results');
+  const session = ensureSessionFlagDirectory(sessionId, options);
+  const results = path.join(session, 'results');
+  ensureOwnedFlagDirectory(results);
+  return results;
 }
 
 function requestPath(directory, source, name) {

@@ -5,15 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { desiredSessionStartHooks } from '../sync-runtime-hooks.js';
 import { coreSessionStartHooks } from '../runtime/codex/hooks.js';
 import { buildChain, withinBudget } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { shardSpillPath } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
+import { flagPath, flagRoot, sessionFlagDir } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
 import { readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const longBody = '字'.repeat(900);
+const sessionId = 'fixture-session';
+const claudeHooks = zylosDir => desiredSessionStartHooks({ zylosDir, existsSync: () => false });
 
 function fixture(t, getHooks) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-production-'));
@@ -50,6 +54,11 @@ function fixture(t, getHooks) {
       const { chain, warnings } = realChain({ zylosDir });
       return { warnings, chain: chain.map(shard => ({ ...shard, async emit(payload, { signal }) {
         appendFileSync(process.env.FIXTURE_CALLS, shard.name + '\\n');
+        if (shard.name === 'identity' && payload.identityDelay) await sleep(payload.identityDelay);
+        if (shard.name === 'identity' && payload.lingeringEmitter) {
+          setTimeout(() => {}, 45_000);
+          await sleep(60_000, null, { signal });
+        }
         if (payload.slow && shard.name === 'identity') await sleep(60_000, null, { signal });
         if (payload.slow && ['custom', 'references'].includes(shard.name)) {
           await sleep(2050, null, { signal });
@@ -81,42 +90,53 @@ function fixture(t, getHooks) {
   const calls = path.join(root, 'emitter-calls');
   const ready = path.join(root, 'current-session.json');
 
-  async function run({ slow = false, noProducer = false, source = 'startup', linkMs = 1000 } = {}) {
+  async function run({
+    slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
+    payload = {}, waitForRegistration = false,
+  } = {}) {
     fs.writeFileSync(calls, '');
-    const session_id = 'fixture-session';
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       ZYLOS_SHARD_T_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
     };
     const start = Date.now();
-    const results = await Promise.all([...hooks].filter(([name]) => !noProducer || name !== 'component-hooks')
-      .map(([name, command]) => new Promise((resolve, reject) => {
-        const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 21_000 });
-        let stdout = '';
-        let stderr = '';
-        child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-        child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-        child.on('error', reject);
-        child.on('close', (code, signal) => {
-          if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
-          else resolve({ name, stdout, elapsedMs: Date.now() - start });
-        });
-        child.stdin.on('error', reject);
-        child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source, session_id, slow }));
-      })));
+    const launch = ([name, command]) => new Promise((resolve, reject) => {
+      const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 21_000 });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      child.on('error', reject);
+      child.on('close', (code, signal) => {
+        if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
+        else resolve({ name, stdout, elapsedMs: Date.now() - start });
+      });
+      child.stdin.on('error', reject);
+      child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload }));
+    });
+    const results = await Promise.all([...hooks]
+      .filter(([name]) => !skipped.includes(name) && (!noProducer || name !== 'component-hooks'))
+      .map(async entry => {
+        if (waitForRegistration && entry[0] === 'component-hooks') {
+          const request = path.join(sessionFlagDir(sessionId, { tmpdir: root }), 'results', `${source}-identity.request`);
+          while (!fs.existsSync(request) && Date.now() - start < 2500) await sleep(10);
+          assert.ok(fs.existsSync(request), 'consumer registered before the producer was launched');
+        }
+        return launch(entry);
+      }));
     return {
       start, results: Object.fromEntries(results.map(result => [result.name, result])),
       calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
       ready: source === 'compact' ? null : JSON.parse(fs.readFileSync(ready, 'utf8')),
-      spill: shardSpillPath(session_id, 'fixture-0', { tmpdir: root }),
+      spill: shardSpillPath(sessionId, 'fixture-0', { tmpdir: root }),
     };
   }
-  return { chain, declare, declarations, run };
+  return { chain, declare, declarations, root, run };
 }
 
 for (const [runtime, getHooks] of [
-  ['Claude', zylosDir => desiredSessionStartHooks({ zylosDir, existsSync: () => false })],
+  ['Claude', claudeHooks],
   ['Codex', coreSessionStartHooks],
 ]) {
   describe(`${runtime} generated SessionStart hooks`, () => {
@@ -156,3 +176,67 @@ for (const [runtime, getHooks] of [
     });
   });
 }
+
+
+describe('SessionStart production review regressions', () => {
+  it('repairs an owned group-writable flag root and keeps using the producer', { timeout: 12_000 }, async t => {
+    const { chain, root, run } = fixture(t, claudeHooks);
+    const flags = flagRoot({ tmpdir: root });
+    fs.mkdirSync(flags);
+    fs.chmodSync(flags, 0o775);
+    const { results, calls } = await run({ source: 'compact' });
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.deepEqual(calls, chain.map(({ name }) => name));
+    assert.equal(fs.statSync(flags).mode & 0o777, 0o700);
+  });
+
+  it('keeps registered consumers when a seven-hour-old session compacts', { timeout: 22_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks);
+    const session = sessionFlagDir(sessionId, { tmpdir: root });
+    fs.mkdirSync(flagRoot({ tmpdir: root }), { mode: 0o700 });
+    fs.mkdirSync(session, { mode: 0o700 });
+    fs.mkdirSync(path.join(session, 'results'), { mode: 0o700 });
+    const old = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    fs.utimesSync(session, old, old);
+    const { results } = await run({ source: 'compact', waitForRegistration: true });
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.match(results.custom.stdout, /body for custom/);
+    assert.ok(fs.statSync(session).mtimeMs > old.getTime());
+  });
+
+  it('emits each configured section locally for an empty payload', { timeout: 12_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks);
+    const { results, calls } = await run({ source: 'compact', payload: {
+      hook_event_name: undefined, source: undefined, session_id: undefined, slow: undefined,
+    } });
+    assert.deepEqual(calls.sort(), chain.map(({ name }) => name).sort());
+    assert.match(results.identity.stdout, /\[1\/12\] identity ===\nbody for identity/);
+    assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
+  });
+
+  it('exits the tail before READY when a late consumer never registers', { timeout: 21_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks);
+    const { ready, results } = await run({ skipped: ['fixture-5'] });
+    assert.match(results['component-hooks'].stdout, /body for component-hooks/);
+    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
+  });
+
+  it('lets a slow predecessor finish before injecting its successor', { timeout: 12_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks);
+    const { results } = await run({ source: 'compact', payload: { identityDelay: 1800 } });
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
+    const mtime = name => fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
+    assert.ok(mtime('identity') <= mtime('custom'), 'identity exited ahead of custom');
+  });
+
+  it('exits the tail and publishes its flag even if a timed-out emitter leaves a timer', { timeout: 21_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks);
+    const { ready, results } = await run({ payload: { lingeringEmitter: true } });
+    assert.match(results.identity.stdout, /IDENTITY UNAVAILABLE/);
+    assert.match(results['component-hooks'].stdout, /body for component-hooks/);
+    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail exited before READY');
+  });
+});

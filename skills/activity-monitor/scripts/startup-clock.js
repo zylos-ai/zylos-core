@@ -2,8 +2,8 @@
  * Session-start clock: every startup deadline derived from the chain length.
  *
  * SessionStart runs one hook process per shard (see shard-sequencer.js). A
- * content shard at 0-based position k may wait up to ladderDeadlineMs(k) for
- * its predecessor. Its result cutoff adds SHARD_EMIT_BUDGET_MS to that wait; the
+ * content shard at 0-based position k has a result cutoff of
+ * ladderDeadlineMs(k) plus SHARD_EMIT_BUDGET_MS; the
  * readiness-publishing start-prompt shard waits for the whole chain and then
  * runs its own step. Each process's backstop, the runtime hook timeouts and the
  * router's READY window are all computed here from that one ladder, so adding
