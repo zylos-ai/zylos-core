@@ -402,7 +402,8 @@ test('multi-session Origin uses its own address for the list and the whole group
 
   const stamp = db.prepare('SELECT julianday(?)').pluck().get(originTime);
   const { items: [origin] } = history.list();
-  assert.deepEqual([origin.preview, origin.previewDirection, origin.stamp], ['Origin reply', 'out', stamp]);
+  assert.deepEqual([origin.preview, origin.previewDirection, origin.previewChannel, origin.stamp],
+    ['Origin reply', 'out', 'dashboard', stamp]);
 
   const timeline = history.messages(ORIGIN_ID).items;
   assert.equal(timeline.find(row => row.id === 3)?.content, 'External activity');
@@ -445,8 +446,8 @@ test('multi-session Mine list includes hosted activity and keeps its preview and
   const listRow = () => history.list().items.find(row => row.id === id);
   const stamp = db.prepare('SELECT julianday(?)').pluck();
   const row = listRow();
-  assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.stamp, row.unreadCount],
-    ['dashboard', 'a', 'Hosted question', stamp.get(receivedAt), 1]);
+  assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.previewChannel, row.stamp, row.unreadCount],
+    ['dashboard', 'a', 'Hosted question', 'even-ai', stamp.get(receivedAt), 1]);
   const update = history.chatChangeSnapshot({ conversationId: id }, { afterId: 2 });
   assert.equal(update.listChanged, true);
   assert.equal(update.latestId, 3);
@@ -499,8 +500,8 @@ test('single-session and unreadable mode retain the Origin aggregate', t => {
   const stamp = db.prepare('SELECT julianday(?)').pluck().get(externalTime);
   for (mode of ['single', 'unreadable']) {
     const { items: [origin], summary } = history.list({ includeSummary: true });
-    assert.deepEqual([origin.preview, origin.previewDirection, origin.stamp, origin.unreadCount, origin.unread],
-      ['External activity', 'in', stamp, 3, true]);
+    assert.deepEqual([origin.preview, origin.previewDirection, origin.previewChannel, origin.stamp, origin.unreadCount, origin.unread],
+      ['External activity', 'in', 'telegram', stamp, 3, true]);
     assert.equal(summary.latest.preview, 'External activity');
   }
 });
