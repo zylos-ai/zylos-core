@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { readCgroupCpuQuota } from './cgroup-cpu.js';
 
 const GiB = 1024 ** 3;
 const configCaches = new WeakMap();
@@ -174,6 +175,20 @@ function readCachedJson(io, file, caches) {
     return value;
   } catch { cache.delete(file); return null; }
 }
+/** Resolve the fixed launch limit once for each Router instance. */
+export function resolveSessionLaunchConcurrency(options = {}) {
+  const env = options.env ?? process.env;
+  const explicit = positiveInteger(env.ZYLOS_SESSION_LAUNCH_CONCURRENCY);
+  if (explicit !== null) return explicit;
+  const config = Object.hasOwn(options, 'config') ? options.config
+    : readCachedJson(options.fs ?? fs, options.configFile ?? path.join(root(env), '.zylos', 'config.json'), configCaches);
+  const configured = positiveInteger(config?.session_launch_concurrency);
+  if (configured !== null) return configured;
+  const { limitCores } = readCgroupCpuQuota(options);
+  const available = (options.availableParallelism ?? os.availableParallelism)();
+  return Math.max(1, Math.floor(Math.min(limitCores ?? available, available)));
+}
+
 /** Environment overrides the single persisted fixed-capacity setting. */
 export function resolveSessionPoolBaseline(options = {}) {
   const env = options.env ?? process.env;
