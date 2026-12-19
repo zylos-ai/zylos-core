@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deferred, flush, routerFixture } from './helpers/router-fixture.js';
+import { createDeliveryBackoff, RETRY_JITTER } from '../router/delivery-backoff.js';
+import { createRouter } from '../router/scheduler.js';
 
 function setup(t, { timeout = false } = {}) {
   const f = routerFixture(t, { poolSize: 1 });
@@ -175,4 +177,71 @@ test('router restart drops the delay for pending rows and still counts orphan ru
   const ledger = id => f.sqlite.prepare('SELECT status,retry_count FROM conversations WHERE id=?').get(id);
   assert.deepEqual(ledger(f.message.id), { status: 'delivered', retry_count: 0 });
   assert.deepEqual(ledger(orphan.id), { status: 'delivered', retry_count: 1 });
+});
+
+test('retry backoff is jittered by the injected random source and stays within ±25 % of the base delay', () => {
+  assert.equal(RETRY_JITTER, 0.25);
+  let clock = 1800000000000;
+  const values = [0, 0.999999];
+  // Default jitter (no retryJitter option), as in production.
+  const backoff = createDeliveryBackoff({ deps: { random: () => values.shift() }, now: () => clock, diagnostic() {} });
+  // Two groups fail at the same moment; the first failure's base delay is 60 s.
+  backoff.failed('a', 'claude', 'could_not_restart', { kind: 'timeout', seconds: 30 });
+  backoff.failed('b', 'claude', 'could_not_restart', { kind: 'timeout', seconds: 30 });
+  clock += 45000;
+  assert.equal(backoff.mayAttempt('a'), true);
+  assert.equal(backoff.mayAttempt('b'), false, 'groups that failed together must not retry together');
+  clock += 75000 - 45000;
+  assert.equal(backoff.mayAttempt('b'), true);
+
+  for (const r of [0, 0.1, 0.5, 0.9, 0.999999]) {
+    let at = 0;
+    const one = createDeliveryBackoff({ deps: { random: () => r }, now: () => at, diagnostic() {} });
+    one.failed('g', 'claude', 'could_not_restart', {});
+    let earliest = 0;
+    while (!one.mayAttempt('g')) earliest = at += 1000;
+    assert.ok(earliest >= 45000 && earliest <= 75000, `r=${r} retried at ${earliest}`);
+  }
+});
+
+test('createRouter accepts retryJitter for tests and rejects values outside [0, 1)', t => {
+  const f = routerFixture(t);
+  for (const retryJitter of [-0.1, 1, Number.NaN, '0.25']) {
+    assert.throws(() => createRouter(f.deps, { poolSize: () => 1, retryJitter }), /retryJitter must be a number in \[0, 1\)/);
+  }
+  assert.doesNotThrow(() => createRouter(f.deps, { poolSize: () => 1, retryJitter: 0 }));
+});
+
+test('with the default router configuration, two groups whose launches fail together retry at jittered times', async t => {
+  const f = routerFixture(t, { poolSize: 2 });
+  assert.equal('retryJitter' in f.options, false, 'this test must use the router default');
+  f.put('origin');
+  f.add('a');
+  f.add('b');
+  const launch = f.deps.session.launch;
+  const launches = [];
+  f.deps.session.launch = async input => {
+    if (input.sessionGroup !== 'a' && input.sessionGroup !== 'b') return launch(input);
+    launches.push(input.sessionGroup);
+    throw Object.assign(Error('injected launch failure'), { code: 'START_FAILED' });
+  };
+  // The first failure draws r = 0 (-25 %), the second r ≈ 1 (+25 %).
+  const draws = [0, 0.999999];
+  f.deps.random = () => draws.shift() ?? 0.5;
+  const after = async ms => { f.advance(ms); await f.rounds(3); };
+  await f.create().initialize();
+  await f.rounds(3);
+  assert.deepEqual([...launches].sort(), ['a', 'b'], 'both groups fail their first launch in the same round');
+  const [early, late] = launches;
+  const count = group => launches.filter(g => g === group).length;
+
+  await after(44999);
+  assert.deepEqual([count(early), count(late)], [1, 1]);
+  await after(1);
+  assert.equal(count(early), 2, 'the r = 0 group may retry after 45 s (60 s - 25 %)');
+  assert.equal(count(late), 1);
+  await after(74999 - 45000);
+  assert.equal(count(late), 1, 'the r ≈ 1 group must not retry before 75 s (60 s + 25 %)');
+  await after(1);
+  assert.equal(count(late), 2);
 });
