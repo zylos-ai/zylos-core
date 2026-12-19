@@ -14,64 +14,11 @@ import { previewComponentProfile } from '../sandbox/profile.js';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
-const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
-const failureNotifier = new URL('../upgrade-failure.js', import.meta.url).href;
-const successNotifier = new URL('../upgrade-success.js', import.meta.url).href;
-const download = new URL('../download.js', import.meta.url).href;
-const componentCommand = new URL('../../commands/component.js', import.meta.url).href;
+const upgradeHelper = fileURLToPath(new URL('../../../test/helpers/run-host-upgrade-request.js', import.meta.url));
 
 async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false, failApprovalPrompt = false } = {}) {
-  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
-    import { cp, readFile, writeFile } from 'node:fs/promises';
-    import { join } from 'node:path';
-    import { registerSourceResolver } from ${JSON.stringify(download)};
-    import { notifyHostUpgradeApproval, runHostUpgradeWorker } from ${JSON.stringify(worker)};
-    import { notifyComponentUpgradeFailure } from ${JSON.stringify(failureNotifier)};
-    import { notifyComponentUpgradeSuccess } from ${JSON.stringify(successNotifier)};
-    if (${revokeDuringDownload}) {
-      registerSourceResolver('local-dir', {
-        async acquire(source, destination) {
-          await cp(source.path, destination, { recursive: true });
-          const file = join(process.env.ZYLOS_DIR, 'sandbox/profiles/components/example.json');
-          const profile = JSON.parse(await readFile(file, 'utf8'));
-          await writeFile(file, JSON.stringify({ ...profile, autoUpgrade: false }));
-          return { success: true, extractedDir: destination };
-        },
-      });
-    }
-    const notices = [];
-    const result = await runHostUpgradeWorker('example', {
-      upgrade: ${upgrade ? 'async () => (' + JSON.stringify(upgrade) + ')' : 'undefined'},
-      notifyApproval: data => notifyHostUpgradeApproval(data, {
-        owner: async message => { notices.push(['approval owner', message]); return true; },
-        execute: async (command, args) => {
-          notices.push(['approval agent', args]);
-          if (${failApprovalPrompt}) throw new Error('receiver failed');
-          return { stdout: '{"action":"queued"}' };
-        },
-      }),
-      notifySuccess: data => notifyComponentUpgradeSuccess(data, {
-        owner: async message => {
-          notices.push(['success owner', message]);
-          if (${failSuccessNotice}) throw new Error('owner delivery failed');
-          return true;
-        },
-        execute: async (command, args) => {
-          notices.push(['success agent', args]);
-          return { stdout: '{"action":"queued"}' };
-        },
-        log: message => notices.push(['log', message]),
-      }),
-      notify: data => notifyComponentUpgradeFailure(data, {
-        owner: async message => { notices.push(['owner', message]); return true; },
-        execute: async (command, args) => {
-          notices.push(['agent', args.at(-1)]);
-          return { stdout: '{"action":"queued"}' };
-        },
-      }),
-    });
-    console.log(JSON.stringify({ result, notices }));
-  `], {
+  const options = JSON.stringify({ revokeDuringDownload, upgrade, failSuccessNotice, failApprovalPrompt });
+  const { stdout } = await run(process.execPath, [upgradeHelper, '--worker-fixture', options], {
     env: { ...process.env, ZYLOS_DIR: root, PATH: root },
     timeout: 15000,
   });
@@ -228,9 +175,7 @@ async function addUpgradeRequests({ source }, requests) {
 }
 
 async function runUpgradeCommand(root, args, status = 0) {
-  const childArgs = ['--input-type=module', '-e',
-    `import { upgradeComponent } from ${JSON.stringify(componentCommand)};
-     await upgradeComponent(process.argv.slice(1));`, '--', ...args, '--json', '--skip-eval'];
+  const childArgs = [upgradeHelper, ...args, '--json', '--skip-eval'];
   try {
     const { stdout } = await run(process.execPath, childArgs, {
       env: { ...process.env, ZYLOS_DIR: root, PATH: root },
