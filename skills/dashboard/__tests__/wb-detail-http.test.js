@@ -125,6 +125,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
         'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js',
       ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
       if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'group-start.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
+      if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
       if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: 'multi' }) };
       if (name === 'am-sock-client.js') return {
         submit: async request => {
