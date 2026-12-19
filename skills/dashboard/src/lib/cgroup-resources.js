@@ -26,6 +26,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadCoreModule } from './core-modules.js';
+
+const { readCgroupCpuQuota } = await loadCoreModule('cgroup-cpu.js');
 
 // cgroup v1 reports "no memory limit" as PAGE_COUNTER_MAX (~9.2e18), not as a
 // missing file. Anything >= 2^62 is treated as unlimited (mirrors v2's "max").
@@ -95,29 +98,7 @@ export function createCgroupCollector({
     return 'none';
   }
 
-  // CPU quota in cores; limitCores null = unlimited (v2 "max" literal / v1 -1).
-  function readCpuLimitCores() {
-    const v2 = readRaw('cpu.max');
-    if (v2 !== null) {
-      const f = v2.split(/\s+/);
-      if (f.length !== 2) return { found: false };
-      if (f[0] === 'max') return { limitCores: null, found: true };
-      const quota = Number(f[0]);
-      const period = Number(f[1]);
-      if (!Number.isFinite(quota) || !Number.isFinite(period) || period <= 0) return { found: false };
-      return { limitCores: quota / period, found: true };
-    }
-    const quotaRaw = readRaw('cpu', 'cpu.cfs_quota_us');
-    if (quotaRaw === null) return { found: false };
-    const quota = Number(quotaRaw);
-    if (!Number.isFinite(quota)) return { found: false };
-    if (quota < 0) return { limitCores: null, found: true }; // v1 sentinel: -1 = unlimited
-    const periodRaw = readRaw('cpu', 'cpu.cfs_period_us');
-    if (periodRaw === null) return { found: false };
-    const period = Number(periodRaw);
-    if (!Number.isFinite(period) || period <= 0) return { found: false };
-    return { limitCores: quota / period, found: true };
-  }
+  const readCpuLimitCores = () => readCgroupCpuQuota({ cgroupRoot, readFile });
 
   // Cumulative CPU time in microseconds (v1 cpuacct.usage is nanoseconds).
   function readCpuUsageUsec() {

@@ -20,9 +20,10 @@ export function createRouter(dependencies, configuration = {}) {
   if (!dependencies.session || typeof dependencies.session !== 'object') throw new TypeError('Router dependency session is required');
   if (!dependencies.db) throw new TypeError('Router database is required');
   const options = { cleanupIntervalMs: CONTROL_CLEANUP_INTERVAL_MS, retentionDays: CONTROL_RETENTION_DAYS,
-    readyTimeoutMs: READY_TIMEOUT_MS, diagnosticsIntervalMs: 60000, mismatchIntervalMs: 60000, pollIntervalMs: 1000, ...configuration };
+    readyTimeoutMs: READY_TIMEOUT_MS, diagnosticsIntervalMs: 60000, mismatchIntervalMs: 60000, pollIntervalMs: 1000,
+    launchConcurrency: Number.MAX_SAFE_INTEGER, ...configuration };
   if (typeof options.poolSize !== 'function') throw new TypeError('poolSize must be a function');
-  for (const name of ['readyTimeoutMs','diagnosticsIntervalMs']) {
+  for (const name of ['readyTimeoutMs','diagnosticsIntervalMs','launchConcurrency']) {
     if (!Number.isSafeInteger(options[name]) || options[name] <= 0) throw new TypeError(`${name} must be a positive integer`);
   }
   const deps = dependencies;
@@ -32,6 +33,7 @@ export function createRouter(dependencies, configuration = {}) {
     resident: { failures: 0, absentSince: null, readySince: null, fenced: false } };
   const tasks = new Set();
   const opportunities = new Set();
+  const launchPositions = new Set();
   const attemptedRound = new Map();
   const wakeGroups = new Set();
   let wakeBatch;
@@ -65,17 +67,28 @@ export function createRouter(dependencies, configuration = {}) {
     if (!state.sceneObservable || [...state.listed].some(group => !state.live.has(group))) return 0;
     return options.poolSize() - state.slots.size;
   };
-  // Capacity opportunities are ordered before asynchronous preflight. They are
-  // not pool occupancy: no message is claimed and no launch is reserved yet.
-  // A rejected preflight releases its opportunity to the next head this round.
+  function reserveLaunch(group) {
+    launchPositions.add(group);
+    opportunities.add(group);
+    attemptedRound.set(group, state.round);
+    return true;
+  }
+  // Pending rows remain available to the scheduler while all launch positions
+  // are held. Reserve before asynchronous preflight to serialize admission.
   context.acquireOpportunity = (group, candidate) => {
     if (attemptedRound.get(group) === state.round) return false;
     const owned = state.slots.get(group);
+    const available = context.availableCapacity();
+    if (!owned && available <= 0) {
+      if (candidate.continuation) context.capacityWaits.wait(group);
+      return false;
+    }
+    if (launchPositions.size >= options.launchConcurrency) return false;
     if (owned) {
       if (!state.sceneObservable || owned.state !== 'held') return false;
-      opportunities.add(group); attemptedRound.set(group, state.round); return true;
+      return reserveLaunch(group);
     }
-    const slots = context.availableCapacity() - [...opportunities].filter(key => !state.slots.has(key)).length;
+    const slots = available - [...opportunities].filter(key => !state.slots.has(key)).length;
     if (slots <= 0) {
       if (candidate.continuation) context.capacityWaits.wait(group);
       return false;
@@ -94,10 +107,9 @@ export function createRouter(dependencies, configuration = {}) {
       attemptedRound.get(row.sessionGroup) !== state.round);
     const selected = eligible.slice(0, slots).some(row => row.sessionGroup === group && row.candidateId === candidate.id && row.continuation === Boolean(candidate.continuation));
     if (!selected) return false;
-    opportunities.add(group); attemptedRound.set(group, state.round); return true;
+    return reserveLaunch(group);
   };
-  context.releaseOpportunity = group => {
-    opportunities.delete(group);
+  function kickCandidates() {
     // Run the next candidate without awaiting or replaying the completed lane.
     queueMicrotask(() => {
       if (state.stopped || !state.ready || state.mode !== 'multi') return;
@@ -109,6 +121,13 @@ export function createRouter(dependencies, configuration = {}) {
         }
       } catch (error) { diagnostic('scheduler_error', { reason: error.code ?? error.message }); }
     });
+  }
+  context.releaseOpportunity = group => {
+    opportunities.delete(group);
+    kickCandidates();
+  };
+  context.releaseLaunch = group => {
+    if (launchPositions.delete(group)) kickCandidates();
   };
   context.deferOpportunity = group => { attemptedRound.set(group, state.round); context.releaseOpportunity(group); };
   context.clearContinuation = (group, live) => {
@@ -124,6 +143,10 @@ export function createRouter(dependencies, configuration = {}) {
   };
   function acceptObservation(group, live) {
     state.live.set(group, live);
+    const activation = state.activations.get(group);
+    if (activation?.launchStarted && live.present && live.ready && live.runId === activation.runId) {
+      context.releaseLaunch(group);
+    }
     context.continuationRestarts.observe(group, live);
     context.clearContinuation(group, live);
     if (group === 'origin') {

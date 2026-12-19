@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { deferred, flush, routerFixture } from './helpers/router-fixture.js';
+
+async function setup(t, launch, poolSize = 5) {
+  const f = routerFixture(t, { poolSize });
+  f.options.launchConcurrency = 1;
+  f.deps.session.launch = async input => {
+    f.calls.push(['launch', input]);
+    return launch(f, input);
+  };
+  f.put('origin');
+  const router = f.create();
+  await router.initialize();
+  await router.idle();
+  return f;
+}
+
+const launches = f => f.calls.filter(([kind]) => kind === 'launch').map(([, input]) => input);
+const launchedGroups = f => launches(f).map(input => input.sessionGroup);
+
+function startUnready(f, input) {
+  f.put(input.sessionGroup, { runId: input.runId, ready: false });
+  return { launchTiming: { launch_ms: 1 } };
+}
+
+test('launch-only wait keeps messages pending and leaves Origin and live delivery independent', async t => {
+  const f = await setup(t, startUnready);
+  f.put('running');
+  f.add('a');
+  const waiting = f.add('b');
+  const delivered = f.add('running');
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a']);
+  assert.equal(f.row(waiting.id).status, 'pending');
+  assert.ok(!f.db.listSlotOccupancy().some(row => row.sessionGroup === 'b'));
+  assert.equal(f.row(delivered.id).status, 'delivered');
+  assert.ok(!f.events.some(event => event.session_group === 'b' && event.event.includes('capacity')));
+
+  f.scene.delete('origin');
+  f.add('origin');
+  await f.rounds(2);
+  f.advance(5000);
+  // Keep the first launch within its extended hook window while Origin starts.
+  const first = launches(f)[0];
+  f.deps.readSessionStart = async group => group === 'a' ? f.now() - 5000 : null;
+  f.deps.readyWindowMs = async () => 10000;
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a', 'origin']);
+
+  f.put('a', { runId: first.runId, ready: true });
+  const beganAt = f.now();
+  f.router.wake('a');
+  await flush();
+  await f.router.idle();
+  await f.rounds(2);
+  assert.deepEqual(launchedGroups(f), ['a', 'origin', 'b']);
+  assert.equal(f.router.state.activations.get('b').startedAt, beganAt);
+  assert.ok(!f.calls.some(([kind]) => kind === 'stop'));
+});
+
+for (const exit of ['READY', 'launch failure', 'READY timeout']) {
+  test(`the next pending group starts when the first exits with ${exit}`, async t => {
+    const firstLaunch = deferred();
+    const delivery = deferred();
+    const f = await setup(t, async (fixture, input) => {
+      if (input.sessionGroup === 'a' && exit === 'launch failure') {
+        await firstLaunch.promise;
+        throw Object.assign(new Error('launch failed'), { launchTiming: { launch_ms: 1 } });
+      }
+      return startUnready(fixture, input);
+    });
+    const deliver = f.deps.deliverConversation;
+    f.deps.deliverConversation = async (row, live) => {
+      if (live.sessionId === 'session-a' && exit === 'READY') await delivery.promise;
+      return deliver(row, live);
+    };
+    try {
+      f.add('a');
+      f.add('b');
+      if (exit === 'launch failure') {
+        // A deferred launch remains in the first lane while the second is observed.
+        for (let i = 0; i < 3; i++) { f.router.tick(); await flush(); }
+      } else {
+        await f.rounds(3);
+      }
+      assert.deepEqual(launchedGroups(f), ['a']);
+      const [first] = launches(f);
+      if (exit === 'READY') {
+        f.put('a', { runId: first.runId });
+        f.router.wake('a');
+        for (let i = 0; i < 3; i++) await flush();
+      } else {
+        if (exit === 'launch failure') firstLaunch.resolve();
+        else f.advance(1000);
+        await f.rounds(3);
+      }
+      assert.deepEqual(launchedGroups(f), ['a', 'b']);
+      if (exit === 'READY timeout') {
+        assert.ok(f.events.some(event => event.event === 'session_launch_failed' && event.cause === 'ready_timeout'));
+      }
+    } finally {
+      firstLaunch.resolve();
+      delivery.resolve();
+    }
+  });
+}
+
+test('a real pool shortage still enters the capacity notice path when the launch limit is reached', async t => {
+  const f = await setup(t, startUnready, 1);
+  f.add('a');
+  f.add('b');
+  await f.rounds(4);
+  assert.deepEqual(launchedGroups(f), ['a']);
+  assert.ok(f.events.some(event => event.session_group === 'b' && event.event === 'wait_capacity'));
+});
