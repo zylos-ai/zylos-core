@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { parseProcStat } from './claude-pid.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   DEFAULT_POLL_INTERVAL_MS, defaultFreshAfterMs, ensureOwnedFlagDirectory, ensureSessionFlagDirectory,
@@ -36,14 +37,38 @@ function requestPath(directory, source, name) {
   return path.join(directory, `${trigger}-${name}.request`);
 }
 
+function readStartTime(pid) {
+  if (process.platform !== 'linux') return null;
+  try {
+    return parseProcStat(pid, fs.readFileSync(`/proc/${pid}/stat`, 'utf8'))?.start ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function shardProcessExited({ pid, start }, {
+  kill = process.kill,
+  readStart = readStartTime,
+} = {}) {
+  try {
+    kill(pid, 0);
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+  if (start === null) return false;
+  const currentStart = readStart(pid);
+  return currentStart !== null && currentStart !== start;
+}
+
 // Each consumer registers a new receipt even when the runtime reuses its
 // session ID and source. A stopped producer's earlier results cannot satisfy it.
 export async function consumeShardResult({ directory, source, name, cutoff }) {
   const receipt = randomUUID();
   const request = requestPath(directory, source, name);
   const result = path.join(directory, `${receipt}.json`);
+  const registration = JSON.stringify({ pid: process.pid, start: readStartTime(process.pid), receipt });
   try {
-    atomicWrite(request, `${process.pid}:${receipt}`);
+    atomicWrite(request, registration);
     for (;;) {
       try {
         if (fs.statSync(result).mtimeMs <= cutoff) return JSON.parse(fs.readFileSync(result, 'utf8'));
@@ -55,30 +80,28 @@ export async function consumeShardResult({ directory, source, name, cutoff }) {
       await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
     }
   } finally {
-    if (fs.existsSync(request) && fs.readFileSync(request, 'utf8') === `${process.pid}:${receipt}`) {
+    if (fs.existsSync(request) && fs.readFileSync(request, 'utf8') === registration) {
       unlinkIfPresent(request);
     }
     unlinkIfPresent(result);
   }
 }
 
-export function publishShardResult({ directory, source, name, result, cutoff }) {
-  if (Date.now() >= cutoff) return true;
+export function readShardRequest({ directory, source, name }) {
   const request = requestPath(directory, source, name);
   try {
-    if (fs.statSync(request).mtimeMs < defaultFreshAfterMs()) return false;
-    const [pid, receipt] = fs.readFileSync(request, 'utf8').split(':');
-    if (!/^[1-9][0-9]*$/.test(pid) || !/^[a-f0-9-]{36}$/.test(receipt)) return false;
-    try {
-      process.kill(Number(pid), 0);
-    } catch (error) {
-      if (error.code === 'ESRCH') return false;
-      throw error;
-    }
-    atomicWrite(path.join(directory, `${receipt}.json`), JSON.stringify(result));
-    return true;
+    if (fs.statSync(request).mtimeMs < defaultFreshAfterMs()) return null;
+    const { pid, start, receipt } = JSON.parse(fs.readFileSync(request, 'utf8')) ?? {};
+    if (!Number.isSafeInteger(pid) || pid <= 0 ||
+        (start !== null && (typeof start !== 'string' || !/^\d+$/.test(start))) ||
+        typeof receipt !== 'string' || !/^[a-f0-9-]{36}$/.test(receipt)) return null;
+    return { pid, start, receipt };
   } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+export function publishShardResult(directory, request, result) {
+  atomicWrite(path.join(directory, `${request.receipt}.json`), JSON.stringify(result));
 }

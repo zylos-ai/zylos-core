@@ -1,4 +1,4 @@
-// covers: cli/lib/session-start-hooks.js cli/lib/sync-runtime-hooks.js cli/lib/runtime/codex/hooks.js skills/activity-monitor/scripts skills/comm-bridge/scripts
+// covers: cli/lib/session-start-hooks.js cli/lib/sync-runtime-hooks.js cli/lib/runtime/codex/hooks.js skills/activity-monitor/scripts skills/comm-bridge/scripts cli/lib/__tests__/fixtures/session-start-hook-preload.mjs cli/lib/__tests__/fixtures/session-start-hook-loader.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import { flagPath, flagRoot, sessionFlagDir } from '../../../skills/activity-mon
 import { readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const preload = new URL('./fixtures/session-start-hook-preload.mjs', import.meta.url).href;
 const longBody = '字'.repeat(900);
 const sessionId = 'fixture-session';
 const claudeHooks = zylosDir => desiredSessionStartHooks({ zylosDir, existsSync: () => false });
@@ -28,20 +29,6 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
   fs.cpSync(path.join(repo, 'skills/activity-monitor/scripts'), scripts, {
     recursive: true, filter: source => path.basename(source) !== '__tests__',
   });
-  const hookEntry = path.join(scripts, 'hook-entry.js');
-  const hookEntrySource = fs.readFileSync(hookEntry, 'utf8');
-  fs.writeFileSync(hookEntry, hookEntrySource.replace(
-    '#!/usr/bin/env node\n',
-    `#!/usr/bin/env node
-import { setTimeout as delayHookLoad } from 'node:timers/promises';
-if (process.env.FIXTURE_LOAD_MS) await delayHookLoad(Number(process.env.FIXTURE_LOAD_MS));
-if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
-  process.once('exit', () => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FIXTURE_SLOW_EXIT_MS));
-  });
-}
-`,
-  ));
   fs.symlinkSync(path.join(repo, 'skills/comm-bridge'), path.join(skills, 'comm-bridge'));
   fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}');
 
@@ -58,64 +45,24 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
   const hooks = new Map(commands.map(command => [command.match(/ --shard (\S+)$/)[1], command]));
   assert.deepEqual([...hooks.keys()], [...chain.map(({ name }) => name), 'fg', 'start-prompt']);
 
-  fs.renameSync(path.join(scripts, 'shard-registry.js'), path.join(scripts, 'shard-registry-real.js'));
-  fs.writeFileSync(path.join(scripts, 'shard-registry.js'), `
-    export * from './shard-registry-real.js';
-    import { buildChain as realChain } from './shard-registry-real.js';
-    import { appendFileSync } from 'node:fs';
-    import { setTimeout as sleep } from 'node:timers/promises';
-    export function buildChain({ zylosDir = process.env.ZYLOS_DIR } = {}) {
-      const { chain, warnings } = realChain({ zylosDir });
-      return { warnings, chain: chain.map(shard => ({ ...shard, async emit(payload, { signal }) {
-        appendFileSync(process.env.FIXTURE_CALLS, shard.name + '\\n');
-        if (shard.name === 'identity' && payload.identityDelay) await sleep(payload.identityDelay);
-        if (shard.name === 'identity' && payload.lingeringEmitter) {
-          setTimeout(() => {}, 45_000);
-          await sleep(60_000, null, { signal });
-        }
-        if (payload.slow && shard.name === 'identity') await sleep(60_000, null, { signal });
-        if (payload.slow && ['custom', 'references'].includes(shard.name)) {
-          await sleep(2050, null, { signal });
-        }
-        return shard.name === 'fixture-0' ? ${JSON.stringify(longBody)} : 'body for ' + shard.name;
-      } })) };
-    }
-    export function resolveShard(name, options) {
-      const { chain, warnings } = buildChain(options);
-      if (['fg', 'start-prompt'].includes(name)) return { kind: 'side-effect', chain, warnings };
-      const shard = chain.find(entry => entry.name === name);
-      return shard ? { kind: 'content', shard, chain, warnings } : null;
-    }
-  `);
-
-  // Exercise the real READY write with isolated replacements for pane identity,
-  // the prompt queue and the router wake. No tmux, PM2 or database is needed.
-  fs.writeFileSync(path.join(scripts, 'bootstrap-identity.js'), `
-    export const isSubsession = () => false;
-    export const readBootstrapIdentity = async () => ({});
-  `);
-  fs.writeFileSync(path.join(scripts, 'bootstrap-scope.js'), `
-    export const bootstrapScope = async () => ({ dir: process.env.ZYLOS_DIR });
-  `);
-  fs.writeFileSync(path.join(scripts, 'session-start-prompt.js'), `
-    export const enqueueStartupPrompt = async () => ({ skipped: true, reason: 'fixture' });
-  `);
-  fs.writeFileSync(path.join(scripts, 'session-foreground.js'), 'export const handleSessionForeground = async () => {};');
   const calls = path.join(root, 'emitter-calls');
   const ready = path.join(root, 'current-session.json');
 
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
-    payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitMs = 0,
+    payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       ZYLOS_SHARD_T_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload}`].filter(Boolean).join(' '),
+      FIXTURE_HOOK_SCRIPTS: scripts, FIXTURE_SLOW_EXIT_AFTER_FLAG: slowExitAfterFlag,
       FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit, FIXTURE_SLOW_EXIT_MS: String(slowExitMs),
     };
     const start = Date.now();
+    const closeOrder = [];
     const launch = ([name, command]) => new Promise((resolve, reject) => {
       const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 21_000 });
       let stdout = '';
@@ -125,7 +72,10 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
       child.on('error', reject);
       child.on('close', (code, signal) => {
         if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
-        else resolve({ name, stdout, elapsedMs: Date.now() - start });
+        else {
+          closeOrder.push(name);
+          resolve({ name, stdout, elapsedMs: Date.now() - start });
+        }
       });
       child.stdin.on('error', reject);
       child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload }));
@@ -141,7 +91,7 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
         return launch(entry);
       }));
     return {
-      start, results: Object.fromEntries(results.map(result => [result.name, result])),
+      start, closeOrder, results: Object.fromEntries(results.map(result => [result.name, result])),
       calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
       ready: source === 'compact' ? null : JSON.parse(fs.readFileSync(ready, 'utf8')),
       spill: shardSpillPath(sessionId, 'fixture-0', { tmpdir: root }),
@@ -238,12 +188,11 @@ describe('SessionStart producer fallback and cleanup', () => {
   });
 
   it('lets a slow predecessor finish before injecting its successor', { timeout: 12_000 }, async t => {
-    const { root, run } = fixture(t, claudeHooks);
-    const { results } = await run({ source: 'compact', payload: { identityDelay: 1800 } });
+    const { run } = fixture(t, claudeHooks);
+    const { results, closeOrder } = await run({ source: 'compact', payload: { identityDelay: 1800 } });
     assert.match(results.identity.stdout, /body for identity/);
     assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
-    const mtime = name => fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
-    assert.ok(mtime('identity') <= mtime('custom'), 'identity exited ahead of custom');
+    assert.ok(closeOrder.indexOf('identity') < closeOrder.indexOf('custom'), 'identity exited ahead of custom');
   });
 
   it('exits the tail and publishes its flag even if a timed-out emitter leaves a timer', { timeout: 21_000 }, async t => {
@@ -259,31 +208,48 @@ describe('SessionStart producer fallback and cleanup', () => {
 
 describe('SessionStart slot ordering under slow hook loading', () => {
   it('retains all ten slots in order after six seconds of hook loading', { timeout: 20_000 }, async t => {
-    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const { results, ready, start } = await run({ loadMs: 6000 });
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
     assert.match(results['component-hooks'].stdout, /\[10\/10\] component-hooks ===\nbody for component-hooks/);
-    // Adjacent hooks can exit in reverse order under load after writing their
-    // completion flags. The pre-existing injection ordering issue is tracked separately.
-    let previousMtime = -Infinity;
     for (const { name, chainIndex } of chain) {
       const header = results[name].stdout.split('\n', 1)[0];
       assert.equal(header, `=== ZYLOS STARTUP CONTEXT [${chainIndex + 1}/10] ${name} ===`);
-      const mtime = fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
-      assert.ok(mtime >= previousMtime, `${name} completed before its predecessor`);
-      previousMtime = mtime;
     }
     assert.ok(ready.ts - start < readyWindowMs(chain.length));
   });
 
   it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: 12_000 }, async t => {
-    const { root, run } = fixture(t, claudeHooks);
-    const { results } = await run({
+    const { run } = fixture(t, claudeHooks);
+    const { results, closeOrder } = await run({
       source: 'compact', linkMs: 300, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
     });
     assert.match(results['component-hooks'].stdout, /\[12\/12\] component-hooks ===\nbody for component-hooks/);
-    const mtime = name => fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
-    assert.ok(mtime('fixture-5') <= mtime('component-hooks'));
+    assert.ok(closeOrder.indexOf('fixture-5') < closeOrder.indexOf('component-hooks'));
+  });
+});
+
+
+describe('SessionStart publication after process exit', () => {
+  it('delivers the configured order when a predecessor lingers after its exit handlers begin', { timeout: 15_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({
+      source: 'compact', slowExitAfterFlag: 'identity', slowExitMs: 1200,
+    });
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.match(results.custom.stdout, /body for custom/);
+    assert.deepEqual(closeOrder.filter(name => name !== 'fg' && name !== 'start-prompt'),
+      chain.map(({ name }) => name));
+  });
+
+  it('allows a successor to finish within its slot when its predecessor stays alive', { timeout: 19_000 }, async t => {
+    const { run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({
+      source: 'compact', slowExitAfterFlag: 'identity', slowExitMs: 9500,
+    });
+    assert.match(results.custom.stdout, /CUSTOM UNAVAILABLE|body for custom/);
+    assert.ok(results.custom.elapsedMs < 8500, JSON.stringify(results.custom));
+    assert.ok(closeOrder.indexOf('custom') < closeOrder.indexOf('identity'));
   });
 });

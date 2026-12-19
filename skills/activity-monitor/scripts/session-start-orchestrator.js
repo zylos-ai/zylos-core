@@ -22,7 +22,9 @@ import {
   withinBudget,
 } from './shard-budget.js';
 import { SIDE_EFFECT_NAMES, MAX_SHARD_NAME_LENGTH, normalizeShardBudget } from './shard-declaration.js';
-import { consumeShardResult, publishShardResult, shardResultDirectory } from './shard-results.js';
+import {
+  consumeShardResult, publishShardResult, readShardRequest, shardProcessExited, shardResultDirectory,
+} from './shard-results.js';
 import {
   DEFAULT_POLL_INTERVAL_MS,
   ladderDeadlineMs,
@@ -579,8 +581,8 @@ async function outputShard({ shard, total, source, sessionId, sequencerOptions, 
 
   writeAllSync(stdout.fd ?? 1, composed.output);
 
-  // Claude injects on hook exit. Mark completion at exit so a waiting
-  // successor cannot overtake the diagnostic and event-loop drain below.
+  // Legacy shard commands and start-prompt still use completion flags.
+  // Generated consumers are sequenced by the producer via process exit.
   if (sessionId) {
     registerExitFlagImpl(() => writeFlagImpl(sessionId, shard.name, sequencerOptions));
   }
@@ -632,23 +634,37 @@ function emitConfiguredShard(emitters, name, payload, budget) {
     : unavailable(name, 'failed', 'shard declaration is missing');
 }
 
-async function produceShards(names, payload, { directory, source, slotCutoff, retryUntil, emitBudgetMs, zylosDir }) {
+async function produceShards(names, payload, { directory, source, slotCutoff, tailWaitCutoff, emitBudgetMs, zylosDir }) {
   const pending = new Map();
-  const predecessor = names.at(-2);
-  let missingPredecessor = false;
+  const publishedTo = new Map();
+  const requestFor = name => readShardRequest({ directory, source, name });
+  const predecessorFinished = (index, cutoff, missingCutoff) => {
+    if (index === 0 || Date.now() >= cutoff) return true;
+    const name = names[index - 1];
+    const request = publishedTo.get(name) ?? requestFor(name);
+    return request ? shardProcessExited(request) : Date.now() >= missingCutoff;
+  };
   const flush = () => {
-    for (const [name, entry] of pending) {
+    for (const [index, result] of pending) {
+      const name = names[index];
+      const cutoff = slotCutoff(index);
       try {
-        if (Date.now() >= entry.cutoff) {
-          if (name === predecessor) missingPredecessor = true;
-          pending.delete(name);
-        } else if (publishShardResult({ directory, source, name, ...entry })) {
-          pending.delete(name);
+        if (Date.now() >= cutoff) {
+          pending.delete(index);
+          continue;
         }
+        // Reserve time for the producer and consumer poll loops when a
+        // predecessor is still alive near the successor's deadline.
+        const exitCutoff = cutoff - 2 * DEFAULT_POLL_INTERVAL_MS;
+        if (!predecessorFinished(index, exitCutoff, slotCutoff(index - 1))) continue;
+        const request = requestFor(name);
+        if (!request || shardProcessExited(request)) continue;
+        publishShardResult(directory, request, result);
+        publishedTo.set(name, request);
+        pending.delete(index);
       } catch (error) {
         console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);
-        if (name === predecessor) missingPredecessor = true;
-        pending.delete(name);
+        pending.delete(index);
       }
     }
   };
@@ -661,17 +677,16 @@ async function produceShards(names, payload, { directory, source, slotCutoff, re
       const budget = Math.min(emitBudgetMs, cutoff - Date.now());
       const result = await emitConfiguredShard(emitters, name, payload, budget);
       if (index === names.length - 1) {
-        // Give late consumers a chance to register without holding the tail
-        // past its original predecessor wait just for missing readers.
-        while (pending.size > 0) {
+        // Preserve the existing fail-open deadline when the tail's direct
+        // predecessor never registered, so the tail can signal start-prompt.
+        const missingCutoff = Math.min(slotCutoff(index - 1), tailWaitCutoff);
+        for (;;) {
           flush();
-          const remaining = retryUntil - Date.now();
-          if (pending.size === 0 || remaining <= 0) break;
-          await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
+          if (predecessorFinished(index, cutoff, missingCutoff)) return result;
+          await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, Math.max(0, cutoff - Date.now())));
         }
-        return { result, missingPredecessor: missingPredecessor || pending.has(predecessor) };
       }
-      pending.set(name, { result, cutoff });
+      pending.set(index, result);
       flush();
     }
   } finally {
@@ -696,7 +711,7 @@ async function runGeneratedShard(name, slot, payload, {
     return;
   }
 
-  const { index, total, budget, predecessor } = slot;
+  const { index, total, budget } = slot;
   backstop?.extendTo(contentShardBackstopMs(index, { linkMs, emitBudgetMs }));
   // The runtime has already started Node and delivered the hook payload.
   // Start the content ladder here, where the legacy hooks started waiting.
@@ -711,15 +726,14 @@ async function runGeneratedShard(name, slot, payload, {
   }
 
   let result;
-  let missingPredecessor = false;
   try {
     if (!directory) {
       const emitters = await resolveEmitters(zylosDir);
       result = await emitConfiguredShard(emitters, name, payload, Math.min(emitBudgetMs, slotCutoff(index) - Date.now()));
     } else if (slot.produce) {
-      ({ result, missingPredecessor } = await produceShards(slot.produce, payload, {
-        directory, source, slotCutoff, retryUntil: ladderCutoff(index), emitBudgetMs, zylosDir,
-      }));
+      result = await produceShards(slot.produce, payload, {
+        directory, source, slotCutoff, tailWaitCutoff: ladderCutoff(index), emitBudgetMs, zylosDir,
+      });
     } else {
       result = await consumeShardResult({ directory, source, name, cutoff: slotCutoff(index) });
     }
@@ -727,21 +741,10 @@ async function runGeneratedShard(name, slot, payload, {
     result = unavailable(name, 'failed', error);
   }
 
-  let wait = null;
-  if (directory && predecessor) {
-    const cutoff = missingPredecessor ? ladderCutoff(index) : Math.min(slotCutoff(index),
-      Math.max(ladderCutoff(index), slotCutoff(index - 1) + 2 * DEFAULT_POLL_INTERVAL_MS));
-    // Wait after reading the result so a predecessor still inside its slot
-    // has time to output and exit, even if the two results arrived together.
-    wait = await waitForFlag(sessionId, predecessor, {
-      deadlineMs: Math.max(0, cutoff - Date.now()),
-      ...sequencerOptions,
-    });
-  }
   await outputShard({
-    shard: { name, chainIndex: index, budget }, total, source, sessionId, sequencerOptions, startMs, stdout,
-    waitNote: wait && !wait.ok ? predecessorWaitNote(predecessor, wait.waitedMs) : '',
-    waitExtra: wait ? `wait=${wait.ok ? 'ok' : 'timeout'}:${wait.waitedMs}` : 'wait=none',
+    shard: { name, chainIndex: index, budget }, total, source,
+    sessionId: slot.produce ? sessionId : null, sequencerOptions, startMs, stdout,
+    waitExtra: 'wait=none',
     result: result ?? unavailable(name, 'timeout', 'slot deadline exceeded'),
   });
 }

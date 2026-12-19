@@ -1,0 +1,51 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+let scripts;
+export function initialize(data) {
+  scripts = pathToFileURL(path.join(data.scripts, path.sep)).href;
+}
+
+const sideEffects = {
+  'bootstrap-identity.js': 'export const isSubsession = () => false; export const readBootstrapIdentity = async () => ({});',
+  'bootstrap-scope.js': 'export const bootstrapScope = async () => ({ dir: process.env.ZYLOS_DIR });',
+  'session-start-prompt.js': "export const enqueueStartupPrompt = async () => ({ skipped: true, reason: 'fixture' });",
+  'session-foreground.js': 'export const handleSessionForeground = async () => {};',
+};
+
+export function load(url, context, nextLoad) {
+  if (!url.startsWith(scripts)) return nextLoad(url, context);
+  const file = url.slice(scripts.length);
+  if (Object.hasOwn(sideEffects, file)) {
+    return { format: 'module', source: sideEffects[file], shortCircuit: true };
+  }
+  if (file !== 'shard-registry.js') return nextLoad(url, context);
+  return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(url + '?fixture-real')};
+    import { buildChain as realChain } from ${JSON.stringify(url + '?fixture-real')};
+    import { appendFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    export function buildChain({ zylosDir = process.env.ZYLOS_DIR } = {}) {
+      const { chain, warnings } = realChain({ zylosDir });
+      return { warnings, chain: chain.map(shard => ({ ...shard, async emit(payload, { signal }) {
+        appendFileSync(process.env.FIXTURE_CALLS, shard.name + '\\n');
+        if (shard.name === 'identity' && payload.identityDelay) await sleep(payload.identityDelay);
+        if (shard.name === 'identity' && payload.lingeringEmitter) {
+          setTimeout(() => {}, 45_000);
+          await sleep(60_000, null, { signal });
+        }
+        if (payload.slow && shard.name === 'identity') await sleep(60_000, null, { signal });
+        if (payload.slow && ['custom', 'references'].includes(shard.name)) {
+          await sleep(2050, null, { signal });
+        }
+        return shard.name === 'fixture-0' ? '字'.repeat(900) : 'body for ' + shard.name;
+      } })) };
+    }
+    export function resolveShard(name, options) {
+      const { chain, warnings } = buildChain(options);
+      if (['fg', 'start-prompt'].includes(name)) return { kind: 'side-effect', chain, warnings };
+      const shard = chain.find(entry => entry.name === name);
+      return shard ? { kind: 'content', shard, chain, warnings } : null;
+    }
+  ` };
+}

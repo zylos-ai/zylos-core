@@ -76,16 +76,15 @@ always occupies position 5, with an empty body unless
 
 Claude runtime hooks can run in parallel and attach context in completion
 order. Codex attaches hook output in configuration order, with generated shard
-commands kept in chain order. Core also uses per-session completion flags on
-both runtimes to coordinate the shard chain. A flag is written when that
-shard's hook process exits, after its stdout has been written.
+commands kept in chain order. On both runtimes the producer checks the
+previous consumer's process before publishing the next result. The tail
+writes the completion flag used by start-prompt.
 
 For content shard **k** (1-based position), the result cutoff is
 `(k - 1) × T_LINK + 5.5 s` from the start of content handling after the hook
-reads its payload. A hook with a result can wait for its
-predecessor to finish through that predecessor's cutoff plus a short
-polling allowance, within its own cutoff.
-The final content hook produces the slots in sequence, giving each emitter
+reads its payload. The producer bounds its wait for a predecessor within
+the slot deadline. The final content hook produces the slots in sequence,
+giving each emitter
 the smaller of 5.5 seconds and the remaining time until its cutoff. An earlier
 slow emitter can leave less time for later slots. A consumer emits
 `UNAVAILABLE` if no result arrives before its cutoff. `T_LINK` defaults to

@@ -150,27 +150,27 @@ and calls the configured emitters in order. A removed declaration produces an
 at hook sync. Antigravity runs its whole-chain hook.
 
 Each earlier content hook registers a fresh request in the per-session flag
-directory and reads only the result published for that request. The producer
-publishes each result by atomic rename as soon as the consumer registers and
-the result is ready. A new request also protects compact and other re-triggers
-that reuse the same session ID. If the producer stops, consumers can still use
-results already published for their requests. Each consumer formats its own
-numbered section using the configured character and token limits, including any
-predecessor wait note. An over-budget body is written in full to the spill
-file.
+directory with its PID and, on Linux, its process start time. A request has
+its own result file even when compact reuses the session ID. The producer
+computes slots in order and publishes results by atomic rename. It waits
+for the preceding consumer's process to disappear or for its PID to belong
+to a different process. The same check gates the producer's own final
+section. This observes process exit. The runtime controls when to inject
+the collected output.
 
 For a zero-based slot `k`, the result cutoff is `k × T_LINK + 5.5 s` from
-the start of content handling, after reading the hook payload. The producer
-gives each emitter up to 5.5 seconds
-within that cutoff. A slow earlier emitter can use part of a later slot's
-window. At its cutoff a consumer emits a numbered `UNAVAILABLE` section if
-its result is missing. A consumer that has a result can wait for its
-predecessor to finish through the predecessor's slot cutoff plus a short
-polling allowance, within its own cutoff. If that wait expires, the header
-records it. The producer bounds registration retries at the original tail predecessor
-deadline. If the direct predecessor missed registration, the tail also uses
-that deadline for the completion flag wait.
-The hook writes its completion flag on exit, after flushing stdout.
+the start of content handling after reading the hook payload. Each emitter
+gets up to 5.5 seconds within its slot. The producer releases an ordering
+wait near the slot cutoff so the consumer has time to read the result.
+When a predecessor never registers, the producer can proceed after the
+predecessor's cutoff. The tail uses the earlier of that cutoff and its
+original predecessor wait deadline so start-prompt can receive its flag.
+
+Consumers format their own numbered output within the configured character
+and token budgets and spill over-budget bodies to disk. When the producer
+stops, a consumer can still read a result published for its request. At its
+cutoff a consumer without a result outputs a numbered `UNAVAILABLE`
+section. The tail writes its completion flag on exit.
 
 A content hook runs its own configured emitter when its payload lacks a
 session ID or the result directory cannot be opened. Opening a session's
