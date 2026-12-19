@@ -9,7 +9,7 @@ const add=new URL('../../commands/add.js',import.meta.url).href;
 const loader=fileURLToPath(new URL('./fixtures/internal-reserved-loader.js',import.meta.url));
 function setup(t,name){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'reserved-component-')),source=path.join(root,'source');
-  fs.mkdirSync(source);fs.writeFileSync(path.join(source,'SKILL.md'),`---\nname: ${name}\nversion: 1.0.0\n---\nFixture only.\n`);
+  fs.mkdirSync(source);fs.writeFileSync(path.join(source,'SKILL.md'),`---\nname: ${name}\nversion: 1.0.0\nsandbox:\n  env: [FIXTURE_SETTING]\n---\nFixture only.\n`);
   const archive=path.join(root,'fixture.tgz');execFileSync('tar',['czf',archive,'-C',source,'.']);
   const zylos=path.join(root,'zylos');fs.mkdirSync(path.join(zylos,'.zylos'),{recursive:true});
   fs.writeFileSync(path.join(zylos,'.zylos/registry.json'),JSON.stringify({components:{[name]:{repo:`fixture/zylos-${name}`}}}));
@@ -18,7 +18,7 @@ function setup(t,name){
 function run(f,args){
   return spawnSync(process.execPath,['--no-warnings','--experimental-loader',loader,'--input-type=module','-e',
     `const {addComponent}=await import(${JSON.stringify(add)});await addComponent(JSON.parse(process.argv[1]));`,JSON.stringify(args)],{
-    env:{...process.env,HOME:f.root,ZYLOS_DIR:f.zylos},encoding:'utf8',timeout:15000,
+    env:{...process.env,HOME:f.root,ZYLOS_DIR:f.zylos,ZYLOS_TEST_RESERVED_SOURCE:f.source},encoding:'utf8',timeout:15000,
   });
 }
 function target(f,name,kind){
@@ -34,5 +34,11 @@ for(const kind of ['registry','github','local','file'])test(`reserved names reje
     assert.equal(fs.existsSync(path.join(f.zylos,'.zylos/components.json')),false);
   }
   const f=setup(t,'ordinary'),result=run(f,[...target(f,'ordinary',kind),'--json','--check']);
-  assert.equal(result.status,0,result.stderr);assert.equal(JSON.parse(result.stdout).success,true);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const preview = JSON.parse(result.stdout);
+  assert.equal(preview.success, true);
+  assert.equal(preview.approvalRequired, true);
+  assert.deepEqual(preview.items, [
+    { id: 'env:FIXTURE_SETTING', kind: 'env', value: 'FIXTURE_SETTING', sensitive: false, enforced: false },
+  ]);
 });
