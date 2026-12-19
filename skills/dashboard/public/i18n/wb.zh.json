@@ -1158,7 +1158,7 @@
   "wb.settings.pair.deny": "拒绝",
   "wb.settings.pair.approving": "正在批准…",
   "wb.settings.pair.denying": "正在拒绝…",
-  "wb.settings.pair.approved": "已批准「{name}」。设备会在几秒内自动领取，领取后出现在「已有密钥」里。",
+  "wb.settings.pair.approved": "已批准「{name}」。设备领取后，密钥会出现在「已有密钥」里；这里不会自动刷新，重新打开设置页即可看到。",
   "wb.settings.pair.denied": "已拒绝「{name}」的配对请求。",
   "wb.settings.pair.error.format": "短码是 8 个字母，例如 BCDF-GHJK。请照设备屏幕上的输入。",
   "wb.settings.pair.error.notFound": "没有找到这个短码：可能输错了，或者已经过期（10 分钟）。请在设备上重新发起配对。",

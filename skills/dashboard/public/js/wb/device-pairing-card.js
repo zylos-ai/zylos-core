@@ -41,9 +41,9 @@ const translated = (document, t, key, tag = 'span', className) => {
 /**
  * The 「配对设备」 card body: the owner types (or arrives with) the code a device shows, checks the device and the
  * permissions it asked for, and approves a subset or denies. `request(method, path, body?)` resolves to
- * `{ ok, data }` for this machine's own API; `onApproved()` lets the page refresh its key list.
+ * `{ ok, data }` for this machine's own API.
  */
-export function createPairingCard(root, { document = root.ownerDocument, t = key => key, request, onApproved = () => {} }) {
+export function createPairingCard(root, { document = root.ownerDocument, t = key => key, request }) {
   const lead = translated(document, t, 'wb.settings.pair.lead', 'p', 'wb-note wb-card-lead');
   const input = document.createElement('input');
   input.className = 'wb-input device-pair-code';
@@ -63,6 +63,7 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
   const status = element(document, 'p', undefined, 'wb-note');
   status.setAttribute('role', 'status');
   status.hidden = true;
+  root.classList.add('device-pair');
   root.replaceChildren(lead, form, review, status);
 
   let current = null;
@@ -179,7 +180,6 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
       clearReview();
       input.value = '';
       say(action === 'approve' ? 'wb.settings.pair.approved' : 'wb.settings.pair.denied', 'success', { name });
-      if (action === 'approve') onApproved();
     } catch {
       // The decision may have reached the server: looking the code up again shows what it holds now.
       say('wb.settings.pair.error.unknown', 'error');

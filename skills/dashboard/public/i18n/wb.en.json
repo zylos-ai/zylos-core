@@ -1160,7 +1160,7 @@
   "wb.settings.pair.deny": "Deny",
   "wb.settings.pair.approving": "Approving...",
   "wb.settings.pair.denying": "Denying...",
-  "wb.settings.pair.approved": "Approved {name}. The device collects its key within a few seconds; it then appears under Existing keys.",
+  "wb.settings.pair.approved": "Approved {name}. Once the device collects its key, the key appears under Existing keys; this list does not refresh on its own, so reopen Settings to see it.",
   "wb.settings.pair.denied": "Denied the pairing request from {name}.",
   "wb.settings.pair.error.format": "A code is 8 letters, such as BCDF-GHJK. Enter it as the device shows it.",
   "wb.settings.pair.error.notFound": "No request has this code: it may be mistyped or expired (after 10 minutes). Start pairing again on the device.",

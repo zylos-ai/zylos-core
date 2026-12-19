@@ -1621,6 +1621,8 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .device-pair-perms { gap: 8px; }
 .device-pair-review .device-pair-perm-note { margin: 2px 0 0 22px; }
 .device-pair-acts { justify-content: flex-end; }
+/* Device and client names are free text up to 64 characters: a name without spaces must not widen the card. */
+.device-pair-facts b, .device-pair .wb-note { min-width: 0; overflow-wrap: anywhere; }
 .api-key-scope-dialog .wb-modal-acts { margin-top: 14px; }
 .wb-once { margin-top: 12px; padding: 12px; border: 1px solid var(--wb-accent-line); border-radius: var(--wb-r); background: var(--wb-accent-soft); font-size: var(--fs-body-sm); }
 .wb-once[hidden] { display: none; }
