@@ -3,6 +3,7 @@ import { readZylosConfigOrThrow } from '../config.js';
 import { rpcError } from './gateway-http.js';
 import { controlGrant, resolveControlTarget } from './c4-group-scope.js';
 import { dbArgs, parseDbArgs } from './c4-client/c4-db-client.mjs';
+import { rewriteInboundAttachments } from './c4-inbound-media.js';
 import { parseSendArgs } from '../../../skills/comm-bridge/scripts/c4-send-args.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { componentNotice } from '../../../skills/comm-bridge/scripts/component-notice.js';
@@ -49,7 +50,8 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
       // A caller may omit its own channel in no-reply mode. Core still records its identity.
       await admit({ source: 'inbound', key: 'receive' }, 'c4.receive');
       const { endpoint, content, priority, noReply, requireIdle, json } = input;
-      const args = ['--channel', component, '--content', content, '--priority', String(priority)];
+      const rewritten = await rewriteInboundAttachments(content, root, component);
+      const args = ['--channel', component, '--content', rewritten, '--priority', String(priority)];
       if (endpoint !== null) args.push('--endpoint', endpoint);
       if (noReply) args.push('--no-reply');
       if (requireIdle) args.push('--require-idle');
