@@ -127,7 +127,7 @@ Skill 型组件的脚本由 agent 直接运行，落在 agent 这一层，组件
 ```
 # lark 的 SKILL.md（节选）
 bin:
-  lark-cli: node_modules/@larksuite/cli/bin/lark-cli.js   # 随组件安装，不用 npm -g
+  lark-cli: node_modules/@larksuite/cli/scripts/run.js   # 随组件安装，不用 npm -g
 sandbox:
   confinement: sandbox           # 不写即 host
   env: [LARK_APP_ID, LARK_APP_SECRET]
@@ -147,6 +147,8 @@ sandbox:
 | domains | 出站域名，支持 `*.example.com`；单独的 `*` 在卡片上醒目提示 | 网关 | 不限制 |
 | dashboard_api | 可调用的 Dashboard 接口；按频道的接口限本组件频道。敏感项和高敏感项需二次确认，`terminal.control` 不开放 | 网关 | 生效 |
 | public_web.routes | 入站路径，如 `/lark/webhook`；只转发登记路径 | 网关 + Caddy | 沿用现状 |
+
+lark-cli 的 npm 包在 postinstall 里从 `github.com`、`objects.githubusercontent.com`、`registry.npmmirror.com` 下载原生二进制；临时沙箱装依赖时现在只放行 npm 源（`host-gateway.js`）。做法二选一，在 lark 组件 PR 里定（待定）：清单声明这些下载域名、安装时放行；或组件发版时把二进制打进发布包。
 
 - **HOME 不设字段**：沙箱组件的 HOME 默认持久（同 Flatpak `~/.var/app/<id>`），用户可在 Dashboard 关闭（4.2）。
 - **只有用户能设**：额外挂载目录（4.6）、跨渠道发消息、自动升级。在 Dashboard 设置，不进卡片。
@@ -197,7 +199,7 @@ sandbox:
 
 ### 3.7 执行桥
 
-两种模式同一个入口，agent 一律加 exec，不看安装方式：Host 模式在主机上直接执行；Sandbox 模式进该组件的服务沙箱执行。两种模式下 exec 都以共享目录为工作目录（4.3）。对 Host 模式这是一处行为变化：命令不再在 agent 的当前目录执行；Host 模式下要用别处的文件可以写 `$ZYLOS_DIR/…` 绝对路径（7.10）。
+两种模式同一个入口，agent 一律加 exec，不看安装方式：Host 模式在主机上直接执行；Sandbox 模式进该组件的服务沙箱执行。两种模式下 exec 都以共享目录为工作目录（4.3）。对 Host 模式这是一处行为变化：命令不再在 agent 的当前目录执行（7.10）。
 
 ```
 # 无文件
@@ -246,7 +248,9 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | 沙箱内路径 | 主机来源 | 方式 | 为什么 | 谁写 |
 |---|---|---|---|---|
 | `/usr` `/lib` `/lib64` `/bin` `/sbin` `/etc/ssl/certs` | 同路径 | 只读 | 运行系统程序和 TLS | — |
+| `/proc` `/dev` | bwrap 新建 | — | 本沙箱的进程信息和基本设备 | — |
 | `/zylos/runtime/bin/node` | Core 使用的 Node | 只读 | 组件和入口脚本用同一个 Node | — |
+| `/zylos/entry.mjs`（hook 沙箱另有 `/zylos/hook-entry.mjs`） | Core 的入口脚本 | 只读 | 在沙箱里启动服务和命令 | — |
 | `/zylos/component` | `~/zylos/.claude/skills/<组件>/` | 只读 | 组件代码和依赖。另建软链接 `/zylos/.claude/skills/<组件>` 指向它 | 只有安装器（在沙箱外） |
 | `/zylos/data` | `~/zylos/components/<组件>/` | 可写 | 组件的配置、数据库、日志、`media/`。另建软链接 `/zylos/components/<组件>` 指向它 | 组件 |
 | `/home/component` | `~/zylos/components/<组件>/sandbox-home/` | 可写 | CLI 的登录 token、配置、缓存。默认持久；用户关闭后改为内存盘，沙箱退出即丢 | 组件 |
@@ -256,7 +260,7 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | `/zylos/sock` | 本沙箱的 socket 目录 | 只读 | 连网关和执行桥（`exec.sock`）的 unix socket | Core |
 | `/zylos/.env`、`/zylos/environment.json` | 运行器按 profile 生成 | 只读 | 只含批准的变量，不是主机的 `.env` | Core |
 
-环境变量：`env` 所列变量、代理变量、`ZYLOS_DIR=/zylos`、`ZYLOS_COMPONENT`、`ZYLOS_SKILL_DIR`、`ZYLOS_DATA_DIR`。安装脚本和 hook 不获得任何 `.env` 变量。
+环境变量：`env` 所列变量、代理变量、`PATH`、`HOME=/home/component`、`ZYLOS_DIR=/zylos`、`ZYLOS_COMPONENT`、`ZYLOS_SKILL_DIR`、`ZYLOS_DATA_DIR`。安装脚本和 hook 不获得任何 `.env` 变量。
 
 **为什么布局与主机一致**：组件代码普遍用 `$ZYLOS_DIR/components/<组件>/…`、`$ZYLOS_DIR/.claude/skills/<组件>/…` 拼路径。沙箱里把 `ZYLOS_DIR` 设成 `/zylos`，再用两个软链接把这两个路径指到代码和数据目录，组件不用为沙箱改路径。
 
@@ -280,7 +284,7 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | 识别参数里的路径，自动拷入拷出 | 要猜哪个参数是文件；每个 CLI 的参数格式不同，猜错就静默出错 |
 | 分 `in/`、`out/` 两个目录，Core 把产出拷出来 | agent 要记更多规则，两种模式写法不同 |
 
-**谁能挂**：这个挂载由 Core 生成，组件 profile 不能申请。现有的额外挂载校验（profile.js）拒绝「可写挂载与 `ZYLOS_DIR` 重叠」，只对这一个目录例外，其余规则不变。
+**谁能挂**：这个挂载由 Core 在生成沙箱参数时加上（`mounts.js`），不经组件 profile 的额外挂载，组件不能申请。用户在 Dashboard 加的额外挂载不能与它重叠。
 
 **agent 侧规则**：文件放进 `share/<组件>/`，命令里只写文件名；产出也在这里。下载用不重名的文件名，或加 `--overwrite`（lark-cli 默认拒绝覆盖已有文件）。用完可删，v1 不加自动清理。
 
@@ -434,7 +438,7 @@ v1 只提供 Host 模式，agent 命令同样经 exec，在主机上直接执行
 
 **影响**：
 
-- **读**：组件放 `share/lark/memo.pdf → ~/zylos/memory/…`，agent 读「下载结果」时读到的是主机文件，内容进入 agent 上下文。要外发还需第二步；C4 外发附件按真实路径校验，挡得住这一条。
+- **读**：组件放 `share/lark/memo.pdf → ~/zylos/memory/…`，agent 读「下载结果」时读到的是主机文件，内容进入 agent 上下文。要外发还需第二步；C4 外发附件按真实路径校验，指向 workspace 以外（如 memory）的挡得住；指向 workspace 内其他文件（如 `workspace/proj/…`）的，真实路径仍在允许范围内，挡不住（`c4-outbound-media.js` 的 `mediaSourceRoots`）。
 - **写**（更严重）：组件放 `share/lark/report.pdf → ~/.bashrc`，agent 执行 `cp report.pdf ~/zylos/workspace/share/lark/` 时 `cp` 会顺着目标软链接写，覆盖主机文件。
 - **硬链接**不构成同类问题：组件只能为它看得到的文件建硬链接，看不到主机文件（推理，未实测）。
 
@@ -503,13 +507,12 @@ Claude Code 和 Codex 用 seccomp 禁止沙箱内新建命名空间和挂载，�
 
 **问题**：以前 Host 模式下，agent 直接运行组件命令，命令在 agent 当时所在的目录执行（会话通常从 `ZYLOS_DIR` 启动，agent 可以中途切换目录）。现在 exec 一律切到 `share/<组件>/`。命令里写了相对路径、或默认处理当前目录的命令，在 Host 模式下行为会变；不涉及本地文件的命令（查日程、发消息）不受影响。组件的常驻服务由 pm2 设定目录，也不受影响。
 
-**已定**：两种模式都切到 `share/<组件>/`（做法 a）。agent 只记一条规则：交给组件的文件放进 `share/<组件>/`，命令里只写文件名。Host 模式下要用别处的文件，也可以写绝对路径，用 `ZYLOS_DIR` 拼，不写死主机路径，例如：
+**已定**：两种模式都切到 `share/<组件>/`（做法 a）。agent 只记一条规则：交给组件的文件放进 `share/<组件>/`，命令里只写文件名。
 
-```
-zylos component exec lark -- lark-cli drive +upload --file "$ZYLOS_DIR/workspace/proj/report.pdf"
-```
+能否改用绝对路径取决于具体命令，不是通用办法：
 
-`$ZYLOS_DIR` 在 agent 自己的 shell 里展开成主机路径后才交给 exec。这个写法只在 Host 模式有效：沙箱里 `ZYLOS_DIR=/zylos`，且看不到共享目录以外的 workspace。实现时要确认各类 agent 的会话里都设置了 `ZYLOS_DIR`（Core 未设置时默认 `~/zylos`），技能里的示例按此写。
+- lark-cli 不接受：`--file`、`--output` 必须是当前目录内的相对路径，绝对路径和跳出当前目录的 `../` 都在发请求前被拒绝（1.0.81 实测）。所以 lark 不管哪种模式，文件都要放进 `share/lark/`。
+- 接受绝对路径的命令（如 doccraft 的打包脚本），Host 模式下可以写 `"$ZYLOS_DIR/…"`，由 agent 的 shell 展开成主机路径再交给 exec。Sandbox 模式下不行：沙箱里 `ZYLOS_DIR=/zylos`，也看不到共享目录以外的 workspace。agent 会话里是否都有 `ZYLOS_DIR` 待实测。
 
 **现有组件核查**（36 个组件的 main 分支，只搜代码和技能文档，未逐条运行）：没有只能在调用目录执行、无法改用路径的命令。受影响但按上述规则可用的：
 
@@ -518,7 +521,7 @@ zylos component exec lark -- lark-cli drive +upload --file "$ZYLOS_DIR/workspace
 | multica | `--*-file` 和附件上传要求文件在当前目录下（除非加 `--allow-external-file`） | 文件放进共享目录即可 |
 | lark-group-digest | 技能让把图片下载到 `./digest-images/`，通知示例在当前目录读写 | 技能里「当前目录」改成共享目录 |
 | doccraft | 打包脚本的 `<page.html>`、`--root` 写相对路径会找不到 | 技能里写绝对路径 |
-| recall | `inspect` 默认按当前目录推出会话记录位置，找不到时回退到最近活跃的记录 | 一般结果不变；需要时显式指定 |
+| recall | `inspect` 默认按当前目录推出会话记录位置，找不到时回退到最近活跃的记录 | 一般结果不变；CLI 没有指定记录位置的参数，要精确指定需组件加参数 |
 
 **考虑过的做法**：
 
@@ -565,7 +568,7 @@ zylos component exec lark -- lark-cli drive +upload --file "$ZYLOS_DIR/workspace
 | 命令执行位置 | 进服务沙箱；服务重启 / 停止 / 并发满时等待 / 报错 / 排队，不新建沙箱，无 `--fresh` | 3.7 |
 | 停服务 | 等进行中的命令 ≤5 秒后结束 | 3.5 |
 | 文件交换 | 每组件一个 `share/<组件>/`，同路径，exec 以它为工作目录；不识别参数、不拷贝；v1 不加清理 | 4.3 |
-| Host 模式工作目录 | 和 Sandbox 模式一样切到 `share/<组件>/`；别处文件可写 `$ZYLOS_DIR/…` 绝对路径（仅 Host）；不加「不切目录」字段 | 7.10 |
+| Host 模式工作目录 | 和 Sandbox 模式一样切到 `share/<组件>/`，文件放进共享目录；不加「不切目录」字段 | 7.10 |
 | 入站附件 | v1 修：网关换算路径，只认本组件 `media/` 下的普通文件 | 4.4 |
 | HOME | 默认持久，无 `persistent_home` 字段 | 4.2 |
 | 权限清单 | 每组件一份；安装逐项确认，升级只问新增，删除项收回，用户添加项保留；单独的 `*` 醒目提示 | 3.4 |
