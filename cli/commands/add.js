@@ -26,8 +26,8 @@ import path from 'node:path';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
-import { dashboardApiAction, grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
-import { addedPermissions, applyPermissions } from '../lib/sandbox/permission-items.js';
+import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { addedPermissions, applyPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
 import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
@@ -502,16 +502,7 @@ function componentPreviewReply(resolved, { branch, version, description, type })
 function installPermissionSummary(items, declines, sandbox) {
   const lines = [`Installation mode: ${sandbox ? 'Sandbox' : 'Host'}`];
   if (!items.length) return [...lines, 'No additional permissions requested.'].join('\n');
-  lines.push('Requested permissions:');
-  for (const item of items) {
-    const details = [];
-    if (item.wildcard) details.push('all public domains');
-    if (item.sensitive) details.push('sensitive');
-    if (item.hostDefault) details.push('enabled by default');
-    else if (item.enforced === false) details.push('unrestricted on Host');
-    else details.push(declines.includes(item.id) ? 'declined' : 'selected');
-    lines.push(`- ${item.id} (${details.join(', ')})`);
-  }
+  lines.push('Requested permissions:', formatPermissionItems(items, declines));
   return lines.join('\n');
 }
 
@@ -542,21 +533,8 @@ async function addStagedComponent(resolved, {
     preview.profile.enabled = sandbox;
     preview.profile.mount.persistentHome = sandbox;
     const empty = { requests: { env: [], domains: [], publicWeb: [] }, dashboardApi: [] };
-    const items = addedPermissions(empty, preview, preview.profile).map(item => {
-      const action = item.kind === 'dashboard' ? dashboardApiAction(item.value.action) : null;
-      return {
-        ...item, sensitive: action?.sensitive ?? false,
-        ...(item.kind === 'domain' && item.value === '*' && { wildcard: true }),
-        ...(!sandbox && action?.hostDefault && { hostDefault: true }),
-        ...(!sandbox && item.kind !== 'dashboard' && { enforced: false }),
-      };
-    });
-    const selectable = items.filter(item => sandbox || (item.kind === 'dashboard' && !item.hostDefault));
-    const invalid = declines.find(id => !selectable.some(item => item.id === id));
-    if (invalid) {
-      throw Object.assign(new Error(`Permission item cannot be declined: ${invalid}`), { code: 'invalid_decline' });
-    }
-    const selected = selectable.filter(item => !declines.includes(item.id));
+    const items = describePermissionItems(addedPermissions(empty, preview, preview.profile), { sandbox });
+    const { selected } = selectPermissionItems(items, declines, { sandbox });
     const defaultInstallProfile = preview.profile;
     const { targetProfile } = applyPermissions(ZYLOS_DIR, name, defaultInstallProfile, selected);
     preview.profile = targetProfile;

@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
 import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
-import { hashUpgradeProfile } from '../sandbox/profile.js';
+import { hashUpgradeProfile, readComponentProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
@@ -373,6 +373,30 @@ test('unchanged permission requests do not reappear when the current profile omi
   await status('upgraded');
   assert.deepEqual(effects.targetProfile.dashboardApi, []);
   assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
+});
+
+test('sandbox upgrade asks once for a new domain and preserves removed and owner-added grants', async t => {
+  const requests = [];
+  const oldDomains = ['retired.example.org', 'owner.example.org'];
+  const { root, jobs, status, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  domains: [retired.example.org]\n',
+    after: 'sandbox:\n  domains: [new.example.org]\n',
+    notify: async preview => { requests.push(preview.approval.items.map(item => item.id)); },
+    transaction: {
+      stopService: async () => {},
+      drain: async () => {},
+      reload: async () => ({ status: 200, ok: true }),
+      reconcile: async () => ({ success: true }),
+    },
+  });
+  saveProfile({ network: { allowDomains: oldDomains } });
+  jobs.request(name, { automatic: true });
+  const { opId, approval } = await status('awaiting_approval');
+  assert.deepEqual(approval.items.map(item => item.id), ['domain:new.example.org']);
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(requests, [['domain:new.example.org']]);
+  assert.deepEqual(readComponentProfile(root, name).network.allowDomains, [...oldDomains, 'new.example.org']);
 });
 
 test('each permission kind can be declined while other grants of the same kind are applied', async t => {

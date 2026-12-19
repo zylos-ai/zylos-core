@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { rpcError } from './gateway-http.js';
 import { allows } from './policy.js';
 import { validateComponentProfile } from './profile.js';
+import { dashboardApiAction } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export const permissionGroups = [
   { kind: 'env', grant: 'env', label: 'Environment variable access' },
@@ -34,6 +35,39 @@ export function addedPermissions(previous, next, current) {
     const proxyResolve = proxied && kind === 'domain' && value !== '*';
     return { id: `${kind}:${key}`, kind, value, ...(proxyResolve && { proxyResolve }) };
   }));
+}
+
+export function describePermissionItems(items, { sandbox }) {
+  return items.map(item => {
+    const action = item.kind === 'dashboard' ? dashboardApiAction(item.value.action) : null;
+    return {
+      ...item, sensitive: action?.sensitive ?? false,
+      ...(item.kind === 'domain' && item.value === '*' && { wildcard: true }),
+      ...(!sandbox && action?.hostDefault && { hostDefault: true }),
+      ...(!sandbox && item.kind !== 'dashboard' && { enforced: false }),
+    };
+  });
+}
+
+export function selectPermissionItems(items, declines, { sandbox }) {
+  const selectable = items.filter(item => sandbox || (item.kind === 'dashboard' && !item.hostDefault));
+  const invalid = declines.find(id => !selectable.some(item => item.id === id));
+  if (invalid) {
+    throw Object.assign(new Error(`Permission item cannot be declined: ${invalid}`), { code: 'invalid_decline' });
+  }
+  return { selectable, selected: selectable.filter(item => !declines.includes(item.id)) };
+}
+
+export function formatPermissionItems(items, declines = []) {
+  return items.map(item => {
+    const details = [];
+    if (item.wildcard) details.push('all public domains');
+    if (item.sensitive) details.push('sensitive');
+    if (item.hostDefault) details.push('enabled by default');
+    else if (item.enforced === false) details.push('unrestricted on Host');
+    else details.push(declines.includes(item.id) ? 'declined' : 'selected');
+    return `- ${item.id} (${details.join(', ')})`;
+  }).join('\n');
 }
 
 export function applyPermissions(root, name, current, items) {

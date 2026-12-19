@@ -82,15 +82,21 @@ zylos sandbox profile <name>  # Shows the current autoUpgrade value
 - Only the owner may request either change. Before enabling the setting, explain
   the risk for the component's current mode and wait for the owner's confirmation
   for that component. The owner's request to turn it off is sufficient.
-  - A host component can install a new version without a permission comparison
-    or owner review. The new code runs on the host with the same account access
-    as Zylos.
+  - A Host component pauses an automatic upgrade for owner approval when the
+    new version requests additional Dashboard permissions that require approval.
+    The new code runs on the host with the same account access as Zylos.
   - A sandboxed component can install a new version without review when the
     upgrade needs no approval. Requests for additional grants, changes to
     declarations, or script hooks can require owner approval before installation.
 - In the Dashboard, the owner can open **Components & skills**, select the
   component, then change **Upgrade automatically** under **Sandbox profile**
   and click **Save**.
+
+When an automatic Host upgrade asks for approval, run
+`zylos upgrade <name> --check --json` and show the owner the upgrade card,
+including the added permissions and sensitive items. Use the
+[component upgrade workflow](references/upgrade.md#c4-mode--component-upgrade)
+to preview any declines and apply the approved digest.
 
 ## SKILL.md Config Format
 
