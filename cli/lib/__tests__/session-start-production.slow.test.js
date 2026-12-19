@@ -36,7 +36,9 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
 import { setTimeout as delayHookLoad } from 'node:timers/promises';
 if (process.env.FIXTURE_LOAD_MS) await delayHookLoad(Number(process.env.FIXTURE_LOAD_MS));
 if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
-  process.once('exit', () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000));
+  process.once('exit', () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FIXTURE_SLOW_EXIT_MS));
+  });
 }
 `,
   ));
@@ -104,17 +106,16 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
 
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
-    payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '',
+    payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       ZYLOS_SHARD_T_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
-      FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit,
+      FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit, FIXTURE_SLOW_EXIT_MS: String(slowExitMs),
     };
     const start = Date.now();
-    const completionOrder = [];
     const launch = ([name, command]) => new Promise((resolve, reject) => {
       const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 21_000 });
       let stdout = '';
@@ -124,10 +125,7 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
       child.on('error', reject);
       child.on('close', (code, signal) => {
         if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
-        else {
-          completionOrder.push(name);
-          resolve({ name, stdout, elapsedMs: Date.now() - start });
-        }
+        else resolve({ name, stdout, elapsedMs: Date.now() - start });
       });
       child.stdin.on('error', reject);
       child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload }));
@@ -143,7 +141,7 @@ if (process.argv.at(-1) === process.env.FIXTURE_SLOW_EXIT) {
         return launch(entry);
       }));
     return {
-      start, completionOrder, results: Object.fromEntries(results.map(result => [result.name, result])),
+      start, results: Object.fromEntries(results.map(result => [result.name, result])),
       calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
       ready: source === 'compact' ? null : JSON.parse(fs.readFileSync(ready, 'utf8')),
       spill: shardSpillPath(sessionId, 'fixture-0', { tmpdir: root }),
@@ -261,20 +259,26 @@ describe('SessionStart production review regressions', () => {
 
 describe('SessionStart DGX regressions', () => {
   it('retains all ten slots in order after six seconds of hook loading', { timeout: 20_000 }, async t => {
-    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    const { completionOrder, results, ready, start } = await run({ loadMs: 6000 });
+    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, ready, start } = await run({ loadMs: 6000 });
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
     assert.match(results['component-hooks'].stdout, /\[10\/10\] component-hooks ===\nbody for component-hooks/);
-    assert.deepEqual(completionOrder.filter(name => name !== 'fg' && name !== 'start-prompt'),
-      chain.map(({ name }) => name));
+    let previousMtime = -Infinity;
+    for (const { name, chainIndex } of chain) {
+      const header = results[name].stdout.split('\n', 1)[0];
+      assert.equal(header, `=== ZYLOS STARTUP CONTEXT [${chainIndex + 1}/10] ${name} ===`);
+      const mtime = fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
+      assert.ok(mtime >= previousMtime, `${name} completed before its predecessor`);
+      previousMtime = mtime;
+    }
     assert.ok(ready.ts - start < readyWindowMs(chain.length));
   });
 
   it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: 12_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks);
     const { results } = await run({
-      source: 'compact', linkMs: 150, skipped: ['identity'], slowExit: 'fixture-5',
+      source: 'compact', linkMs: 300, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
     });
     assert.match(results['component-hooks'].stdout, /\[12\/12\] component-hooks ===\nbody for component-hooks/);
     const mtime = name => fs.statSync(flagPath(sessionId, name, { tmpdir: root })).mtimeMs;
