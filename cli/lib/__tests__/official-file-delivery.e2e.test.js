@@ -99,6 +99,26 @@ function assertNoResidue(zylosDir) {
 }
 
 describe('zylos add --file official delivery E2E', () => {
+  it('shows the unverified file in the offline install approval preview', () => {
+    const { root, zylosDir } = makeFixture();
+    const tarball = makeTarball(root);
+    const net = poisonNetwork(root);
+    const result = runCli({
+      cwd: root, zylosDir, env: net.env,
+      args: ['add', `${COMPONENT}@1.0.0`, '--file', tarball, '--trust-file', '--check', '--json'],
+    });
+
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    const preview = JSON.parse(result.stdout);
+    assert.equal(preview.success, true);
+    assert.equal(preview.deliveredVia.verified, false);
+    assert.ok(preview.reply.includes(`File: ${tarball}`));
+    assert.ok(preview.reply.includes('Checksum: NOT VERIFIED (--trust-file)'));
+    assert.match(preview.reply, /--approve/);
+    assertNoResidue(zylosDir);
+    net.assertNoNetwork();
+  });
+
   it('installs an official component from a verified tarball with zero network', () => {
     const { root, zylosDir } = makeFixture();
     const tarball = makeTarball(root);

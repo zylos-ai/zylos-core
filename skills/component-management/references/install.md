@@ -6,21 +6,32 @@ When user asks to install a component:
 
 **If component is already installed, inform user and suggest using upgrade instead.**
 
-### Step 1: Show Component Info and Confirm
+### Step 1. Preview the component and ask for approval
 
-```
-Found <component> component:
-- <name>@<version>: <description>
+Start with a Host preview.
 
-Proceed with installation?
-```
-
-### Step 2: Execute CLI Installation
-
-After user confirms, run:
 ```bash
-zylos add <component> --yes --json
+zylos add <component> --check --json
 ```
+
+If the manifest declares sandbox confinement without system packages, also preview the sandbox install with `--sandbox`. Use the CLI's eligibility result to decide whether to offer the sandbox. Recommend the sandbox when available.
+
+Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Show a third-party warning when `isThirdParty` is true. When `deliveredVia` is present, show its file path and the checksum status (**Verified** or **NOT VERIFIED**). Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
+
+> After approval, the agent can also use these permissions through this component.
+
+Use the component, source flags, and installation mode from the confirmed card throughout the remaining steps.
+
+### Step 2. Install the approved selection
+
+If the user unchecks any item, repeat the preview with one `--decline <id>` per unchecked item. Use the new `approvalDigest`. Pass the same mode and decline arguments when installing. For example, for a sandbox install with one domain declined:
+
+```bash
+zylos add <component> --sandbox --check --json --decline domain:b.com
+zylos add <component> --sandbox --json --approve <approvalDigest> --decline domain:b.com
+```
+
+Omit `--sandbox` for Host mode. With all selectable items approved, use the digest from the original preview and omit `--decline`. If approval no longer matches the preview, repeat Step 1 to get approval for the new preview.
 
 The CLI handles: download, npm install, manifest generation, component registration.
 The JSON output includes `skill` field with hooks, config schema, and service info.
@@ -78,27 +89,11 @@ If the hook fails, investigate and fix the issue.
 
 ## C4 Mode
 
-C4 install uses a two-step confirmation flow (same as upgrade/uninstall).
-
-### Step 1: Preview Component Info
-
-When user says "add \<name\>", run:
-```bash
-zylos add <name> --check --json
-```
-
-This resolves the target and outputs component info (name, version, description, type, repo) without installing. Show the info to the user and ask for confirmation.
-
-### Step 2: Install After Confirmation
-
-When user says "add \<name\> confirm", run:
-```bash
-zylos add <name> --json
-```
+Use the same preview, single approval card, and digest-based installation from Session Mode on channels that support cards. On plain-text channels, present the same information with numbered permission choices and identify the mode being offered or recommended. The user can reply with `add <name> confirm` to accept the mode and choices as presented, or explicitly confirm the mode and name the items to uncheck. Use the approved mode and permission IDs to run Step 2.
 
 ### Post-Install Actions
 
-After `zylos add <name> --json` succeeds, the JSON `skill` field tells you what to do:
+After the approved install succeeds, the JSON `skill` field tells you what to do:
 
 1. **Bin PATH**: If `skill.bin` exists, prefix all subsequent commands with `export PATH="$HOME/zylos/bin:$PATH" && `.
 2. **Config**: If `skill.config.required` exists, inform user which config values are needed. In C4 mode, user provides values via follow-up messages.
