@@ -1143,7 +1143,8 @@ Those methods and paths receive `Access-Control-Allow-Origin: *` and
 Matching OPTIONS preflights return 204 before sign-in. They list `POST` for
 the pairing and token routes, `GET` for the chat stream, and `GET` plus the
 write method the path accepts (`POST` for send, `PUT` for read) for
-conversation paths. Credentialed CORS is disabled. The local pairing
+conversation paths. The list is not a route list: `GET` on a send or read path
+still returns 404. Credentialed CORS is disabled. The local pairing
 review routes use the same-origin session described above.
 
 ## Conversations
