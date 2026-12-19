@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { Node } from './fixtures/workbench-dom.js';
-import { createPairingCard } from '../public/js/wb/device-pairing-card.js';
+
+// The browser loads runtime descriptors from a generated asset; tests resolve it to the CLI source, as other Workbench tests do.
+const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
+const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL && new URL(specifier, context.parentURL).pathname === browserDescriptors) {
+      return next(sourceDescriptors, context);
+    }
+    return next(specifier, context);
+  },
+});
+const { createPairingCard } = await import('../public/js/wb/device-pairing-card.js');
 
 // The card queries with selector lists and descendant selectors (`button, input`, `.device-pair-perms input:checked`),
 // which the shared fixture does not parse; this subclass adds just those forms for this card.
