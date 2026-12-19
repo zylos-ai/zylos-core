@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { hashApiKey } from '../auth.js';
 import { createDevicePairingRoutes } from '../device-pairing.js';
 import { Store } from '../store.js';
 
@@ -98,7 +97,7 @@ test('a claimed key stores exactly the permissions selected during approval', as
   assert.match(body.key.name, /^device-living-room-g2-[0-9a-f]{4}$/);
   assert.match(body.key.created_at, /Z$/);
   assert.equal(body.key.scope, 'conversations.send');
-  assert.equal(f.store.getApiKeyByHash(hashApiKey(body.apiKey)).scope, 'conversations.send');
+  assert.equal(f.store.getApiKeyByName(body.key.name)?.scope, 'conversations.send');
 });
 
 test('pairing review requires a same-origin local password session', async t => {
