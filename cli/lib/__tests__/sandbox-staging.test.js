@@ -16,13 +16,13 @@ function fixture(t) {
   return root;
 }
 
-function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false, json = true } = {}) {
+function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false, json = true, npm = !host } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
   for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
-  const lifecycle = host ? '' : 'lifecycle:\n  npm: true\n';
+  const lifecycle = npm ? 'lifecycle:\n  npm: true\n' : '';
   fs.writeFileSync(path.join(source, 'SKILL.md'),
     '---\nname: preview-test\n' + lifecycle + sandbox + '---\nDescription\n');
   fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ scripts: { postinstall: 'exit 9' } }));
@@ -64,7 +64,11 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false,
       await addComponent(args, undefined, { syncRuntimeHooks: () => ({}) });
     }
   `;
-  const env = { ...process.env, ZYLOS_DIR: zylos, HOME: home };
+  const env = {
+    ...process.env, ZYLOS_DIR: zylos, HOME: home,
+    npm_config_offline: 'true', npm_config_audit: 'false', npm_config_ignore_scripts: 'false',
+    npm_config_cache: path.join(home, '.npm'),
+  };
   const run = (...extra) => spawnSync(process.execPath,
     ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, ...(host ? [] : ['--sandbox']), ...(json ? ['--json'] : []), ...extra],
     { env, encoding: 'utf8', timeout: 10000 });
@@ -281,6 +285,28 @@ for (const [mode, host, decline] of [
     }
   });
 }
+
+test('failed staged host npm install restores the retained profile byte for byte', t => {
+  const { run, zylos } = runComponentAdd(t, permissionDeclaration, undefined, { host: true, npm: true });
+  const file = path.join(zylos, profilePath);
+  for (const directory of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
+    fs.mkdirSync(path.join(zylos, directory), { mode: 0o700 });
+  }
+  const leftover = { ...defaultProfile('preview-test'), enabled: true, autoUpgrade: true };
+  const original = Buffer.from(JSON.stringify(leftover, null, '\t') + '\r\n');
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const registry = path.join(zylos, '.zylos/components.json');
+  fs.writeFileSync(registry, '{}\n');
+
+  const preview = output(run('--check'));
+  const failure = output(run('--approve', preview.approvalDigest), 1);
+  assert.equal(failure.error, 'npm_install_failed');
+  assert.match(failure.message, /exit 9/);
+  assert.equal(fs.existsSync(path.join(zylos, installedSkill)), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), {});
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+});
 
 test('host add without flags installs directly when stdin is not a TTY', t => {
   const { run, zylos, acquisitions } =

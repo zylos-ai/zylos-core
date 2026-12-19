@@ -29,7 +29,7 @@ import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { dashboardApiAction, grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { addedPermissions, applyPermissions } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { execFileSync } from 'node:child_process';
@@ -699,11 +699,11 @@ function withHostInstallAdmission(name, operation) {
 
 function replaceInstallProfile(name, profileFile, profile) {
   let previous;
-  try { previous = readComponentProfile(ZYLOS_DIR, name); }
+  try { previous = readComponentProfileBytes(ZYLOS_DIR, name); }
   catch (error) {
     if (error.code !== 'ENOENT' && error.code !== 'INVALID_SANDBOX_PROFILE') throw error;
   }
-  const written = writeInstallProfile(profileFile, profile);
+  const written = writeInstallProfile(profileFile, JSON.stringify(profile, null, 2) + '\n');
   return () => {
     const current = fs.lstatSync(profileFile, { throwIfNoEntry: false });
     if (current?.ino !== written.ino || current.dev !== written.dev) return false;
@@ -713,13 +713,13 @@ function replaceInstallProfile(name, profileFile, profile) {
   };
 }
 
-function writeInstallProfile(profileFile, profile) {
+function writeInstallProfile(profileFile, contents) {
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     ensurePrivateDirectory(path.join(ZYLOS_DIR, dir));
   }
   const temporary = profileFile + '.' + randomUUID() + '.tmp';
   try {
-    fs.writeFileSync(temporary, JSON.stringify(profile, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 });
     const written = fs.lstatSync(temporary);
     fs.renameSync(temporary, profileFile);
     return written;
