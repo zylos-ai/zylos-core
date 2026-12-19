@@ -27,7 +27,7 @@ import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/c
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { execFileSync } from 'node:child_process';
@@ -493,8 +493,9 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       throw new Error('The staged archive does not match the verified checksum');
     }
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
-    if (!preview.install.sandboxAllowed) {
-      const { reason } = preview.install;
+    const install = sandboxInstallEligibility(preview.manifest);
+    if (!install.sandboxAllowed) {
+      const { reason } = install;
       const { systemPackages } = preview.manifest;
       const detail = systemPackages === null ? '' : ' Declared system packages: ' + JSON.stringify(systemPackages);
       throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).${detail}`), {
@@ -511,9 +512,9 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       const message = 'Review the sandbox profile and pass its digest with --approve-sandbox to confirm installation.';
       if (jsonOutput) console.log(JSON.stringify({
         action: 'add_sandbox_preview', component: name, success: true, approvalRequired: true,
-        ...preview, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest, reply: message,
+        ...preview, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest, reply: message,
       }, null, 2));
-      else console.log(JSON.stringify({ ...preview, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest }, null, 2));
+      else console.log(JSON.stringify({ ...preview, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest }, null, 2));
       if (checkOnly || jsonOutput || skipConfirm || !process.stdin.isTTY) {
         if (!jsonOutput) console.log(message);
         return;

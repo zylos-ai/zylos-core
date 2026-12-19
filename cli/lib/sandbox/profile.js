@@ -150,6 +150,10 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
     { ...instanceRead, selected: true, requested: false },
     ...requested.map(grant => ({ ...grant, selected: false, requested: true })),
   ];
+  return { profile, dashboardApi, requests, manifest };
+}
+
+export function sandboxInstallEligibility(manifest) {
   let reason = null;
   if (manifest.confinement !== 'sandbox') reason = 'CONFINEMENT_NOT_DECLARED';
   else if (manifest.systemPackages !== null) reason = 'SYSTEM_PACKAGES_DECLARED';
@@ -157,5 +161,5 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
     const support = probeSandboxSupport();
     if (!support.ok) reason = support.code;
   }
-  return { profile, dashboardApi, requests, manifest, install: { sandboxAllowed: reason === null, reason } };
+  return { sandboxAllowed: reason === null, reason };
 }
