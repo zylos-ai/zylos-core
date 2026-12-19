@@ -60,11 +60,6 @@ export function perUserSuffix() {
 
 const FLAG_ROOT_NAME = `zylos-shard-flags-${perUserSuffix()}`;
 
-export function tLinkMs(env = process.env) {
-  const raw = Number(env.ZYLOS_SHARD_T_LINK_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_T_LINK_MS;
-}
-
 export function flagFreshToleranceMs(env = process.env) {
   const raw = Number(env.ZYLOS_SHARD_FLAG_FRESH_TOLERANCE_MS);
   return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_FLAG_FRESH_TOLERANCE_MS;
@@ -87,7 +82,7 @@ export function defaultFreshAfterMs() {
  * Ladder deadline for a shard's predecessor wait. `chainIndex` is 0-based, so
  * the first shard waits 0ms and shard k (1-based) waits (k-1) x T_LINK.
  */
-export function ladderDeadlineMs(chainIndex, linkMs = tLinkMs()) {
+export function ladderDeadlineMs(chainIndex, linkMs = DEFAULT_T_LINK_MS) {
   return Math.max(0, chainIndex) * linkMs;
 }
 

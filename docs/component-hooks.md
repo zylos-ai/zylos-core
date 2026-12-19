@@ -82,9 +82,9 @@ shard's hook process exits, after its stdout has been written.
 
 For content shard **k** (1-based position), the predecessor wait lasts at most
 `(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
-`T_LINK` defaults to 1,000 ms; `ZYLOS_SHARD_T_LINK_MS` changes the link wait
-only, not the emitter budget. Numeric `order` values and gaps do not add wait
-slots. The current chain has five Core content shards, so the first component
+`T_LINK` is 1,000 ms and applies only to the predecessor wait. Numeric
+`order` values and gaps do not add wait slots. The current chain has five Core
+content shards, so the first component
 is position 6 and can wait 5 seconds if its predecessor is absent.
 
 The `start-prompt` step waits for the chain tail's completion flag, for at most

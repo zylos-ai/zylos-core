@@ -15,6 +15,8 @@ import {
 import { findLaunchSessionStart } from '../../../../cli/lib/event-log.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import { readyWindowForRuntime } from '../../../comm-bridge/scripts/router/ready-window.js';
+import { runSessionStartShard } from '../session-start-orchestrator.js';
+import { SIDE_EFFECT_NAMES } from '../shard-registry.js';
 
 const linkMs = 1000;
 
@@ -49,6 +51,42 @@ test('the router window per runtime: Antigravity uses its adapter whole-chain bu
   assert.equal(await readyWindowForRuntime('agy', { env, findRuntime, chainBuilder }), 57_000);
   assert.equal(await readyWindowForRuntime('claude', { env, findRuntime, chainBuilder }), 30_000);
   assert.equal(await readyWindowForRuntime('codex', { env, findRuntime, chainBuilder }), 30_000);
+});
+
+test('the removed link override cannot alter shard waits, hook timeouts or router deadlines', async t => {
+  // Assemble the legacy key so the retired name stays absent from the repository.
+  const legacyKey = ['ZYLOS_SHARD', 'T_LINK_MS'].join('_');
+  const previous = process.env[legacyKey];
+  const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'fixed-shard-link-'));
+  process.env[legacyKey] = '3000';
+  t.after(() => {
+    if (previous === undefined) delete process.env[legacyKey];
+    else process.env[legacyKey] = previous;
+    fs.rmSync(tmpdir, { recursive: true, force: true });
+  });
+
+  const chain = Array.from({ length: 24 }, (_, index) => ({ name: `shard-${index}` }));
+  const name = SIDE_EFFECT_NAMES.startPrompt;
+  let shardWaitMs;
+  await runSessionStartShard(name, { session_id: 'fixed-link', source: 'startup' }, {
+    tmpdir,
+    resolveShardImpl: () => ({ kind: 'side-effect', name, chain }),
+    waitForFlagImpl: async (_sessionId, _shardName, { deadlineMs }) => {
+      shardWaitMs = deadlineMs;
+      return { ok: true, waitedMs: 0 };
+    },
+    actions: { startupPrompt: async () => {} },
+  });
+  const routerWindowMs = await readyWindowForRuntime(null, { chainBuilder: () => ({ chain }) });
+  assert.deepEqual({
+    shardWaitMs,
+    hookTimeoutSeconds: hookTimeoutSeconds(startPromptBackstopMs(chain.length)),
+    routerWindowMs,
+  }, {
+    shardWaitMs: 24_000,
+    hookTimeoutSeconds: 31,
+    routerWindowMs: 30_000,
+  });
 });
 
 test('findLaunchSessionStart: earliest launch row of this run, ignoring subagents, other runs and rows before the launch', t => {

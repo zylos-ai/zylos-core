@@ -23,10 +23,10 @@ import {
   withinBudget,
 } from './shard-registry.js';
 import {
+  DEFAULT_T_LINK_MS,
   ladderDeadlineMs,
   perUserSuffix,
   sweepStaleFlags,
-  tLinkMs,
   waitForFlag,
   writeFlag,
 } from './shard-sequencer.js';
@@ -443,7 +443,7 @@ export async function runSessionStartShard(name, payload = {}, {
   stdout = process.stdout,
   zylosDir,
   tmpdir,
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   resolveShardImpl = resolveShard,
   waitForFlagImpl = waitForFlag,
   writeFlagImpl = writeFlag,
