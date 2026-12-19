@@ -264,6 +264,8 @@ describe('SessionStart DGX regressions', () => {
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
     assert.match(results['component-hooks'].stdout, /\[10\/10\] component-hooks ===\nbody for component-hooks/);
+    // Adjacent hooks can exit in reverse order under load after writing their
+    // completion flags. The pre-existing injection ordering issue is tracked separately.
     let previousMtime = -Infinity;
     for (const { name, chainIndex } of chain) {
       const header = results[name].stdout.split('\n', 1)[0];
