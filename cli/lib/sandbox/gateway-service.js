@@ -1,11 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { parse } from 'dotenv';
 import { readZylosConfigOrThrow, ZYLOS_DIR } from '../config.js';
-import { parseUpstreamProxy } from './egress.js';
+import { configureUpstreamProxies, readProxySettings } from './upstream-proxy.js';
 import { startSandboxGateway } from './host-gateway.js';
 import { dashboardBackend } from './gateway-backends.js';
 
@@ -22,10 +19,6 @@ import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-sy
 const execute = promisify(execFile);
 
 try {
-  const settings = await readFile(path.join(ZYLOS_DIR, '.env'), 'utf8').then(parse).catch(error => {
-    if (error.code === 'ENOENT') return {};
-    throw error;
-  });
   const notify = preview => notifyComponentUpgradeApproval(preview, {
     execute: (file, args) => execute(file, args, { env: systemSendEnvironment(), timeout: 30000 }),
     notifyOwner: message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
@@ -35,7 +28,7 @@ try {
   });
   const gateway = await startSandboxGateway({
     root: ZYLOS_DIR,
-    proxy: parseUpstreamProxy(settings.PROXY ?? process.env.PROXY),
+    proxies: configureUpstreamProxies(await readProxySettings(ZYLOS_DIR)),
     dashboard: dashboardBackend(ZYLOS_DIR),
     hostRoutes: c4HostRoutes(ZYLOS_DIR, {
       requestUpgrade: upgrades.request,

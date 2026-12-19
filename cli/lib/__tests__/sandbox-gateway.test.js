@@ -1039,6 +1039,122 @@ async function unixHttp(socketPath, target, { method = 'GET', headers, chunks = 
   });
 }
 
+// A test-only copy of this file also runs on main. Use the original gateway
+// configuration there so the cases fail on behavior rather than on import.
+const upstreamConfig = await import('../sandbox/upstream-proxy.js').catch(error => {
+  if (error.code !== 'ERR_MODULE_NOT_FOUND' ||
+      !error.message.includes('/sandbox/upstream-proxy.js')) throw error;
+  return null;
+});
+
+function gatewayProxyOptions(settings, diagnostics = {}) {
+  if (!upstreamConfig) return { proxy: parseUpstreamProxy(settings.PROXY ?? diagnostics.env?.PROXY) };
+  return { proxies: upstreamConfig.configureUpstreamProxies(settings, {
+    env: {}, log: () => {}, warn: () => {}, ...diagnostics,
+  }) };
+}
+
+for (const [name, expectedProxy, expectedDirect] of [
+  ['HTTPS_PROXY', ['9.9.9.9:443'], [80]],
+  ['HTTP_PROXY', ['9.9.9.9:80'], [443]],
+  ['PROXY', [], [443, 80]],
+]) {
+  test(`upstream environment: only ${name} is set`, { timeout: 5000 }, async t => {
+    const { root, sockets, record, running, admin } = await runFixture(t);
+    const seen = [];
+    const direct = [];
+    const warnings = [];
+    const tunnels = new Set();
+    const origin = http.createServer((_req, res) => res.end('origin'));
+    const echo = createServer(socket => socket.pipe(socket));
+    const upstream = http.createServer();
+    upstream.on('connect', (request, socket) => {
+      seen.push(request.url);
+      tunnels.add(socket);
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (request.url.endsWith(':80')) origin.emit('connection', socket);
+      else socket.pipe(socket);
+    });
+    for (const server of [origin, echo, upstream]) {
+      server.listen(0, '127.0.0.1');
+      t.after(() => new Promise(resolve => {
+        for (const socket of tunnels) socket.destroy();
+        server.close(resolve);
+      }));
+      await once(server, 'listening', { signal: t.signal });
+    }
+    const gateway = await startSandboxGateway({
+      root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve: async () => ['9.9.9.9'],
+      ...gatewayProxyOptions({ [name]: 'http://127.0.0.1:' + upstream.address().port }, {
+        warn: warning => warnings.push(warning),
+      }),
+      dial: async (address, port, options) => {
+        if (options.proxy) return dialPinnedAddress(address, port, options);
+        direct.push(port);
+        const socket = createConnection((port === 80 ? origin : echo).address().port, '127.0.0.1');
+        await once(socket, 'connect', { signal: t.signal });
+        return socket;
+      },
+    });
+    let socket;
+    try {
+      assert.equal((await admin('register', { id: record.id })).status, 200);
+      running();
+      const egress = path.join(sockets, 'egress.sock');
+      socket = createConnection(egress);
+      await once(socket, 'connect', { signal: t.signal });
+      socket.write('CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n');
+      assert.match(String((await once(socket, 'data', { signal: t.signal }))[0]), /200 Connection Established/);
+      const response = await unixHttp(egress, 'http://example.org/path');
+      assert.equal(response.status, 200);
+      assert.equal(response.body, 'origin');
+      assert.deepEqual(seen, expectedProxy);
+      assert.deepEqual(direct, expectedDirect);
+      if (name === 'PROXY') assert.match(warnings.join(' '), /no longer reads PROXY/);
+      else if (name === 'HTTP_PROXY') assert.match(warnings.join(' '), /Set HTTPS_PROXY/);
+      else assert.deepEqual(warnings, []);
+    } finally {
+      socket?.destroy();
+      await gateway.close();
+    }
+  });
+}
+
+test('upstream environment: .env and uppercase take precedence and startup logs redact credentials', () => {
+  const logs = [];
+  const { proxies } = gatewayProxyOptions({
+    HTTPS_PROXY: 'http://fake-user:fake-pass@connect.example',
+    http_proxy: 'http://lower-http.example',
+  }, {
+    env: {
+      HTTPS_PROXY: 'http://other-connect.example', https_proxy: 'http://lower-connect.example',
+      HTTP_PROXY: 'http://process-http.example',
+    },
+    log: line => logs.push(line),
+  });
+  assert.equal(proxies?.connect?.hostname, 'connect.example');
+  assert.equal(proxies?.http?.hostname, 'process-http.example');
+  assert.match(logs.join(' '), /CONNECT upstream via HTTPS_PROXY/);
+  assert.match(logs.join(' '), /HTTP upstream via HTTP_PROXY/);
+  assert.doesNotMatch(logs.join(' '), /fake-user|fake-pass/);
+});
+
+test('upstream environment: ignores the gateway listener and empty values', () => {
+  const { proxies } = gatewayProxyOptions({
+    HTTPS_PROXY: 'http://127.0.0.1:18080',
+    https_proxy: 'http://connect.example',
+    HTTP_PROXY: '',
+  }, { env: { http_proxy: 'http://http.example' } });
+  assert.equal(proxies?.connect?.hostname, 'connect.example');
+  assert.equal(proxies?.http?.hostname, 'http.example');
+  assert.equal(gatewayProxyOptions({ HTTP_PROXY: 'http://127.0.0.1:18080' }).proxies?.http, null);
+});
+
+function sameUpstream(server) {
+  const value = 'http://127.0.0.1:' + server.address().port;
+  return gatewayProxyOptions({ HTTPS_PROXY: value, HTTP_PROXY: value, PROXY: value });
+}
+
 test('configured upstream proxy receives no connections for denied targets on either egress path', { timeout: 5000 }, async t => {
   const { root, sockets, record, running, admin } = await runFixture(t);
   let proxyConnections = 0;
@@ -1052,7 +1168,7 @@ test('configured upstream proxy receives no connections for denied targets on ei
   const resolve = t.mock.fn(async () => ['9.9.9.9']);
   const gateway = await startSandboxGateway({
     root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve,
-    proxy: parseUpstreamProxy('http://127.0.0.1:' + upstream.address().port),
+    ...sameUpstream(upstream),
   });
   try {
     assert.equal((await admin('register', { id: record.id })).status, 200);
@@ -1093,7 +1209,7 @@ test('owner-enabled proxy resolution sends listed names, but not names allowed o
   const resolve = t.mock.fn(async () => { throw Object.assign(new Error('poisoned'), { code: 'ESERVFAIL' }); });
   const gateway = await startSandboxGateway({
     root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve,
-    proxy: parseUpstreamProxy('http://127.0.0.1:' + proxyServer.address().port),
+    ...sameUpstream(proxyServer),
   });
   let socket;
   try {
@@ -1171,7 +1287,7 @@ test('plain HTTP through a configured upstream proxy reaches the checked public 
   t.after(() => new Promise(resolve => { for (const socket of tunnels) socket.destroy(); proxyServer.close(resolve); }));
   const gateway = await startSandboxGateway({
     root, verify: async () => ({ status: 'live', runner: 'verified' }), resolve: async () => ['9.9.9.9'],
-    proxy: parseUpstreamProxy('http://127.0.0.1:' + proxyServer.address().port),
+    ...sameUpstream(proxyServer),
   });
   try {
     assert.equal((await admin('register', { id: record.id })).status, 200);

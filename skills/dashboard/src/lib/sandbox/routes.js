@@ -85,7 +85,7 @@ function fail(res, status, code, extra = {}) {
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
-  reconcilePublicRoutes = async () => undefined, controlTarget = async () => null,
+  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -195,7 +195,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       catch (error) { caddy = { success: false, error: error.message }; }
       if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
     }
-    const payload = { profile, changes, effect, isolation: isolation(name, profile),
+    const warning = profile.enabled && !before?.enabled
+      ? await proxyWarning().catch(() => { log('[sandbox] could not check upstream proxy settings'); return null; })
+      : null;
+    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...(warning && { proxyWarning: warning }),
       hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {

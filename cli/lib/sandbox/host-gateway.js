@@ -43,7 +43,7 @@ const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
 const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode === 'DNS_RESOLUTION_FAILED';
 
 export async function startSandboxGateway({
-  root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  root, proxies = {}, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
   dialProxy = dialThroughProxy,
   readNetworkErrors, writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
@@ -158,7 +158,7 @@ export async function startSandboxGateway({
     socket.once('close', () => run.operations.delete(socket));
   }
 
-  async function openEgress(run, socket, { domain, port }, signal) {
+  async function openEgress(run, socket, { domain, port }, signal, proxy) {
     const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
@@ -226,7 +226,7 @@ export async function startSandboxGateway({
     const controller = new AbortController();
     socket.once('close', () => controller.abort());
     try {
-      const { upstream } = await openEgress(run, socket, parseAuthority(request.url), controller.signal);
+      const { upstream } = await openEgress(run, socket, parseAuthority(request.url), controller.signal, proxies.connect);
       tunnel(socket, upstream, head, 'HTTP/1.1 200 Connection Established\r\n\r\n');
     } catch (error) {
       respond(socket, error.status === 403 ? '403 Forbidden' : error.status === 429 ? '429 Too Many Requests' : '502 Bad Gateway');
@@ -239,7 +239,7 @@ export async function startSandboxGateway({
     let target;
     try { target = parseHttpTarget(req.url); }
     catch { throw rpcError(400, 'INVALID_HTTP_PROXY_TARGET'); }
-    const { upstream, check } = await openEgress(run, req.socket, target, controller.signal);
+    const { upstream, check } = await openEgress(run, req.socket, target, controller.signal, proxies.http);
     await forwardPinnedHttp(req, res, target, upstream, controller.signal, () => {
       check();
       req.socket.gatewayReady();
