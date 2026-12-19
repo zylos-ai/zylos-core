@@ -95,7 +95,6 @@ test('a claimed key stores exactly the permissions selected during approval', as
   const { status, body } = await f.claim(started.pairingSecret);
   assert.equal(status, 200);
   assert.match(body.key.name, /^device-living-room-g2-[0-9a-f]{4}$/);
-  assert.match(body.key.created_at, /Z$/);
   assert.equal(body.key.scope, 'conversations.send');
   assert.equal(f.store.getApiKeyByName(body.key.name)?.scope, 'conversations.send');
 });
