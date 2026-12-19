@@ -46,22 +46,24 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
       args: ['--no-sandbox', '--disable-background-networking', '--disable-component-update', '--no-first-run'],
     });
     sandbox.addCleanup(() => browser.close());
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-      extraHTTPHeaders: { cookie: `__Secure-zylos_dashboard_session=${fixture.cookie}` },
-    });
-    await context.addInitScript(() => {
-      localStorage.setItem('zylos-dashboard-locale', 'en');
-      document.hasFocus = () => false;
-    });
-    const page = await context.newPage();
+    const newPage = async (viewport, mobile = false) => {
+      const context = await browser.newContext({
+        viewport, isMobile: mobile, hasTouch: mobile,
+        extraHTTPHeaders: { cookie: `__Secure-zylos_dashboard_session=${fixture.cookie}` },
+      });
+      await context.addInitScript(() => {
+        localStorage.setItem('zylos-dashboard-locale', 'en');
+        document.hasFocus = () => false;
+      });
+      await context.route('**/*', route => new URL(route.request().url()).origin === fixture.base
+        ? route.continue() : route.abort());
+      return context.newPage();
+    };
+    const page = await newPage({ width: 1280, height: 800 });
     let freezeList = false;
     let freshList;
     const listRequests = new Set();
-    await page.route('**/*', async route => {
-      const url = new URL(route.request().url());
-      if (url.origin !== fixture.base) return route.abort();
-      if (url.pathname !== '/api/conversations') return route.continue();
+    await page.route(url => url.origin === fixture.base && url.pathname === '/api/conversations', async route => {
       // Keep serving the previous list while the real message endpoint returns new rows.
       // Only the client's incremental update can produce the new preview before reload.
       if (!freezeList) {
@@ -77,7 +79,8 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
       freezeList = true;
       await Promise.all(listRequests);
     };
-    const button = page.locator(`button.conversation-list-item[data-conversation-id="${id}"]`);
+    const rowSelector = `button.conversation-list-item[data-conversation-id="${id}"]`;
+    const button = page.locator(rowSelector);
     const preview = button.locator('.conversation-list-preview');
     const waitForMessage = messageId => page.locator(`article[data-message-id="${messageId}"]`)
       .waitFor({ state: 'attached', timeout: 15_000 });
@@ -86,11 +89,11 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
       await button.click();
       await waitForMessage(messageId);
     };
-    const screenshot = async state => {
+    const screenshot = async (target, state) => {
       const directory = process.env.ZYLOS_CHAT_EVIDENCE_DIR;
       if (!directory) return;
       await mkdir(directory, { recursive: true });
-      await page.screenshot({ path: path.join(directory, `${scenario}-${state}.png`), animations: 'disabled' });
+      await target.screenshot({ path: path.join(directory, `${scenario}-${state}.png`), animations: 'disabled' });
     };
 
     await open(previousId);
@@ -101,10 +104,19 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     await waitForMessage(hostedId);
     const hostedPreview = scenario === 'origin-multi' ? previous : 'Received: ' + hosted;
     assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted message');
-    await screenshot('hosted');
+    await screenshot(page, 'hosted');
     freezeList = false;
     await open(hostedId);
     assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted message');
+    const mobilePage = await newPage({ width: 390, height: 844 }, true);
+    const mobilePreview = mobilePage.locator(rowSelector).locator('.conversation-list-preview');
+    const checkMobilePreview = async expected => {
+      await mobilePage.goto(fixture.base + '/chat');
+      await mobilePreview.waitFor({ state: 'visible', timeout: 15_000 });
+      assert.equal(await mobilePreview.textContent(), expected, 'On the 390 px conversation list');
+    };
+    await checkMobilePreview(hostedPreview);
+    await screenshot(mobilePage, 'mobile');
 
     if (scenario === 'mine') {
       await freezeListBeforeInsert();
@@ -121,9 +133,10 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     const ownId = add('in', 'dashboard', localId, own);
     await waitForMessage(ownId);
     assert.equal(await preview.textContent(), 'You: ' + own, 'After the live Dashboard message');
-    await screenshot('owner');
+    await screenshot(page, 'owner');
     freezeList = false;
     await open(ownId);
     assert.equal(await preview.textContent(), 'You: ' + own, 'After reloading with the Dashboard message');
+    await checkMobilePreview('You: ' + own);
   });
 }
