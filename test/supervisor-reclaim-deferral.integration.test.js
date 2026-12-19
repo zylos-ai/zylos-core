@@ -20,7 +20,7 @@ test('accepted deferral and transcript appends reset idle while timestamp-only t
     launchConfig: { runtime: 'claude', mode: 'default' } };
   const controls = [], fences = [];
   const context = { configuration: { mode: 'multi', hotTtlSeconds: 1800 }, scenes: [scene], fences, restartRequests: [] };
-  const db = { getModeTransition: () => null, listDrainFences: () => fences,
+  const db = { getModeTransition: () => null, listDrainFences: () => fences, listSlotOccupancy: () => [],
     getLastActivity: () => ({ ts: 0 }), getUnsummarizedRange: () => ({ count: 0 }),
     resolveSessionLaunchConfig: () => scene.launchConfig,
     getControlById: id => controls.find(row => row.id === id),
