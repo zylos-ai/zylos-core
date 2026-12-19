@@ -1070,7 +1070,7 @@ export function mountConversationPage({
   function updateUnread(s = currentSnapshot) {
     const count = s?.tab === 'mine' ? s.unreadCount || 0 : 0;
     const displayCount = count >= 100 ? '99+' : String(count);
-    const loadedUnread = count ? s.messages.filter(row => row.id > s.readUpTo && countsUnread(row)).length : 0;
+    const loadedUnread = count ? s.messages.filter(row => row.id > s.readUpTo && countsUnread(row, s.conversation)).length : 0;
     latest.hidden = !s?.historyLoaded || (atBottom() || latestStartShown(s)) && (!s.positionAtUnread || count <= loadedUnread);
     latest.label.hidden = !count;
     text(latest.label, displayCount);
@@ -1523,7 +1523,7 @@ export function mountConversationPage({
   function showNewMessages() {
     const s = state.snapshot();
     const first = s.tab === 'mine' && s.unreadCount > 0
-      ? s.messages.find(row => row.id > s.readUpTo && countsUnread(row)) : null;
+      ? s.messages.find(row => row.id > s.readUpTo && countsUnread(row, s.conversation)) : null;
     const article = first && shownNode(first.id);
     if (!article?.isConnected) return void state.jumpToLatest();
     stream.scrollTop += article.getBoundingClientRect().top - stream.getBoundingClientRect().top - 12;
@@ -2305,7 +2305,9 @@ export function mountConversationPage({
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
-        previewPrefix = t(s.tab === 'external' ? 'chat.external.previewReceived' : 'chat.page.previewYou');
+        // Older Fleet peers may omit the preview channel.
+        const own = s.tab === 'mine' && (item.previewChannel === 'dashboard' || item.previewChannel === undefined);
+        previewPrefix = t(own ? 'chat.page.previewYou' : 'chat.external.previewReceived');
       } else if (item.preview && item.previewDirection === 'out' && s.tab === 'external') {
         previewPrefix = t('chat.external.previewSent');
       }

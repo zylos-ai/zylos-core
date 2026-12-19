@@ -138,3 +138,37 @@ pane process is ignored and never counts as a rotation; the run keeps the last
 READY its pane process published. Because it compares with tmux `pane_pid`,
 this also covers panes started before `pane-process.json` existed. A READY
 without publisher fields (written by an earlier version) is accepted.
+
+
+## SessionStart shard production
+
+Claude and Codex generate one hook command per content shard. The generated
+commands fix the order, output budgets, and predecessor of each slot until the
+next hook sync. The final content hook loads the current emitter registry once
+and calls the configured emitters in order. A removed declaration produces an
+`UNAVAILABLE` section in its existing slot. A new declaration enters the chain
+at hook sync. Antigravity runs its whole-chain hook.
+
+Each earlier content hook registers a fresh request in the per-session flag
+directory and reads only the result published for that request. The producer
+publishes each result by atomic rename as soon as the consumer registers and
+the result is ready. A new request also protects compact and other re-triggers
+that reuse the same session ID. If the producer stops, consumers can still use
+results already published for their requests. Each consumer formats its own
+numbered section using the configured character and token limits, including any
+predecessor wait note. An over-budget body is written in full to the spill
+file.
+
+For a zero-based slot `k`, the predecessor wait ends at `k × T_LINK` and the
+result cutoff is `k × T_LINK + 5.5 s`, measured from the hook process start.
+The producer gives each emitter up to 5.5 seconds and caps that budget at the
+time left in the slot. A slow earlier emitter can use part of a later slot's
+window. At the cutoff the consumer emits a numbered `UNAVAILABLE` section
+if its result is missing. A completion flag is written on hook exit, after
+stdout. If the predecessor misses its wait deadline, the hook includes the
+wait note and continues with its result.
+
+The foreground hook runs separately. The startup-prompt hook waits up to
+`N × T_LINK` for the configured tail, then runs its startup step. Its backstop
+is `max(17 s, N × T_LINK + 3 s + 1 s)`. An in-flight READY write can finish
+during the existing 2-second grace. Compact skips startup-prompt.

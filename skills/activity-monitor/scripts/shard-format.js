@@ -1,5 +1,5 @@
 /** Shared startup header formatting, also used to reserve memory display space. */
-import { MAX_SHARD_NAME_LENGTH } from './shard-registry.js';
+import { MAX_SHARD_NAME_LENGTH } from './shard-declaration.js';
 
 /**
  * Numbered self-describing shard header. This is the fail-safe half of the

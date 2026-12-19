@@ -6,7 +6,7 @@ environment follows the component's sandbox profile.
 
 Keep startup context fast and local:
 
-1. **Core waits 5.5 seconds for each emitter.** This fixed limit includes loading
+1. **Core gives each emitter up to 5.5 seconds.** The slot cutoff can shorten that budget, which includes loading
    its module. A declaration has no time-budget field and cannot extend it.
 2. **A slow emitter affects the whole startup chain.** It can delay the first
    message, and later context or the startup prompt can pass it when their waits
@@ -160,10 +160,13 @@ shard change or synchronization succeeded.
 
 ## Understand the startup clock
 
-Each content shard first waits a bounded time for the shard before it, then
-gets its own 5.5-second emitter budget. By default the first component shard
-can wait up to 5 seconds before its own budget starts if its predecessor is
-absent.
+The final content hook computes the configured shards in sequence and
+publishes each result for its own consumer hook. Each emitter has up to 5.5
+seconds, capped by the original predecessor wait plus 5.5 seconds from
+process start. For example, the first component shard is at position 6 by
+default. Its predecessor wait lasts up to 5 seconds and its result cutoff is
+10.5 seconds. A consumer whose result misses that cutoff emits
+`UNAVAILABLE`.
 Timing details are in
 [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
 
@@ -198,12 +201,10 @@ session-start shard "role-experiment" timed out: role-experiment timed out after
 === END ROLE-EXPERIMENT UNAVAILABLE ===
 ```
 
-The timeout races a promise; it does not abort a request, cancel a timer, or kill
-a subprocess. Referenced work left behind can keep the hook process alive, with
-its completion flag (which later shards wait for) still absent. Synchronous blocking JavaScript can also
-delay the timeout callback. A synchronously blocking emitter is not interrupted
-by this timeout; its returned value can win the race after the nominal budget.
-This is a fixed await budget, not CPU preemption.
+The timeout aborts the signal supplied to the emitter. The component hook
+runner uses that signal to stop its subprocess group. Synchronous work in the
+producer can delay timeout callbacks. Consumer hooks have their own
+deadlines and can emit `UNAVAILABLE` while the producer is still blocked.
 
 ## Read a local cache
 

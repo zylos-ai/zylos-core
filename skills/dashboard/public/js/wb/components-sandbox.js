@@ -423,8 +423,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   async function openComponent(name, { keepNotice = false } = {}) {
     const notice = keepNotice && current?.name === name ? current.notice : null;
+    const proxyWarning = keepNotice && current?.name === name ? current.proxyWarning : null;
     const failure = current?.name === name ? current.failure : null;
-    current = { name, detail: null, error: null, draft: null, failure, notice, busy: false };
+    current = { name, detail: null, error: null, draft: null, failure, notice, proxyWarning, busy: false };
     renderSide();
     const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
@@ -501,6 +502,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
     current.publicWebError = answer.body?.error?.field === 'publicWeb.routes' ? errorText(answer.body) : null;
+    current.proxyWarning = answer.body?.proxyWarning ?? (profile.enabled ? current.proxyWarning : null);
     current.publicWebNotice = answer.body?.caddy?.error ?? answer.body?.caddy?.notice;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
@@ -894,6 +896,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       err.append(node('b', t('wb.cs.sbx.lastError')), node('pre', detail.isolation.lastError, 'cs-sbx-cmd'));
       section.append(err);
     }
+    if (current.proxyWarning) section.append(status(current.proxyWarning, 'cs-status cs-warn'));
     if (current.notice) {
       const text = typeof current.notice === 'object' ? current.notice.error : t(`wb.cs.sbx.notice.${current.notice}`);
       section.append(status(text, typeof current.notice === 'object' ? 'cs-status cs-error' : 'cs-status cs-sbx-notice'));

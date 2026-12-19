@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Idle TTL exemption for a started group.** `zylos group start --group <group> --ttl-exempt`
+  keeps the group's run from being reclaimed by idle TTL, for example to keep one call-handling
+  session warm. Memory-pressure reclaim, voluntary release and group deletion still apply, and the
+  mark follows the run's slot: a restart that relaunches into the held slot keeps it, and a release,
+  reclaim, deletion or expired held slot drops it (run the start command again to re-apply it). It is
+  independent of `--evict-exempt`.
+  `zylos group ttl-exempt clear --group <group>` removes the mark while the session keeps running.
+  The C4 schema moves to version 9 (adds `ttl_exempt` to `slot_occupancy` and `run_endings`).
+
 ### Fixed
+
+- **Session groups that fail to start together no longer retry together.** When several groups
+  failed to start at the same moment, they all retried after exactly the same delay, competed for
+  the host again and often failed again. Each retry delay now varies by up to 25 % either way, so
+  their retries spread out. The variation applies after the one-hour cap, so the longest delay is
+  now about 75 minutes.
+
+- **Sandbox upstream proxies (#2065).** The gateway uses `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` for plain HTTP. Instances using `PROXY` must set `HTTPS_PROXY` instead and set `HTTP_PROXY` if they also need plain HTTP forwarding through a proxy.
+
+- **Dashboard unread messages (#2123).** The Mine badges, unread divider and browser title count now reflect replies to each conversation's own Dashboard address, including Origin in either session mode.
 
 - **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
 - **A slow session start no longer loses its ready signal.** With many startup context sections,

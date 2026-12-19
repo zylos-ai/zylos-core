@@ -67,6 +67,10 @@ function fixture(Class = SupervisorLifecycle) {
   return f;
 }
 
+const slotRows = (f, marks = {}) => f.scenes.filter(s => s.sessionGroup !== 'origin' && s.present)
+  .map(s => ({ sessionGroup: s.sessionGroup, runId: s.runId, state: 'running', heldUntil: null, createdAt: 0,
+    evictExempt: false, ttlExempt: false, ...marks[s.sessionGroup] }));
+
 // persisted fences resume from facts; in-flight work is never guessed away.
 test('reclaim waits conversations and controls, then stops the same run and clears', async () => {
   const f = fixture(), row = f.fence(); f.conversations = 1;
@@ -324,6 +328,61 @@ test('eviction sends a bound check first and fences only after the check is answ
     assert.equal(f.events.find(event => event.event === 'reclaim_started').subreason, path);
     assert.equal(f.controls.length, 1, path);
   }
+});
+
+// A group marked --ttl-exempt skips only automatic idle TTL; the mark is read from its own run's occupancy row.
+// Run for idle TTL, exemption or occupancy changes.
+test('idle TTL skips a group whose running slot is marked TTL-exempt and still reclaims an unmarked one', async () => {
+  const marked = fixture();
+  marked.slots = slotRows(marked, { a: { ttlExempt: true } });
+  await marked.lifecycle.checkTtl(marked.scenes[0], marked.context);
+  assert.equal(marked.controls.length, 0); assert.equal(marked.fences.size, 0);
+  marked.now += 10 * 3_600_000;
+  await marked.lifecycle.checkTtl(marked.scenes[0], marked.context);
+  assert.equal(marked.controls.length, 0); assert.equal(marked.fences.size, 0);
+  assert.equal(marked.lifecycle.ttlPreparation.has('a'), false);
+  // A mark on another run of the group, or only the eviction mark, does not exempt the observed run.
+  for (const marks of [{ a: { ttlExempt: true, runId: 'older' } }, { a: { evictExempt: true } }]) {
+    const other = fixture();
+    other.slots = slotRows(other, marks);
+    await other.lifecycle.checkTtl(other.scenes[0], other.context);
+    assert.deepEqual(other.controls.map(control => control.content), ['check']);
+  }
+  const plain = fixture();
+  plain.slots = slotRows(plain);
+  await plain.lifecycle.checkTtl(plain.scenes[0], plain.context);
+  assert.deepEqual(plain.controls.map(control => control.content), ['check']);
+  plain.settle(); plain.now += 10;
+  await plain.lifecycle.checkTtl(plain.scenes[0], plain.context);
+  assert.equal(plain.fences.get('a')?.reason, 'ttl');
+});
+
+test('marking a group TTL-exempt during TTL preparation drops the preparation without fencing', async () => {
+  const f = fixture();
+  await f.lifecycle.checkTtl(f.scenes[0], f.context);
+  assert.equal(f.lifecycle.ttlPreparation.has('a'), true);
+  f.slots = slotRows(f, { a: { ttlExempt: true } });
+  f.settle(); f.now += 10;
+  await f.lifecycle.checkTtl(f.scenes[0], f.context);
+  assert.equal(f.fences.size, 0); assert.equal(f.lifecycle.ttlPreparation.has('a'), false);
+});
+
+test('a TTL-exempt group is still chosen by memory pressure and capacity eviction and can release itself', async () => {
+  for (const path of EVICTION_PATHS) {
+    const f = evictionFixture();
+    f.slots = slotRows(f, { a: { ttlExempt: true } });
+    await evictionRound(f, path);
+    assert.deepEqual(f.controls.map(control => control.sessionGroup), ['a'], path);
+    f.settle();
+    await evictionRound(f, path);
+    assert.equal(f.fences.get('a')?.reason, 'evict', path);
+  }
+  const f = fixture();
+  f.slots = slotRows(f, { a: { ttlExempt: true } });
+  assert.equal((await f.lifecycle.requestRelease(f.scenes[0], f.context)).result, 'accepted');
+  await f.lifecycle.advanceReleases(f.context); f.settle();
+  await f.lifecycle.advanceReleases(f.context);
+  assert.equal(f.fences.get('a')?.reason, 'release');
 });
 
 // An upgrade restart asks each due run to check waiting work first, waits at most 60 seconds, and always restarts.

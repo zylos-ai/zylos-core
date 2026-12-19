@@ -3,7 +3,7 @@
  *
  * SessionStart runs one hook process per shard (see shard-sequencer.js). A
  * content shard at 0-based position k may wait up to ladderDeadlineMs(k) for
- * its predecessor and then emit for up to SHARD_EMIT_BUDGET_MS; the
+ * its predecessor. Its result cutoff adds SHARD_EMIT_BUDGET_MS to that wait; the
  * readiness-publishing start-prompt shard waits for the whole chain and then
  * runs its own step. Each process's backstop, the runtime hook timeouts and the
  * router's READY window are all computed here from that one ladder, so adding
@@ -17,7 +17,7 @@ import { ladderDeadlineMs, tLinkMs } from './shard-sequencer.js';
 
 // Floor for every shard process's backstop, measured from process start.
 export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
-// A content shard's emitter budget once its predecessor has spoken.
+// Maximum time assigned to a content emitter.
 export const SHARD_EMIT_BUDGET_MS = 5_500;
 // The start-prompt shard's own step after the chain tail (enqueue + READY).
 export const STARTUP_PROMPT_BUDGET_MS = 3_000;

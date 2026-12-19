@@ -289,7 +289,7 @@ describe('migrate-instructions command', () => {
       if (mode === 'before') assert.equal(observed, oldBytes);
       else {
         const committed = JSON.parse(observed);
-        assert.equal(committed.hooks.SessionStart.find(group => group.matcher === 'clear').hooks[0].timeout, 20000);
+        assert.equal(committed.hooks.SessionStart.find(group => group.matcher === 'clear').hooks[0].timeout, 20);
       }
       const retry = capture();
       assert.equal((await migrateInstructionsCommand(['--apply'], {

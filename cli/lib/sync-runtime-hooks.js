@@ -23,12 +23,11 @@ import os from 'os';
 import { randomBytes } from 'node:crypto';
 import { hookScriptKey, hookScriptBaseKey, HOOK_ENTRY_SCRIPT } from './hook-utils.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from './runtime/index.js';
-import {
-  SIDE_EFFECT_NAMES,
-  buildChain,
-} from '../../skills/activity-monitor/scripts/shard-registry.js';
+import { sessionStartHookCommands } from './session-start-hooks.js';
+import { hookTimeoutSeconds } from '../../skills/activity-monitor/scripts/startup-clock.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
+const ASSEMBLER_TIMEOUT_SECONDS = 20;
 
 // Remove retired hook paths only after the minimum supported upgrade version has removed them from settings.
 export const CORE_MANAGED_HOOKS = new Set([
@@ -81,19 +80,13 @@ export function desiredSessionStartHooks({
   zylosDir = ZYLOS_DIR,
   existsSync = fs.existsSync,
 } = {}) {
-  const { chain } = buildChain({ zylosDir });
-  const names = [
-    ...chain.map(shard => shard.name),
-    SIDE_EFFECT_NAMES.foreground,
-    SIDE_EFFECT_NAMES.startPrompt,
-  ];
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
   const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
-  const hooks = names.map(name => ({
+  const hooks = sessionStartHookCommands(orchestrator, zylosDir).map(({ command, backstopMs }) => ({
     type: 'command',
-    command: `${orchestrator} --shard ${name}`,
-    timeout: 20000,
+    command,
+    timeout: hookTimeoutSeconds(backstopMs),
   }));
   // postinstall can run before `zylos init` materializes the assembler.
   // Do not publish a hook that cannot execute; init syncs again after deploy.
@@ -112,7 +105,7 @@ export function canonicalAssemblerEntry({ zylosDir = ZYLOS_DIR } = {}) {
       '--user', JSON.stringify(userPath),
       '--output', JSON.stringify(path.join(root, 'CLAUDE.md')),
     ].join(' '),
-    timeout: 20000,
+    timeout: ASSEMBLER_TIMEOUT_SECONDS,
   };
 }
 

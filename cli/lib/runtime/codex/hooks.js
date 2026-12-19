@@ -4,8 +4,8 @@ import path from 'node:path';
 import crypto, { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parse, stringify } from 'smol-toml';
-import { SIDE_EFFECT_NAMES, buildChain } from '../../../../skills/activity-monitor/scripts/shard-registry.js';
-import { hookTimeoutSeconds, shardBackstopMs } from '../../../../skills/activity-monitor/scripts/startup-clock.js';
+import { sessionStartHookCommands } from '../../session-start-hooks.js';
+import { hookTimeoutSeconds } from '../../../../skills/activity-monitor/scripts/startup-clock.js';
 import { extractScriptPath, hookEntryTarget, HOOK_ENTRY_SCRIPT } from '../../hook-utils.js';
 import { UNSUPPORTED } from '../contract.js';
 import { readLaunchDotenv } from '../session-command.js';
@@ -115,16 +115,10 @@ export function coreSessionStartCommands(zylosDir) {
  */
 export function coreSessionStartHooks(zylosDir) {
   const base = coreSessionStartCommand(zylosDir);
-  const { chain } = buildChain({ zylosDir });
-  const timeout = backstopMs => Math.max(DEFAULT_HOOK_TIMEOUT_SECONDS, hookTimeoutSeconds(backstopMs));
-  return [
-    ...chain.map(shard => ({
-      name: shard.name,
-      backstopMs: shardBackstopMs({ kind: 'content', chainIndex: shard.chainIndex }),
-    })),
-    { name: SIDE_EFFECT_NAMES.foreground, backstopMs: shardBackstopMs({ kind: 'side-effect' }) },
-    { name: SIDE_EFFECT_NAMES.startPrompt, backstopMs: shardBackstopMs({ kind: 'side-effect', startPrompt: true, chainLength: chain.length }) },
-  ].map(({ name, backstopMs }) => ({ command: `${base} --shard ${name}`, timeout: timeout(backstopMs) }));
+  return sessionStartHookCommands(base, zylosDir).map(({ command, backstopMs }) => ({
+    command,
+    timeout: Math.max(DEFAULT_HOOK_TIMEOUT_SECONDS, hookTimeoutSeconds(backstopMs)),
+  }));
 }
 
 export function isCoreCodexHook(command, zylosDir) {

@@ -80,22 +80,22 @@ commands kept in chain order. Core also uses per-session completion flags on
 both runtimes to coordinate the shard chain. A flag is written when that
 shard's hook process exits, after its stdout has been written.
 
-For content shard **k** (1-based position), the predecessor wait lasts at most
-`(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
-`T_LINK` defaults to 1,000 ms; `ZYLOS_SHARD_T_LINK_MS` changes the link wait
-only, not the emitter budget. Numeric `order` values and gaps do not add wait
-slots. The current chain has five Core content shards, so the first component
-is position 6 and can wait 5 seconds if its predecessor is absent.
+For content shard **k** (1-based position), the predecessor wait lasts up to
+`(k - 1) × T_LINK` and its result cutoff is `(k - 1) × T_LINK + 5.5 s`.
+The final content hook produces the slots in sequence, giving each emitter
+the smaller of 5.5 seconds and the remaining time until its cutoff. An earlier
+slow emitter can leave less time for later slots. A consumer emits
+`UNAVAILABLE` if no result arrives before its cutoff. `T_LINK` defaults to
+1,000 ms and can be set with `ZYLOS_SHARD_T_LINK_MS`. Numeric `order` values
+and gaps do not add slots.
 
 The `start-prompt` step waits for the chain tail's completion flag, for at most
 `content shard count × T_LINK`, then runs the normal startup-prompt action even
 if the flag never appeared. Its wait is concurrent with the content hooks, not
-an extra wait that starts after every emitter has finished. With one component,
-that tail wait is up to 5 seconds. Compact triggers skip this startup-prompt
-step.
+an extra wait after the emitters have finished. Compact triggers skip this
+startup-prompt step.
 
-The 5,500 ms deadline starts when Core hands control to a shard, after the
-predecessor wait. It includes host authorization, sandbox admission and its
+The emitter budget starts when Core hands control to a shard. It includes host authorization, sandbox admission and its
 lock wait, process startup, and the hook. The hook process gets the smaller
 of its declared timeout and the remaining time minus 500 ms. That margin
 reserves time for process cleanup and reporting. Core skips process launch
@@ -117,9 +117,8 @@ With the default `T_LINK`, content shards from position 11 (0-based) on and a
 `start-prompt` backstop fires while it is writing the ready file, it waits up
 to 2 more seconds for that write to finish.
 
-Runtime hook timeouts come from the same values. Codex shard hooks are written
-with `backstop + 2 s + 1 s`, rounded up to whole seconds, and at least 25
-seconds; the list is regenerated whenever the chain changes. Antigravity runs
+Runtime hook timeouts use `backstop + 2 s + 1 s`, rounded up to whole
+seconds. Codex has a 25-second floor; the list is regenerated whenever the chain changes. Antigravity runs
 the whole chain in one hook process with a 55-second budget.
 
 The router waits for the session to publish READY. It stops a launch that is
