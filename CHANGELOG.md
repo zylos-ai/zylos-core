@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Dashboard unread messages (#2123).** The Mine badges, unread divider and browser title count now reflect replies to each conversation's own Dashboard address, including Origin in either session mode.
+
 - **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
 
 ## [1.1.4] - 2026-12-18

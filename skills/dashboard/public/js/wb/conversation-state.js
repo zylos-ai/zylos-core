@@ -16,8 +16,14 @@ const sortTime = row => conversationStampMs(row.stamp) || 0;
 const activityOrder = (a, b) => sortTime(b) - sortTime(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const received = row => row.direction === 'in' && row.channel && !['void', 'control'].includes(row.channel);
 export const isOwnChatMessage = row => row.direction === 'in' && row.channel === 'dashboard';
-/** Can make the conversation unread, as the server counts it: not the owner's own messages and not internal relays (Howard, Dashboard 2026-11-28). */
-export const countsUnread = row => !isOwnChatMessage(row) && row.channel !== 'internal';
+/** Only outgoing replies to this conversation's own Dashboard address count as unread. */
+export function countsUnread(row, conversation) {
+  const localId = conversation?.localId ?? conversation?.endpoint_id;
+  if (!localId || row.channel !== 'dashboard' || row.direction !== 'out') return false;
+  // Only ordinary Dashboard replies can carry a message ID in their address.
+  const endpoint = localId === 'origin' ? row.endpoint_id : row.endpoint_id?.split('|', 1)[0];
+  return endpoint === localId;
+}
 /** An answer given on a question card: the card shows it, so the message list does not (Howard, Dashboard 2026-11-28). */
 export const answersQuestion = row => {
   if (!isOwnChatMessage(row) || typeof row.content !== 'string') return false;
@@ -966,7 +972,7 @@ export function createConversationState({
       const previous = current.readUpTo;
       current.readUpTo = data.readUpTo;
       if (current.unreadCount < 100) {
-        const read = current.messages.filter(row => row.id > previous && row.id <= data.readUpTo && countsUnread(row)).length;
+        const read = current.messages.filter(row => row.id > previous && row.id <= data.readUpTo && countsUnread(row, current.conversation)).length;
         current.unreadCount = Math.max(0, current.unreadCount - read);
       }
       await readUnread(current, id, e);
@@ -1083,7 +1089,7 @@ export function createConversationState({
         current.gap = null;
         current.recoveryOlder = false;
         current.unreadDividerId = current.unreadCount > 0
-          ? data.items.find(row => row.id > data.readUpTo && countsUnread(row))?.id ?? null : null;
+          ? data.items.find(row => row.id > data.readUpTo && countsUnread(row, current.conversation))?.id ?? null : null;
         current.positionAtUnread = true;
         current.timelineRevision++;
       }
