@@ -1,25 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="升级时 profile 按新旧清单和来源变化：删除项收回，共有项保留，新增项问用户，用户加的保留" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="升级时 profile 怎么变：只问新增项，已经批准的一律保留，新版不再申请的也不收回" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
 <defs><marker id="g6k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
 <text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">升级时 profile 怎么变</text>
-<text x="20" y="52" font-size="13" fill="#57606A">只问新增项；新版不再申请的收回；用户自己加的不动</text>
+<text x="20" y="52" font-size="13" fill="#57606A">只问新增项；已经批准的一律保留，新版不再申请的也不收回</text>
 <g font-size="12" fill="#57606A">
-<text x="20" y="88">权限项</text><text x="200" y="88">来源</text><text x="320" y="88">旧版清单</text><text x="440" y="88">新版清单</text><text x="640" y="88">升级后 profile</text>
+<text x="20" y="88">权限项</text><text x="200" y="88">当前 profile</text><text x="320" y="88">旧版清单</text><text x="440" y="88">新版清单</text><text x="640" y="88">升级后 profile</text>
 </g>
 <line x1="20" y1="96" x2="940" y2="96" stroke="#D0D7DE"/>
 <g font-size="13" fill="#1F2328">
-<text x="20" y="128">域名 A</text><text x="200" y="128" font-size="12" fill="#57606A">清单</text><text x="340" y="128" fill="#1A7F37">✓</text><text x="460" y="128" fill="#8C959F">—</text>
-<text x="20" y="176">域名 B</text><text x="200" y="176" font-size="12" fill="#57606A">清单</text><text x="340" y="176" fill="#1A7F37">✓</text><text x="460" y="176" fill="#1A7F37">✓</text>
-<text x="20" y="224">域名 C</text><text x="200" y="224" font-size="12" fill="#57606A">—</text><text x="340" y="224" fill="#8C959F">—</text><text x="460" y="224" fill="#1A7F37">✓</text>
-<text x="20" y="272">域名 X</text><text x="200" y="272" font-size="12" fill="#57606A">用户添加</text><text x="340" y="272" fill="#8C959F">—</text><text x="460" y="272" fill="#8C959F">—</text>
+<text x="20" y="128">域名 A</text><text x="220" y="128" fill="#1A7F37">✓</text><text x="340" y="128" fill="#1A7F37">✓</text><text x="460" y="128" fill="#8C959F">—</text>
+<text x="20" y="176">域名 B</text><text x="220" y="176" fill="#1A7F37">✓</text><text x="340" y="176" fill="#1A7F37">✓</text><text x="460" y="176" fill="#1A7F37">✓</text>
+<text x="20" y="224">域名 C</text><text x="220" y="224" fill="#8C959F">—</text><text x="340" y="224" fill="#8C959F">—</text><text x="460" y="224" fill="#1A7F37">✓</text>
+<text x="20" y="272">域名 X</text><text x="220" y="272" fill="#1A7F37">✓</text><text x="340" y="272" fill="#8C959F">—</text><text x="460" y="272" fill="#8C959F">—</text>
 </g>
 <g stroke="#EAEEF2"><line x1="20" y1="148" x2="940" y2="148"/><line x1="20" y1="196" x2="940" y2="196"/><line x1="20" y1="244" x2="940" y2="244"/></g>
 <g stroke="#1F2328" stroke-width="1.5" fill="none">
 <path d="M520,124 L630,124" marker-end="url(#g6k)"/><path d="M520,172 L630,172" marker-end="url(#g6k)"/><path d="M520,220 L630,220" marker-end="url(#g6k)"/><path d="M520,268 L630,268" marker-end="url(#g6k)"/>
 </g>
 <g font-size="13">
-<rect x="640" y="106" width="300" height="34" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="656" y="128" fill="#CF222E">✕ 收回</text><text x="728" y="128" font-size="12" fill="#57606A">新版不再申请</text>
+<rect x="640" y="106" width="300" height="34" rx="6" fill="#fff" stroke="#8C959F"/><text x="656" y="128">保留</text><text x="728" y="128" font-size="12" fill="#57606A">新版不再申请，也不收回</text>
 <rect x="640" y="154" width="300" height="34" rx="6" fill="#fff" stroke="#8C959F"/><text x="656" y="176">保留</text><text x="728" y="176" font-size="12" fill="#57606A">两版都有，不再问</text>
 <rect x="640" y="202" width="300" height="34" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/><text x="656" y="224">问用户</text><text x="728" y="224" font-size="12" fill="#57606A">新增，同意后才写入</text>
-<rect x="640" y="250" width="300" height="34" rx="6" fill="#fff" stroke="#8C959F"/><text x="656" y="272">保留</text><text x="728" y="272" font-size="12" fill="#57606A">用户添加，与清单无关</text>
+<rect x="640" y="250" width="300" height="34" rx="6" fill="#fff" stroke="#8C959F"/><text x="656" y="272">保留</text><text x="728" y="272" font-size="12" fill="#57606A">用户自己加的，与清单无关</text>
 </g>
 </svg>
