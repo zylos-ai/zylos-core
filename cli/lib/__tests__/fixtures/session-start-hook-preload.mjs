@@ -1,9 +1,11 @@
-import { register } from 'node:module';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { load } from './session-start-hook-loader.mjs';
 
-register('./session-start-hook-loader.mjs', import.meta.url, {
-  data: { scripts: process.env.FIXTURE_HOOK_SCRIPTS },
-});
+const scripts = pathToFileURL(path.join(process.env.FIXTURE_HOOK_SCRIPTS, path.sep)).href;
+registerHooks({ load: load.bind(null, scripts) });
 
 const loadMs = Number(process.env.FIXTURE_LOAD_MS);
 if (loadMs > 0) await sleep(loadMs);

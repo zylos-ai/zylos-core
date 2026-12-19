@@ -1,11 +1,3 @@
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-
-let scripts;
-export function initialize(data) {
-  scripts = pathToFileURL(path.join(data.scripts, path.sep)).href;
-}
-
 const sideEffects = {
   'bootstrap-identity.js': 'export const isSubsession = () => false; export const readBootstrapIdentity = async () => ({});',
   'bootstrap-scope.js': 'export const bootstrapScope = async () => ({ dir: process.env.ZYLOS_DIR });',
@@ -13,7 +5,7 @@ const sideEffects = {
   'session-foreground.js': 'export const handleSessionForeground = async () => {};',
 };
 
-export function load(url, context, nextLoad) {
+export function load(scripts, url, context, nextLoad) {
   if (!url.startsWith(scripts)) return nextLoad(url, context);
   const file = url.slice(scripts.length);
   if (Object.hasOwn(sideEffects, file)) {
