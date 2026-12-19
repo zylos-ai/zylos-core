@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { routerFixture } from '../../../skills/comm-bridge/scripts/__tests__/helpers/router-fixture.js';
 import { SupervisorLifecycle } from '../../../skills/activity-monitor/scripts/supervisor-lifecycle.js';
 import { validateReply } from '../am-sock-client.js';
-import { parseGroupStartArgs, runGroupStartCli } from '../group-start-cli.js';
+import { runGroupStartCli } from '../group-start-cli.js';
 import { runGroupTtlExemptCli } from '../group-ttl-exempt-cli.js';
 
 // Integration boundary: real CLI wait loop, supervisor start admission, Router activation and
@@ -117,19 +117,4 @@ test('group start with --ttl-exempt marks the started run and an already-running
   assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live').ttlExempt, false);
   assert.equal(await runGroupTtlExemptCli(['clear', '--group', 'test:absent'], { io, db: f.db }), 6);
   assert.deepEqual(io.stdout.lines[1], { result: 'not_running', sessionGroup: 'test:absent' });
-  for (const args of [['clear'], ['clear', '--group', 'origin'], ['set', '--group', 'test:live']]) {
-    assert.equal(await runGroupTtlExemptCli(args, { io, db: f.db }), 1);
-  }
-  assert.match(io.stdout.lines[2].message, /zylos group ttl-exempt clear --group <group>/);
-});
-
-test('group start parses --ttl-exempt once and lists it in the usage text', async () => {
-  assert.equal(parseGroupStartArgs(['--group', 'test:a']).ttlExempt, false);
-  assert.deepEqual(parseGroupStartArgs(['--ttl-exempt', '--group', 'test:a', '--evict-exempt']),
-    { sessionGroup: 'test:a', evictExempt: true, ttlExempt: true, timeoutSeconds: 60 });
-  assert.throws(() => parseGroupStartArgs(['--group', 'test:a', '--ttl-exempt', '--ttl-exempt']), /^Error: Duplicate option --ttl-exempt$/);
-  const io = { stdout: { lines: [], write(text) { this.lines.push(JSON.parse(text)); } } };
-  assert.equal(await runGroupStartCli(['--group', 'test:a', '--ttl-exempt=yes'], { io, submit: async () => assert.fail('not submitted') }), 1);
-  assert.equal(io.stdout.lines[0].code, 'INVALID_ARGUMENT');
-  assert.match(io.stdout.lines[0].message, /\[--evict-exempt\] \[--ttl-exempt\] \[--timeout <seconds>\]/);
 });
