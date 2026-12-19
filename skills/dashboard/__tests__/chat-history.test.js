@@ -446,33 +446,53 @@ test('multi-session Mine list includes hosted activity and keeps its preview and
   const stamp = db.prepare('SELECT julianday(?)').pluck();
   const row = listRow();
   assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.stamp, row.unreadCount],
-    ['dashboard', 'a', 'Hosted question', stamp.get(receivedAt), 1]);
+    ['dashboard', 'a', 'Hosted question', stamp.get(receivedAt), 0]);
   const update = history.chatChangeSnapshot({ conversationId: id }, { afterId: 2 });
   assert.equal(update.listChanged, true);
   assert.equal(update.latestId, 3);
 
   add({ ...hosted, id: 4, timestamp: scheduledAt, content: '[Scheduled Task: reminder] Check in' });
   const after = listRow();
-  assert.deepEqual([after.preview, after.stamp, after.unreadCount], ['Hosted question', stamp.get(scheduledAt), 2]);
+  assert.deepEqual([after.preview, after.stamp, after.unreadCount], ['Hosted question', stamp.get(scheduledAt), 0]);
 });
 
-test('multi-session Origin list unread counts only replies at its own address', t => {
-  const { add, history, store } = fixture(t, true, () => 'multi');
-  history.conversations = new ChatConversations({ store });
-  add({ ...originAddress, id: 1, direction: 'out' });
-  history.markRead(ORIGIN_ID, 1);
-  add({ id: 2, channel: 'openmax', session_group: 'origin' });
-  add({ id: 3, channel: 'openmax', session_group: 'origin', direction: 'out' });
-  add({ id: 4, channel: 'internal', session_group: 'origin', endpoint_id: 'tg:a' });
+for (const [name, mode, address] of [
+  ['ordinary Mine conversation', 'multi', { ...originAddress, endpoint_id: 'a', session_group: 'dash-owned:a' }],
+  ['multi-session Origin', 'multi', originAddress],
+  ['single-session Origin', 'single', originAddress],
+]) {
+  test(`${name} counts only its own outgoing Dashboard replies`, t => {
+    const { add, history, store } = fixture(t, true, () => mode);
+    history.conversations = new ChatConversations({ store });
+    const id = groupId(address.session_group);
+    add({ ...address, id: 1, direction: 'out' });
+    history.markRead(id, 1);
+    add({ ...address, id: 2 });
+    add({ ...address, id: 3, channel: 'openmax' });
+    add({ ...address, id: 4, channel: 'openmax', direction: 'out' });
+    add({ ...address, id: 5, endpoint_id: 'hosted-dashboard|msg:2', direction: 'out' });
+    add({ ...address, id: 6, channel: 'internal', endpoint_id: 'tg:a', direction: 'out' });
 
-  const unread = () => {
-    const { items: [origin], summary } = history.list({ includeSummary: true });
-    return [origin.unreadCount, origin.unread, summary.unread_conversations];
-  };
-  assert.deepEqual(unread(), [0, false, 0]);
-  add({ ...originAddress, id: 5, direction: 'out' });
-  assert.deepEqual(unread(), [1, true, 1]);
-});
+    const assertUnread = count => {
+      const { items, summary } = history.list({ includeSummary: true });
+      const row = items.find(item => item.id === id);
+      const anchor = history.messages(id, { anchor: 'read' });
+      assert.deepEqual(anchor.items.slice(0, 6).map(item => item.id), [1, 2, 3, 4, 5, 6]);
+      assert.equal(row.unreadCount, count, 'Mine list');
+      assert.equal(row.unread, count > 0, 'Mine list unread flag');
+      assert.equal(summary.unread_conversations, count, 'included Mine summary');
+      assert.equal(history.mineSummary().unread_conversations, count, 'standalone Mine summary');
+      assert.equal(anchor.unreadCount, count, 'read anchor');
+      assert.equal(history.messages(id, { anchor: 5 }).unreadCount, count, 'numeric anchor');
+    };
+    assertUnread(0);
+    add({ ...address, id: 7, direction: 'out',
+      endpoint_id: name === 'ordinary Mine conversation' ? 'a|msg:2' : address.endpoint_id });
+    assertUnread(1);
+    history.markRead(id, 7);
+    assertUnread(0);
+  });
+}
 
 test('the Mine summary ranks the latest message from each eligible address', t => {
   const { add, history } = fixture(t, false, () => 'multi');
@@ -500,7 +520,7 @@ test('single-session and unreadable mode retain the Origin aggregate', t => {
   for (mode of ['single', 'unreadable']) {
     const { items: [origin], summary } = history.list({ includeSummary: true });
     assert.deepEqual([origin.preview, origin.previewDirection, origin.stamp, origin.unreadCount, origin.unread],
-      ['External activity', 'in', stamp, 3, true]);
+      ['External activity', 'in', stamp, 1, true]);
     assert.equal(summary.latest.preview, 'External activity');
   }
 });

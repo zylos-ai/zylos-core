@@ -77,3 +77,38 @@ test('a jump replaces the loaded messages with the target page, then newer ones 
   for (let i = 0; i < 100 && ids().at(-1) !== 20; i++) await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(ids(), span(4, 20).map(message => message.id));
 });
+
+test('the unread divider and local decrement use only replies at the selected Dashboard address', async () => {
+  const id = 'g:646173682D6F776E65643A61';
+  const rows = [
+    { id: 1, channel: 'openmax', direction: 'in', endpoint_id: 'a' },
+    { id: 2, channel: 'dashboard', direction: 'out', endpoint_id: 'hosted|msg:1' },
+    { id: 3, channel: 'internal', direction: 'out', endpoint_id: 'a' },
+    { id: 4, channel: 'dashboard', direction: 'in', endpoint_id: 'a' },
+    { id: 5, channel: 'dashboard', direction: 'out', endpoint_id: 'a|msg:4' },
+    { id: 6, channel: 'dashboard', direction: 'out', endpoint_id: 'a' },
+  ].map(row => ({ ...row, timestamp: '2026-11-30 12:00:00', content: 'message' }));
+  let localUnread;
+  const { state } = fixture((path, options) => {
+    if (path === `/api/conversations/${encodeURIComponent(id)}`) {
+      return { conversation: { id, localId: 'a', state: 'active' }, conversationId: id, stored: false };
+    }
+    if (options?.method === 'PUT') return { readUpTo: options.body.upTo };
+    if (!path.includes('/messages?')) return undefined;
+    const query = new URLSearchParams(path.split('?')[1]);
+    if (query.get('anchor') === 'read' && query.get('limit') === '1') {
+      localUnread = state.snapshot().unreadCount;
+      const { readUpTo } = state.snapshot();
+      return { items: [], readUpTo, unreadCount: readUpTo === 2 ? 2 : 1 };
+    }
+    return { items: rows, readUpTo: 0, unreadCount: 2 };
+  });
+  await state.open();
+  await state.select(id);
+  assert.equal(state.snapshot().unreadDividerId, 5);
+
+  await state.markRead(2);
+  assert.equal(localUnread, 2);
+  await state.markRead(5);
+  assert.equal(localUnread, 1);
+});
