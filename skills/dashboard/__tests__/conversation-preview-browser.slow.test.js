@@ -1,0 +1,129 @@
+// covers: skills/dashboard/public/js/wb/conversation-page.js skills/dashboard/public/js/wb/conversation-state.js skills/dashboard/src/lib/chat/history.js skills/dashboard/__tests__/helpers/chat-integration-harness.js skills/dashboard/__tests__/helpers/chat-integration-api.js
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { createChatApiFixture } from './helpers/chat-integration-api.js';
+import { chatEnabled, createChatSandbox } from './helpers/chat-integration-harness.js';
+import { ORIGIN, ORIGIN_CONVERSATION_ID } from '../src/lib/chat/origin.js';
+
+for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
+  test(`Mine preview attributes the sender and agrees with reload in ${scenario}`, {
+    skip: !chatEnabled(), timeout: 65_000,
+  }, async t => {
+    const modulePath = process.env.ZYLOS_CHAT_BROWSER_MODULE;
+    const executablePath = process.env.ZYLOS_CHAT_BROWSER_BIN;
+    assert.ok(modulePath && existsSync(modulePath), 'ZYLOS_CHAT_BROWSER_MODULE names the Playwright module');
+    assert.ok(executablePath && existsSync(executablePath), 'ZYLOS_CHAT_BROWSER_BIN names the browser');
+    const sandbox = createChatSandbox(t);
+    const fixture = await createChatApiFixture(t, sandbox, { name: 'Preview test', attachmentService: false });
+    fixture.history.readSessionMode = fixture.readMode;
+    if (scenario === 'origin-single') await fixture.switchToSingle();
+
+    let localId = ORIGIN;
+    let group = ORIGIN;
+    let id = ORIGIN_CONVERSATION_ID;
+    if (scenario === 'mine') {
+      const { receipt } = await fixture.createConversation();
+      id = receipt.conversationId;
+      localId = receipt.localId;
+      group = `${receipt.namespace}:${localId}`;
+    }
+    const insert = fixture.db.prepare(`INSERT INTO conversations
+      (timestamp,direction,channel,endpoint_id,session_group,content,status)
+      VALUES (datetime('now'),?,?,?,?,?,'delivered')`);
+    const add = (direction, channel, address, content) =>
+      Number(insert.run(direction, channel, address, group, content).lastInsertRowid);
+    const previous = 'Previous Dashboard reply';
+    const previousId = add('out', 'dashboard', localId, previous);
+    fixture.history.markRead(id, previousId);
+
+    const { chromium } = await import(pathToFileURL(modulePath));
+    const browser = await chromium.launch({
+      executablePath, env: sandbox.env,
+      args: ['--no-sandbox', '--disable-background-networking', '--disable-component-update', '--no-first-run'],
+    });
+    sandbox.addCleanup(() => browser.close());
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      extraHTTPHeaders: { cookie: `__Secure-zylos_dashboard_session=${fixture.cookie}` },
+    });
+    await context.addInitScript(() => {
+      localStorage.setItem('zylos-dashboard-locale', 'en');
+      document.hasFocus = () => false;
+    });
+    const page = await context.newPage();
+    let freezeList = false;
+    let freshList;
+    const listRequests = new Set();
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== fixture.base) return route.abort();
+      if (url.pathname !== '/api/conversations') return route.continue();
+      // Keep serving the previous list while the real message endpoint returns new rows.
+      // Only the client's incremental update can produce the new preview before reload.
+      if (!freezeList) {
+        const request = route.fetch().then(response => { freshList = response; });
+        listRequests.add(request);
+        try { await request; }
+        finally { listRequests.delete(request); }
+      }
+      assert.equal(freshList.status(), 200);
+      return route.fulfill({ response: freshList });
+    });
+    const freezeListBeforeInsert = async () => {
+      freezeList = true;
+      await Promise.all(listRequests);
+    };
+    const button = page.locator(`button.conversation-list-item[data-conversation-id="${id}"]`);
+    const preview = button.locator('.conversation-list-preview');
+    const waitForMessage = messageId => page.locator(`article[data-message-id="${messageId}"]`)
+      .waitFor({ state: 'attached', timeout: 15_000 });
+    const open = async messageId => {
+      await page.goto(fixture.base + '/chat');
+      await button.click();
+      await waitForMessage(messageId);
+    };
+    const screenshot = async state => {
+      const directory = process.env.ZYLOS_CHAT_EVIDENCE_DIR;
+      if (!directory) return;
+      await mkdir(directory, { recursive: true });
+      await page.screenshot({ path: path.join(directory, `${scenario}-${state}.png`), animations: 'disabled' });
+    };
+
+    await open(previousId);
+    assert.equal(await preview.textContent(), previous);
+    await freezeListBeforeInsert();
+    const hosted = 'Hosted external message';
+    const hostedId = add('in', 'openmax', 'external-group', hosted);
+    await waitForMessage(hostedId);
+    const hostedPreview = scenario === 'origin-multi' ? previous : 'Received: ' + hosted;
+    assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted message');
+    await screenshot('hosted');
+    freezeList = false;
+    await open(hostedId);
+    assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted message');
+
+    if (scenario === 'mine') {
+      await freezeListBeforeInsert();
+      const taskId = add('in', 'openmax', 'external-group', '[Scheduled Task: reminder] Check in');
+      await waitForMessage(taskId);
+      assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted task');
+      freezeList = false;
+      await open(taskId);
+      assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted task');
+    }
+
+    await freezeListBeforeInsert();
+    const own = 'Owner dashboard message';
+    const ownId = add('in', 'dashboard', localId, own);
+    await waitForMessage(ownId);
+    assert.equal(await preview.textContent(), 'You: ' + own, 'After the live Dashboard message');
+    await screenshot('owner');
+    freezeList = false;
+    await open(ownId);
+    assert.equal(await preview.textContent(), 'You: ' + own, 'After reloading with the Dashboard message');
+  });
+}
