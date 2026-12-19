@@ -399,7 +399,7 @@ v1 只提供 Host 模式，agent 命令同样经 exec，在主机上直接执行
 7. 入站附件路径换算（4.4）
 8. `zylos list` 显示每个组件的安装方式，供人查看；agent 不依赖它
 
-**组件**：lark、feishu、wecom 把 CLI 改为依赖、写清单、安装不交互（lark 与 feishu 登录状态分开，需分别登录）；pages、recall 补下载域名；browser、pptx 声明系统软件、留在主机；imagegen、notion 等 Skill 型组件不改；其他不改。
+**组件**：lark、feishu、wecom 把 CLI 改为依赖、写清单、安装不交互（lark 与 feishu 登录状态分开，需分别登录）；pages 补下载域名；recall（要写 Claude 设置文件）、browser、pptx（声明系统软件）v1 留在主机，主机上域名不受限制，所以 recall 不用补域名；imagegen、notion 等 Skill 型组件不改；其他不改。
 
 ![](component-sandbox/fig15.svg)
 
