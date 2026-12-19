@@ -557,7 +557,7 @@ async function emitShard(shard, payload, emitBudgetMs, { keepAlive = false } = {
 }
 
 async function outputShard({ shard, total, source, sessionId, sequencerOptions, startMs,
-  stdout, waitNote, waitExtra, result,
+  stdout, waitNote, waitExtra, result, writeExitFlag = true,
   registerExitFlagImpl = fn => process.once('exit', fn), writeFlagImpl = writeFlag,
 }) {
   const { name } = shard;
@@ -583,7 +583,7 @@ async function outputShard({ shard, total, source, sessionId, sequencerOptions, 
 
   // Legacy shard commands and start-prompt still use completion flags.
   // Generated consumers are sequenced by the producer via process exit.
-  if (sessionId) {
+  if (sessionId && writeExitFlag) {
     registerExitFlagImpl(() => writeFlagImpl(sessionId, shard.name, sequencerOptions));
   }
 
@@ -743,7 +743,7 @@ async function runGeneratedShard(name, slot, payload, {
 
   await outputShard({
     shard: { name, chainIndex: index, budget }, total, source,
-    sessionId: slot.produce ? sessionId : null, sequencerOptions, startMs, stdout,
+    sessionId, sequencerOptions, startMs, stdout, writeExitFlag: Boolean(slot.produce),
     waitExtra: 'wait=none',
     result: result ?? unavailable(name, 'timeout', 'slot deadline exceeded'),
   });

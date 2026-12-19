@@ -122,7 +122,7 @@ for (const [runtime, getHooks] of [
     });
 
     it('keeps configured slots and spill bytes and never uses an old result or a local emitter', { timeout: 25_000 }, async t => {
-      const { chain, declare, declarations, run } = fixture(t, getHooks);
+      const { chain, declare, declarations, root, run } = fixture(t, getHooks);
       fs.rmSync(path.join(declarations, 'fixture-1.json'));
       declare('new-shard', 25);
       const first = await run({ source: 'compact', linkMs: 100 });
@@ -132,6 +132,8 @@ for (const [runtime, getHooks] of [
       assert.ok(withinBudget(first.results['fixture-0'].stdout, chain[5].budget));
       assert.equal(fs.readFileSync(first.spill, 'utf8'), longBody);
       assert.match(first.results['fixture-0'].stdout, /shard output truncated/);
+      assert.ok(first.results['fixture-0'].stdout.includes(`Read the full copy first: ${first.spill}]`));
+      assert.equal(fs.existsSync(shardSpillPath(null, 'fixture-0', { tmpdir: root })), false);
       const second = await run({ source: 'compact', noProducer: true, linkMs: 100 });
       assert.deepEqual(second.calls, []);
       for (const { name, chainIndex } of chain.slice(0, -1)) {
