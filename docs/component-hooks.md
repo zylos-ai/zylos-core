@@ -100,8 +100,34 @@ lock wait, process startup, and the hook. The hook process gets the smaller
 of its declared timeout and the remaining time minus 500 ms. That margin
 reserves time for process cleanup and reporting. Core skips process launch
 when that time is exhausted. If the outer deadline fires, Core signals the
-hook process group before reporting the shard timeout. The CLI's 17-second
-backstop and Runtime hook deadlines still apply.
+hook process group before reporting the shard timeout.
+
+Every shard hook process also has a backstop that ends it, measured from the
+process's own start. All backstops are derived from the chain length, so adding
+shards moves them together:
+
+| Hook process | Backstop |
+|---|---|
+| Content shard at 0-based position `k` | `max(17 s, k × T_LINK + 5.5 s + 1 s)` |
+| `start-prompt` | `max(17 s, N × T_LINK + 3 s + 1 s)`, N = content shard count |
+| `fg` | 17 s |
+
+With the default `T_LINK`, content shards from position 11 (0-based) on and a
+`start-prompt` step for more than 13 shards get more than 17 seconds. When the
+`start-prompt` backstop fires while it is writing the ready file, it waits up
+to 2 more seconds for that write to finish.
+
+Runtime hook timeouts come from the same values. Codex shard hooks are written
+with `backstop + 2 s + 1 s`, rounded up to whole seconds, and at least 25
+seconds; the list is regenerated whenever the chain changes. Antigravity runs
+the whole chain in one hook process with a 55-second budget.
+
+The router waits for the session to publish READY. It stops a launch that is
+not READY 30 seconds after the launch, unless the runtime has reached
+SessionStart by then. In that case it waits until the hooks' READY window, measured
+from that SessionStart, has ended, plus two router polls. The window is the
+`start-prompt` backstop plus the 2-second write grace, or 57 seconds on
+Antigravity. It is computed from the current chain at that moment.
 
 ## Attachment capability
 

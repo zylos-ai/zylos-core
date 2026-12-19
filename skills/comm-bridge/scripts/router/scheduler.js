@@ -186,6 +186,34 @@ export function createRouter(dependencies, configuration = {}) {
     if (!state.lanes.has(group)) state.lanes.set(group, createLane(context, group));
     return state.lanes.get(group);
   }
+  const kickReady = group => {
+    const live = state.live.get(group);
+    if (!live?.present || !live.ready || !live.runId) return;
+    const current = lane(group);
+    if (!current.working) track(current.kick());
+  };
+  // A wake can be the first sign that a launching or unobserved session became
+  // READY (its ready file is published after the startup control is queued).
+  // Observe that one group now and let its lane take the ordinary path,
+  // including activation settlement, instead of waiting for the batch tick.
+  const refreshing = new Map();
+  function refreshForWake(group) {
+    if (refreshing.has(group)) { refreshing.set(group, true); return; }
+    refreshing.set(group, false);
+    const activation = state.activations.get(group);
+    track(Promise.resolve().then(() => deps.readLiveIdentity(group)).then(live => {
+      if (state.stopped || state.inert || !state.ready || !live) return;
+      // A launch, timeout or delivery that moved the activation owns its observation.
+      if (state.activations.get(group) !== activation) return;
+      acceptObservation(group, live);
+      if (directoryAvailable()) kickReady(group);
+    }).catch(error => diagnostic('wake_refresh_failed', { session_group: group, reason: error.code ?? error.message }))
+      .finally(() => {
+        const again = refreshing.get(group);
+        refreshing.delete(group);
+        if (again && !state.stopped) refreshForWake(group);
+      }));
+  }
   function wake(group) {
     if (!state.ready || state.inert || state.stopped || (state.mode === 'single' && state.keyPresent === false)) return;
     wakeGroups.add(state.mode === 'single' ? 'origin' : group);
@@ -195,9 +223,10 @@ export function createRouter(dependencies, configuration = {}) {
         if (!directoryAvailable()) return;
         for (const group of wakeGroups) {
           const live = state.live.get(group);
-          if (!live?.present || !live.ready || !live.runId || state.activations.has(group)) continue;
-          const current = lane(group);
-          if (!current.working) track(current.kick());
+          // An observed absent group without an activation is left to the tick,
+          // which owns admission; a wake for it cannot be a READY session.
+          if (state.activations.has(group) || !live || (live.present && !(live.ready && live.runId))) refreshForWake(group);
+          else kickReady(group);
         }
       } catch (error) {
         diagnostic('scheduler_error', { reason: error.code ?? error.message });

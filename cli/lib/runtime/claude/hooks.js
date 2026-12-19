@@ -538,6 +538,7 @@ function stage(settings, { zylosDir, existsSync, stopFailureSupported, subagentH
 
 export const hooks = Object.freeze({
   sessionIdEnv: 'CLAUDE_SESSION_ID',
+  sessionStartBudgetMs: UNSUPPORTED,
   sync,
   syncPolicy: 'always',
   optedIn: UNSUPPORTED,

@@ -5,6 +5,7 @@ import crypto, { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parse, stringify } from 'smol-toml';
 import { SIDE_EFFECT_NAMES, buildChain } from '../../../../skills/activity-monitor/scripts/shard-registry.js';
+import { hookTimeoutSeconds, shardBackstopMs } from '../../../../skills/activity-monitor/scripts/startup-clock.js';
 import { extractScriptPath, hookEntryTarget, HOOK_ENTRY_SCRIPT } from '../../hook-utils.js';
 import { UNSUPPORTED } from '../contract.js';
 import { readLaunchDotenv } from '../session-command.js';
@@ -26,6 +27,8 @@ const DEFAULT_TRUST_TIMEOUT_MS = 15_000;
 // The trust helper keeps only this much of the app-server's stderr: enough context to redact the reported tail,
 // and far below spawnSync's 1 MiB output buffer, so a chatty Codex cannot turn the result into ENOBUFS.
 const TRUST_HELPER_STDERR_KEEP = 16_384;
+// Floor for every Zylos hook; SessionStart shard hooks rise above it with the
+// chain (see coreSessionStartHooks).
 const DEFAULT_HOOK_TIMEOUT_SECONDS = 25;
 
 function sha256(text) {
@@ -100,14 +103,28 @@ export function coreSessionStartCommand(zylosDir) {
  * guarantee with identical semantics on both runtimes.
  */
 export function coreSessionStartCommands(zylosDir) {
+  return coreSessionStartHooks(zylosDir).map(hook => hook.command);
+}
+
+/**
+ * The SessionStart shard hooks with their Codex timeouts. Each timeout comes
+ * from that shard process's own backstop (startup-clock.js) plus the
+ * exit-critical grace and a margin, so Codex never kills a shard before its
+ * backstop runs, however long the chain gets. The list is regenerated whenever
+ * the chain changes, so the timeouts follow it.
+ */
+export function coreSessionStartHooks(zylosDir) {
   const base = coreSessionStartCommand(zylosDir);
   const { chain } = buildChain({ zylosDir });
-  const names = [
-    ...chain.map(shard => shard.name),
-    SIDE_EFFECT_NAMES.foreground,
-    SIDE_EFFECT_NAMES.startPrompt,
-  ];
-  return names.map(name => `${base} --shard ${name}`);
+  const timeout = backstopMs => Math.max(DEFAULT_HOOK_TIMEOUT_SECONDS, hookTimeoutSeconds(backstopMs));
+  return [
+    ...chain.map(shard => ({
+      name: shard.name,
+      backstopMs: shardBackstopMs({ kind: 'content', chainIndex: shard.chainIndex }),
+    })),
+    { name: SIDE_EFFECT_NAMES.foreground, backstopMs: shardBackstopMs({ kind: 'side-effect' }) },
+    { name: SIDE_EFFECT_NAMES.startPrompt, backstopMs: shardBackstopMs({ kind: 'side-effect', startPrompt: true, chainLength: chain.length }) },
+  ].map(({ name, backstopMs }) => ({ command: `${base} --shard ${name}`, timeout: timeout(backstopMs) }));
 }
 
 export function isCoreCodexHook(command, zylosDir) {
@@ -141,11 +158,10 @@ export function installCoreCodexHook({ zylosDir, dryRun = false, onWrite = () =>
   config.hooks = isSection(config.hooks) ? config.hooks : {};
   const before = stableJson(config);
 
-  const commands = coreSessionStartCommands(zylosDir);
-  const desiredHooks = commands.map(command => ({
+  const desiredHooks = coreSessionStartHooks(zylosDir).map(({ command, timeout }) => ({
     type: 'command',
     command,
-    timeout: DEFAULT_HOOK_TIMEOUT_SECONDS,
+    timeout,
   }));
 
   // Reconcile: strip every core-managed hook (including the retired no-arg
@@ -176,7 +192,7 @@ export function installCoreCodexHook({ zylosDir, dryRun = false, onWrite = () =>
     onWrite(filePath);
   }
 
-  return { path: filePath, changed, commands };
+  return { path: filePath, changed, commands: desiredHooks.map(hook => hook.command) };
 }
 
 export function uninstallCoreCodexHook({ zylosDir }) {
@@ -980,6 +996,7 @@ async function sync({ zylosDir = ZYLOS_DIR, dryRun, log = console.log } = {}) {
 
 export const hooks = Object.freeze({
   sessionIdEnv: 'CODEX_SESSION_ID',
+  sessionStartBudgetMs: UNSUPPORTED,
   sync,
   syncPolicy: 'always',
   optedIn: UNSUPPORTED,

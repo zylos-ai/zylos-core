@@ -112,6 +112,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     required: true,
     members: Object.freeze({
       sessionIdEnv: 'optional',
+      // Whole-chain SessionStart budget (ms) for a runtime that runs every shard in one hook process.
+      sessionStartBudgetMs: 'optional',
       sync: 'required',
       syncPolicy: 'required',
       optedIn: 'optional',

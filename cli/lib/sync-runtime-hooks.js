@@ -28,11 +28,9 @@ import {
   buildChain,
 } from '../../skills/activity-monitor/scripts/shard-registry.js';
 import {
-  DEFAULT_TOTAL_BUDGET_MS,
-  SHARD_EMIT_BUDGET_MS,
-  STEP_BUDGETS_MS,
-} from '../../skills/activity-monitor/scripts/session-start-orchestrator.js';
-import { ladderDeadlineMs } from '../../skills/activity-monitor/scripts/shard-sequencer.js';
+  hookTimeoutSeconds,
+  shardBackstopMs,
+} from '../../skills/activity-monitor/scripts/startup-clock.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 const ASSEMBLER_TIMEOUT_SECONDS = 20;
@@ -78,25 +76,6 @@ export function commandHook(relativePath, options = {}, zylosDir = ZYLOS_DIR) {
 }
 
 /**
- * Temporary Claude timeout bound for the full shard budget and READY
- * publication. Once #2046 lands, use its exported budget helper and remove
- * the local backstop margin and grace constants.
- */
-function claudeShardHookTimeoutSeconds(chainLength) {
-  const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
-  const EXIT_CRITICAL_GRACE_MS = 2_000;
-  const CLAUDE_HOOK_CLEANUP_MARGIN_MS = 3_000;
-  const lastContentBudgetMs = ladderDeadlineMs(chainLength - 1) + SHARD_EMIT_BUDGET_MS;
-  const startPromptBudgetMs = Math.max(
-    DEFAULT_TOTAL_BUDGET_MS,
-    ladderDeadlineMs(chainLength) + STEP_BUDGETS_MS.startupPrompt + START_PROMPT_BACKSTOP_MARGIN_MS,
-  ) + EXIT_CRITICAL_GRACE_MS;
-  return Math.ceil(
-    (Math.max(lastContentBudgetMs, startPromptBudgetMs) + CLAUDE_HOOK_CLEANUP_MARGIN_MS) / 1_000,
-  );
-}
-
-/**
  * One SessionStart hook command per injection shard (plus the two
  * side-effect steps), all running the orchestrator script with distinct
  * `--shard` args. Chain membership and order come from the shard registry:
@@ -108,19 +87,24 @@ export function desiredSessionStartHooks({
   existsSync = fs.existsSync,
 } = {}) {
   const { chain } = buildChain({ zylosDir });
-  const names = [
-    ...chain.map(shard => shard.name),
-    SIDE_EFFECT_NAMES.foreground,
-    SIDE_EFFECT_NAMES.startPrompt,
+  const shards = [
+    ...chain.map(({ name, chainIndex }) => ({
+      name,
+      backstopMs: shardBackstopMs({ kind: 'content', chainIndex }),
+    })),
+    { name: SIDE_EFFECT_NAMES.foreground, backstopMs: shardBackstopMs({ kind: 'side-effect' }) },
+    {
+      name: SIDE_EFFECT_NAMES.startPrompt,
+      backstopMs: shardBackstopMs({ kind: 'side-effect', startPrompt: true, chainLength: chain.length }),
+    },
   ];
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
   const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
-  const shardTimeoutSeconds = claudeShardHookTimeoutSeconds(chain.length);
-  const hooks = names.map(name => ({
+  const hooks = shards.map(({ name, backstopMs }) => ({
     type: 'command',
     command: `${orchestrator} --shard ${name}`,
-    timeout: shardTimeoutSeconds,
+    timeout: hookTimeoutSeconds(backstopMs),
   }));
   // postinstall can run before `zylos init` materializes the assembler.
   // Do not publish a hook that cannot execute; init syncs again after deploy.

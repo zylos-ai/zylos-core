@@ -291,7 +291,7 @@ export function createActivationManager(context) {
     const readyTimeout = !activation.launchError;
     diagnostic('session_launch_failed', {
       ...timing,
-      ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: options.readyTimeoutMs,
+      ...(readyTimeout ? { last_phase: 'runtime_ready', timeout_ms: readyDeadline(activation) - activation.startedAt,
         total_ms: performance.now() - activation.monotonicStartedAt } : {}),
       run_id: activation.runId, conversation_id: activation.message?.id ?? null,
       session_group: activation.group,
@@ -304,6 +304,35 @@ export function createActivationManager(context) {
     if (!activation.slotTaken) return;
     deps.db.releaseSlot(activation.group, { runId: activation.runId, prior: activation.slotPrior });
     activation.slotTaken = false; context.refreshSlots();
+  }
+
+  // READY deadline for one activation. Until the runtime has reached
+  // SessionStart it is the fixed readyTimeoutMs from the launch, which also
+  // bounds a session whose chain never starts. Once this run's SessionStart is
+  // recorded (the activity hook's session_start row), the deadline is never
+  // before the hooks' READY window, measured from that start, ends plus two
+  // router polls: one poll to observe READY and one to deliver it (delivery
+  // happens on the tick after the one that observes READY; see the ready-wake
+  // fix). The window is computed now from the current chain, so newly
+  // installed components count without a router restart.
+  function readyDeadline(activation) {
+    const base = activation.startedAt + options.readyTimeoutMs;
+    const start = activation.sessionStart;
+    if (!start) return base;
+    return Math.max(base, start.ts + start.windowMs + 2 * options.pollIntervalMs);
+  }
+
+  // Read once, when the fixed deadline has passed. Rows from another run and
+  // subagent starts are ignored by the reader.
+  async function observeSessionStart(activation) {
+    if (activation.sessionStartRead || typeof deps.readSessionStart !== 'function') return;
+    activation.sessionStartRead = true;
+    try {
+      const ts = await deps.readSessionStart(activation.group, { runId: activation.runId, notBefore: activation.startedAt });
+      if (!Number.isSafeInteger(ts)) return;
+      const windowMs = await deps.readyWindowMs(activation.launchConfig?.runtime);
+      if (Number.isSafeInteger(windowMs) && windowMs > 0) activation.sessionStart = { ts, windowMs };
+    } catch { /* unreadable: keep the fixed deadline */ }
   }
 
   async function advance(group, { afterLaunch = false } = {}) {
@@ -325,14 +354,15 @@ export function createActivationManager(context) {
       // Periodic readiness follows the shared scene snapshot. Cleanup reacquires
       // a fresh identity immediately before the existing guarded stop action.
       // Launch completion also keeps its original immediate identity check.
-      const converging = Boolean(activation.launchError) || now() - activation.startedAt >= options.readyTimeoutMs;
+      if (!activation.launchError && now() - activation.startedAt >= options.readyTimeoutMs) await observeSessionStart(activation);
+      const converging = Boolean(activation.launchError) || now() >= readyDeadline(activation);
       const live = converging || afterLaunch ? await deps.readLiveIdentity(group) : state.live.get(group);
       if (converging || afterLaunch) state.live.set(group, live);
       if (live?.present && live.runId === activation.runId && live.ready) {
         context.continuationRestarts.ready(group);
         return;
       }
-      if (!activation.launchError && now() - activation.startedAt < options.readyTimeoutMs) return;
+      if (!activation.launchError && now() < readyDeadline(activation)) return;
       recordFailureTiming(activation);
       await deps.session.stop({
         tmuxName: context.tmuxName(group), expectedRunId: activation.runId,
@@ -340,7 +370,7 @@ export function createActivationManager(context) {
     } catch (error) {
       // Before the deadline, a failed observation is only a transient read
       // failure. At convergence it means termination cannot be confirmed.
-      if (!activation.launchError && now() - activation.startedAt < options.readyTimeoutMs) throw error;
+      if (!activation.launchError && now() < readyDeadline(activation)) throw error;
       diagnostic('stop_unconfirmed', { session_group: group, runId: activation.runId, reason: error.code ?? error.message });
       deps.alert?.('stop_unconfirmed', { sessionGroup: group, runId: activation.runId });
       return;
