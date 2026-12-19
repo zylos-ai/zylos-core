@@ -4,11 +4,10 @@ import { recoveryBackoff } from '../../../activity-monitor/scripts/runtime-healt
 // across [1 - jitter, 1 + jitter] of the base delay instead of retrying in lockstep.
 export const RETRY_JITTER = 0.25;
 
-export function createDeliveryBackoff({ deps, now, diagnostic, options = {} }) {
+export function createDeliveryBackoff({ deps, now, diagnostic }) {
   const entries = new Map();
   const random = deps.random ?? Math.random;
-  const jitter = options.retryJitter ?? RETRY_JITTER;
-  const delay = failures => Math.round(recoveryBackoff(failures) * 1000 * (1 + jitter * (2 * random() - 1)));
+  const delay = failures => Math.round(recoveryBackoff(failures) * 1000 * (1 + RETRY_JITTER * (2 * random() - 1)));
   function refreshHealth() {
     const healthByRuntime = new Map();
     for (const [group, entry] of entries) {
