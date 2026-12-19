@@ -11,7 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Sandbox upstream proxies (#2065).** The gateway uses `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` for plain HTTP. Instances using `PROXY` must set `HTTPS_PROXY` instead and set `HTTP_PROXY` if they also need plain HTTP forwarding through a proxy.
 
+- **Dashboard unread messages (#2123).** The Mine badges, unread divider and browser title count now reflect replies to each conversation's own Dashboard address, including Origin in either session mode.
+
 - **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
+- **A slow session start no longer loses its ready signal.** With many startup context sections,
+  the hook that publishes readiness could be stopped by its fixed 17-second limit after it had
+  queued the startup prompt but before it wrote the ready file. The supervisor then timed out and
+  relaunched the session (about 32 seconds lost). Every startup hook's limit now grows with its
+  place in the chain of sections, Codex hook timeouts follow the same values, and a stopping hook
+  first finishes a ready signal it has already started. Late sections in a long chain are no
+  longer cut off while they are still being written.
+- **A new session gets its first prompt as soon as it is ready.** After a session finished
+  starting, the first prompt waited up to about two seconds for the message router's next
+  routine checks. The session now signals the router the moment it is ready, and the router
+  checks that one session right away. The routine checks remain as a fallback.
+- **A slow-to-start session is no longer stopped while its startup is still on time.** The message
+  router counted a new session's 30-second readiness deadline from the moment it launched it, but the
+  startup hooks only start counting once the assistant itself is up, which can take several seconds
+  more on a busy host. Once the assistant has started its startup hooks, the router now waits until
+  their window, measured from that start, has ended. A session whose startup never begins is still
+  stopped after 30 seconds.
 
 ## [1.1.4] - 2026-12-18
 
