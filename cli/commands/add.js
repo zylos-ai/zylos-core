@@ -99,10 +99,10 @@ export async function addComponent(args, withUpstream = fn => fn(), { syncRuntim
   const sha256Arg = sha256Index !== -1 ? args[sha256Index + 1] : null;
   const trustFile = args.includes('--trust-file');
 
-  const fileFlagError = (code, message) => {
+  const fileFlagError = (code, message, details = {}) => {
     if (jsonOutput) {
       console.log(JSON.stringify({
-        action: 'add', success: false, error: code, message,
+        action: 'add', success: false, error: code, message, ...details,
         reply: `Error: ${message}`,
       }, null, 2));
     } else {
@@ -493,7 +493,16 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       throw new Error('The staged archive does not match the verified checksum');
     }
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
+    if (!preview.install.sandboxAllowed) {
+      const { reason } = preview.install;
+      const { systemPackages } = preview.manifest;
+      const detail = systemPackages === null ? '' : ' Declared system packages: ' + JSON.stringify(systemPackages);
+      throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).${detail}`), {
+        code: reason, details: { reason, ...(systemPackages === null ? {} : { systemPackages }) },
+      });
+    }
     preview.profile.enabled = true;
+    preview.profile.mount.persistentHome = true;
     const targetProfileHash = hashUpgradeProfile(preview.profile);
     const { artifactSha256, sourceTreeSha256 } = staged;
     const approvalDigest = createHash('sha256')
@@ -591,7 +600,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       }
     }
   }
-  if (failure) fileFlagError(failure.code || 'sandbox_install_failed', failure.message);
+  if (failure) fileFlagError(failure.code || 'sandbox_install_failed', failure.message, failure.details);
 }
 
 /**

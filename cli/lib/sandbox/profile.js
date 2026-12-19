@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseSkillMd } from '../skill.js';
 import { publicWebRouteConflict } from '../caddy.js';
-import { defaultProfile, isNormalizedPath, ProfileError, requestedGrants, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { declaredInstallation, defaultProfile, isNormalizedPath, ProfileError, requestedGrants, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { probeSandboxSupport } from './probe.js';
 
 const instanceRead = { action: 'instance.read' };
 
@@ -142,10 +143,19 @@ export function hashComponentProfile(profile) {
 
 export function previewComponentProfile(root, name, componentDir, skill = parseSkillMd(componentDir)) {
   const profile = validateComponentProfile(defaultProfile(name), { root });
-  const { dashboardApi: requested, ...requests } = requestedGrants(skill?.frontmatter?.sandbox, name);
+  const sandbox = skill?.frontmatter?.sandbox;
+  const { dashboardApi: requested, ...requests } = requestedGrants(sandbox, name);
+  const manifest = declaredInstallation(sandbox);
   const dashboardApi = [
     { ...instanceRead, selected: true, requested: false },
     ...requested.map(grant => ({ ...grant, selected: false, requested: true })),
   ];
-  return { profile, dashboardApi, requests };
+  let reason = null;
+  if (manifest.confinement !== 'sandbox') reason = 'CONFINEMENT_NOT_DECLARED';
+  else if (manifest.systemPackages !== null) reason = 'SYSTEM_PACKAGES_DECLARED';
+  else {
+    const support = probeSandboxSupport();
+    if (!support.ok) reason = support.code;
+  }
+  return { profile, dashboardApi, requests, manifest, install: { sandboxAllowed: reason === null, reason } };
 }
