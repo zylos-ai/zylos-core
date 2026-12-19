@@ -195,7 +195,7 @@ test('a sandbox upgrade transaction blocks a host request before worker launch',
 
 async function upgradeFixture(t, hook, canRemove) {
   const { root, writeProfile } = await fixture(t, canRemove);
-  const source = path.join(root, 'source');
+  const source = path.join(root, 'example');
   const installed = path.join(root, '.claude/skills/example');
   const registration = path.join(root, '.zylos/components.json');
   await fs.mkdir(source);
@@ -276,6 +276,22 @@ test('Host check describes additional permissions and preserves the old reply wi
   const sandbox = await runUpgradeCommand(f.root, ['example', '--check']);
   for (const key of ['items', 'approvalRequired', 'approvalDigest']) assert.equal(Object.hasOwn(sandbox, key), false);
   assert.equal(sandbox.reply, unchanged.reply);
+});
+
+test('a Host upgrade preview can replace a malformed installed manifest', async t => {
+  const f = await upgradeFixture(t, '');
+  await fs.writeFile(path.join(f.installed, 'package.json'), '{"name":"example","version":"1.0.0"}');
+  await fs.writeFile(path.join(f.installed, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
+  await addUpgradeRequests(f, sensitiveRequest);
+  const preview = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.equal(preview.success, true);
+  assert.equal(preview.approvalRequired, true);
+  assert.ok(preview.items.some(item => item.id === sensitiveId));
+  await fs.writeFile(path.join(f.source, 'package.json'), '{"name":"example","version":"1.1.0"}');
+  await fs.writeFile(path.join(f.source, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
+  const invalid = await runUpgradeCommand(f.root, ['example', '--check'], 1);
+  assert.equal(invalid.success, false);
+  assert.equal(invalid.error, 'permission_preview_failed');
 });
 
 for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', 'all']) {
@@ -382,7 +398,12 @@ for (const failApprovalPrompt of [false, true]) {
     assert.match(prompt, /groups\.control@example \(sensitive/);
     assert.match(prompt, /zylos upgrade example --check --json/);
     assert.match(prompt, /zylos upgrade example --yes --approve <approvalDigest>/);
-    if (failApprovalPrompt) assert.match(notices[1][1], /example.*needs your approval.*1\.0\.0 → 1\.1\.0/);
+    assert.match(prompt, /Start the owner-facing message with the component name/);
+    assert.match(prompt, /Keep raw JSON, approval digests and internal CLI commands out/);
+    if (failApprovalPrompt) {
+      assert.match(notices[1][1], /^example.*needs your approval.*1\.0\.0 → 1\.1\.0/);
+      assert.doesNotMatch(notices[1][1], /dashboard:|approvalDigest|zylos upgrade/);
+    }
   });
 }
 

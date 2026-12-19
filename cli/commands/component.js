@@ -568,9 +568,14 @@ function reportComponentFailure(action, component, failure, jsonOutput) {
 }
 
 function hostUpgradePermissions(component, skillDir, tempDir, declines) {
-  const preview = directory => previewComponentProfile(ZYLOS_DIR, component, directory, parseSkillMd(directory, { strict: true }));
-  const next = tempDir && preview(tempDir);
-  const previous = next && preview(skillDir);
+  const next = tempDir && previewComponentProfile(ZYLOS_DIR, component, tempDir, parseSkillMd(tempDir, { strict: true }));
+  let previous;
+  if (next) {
+    let installedSkill = null;
+    try { installedSkill = parseSkillMd(skillDir, { strict: true }); }
+    catch { /* A broken installed manifest is treated as having no declarations. */ }
+    previous = previewComponentProfile(ZYLOS_DIR, component, skillDir, installedSkill);
+  }
   const items = next ? describePermissionItems(addedPermissions(previous, next, next.profile), { sandbox: false }) : [];
   const { selectable, selected } = selectPermissionItems(items, declines, { sandbox: false });
   return { items, selected, approvalRequired: selectable.length > 0 };
@@ -703,11 +708,12 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
 
   let permissions;
   let permissionSummary;
-  if (!sandbox && (jsonOutput || declines.length)) {
+  const canPreviewPermissions = !shouldDownload || tempDir !== null;
+  if (!sandbox && ((jsonOutput && canPreviewPermissions) || declines.length)) {
     try {
       const { items, selected, approvalRequired } = hostUpgradePermissions(component, path.join(SKILLS_DIR, component), tempDir, declines);
       const approvalDigest = tempDir ? hostUpgradeApprovalDigest(tempDir, { items, selected }) : null;
-      permissions = { items, approvalRequired, approvalDigest };
+      if (canPreviewPermissions) permissions = { items, approvalRequired, approvalDigest };
       if (items.length) {
         const target = formatUpgradeTarget(component, sourceTarget, { branch, beta });
         permissionSummary = hostUpgradePermissionSummary(items, declines, target);

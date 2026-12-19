@@ -164,9 +164,9 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 | check / check updates | `zylos upgrade --all --check --json` |
 | check \<name\> | `zylos upgrade <name> --check --json` |
 | upgrade \<name\> | `zylos upgrade <name> --check --json` **(CHECK ONLY)** |
-| upgrade \<name\> confirm | `zylos upgrade <name> --yes --skip-eval --json` |
+| upgrade \<name\> confirm | Use the confirmed Host preview's `--approve <approvalDigest>` and matching `--decline <id>` flags with `zylos upgrade <name> --yes --skip-eval --json`. Use the plain command when the reviewed upgrade has no permission choices. |
 | upgrade \<name\> beta | `zylos upgrade <name> --check --beta --json` **(CHECK ONLY)** |
-| upgrade \<name\> beta confirm | `zylos upgrade <name> --yes --skip-eval --beta --json` |
+| upgrade \<name\> beta confirm | Use the same confirmed-preview workflow with `--beta` in both commands. |
 | auto-upgrade \<name\> on | Explain the risk and ask the owner to confirm |
 | auto-upgrade \<name\> on confirm | `zylos sandbox auto-upgrade <name> on` after the owner confirms the explained change |
 | auto-upgrade \<name\> off | `zylos sandbox auto-upgrade <name> off` at the owner's request |

@@ -285,6 +285,11 @@ Additional permissions
 Actions: Confirm upgrade / Cancel
 ```
 
+On plain-text channels, show the same upgrade details and number the selectable
+permissions. Ask the owner to reply `upgrade telegram confirm` to accept the
+choices as shown, or to explicitly confirm and name the permissions to decline.
+Repeat the preview with those declines and use its digest and matching flags.
+
 If there are local modifications, show them with Claude's analysis:
 ```
 telegram: 0.1.0 -> 0.2.0
@@ -300,7 +305,8 @@ Smart merge will handle these automatically:
   src/bot.js: both sides changed — will attempt diff3 merge, backup if conflict
   custom-plugin.js: user-added file — will be preserved
 
-Reply "upgrade telegram confirm" to proceed.
+Reply "upgrade telegram confirm" to accept the shown choices, or explicitly
+confirm the upgrade and name any permission you want to decline.
 ```
 
 ### Step 2 — User confirms

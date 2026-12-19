@@ -58,9 +58,10 @@ function fixture(t) {
   t.diagnostic(JSON.stringify({ root, HOME: env.HOME, ZYLOS_DIR: env.ZYLOS_DIR, PM2_HOME: env.PM2_HOME,
     TMPDIR: env.TMPDIR, TMUX_TMPDIR: env.TMUX_TMPDIR, services: false, databases: false }));
   const calls = () => fs.existsSync(path.join(root, 'calls')) ? fs.readFileSync(path.join(root, 'calls'), 'utf8') : '';
-  async function run(args, { tty = false, migrations = false } = {}) {
+  async function run(args, { tty = false, migrations = false, downloadFails = false } = {}) {
     const argv = ['--experimental-test-module-mocks', path.resolve('test/helpers/run-upgrade-confirmation.js'), ...args];
-    const options = { env: { ...env, UPGRADE_MIGRATIONS: migrations ? '1' : '0' }, encoding: 'utf8', timeout: 15000, maxBuffer: 128 * 1024 };
+    const options = { env: { ...env, UPGRADE_MIGRATIONS: migrations ? '1' : '0', UPGRADE_DOWNLOAD_FAIL: downloadFails ? '1' : '0' },
+      encoding: 'utf8', timeout: 15000, maxBuffer: 128 * 1024 };
     const result = tty
       ? await runChild('script', ['-qec', [process.execPath, ...argv].map(s => "'" + s.replaceAll("'", "'\\''") + "'").join(' '), '/dev/null'], { ...options, input: 'n\n' })
       : await runChild(process.execPath, argv, options);
@@ -69,6 +70,16 @@ function fixture(t) {
   }
   return { run, calls, env };
 }
+
+test('Host check omits approval metadata when the update cannot be downloaded', async t => {
+  const f = fixture(t);
+  const result = await f.run(['sample', '--check', '--json', '--branch', 'fixture'], { downloadFails: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.calls().includes('download\n'));
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.hasUpdate, true);
+  for (const key of ['items', 'approvalRequired', 'approvalDigest']) assert.equal(Object.hasOwn(output, key), false);
+});
 
 for (const target of ['--self', 'sample', '--all']) {
   for (const json of [false, true]) {
