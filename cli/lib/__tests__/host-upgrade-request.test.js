@@ -142,11 +142,13 @@ test('a sandbox upgrade transaction blocks a host request before worker launch',
   }), { status: 409, code: 'UPGRADE_IN_PROGRESS' });
 });
 
-async function upgradeFixture(t, hook, canRemove) {
+async function upgradeFixture(t, hook, canRemove, { withFlock = true } = {}) {
   const { root, writeProfile } = await fixture(t, canRemove);
-  const lock = detectConfigLockCapability();
-  assert.equal(lock?.backend, 'linux-flock', 'Host upgrade tests require an executable flock on the test process PATH');
-  await fs.symlink(path.resolve(lock.executable), path.join(root, 'flock'));
+  if (withFlock) {
+    const lock = detectConfigLockCapability();
+    assert.equal(lock?.backend, 'linux-flock', 'Host upgrade tests require an executable flock on the test process PATH');
+    await fs.symlink(path.resolve(lock.executable), path.join(root, 'flock'));
+  }
   const source = path.join(root, 'example');
   const installed = path.join(root, '.claude/skills/example');
   const registration = path.join(root, '.zylos/components.json');
@@ -285,6 +287,22 @@ for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', '
     }
   });
 }
+
+test('Host upgrade reports approved permissions that could not be saved without flock', async t => {
+  const f = await upgradeFixture(t, '', undefined, { withFlock: false });
+  await addUpgradeRequests(f, sensitiveRequest);
+  const before = await fs.readFile(f.profileFile);
+  const preview = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.equal(preview.approvalRequired, true);
+  const upgraded = await runUpgradeCommand(f.root, ['example', '--yes', '--approve', preview.approvalDigest]);
+  assert.equal(upgraded.success, true);
+  await assertInstalledVersion(f, '1.1.0');
+  assert.deepEqual(await fs.readFile(f.profileFile), before);
+  const warning = upgraded.warnings?.find(message => message.includes('Approved Dashboard permissions'));
+  assert.match(warning ?? '', /were not saved and are not in effect \(Sandbox profile write lock is unavailable\)/);
+  assert.match(warning, /Dashboard sandbox settings for example/);
+  assert.ok(upgraded.reply.includes(`Warning: ${warning}`));
+});
 
 test('stale content, changed declines, and invalid approval flags leave the Host upgrade untouched', async t => {
   const f = await upgradeFixture(t, '');

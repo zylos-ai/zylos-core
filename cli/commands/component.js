@@ -1044,8 +1044,9 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
               .filter(grant => !profile.dashboardApi.some(existing => grantKey(existing) === grantKey(grant)))],
           }));
           if (saved.status !== 200) persistWarning('Approved Dashboard permissions were saved, but the sandbox gateway could not reload them.');
-        } catch {
-          persistWarning('Could not confirm the approved Dashboard permissions were saved. Inspect the component profile.');
+        } catch (error) {
+          persistWarning(`Approved Dashboard permissions were not saved and are not in effect (${error.message}). ` +
+            `The upgrade itself completed. After fixing the cause, grant them from the Dashboard sandbox settings for ${component}.`);
         }
       }
     }
