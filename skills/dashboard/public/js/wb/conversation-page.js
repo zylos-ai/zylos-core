@@ -2305,10 +2305,9 @@ export function mountConversationPage({
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
-        if (s.tab === 'external') previewPrefix = t('chat.external.previewReceived');
-        else if (isOwnChatMessage({ direction: item.previewDirection, channel: item.previewChannel })) {
-          previewPrefix = t('chat.page.previewYou');
-        }
+        // Older Fleet peers may omit the preview channel.
+        const own = s.tab === 'mine' && (item.previewChannel === 'dashboard' || item.previewChannel === undefined);
+        previewPrefix = t(own ? 'chat.page.previewYou' : 'chat.external.previewReceived');
       } else if (item.preview && item.previewDirection === 'out' && s.tab === 'external') {
         previewPrefix = t('chat.external.previewSent');
       }

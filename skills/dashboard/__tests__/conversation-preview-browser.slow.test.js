@@ -1,5 +1,6 @@
 // covers: skills/dashboard/public/js/wb/conversation-page.js skills/dashboard/public/js/wb/conversation-state.js skills/dashboard/src/lib/chat/history.js skills/dashboard/__tests__/helpers/chat-integration-harness.js skills/dashboard/__tests__/helpers/chat-integration-api.js
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +13,10 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
   test(`Mine preview attributes the sender and agrees with reload in ${scenario}`, {
     skip: !chatEnabled(), timeout: 65_000,
   }, async t => {
+    const modulePath = process.env.ZYLOS_CHAT_BROWSER_MODULE;
+    const executablePath = process.env.ZYLOS_CHAT_BROWSER_BIN;
+    assert.ok(modulePath && existsSync(modulePath), 'ZYLOS_CHAT_BROWSER_MODULE names the Playwright module');
+    assert.ok(executablePath && existsSync(executablePath), 'ZYLOS_CHAT_BROWSER_BIN names the browser');
     const sandbox = createChatSandbox(t);
     const fixture = await createChatApiFixture(t, sandbox, { name: 'Preview test', attachmentService: false });
     fixture.history.readSessionMode = fixture.readMode;
@@ -35,9 +40,9 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     const previousId = add('out', 'dashboard', localId, previous);
     fixture.history.markRead(id, previousId);
 
-    const { chromium } = await import(pathToFileURL(process.env.ZYLOS_CHAT_BROWSER_MODULE));
+    const { chromium } = await import(pathToFileURL(modulePath));
     const browser = await chromium.launch({
-      executablePath: process.env.ZYLOS_CHAT_BROWSER_BIN, env: sandbox.env,
+      executablePath, env: sandbox.env,
       args: ['--no-sandbox', '--disable-background-networking', '--disable-component-update', '--no-first-run'],
     });
     sandbox.addCleanup(() => browser.close());
@@ -52,16 +57,26 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     const page = await context.newPage();
     let freezeList = false;
     let freshList;
+    const listRequests = new Set();
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin !== fixture.base) return route.abort();
       if (url.pathname !== '/api/conversations') return route.continue();
       // Keep serving the previous list while the real message endpoint returns new rows.
       // Only the client's incremental update can produce the new preview before reload.
-      if (!freezeList) freshList = await route.fetch();
+      if (!freezeList) {
+        const request = route.fetch().then(response => { freshList = response; });
+        listRequests.add(request);
+        try { await request; }
+        finally { listRequests.delete(request); }
+      }
       assert.equal(freshList.status(), 200);
       return route.fulfill({ response: freshList });
     });
+    const freezeListBeforeInsert = async () => {
+      freezeList = true;
+      await Promise.all(listRequests);
+    };
     const button = page.locator(`button.conversation-list-item[data-conversation-id="${id}"]`);
     const preview = button.locator('.conversation-list-preview');
     const waitForMessage = messageId => page.locator(`article[data-message-id="${messageId}"]`)
@@ -80,18 +95,28 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
 
     await open(previousId);
     assert.equal(await preview.textContent(), previous);
-    freezeList = true;
+    await freezeListBeforeInsert();
     const hosted = 'Hosted external message';
     const hostedId = add('in', 'openmax', 'external-group', hosted);
     await waitForMessage(hostedId);
-    const hostedPreview = scenario === 'origin-multi' ? previous : hosted;
+    const hostedPreview = scenario === 'origin-multi' ? previous : 'Received: ' + hosted;
     assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted message');
     await screenshot('hosted');
     freezeList = false;
     await open(hostedId);
     assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted message');
 
-    freezeList = true;
+    if (scenario === 'mine') {
+      await freezeListBeforeInsert();
+      const taskId = add('in', 'openmax', 'external-group', '[Scheduled Task: reminder] Check in');
+      await waitForMessage(taskId);
+      assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted task');
+      freezeList = false;
+      await open(taskId);
+      assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted task');
+    }
+
+    await freezeListBeforeInsert();
     const own = 'Owner dashboard message';
     const ownId = add('in', 'dashboard', localId, own);
     await waitForMessage(ownId);
