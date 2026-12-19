@@ -17,6 +17,12 @@ for (const id of ['claude', 'codex']) {
   });
 }
 
+test('Claude flags a not-logged-in session as an auth failure candidate', async () => {
+  const { health } = await getRuntime('claude');
+  const pane = '❯ hi\n  ⎿  Not logged in · Please run /login';
+  assert.equal(health.screen.match(pane).authFailure.detected, true);
+});
+
 test('Codex recognizes rate errors from the latest turn before the composer', async () => {
   const { health } = await getRuntime('codex');
   const detect = pane => health.screen.match(pane).rateLimit.detected;
