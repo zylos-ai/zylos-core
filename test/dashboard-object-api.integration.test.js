@@ -62,6 +62,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   const writeMode = next => { mode = next; clock += 3000; fs.writeFileSync(configFile, JSON.stringify({ session_mode: mode, runtime: 'claude' })); };
   writeMode('single');
   const c4 = new Database(path.join(root, 'comm-bridge/c4.db'));
+  c4.pragma('journal_mode = WAL');
   c4.exec(`CREATE TABLE conversations(id INTEGER PRIMARY KEY,timestamp TEXT,direction TEXT,channel TEXT,endpoint_id TEXT,content TEXT,session_group TEXT,status TEXT,delivery_action TEXT);
     CREATE INDEX idx_conv_group_id ON conversations(session_group, id);
     CREATE TABLE slot_occupancy(session_group TEXT,run_id TEXT,state TEXT,held_until INTEGER,created_at INTEGER);`);
