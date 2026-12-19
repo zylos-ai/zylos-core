@@ -339,6 +339,47 @@ for (const exit of ['READY', 'launch failure']) {
   });
 }
 
+for (const trigger of ['message', 'continuation']) {
+  test(`a failed ${trigger} launch releases its position only after cleanup`, async t => {
+    const fail = deferred();
+    const stopped = deferred();
+    let stopping = false;
+    const f = await setup(t, async (fixture, input) => {
+      if (input.sessionGroup === 'a') {
+        await fail.promise;
+        throw new Error('launch failed');
+      }
+      return startUnready(fixture, input);
+    });
+    const stop = f.deps.session.stop;
+    f.deps.session.stop = async input => {
+      stopping = true;
+      await stopped.promise;
+      await stop(input);
+    };
+    try {
+      await queueFirstLaunch(f, trigger);
+      await pollWhileBlocked(f);
+      assert.deepEqual(launchedGroups(f), ['a']);
+      const waiting = f.add('b');
+      await pollWhileBlocked(f);
+      assert.equal(f.row(waiting.id).status, 'pending');
+
+      fail.resolve();
+      await pollWhileBlocked(f);
+      assert.ok(stopping);
+      assert.deepEqual(launchedGroups(f), ['a']);
+
+      stopped.resolve();
+      await f.rounds(3);
+      assert.deepEqual(launchedGroups(f), ['a', 'b']);
+    } finally {
+      fail.resolve();
+      stopped.resolve();
+    }
+  });
+}
+
 for (const cleanup of ['confirmed', 'unconfirmed']) {
   test(`a timed-out launch releases its position after cleanup is ${cleanup}`, async t => {
     const stopped = deferred();
