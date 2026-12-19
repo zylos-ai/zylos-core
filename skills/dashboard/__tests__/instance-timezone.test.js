@@ -119,12 +119,31 @@ test('confirmed restart uses only current owned candidates and preserves partial
 });
 
 test('concurrent timezone saves preserve the other environment assignments', async t => {
-  const f = fixture(t, { text: 'TZ=UTC\nOTHER="keep # literal" # comment\n' });
-  await Promise.all(Array.from({ length: 20 }, (_, index) => f.timezone.save({ tz: index % 2 ? 'Asia/Tokyo' : 'Europe/London' })));
+  const other = 'OTHER="keep # literal" # comment';
+  const f = fixture(t, { text: `TZ=UTC\n${other}\n` });
+  const zones = ['Asia/Tokyo', 'Europe/London'];
+  const results = await Promise.allSettled(Array.from({ length: 5 }, (_, index) =>
+    f.timezone.save({ tz: zones[index % zones.length] })));
+  const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  assert.deepEqual(errors, [], 'all five saves should fulfill');
   const text = fs.readFileSync(f.envFile, 'utf8');
-  assert.equal(text.split('\n').filter(line => line.startsWith('TZ=')).length, 1);
-  assert.equal(text.includes('OTHER="keep # literal" # comment\n'), true);
+  const tz = parse(text).TZ;
+  assert.ok(zones.includes(tz), `unexpected stored timezone: ${tz}`);
+  assert.equal(text, `TZ=${tz}\n${other}\n`);
   assert.equal(fs.statSync(f.envFile).mode & 0o777, 0o600);
+});
+
+test('concurrent timezone saves with the same expected value allow exactly one write', async t => {
+  const f = fixture(t, { dependencies: { zoneinfoDir: null } });
+  const zones = ['Asia/Tokyo', 'Europe/London', 'Europe/Berlin', 'Asia/Shanghai', 'Asia/Singapore'];
+  const results = await Promise.allSettled(zones.map(tz => f.timezone.save({ tz }, { expected: 'UTC' })));
+  const winners = zones.filter((_, index) => results[index].status === 'fulfilled');
+  assert.equal(winners.length, 1, `successful saves: ${winners.join(', ') || 'none'}`);
+  for (const result of results.filter(result => result.status === 'rejected')) {
+    assert.equal(result.reason.code, 'timezone_changed');
+    assert.equal(result.reason.status, 409);
+  }
+  assert.equal(parse(fs.readFileSync(f.envFile, 'utf8')).TZ, winners[0]);
 });
 
 test('dispatcher restart uses the delivery drain timeout without injecting caller environment', async t => {
