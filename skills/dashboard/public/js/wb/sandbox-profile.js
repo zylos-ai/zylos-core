@@ -260,6 +260,19 @@ export function launchProjection(profile) {
   return Object.fromEntries(BOUNDARY_FIELDS.map(field => [field, profile[field]]));
 }
 
+const SYSTEM_PACKAGES_FIELD = 'system_packages';
+
+export function declaredInstallation(sandbox) {
+  const confinement = sandbox?.confinement === 'sandbox' ? 'sandbox' : 'host';
+  const packagesDeclared = isPlain(sandbox) && Object.hasOwn(sandbox, SYSTEM_PACKAGES_FIELD);
+  const packages = packagesDeclared ? sandbox[SYSTEM_PACKAGES_FIELD] : null;
+  const packageNames = manager => Array.isArray(packages?.[manager])
+    ? packages[manager].filter(isText)
+    : [];
+  const systemPackages = packagesDeclared ? { apt: packageNames('apt'), pip: packageNames('pip') } : null;
+  return { confinement, systemPackages };
+}
+
 /**
  * The grants a component asks for in its SKILL.md `sandbox:` block (env, domains, dashboard_api, public_web.routes).
  * Only known tier-2 Dashboard API actions are kept; "own_channel" means the component's own channel, its name. Public

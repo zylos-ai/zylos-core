@@ -99,6 +99,34 @@ test('component claims are previewed without granting requested Dashboard or con
   ]);
 });
 
+test('profile preview and host grants do not probe sandbox support', t => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'SKILL.md'), '---\nname: sample\nsandbox:\n  confinement: sandbox\n---\n');
+  const probeModule = new URL('../sandbox/probe.js', import.meta.url).href;
+  const profileModule = new URL('../sandbox/profile.js', import.meta.url).href;
+  const hostModule = new URL('../sandbox/host-component.js', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import { mock } from 'node:test';
+    mock.module(${JSON.stringify(probeModule)}, { namedExports: {
+      ...await import(${JSON.stringify(probeModule)}),
+      probeSandboxSupport: () => assert.fail('Profile preview must not probe sandbox support'),
+    } });
+    const { previewComponentProfile } = await import(${JSON.stringify(profileModule)});
+    const { hostComponentGrants } = await import(${JSON.stringify(hostModule)});
+    const root = process.env.ZYLOS_DIR;
+    const preview = previewComponentProfile(root, 'sample', root);
+    assert.equal(preview.manifest.confinement, 'sandbox');
+    assert.equal(preview.profile.enabled, false);
+    assert.deepEqual(hostComponentGrants({ name: 'sample', skillDir: root, profile: null }, { root }),
+      { dashboardApi: [{ action: 'instance.read' }], autoUpgrade: false });
+  `;
+  const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', script],
+    { env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('profile parser rejects unknown keys, wrong types, and mounts overlapping protected paths', t => {
   const root = fixture(t);
   const { profile } = previewComponentProfile(root, 'sample', root);
