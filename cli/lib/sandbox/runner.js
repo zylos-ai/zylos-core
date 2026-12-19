@@ -69,8 +69,8 @@ export async function bindIngressSocket(directory) {
   }
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, stagingDomains, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, stagingDomains, opId, hook, command, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
@@ -172,7 +172,7 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
   return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
 }
 
-export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
@@ -235,9 +235,9 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
           id, state: 'admitted', kind: 'component', target: 'component:' + name,
           bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
           childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
-          socketDir, profileHash: staging ? stagingProfileHash(root, staging) : hashComponentProfile(profile),
+          socketDir, profileHash: staging ? stagingProfileHash(root, staging, undefined, stagingDomains) : hashComponentProfile(profile),
           startedAt: new Date().toISOString(), lastError: null,
-          ...(opId ? { opId } : {}), ...(staging ? { staging } : {}),
+          ...(opId ? { opId } : {}), ...(staging ? { staging, stagingDomains } : {}),
           ...(port && { publicWebRoutes: profile.publicWeb.routes }),
         };
         writeSandboxRun(root, admitted, { create: true });

@@ -1696,6 +1696,7 @@
   "wb.cs.sbx.deniedReason.API_NOT_REGISTERED": "This Dashboard API is not available to components.",
   "wb.cs.sbx.deniedReason.PERMISSION_DENIED.network.connect": "The sandbox profile does not allow this domain.",
   "wb.cs.sbx.deniedReason.NON_PUBLIC_ADDRESS": "The target is a private or local address.",
+  "wb.cs.sbx.deniedReason.STAGING_NOT_ALLOWED": "Dependency installation tried to reach a domain outside its approved list. Temporary grants are unavailable during installation.",
   "wb.cs.sbx.deniedReason.DNS_RESOLUTION_FAILED": "The domain could not be resolved.",
   "wb.cs.sbx.deniedReason.ROUTE_NOT_ALLOWED": "This public web route is not enabled in the profile.",
   "wb.cs.sbx.deniedReason.other": "The sandbox refused this request.",

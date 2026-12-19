@@ -36,6 +36,12 @@ Omit `--sandbox` for Host mode. With all selectable items approved, use the dige
 The CLI handles: download, npm install, manifest generation, component registration.
 The JSON output includes `skill` field with hooks, config schema, and service info.
 
+If dependency installation fails with `blockedDomains`, show the owner the listed
+domains. Temporary allowances are unavailable during installation. Ask the
+component maintainer to add missing domains to the manifest. If the manifest
+already declares a domain the owner declined, explain the failed request and
+ask the owner to review the permission on a fresh preview.
+
 ### Step 3: Collect Configuration
 
 Read the `skill.config` from the JSON output (or the installed SKILL.md).
