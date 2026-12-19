@@ -39,13 +39,20 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
   assert.ok(!f.events.some(event => event.session_group === 'b' && event.event.includes('capacity')));
 
   f.scene.delete('origin');
-  f.add('origin');
+  const originMessage = f.add('system');
+  assert.equal(f.row(originMessage.id).session_group, 'origin');
   await f.rounds(2);
-  f.advance(5000);
+  const originAbsentSince = f.router.state.resident.absentSince;
+  assert.equal(originAbsentSince, f.now());
   // Keep the first launch within its extended hook window while Origin starts.
   const first = launches(f)[0];
-  f.deps.readSessionStart = async group => group === 'a' ? f.now() - 5000 : null;
+  const firstLaunchedAt = f.router.state.activations.get('a').startedAt;
+  f.deps.readSessionStart = async group => group === 'a' ? firstLaunchedAt : null;
   f.deps.readyWindowMs = async () => 10000;
+  f.advance(4999);
+  await f.rounds(2);
+  assert.deepEqual(launchedGroups(f), ['a']);
+  f.advance(1);
   await f.rounds(3);
   assert.deepEqual(launchedGroups(f), ['a', 'origin']);
 
@@ -59,6 +66,46 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
   assert.equal(f.router.state.activations.get('b').startedAt, beganAt);
   assert.equal(f.row(last.id).status, 'pending');
   assert.ok(!f.calls.some(([kind]) => kind === 'stop'));
+});
+
+test('a later continuation cannot take the last launch position ahead of the queue head', async t => {
+  const f = await setup(t, startUnready);
+  for (const group of ['b', 'c']) {
+    const previous = f.add(group);
+    f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
+    f.db.recordRunEnd(group, { runId: `old-${group}`, reason: 'unexpected' });
+  }
+  f.add('a');
+  await f.rounds(3);
+  assert.deepEqual(launchedGroups(f), ['a']);
+  const [first] = launches(f);
+
+  const headPreflight = deferred();
+  let headWaiting = false;
+  let laterReachedPreflight = false;
+  const readLiveIdentity = f.deps.readLiveIdentity;
+  f.deps.readLiveIdentity = async group => {
+    if (group === 'b') {
+      headWaiting = true;
+      await headPreflight.promise;
+    }
+    if (group === 'c') laterReachedPreflight = true;
+    return readLiveIdentity(group);
+  };
+  try {
+    f.advance(5000);
+    f.put('a', { runId: first.runId });
+    f.router.wake('a');
+    for (let i = 0; i < 4; i++) { f.router.tick(); await flush(); }
+    assert.ok(headWaiting);
+    assert.ok(laterReachedPreflight);
+    assert.deepEqual(launchedGroups(f), ['a'], 'the later continuation must wait for the queue head');
+    headPreflight.resolve();
+    await f.rounds(3);
+    assert.deepEqual(launchedGroups(f), ['a', 'b']);
+  } finally {
+    headPreflight.resolve();
+  }
 });
 
 for (const exit of ['READY', 'launch failure', 'READY timeout']) {
