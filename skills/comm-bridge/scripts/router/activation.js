@@ -183,7 +183,6 @@ export function createActivationManager(context) {
         activation.launchTiming = (await deps.session.launch({ runtime: launchConfig.runtime, sessionGroup: group, runId, launchConfig, sessionMode: state.mode }))?.launchTiming;
       } catch (error) { activation.launchError = error; }
       activation.launchSettled = true;
-      if (activation.launchError) context.releaseLaunch(group);
       if (activation.launchError && activation.launchError.code !== 'NAME_CONFLICT') recordFailureTiming(activation);
       if (activation.launchError?.code === 'NAME_CONFLICT') {
         if (candidate) deps.db.requeueConversation(candidate.id);
