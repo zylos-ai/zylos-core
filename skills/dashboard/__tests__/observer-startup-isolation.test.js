@@ -23,13 +23,20 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
   for (const key of ['ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[key]?.startsWith(path.dirname(runnerHome) + path.sep), `${key} uses runner isolation`);
   }
-  // Allocate directly under the run root to keep the control socket short.
-  const root = fs.mkdtempSync(path.join(path.dirname(runnerHome), 'zds-'));
-  fs.chmodSync(root, 0o700);
   const controlFailure = failure === 'missing' || failure === 'long';
-  const zylosDir = path.join(root, controlFailure ? 'data-'.repeat(25) : 'z');
+  const zylosName = controlFailure ? 'data-'.repeat(25) : 'z';
+  const controlPath = path.join('components', 'dashboard', 'observer', 'runtime', 'control');
+  const runRoot = path.dirname(runnerHome);
+  const runCandidate = path.join(runRoot, 'zds-XXXXXX', zylosName, controlPath, 'control.sock');
+  // Keep the short-path cases on that branch even when the runner uses a long TMPDIR.
+  const fixtureBase = !controlFailure && Buffer.byteLength(runCandidate) >= 104
+    ? fs.realpathSync('/tmp')
+    : runRoot;
+  const root = fs.mkdtempSync(path.join(fixtureBase, 'zds-'));
+  fs.chmodSync(root, 0o700);
+  const zylosDir = path.join(root, zylosName);
   const dataDir = path.join(zylosDir, 'components', 'dashboard');
-  const controlRoot = path.join(dataDir, 'observer', 'runtime', 'control');
+  const controlRoot = path.join(zylosDir, controlPath);
   const candidate = path.join(controlRoot, 'control.sock');
   let child, owner;
   t.after(async () => {
