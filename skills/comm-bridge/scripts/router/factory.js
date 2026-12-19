@@ -11,7 +11,7 @@ const { launchSession } = await loadCoreModule('runtime/launch-flow.js');
 const { listGroupTmuxSessions, groupRunDir, RUN_FILES } = await loadCoreModule('session-group-paths.js');
 const { findLaunchSessionStart } = await loadCoreModule('event-log.js');
 import { readyWindowForRuntime } from './ready-window.js';
-const { readPoolCapacity } = await loadCoreModule('session-pool-config.js');
+const { readPoolCapacity, resolveSessionLaunchConcurrency } = await loadCoreModule('session-pool-config.js');
 import { createRouter } from './scheduler.js';
 import { createDelivery } from './delivery.js';
 import { formatConversation } from './format.js';
@@ -99,7 +99,7 @@ export function createDispatcher(overrides = {}, options = {}) {
     maybePeriodicEnter: delivery.maybePeriodicEnter, clearPeriodicEnter: delivery.clearPeriodicEnter,
     deliverControl: overrides.deliverControl ?? delivery.deliverControl,
     deliverConversation: overrides.deliverConversation ?? delivery.deliverConversation,
-  }, { ...options, poolSize });
+  }, { launchConcurrency: resolveSessionLaunchConcurrency({ env }), ...options, poolSize });
   return { ...router, async stop() {
     alertController.abort();
     // Prevent new lanes first; outstanding delivery drains before DB closure.
