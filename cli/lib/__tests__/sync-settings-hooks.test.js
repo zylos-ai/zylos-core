@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { assertIsolatedTestHome } from '../test-home-guard.js';
 import { writePaneProcess } from '../runtime/pane-process.js';
 import { readProcessStart } from '../../../skills/activity-monitor/scripts/claude-pid.js';
+import { buildChain } from '../../../skills/activity-monitor/scripts/shard-registry.js';
+import { hookTimeoutSeconds, shardBackstopMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const {
   desiredClaudeHooks,
@@ -223,14 +225,31 @@ function makeOrchestratorTemplate() {
   return { hooks: { SessionStart } };
 }
 
+function assertShardTimeouts(hooks, zylosDir) {
+  const { chain } = buildChain({ zylosDir });
+  const budgets = new Map(chain.map(({ name, chainIndex }) => [
+    name,
+    shardBackstopMs({ kind: 'content', chainIndex }),
+  ]));
+  budgets.set('fg', shardBackstopMs({ kind: 'side-effect' }));
+  budgets.set('start-prompt', shardBackstopMs({
+    kind: 'side-effect', startPrompt: true, chainLength: chain.length,
+  }));
+  assert.deepEqual(hooks.map(hook => extractShardArg(hook.command)), [...budgets.keys()]);
+  for (const { command, timeout } of hooks) {
+    const name = extractShardArg(command);
+    const backstopMs = budgets.get(name);
+    assert.equal(timeout, hookTimeoutSeconds(backstopMs), name);
+    assert.ok(timeout * 1000 > backstopMs, name);
+  }
+}
+
 function assertSessionStartUsesOrchestrator(settings) {
   assert.equal(settings.hooks.SessionStart.length, 3);
   for (const group of settings.hooks.SessionStart) {
     const coreHooks = group.hooks.filter(h => h.command?.includes('session-start-orchestrator.js'));
     assert.deepEqual(coreHooks.map(h => extractShardArg(h.command)), CORE_SHARD_SEQUENCE);
-    for (const hook of coreHooks) {
-      assert.equal(hook.timeout, 20000);
-    }
+    assertShardTimeouts(coreHooks, fixtureZylosDir());
   }
 }
 
@@ -272,6 +291,83 @@ describe('syncHooks SessionStart orchestrator convergence', () => {
 
     assert.deepEqual(result, { added: 0, updated: 0, removed: 0 });
     assertSessionStartUsesOrchestrator(installed);
+  });
+});
+
+describe('Claude hook timeouts', () => {
+  function generateHooks(zylosDir = process.env.ZYLOS_DIR) {
+    return desiredClaudeHooks({
+      zylosDir,
+      existsSync: () => true,
+      stopFailureSupported: true,
+      subagentHooksSupported: true,
+    });
+  }
+
+  it('generates all managed hook timeouts in seconds', () => {
+    for (const [event, groups] of Object.entries(generateHooks())) {
+      for (const { hooks } of groups) {
+        for (const { timeout, command } of hooks) {
+          assert.ok(Number.isInteger(timeout) && timeout > 0 && timeout <= 120,
+            `${event} hook has an invalid timeout in seconds (${timeout}): ${command}`);
+        }
+      }
+    }
+  });
+
+  it('uses each registered shard’s backstop and leaves the assembler at 20 seconds', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-shard-timeout-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const declarationsDir = path.join(root, '.zylos', 'shards.d');
+    fs.mkdirSync(declarationsDir, { recursive: true });
+
+    // Six built-in content shards plus 10 or 18 declarations.
+    for (const declarationCount of [10, 18]) {
+      for (let i = 0; i < declarationCount; i++) {
+        const name = `extra-${i}`;
+        fs.writeFileSync(path.join(declarationsDir, `${name}.json`), JSON.stringify({
+          name,
+          order: 10 + i,
+          emitter: `skills/test/${name}.js`,
+        }));
+      }
+      for (const { hooks } of generateHooks(root).SessionStart) {
+        const shardHooks = hooks.filter(hook => extractShardArg(hook.command));
+        assert.equal(shardHooks.length, declarationCount + 8); // Includes fg and start-prompt.
+        assertShardTimeouts(shardHooks, root);
+        assert.equal(hooks.find(hook => hook.command.includes('assembler.mjs')).timeout, 20);
+      }
+    }
+  });
+
+  it('rewrites legacy timeouts in place and preserves the user hook timeout', () => {
+    const desiredHooks = generateHooks();
+    const installed = { hooks: structuredClone(desiredHooks) };
+    for (const { hooks } of installed.hooks.SessionStart) {
+      for (const hook of hooks) {
+        if (hook.command.includes('session-start-orchestrator.js') || hook.command.includes('assembler.mjs')) {
+          hook.timeout = 20000;
+        }
+      }
+    }
+    installed.hooks.PermissionRequest[0].hooks[0].timeout = 5000;
+    const customHook = makeHook('/custom/permission-hook.js', 5000);
+    installed.hooks.PermissionRequest[0].hooks.push(customHook);
+    const sync = () => syncHooks(installed, {}, { desiredHooks, log: () => {} });
+
+    const { added, updated, removed } = sync();
+    assert.equal(added, 0);
+    assert.ok(updated > 0);
+    assert.equal(removed, 0);
+    assert.deepEqual(installed.hooks.SessionStart, desiredHooks.SessionStart);
+    for (const { hooks } of installed.hooks.SessionStart) {
+      assert.equal(hooks.find(hook => hook.command.includes('assembler.mjs')).timeout, 20);
+    }
+    assert.deepEqual(installed.hooks.PermissionRequest[0].hooks, [
+      { ...desiredHooks.PermissionRequest[0].hooks[0], timeout: 5 },
+      customHook,
+    ]);
+    assert.deepEqual(sync(), { added: 0, updated: 0, removed: 0 });
   });
 });
 
