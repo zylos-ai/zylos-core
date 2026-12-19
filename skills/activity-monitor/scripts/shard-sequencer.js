@@ -205,8 +205,7 @@ export function sweepStaleFlags({ ttlMs = DEFAULT_FLAG_TTL_MS, tmpdir, activeSes
     const dir = path.join(root, entry);
     try {
       const stat = fs.lstatSync(dir);
-      if (stat.isDirectory() && stat.mtimeMs < cutoff &&
-          fs.lstatSync(dir).mtimeMs < cutoff) {
+      if (stat.isDirectory() && stat.mtimeMs < cutoff) {
         removeOwnedTree(root, dir);
         removed += 1;
       }

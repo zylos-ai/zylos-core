@@ -146,6 +146,7 @@ export function writeAllSync(fd, text, {
 export function readStdinPayload({
   stdin = process.stdin,
   timeoutMs = 500,
+  onTimeout,
 } = {}) {
   return new Promise((resolve) => {
     let input = '';
@@ -168,7 +169,10 @@ export function readStdinPayload({
         finish({});
       }
     };
-    const timer = setTimeout(() => finish({}), timeoutMs);
+    const timer = setTimeout(() => {
+      finish({});
+      onTimeout?.();
+    }, timeoutMs);
     timer.unref?.();
     stdin.setEncoding?.('utf8');
     stdin.on?.('data', onData);
@@ -772,13 +776,30 @@ async function main() {
     await runShardProcess(shardName);
     return;
   }
-  const backstop = installProcessBackstop(Object.values(SIDE_EFFECT_NAMES).includes(shardName)
-    ? {} : { startedAt: PROCESS_START_MS });
-  await runGeneratedShard(shardName, slot, await readStdinPayload(), { backstop });
-  if (!Object.values(SIDE_EFFECT_NAMES).includes(shardName)) {
-    // stdout and the timing diagnostic are already written. A timed-out
-    // emitter may leave active handles, so finish and publish the exit flag.
-    process.exit(0);
+  const isContent = !Object.values(SIDE_EFFECT_NAMES).includes(shardName);
+  const backstop = installProcessBackstop(isContent ? { startedAt: PROCESS_START_MS } : {});
+  const readStartedAt = Date.now();
+  let timeoutDiagnostic;
+  try {
+    const payload = await readStdinPayload({
+      onTimeout() {
+        timeoutDiagnostic = logStep({
+          name: `shard-${shardName}-payload`,
+          status: 'timeout',
+          durationMs: Date.now() - readStartedAt,
+          extra: slot.produce ? 'role=producer' : undefined,
+        });
+      },
+    });
+    await runGeneratedShard(shardName, slot, payload, { backstop });
+  } catch (error) {
+    console.error(`[session-start-orchestrator] fatal: ${error?.stack || error?.message || error}`);
+  } finally {
+    if (timeoutDiagnostic) await timeoutDiagnostic;
+    if (isContent) {
+      // Close the hook after writing stdout, even if an emitter left active handles.
+      process.exit(0);
+    }
   }
 }
 
