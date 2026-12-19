@@ -163,7 +163,7 @@ shard change or synchronization succeeded.
 The final content hook computes the configured shards in sequence and
 publishes each result for its own consumer hook. Each emitter has up to 5.5
 seconds, capped by the original predecessor wait plus 5.5 seconds from
-process start. For example, the first component shard is at position 6 by
+the start of content handling after the payload is read. For example, the first component shard is at position 6 by
 default. Its result cutoff is 10.5 seconds. It can wait within that cutoff
 for its predecessor to finish its own slot. A consumer whose result misses
 its cutoff emits `UNAVAILABLE`.

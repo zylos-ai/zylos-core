@@ -36,7 +36,7 @@ export const DEFAULT_FLAG_FRESH_TOLERANCE_MS = 10_000;
 
 // True process start, not module-load time: shard processes call waitForFlag
 // almost immediately, but a slow require chain must not shift the cutoff.
-export const PROCESS_START_MS = Date.now() - Math.round(process.uptime() * 1000);
+const PROCESS_START_MS = Date.now() - Math.round(process.uptime() * 1000);
 
 /**
  * Per-user suffix for working-dir roots under the shared temp dir. A fixed

@@ -81,7 +81,8 @@ both runtimes to coordinate the shard chain. A flag is written when that
 shard's hook process exits, after its stdout has been written.
 
 For content shard **k** (1-based position), the result cutoff is
-`(k - 1) × T_LINK + 5.5 s`. A hook with a result can wait for its
+`(k - 1) × T_LINK + 5.5 s` from the start of content handling after the hook
+reads its payload. A hook with a result can wait for its
 predecessor to finish through that predecessor's cutoff plus a short
 polling allowance, within its own cutoff.
 The final content hook produces the slots in sequence, giving each emitter

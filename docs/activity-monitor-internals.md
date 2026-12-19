@@ -160,14 +160,16 @@ predecessor wait note. An over-budget body is written in full to the spill
 file.
 
 For a zero-based slot `k`, the result cutoff is `k × T_LINK + 5.5 s` from
-the hook process start. The producer gives each emitter up to 5.5 seconds
+the start of content handling, after reading the hook payload. The producer
+gives each emitter up to 5.5 seconds
 within that cutoff. A slow earlier emitter can use part of a later slot's
 window. At its cutoff a consumer emits a numbered `UNAVAILABLE` section if
 its result is missing. A consumer that has a result can wait for its
 predecessor to finish through the predecessor's slot cutoff plus a short
 polling allowance, within its own cutoff. If that wait expires, the header
-records it. When consumers are missing, the producer stops waiting for
-registration at its original predecessor deadline and emits its own slot.
+records it. The producer bounds registration retries at the original tail predecessor
+deadline. If the direct predecessor missed registration, the tail also uses
+that deadline for the completion flag wait.
 The hook writes its completion flag on exit, after flushing stdout.
 
 A content hook runs its own configured emitter when its payload lacks a

@@ -25,7 +25,6 @@ import { SIDE_EFFECT_NAMES, MAX_SHARD_NAME_LENGTH, normalizeShardBudget } from '
 import { consumeShardResult, publishShardResult, shardResultDirectory } from './shard-results.js';
 import {
   DEFAULT_POLL_INTERVAL_MS,
-  PROCESS_START_MS,
   ladderDeadlineMs,
   perUserSuffix,
   sweepStaleFlags,
@@ -74,8 +73,8 @@ export function installProcessBackstop({
   now = Date.now,
   inFlight = exitCriticalInFlight,
   graceMs = EXIT_CRITICAL_GRACE_MS,
-  startedAt = now(),
 } = {}) {
+  const startedAt = now();
   let deadlineMs = totalBudgetMs;
   let timer = null;
   let cleared = false;
@@ -635,19 +634,20 @@ function emitConfiguredShard(emitters, name, payload, budget) {
 
 async function produceShards(names, payload, { directory, source, slotCutoff, retryUntil, emitBudgetMs, zylosDir }) {
   const pending = new Map();
-  let missingReaders = false;
+  const predecessor = names.at(-2);
+  let missingPredecessor = false;
   const flush = () => {
     for (const [name, entry] of pending) {
       try {
         if (Date.now() >= entry.cutoff) {
-          missingReaders = true;
+          if (name === predecessor) missingPredecessor = true;
           pending.delete(name);
         } else if (publishShardResult({ directory, source, name, ...entry })) {
           pending.delete(name);
         }
       } catch (error) {
         console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);
-        missingReaders = true;
+        if (name === predecessor) missingPredecessor = true;
         pending.delete(name);
       }
     }
@@ -669,7 +669,7 @@ async function produceShards(names, payload, { directory, source, slotCutoff, re
           if (pending.size === 0 || remaining <= 0) break;
           await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
         }
-        return { result, missingReaders: missingReaders || pending.size > 0 };
+        return { result, missingPredecessor: missingPredecessor || pending.has(predecessor) };
       }
       pending.set(name, { result, cutoff });
       flush();
@@ -698,7 +698,9 @@ async function runGeneratedShard(name, slot, payload, {
 
   const { index, total, budget, predecessor } = slot;
   backstop?.extendTo(contentShardBackstopMs(index, { linkMs, emitBudgetMs }));
-  const ladderCutoff = position => PROCESS_START_MS + ladderDeadlineMs(position, linkMs);
+  // The runtime has already started Node and delivered the hook payload.
+  // Start the content ladder here, where the legacy hooks started waiting.
+  const ladderCutoff = position => startMs + ladderDeadlineMs(position, linkMs);
   const slotCutoff = position => ladderCutoff(position) + emitBudgetMs;
   let directory = null;
   try {
@@ -709,13 +711,13 @@ async function runGeneratedShard(name, slot, payload, {
   }
 
   let result;
-  let missingReaders = false;
+  let missingPredecessor = false;
   try {
     if (!directory) {
       const emitters = await resolveEmitters(zylosDir);
       result = await emitConfiguredShard(emitters, name, payload, Math.min(emitBudgetMs, slotCutoff(index) - Date.now()));
     } else if (slot.produce) {
-      ({ result, missingReaders } = await produceShards(slot.produce, payload, {
+      ({ result, missingPredecessor } = await produceShards(slot.produce, payload, {
         directory, source, slotCutoff, retryUntil: ladderCutoff(index), emitBudgetMs, zylosDir,
       }));
     } else {
@@ -727,7 +729,7 @@ async function runGeneratedShard(name, slot, payload, {
 
   let wait = null;
   if (directory && predecessor) {
-    const cutoff = missingReaders ? ladderCutoff(index) : Math.min(slotCutoff(index),
+    const cutoff = missingPredecessor ? ladderCutoff(index) : Math.min(slotCutoff(index),
       Math.max(ladderCutoff(index), slotCutoff(index - 1) + 2 * DEFAULT_POLL_INTERVAL_MS));
     // Wait after reading the result so a predecessor still inside its slot
     // has time to output and exit, even if the two results arrived together.
@@ -777,7 +779,7 @@ async function main() {
     return;
   }
   const isContent = !Object.values(SIDE_EFFECT_NAMES).includes(shardName);
-  const backstop = installProcessBackstop(isContent ? { startedAt: PROCESS_START_MS } : {});
+  const backstop = installProcessBackstop();
   const readStartedAt = Date.now();
   let timeoutDiagnostic;
   try {

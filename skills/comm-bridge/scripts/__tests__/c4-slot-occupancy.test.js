@@ -272,6 +272,24 @@ test('a pending idle-TTL exemption reaches the started run, survives a failed ta
   assert.equal(rows(db)[0].ttl_exempt, 0);
 });
 
+test('recording a new run ending clears both pending slot exemptions before an ordinary start', t => {
+  const { store, db } = fixture(t);
+  const group = 'test:a';
+  const ending = db.prepare('SELECT run_id, evict_exempt, ttl_exempt FROM run_endings WHERE session_group=?');
+  const slot = db.prepare('SELECT run_id, evict_exempt, ttl_exempt FROM slot_occupancy WHERE session_group=?');
+
+  assert.equal(take(store, group, 'active-run').taken, true);
+  store.markGroupStart(group, { requestId: 'exempt-start', evictExempt: true, ttlExempt: true });
+  assert.deepEqual(ending.get(group), { run_id: 'exempt-start', evict_exempt: 1, ttl_exempt: 1 });
+
+  assert.deepEqual(store.recordRunEnd(group, { runId: 'active-run', reason: 'unexpected' }), { recorded: true });
+  assert.deepEqual(ending.get(group), { run_id: 'active-run', evict_exempt: 0, ttl_exempt: 0 });
+
+  store.markGroupStart(group, { requestId: 'ordinary-start' });
+  assert.equal(take(store, group, 'next-run').taken, true);
+  assert.deepEqual(slot.get(group), { run_id: 'next-run', evict_exempt: 0, ttl_exempt: 0 });
+});
+
 test('migration from version 8 adds non-exempt idle-TTL columns and keeps occupancy and endings', t => {
   const db = new Database(':memory:');
   t.after(() => db.close());
