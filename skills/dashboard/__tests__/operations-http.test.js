@@ -105,6 +105,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       'event-log.js', 'public-address.js', 'sandbox/profile.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
+    if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
     if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
     if (name === 'status-view.js') return { collectStatus: options => collectStatus({ ...options,
       configIssue: () => null, resolveRoot: () => root, requests: () => ({}), facts: () => ({ originNeed: null }),

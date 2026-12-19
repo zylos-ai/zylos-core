@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deferred, flush, routerFixture } from './helpers/router-fixture.js';
 
-async function setup(t, launch, poolSize = 5) {
+async function setup(t, launch, { poolSize = 5, originReady = true } = {}) {
   const f = routerFixture(t, { poolSize });
   f.options.launchConcurrency = 1;
   f.deps.session.launch = async input => {
     f.calls.push(['launch', input]);
     return launch(f, input);
   };
-  f.put('origin');
+  if (originReady) f.put('origin');
   const router = f.create();
   await router.initialize();
   await router.idle();
@@ -25,7 +25,9 @@ function startUnready(f, input) {
 }
 
 test('launch-only wait keeps messages pending and leaves Origin and live delivery independent', async t => {
-  const f = await setup(t, startUnready);
+  const f = await setup(t, startUnready, { originReady: false });
+  await f.rounds(2);
+  f.advance(5000);
   f.put('running');
   f.add('a');
   const waiting = f.add('b');
@@ -38,24 +40,19 @@ test('launch-only wait keeps messages pending and leaves Origin and live deliver
   assert.equal(f.row(delivered.id).status, 'delivered');
   assert.ok(!f.events.some(event => event.session_group === 'b' && event.event.includes('capacity')));
 
-  f.scene.delete('origin');
-  const originMessage = f.add('system');
-  assert.equal(f.row(originMessage.id).session_group, 'origin');
-  await f.rounds(2);
-  const originAbsentSince = f.router.state.resident.absentSince;
-  assert.equal(originAbsentSince, f.now());
-  // Keep the first launch within its extended hook window while Origin starts.
   const first = launches(f)[0];
   const firstLaunchedAt = f.router.state.activations.get('a').startedAt;
   f.deps.readSessionStart = async group => group === 'a' ? firstLaunchedAt : null;
   f.deps.readyWindowMs = async () => 10000;
-  f.advance(4999);
-  await f.rounds(2);
-  assert.deepEqual(launchedGroups(f), ['a']);
-  f.advance(1);
-  await f.rounds(3);
+  f.db.insertControl('Role instruction', { sessionGroup: 'origin', appendAckSuffix: false });
+  await f.rounds(1);
   assert.deepEqual(launchedGroups(f), ['a', 'origin']);
 
+  // Keep A in the hook window beyond the fixed timeout while B remains queued.
+  f.advance(1500);
+  f.put('origin', { runId: launches(f)[1].runId });
+  await f.rounds(2);
+  assert.equal(f.row(waiting.id).status, 'pending');
   f.put('a', { runId: first.runId, ready: true });
   const beganAt = f.now();
   f.router.wake('a');
@@ -156,7 +153,7 @@ for (const exit of ['READY', 'launch failure', 'READY timeout']) {
 }
 
 test('a real pool shortage still enters the capacity notice path when the launch limit is reached', async t => {
-  const f = await setup(t, startUnready, 1);
+  const f = await setup(t, startUnready, { poolSize: 1 });
   f.add('a');
   f.add('b');
   await f.rounds(4);
