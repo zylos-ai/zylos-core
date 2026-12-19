@@ -114,6 +114,8 @@ import { readSandboxControlBody } from './lib/workbench/stop-all.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
+import { createDevicePairingRoutes } from './lib/device-pairing.js';
+import { handleDashboardCors } from './lib/dashboard-cors.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
@@ -1481,6 +1483,7 @@ export function createServer() {
   ensureOriginConversation(store.db);
   const sessionHostRoutes = createSessionHostRoutes({ auth, displayNames });
   const apiKeyRoutes = createApiKeyRoutes({ auth, store });
+  const devicePairingRoutes = createDevicePairingRoutes({ auth, config, store });
   const groupDeletionRoutes = createGroupDeletionRoutes({ auth, config, conversations });
   const attachments = new ChatAttachments({ store, c4Reader, zylosDir: config.zylosDir });
   const sender = new ChatSender({ conversations, c4Reader, zylosDir: config.zylosDir, attachments });
@@ -1576,6 +1579,9 @@ export function createServer() {
       sendText(res, 200, 'User-agent: *\nDisallow: /\n');
       return;
     }
+
+    if (handleDashboardCors(req, res, url)) return;
+    if (await devicePairingRoutes(req, res, url)) return;
 
     if (await auth.handle(req, res, url)) {
       return;

@@ -1,4 +1,4 @@
-import { hasPermission, scopeRefusal } from '../api-key-scope.js';
+import { hasPermission, routePermission, scopeRefusal } from '../api-key-scope.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { isOriginRecord } from './origin.js';
 
@@ -23,12 +23,21 @@ export function requireChatAccess(req, auth, config, options) {
   if (!context) return { status: 403, error: 'chat_auth_required' };
   if (context.kind === 'cookie' && context.scope === 'admin') return null;
   if (context.kind !== 'api') return { status: 403, error: 'chat_auth_required' };
+  const read = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (!read && context.scope !== 'admin') {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const permission = routePermission(req.method, pathname);
+    if (!hasPermission(context.scope, permission)) {
+      return { status: 403, ...scopeRefusal(context.scope, permission ?? 'admin') };
+    }
+  }
   if (config.chat?.allowRemote !== true) {
     return { status: 403, error: 'remote_chat_disabled', message: '对方实例未允许远端访问对话和终端' };
   }
-  const read = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-  if (context.scope === 'admin' || (read && hasPermission(context.scope, 'conversations.read'))) return null;
-  return { status: 403, ...scopeRefusal(context.scope, read ? 'conversations.read' : 'admin') };
+  if (read && !hasPermission(context.scope, 'conversations.read')) {
+    return { status: 403, ...scopeRefusal(context.scope, 'conversations.read') };
+  }
+  return null;
 }
 
 /**

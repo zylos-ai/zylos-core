@@ -26,7 +26,7 @@ Fleet views load the local module through `/fleet/:name/_assets/runtime-descript
 - **Read**: an authenticated browser session or an API session with `read` or `admin` scope. An API key must first be exchanged for an API session through the existing authentication API.
 - **Admin**: an authenticated administrator. API writes with the local password cookie also require a [same-origin request](#same-origin-writes). Read-scope API sessions cannot write or read conversation content, attachments or full terminal history.
 - **Local owner**: an administrator logged in with the local password cookie.
-- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, and writes to `/api/settings/chat`. Direct requests follow each route's own access rules.
+- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, writes to `/api/settings/chat`, and the device pairing review routes. Direct requests follow each route's own access rules.
 
 ### Same-origin writes
 
@@ -57,13 +57,15 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
+| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments |
+| `conversations.mark_read` | `PUT /api/conversations/:id/read` |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
-New and edited scopes must be `read`, `admin`, or known permission names. Custom scopes are deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). When reading a stored custom scope, Dashboard ignores unknown permission names, including the retired `conversations.write`. A key with no recognized permission is listed as having no permissions and receives 401 `invalid_api_key` at token exchange. Conversation writes with a custom key return 403 `insufficient_scope` with `required: "admin"`. Browser administrators and admin keys continue to use the applicable chat access checks. Every request uses the key's current scope, including checks on open pushes, terminal leases and streams.
+New and edited scopes must be `read`, `admin`, or known permission names. Custom scopes are deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). When reading a stored custom scope, Dashboard ignores unknown permission names, including the retired `conversations.write`. A key with no recognized permission is listed as having no permissions and receives 401 `invalid_api_key` at token exchange. Custom keys can send text or mark a conversation read with the corresponding permission. Other conversation writes return 403 `insufficient_scope` with `required: "admin"`. Components cannot receive either conversation write permission. Every request uses the key's current scope, including checks on open pushes, terminal leases and streams.
 
 Admin API sessions can list keys and create, rotate, change, revoke and permanently delete non-admin keys. Through Fleet, both the caller and the registered upstream session must have admin access. Creating an admin key, changing a key to or from `admin`, rotating, revoking or deleting an admin key, and changing the remote access switch (`PUT /api/settings/chat`) require a local password session (403 `local_cookie_required` for an admin API session). When an admin API session purges revoked keys, the purge skips revoked admin keys. The local password session can purge all revoked keys. The CLI writes the local database directly and retains full access.
 
@@ -1095,9 +1097,58 @@ to create, rotate, or change the key's scope via `api-key.js`. Owner scope
 changes and rotations retain the mark. Revoking the marked key and creating a
 replacement as the owner gives the replacement an empty mark.
 
+## Device pairing
+
+A device creates a request and displays the returned code. The owner opens the
+Dashboard approval page and selects permissions from the device's request.
+After approval, the device claims an ordinary custom API key and exchanges it
+through `POST /api/auth/token`. The owner can change or revoke the key in
+Settings or through the API key management routes.
+
+| Method/path | Access, input and result | Errors |
+|---|---|---|
+| `POST /api/device-pairing` | Public. JSON `{clientName,deviceName,permissions}`. Each name is nonblank text, 1–64 characters. `permissions` is a nonempty array of known custom permission names. Example `{"clientName":"G2","deviceName":"Living-room G2","permissions":["conversations.read","conversations.send"]}`. Returns 201 `{ok:true,pairingSecret,userCode,verificationPath,expiresAt,interval:5}`. | 400 `invalid_parameter` with `error.param`, 401 `unauthorized` without a configured password, 403 `remote_chat_disabled` while the remote switch is off, 429 `pairing_limit` when the request table is full. |
+| `POST /api/device-pairing/claim` | Public. JSON `{pairingSecret}`. Returns `{ok:true,apiKey,key}` on the first successful claim. The `key` metadata matches `POST /api/keys`. Its `device-<slug>-<4 hex digits>` name follows the existing API key naming rules and its scope contains exactly the approved permissions. | 409 `pairing_pending`, 403 `pairing_denied`, 404 `pairing_not_found` for an unknown secret, an expired request or a previous successful claim, 500 `failed_to_save_key` if the key could not be saved. |
+| `GET /api/device-pairing/requests/:userCode` | Local owner and same origin. Returns `{userCode,clientName,deviceName,permissions,status,createdAt,expiresAt,remoteChatAllowed}`. `permissions` lists the requested permissions, `status` is `pending`, `approved` or `denied`, and both timestamps are ISO 8601. Example `GET /api/device-pairing/requests/BCDF-GHJK`. | 404 `pairing_not_found` for an unknown or expired request. |
+| `POST /api/device-pairing/requests/:userCode/approve` | Local owner and same origin. JSON `{permissions}` with a nonempty subset of the requested permissions. Returns `{ok:true}`. | 400 `invalid_parameter` with `error.param:"permissions"`, 404 `pairing_not_found`, 409 `pairing_not_pending`. |
+| `POST /api/device-pairing/requests/:userCode/deny` | Local owner and same origin. Send `{}`. Returns `{ok:true}`. | 404 `pairing_not_found`, 409 `pairing_not_pending`. |
+
+All three review routes require a signed-in password session. API sessions
+receive 403 `local_cookie_required`. A Fleet proxy request receives 403
+`local_endpoint_not_proxyable`. Approval and denial apply only to pending
+requests. The key is created at claim time.
+
+The code is eight characters displayed as `XXXX-XXXX`. Lookup ignores case
+and hyphens. Use the device's configured Dashboard URL, preserve its subpath
+and append the relative `verificationPath`. For example, use
+`https://example.com/agent-a/pair?code=BCDF-GHJK` for the base
+`https://example.com/agent-a` and path `pair?code=BCDF-GHJK`.
+Keep the `pairingSecret` and returned `apiKey` in private storage. Put only the
+short code in the URL or QR code. The suggested claim poll interval is five
+seconds. Requests live in memory, expire in ten minutes, and must be started
+again after a Dashboard restart. The table holds at most ten unexpired,
+unclaimed requests.
+
+### Cross-origin device clients
+
+Cross-origin clients can use `fetch` with `credentials: "omit"` for the two
+public pairing routes, `POST /api/auth/token`, `GET /api/conversations` and
+its GET subroutes, `POST /api/conversations/:id/send`,
+`PUT /api/conversations/:id/read`, and `GET /api/stream?chat=1`. Use a Bearer
+session token on authenticated API calls and read the chat stream with
+`fetch` to supply the Authorization header.
+
+Those methods and paths receive `Access-Control-Allow-Origin: *` and
+`Access-Control-Allow-Headers: Authorization, Content-Type, X-Zylos-Locale`.
+Matching OPTIONS preflights return 204 before sign-in and list the methods
+available at that path. Credentialed CORS is disabled. The local pairing
+review routes use the same-origin session described above.
+
 ## Conversations
 
-**Access:** Admin for all conversation content, metadata, attachment and chat push routes below. The remote chat switch must be enabled for API-session access. All conversation content and attachment reads require admin scope at both the local and destination instances; read keys receive 403. Writes also require admin and browser same origin. `GET /api/settings/chat` remains read-scoped because it exposes only the access setting. Local password sessions can read their own instance independently of the remote switch. Conversation IDs are opaque and must be URL-encoded; query parameters are validated per route. Take `items[].id` from `GET /api/conversations` (or `conversation.id` from draft creation). For example, Origin has ID `g:6F726967696E`, encoded as `g%3A6F726967696E`; the group key `origin` is not a chat conversation ID. Use the returned ID for subsequent conversation requests, with the same `tab` where supported. Message IDs come from `items[].id` in that conversation’s `/messages` response.
+A local password session can access its instance's conversations independently of the remote chat switch. Cookie-authenticated writes require browser same origin. Direct API sessions require the remote switch and an admin scope or the corresponding custom permission. `conversations.read` covers conversation data and chat push, including external channels. `conversations.send` allows text to existing Dashboard conversations, including Origin and existing Mine drafts. A first send to a draft requires multi mode and promotes the draft to a conversation. For an API session with `conversations.send` and without admin scope, a nonempty attachments array returns 403 `insufficient_scope` with `required:"admin"`. Dashboard agents handle device messages with the same owner trust as messages typed in Dashboard. `conversations.mark_read` allows the read position to advance for Mine conversations. Other writes require admin, and draft deletion and its preview require the local owner. Fleet conversation reads and proxyable writes require admin at both instances. `GET /api/settings/chat` remains read-scoped because it exposes only the access setting.
+
+Conversation IDs are opaque and must be URL-encoded; query parameters are validated per route. Take `items[].id` from `GET /api/conversations` (or `conversation.id` from draft creation). For example, Origin has ID `g:6F726967696E`, encoded as `g%3A6F726967696E`; the group key `origin` is not a chat conversation ID. Use the returned ID for subsequent conversation requests, with the same `tab` where supported. Message IDs come from `items[].id` in that conversation’s `/messages` response.
 
 | Method/path | Contract and minimal example |
 |---|---|
@@ -1166,7 +1217,7 @@ The unfiltered first `mine` page puts Origin first. Each tab shows its own pinne
 
 `PUT /api/conversations/pins` uses chat admin and browser same-origin checks. Pass unique IDs of established conversations belonging to the selected tab. External conversations whose visible history consists entirely of internal relays are eligible. Origin, drafts, missing conversations, IDs from another tab, and duplicates are rejected as `invalid_chat_pin` (400). Malformed encoded IDs can return `invalid_chat_conversation` (400). Invalid write parameters return `invalid_chat_parameters` (400). Validation failures preserve the previous pins.
 
-`mine` list rows, including Origin, carry an integer `unreadCount` capped at 100. The list and anchored history count only visible outgoing Dashboard replies after the saved read position at the conversation's own address. That address is `origin` in either session mode for Origin and the conversation's local ID for other Mine conversations. A reply address may include a `|msg:<id>` suffix on an ordinary conversation. Hosted messages and internal relays do not contribute. Drafts have `unreadCount: 0`. The existing `unread` boolean is true when `unreadCount` is greater than zero. After upgrading, existing messages start as read. An accepted send with a stored message ID advances the sender's read position to that ID. `PUT /api/conversations/:id/read` requires admin and browser same origin, including when proxied through Fleet. A valid lower position leaves the position unchanged. An invalid or unrelated message ID returns 400 `invalid_parameter` with `error.param: "upTo"`. An ID outside the `mine` conversation set returns 404 `not_found`.
+`mine` list rows, including Origin, carry an integer `unreadCount` capped at 100. The list and anchored history count only visible outgoing Dashboard replies after the saved read position at the conversation's own address. That address is `origin` in either session mode for Origin and the conversation's local ID for other Mine conversations. A reply address may include a `|msg:<id>` suffix on an ordinary conversation. Hosted messages and internal relays do not contribute. Drafts have `unreadCount: 0`. The existing `unread` boolean is true when `unreadCount` is greater than zero. After upgrading, existing messages start as read. An accepted send with a stored message ID advances the sender's read position to that ID. `PUT /api/conversations/:id/read` uses the access checks above, including the separate Fleet requirements. A valid lower position leaves the position unchanged. An invalid or unrelated message ID returns 400 `invalid_parameter` with `error.param: "upTo"`. An ID outside the `mine` conversation set returns 404 `not_found`.
 
 The read anchor returns messages on both sides of the saved position, with up to half the page after it and earlier messages filling any remaining space. It uses the saved ID even if that message was removed. `unreadCount` uses the same address rule and cap as the Mine list. `nextCursor` reads earlier messages and `afterCursor` reads later messages. A first page without an anchor uses normal timeline paging and leaves out `readUpTo` and `unreadCount`. `anchor=read` is only valid without a cursor and in `mine`.
 
