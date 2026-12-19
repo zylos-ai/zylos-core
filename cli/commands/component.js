@@ -7,7 +7,7 @@ import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission }
  */
 
 import { reloadSandboxGateway, requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
-import { previewComponentProfile, readCaddySandboxProfile } from '../lib/sandbox/profile.js';
+import { previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
 import { addedPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
 import { hashComponentSourceTree } from '../lib/sandbox/staging.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
@@ -1045,8 +1045,19 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
           }));
           if (saved.status !== 200) persistWarning('Approved Dashboard permissions were saved, but the sandbox gateway could not reload them.');
         } catch (error) {
-          persistWarning(`Approved Dashboard permissions were not saved and are not in effect (${error.message}). ` +
-            `The upgrade itself completed. After fixing the cause, grant them from the Dashboard sandbox settings for ${component}.`);
+          let allSaved = false;
+          try {
+            const { dashboardApi } = readComponentProfile(ZYLOS_DIR, component);
+            const savedKeys = new Set(dashboardApi.map(grantKey));
+            allSaved = permissions.selected.every(item => savedKeys.has(grantKey(item.value)));
+          } catch { /* An unreadable profile cannot confirm the grants. */ }
+          if (allSaved) {
+            persistWarning(`Approved Dashboard permissions were saved, but a later step failed (${error.message}). ` +
+              `Check them in the Dashboard sandbox settings for ${component}.`);
+          } else {
+            persistWarning(`Approved Dashboard permissions were not saved and are not in effect (${error.message}). ` +
+              `The upgrade itself completed. After fixing the cause, grant them from the Dashboard sandbox settings for ${component}.`);
+          }
         }
       }
     }
