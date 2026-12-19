@@ -36,9 +36,6 @@ import { ladderDeadlineMs } from '../../skills/activity-monitor/scripts/shard-se
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 const ASSEMBLER_TIMEOUT_SECONDS = 20;
-const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
-const EXIT_CRITICAL_GRACE_MS = 2_000;
-const CLAUDE_HOOK_CLEANUP_MARGIN_MS = 3_000;
 
 // Remove retired hook paths only after the minimum supported upgrade version has removed them from settings.
 export const CORE_MANAGED_HOOKS = new Set([
@@ -81,6 +78,25 @@ export function commandHook(relativePath, options = {}, zylosDir = ZYLOS_DIR) {
 }
 
 /**
+ * Temporary Claude timeout bound for the full shard budget and READY
+ * publication. Once #2046 lands, use its exported budget helper and remove
+ * the local backstop margin and grace constants.
+ */
+function claudeShardHookTimeoutSeconds(chainLength) {
+  const START_PROMPT_BACKSTOP_MARGIN_MS = 1_000;
+  const EXIT_CRITICAL_GRACE_MS = 2_000;
+  const CLAUDE_HOOK_CLEANUP_MARGIN_MS = 3_000;
+  const lastContentBudgetMs = ladderDeadlineMs(chainLength - 1) + SHARD_EMIT_BUDGET_MS;
+  const startPromptBudgetMs = Math.max(
+    DEFAULT_TOTAL_BUDGET_MS,
+    ladderDeadlineMs(chainLength) + STEP_BUDGETS_MS.startupPrompt + START_PROMPT_BACKSTOP_MARGIN_MS,
+  ) + EXIT_CRITICAL_GRACE_MS;
+  return Math.ceil(
+    (Math.max(lastContentBudgetMs, startPromptBudgetMs) + CLAUDE_HOOK_CLEANUP_MARGIN_MS) / 1_000,
+  );
+}
+
+/**
  * One SessionStart hook command per injection shard (plus the two
  * side-effect steps), all running the orchestrator script with distinct
  * `--shard` args. Chain membership and order come from the shard registry:
@@ -100,16 +116,7 @@ export function desiredSessionStartHooks({
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
   const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
-  const lastContentBudgetMs = ladderDeadlineMs(chain.length - 1) + SHARD_EMIT_BUDGET_MS;
-  // Core #2046 budgets start-prompt for the full tail wait, the step, and
-  // exit-critical READY publication. Give Claude's outer deadline extra time.
-  const startPromptBudgetMs = Math.max(
-    DEFAULT_TOTAL_BUDGET_MS,
-    ladderDeadlineMs(chain.length) + STEP_BUDGETS_MS.startupPrompt + START_PROMPT_BACKSTOP_MARGIN_MS,
-  ) + EXIT_CRITICAL_GRACE_MS;
-  const shardTimeoutSeconds = Math.ceil(
-    (Math.max(lastContentBudgetMs, startPromptBudgetMs) + CLAUDE_HOOK_CLEANUP_MARGIN_MS) / 1_000,
-  );
+  const shardTimeoutSeconds = claudeShardHookTimeoutSeconds(chain.length);
   const hooks = names.map(name => ({
     type: 'command',
     command: `${orchestrator} --shard ${name}`,
