@@ -118,7 +118,7 @@ The mark lives on the group's occupancy row, with the same lifetime as the
 eviction exemption:
 
 - **Kept** across restarts that relaunch the group into its held slot: a
-  container restart, a crash, an upgrade restart or a rotation. The ended run's
+  container restart, a crash or an upgrade restart. The ended run's
   slot is held for 120 seconds, and the continuation that takes it over keeps
   the mark.
 - **Lost** when the slot is released or cleared: memory-pressure reclaim,

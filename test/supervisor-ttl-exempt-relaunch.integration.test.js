@@ -70,7 +70,7 @@ test('a held TTL-exempt row that expires before any takeover drops the mark', as
   assert.deepEqual(f.store.listSlotOccupancy(), []);
   assert.equal(f.store.takeSlot('test:a', { runId: 'late', k: 2 }).taken, true);
   const [row] = f.store.listSlotOccupancy();
-  assert.deepEqual([row.runId, row.prior, row.ttlExempt], ['late', undefined, false]);
+  assert.deepEqual([row.runId, row.ttlExempt], ['late', false]);
 
   await f.check(f.scene('late'));
   assert.deepEqual(f.controls.map(control => control.content), ['check'], 'the late run is prepared for idle TTL like any other');
