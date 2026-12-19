@@ -15,30 +15,126 @@ function fixture(t) {
   return root;
 }
 
-test('sandbox add preview parses text and leaves npm and the live tree untouched', t => {
+function runSandboxAdd(t, sandbox, probeResult = { ok: true }) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
-  fs.mkdirSync(source);
-  fs.mkdirSync(home);
   const zylos = path.join(root, 'instance');
-  fs.mkdirSync(zylos);
-  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: preview-test\nlifecycle:\n  npm: true\n---\nDescription\n');
+  for (const dir of [source, home, zylos]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(source, 'SKILL.md'),
+    '---\nname: preview-test\nlifecycle:\n  npm: true\n' + sandbox + '---\nDescription\n');
   fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ scripts: { postinstall: 'exit 9' } }));
-  const cli = new URL('../../commands/add.js', import.meta.url).pathname;
+  const at = relative => new URL(relative, import.meta.url).href;
+  const script = `
+    import { mock } from 'node:test';
+    import { writeFileSync } from 'node:fs';
+    const idle = () => {};
+    mock.module(${JSON.stringify(at('../sandbox/probe.js'))}, { namedExports: {
+      ...await import(${JSON.stringify(at('../sandbox/probe.js'))}),
+      probeSandboxSupport: () => (${JSON.stringify(probeResult)}),
+    } });
+    const staging = await import(${JSON.stringify(at('../sandbox/staging.js'))});
+    mock.module(${JSON.stringify(at('../sandbox/staging.js'))}, { namedExports: {
+      ...staging, installStagedDependencies: () => writeFileSync(${JSON.stringify(path.join(root, 'install-called'))}, ''),
+    } });
+    mock.module(${JSON.stringify(at('../sandbox/gateway-lifecycle.js'))}, { namedExports: {
+      ...await import(${JSON.stringify(at('../sandbox/gateway-lifecycle.js'))}),
+      acquireSandboxGatewayUse: () => idle, ensureSandboxGateway: idle, stopSandboxGatewayIfIdle: idle,
+    } });
+    mock.module(${JSON.stringify(at('../sandbox/gateway-client.js'))}, { namedExports: {
+      ...await import(${JSON.stringify(at('../sandbox/gateway-client.js'))}),
+      reloadSandboxGateway: () => ({ status: 200 }),
+    } });
+    const { addComponent } = await import(${JSON.stringify(at('../../commands/add.js'))});
+    await addComponent(process.argv.slice(1), undefined, { syncRuntimeHooks: () => ({}) });
+  `;
   const env = { ...process.env, ZYLOS_DIR: zylos, HOME: home };
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e',
-    'await (await import(process.argv[1])).addComponent([process.argv[2], "--sandbox", "--json"]);', cli, source],
-  { env, encoding: 'utf8', timeout: 5000 });
+  const run = (...extra) => spawnSync(process.execPath,
+    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, '--sandbox', '--json', ...extra],
+    { env, encoding: 'utf8', timeout: 10000 });
+  return { run, zylos, home, installedDependencies: () => fs.existsSync(path.join(root, 'install-called')) };
+}
+
+test('sandbox add persists HOME for an approved manifest with sandbox support', t => {
+  const { run, zylos, home, installedDependencies } = runSandboxAdd(t, 'sandbox:\n  confinement: sandbox\n');
+  const result = run();
   assert.equal(result.status, 0, result.stderr);
   const preview = JSON.parse(result.stdout);
   assert.equal(preview.approvalRequired, true);
+  assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
   assert.equal(preview.profile.enabled, true);
   assert.equal(preview.profile.autoUpgrade, false);
+  assert.equal(preview.profile.mount.persistentHome, true);
   assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
+  assert.equal(installedDependencies(), false);
   assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
   assert.equal(fs.existsSync(path.join(home, '.npm')), false);
   assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+
+  const install = run('--approve-sandbox', preview.approvalDigest);
+  assert.equal(install.status, 0, install.stderr + install.stdout);
+  assert.equal(JSON.parse(install.stdout).success, true);
+  assert.equal(installedDependencies(), true);
+  const profile = JSON.parse(fs.readFileSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')));
+  assert.equal(profile.mount.persistentHome, true);
+});
+
+const sandboxDeclaration = 'sandbox:\n  confinement: sandbox\n';
+const packageDeclaration = '  system_packages:\n    apt: [example]\n    pip: [example-python]\n';
+for (const [label, manifest, probe, reason] of [
+  ['missing confinement', '', undefined, 'CONFINEMENT_NOT_DECLARED'],
+  ['host confinement', 'sandbox:\n  confinement: host\n', undefined, 'CONFINEMENT_NOT_DECLARED'],
+  ['misspelled confinement', 'sandbox:\n  confinement: sandbx\n', undefined, 'CONFINEMENT_NOT_DECLARED'],
+  ['system packages', sandboxDeclaration + packageDeclaration, undefined, 'SYSTEM_PACKAGES_DECLARED'],
+  ['unavailable sandbox', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, 'BWRAP_NOT_FOUND'],
+]) {
+  test('sandbox add rejects ' + label + ' before installing', t => {
+    const { run, zylos, installedDependencies } = runSandboxAdd(t, manifest, probe);
+    const result = run('--approve-sandbox', 'a'.repeat(64));
+    assert.equal(result.status, 1, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.success, false);
+    assert.equal(output.reason, reason);
+    if (reason === 'SYSTEM_PACKAGES_DECLARED') {
+      assert.deepEqual(output.systemPackages, { apt: ['example'], pip: ['example-python'] });
+    }
+    assert.equal(installedDependencies(), false);
+    assert.equal(fs.existsSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')), false);
+    assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
+    assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+  });
+}
+
+test('component list shows sandbox selection and handles unreadable profiles', t => {
+  const root = fixture(t);
+  const profileDir = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(root, '.zylos'));
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({
+    'sandbox-test': { version: '1.0.0' }, 'host-test': { version: '1.0.0' },
+    'disabled-test': { version: '1.0.0' }, 'invalid-test': { version: '1.0.0' },
+  }));
+  const profileModule = new URL('../../../skills/dashboard/public/js/wb/sandbox-profile.js', import.meta.url).href;
+  const componentModule = new URL('../../commands/component.js', import.meta.url).href;
+  const script = `
+    import { writeFileSync } from 'node:fs';
+    import { defaultProfile } from ${JSON.stringify(profileModule)};
+    for (const [name, enabled] of [['sandbox-test', true], ['disabled-test', false]]) {
+      writeFileSync(${JSON.stringify(profileDir)} + '/' + name + '.json',
+        JSON.stringify({ ...defaultProfile(name), enabled }), { mode: 0o600 });
+    }
+    writeFileSync(${JSON.stringify(path.join(profileDir, 'invalid-test.json'))}, '{broken', { mode: 0o600 });
+    await (await import(${JSON.stringify(componentModule)})).listComponents();
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script],
+    { env: { ...process.env, HOME: root, ZYLOS_DIR: root, NO_COLOR: '1' }, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  for (const [name, mode] of [['sandbox-test', 'Sandbox'], ['host-test', 'Host'],
+    ['disabled-test', 'Host'], ['invalid-test', 'Sandbox']]) {
+    const block = result.stdout.split('\n\n').find(item => item.includes(name));
+    assert.ok(block, name);
+    assert.ok(block.includes('Installation: ' + mode), block);
+  }
 });
 
 test('staging runs npm ci for a lockfile and rejects source changes while ignoring installed dependencies', async t => {

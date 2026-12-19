@@ -1960,6 +1960,7 @@ export async function listComponents() {
 
     console.log(`${installed} ${bold(name)} (v${bold(comp.version)})`);
     console.log(`  Type: ${comp.type || 'unknown'}`);
+    console.log(`  Installation: ${componentSandboxSelected(ZYLOS_DIR, name) ? 'Sandbox' : 'Host'}`);
     console.log(`  Repo: ${dim(comp.repo)}`);
     console.log(`  Installed: ${dim(comp.installedAt || 'unknown')}`);
     if (comp.deliveredVia?.type === 'file' && !comp.deliveredVia.verified) {
