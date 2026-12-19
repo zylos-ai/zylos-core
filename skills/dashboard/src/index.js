@@ -1838,7 +1838,7 @@ export function createServer() {
       return;
     }
 
-    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat'].includes(pathname)) {
+    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat', '/pair'].includes(pathname)) {
       renderIndex(req, res);
       return;
     }

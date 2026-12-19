@@ -1614,6 +1614,13 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-modal.api-key-scope-dialog { display: flex; flex-direction: column; gap: 4px; width: min(620px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
 .api-key-scope-dialog .wb-seg2 { align-self: flex-start; }
 .api-key-scope-dialog .api-key-admin-warning { margin: 8px 0 0; }
+.device-pair-code { width: 160px; font-family: "JetBrains Mono", ui-monospace, monospace; text-transform: uppercase; }
+.device-pair-review { display: grid; gap: 12px; margin-top: 12px; }
+.device-pair-review[hidden] { display: none; }
+.device-pair-review .wb-note { margin: 0; }
+.device-pair-perms { gap: 8px; }
+.device-pair-review .device-pair-perm-note { margin: 2px 0 0 22px; }
+.device-pair-acts { justify-content: flex-end; }
 .api-key-scope-dialog .wb-modal-acts { margin-top: 14px; }
 .wb-once { margin-top: 12px; padding: 12px; border: 1px solid var(--wb-accent-line); border-radius: var(--wb-r); background: var(--wb-accent-soft); font-size: var(--fs-body-sm); }
 .wb-once[hidden] { display: none; }
@@ -1872,6 +1879,7 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-agent-row .wb-agent-url { grid-column: 2 / -1; }
   .wb-agent-row .wb-agent-st { grid-column: 2 / 3; white-space: normal; }
   .wb-input-name { width: 100%; }
+  .device-pair-code { flex: 1; width: auto; min-width: 0; }
   /* Phones: one left-aligned column; the picker and view switch fill the width, the scope note sits under the
      picker, and the size form folds behind a button that shows the current size. */
   .wb-o-bar { flex-flow: row wrap; align-items: center; justify-content: flex-start; gap: 8px; }
