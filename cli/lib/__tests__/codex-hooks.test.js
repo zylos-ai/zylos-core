@@ -9,6 +9,7 @@ import {
   codexHooksPath,
   codexTrustMarkerPath,
   coreSessionStartCommands,
+  coreSessionStartHooks,
   describeTrustFailure,
   ensureCodexHooksTrusted,
   hookKeyFor,
@@ -39,6 +40,47 @@ describe('Codex SessionStart boundary', () => {
     assert.ok(commands.length > 0);
     assert.equal(commands.some(command => command.includes('assembler.mjs')), false);
     assert.equal(commands.some(command => command.includes('.zylos/instructions')), false);
+  });
+});
+
+function declareShards(zylosDir, count) {
+  const dir = path.join(zylosDir, '.zylos', 'shards.d');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(zylosDir, '.claude', 'skills', 'demo'), { recursive: true });
+  for (let i = 0; i < count; i++) {
+    fs.writeFileSync(path.join(dir, `demo-${i}.json`), JSON.stringify({
+      name: `demo-${String(i).padStart(2, '0')}`, order: 10 + i, emitter: 'skills/demo/emit.js',
+    }));
+  }
+}
+
+describe('Codex SessionStart hook timeouts follow the chain', () => {
+  const timeouts = zylosDir => Object.fromEntries(coreSessionStartHooks(zylosDir)
+    .map(({ command, timeout }) => [command.split(' --shard ')[1], timeout]));
+
+  it('keeps the 25 s floor on a short chain', () => {
+    const { zylosDir } = makeEnv();
+    assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 25));
+  });
+
+  it('raises the start-prompt and tail shard timeouts above their backstop + grace on a long chain', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 20);
+    const byName = timeouts(zylosDir);
+    const names = Object.keys(byName);
+    const chainLength = names.length - 2; // minus fg and start-prompt
+    assert.equal(chainLength, 26, `fixture chain: ${names.join(',')}`);
+    // start-prompt: ladder N s + step 3 s + margin 1 s, + grace 2 s + margin 1 s.
+    assert.equal(byName['start-prompt'], chainLength + 3 + 1 + 2 + 1);
+    // tail content shard (0-based N-1): ladder + emit 5.5 s + margin 1 s, + grace 2 s + margin 1 s, rounded up.
+    assert.equal(byName[names[chainLength - 1]], Math.ceil(chainLength - 1 + 5.5 + 1 + 2 + 1));
+    assert.equal(byName.fg, 25);
+    assert.equal(byName[names[0]], 25);
+    // The installed hooks file carries the same values.
+    installCoreCodexHook({ zylosDir });
+    const installed = JSON.parse(fs.readFileSync(codexHooksPath(zylosDir), 'utf8')).hooks.SessionStart
+      .flatMap(group => group.hooks).filter(hook => hook.command.includes(' --shard '));
+    assert.deepEqual(Object.fromEntries(installed.map(h => [h.command.split(' --shard ')[1], h.timeout])), byName);
   });
 });
 

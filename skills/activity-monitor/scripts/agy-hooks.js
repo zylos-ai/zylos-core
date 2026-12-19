@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import { isMainModule } from './is-main-module.js';
 // Install this before loading hook modules. Native timeout kills only sh -c,
 // and timed-out optional shard promises can otherwise retain this Node process.
+// The SessionStart value is the adapter's hooks.sessionStartBudgetMs, inlined
+// because this must run before any module loads.
 const main = isMainModule(import.meta.url);
 // Tool tracking is observational. AGY treats an empty response or a failed
 // hook process as denial, so run_command must explicitly fail open.
@@ -48,7 +50,7 @@ export async function runAgySessionStart(payload, { env = process.env, chainBuil
   foreground = handleSessionForeground, ready = publishBootstrapReady, enqueue = enqueueStartupPrompt, ...output } = {}) {
   return runSessionStartOrchestrator(payload, {
     ...output,
-    totalBudgetMs: 55000,
+    totalBudgetMs: agyRuntime.hooks.sessionStartBudgetMs,
     budgets: { memoryInject: 45000, c4SessionInit: 1000, foreground: 3000, startupPrompt: 3000 },
     actions: {
       memoryInject: async () => {

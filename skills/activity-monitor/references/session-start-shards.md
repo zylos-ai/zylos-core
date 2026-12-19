@@ -180,6 +180,13 @@ The startup prompt waits a bounded time for the last shard, so a slow
 component can delay prompt dispatch or still be missing when the prompt
 proceeds.
 
+Each shard's hook process has a backstop derived from its position in the
+chain: at least 17 seconds, and enough for its full predecessor wait plus its
+emitter budget. Adding shards lengthens the backstops, the Codex hook timeouts
+and the router's READY wait together, so a long chain is not cut off midway.
+The exact formulas are in
+[Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
+
 ## A timeout stops waiting, not the loader
 
 When an asynchronous emitter exceeds the fixed budget, Core injects a visible

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 import * as database from '../c4-db.js';
 const { readSessionMode, readZylosConfigStrict } = await loadCoreModule('config.js');
@@ -7,7 +8,9 @@ const { findRuntime } = await loadCoreModule('runtime/index.js');
 const { readReadyIdentity } = await loadCoreModule('runtime/session-target.js');
 const { createSessionOps } = await loadCoreModule('runtime/session-ops.js');
 const { launchSession } = await loadCoreModule('runtime/launch-flow.js');
-const { listGroupTmuxSessions } = await loadCoreModule('session-group-paths.js');
+const { listGroupTmuxSessions, groupRunDir, RUN_FILES } = await loadCoreModule('session-group-paths.js');
+const { findLaunchSessionStart } = await loadCoreModule('event-log.js');
+import { readyWindowForRuntime } from './ready-window.js';
 const { readPoolCapacity } = await loadCoreModule('session-pool-config.js');
 import { createRouter } from './scheduler.js';
 import { createDelivery } from './delivery.js';
@@ -75,6 +78,8 @@ export function createDispatcher(overrides = {}, options = {}) {
     session: { ...createSessionOps({ tmux }), launch: input => launchSession(input, { tmux }) }, submit,
     ...lifecycle, diagnostic, log,
     alert, sendFailureAlert,
+    readSessionStart: (group, query) => findLaunchSessionStart(path.join(groupRunDir(group ?? 'origin', env), RUN_FILES.EVENTS), query),
+    readyWindowMs: runtime => readyWindowForRuntime(runtime, { env, findRuntime }),
     maintainDiagnostics: diagnostics.maintain,
     ...overrides,
   };

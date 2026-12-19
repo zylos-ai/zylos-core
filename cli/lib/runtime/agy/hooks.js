@@ -287,8 +287,13 @@ function output({ event, result }) {
   return JSON.stringify({ injectSteps: messages.map(text => ({ systemMessage: { systemMessage: text } })) });
 }
 
+// agy-hooks.js runs the whole SessionStart chain in one process with this budget
+// (its native process deadline uses the same value).
+export const AGY_SESSION_START_BUDGET_MS = 55_000;
+
 export const hooks = Object.freeze({
   sessionIdEnv: UNSUPPORTED,
+  sessionStartBudgetMs: AGY_SESSION_START_BUDGET_MS,
   sync: async options => syncAgyConfig(options),
   syncPolicy: 'opted-in',
   optedIn: ({ home }) => hasAgyZylosHooks(home),
