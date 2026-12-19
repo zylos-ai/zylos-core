@@ -64,8 +64,8 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     let freshList;
     const listRequests = new Set();
     await page.route(url => url.origin === fixture.base && url.pathname === '/api/conversations', async route => {
-      // Keep serving the previous list while the real message endpoint returns new rows.
-      // Only the client's incremental update can produce the new preview before reload.
+      // A background list refresh keeps the selected row when its page omits it.
+      // Let the message poll update the row without an older list response resetting it.
       if (!freezeList) {
         const request = route.fetch().then(response => { freshList = response; });
         listRequests.add(request);
@@ -73,6 +73,10 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
         finally { listRequests.delete(request); }
       }
       assert.equal(freshList.status(), 200);
+      if (freezeList) {
+        const list = await freshList.json();
+        return route.fulfill({ json: { ...list, items: list.items.filter(item => item.id !== id) } });
+      }
       return route.fulfill({ response: freshList });
     });
     const freezeListBeforeInsert = async () => {
@@ -86,8 +90,28 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
       .waitFor({ state: 'attached', timeout: 15_000 });
     const open = async messageId => {
       await page.goto(fixture.base + '/chat');
-      await button.click();
+      // Desktop already selects the most recent conversation. Clicking it again
+      // starts a second anchored read that can consume a later test message.
+      await page.locator(rowSelector + '[aria-current="true"]').waitFor({ state: 'visible', timeout: 15_000 });
       await waitForMessage(messageId);
+    };
+    const addLiveMessage = async (direction, channel, address, content) => {
+      await freezeListBeforeInsert();
+      let messageId;
+      const read = page.waitForResponse(async response => {
+        const url = new URL(response.url());
+        if (!response.ok() || decodeURIComponent(url.pathname) !== `/api/conversations/${id}/messages`) return false;
+        const data = await response.json();
+        if (!data.items.some(row => row.id === messageId)) return false;
+        const direction = url.searchParams.get('direction');
+        t.diagnostic(`${scenario} message ${messageId}: direction=${direction}, anchor=${url.searchParams.get('anchor') ?? 'none'}, limit=${url.searchParams.get('limit')}`);
+        return direction === 'after';
+      }, { timeout: 15_000 });
+      messageId = add(direction, channel, address, content);
+      await read;
+      await waitForMessage(messageId);
+      t.diagnostic(`${scenario} message ${messageId}: rendered preview=${JSON.stringify(await preview.textContent())}`);
+      return messageId;
     };
     const screenshot = async (target, state) => {
       const directory = process.env.ZYLOS_CHAT_EVIDENCE_DIR;
@@ -98,10 +122,8 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
 
     await open(previousId);
     assert.equal(await preview.textContent(), previous);
-    await freezeListBeforeInsert();
     const hosted = 'Hosted external message';
-    const hostedId = add('in', 'openmax', 'external-group', hosted);
-    await waitForMessage(hostedId);
+    const hostedId = await addLiveMessage('in', 'openmax', 'external-group', hosted);
     const hostedPreview = scenario === 'origin-multi' ? previous : 'Received: ' + hosted;
     assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted message');
     await screenshot(page, 'hosted');
@@ -119,24 +141,30 @@ for (const scenario of ['mine', 'origin-multi', 'origin-single']) {
     await screenshot(mobilePage, 'mobile');
 
     if (scenario === 'mine') {
-      await freezeListBeforeInsert();
-      const taskId = add('in', 'openmax', 'external-group', '[Scheduled Task: reminder] Check in');
-      await waitForMessage(taskId);
+      const taskId = await addLiveMessage('in', 'openmax', 'external-group', '[Scheduled Task: reminder] Check in');
       assert.equal(await preview.textContent(), hostedPreview, 'After the live hosted task');
       freezeList = false;
       await open(taskId);
       assert.equal(await preview.textContent(), hostedPreview, 'After reloading with the hosted task');
     }
 
-    await freezeListBeforeInsert();
     const own = 'Owner dashboard message';
-    const ownId = add('in', 'dashboard', localId, own);
-    await waitForMessage(ownId);
+    const ownId = await addLiveMessage('in', 'dashboard', localId, own);
     assert.equal(await preview.textContent(), 'You: ' + own, 'After the live Dashboard message');
     await screenshot(page, 'owner');
     freezeList = false;
     await open(ownId);
     assert.equal(await preview.textContent(), 'You: ' + own, 'After reloading with the Dashboard message');
     await checkMobilePreview('You: ' + own);
+    if (scenario === 'mine') {
+      await mobilePage.route(url => url.origin === fixture.base && url.pathname === '/api/conversations', async route => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        const list = await response.json();
+        const items = list.items.map(({ previewChannel, ...item }) => item);
+        return route.fulfill({ json: { ...list, items } });
+      });
+      await checkMobilePreview('You: ' + own);
+    }
   });
 }
