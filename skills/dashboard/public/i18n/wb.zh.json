@@ -1797,7 +1797,7 @@
   "wb.cs.sbx.autoUpgrade.rule": "不申请新权限的升级会自动安装；申请更多权限的升级会等你确认。",
   "wb.cs.sbx.autoUpgrade.risk": "新代码会在没有你审查的情况下使用以上授权运行。",
   "wb.cs.sbx.field.proxyResolve": "由上游代理解析域名",
-  "wb.cs.sbx.proxyResolve.rule": "开启后，上面按名字列出的域名（如 api.example.com、*.example.com）不再在本机查询 DNS，而是交给上游代理解析并连接。只靠 * 放行的域名仍在本机解析，并且必须是公网地址。只在配置了上游代理（PROXY）时生效。适用于本机 DNS 不可用或被污染、但代理能正常解析的情况。",
+  "wb.cs.sbx.proxyResolve.rule": "开启后，上面按名字列出的域名（如 api.example.com、*.example.com）不再在本机查询 DNS，而是交给上游代理解析并连接。只靠 * 放行的域名仍在本机解析，并且必须是公网地址。按请求类型生效：CONNECT 使用 HTTPS_PROXY，普通 HTTP 使用 HTTP_PROXY，也支持对应的小写变量。适用于本机 DNS 不可用或被污染、但代理能正常解析的情况。",
   "wb.cs.sbx.proxyResolve.risk": "开启后，网关看不到代理最终连接的地址：列出的域名如果解析到本机或内网地址，也能连上。只列你信任的域名。直接写的内网 IP 和 localhost 仍会被拦截。",
   "wb.cs.sbx.add": "添加",
   "wb.cs.sbx.remove": "移除 {value}",

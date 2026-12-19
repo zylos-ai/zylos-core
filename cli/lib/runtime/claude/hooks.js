@@ -87,7 +87,7 @@ export function desiredClaudeHooks({
         hooks: [
           commandHook(
             'skills/activity-monitor/scripts/hook-auth-prompt.js',
-            { async: true, timeout: 5000 }, zylosDir
+            { async: true, timeout: 5 }, zylosDir
           ),
         ],
       },
