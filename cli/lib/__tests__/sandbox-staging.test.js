@@ -15,23 +15,32 @@ function fixture(t) {
   return root;
 }
 
-function runSandboxAdd(t, sandbox, probeResult = { ok: true }) {
+function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
-  for (const dir of [source, home, zylos]) fs.mkdirSync(dir);
+  for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
+  const lifecycle = host ? '' : 'lifecycle:\n  npm: true\n';
   fs.writeFileSync(path.join(source, 'SKILL.md'),
-    '---\nname: preview-test\nlifecycle:\n  npm: true\n' + sandbox + '---\nDescription\n');
+    '---\nname: preview-test\n' + lifecycle + sandbox + '---\nDescription\n');
   fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ scripts: { postinstall: 'exit 9' } }));
   const at = relative => new URL(relative, import.meta.url).href;
   const script = `
     import { mock } from 'node:test';
-    import { writeFileSync } from 'node:fs';
+    import { appendFileSync, writeFileSync } from 'node:fs';
     const idle = () => {};
     mock.module(${JSON.stringify(at('../sandbox/probe.js'))}, { namedExports: {
       ...await import(${JSON.stringify(at('../sandbox/probe.js'))}),
       probeSandboxSupport: () => (${JSON.stringify(probeResult)}),
+    } });
+    const download = await import(${JSON.stringify(at('../download.js'))});
+    mock.module(${JSON.stringify(at('../download.js'))}, { namedExports: {
+      ...download,
+      acquireSource: (...args) => {
+        appendFileSync(${JSON.stringify(path.join(root, 'acquisitions'))}, 'acquired\\n');
+        return download.acquireSource(...args);
+      },
     } });
     const staging = await import(${JSON.stringify(at('../sandbox/staging.js'))});
     mock.module(${JSON.stringify(at('../sandbox/staging.js'))}, { namedExports: {
@@ -46,17 +55,27 @@ function runSandboxAdd(t, sandbox, probeResult = { ok: true }) {
       reloadSandboxGateway: () => ({ status: 200 }),
     } });
     const { addComponent } = await import(${JSON.stringify(at('../../commands/add.js'))});
-    await addComponent(process.argv.slice(1), undefined, { syncRuntimeHooks: () => ({}) });
+    const args = process.argv.slice(1);
+    if (args.includes('--inspect-host-grants')) {
+      const { hostComponentGrants, resolveHostComponent } = await import(${JSON.stringify(at('../sandbox/host-component.js'))});
+      console.log(JSON.stringify(hostComponentGrants(resolveHostComponent('preview-test'))));
+    } else {
+      await addComponent(args, undefined, { syncRuntimeHooks: () => ({}) });
+    }
   `;
   const env = { ...process.env, ZYLOS_DIR: zylos, HOME: home };
   const run = (...extra) => spawnSync(process.execPath,
-    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, '--sandbox', '--json', ...extra],
+    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, ...(host ? [] : ['--sandbox']), '--json', ...extra],
     { env, encoding: 'utf8', timeout: 10000 });
-  return { run, zylos, home, installedDependencies: () => fs.existsSync(path.join(root, 'install-called')) };
+  return {
+    run, zylos, home,
+    installedDependencies: () => fs.existsSync(path.join(root, 'install-called')),
+    acquisitions: () => fs.readFileSync(path.join(root, 'acquisitions'), 'utf8').trim().split('\n').length,
+  };
 }
 
 test('sandbox add persists HOME for an approved manifest with sandbox support', t => {
-  const { run, zylos, home, installedDependencies } = runSandboxAdd(t, 'sandbox:\n  confinement: sandbox\n');
+  const { run, zylos, home, installedDependencies } = runComponentAdd(t, 'sandbox:\n  confinement: sandbox\n');
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   const preview = JSON.parse(result.stdout);
@@ -89,7 +108,7 @@ for (const [label, manifest, probe, reason] of [
   ['unavailable sandbox', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, 'BWRAP_NOT_FOUND'],
 ]) {
   test('sandbox add rejects ' + label + ' before installing', t => {
-    const { run, zylos, installedDependencies } = runSandboxAdd(t, manifest, probe);
+    const { run, zylos, installedDependencies } = runComponentAdd(t, manifest, probe);
     const result = run('--approve-sandbox', 'a'.repeat(64));
     assert.equal(result.status, 1, result.stderr);
     const output = JSON.parse(result.stdout);
@@ -102,6 +121,129 @@ for (const [label, manifest, probe, reason] of [
     assert.equal(fs.existsSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')), false);
     assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
     assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+  });
+}
+
+const permissionDeclaration = sandboxDeclaration + [
+  '  env: [TEST_KEY]',
+  '  domains: [a.com, b.com, "*"]',
+  '  public_web:',
+  '    routes: [/preview]',
+  '  dashboard_api:',
+  '    - groups.counts',
+  '    - action: groups.read',
+  '      scope: own_channel',
+  '',
+].join('\n');
+
+const installedSkill = '.claude/skills/preview-test';
+const profilePath = 'sandbox/profiles/components/preview-test.json';
+
+function output(result, status = 0) {
+  assert.equal(result.status, status, result.stderr + result.stdout);
+  return JSON.parse(result.stdout);
+}
+
+function assertNoInstallation(root) {
+  for (const file of [installedSkill, profilePath, '.zylos/components.json']) {
+    assert.equal(fs.existsSync(path.join(root, file)), false, file);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(root, '.zylos/staging')), []);
+}
+
+test('sandbox install binds the reduced permission profile to its approval digest', t => {
+  const { run, zylos, installedDependencies } = runComponentAdd(t, permissionDeclaration);
+  const full = output(run('--check'));
+  const decline = ['--decline', 'domain:b.com'];
+  const reduced = output(run('--check', ...decline));
+  assert.deepEqual(full.profile.network.allowDomains, ['a.com', 'b.com', '*']);
+  assert.notEqual(reduced.approvalDigest, full.approvalDigest);
+  assert.equal(reduced.artifactSha256, full.artifactSha256);
+  assert.equal(reduced.sourceTreeSha256, full.sourceTreeSha256);
+  assert.equal(full.items.find(item => item.id === 'domain:*').wildcard, true);
+  assert.match(output(run('--approve', full.approvalDigest, ...decline), 1).message, /new preview/i);
+  assertNoInstallation(zylos);
+  assert.equal(installedDependencies(), false);
+
+  assert.equal(output(run('--approve', reduced.approvalDigest, ...decline)).success, true);
+  const saved = JSON.parse(fs.readFileSync(path.join(zylos, profilePath), 'utf8'));
+  assert.deepEqual(saved, reduced.profile);
+  assert.deepEqual(saved.network.allowDomains, ['a.com', '*']);
+  assert.deepEqual(saved.env.allowNames, ['TEST_KEY']);
+  assert.deepEqual(saved.publicWeb, { enabled: true, routes: ['/preview'] });
+  assert.deepEqual(saved.dashboardApi, [
+    { action: 'instance.read' }, { action: 'groups.counts' },
+    { action: 'groups.read', scope: { channel: 'preview-test' } },
+  ]);
+});
+
+for (const [id, host] of [
+  ['domain:undeclared.example', false],
+  ['dashboard:groups.counts', true],
+  ['domain:a.com', true],
+]) {
+  test(`add rejects --decline ${id} in ${host ? 'host' : 'sandbox'} mode without installing`, t => {
+    const { run, zylos, installedDependencies } = runComponentAdd(t, permissionDeclaration, undefined, { host });
+    const preview = output(run('--check'));
+    const result = output(run('--yes', '--approve', preview.approvalDigest, '--decline', id), 1);
+    assert.equal(result.error, 'invalid_decline');
+    assertNoInstallation(zylos);
+    assert.equal(installedDependencies(), false);
+  });
+}
+
+test('host preview distinguishes default, selectable and unenforced permissions', t => {
+  const { run, zylos, acquisitions, installedDependencies } =
+    runComponentAdd(t, permissionDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, { host: true });
+  const preview = output(run('--check'));
+  assert.equal(preview.mode, 'host');
+  assert.deepEqual(preview.items, [
+    { id: 'env:TEST_KEY', kind: 'env', value: 'TEST_KEY', sensitive: false, enforced: false },
+    { id: 'domain:a.com', kind: 'domain', value: 'a.com', sensitive: false, enforced: false },
+    { id: 'domain:b.com', kind: 'domain', value: 'b.com', sensitive: false, enforced: false },
+    { id: 'domain:*', kind: 'domain', value: '*', sensitive: false, wildcard: true, enforced: false },
+    { id: 'route:/preview', kind: 'route', value: '/preview', sensitive: false, enforced: false },
+    { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' },
+      sensitive: false, hostDefault: true },
+    { id: 'dashboard:groups.read@preview-test', kind: 'dashboard',
+      value: { action: 'groups.read', scope: { channel: 'preview-test' } }, sensitive: true },
+  ]);
+  assertNoInstallation(zylos);
+  assert.equal(installedDependencies(), false);
+  assert.equal(acquisitions(), 1);
+});
+
+const defaultHostGrants = [{ action: 'instance.read' }, { action: 'groups.counts' }];
+const sensitiveHostGrant = { action: 'groups.read', scope: { channel: 'preview-test' } };
+
+for (const mode of ['approve', 'decline', 'yes', 'legacy JSON']) {
+  test(`host add with ${mode} uses one acquisition per invocation and applies only approved extra grants`, t => {
+    const { run, zylos, acquisitions } = runComponentAdd(t, permissionDeclaration, undefined, { host: true });
+    let args = mode === 'yes' ? ['--yes'] : [];
+    let previews = 0;
+    if (mode === 'approve' || mode === 'decline') {
+      const decline = mode === 'decline' ? ['--decline', 'dashboard:groups.read@preview-test'] : [];
+      const preview = output(run('--check', ...decline));
+      previews++;
+      args = ['--approve', preview.approvalDigest, ...decline];
+    }
+    assert.equal(output(run(...args)).success, true);
+    assert.equal(acquisitions(), previews + 1);
+    const installed = fs.statSync(path.join(zylos, installedSkill));
+    assert.equal(installed.mode & 0o777, 0o777 & ~process.umask());
+    if (mode === 'approve') {
+      const profile = JSON.parse(fs.readFileSync(path.join(zylos, profilePath), 'utf8'));
+      assert.equal(profile.enabled, false);
+      assert.deepEqual(profile.dashboardApi, [{ action: 'instance.read' }, sensitiveHostGrant]);
+      assert.deepEqual(profile.env.allowNames, []);
+      assert.deepEqual(profile.network.allowDomains, []);
+    } else {
+      assert.equal(fs.existsSync(path.join(zylos, profilePath)), false);
+    }
+    const grants = output(run('--inspect-host-grants')).dashboardApi;
+    assert.deepEqual(grants, mode === 'approve'
+      ? [defaultHostGrants[0], sensitiveHostGrant, defaultHostGrants[1]] : defaultHostGrants);
+    if (previews) assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
   });
 }
 

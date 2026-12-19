@@ -99,18 +99,20 @@ export function readStagedSkill(directory) {
   return parseSkillMd(directory, { strict: true });
 }
 
-export async function prepareComponentStaging({ root, name, opId, source }, { acquire = acquireSource } = {}) {
+export async function prepareComponentStaging({ root, name, opId, source, host = false }, { acquire = acquireSource } = {}) {
   root = fs.realpathSync(root);
   const staging = name + '-' + validateSandboxName(opId);
-  const directory = componentStagingPath(root, name, staging);
-  const parent = path.dirname(directory);
+  const stagingDir = componentStagingPath(root, name, staging);
+  const parent = path.dirname(stagingDir);
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   const info = fs.lstatSync(parent);
   if (fs.realpathSync(parent) !== path.join(fs.realpathSync(root), '.zylos/staging') ||
       !info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) {
     throw new Error('Expected an owner-only component staging directory');
   }
-  fs.mkdirSync(directory, { mode: 0o700 });
+  fs.mkdirSync(stagingDir, { mode: 0o700 });
+  // Host acquisitions start with an absent destination, like a direct install.
+  const directory = host ? path.join(stagingDir, 'source') : stagingDir;
   try {
     const downloadResult = await acquire(source, directory);
     if (!downloadResult.success) {
@@ -118,12 +120,22 @@ export async function prepareComponentStaging({ root, name, opId, source }, { ac
         code: downloadResult.errorCode || 'download_failed',
       });
     }
+    const directoryMode = host ? fs.statSync(directory).mode & 0o7777 : undefined;
     // Allow archive layout to supply the contents, while retaining a private mount root.
     fs.chmodSync(directory, 0o700);
     const sourceTreeSha256 = hashComponentSourceTree(directory);
     const artifactSha256 = downloadResult.artifactSha256 ?? hashComponentSourceTree(directory, { includeDependencies: true });
-    const skill = readStagedSkill(directory);
-    return { directory, staging, skill, artifactSha256, sourceTreeSha256, downloadResult };
+    let skill;
+    if (host) {
+      if (fs.lstatSync(path.join(directory, 'SKILL.md'), { throwIfNoEntry: false })) {
+        skill = readStagedSkill(directory);
+      } else {
+        skill = null;
+      }
+    } else {
+      skill = readStagedSkill(directory);
+    }
+    return { directory, staging, skill, artifactSha256, sourceTreeSha256, downloadResult, directoryMode };
   } catch (error) {
     removeComponentStaging(root, name, staging);
     throw error;
