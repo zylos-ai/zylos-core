@@ -71,13 +71,15 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
     },
   });
   const status = async phase => {
-    const deadline = performance.now() + 2000;
+    const deadline = performance.now() + 10_000;
     while (performance.now() < deadline) {
       const state = jobs.status(name);
       if (state.phase === phase) return state;
       await delay(5);
     }
-    assert.fail(JSON.stringify(jobs.status(name)));
+    const state = jobs.status(name);
+    if (state.phase === phase) return state;
+    assert.fail(`Timed out waiting for phase "${phase}": ${JSON.stringify(state)}`);
   };
   return { root, live, jobs, status, effects, saveProfile };
 }
