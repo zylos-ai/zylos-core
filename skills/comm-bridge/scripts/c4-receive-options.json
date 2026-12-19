@@ -8,6 +8,7 @@
     "--block-queue-until-idle": { "takesValue": false },
     "--json": { "takesValue": false },
     "--content": { "takesValue": true },
+    "--content-stdin": { "takesValue": false },
     "--session-group": { "takesValue": true },
     "--core-source": { "takesValue": true }
   }
