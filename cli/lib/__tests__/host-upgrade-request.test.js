@@ -9,11 +9,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { detectConfigLockCapability } from '../config-lock.js';
 import { requestHostUpgrade } from '../sandbox/host-upgrade-request.js';
 import { previewComponentProfile } from '../sandbox/profile.js';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
+const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
 const upgradeHelper = fileURLToPath(new URL('../../../test/helpers/run-host-upgrade-request.js', import.meta.url));
 
 async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false, failApprovalPrompt = false } = {}) {
@@ -142,6 +144,9 @@ test('a sandbox upgrade transaction blocks a host request before worker launch',
 
 async function upgradeFixture(t, hook, canRemove) {
   const { root, writeProfile } = await fixture(t, canRemove);
+  const lock = detectConfigLockCapability();
+  assert.equal(lock?.backend, 'linux-flock', 'Host upgrade tests require an executable flock on the test process PATH');
+  await fs.symlink(path.resolve(lock.executable), path.join(root, 'flock'));
   const source = path.join(root, 'example');
   const installed = path.join(root, '.claude/skills/example');
   const registration = path.join(root, '.zylos/components.json');
@@ -269,6 +274,7 @@ for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', '
     } else if (mode === 'declined' || mode === 'all') {
       assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
     } else {
+      assert.deepEqual(upgraded.warnings ?? [], [], JSON.stringify(upgraded.warnings));
       const profile = JSON.parse(await fs.readFile(f.profileFile, 'utf8'));
       const base = before ? JSON.parse(before) : previewComponentProfile(f.root, 'example', f.installed).profile;
       assert.equal(profile.enabled, false);
