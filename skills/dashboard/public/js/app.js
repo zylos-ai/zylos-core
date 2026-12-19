@@ -1110,7 +1110,7 @@ async function refreshState() {
   const data = await refreshDashboardState(state, fetchJson);
   // Time metadata corrects the visible clock immediately, even while pointer hover
   // postpones ordinary Fleet payload repaints. It can survive a newer SSE snapshot.
-  if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) renderFleet();
+  if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) { renderFleet(); pairingCard?.refreshTimes(); }
   if (!data) return;
   state.sourceUpdatedAt = data.updated_at || new Date().toISOString();
   settingsDefaults?.applyInstance(state.dashboardState);

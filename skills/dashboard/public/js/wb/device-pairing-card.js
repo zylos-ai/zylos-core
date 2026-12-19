@@ -66,6 +66,7 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
   root.replaceChildren(lead, form, review, status);
 
   let current = null;
+  let expiry = null;
   let busy = false;
 
   function say(key, kind = 'plain', params) {
@@ -91,11 +92,15 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
 
   function renderReview(item) {
     const facts = element(document, 'div', undefined, 'wb-kvs device-pair-facts');
-    const fact = (key, value) => facts.append(translated(document, t, key), element(document, 'b', value));
+    const fact = (key, value) => {
+      const shown = element(document, 'b', value);
+      facts.append(translated(document, t, key), shown);
+      return shown;
+    };
     fact('wb.settings.pair.device', item.deviceName);
     fact('wb.settings.pair.client', item.clientName);
     fact('wb.settings.pair.code', displayUserCode(item.userCode));
-    fact('wb.settings.pair.expires', formatZoned(item.expiresAt));
+    expiry = fact('wb.settings.pair.expires', formatZoned(item.expiresAt));
     const check = element(document, 'p', undefined, 'wb-note wb-txt-warn device-pair-check');
     check.append(icon(document, 'alert', 'xs'), document.createTextNode(' '), translated(document, t, 'wb.settings.pair.checkScreen'));
     const parts = [facts, check];
@@ -135,6 +140,7 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
 
   function clearReview() {
     current = null;
+    expiry = null;
     review.replaceChildren();
     review.hidden = true;
   }
@@ -189,5 +195,7 @@ export function createPairingCard(root, { document = root.ownerDocument, t = key
     /** Fills in a code from a pairing link and looks it up. */
     open(code) { input.value = displayUserCode(code); return lookup(code); },
     focus() { input.focus(); },
+    /** Rewrites the expiry once the instance time zone is known or changes (a pairing link can open before it). */
+    refreshTimes() { if (current && expiry) expiry.textContent = formatZoned(current.expiresAt); },
   };
 }
