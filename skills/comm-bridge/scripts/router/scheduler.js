@@ -4,7 +4,7 @@ import { createLane } from './lane.js';
 import { createActivationManager } from './activation.js';
 import { createContinuationRestarts } from './continuation.js';
 import { createCapacityWaits } from './capacity-wait.js';
-import { createDeliveryBackoff } from './delivery-backoff.js';
+import { createDeliveryBackoff, RETRY_JITTER } from './delivery-backoff.js';
 import { initializeRouter } from './startup.js';
 import { tmuxClientArgs, isTmuxDirectoryError } from '../tmux-client-args.js';
 import { CONTROL_CLEANUP_INTERVAL_MS, CONTROL_RETENTION_DAYS, READY_TIMEOUT_MS } from '../c4-config.js';
@@ -20,10 +20,14 @@ export function createRouter(dependencies, configuration = {}) {
   if (!dependencies.session || typeof dependencies.session !== 'object') throw new TypeError('Router dependency session is required');
   if (!dependencies.db) throw new TypeError('Router database is required');
   const options = { cleanupIntervalMs: CONTROL_CLEANUP_INTERVAL_MS, retentionDays: CONTROL_RETENTION_DAYS,
-    readyTimeoutMs: READY_TIMEOUT_MS, diagnosticsIntervalMs: 60000, mismatchIntervalMs: 60000, pollIntervalMs: 1000, ...configuration };
+    readyTimeoutMs: READY_TIMEOUT_MS, diagnosticsIntervalMs: 60000, mismatchIntervalMs: 60000, pollIntervalMs: 1000,
+    retryJitter: RETRY_JITTER, ...configuration };
   if (typeof options.poolSize !== 'function') throw new TypeError('poolSize must be a function');
   for (const name of ['readyTimeoutMs','diagnosticsIntervalMs']) {
     if (!Number.isSafeInteger(options[name]) || options[name] <= 0) throw new TypeError(`${name} must be a positive integer`);
+  }
+  if (typeof options.retryJitter !== 'number' || !(options.retryJitter >= 0 && options.retryJitter < 1)) {
+    throw new TypeError('retryJitter must be a number in [0, 1)');
   }
   const deps = dependencies;
   const now = deps.now ?? Date.now;
