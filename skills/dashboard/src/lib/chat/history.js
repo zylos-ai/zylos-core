@@ -364,7 +364,8 @@ export class ChatHistory {
         const items = [...pinned, ...rows.slice(0, slots)].map(row => {
           if (row.draft) return { ...row, unreadCount: 0 };
           const message = readMessage(row);
-          const item = { ...row, previewDirection: message?.direction ?? null, preview: preview(row, message) };
+          const item = { ...row, previewDirection: message?.direction ?? null,
+            previewChannel: message?.channel ?? null, preview: preview(row, message) };
           if (tab === 'mine') {
             item.unreadCount = this._unread(unreadRange(row), this.readPosition(row.id), UNREAD_COUNT_LIMIT);
             item.unread = item.unreadCount > 0;

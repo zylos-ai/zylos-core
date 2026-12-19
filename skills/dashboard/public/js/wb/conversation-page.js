@@ -2305,7 +2305,10 @@ export function mountConversationPage({
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
-        previewPrefix = t(s.tab === 'external' ? 'chat.external.previewReceived' : 'chat.page.previewYou');
+        if (s.tab === 'external') previewPrefix = t('chat.external.previewReceived');
+        else if (isOwnChatMessage({ direction: item.previewDirection, channel: item.previewChannel })) {
+          previewPrefix = t('chat.page.previewYou');
+        }
       } else if (item.preview && item.previewDirection === 'out' && s.tab === 'external') {
         previewPrefix = t('chat.external.previewSent');
       }

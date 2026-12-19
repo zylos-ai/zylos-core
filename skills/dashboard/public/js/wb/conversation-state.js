@@ -268,8 +268,17 @@ export function createConversationState({
   }
   function updateCurrentItem(id, newer) {
     if (!newer.length) return;
-    const latest = newer.findLast(row => row.channel !== 'internal');
-    const timestamp = asDate(newer.findLast(received)?.timestamp);
+    const mine = tab === 'mine';
+    const origin = mine && isOriginConversation(id);
+    // In multi-session mode, Origin's list uses its own address while its timeline shows the full group.
+    const candidates = origin && mode === 'multi'
+      ? newer.filter(row => row.channel === 'dashboard' && row.endpoint_id === 'origin')
+      : newer;
+    const excludeHostedTasks = mine && !origin && mode === 'multi';
+    const latest = candidates.findLast(row => row.channel !== 'internal'
+      && !((row.channel === 'dashboard' || excludeHostedTasks) && row.direction === 'in'
+        && typeof row.content === 'string' && row.content.startsWith('[Scheduled Task: ')));
+    const timestamp = asDate(candidates.findLast(received)?.timestamp);
     const stamp = timestamp ? timestamp.getTime() / 86400000 + 2440587.5 : null;
     items = items.map((row, index) => {
       if (row.id !== id) return row;
@@ -277,6 +286,7 @@ export function createConversationState({
         ...row,
         ...(latest ? {
           previewDirection: latest.direction,
+          previewChannel: latest.channel,
           preview: typeof latest.preview === 'string' ? latest.preview : Array.from(preview(latest.content)).slice(0, 160).join(''),
         } : {}),
         ...(timestamp && timestamp.getTime() >= sortTime(row) ? { stamp } : {})
