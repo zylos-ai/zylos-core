@@ -28,11 +28,12 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
   const controlPath = path.join('components', 'dashboard', 'observer', 'runtime', 'control');
   const runRoot = path.dirname(runnerHome);
   const runCandidate = path.join(runRoot, 'zds-XXXXXX', zylosName, controlPath, 'control.sock');
-  // Keep the short-path cases on that branch even when the runner uses a long TMPDIR.
-  const fixtureBase = !controlFailure && Buffer.byteLength(runCandidate) >= 104
-    ? fs.realpathSync('/tmp')
-    : runRoot;
-  const root = fs.mkdtempSync(path.join(fixtureBase, 'zds-'));
+  const candidateBytes = Buffer.byteLength(runCandidate);
+  if (!controlFailure && candidateBytes >= 104) {
+    t.skip(`control socket path would be ${candidateBytes} bytes (>= 104) under ${runRoot}. Run with a shorter TMPDIR`);
+    return;
+  }
+  const root = fs.mkdtempSync(path.join(runRoot, 'zds-'));
   fs.chmodSync(root, 0o700);
   const zylosDir = path.join(root, zylosName);
   const dataDir = path.join(zylosDir, 'components', 'dashboard');
