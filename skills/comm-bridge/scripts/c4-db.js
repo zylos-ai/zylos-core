@@ -2,8 +2,6 @@
 /**
  * C4 Communication Bridge - Database Module
  * Provides database operations for message logging and checkpoint management.
- * Awaits the runtime factory at module scope. Runtime implementations must not
- * reach this module through static imports.
  */
 
 import { replyEndpoint } from './dashboard-endpoint.js';
@@ -31,11 +29,26 @@ import { pathToFileURL } from 'node:url';
 import { observeCoreTarget } from './c4-runtime-observer.js';
 import { assertTestDatabasePath } from './c4-database-path.js';
 const coreConfig = await loadCoreConfig();
-const runtimeCommand = await import(pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'runtime/session-command.js')).href);
-const { SUPPORTED_RUNTIMES, getRuntime } = await import(
-  pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'runtime/index.js')).href
-);
-const RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
+let modelValidation;
+let modelValidationPromise;
+let modelValidationError;
+
+// Model-setting entry points await this before invoking the synchronous store.
+export async function loadModelValidation() {
+  modelValidationPromise ??= (async () => {
+    const runtimeDir = path.join(path.dirname(resolveCoreConfigModule()), 'runtime');
+    const runtimeCommand = await import(pathToFileURL(path.join(runtimeDir, 'session-command.js')).href);
+    const { SUPPORTED_RUNTIMES, getRuntime } = await import(pathToFileURL(path.join(runtimeDir, 'index.js')).href);
+    const runtimes = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
+    modelValidation = { runtimeCommand, runtimes };
+    modelValidationError = undefined;
+  })().catch(error => {
+    modelValidationError = error;
+    modelValidationPromise = undefined;
+  });
+  await modelValidationPromise;
+}
+
 export { composeSessionGroup, parseSessionGroup } from './c4-session-group.js';
 
 const store = createStore(getDb, {
@@ -45,8 +58,14 @@ const store = createStore(getDb, {
   readSessionMode: coreConfig.readSessionMode,
   resolveTarget: observeCoreTarget,
   validateModel: (runtime, pair) => {
+    if (!modelValidation) {
+      const error = new Error('Runtime adapter validation is not loaded', { cause: modelValidationError });
+      error.code = 'MODEL_CONFIG_INVALID';
+      throw error;
+    }
+    const { runtimeCommand, runtimes } = modelValidation;
+    const implementation = runtimes.get(runtime);
     try {
-      const implementation = RUNTIMES.get(runtime);
       if (!implementation) throw runtimeCommand.adapterError('RUNTIME_UNSUPPORTED');
       if (typeof implementation.launch.validateOverride === 'function') {
         return implementation.launch.validateOverride(pair);
@@ -55,7 +74,7 @@ const store = createStore(getDb, {
       const help = runtimeCommand.runtimeHelp(command);
       return runtimeCommand.validateLaunchConfig(implementation, { runtime, mode: 'override', ...pair }, help);
     } catch (cause) {
-      const error = new Error(typeof RUNTIMES.get(runtime)?.launch.validateOverride === 'function'
+      const error = new Error(typeof implementation?.launch.validateOverride === 'function'
         ? cause.message : 'Runtime rejected model/effort configuration');
       error.code = 'MODEL_CONFIG_INVALID'; error.cause = cause;
       throw error;

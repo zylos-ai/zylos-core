@@ -64,3 +64,37 @@ test('model wrapper reads and writes exact pairs, pins runtime from inherit, and
   await assert.rejects(() => handler('model', { ...request, effort: null }), { code: 'MODEL_PAIR_REQUIRED' });
   assert.equal(store.getSessionModelConfig({ sessionGroup: 'chat:A', runtime: 'codex' }).effort, 'high');
 });
+
+test('handler awaits validation loading before model set reads', async t => {
+  const calls = [];
+  const { store } = fixture(t);
+  const handler = createConfigHandler({
+    store: {
+      async loadModelValidation() {
+        calls.push('load');
+        await Promise.resolve();
+        calls.push('loaded');
+      },
+      getChannelNamespace: () => { calls.push('read'); return { namespace: 'chat' }; },
+      getSessionModelConfig: store.getSessionModelConfig,
+      setSessionModelConfig: store.setSessionModelConfig,
+      setSessionRuntimeConfig: store.setSessionRuntimeConfig,
+      resolveSessionLaunchConfig: store.resolveSessionLaunchConfig,
+    },
+    validateComponent: () => true,
+    readSessionMode: () => 'multi',
+    observeRunning: () => { calls.push('observe'); return { hasProcess: false }; },
+    restart: () => assert.fail('the group is stopped'),
+  });
+  const scope = { componentName: 'chat', groupName: 'A', runtime: 'codex' };
+  await assert.rejects(handler('model', { ...scope, action: 'set', runtime: null, model: 'm', effort: 'high' }), { code: 'INVALID_ARGS' });
+  assert.deepEqual(calls, []);
+  await handler('model', { ...scope, action: 'set', model: 'm', effort: 'high' });
+  const loaded = calls.indexOf('loaded');
+  const firstRead = calls.indexOf('read');
+  assert.ok(loaded !== -1 && loaded < firstRead);
+  calls.length = 0;
+  await handler('model', { ...scope, action: 'get' });
+  await handler('runtime', { ...scope, action: 'set' });
+  assert.ok(!calls.includes('load'));
+});
