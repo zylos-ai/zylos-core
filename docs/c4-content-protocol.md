@@ -110,7 +110,7 @@ Blocks keep ChatWeave's `{id,type,schemaVersion,data,fallbackText?,metadata?,sta
 | Image/file | Host `x-zylos.image` / `x-zylos.file`, schemaVersion 1: closed `{attachmentId,nameSnapshot}`. ID uses `[A-Za-z0-9_-]{1,128}`; filename is nonempty, at most 160 Unicode code points. No path, URL, bytes, MIME or size. |
 | Form | `form_intent`: `{fields,action,title?,purpose?,submitLabel?,state?}`; 1–12 fields. Field key `[a-z][a-z0-9_]{0,31}`, label, type and optional required/options/min/max/maxLength/unit/placeholder/help/defaultValue. Types text, multiline_text, number, integer, date, datetime, boolean, single_select, multi_select. Select fields need declared options; submitted values must meet saved fields, types, bounds and membership, with no unknown keys. |
 
-Metric and diff are validation-only catalog entries until their renderers ship. The implemented component list controls renderer availability and agent instructions. Historical reads skip the metric direction and aggregate diff row checks.
+Dashboard renders `metric@1` and `diff@1`; a diff block is read only and carries no action. Historical reads skip the metric direction and aggregate diff row checks.
 
 Block data also retains upstream depth ≤6 (data root =1) and per-block 5,000 JSON-node limits.
 

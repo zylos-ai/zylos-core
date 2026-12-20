@@ -179,6 +179,26 @@ For an ordered flow of two to eight steps, use `diagram@1`; run
 `components.js describe diagram@1` for its fields and supported icons and
 `components.js example diagram@1` for a complete message.
 
+#### Metrics and diffs
+
+For one headline number, use `metric@1`: the current value, optionally the
+earlier value in `previous` (same unit) and the change in `delta`. The arrow
+direction must match the sign of `delta.value` (`up` positive, `down` negative,
+`flat` zero), or the send is rejected. Arrows and numbers stay neutral; color
+appears only when you set `assessment`, so say explicitly whether a change is
+good or bad.
+
+To show a code or text change, use `diff@1` with one file per block (send three
+blocks for three files). Each block holds at most 50 hunks and 500 rows in
+total, and each row at most 2,000 characters with no line breaks. Rows are
+`context`, `add`, `delete` or `replace` (old and new on one row); align them
+yourself. Cut anything beyond the limit and put the count in `omittedRows`. The
+block is read only and has no actions: to ask the user to approve a change,
+send a separate `confirmation` that names the version and summarizes the
+change. Run `components.js describe metric@1` or `components.js describe diff@1`
+for the fields, and `components.js example metric@1` or
+`components.js example diff@1` for a complete message.
+
 #### Arranging blocks with `metadata.view`
 
 A message may add `metadata.view` to arrange its own blocks, for example two

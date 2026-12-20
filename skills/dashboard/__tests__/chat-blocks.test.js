@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { createDocument, allNodes } from './fixtures/workbench-dom.js';
+import { createDocument, allNodes } from './helpers/conversation-dom.js';
 import { CONTENT_PREFIX, makeQuestionSummary } from '../../comm-bridge/scripts/c4-content-schema.js';
 
 // Resolve the browser alias to the same shared source; never evaluate source text.
@@ -64,3 +64,43 @@ test('citations remain plain references even for executable URI schemes and HTML
 
 // Actual browser module, resolver alias and DOM fallback. Run for attachment
 // schema/registration changes; in-memory DOM only, no HTTP or runtime resources.
+
+const byClass = (root, cls) => allNodes(root).filter(node => node.classList.contains(cls));
+const metricText = root => ({
+  value: byClass(root, 'chat-metric-value')[0].textContent,
+  unit: byClass(root, 'chat-metric-unit').map(node => node.textContent),
+  previous: byClass(root, 'chat-metric-previous-value')[0].textContent,
+});
+
+test('metric current and previous values follow one unit and format rule', () => {
+  const base = { label: 'P95', unit: 'ms' };
+  assert.deepEqual(metricText(render(envelope([block('metric', { ...base, value: 240, format: { style: 'integer' }, previous: { value: 320 } })]))),
+    { value: '240', unit: ['ms'], previous: '320 ms' });
+  assert.deepEqual(metricText(render(envelope([block('metric', { ...base, value: '240', previous: { value: '320' } })]))),
+    { value: '240', unit: ['ms'], previous: '320 ms' });
+  // A formatted duration carries its own units on both sides.
+  const duration = metricText(render(envelope([block('metric', { ...base, value: 240, format: { style: 'duration' }, previous: { value: 300 } })])));
+  assert.deepEqual(duration.unit, []);
+  assert.equal(duration.previous.includes('ms'), false);
+  assert.notEqual(duration.previous, '300');
+  assert.deepEqual(metricText(render(envelope([block('metric', { ...base, value: null, previous: { value: null } })]))),
+    { value: '\u2014', unit: [], previous: '\u2014' });
+});
+
+test('a diff layout choice is remembered per instance, conversation and message only', () => {
+  const diff = envelope([block('diff', { path: 'a.js', hunks: [{ oldStart: 1, newStart: 1, rows: [{ op: 'replace', old: 'a', new: 'b' }] }] })]);
+  const scope = { authRoot: '/dash', instance: '/dash', conversationId: 'c1', messageId: 42 };
+  const layout = root => byClass(root, 'chat-diff')[0].dataset.layout;
+  const pick = (root, value) => byClass(root, 'chat-diff-layout')[0].children.find(button => button.dataset.layout === value).dispatch('click');
+  const first = render(diff, { stateScope: scope });
+  assert.equal(layout(first), 'split');
+  pick(first, 'inline');
+  assert.equal(layout(first), 'inline');
+  assert.equal(layout(render(diff, { stateScope: { ...scope } })), 'inline');
+  // Row IDs are local to one instance's database: the same IDs elsewhere start fresh.
+  assert.equal(layout(render(diff, { stateScope: { ...scope, instance: '/dash/fleet/other' } })), 'split');
+  assert.equal(layout(render(diff, { stateScope: { ...scope, conversationId: 'c2' } })), 'split');
+  const unscoped = render(diff);
+  pick(unscoped, 'inline');
+  assert.equal(layout(render(diff)), 'split');
+});
