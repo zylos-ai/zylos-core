@@ -368,11 +368,11 @@ function seriesLegend(document, series, toggle, showAll) {
   });
   return {
     node: list,
-    update(hidden, resetLabel) {
+    update(hidden, canHide, resetLabel) {
       buttons.forEach((button, index) => {
         const visible = !hidden.has(series[index].key);
         button.setAttribute('aria-pressed', String(visible));
-        button.disabled = visible && series.length - hidden.size === 1;
+        button.disabled = visible && !canHide;
       });
       reset.textContent = resetLabel;
       reset.parentElement.hidden = !hidden.size;
@@ -449,15 +449,19 @@ export function conversationChartResource({ document, block, fallback, t = key =
   const staticEntries = [...fallback.querySelectorAll('.chat-chart-series, .chat-chart-baseline')];
   const filterable = block.type === 'time_series' && block.data.series.length > 1;
   const seriesKeys = filterable ? block.data.series.map(series => series.key) : [];
+  const seriesKeyCount = new Set(seriesKeys).size;
   let hidden, filters;
   let chart, appearance, details, detailsSummary, legend, destroyed = false;
+  function canHideSeries() {
+    return seriesKeyCount - hidden.size > 1;
+  }
   function applySeriesVisibility() {
     seriesKeys.forEach((key, index) => chart.setDatasetVisibility(index, !hidden.has(key)));
   }
   function saveSeriesVisibility() {
     applySeriesVisibility();
     chart.update('none');
-    filters.update(hidden, t('chat.chart.showAll'));
+    filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
     seriesStore.save(seriesScope, hidden);
   }
   function updateData(palette) {
@@ -496,7 +500,7 @@ export function conversationChartResource({ document, block, fallback, t = key =
             updateData(palette);
             appearance = signature;
           }
-          filters?.update(hidden, t('chat.chart.showAll'));
+          if (filters) filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
           if (detailsSummary) detailsSummary.textContent = t('chat.chart.data');
           chart.resize();
           return;
@@ -513,14 +517,14 @@ export function conversationChartResource({ document, block, fallback, t = key =
           hidden ??= seriesStore.load(seriesScope, seriesKeys);
           filters = seriesLegend(document, block.data.series, key => {
             if (hidden.has(key)) hidden.delete(key);
-            else if (seriesKeys.length - hidden.size > 1) hidden.add(key);
+            else if (canHideSeries()) hidden.add(key);
             else return;
             saveSeriesVisibility();
           }, () => {
             hidden.clear();
             saveSeriesVisibility();
           });
-          filters.update(hidden, t('chat.chart.showAll'));
+          filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
           fallback.insertBefore(filters.node, plot.nextSibling);
           if (hidden.size) {
             applySeriesVisibility();
