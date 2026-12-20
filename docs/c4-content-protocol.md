@@ -286,6 +286,27 @@ When the Dashboard hook finds tagged content that `parseC4Content(content,{submi
 
 Core maps a successful abort to `HOOK_ABORTED` and a missing or stale approval to `HOOK_APPROVAL_REQUIRED`. Invalid declarations and output produce `HOOK_INVALID_OUTPUT`. Spawn, nonzero exit, and signal failures produce `HOOK_EXEC_FAILED` regardless of stdout. `HOOK_TIMEOUT` takes priority. A successful continue or rewrite permits delivery with the original or replacement body. For a normal abort, stderr includes `HOOK_ABORTED <normalized message>` and the machine response includes the reason and message.
 
+## Channels without envelope support
+
+After BeforeSend, Core reads [the channel's content capability](component-hooks.md#structured-content-capability)
+for a message beginning with `[C4-JSON]` and a newline.
+
+- `envelope` delivers the original envelope.
+- `markdown` joins the Markdown blocks' text and the other blocks' fallback
+  text in order, separated by blank lines. It uses the whole envelope's
+  `fallbackText` for questions, answers, controls, and empty projections.
+- An omitted declaration delivers the whole envelope's `fallbackText`.
+
+For projection, Core validates the envelope with the submission parser.
+An invalid envelope with a usable whole-message fallback delivers that
+fallback. Otherwise Core returns `STRUCTURED_CONTENT_INVALID` before
+recording the message or starting the sender. A valid projection retains the
+recognized status suffix. Core delivers the projection through the caller's
+ordinary text path, including its existing attachment checks. The component
+parses the result the same way as other text it receives. The C4 audit row
+keeps the original envelope as accepted by BeforeSend. The `c4-send.js` CLI
+prints a hint on stderr after a successful projected send.
+
 ## Post-storage stdin delivery
 
 ```json

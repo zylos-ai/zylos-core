@@ -12,6 +12,8 @@ import { assertOutboundSession, isNativeSingle, originReplyAllowed, readConfigur
 import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.js';
 import { composeSessionGroup } from './c4-session-group.js';
 import { prepareOutboundMedia } from './c4-outbound-media.js';
+import { CONTENT_PREFIX } from './c4-content-schema.js';
+import { convertForChannel } from './c4-content-projection.js';
 
 /** Dashboard has its own registered attachment envelope; plain MEDIA text stays text there. */
 export function parsesOutboundMedia(channel) {
@@ -23,6 +25,7 @@ const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).
 
 const { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
+const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
 
 const upgradeBlocked = () => sendError(UPGRADE_IN_PROGRESS, 'Component upgrade in progress. Message not sent (UPGRADE_IN_PROGRESS)');
 
@@ -144,22 +147,32 @@ export async function openExternalSend(request, { api, skillsDir, env = process.
 /**
  * `stageMedia` is set only by the host `c4-send.js` entry: it checks a
  * first-line `[MEDIA:]` attachment and copies it into a sandboxed target's
- * data directory. Other callers, including the sandbox gateway, pass content
- * through unchanged.
+ * data directory. All callers apply the channel's structured content capability.
  */
 export async function sendExternal(request, message, { api, skillsDir, env = process.env,
-  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false, mediaTmpRoot } = {}) {
+  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false,
+  mediaTmpRoot, onConverted } = {}) {
   const target = await openExternalSend(request, { api, skillsDir, env, readSessionMode, runHook });
   const { root, channel, checkAdmission } = target;
   message = await target.applyHook(message);
   let delivered = message;
+  let convertedTier;
+  if (message.startsWith(CONTENT_PREFIX)) {
+    const { content: tier } = readChannelCapabilities(channel, skillsDir);
+    if (tier !== 'envelope') {
+      delivered = convertForChannel(message, tier ?? 'text');
+      convertedTier = tier;
+    }
+  }
   if (stageMedia && parsesOutboundMedia(channel)) {
-    delivered = await prepareOutboundMedia(message, {
+    delivered = await prepareOutboundMedia(delivered, {
       root, component: channel, stage: componentSandboxSelected(root, channel), tmpRoot: mediaTmpRoot,
     });
     checkAdmission();
   }
-  return deliverExternal(target, message, delivered, { api, env, spawnSender });
+  const record = await deliverExternal(target, message, delivered, { api, env, spawnSender });
+  if (convertedTier !== undefined) onConverted?.(channel, convertedTier);
+  return record;
 }
 
 /**

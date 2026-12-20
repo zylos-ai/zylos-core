@@ -64,7 +64,7 @@ export function readHookMetadata(component, skillsDir, metadata = readFrontmatte
 export function readChannelCapabilities(component, skillsDir) {
   const metadata = readFrontmatter(component, skillsDir);
   const capabilityInvalid = message => { throw hookError('CHANNEL_CAPABILITY_INVALID', message); };
-  if (!metadata || !Object.hasOwn(metadata, 'c4_capabilities')) return { attachments: false };
+  if (!metadata || !Object.hasOwn(metadata, 'c4_capabilities')) return { attachments: false, content: null };
   const capabilities = metadata.c4_capabilities;
   if (!mapping(capabilities)) capabilityInvalid('c4_capabilities must be a mapping');
   if (Object.hasOwn(capabilities, 'attachments') && typeof capabilities.attachments !== 'boolean') {
@@ -74,7 +74,11 @@ export function readChannelCapabilities(component, skillsDir) {
   if (attachments && readHookMetadata(component, skillsDir, metadata)?.delivery !== 'stdin') {
     capabilityInvalid('c4_capabilities.attachments needs c4.delivery: stdin');
   }
-  return { attachments };
+  const content = Object.hasOwn(capabilities, 'content') ? capabilities.content : null;
+  if (Object.hasOwn(capabilities, 'content') && content !== 'envelope' && content !== 'markdown') {
+    capabilityInvalid('c4_capabilities.content must be envelope or markdown');
+  }
+  return { attachments, content };
 }
 
 export function readComponentHook(component, event, skillsDir, metadata = readHookMetadata(component, skillsDir)) {

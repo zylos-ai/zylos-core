@@ -8,6 +8,7 @@ c4:
 
 c4_capabilities:
   attachments: true
+  content: envelope
 
 lifecycle:
   npm: true

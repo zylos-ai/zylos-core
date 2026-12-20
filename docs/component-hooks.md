@@ -171,6 +171,16 @@ and nothing is sent or recorded. Component documentation should
 tell agents to send files as comm-bridge describes and not show `--attach`
 itself, because an older Core would send the flag as text.
 
+## Structured content capability
+
+Set `c4_capabilities.content` to `envelope` to receive the original C4 envelope,
+or `markdown` to receive its Markdown projection. Omit the key to receive the
+envelope's plain-text fallback. Core checks the declaration for messages that
+start with the exact C4 marker and newline after BeforeSend. An unsupported
+value fails with `CHANNEL_CAPABILITY_INVALID` before recording or delivery.
+See [channel projection](c4-content-protocol.md#channels-without-envelope-support)
+for the delivery rules.
+
 ## Owner approval
 
 With sandboxing enabled, review the declaration and source, then pass the

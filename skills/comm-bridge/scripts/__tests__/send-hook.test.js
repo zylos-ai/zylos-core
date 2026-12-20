@@ -10,6 +10,7 @@ import { createStore } from '../c4-v2-store.js';
 import { guardDatabase } from '../sqlite-schema.js';
 import * as schema from '../c4-schema.js';
 import { sendExternal } from '../c4-send-external.js';
+import { CONTENT_PREFIX } from '../c4-content-schema.js';
 import { readComponentHook } from '../../../../cli/lib/component-hook-declarations.js';
 import { approveComponentHook, describeComponentHook } from '../../../../cli/lib/component-hook-approvals.js';
 import { UPGRADE_BLOCKED_EXIT } from '../../../../cli/lib/sandbox/admission.js';
@@ -72,10 +73,31 @@ function setup(t, { installed = false } = {}) {
   return { root, x, y, db, api, calls, env, skillsDir, markers, cli,
     options: { api, skillsDir, env },
     manifest: source => fs.writeFileSync(path.join(x, 'SKILL.md'), source),
-    invoke: (channel = 'x', args = []) => spawnSync(process.execPath, [cli, channel, 'private-endpoint', '--stdin', ...args], {
-      cwd: root, env, input: `${message}\n`, encoding: 'utf8', timeout: 3000, maxBuffer: 65536
+    invoke: (channel = 'x', args = [], content = message) => spawnSync(process.execPath, [cli, channel, 'private-endpoint', '--stdin', ...args], {
+      cwd: root, env, input: `${content}\n`, encoding: 'utf8', timeout: 3000, maxBuffer: 65536
     }) };
 }
+
+function structuredMessage(fallbackText) {
+  return CONTENT_PREFIX + JSON.stringify({
+    version: 1, kind: 'message', messageId: 'report', fallbackText,
+    blocks: [{ id: 'intro', type: 'markdown', schemaVersion: 1, data: { text: '# Report' } }],
+  });
+}
+
+// Installed CLI, fake sender, and fixture database. Run these cases for
+// changes to the CLI's projection hint.
+test('CLI sends the whole fallback by default and keeps the envelope in its audit row', t => {
+  const f = setup(t, { installed: true });
+  const fallback = 'Report summary';
+  const envelope = structuredMessage(fallback);
+  const result = f.invoke('x', [], envelope);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /\[C4\] Hint:.*\[C4-JSON\].*plain text/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.markers.x)), ['private-endpoint', fallback]);
+  assert.equal(f.db.prepare('SELECT content FROM conversations').pluck().get(), envelope);
+});
 
 function noSendSideEffects(f) {
   for (const table of tables) assert.equal(f.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
