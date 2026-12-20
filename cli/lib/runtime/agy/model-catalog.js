@@ -25,21 +25,6 @@ export const releaseRows = Object.freeze([
   'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
 ]);
 
-// Gemini display names reported by Antigravity CLI 1.5.x.
-export const legacyRows = Object.freeze([
-  'gemini-4-neon-high\tGemini 4 Neon (High)',
-  'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
-  'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
-  'gemini-4-neon-low\tGemini 4 Neon (Low)',
-  'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
-  'gemini-4-carbon-high\tGemini 4 Carbon (High)',
-  'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
-  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
-  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
-  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
-  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
-]);
-
 export const efforts = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const customModel = 'orchestrator-custom';
 const suffix = new RegExp(`^(.+)-(${efforts.join('|')})$`);

@@ -6,7 +6,7 @@ import { readConfigStrict, configUnreadable } from '../../config-store.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { launchEnvironment, runtimeExecutable } from '../session-command.js';
 import { providerSettings } from './hooks.js';
-import { baseModelLabel, catalogError, customModel, efforts, legacyRows, modelRows, parseModels, releaseRows, splitModel } from './model-catalog.js';
+import { baseModelLabel, catalogError, customModel, efforts, modelRows, parseModels, releaseRows, splitModel } from './model-catalog.js';
 
 export { customModel, efforts, modelRows, parseModels, splitModel };
 
@@ -21,7 +21,7 @@ const configFile = root => path.join(root, '.zylos/config.json');
 
 const normalizeLabel = label => label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
 const observedIds = new Map();
-for (const { id, label } of modelRows([...releaseRows, ...legacyRows].join('\n'))) {
+for (const { id, label } of modelRows(releaseRows.join('\n'))) {
   observedIds.set(normalizeLabel(label), id);
   const { model, effort } = splitModel(id);
   if (effort) observedIds.set(normalizeLabel(baseModelLabel(label, effort)), model);

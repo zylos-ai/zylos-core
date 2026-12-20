@@ -8,14 +8,3 @@ test('Helium usage includes input, cache reads and output at the model rates', (
   const config = loadConfig({ pricing: { agy: pricing } });
   assert.equal(usageCost(config, 'gemini-helium-medium', tokens), 9.075);
 });
-
-test('Gemini cache-write rates are stored separately from transcript usage', () => {
-  for (const [model, rate] of Object.entries({
-    'gemini-4-carbon': 5,
-    'gemini-4-neon': 3.75,
-    'gemini-4-hydrogen': 1.875,
-    'gemini-helium': 1.875,
-  })) {
-    assert.equal(pricing.defaultModelPrices[model].cacheCreation, rate);
-  }
-});

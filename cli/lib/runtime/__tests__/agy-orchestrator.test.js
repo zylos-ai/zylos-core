@@ -45,11 +45,20 @@ test('session launches map role variants to native labels in one settings argume
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-orchestrator-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, '.zylos'));
-  const launch = config => buildArgs(config, { root, env: { AGY_BIN: path.join(root, 'missing-agy'), GEMINI_API_KEY: 'fixture' } });
+  const agyBin = path.join(root, 'agy');
+  const legacyPlanner = 'Gemini 4 Carbon (Medium)';
+  const legacyExecutor = 'Gemini 4 Neon (XHigh)';
+  fs.writeFileSync(agyBin, [
+    '#!/bin/sh',
+    'test "$3" = models || exit 1',
+    `printf '%s\\n' '${planner}\t${legacyPlanner}' '${executor}\t${legacyExecutor}'`,
+    '',
+  ].join('\n'), { mode: 0o700 });
+  const launch = config => buildArgs(config, { root, env: { AGY_BIN: agyBin, GEMINI_API_KEY: 'fixture' } });
   const roleSettings = [
-    [planner, executor, { planner: 'Gemini Carbon (Medium)', executor: 'Gemini Neon (XHigh)' }],
-    [planner, '', { planner: 'Gemini Carbon (Medium)' }],
-    ['', executor, { executor: 'Gemini Neon (XHigh)' }],
+    [planner, executor, { planner: legacyPlanner, executor: legacyExecutor }],
+    [planner, '', { planner: legacyPlanner }],
+    ['', executor, { executor: legacyExecutor }],
     ['', '', {}],
   ];
   for (const [planningId, executionId, orchestrator] of roleSettings) {
