@@ -3,7 +3,6 @@ import { sendJson, readJsonBody } from './http.js';
 import { readUploadLimit } from '../../scripts/attachment-utils.js';
 import { loadCoreModule } from './core-modules.js';
 
-const { providerEntries, readProviderInfo } = await loadCoreModule('provider-info.js');
 const PCM = 'audio/pcm;rate=16000';
 const ERRORS = {
   provider_not_configured: [503, false], provider_unreachable: [502, true],
@@ -45,7 +44,7 @@ function unsupported(info, fields) {
 }
 
 async function providerInfo(entry) {
-  try { return await readProviderInfo(entry); }
+  try { return await (await loadCoreModule('provider-info.js')).readProviderInfo(entry); }
   catch { throw new SpeechError('provider_unreachable'); }
 }
 
@@ -221,7 +220,7 @@ export async function handleSpeechRoutes(req, res, url, { auth, root }) {
     return true;
   }
   try {
-    const entries = providerEntries(root);
+    const entries = (await loadCoreModule('provider-info.js')).providerEntries(root);
     if (discovery) sendJson(res, 200, await discover(entries, scope));
     else if (stt) await transcribe(req, res, url, entries, root);
     else await synthesize(req, res, entries);

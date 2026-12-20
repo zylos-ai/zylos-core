@@ -476,7 +476,7 @@ test('presets ask once, leave the draft alone on cancel and omit highly sensitiv
   const read = ['instance.read', 'instance.accounts', 'groups.counts', 'groups.read', 'usage.read',
     'memory.list', 'schedules.read', 'fleet.read'];
   const extra = ['instance.ops', 'instance.settings', 'instance.settings.request', 'groups.control', 'groups.settings',
-    'memory.read', 'conversations.read', 'terminal.read'];
+    'memory.read', 'conversations.read', 'terminal.read', 'stt.use', 'tts.use'];
   for (const id of ['readOnly', 'all']) {
     const f = await editable();
     assert.equal(f.apiRow('terminal.control'), undefined);
