@@ -21,6 +21,10 @@ export function load(scripts, url, context, nextLoad) {
       const { chain, warnings } = realChain({ zylosDir });
       return { warnings, chain: chain.map(shard => ({ ...shard, async emit(payload, { signal }) {
         appendFileSync(process.env.FIXTURE_CALLS, shard.name + '\\n');
+        if (shard.name === payload.blockShard) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, payload.blockMs);
+        }
+        if (shard.name === payload.delayShard) await sleep(payload.delayMs, null, { signal });
         if (shard.name === 'identity' && payload.identityDelay) await sleep(payload.identityDelay);
         if (shard.name === 'identity' && payload.lingeringEmitter) {
           setTimeout(() => {}, 45_000);

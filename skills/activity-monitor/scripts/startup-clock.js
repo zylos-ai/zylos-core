@@ -1,14 +1,9 @@
 /**
  * Session-start clock: every startup deadline derived from the chain length.
  *
- * SessionStart runs one hook process per shard (see shard-sequencer.js). A
- * content shard at 0-based position k has a result cutoff of
- * ladderDeadlineMs(k) plus SHARD_EMIT_BUDGET_MS; the
- * readiness-publishing start-prompt shard waits for the whole chain and then
- * runs its own step. Each process's backstop, the runtime hook timeouts and the
- * router's READY window are all computed here from that one ladder, so adding
- * shards moves every deadline together instead of needing fixed numbers to be
- * retuned.
+ * Generated content shards share a result deadline and stagger their bounded
+ * predecessor waits. Legacy commands use the original ladder. Hook timeouts
+ * and the router's READY window use the same clock as the hook processes.
  *
  * Kept free of runtime and registry imports so CLI modules (hook sync, Codex
  * hook install) and the router can import it.
@@ -19,6 +14,9 @@ import { ladderDeadlineMs, tLinkMs } from './shard-sequencer.js';
 export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
 // Maximum time assigned to a content emitter.
 export const SHARD_EMIT_BUDGET_MS = 5_500;
+export const SHARD_PAYLOAD_TIMEOUT_MS = 3_000;
+const SHARD_HANDOFF_RESERVE_MS = 250;
+const SHARD_GATE_STEP_MS = 100;
 // The start-prompt shard's own step after the chain tail (enqueue + READY).
 export const STARTUP_PROMPT_BUDGET_MS = 3_000;
 // Headroom above a shard's legitimate wait + work: process exit, diagnostics.
@@ -31,8 +29,8 @@ export const EXIT_CRITICAL_GRACE_MS = 2_000;
 // kills the hook.
 export const HOOK_TIMEOUT_MARGIN_MS = 1_000;
 
-/** Backstop for the content shard at 0-based chain position `chainIndex`. */
-export function contentShardBackstopMs(chainIndex, {
+/** Original ladder for legacy commands without a generated slot. */
+export function legacyContentShardBackstopMs(chainIndex, {
   linkMs = tLinkMs(),
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
@@ -40,25 +38,52 @@ export function contentShardBackstopMs(chainIndex, {
   return Math.max(DEFAULT_TOTAL_BUDGET_MS, ladderDeadlineMs(chainIndex, linkMs) + emitBudgetMs + marginMs);
 }
 
-/**
- * Backstop for the readiness-publishing (start-prompt) shard: the chain-tail
- * ladder wait, plus its step budget, plus the margin. Never below the floor.
- */
+/** Deadlines measured from the start of each generated content hook. */
+export function contentShardDeadlinesMs(chainLength, index, {
+  linkMs = tLinkMs(),
+  emitBudgetMs = SHARD_EMIT_BUDGET_MS,
+} = {}) {
+  const computeMs = ladderDeadlineMs(chainLength - 1, linkMs) + emitBudgetMs;
+  const resultMs = computeMs + chainLength * SHARD_HANDOFF_RESERVE_MS;
+  return {
+    resultMs,
+    computeMs,
+    gateMs: resultMs + index * SHARD_GATE_STEP_MS,
+  };
+}
+
+export function contentShardBackstopMs(chainLength, index, {
+  marginMs = SHARD_BACKSTOP_MARGIN_MS,
+  ...options
+} = {}) {
+  const { gateMs } = contentShardDeadlinesMs(chainLength, index, options);
+  return Math.max(DEFAULT_TOTAL_BUDGET_MS, gateMs + marginMs);
+}
+
+export function startPromptWaitMs(chainLength, options) {
+  if (chainLength === 0) return 0;
+  const { gateMs } = contentShardDeadlinesMs(chainLength, chainLength - 1, options);
+  return gateMs + SHARD_HANDOFF_RESERVE_MS;
+}
+
+/** Backstop for the chain-tail wait and the READY publication step. */
 export function startPromptBackstopMs(chainLength, {
   linkMs = tLinkMs(),
   budgets = { startupPrompt: STARTUP_PROMPT_BUDGET_MS },
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
+  legacy = false,
 } = {}) {
-  return Math.max(DEFAULT_TOTAL_BUDGET_MS, ladderDeadlineMs(chainLength, linkMs) + budgets.startupPrompt + marginMs);
+  const waitMs = legacy ? ladderDeadlineMs(chainLength, linkMs) : startPromptWaitMs(chainLength, { linkMs });
+  return Math.max(DEFAULT_TOTAL_BUDGET_MS, waitMs + budgets.startupPrompt + marginMs);
 }
 
 /**
  * Backstop for any `--shard` process, by its role in the chain: a content
- * shard by its position, start-prompt by the chain length, anything else
+ * shard by its position and chain length, start-prompt by the chain length, anything else
  * (foreground, unknown) the floor.
  */
 export function shardBackstopMs({ kind, chainIndex, chainLength, startPrompt = false }, options = {}) {
-  if (kind === 'content' && Number.isInteger(chainIndex)) return contentShardBackstopMs(chainIndex, options);
+  if (kind === 'content') return contentShardBackstopMs(chainLength, chainIndex, options);
   if (startPrompt) return startPromptBackstopMs(chainLength, options);
   return DEFAULT_TOTAL_BUDGET_MS;
 }

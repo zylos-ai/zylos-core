@@ -80,9 +80,8 @@ export async function consumeShardResult({ directory, source, name, cutoff }) {
       await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
     }
   } finally {
-    if (fs.existsSync(request) && fs.readFileSync(request, 'utf8') === registration) {
-      unlinkIfPresent(request);
-    }
+    // The successor still needs this PID after the result has been read.
+    // The session-directory sweep removes expired registrations.
     unlinkIfPresent(result);
   }
 }

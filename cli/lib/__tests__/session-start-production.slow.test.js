@@ -11,8 +11,8 @@ import { desiredSessionStartHooks } from '../sync-runtime-hooks.js';
 import { coreSessionStartHooks } from '../runtime/codex/hooks.js';
 import { buildChain, withinBudget } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { shardSpillPath } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
-import { flagPath, flagRoot, sessionFlagDir } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
-import { readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
+import { flagPath, flagRoot, sessionFlagDir, sweepStaleFlags } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
+import { contentShardDeadlinesMs, readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const preload = new URL('./fixtures/session-start-hook-preload.mjs', import.meta.url).href;
@@ -50,6 +50,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
 
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
+    lateShard, lateMs = 0, producerInputDelayMs = 0, killProducer = false,
     payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
@@ -63,35 +64,47 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
     };
     const start = Date.now();
     const closeOrder = [];
+    const requestPath = name => path.join(sessionFlagDir(sessionId, { tmpdir: root }), 'results', `${source}-${name}.request`);
     const launch = ([name, command]) => new Promise((resolve, reject) => {
-      const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 21_000 });
+      const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 27_000 });
       let stdout = '';
       let stderr = '';
       child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
       child.on('error', reject);
+      const kill = killProducer && name === 'component-hooks';
+      const killTimer = kill ? setTimeout(() => child.kill('SIGKILL'), 250) : null;
       child.on('close', (code, signal) => {
-        if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
+        clearTimeout(killTimer);
+        if (kill && signal === 'SIGKILL') resolve({ name, stdout, elapsedMs: Date.now() - start });
+        else if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
         else {
           closeOrder.push(name);
           resolve({ name, stdout, elapsedMs: Date.now() - start });
         }
       });
       child.stdin.on('error', reject);
-      child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload }));
+      const sendPayload = () => {
+        if (!child.stdin.destroyed) child.stdin.end(JSON.stringify({
+          hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload,
+        }));
+      };
+      if (name === 'component-hooks' && producerInputDelayMs) setTimeout(sendPayload, producerInputDelayMs);
+      else sendPayload();
     });
     const results = await Promise.all([...hooks]
       .filter(([name]) => !skipped.includes(name) && (!noProducer || name !== 'component-hooks'))
       .map(async entry => {
         if (waitForRegistration && entry[0] === 'component-hooks') {
-          const request = path.join(sessionFlagDir(sessionId, { tmpdir: root }), 'results', `${source}-identity.request`);
+          const request = requestPath('identity');
           while (!fs.existsSync(request) && Date.now() - start < 2500) await sleep(10);
           assert.ok(fs.existsSync(request), 'consumer registered before the producer was launched');
         }
+        if (entry[0] === lateShard) await sleep(lateMs);
         return launch(entry);
       }));
     return {
-      start, closeOrder, results: Object.fromEntries(results.map(result => [result.name, result])),
+      start, closeOrder, requestPath, results: Object.fromEntries(results.map(result => [result.name, result])),
       calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
       ready: source === 'compact' ? null : JSON.parse(fs.readFileSync(ready, 'utf8')),
       spill: shardSpillPath(sessionId, 'fixture-0', { tmpdir: root }),
@@ -105,20 +118,21 @@ for (const [runtime, getHooks] of [
   ['Codex', coreSessionStartHooks],
 ]) {
   describe(`${runtime} generated SessionStart hooks`, () => {
-    it('bounds serial slot work and publishes READY within the existing window', { timeout: 25_000 }, async t => {
-      const { chain, run } = fixture(t, getHooks);
+    it('limits a slow emitter and publishes READY after the batch within the derived window', { timeout: 25_000 }, async t => {
+      const { chain, root, run } = fixture(t, getHooks);
       const { start, results, calls, ready } = await run({ slow: true });
       for (const [index, name] of ['identity', 'custom', 'references'].entries()) {
         assert.match(results[name].stdout, new RegExp(`\\[${index + 1}/12\\] ${name}`));
-        assert.match(results[name].stdout, new RegExp(`${name.toUpperCase()} UNAVAILABLE`));
-        assert.ok(results[name].elapsedMs < 5_500 + index * 1000 + 2000, JSON.stringify(results[name]));
+        if (name === 'identity') assert.match(results[name].stdout, /IDENTITY UNAVAILABLE/);
+        else assert.match(results[name].stdout, new RegExp(`body for ${name}`));
       }
       assert.match(results['c4-conversations'].stdout, /body for c4-conversations/);
       assert.deepEqual(calls, chain.map(({ name }) => name));
       assert.equal(ready.sessionId, 'fixture-session');
       assert.equal(ready.runId, 'test-run');
-      assert.equal(readyWindowMs(chain.length), 19_000);
-      assert.ok(ready.ts >= start && ready.ts - start < 17_000);
+      assert.ok(ready.ts >= start && ready.ts - start < readyWindowMs(chain.length));
+      const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+      assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
     });
 
     it('keeps configured slots and spill bytes and never uses an old result or a local emitter', { timeout: 25_000 }, async t => {
@@ -181,7 +195,7 @@ describe('SessionStart producer fallback and cleanup', () => {
     assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
   });
 
-  it('exits the tail before READY when a late consumer never registers', { timeout: 21_000 }, async t => {
+  it('exits the tail before READY when a late consumer never registers', { timeout: 27_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks);
     const { ready, results } = await run({ skipped: ['fixture-5'] });
     assert.match(results['component-hooks'].stdout, /body for component-hooks/);
@@ -197,7 +211,7 @@ describe('SessionStart producer fallback and cleanup', () => {
     assert.ok(closeOrder.indexOf('identity') < closeOrder.indexOf('custom'), 'identity exited ahead of custom');
   });
 
-  it('exits the tail and publishes its flag even if a timed-out emitter leaves a timer', { timeout: 21_000 }, async t => {
+  it('exits the tail and publishes its flag even if a timed-out emitter leaves a timer', { timeout: 27_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks);
     const { ready, results } = await run({ payload: { lingeringEmitter: true } });
     assert.match(results.identity.stdout, /IDENTITY UNAVAILABLE/);
@@ -211,7 +225,8 @@ describe('SessionStart producer fallback and cleanup', () => {
 describe('SessionStart slot ordering under slow hook loading', () => {
   it('retains all ten slots in order after six seconds of hook loading', { timeout: 20_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    const { results, ready, start } = await run({ loadMs: 6000 });
+    const { closeOrder, results, ready, start } = await run({ loadMs: 6000 });
+    assertContentOrder(chain, closeOrder);
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
     assert.match(results['component-hooks'].stdout, /\[10\/10\] component-hooks ===\nbody for component-hooks/);
@@ -219,7 +234,7 @@ describe('SessionStart slot ordering under slow hook loading', () => {
       const header = results[name].stdout.split('\n', 1)[0];
       assert.equal(header, `=== ZYLOS STARTUP CONTEXT [${chainIndex + 1}/10] ${name} ===`);
     }
-    assert.ok(ready.ts - start < readyWindowMs(chain.length));
+    assert.ok(ready.ts - start < readyWindowMs(chain.length) + 6000);
   });
 
   it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: 12_000 }, async t => {
@@ -233,7 +248,7 @@ describe('SessionStart slot ordering under slow hook loading', () => {
 });
 
 
-describe('SessionStart publication after process exit', () => {
+describe('SessionStart output after predecessor process exit', () => {
   it('delivers the configured order when a predecessor lingers after its exit handlers begin', { timeout: 15_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const { results, closeOrder } = await run({
@@ -245,13 +260,89 @@ describe('SessionStart publication after process exit', () => {
       chain.map(({ name }) => name));
   });
 
-  it('allows a successor to finish within its slot when its predecessor stays alive', { timeout: 19_000 }, async t => {
-    const { run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+  it('stops waiting at the successor gate when its predecessor stays alive', { timeout: 19_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const linkMs = 100;
     const { results, closeOrder } = await run({
-      source: 'compact', slowExitAfterFlag: 'identity', slowExitMs: 9500,
+      source: 'compact', linkMs, slowExitAfterFlag: 'identity', slowExitMs: 9500,
     });
-    assert.match(results.custom.stdout, /CUSTOM UNAVAILABLE|body for custom/);
-    assert.ok(results.custom.elapsedMs < 8500, JSON.stringify(results.custom));
+    assert.match(results.custom.stdout, /body for custom/);
+    const { gateMs } = contentShardDeadlinesMs(chain.length, 1, { linkMs });
+    assert.ok(results.custom.elapsedMs >= gateMs - 25 && results.custom.elapsedMs < gateMs + 1500);
     assert.ok(closeOrder.indexOf('custom') < closeOrder.indexOf('identity'));
+    assert.deepEqual(closeOrder.filter(name => chain.slice(1).some(shard => shard.name === name)),
+      chain.slice(1).map(({ name }) => name));
+  });
+});
+
+function assertContentOrder(chain, closeOrder) {
+  assert.deepEqual(closeOrder.filter(name => name !== 'fg' && name !== 'start-prompt'),
+    chain.map(({ name }) => name));
+}
+
+describe('SessionStart batch production', () => {
+  it('publishes every section after blocking work even when a consumer starts late', { timeout: 17_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({
+      source: 'compact', lateShard: 'identity', lateMs: 2000,
+      payload: { identityDelay: 900, blockShard: 'custom', blockMs: 4850 },
+    });
+    for (const { name } of chain) assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
+    assertContentOrder(chain, closeOrder);
+  });
+
+  it('hands off a completed result to a consumer that registers after the batch', { timeout: 12_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({ source: 'compact', lateShard: 'identity', lateMs: 1500 });
+    assert.match(results.identity.stdout, /body for identity/);
+    assertContentOrder(chain, closeOrder);
+  });
+
+  it('accepts a late producer payload and delivers every section in order', { timeout: 15_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({ source: 'compact', producerInputDelayMs: 1500 });
+    for (const { name } of chain) assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
+    assertContentOrder(chain, closeOrder);
+  });
+
+  it('keeps all earlier content and exits in order when the tail runs out of compute time', { timeout: 15_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const linkMs = 100;
+    const { computeMs } = contentShardDeadlinesMs(chain.length, chain.length - 1, { linkMs });
+    const firstDelay = Math.max(1000, computeMs - 2000);
+    const { results, closeOrder } = await run({
+      source: 'compact', linkMs,
+      payload: { identityDelay: firstDelay, delayShard: 'component-hooks', delayMs: 2600 },
+    });
+    for (const { name } of chain.slice(0, -1)) assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
+    assert.match(results['component-hooks'].stdout, /COMPONENT-HOOKS UNAVAILABLE/);
+    assert.ok(results.identity.elapsedMs >= computeMs - 50, 'identity waits for batch completion');
+    assertContentOrder(chain, closeOrder);
+  });
+
+  it('uses the shared result deadline when the producer is killed', { timeout: 15_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const linkMs = 100;
+    const { results } = await run({
+      source: 'compact', linkMs, killProducer: true, payload: { identityDelay: 2000 },
+    });
+    const { resultMs } = contentShardDeadlinesMs(chain.length, 0, { linkMs });
+    for (const { name } of chain.slice(0, -1)) {
+      assert.match(results[name].stdout, /UNAVAILABLE/);
+      assert.ok(results[name].elapsedMs >= resultMs - 25 && results[name].elapsedMs < resultMs + 2500);
+    }
+  });
+
+  it('keeps a consumed request until the session sweep', { timeout: 12_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks);
+    const { requestPath, results } = await run({ source: 'compact' });
+    assert.match(results.identity.stdout, /body for identity/);
+    const { pid, receipt } = JSON.parse(fs.readFileSync(requestPath('identity'), 'utf8'));
+    assert.ok(pid > 0);
+    assert.equal(fs.existsSync(path.join(path.dirname(requestPath('identity')), `${receipt}.json`)), false);
+    const old = new Date(Date.now() - 7 * 60 * 60 * 1000);
+    fs.utimesSync(sessionFlagDir(sessionId, { tmpdir: root }), old, old);
+    assert.equal(sweepStaleFlags({ tmpdir: root }), 1);
+    assert.equal(fs.existsSync(requestPath('identity')), false);
   });
 });

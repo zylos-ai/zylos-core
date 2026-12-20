@@ -76,25 +76,30 @@ always occupies position 5, with an empty body unless
 
 Claude runtime hooks can run in parallel and attach context in completion
 order. Codex attaches hook output in configuration order, with generated shard
-commands kept in chain order. On both runtimes the producer checks the
-previous consumer's process before publishing the next result. The tail
-writes the completion flag used by start-prompt.
+commands kept in chain order. On both runtimes the last content hook computes
+all results sequentially and publishes them as a batch to registered
+consumers. It also publishes to late consumers while waiting for its
+predecessor. Each content hook waits for the preceding hook process to exit
+before writing its own output, up to its gate deadline.
 
-For content shard **k** (1-based position), the result cutoff is
-`(k - 1) × T_LINK + 5.5 s` from the start of content handling after the hook
-reads its payload. The producer bounds its wait for a predecessor within
-the slot deadline. The final content hook produces the slots in sequence,
-giving each emitter
-the smaller of 5.5 seconds and the remaining time until its cutoff. An earlier
-slow emitter can leave less time for later slots. A consumer emits
-`UNAVAILABLE` if no result arrives before its cutoff. `T_LINK` defaults to
-1,000 ms and can be set with `ZYLOS_SHARD_T_LINK_MS`. Numeric `order` values
-and gaps do not add slots.
+With `N` content shards and a 0-based position `k`, the clock uses these
+deadlines from each hook's own start:
 
-The `start-prompt` step waits for the chain tail's completion flag, for at most
-`content shard count × T_LINK`, then runs the normal startup-prompt action even
-if the flag never appeared. Its wait is concurrent with the content hooks, not
-an extra wait after the emitters have finished. Compact triggers skip this
+| Deadline | Formula |
+|---|---|
+| Producer compute cutoff `C` | `(N − 1) × T_LINK + 5.5 s` |
+| Consumer result cutoff `E` | `C + N × 250 ms` |
+| Predecessor gate `G_k` | `E + k × 100 ms` |
+| Start-prompt tail flag wait `W` | `G_(N−1) + 250 ms` |
+
+Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
+A consumer emits `UNAVAILABLE` if its result misses the result cutoff.
+`T_LINK` defaults to 1,000 ms and can be set with `ZYLOS_SHARD_T_LINK_MS`.
+Numeric `order` values and gaps do not add slots.
+
+The tail records its completion flag on exit. The start-prompt hook waits
+for it up to `W` and then runs the normal startup-prompt action. Its wait
+runs concurrently with the content hooks. Compact triggers skip the
 startup-prompt step.
 
 The emitter budget starts when Core hands control to a shard. It includes host authorization, sandbox admission and its
@@ -110,18 +115,14 @@ shards moves them together:
 
 | Hook process | Backstop |
 |---|---|
-| Content shard at 0-based position `k` | `max(17 s, k × T_LINK + 5.5 s + 1 s)` |
-| `start-prompt` | `max(17 s, N × T_LINK + 3 s + 1 s)`, N = content shard count |
+| Content shard at 0-based position `k` | `max(17 s, G_k + 1 s)` |
+| `start-prompt` | `max(17 s, W + 3 s + 1 s)` |
 | `fg` | 17 s |
 
-With the default `T_LINK`, content shards from position 11 (0-based) on and a
-`start-prompt` step for more than 13 shards get more than 17 seconds. When the
-`start-prompt` backstop fires while it is writing the ready file, it waits up
-to 2 more seconds for that write to finish.
-
-Runtime hook timeouts use `backstop + 2 s + 1 s`, rounded up to whole
-seconds. Codex has a 25-second floor; the list is regenerated whenever the chain changes. Antigravity runs
-the whole chain in one hook process with a 55-second budget.
+When the `start-prompt` backstop fires during a READY write, it waits up to
+2 more seconds for that write to finish. Claude and Codex hook timeouts use
+`backstop + 2 s + 1 s`, rounded up to whole seconds. Antigravity runs the
+whole chain in one hook process with a 55-second budget.
 
 The router waits for the session to publish READY. It stops a launch that is
 not READY 30 seconds after the launch, unless the runtime has reached

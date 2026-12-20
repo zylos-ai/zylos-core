@@ -27,8 +27,7 @@ const DEFAULT_TRUST_TIMEOUT_MS = 15_000;
 // The trust helper keeps only this much of the app-server's stderr: enough context to redact the reported tail,
 // and far below spawnSync's 1 MiB output buffer, so a chatty Codex cannot turn the result into ENOBUFS.
 const TRUST_HELPER_STDERR_KEEP = 16_384;
-// Floor for every Zylos hook; SessionStart shard hooks rise above it with the
-// chain (see coreSessionStartHooks).
+// Timeout for Codex activity hooks.
 const DEFAULT_HOOK_TIMEOUT_SECONDS = 25;
 
 function sha256(text) {
@@ -117,7 +116,7 @@ export function coreSessionStartHooks(zylosDir) {
   const base = coreSessionStartCommand(zylosDir);
   return sessionStartHookCommands(base, zylosDir).map(({ command, backstopMs }) => ({
     command,
-    timeout: Math.max(DEFAULT_HOOK_TIMEOUT_SECONDS, hookTimeoutSeconds(backstopMs)),
+    timeout: hookTimeoutSeconds(backstopMs),
   }));
 }
 

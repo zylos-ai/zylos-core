@@ -39,9 +39,13 @@ import {
   DEFAULT_TOTAL_BUDGET_MS,
   EXIT_CRITICAL_GRACE_MS,
   SHARD_EMIT_BUDGET_MS,
+  SHARD_PAYLOAD_TIMEOUT_MS,
   STARTUP_PROMPT_BUDGET_MS,
   contentShardBackstopMs,
+  contentShardDeadlinesMs,
+  legacyContentShardBackstopMs,
   startPromptBackstopMs,
+  startPromptWaitMs,
 } from './startup-clock.js';
 
 // Every startup deadline is derived from the chain length in startup-clock.js.
@@ -49,7 +53,7 @@ export {
   DEFAULT_TOTAL_BUDGET_MS,
   EXIT_CRITICAL_GRACE_MS,
   SHARD_EMIT_BUDGET_MS,
-  contentShardBackstopMs,
+  legacyContentShardBackstopMs,
   startPromptBackstopMs,
 } from './startup-clock.js';
 export const STEP_BUDGETS_MS = {
@@ -393,6 +397,7 @@ async function runShardSideEffect(name, payload, {
   actions,
   chainLength,
   tailName,
+  legacy = true,
   sessionId,
   linkMs,
   waitForFlagImpl,
@@ -421,11 +426,13 @@ async function runShardSideEffect(name, payload, {
   // This process publishes readiness, so the default backstop (sized for
   // content shards) must not kill it during its legitimate chain-tail wait or
   // its own step: extend it to the ladder deadline + step budget + margin.
-  backstop?.extendTo(startPromptBackstopMs(chainLength, { linkMs, budgets }));
+  backstop?.extendTo(startPromptBackstopMs(chainLength, { linkMs, budgets, legacy }));
   let waitExtra = '';
   if (tailName && sessionId) {
+    const waitMs = legacy ? ladderDeadlineMs(chainLength, linkMs) : startPromptWaitMs(chainLength, { linkMs });
+    const elapsedMs = !legacy && backstop ? Date.now() - backstop.startedAt : 0;
     const wait = await waitForFlagImpl(sessionId, tailName, {
-      deadlineMs: ladderDeadlineMs(chainLength, linkMs),
+      deadlineMs: Math.max(0, waitMs - elapsedMs),
       ...sequencerOptions,
     });
     waitExtra = `wait=${wait.ok ? 'ok' : 'timeout'}:${wait.waitedMs}`;
@@ -503,7 +510,7 @@ export async function runSessionStartShard(name, payload = {}, {
   // predecessor and then emit for its full budget. Past position ~12 that
   // exceeds the default backstop, which would kill the shard mid-emit and drop
   // its section without the UNAVAILABLE notice.
-  backstop?.extendTo(contentShardBackstopMs(shard.chainIndex, { linkMs, emitBudgetMs }));
+  backstop?.extendTo(legacyContentShardBackstopMs(shard.chainIndex, { linkMs, emitBudgetMs }));
 
   // Serialize: wait for the predecessor's flag with this shard's ladder
   // deadline. No session id means no isolation key, so skip serialization
@@ -582,7 +589,7 @@ async function outputShard({ shard, total, source, sessionId, sequencerOptions, 
   writeAllSync(stdout.fd ?? 1, composed.output);
 
   // Legacy shard commands and start-prompt still use completion flags.
-  // Generated consumers are sequenced by the producer via process exit.
+  // Generated content shards wait for predecessor process exit.
   if (sessionId && writeExitFlag) {
     registerExitFlagImpl(() => writeFlagImpl(sessionId, shard.name, sequencerOptions));
   }
@@ -634,64 +641,50 @@ function emitConfiguredShard(emitters, name, payload, budget) {
     : unavailable(name, 'failed', 'shard declaration is missing');
 }
 
-async function produceShards(names, payload, { directory, source, slotCutoff, tailWaitCutoff, emitBudgetMs, zylosDir }) {
-  const pending = new Map();
-  const publishedTo = new Map();
-  const requestFor = name => readShardRequest({ directory, source, name });
-  const predecessorFinished = (index, cutoff, missingCutoff) => {
-    if (index === 0 || Date.now() >= cutoff) return true;
-    const name = names[index - 1];
-    const request = publishedTo.get(name) ?? requestFor(name);
-    return request ? shardProcessExited(request) : Date.now() >= missingCutoff;
-  };
-  const flush = () => {
-    for (const [index, result] of pending) {
-      const name = names[index];
-      const cutoff = slotCutoff(index);
+async function waitForPredecessor({ directory, source, predecessor, cutoff, onPoll }) {
+  if (!predecessor) return;
+  for (;;) {
+    onPoll?.();
+    const request = readShardRequest({ directory, source, name: predecessor });
+    if (request && shardProcessExited(request)) return;
+    const remaining = cutoff - Date.now();
+    if (remaining <= 0) return;
+    await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
+  }
+}
+
+async function produceShards(names, payload, { directory, source, computeCutoff, gateCutoff,
+  predecessor, emitBudgetMs, zylosDir,
+}) {
+  const results = new Map();
+  const emitters = await resolveEmitters(zylosDir);
+  for (const name of names) {
+    const budget = Math.min(emitBudgetMs, computeCutoff - Date.now());
+    results.set(name, budget > 0
+      ? await emitConfiguredShard(emitters, name, payload, budget)
+      : unavailable(name, 'timeout', 'production deadline exceeded'));
+  }
+  const tail = names.at(-1);
+  const tailResult = results.get(tail);
+  results.delete(tail);
+
+  const publishRegistered = () => {
+    for (const [name, result] of results) {
       try {
-        if (Date.now() >= cutoff) {
-          pending.delete(index);
-          continue;
-        }
-        // Reserve time for the producer and consumer poll loops when a
-        // predecessor is still alive near the successor's deadline.
-        const exitCutoff = cutoff - 2 * DEFAULT_POLL_INTERVAL_MS;
-        if (!predecessorFinished(index, exitCutoff, slotCutoff(index - 1))) continue;
-        const request = requestFor(name);
-        if (!request || shardProcessExited(request)) continue;
+        const request = readShardRequest({ directory, source, name });
+        if (!request) continue;
         publishShardResult(directory, request, result);
-        publishedTo.set(name, request);
-        pending.delete(index);
       } catch (error) {
         console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);
-        pending.delete(index);
       }
+      results.delete(name);
     }
   };
-  const timer = setInterval(flush, DEFAULT_POLL_INTERVAL_MS);
-  timer.unref();
-  try {
-    const emitters = await resolveEmitters(zylosDir);
-    for (const [index, name] of names.entries()) {
-      const cutoff = slotCutoff(index);
-      const budget = Math.min(emitBudgetMs, cutoff - Date.now());
-      const result = await emitConfiguredShard(emitters, name, payload, budget);
-      if (index === names.length - 1) {
-        // Preserve the existing fail-open deadline when the tail's direct
-        // predecessor never registered, so the tail can signal start-prompt.
-        const missingCutoff = Math.min(slotCutoff(index - 1), tailWaitCutoff);
-        for (;;) {
-          flush();
-          if (predecessorFinished(index, cutoff, missingCutoff)) return result;
-          await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, Math.max(0, cutoff - Date.now())));
-        }
-      }
-      pending.set(index, result);
-      flush();
-    }
-  } finally {
-    clearInterval(timer);
-  }
+  publishRegistered();
+  await waitForPredecessor({
+    directory, source, predecessor, cutoff: gateCutoff, onPoll: publishRegistered,
+  });
+  return tailResult;
 }
 
 async function runGeneratedShard(name, slot, payload, {
@@ -706,17 +699,16 @@ async function runGeneratedShard(name, slot, payload, {
   if (Object.values(SIDE_EFFECT_NAMES).includes(name)) {
     await runShardSideEffect(name, payload, {
       source, sessionId, linkMs, budgets, actions, backstop, sequencerOptions,
-      chainLength: slot.total, tailName: slot.predecessor, waitForFlagImpl: waitForFlag,
+      chainLength: slot.total, tailName: slot.predecessor, legacy: false, waitForFlagImpl: waitForFlag,
     });
     return;
   }
 
-  const { index, total, budget } = slot;
-  backstop?.extendTo(contentShardBackstopMs(index, { linkMs, emitBudgetMs }));
-  // The runtime has already started Node and delivered the hook payload.
-  // Start the content ladder here, where the legacy hooks started waiting.
-  const ladderCutoff = position => startMs + ladderDeadlineMs(position, linkMs);
-  const slotCutoff = position => ladderCutoff(position) + emitBudgetMs;
+  const { index, total, budget, predecessor } = slot;
+  backstop?.extendTo(contentShardBackstopMs(total, index, { linkMs, emitBudgetMs }));
+  const hookStartedAt = backstop?.startedAt ?? startMs;
+  const deadlines = contentShardDeadlinesMs(total, index, { linkMs, emitBudgetMs });
+  const gateCutoff = hookStartedAt + deadlines.gateMs;
   let directory = null;
   try {
     if (sessionId) directory = shardResultDirectory(sessionId, sequencerOptions);
@@ -729,18 +721,26 @@ async function runGeneratedShard(name, slot, payload, {
   try {
     if (!directory) {
       const emitters = await resolveEmitters(zylosDir);
-      result = await emitConfiguredShard(emitters, name, payload, Math.min(emitBudgetMs, slotCutoff(index) - Date.now()));
+      result = await emitConfiguredShard(emitters, name, payload, emitBudgetMs);
     } else if (slot.produce) {
       result = await produceShards(slot.produce, payload, {
-        directory, source, slotCutoff, tailWaitCutoff: ladderCutoff(index), emitBudgetMs, zylosDir,
+        directory, source, predecessor, computeCutoff: hookStartedAt + deadlines.computeMs,
+        gateCutoff, emitBudgetMs, zylosDir,
       });
     } else {
-      result = await consumeShardResult({ directory, source, name, cutoff: slotCutoff(index) });
+      result = await consumeShardResult({ directory, source, name, cutoff: hookStartedAt + deadlines.resultMs });
     }
   } catch (error) {
     result = unavailable(name, 'failed', error);
   }
 
+  if (directory && !slot.produce) {
+    try {
+      await waitForPredecessor({ directory, source, predecessor, cutoff: gateCutoff });
+    } catch (error) {
+      console.error(`[session-start-orchestrator] cannot check predecessor "${predecessor}": ${error.message}`);
+    }
+  }
   await outputShard({
     shard: { name, chainIndex: index, budget }, total, source,
     sessionId, sequencerOptions, startMs, stdout, writeExitFlag: Boolean(slot.produce),
@@ -787,6 +787,7 @@ async function main() {
   let timeoutDiagnostic;
   try {
     const payload = await readStdinPayload({
+      ...(isContent ? { timeoutMs: SHARD_PAYLOAD_TIMEOUT_MS } : {}),
       onTimeout() {
         timeoutDiagnostic = logStep({
           name: `shard-${shardName}-payload`,

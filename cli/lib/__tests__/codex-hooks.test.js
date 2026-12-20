@@ -58,9 +58,9 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
   const timeouts = zylosDir => Object.fromEntries(coreSessionStartHooks(zylosDir)
     .map(({ command, timeout }) => [command.split(' --shard ')[1], timeout]));
 
-  it('keeps the 25 s floor on a short chain', () => {
+  it('uses the shared backstop formula on a short chain', () => {
     const { zylosDir } = makeEnv();
-    assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 25));
+    assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 20));
   });
 
   it('raises the start-prompt and tail shard timeouts above their backstop + grace on a long chain', () => {
@@ -70,12 +70,11 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
     const names = Object.keys(byName);
     const chainLength = names.length - 2; // minus fg and start-prompt
     assert.equal(chainLength, 26, `fixture chain: ${names.join(',')}`);
-    // start-prompt: ladder N s + step 3 s + margin 1 s, + grace 2 s + margin 1 s.
-    assert.equal(byName['start-prompt'], chainLength + 3 + 1 + 2 + 1);
-    // tail content shard (0-based N-1): ladder + emit 5.5 s + margin 1 s, + grace 2 s + margin 1 s, rounded up.
-    assert.equal(byName[names[chainLength - 1]], Math.ceil(chainLength - 1 + 5.5 + 1 + 2 + 1));
-    assert.equal(byName.fg, 25);
-    assert.equal(byName[names[0]], 25);
+    // N=26 gives C=30.5 s, E=37 s, tail G=39.5 s and W=39.75 s.
+    assert.equal(byName['start-prompt'], 47);
+    assert.equal(byName[names[chainLength - 1]], 44);
+    assert.equal(byName.fg, 20);
+    assert.equal(byName[names[0]], 41);
     // The installed hooks file carries the same values.
     installCoreCodexHook({ zylosDir });
     const installed = JSON.parse(fs.readFileSync(codexHooksPath(zylosDir), 'utf8')).hooks.SessionStart
@@ -147,7 +146,7 @@ describe('Codex core hook installer', () => {
       ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'component-hooks', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
-      assert.equal(hook.timeout, 25);
+      assert.equal(hook.timeout, 20);
       assert.equal(hook.async, undefined);
     }
     assert.ok(config.hooks.SessionStart.some(group =>

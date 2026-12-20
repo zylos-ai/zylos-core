@@ -161,25 +161,14 @@ shard change or synchronization succeeded.
 ## Understand the startup clock
 
 The final content hook computes the configured shards in sequence and
-publishes each result for its consumer after the preceding consumer exits
-or the bounded wait expires. Each emitter has up to 5.5 seconds within its
-slot. For example, the first component shard is at position 6 by default
-and its cutoff is 10.5 seconds after reading its payload. A consumer whose
-result misses its cutoff emits `UNAVAILABLE`. When the producer reaches a
-wait deadline, later content can overtake an unfinished shard.
+publishes all results together. A consumer whose result misses the common
+result deadline emits `UNAVAILABLE`. Before emitting, each hook waits for
+its predecessor to exit. The wait has a deadline that increases with the
+shard's position.
 
-Timing details are in
-[Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
-
-The startup prompt waits a bounded time for the last shard, so a slow
-component can delay prompt dispatch or still be missing when the prompt
-proceeds.
-
-Each shard's hook process has a backstop derived from its position in the
-chain: at least 17 seconds, and enough for its full predecessor wait plus its
-emitter budget. Adding shards lengthens the backstops, the Codex hook timeouts
-and the router's READY wait together, so a long chain is not cut off midway.
-The exact formulas are in
+The startup prompt waits for the last shard's completion flag, then runs
+the READY publication step. Adding shards increases the computed deadlines,
+the hook timeouts and the router's READY window. The exact formulas are in
 [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
 
 ## A timeout stops waiting, not the loader

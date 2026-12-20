@@ -229,7 +229,7 @@ function assertShardTimeouts(hooks, zylosDir) {
   const { chain } = buildChain({ zylosDir });
   const budgets = new Map(chain.map(({ name, chainIndex }) => [
     name,
-    shardBackstopMs({ kind: 'content', chainIndex }),
+    shardBackstopMs({ kind: 'content', chainIndex, chainLength: chain.length }),
   ]));
   budgets.set('fg', shardBackstopMs({ kind: 'side-effect' }));
   budgets.set('start-prompt', shardBackstopMs({

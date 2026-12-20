@@ -16,7 +16,7 @@ export function sessionStartHookCommands(base, zylosDir) {
       predecessor: chain[chainIndex - 1]?.name ?? null,
       budget,
       ...(chainIndex === total - 1 ? { produce: chain.map(shard => shard.name) } : {}),
-    }, { kind: 'content', chainIndex })),
+    }, { kind: 'content', chainIndex, chainLength: total })),
     command(SIDE_EFFECT_NAMES.foreground, { total, predecessor: null }, { kind: 'side-effect' }),
     command(SIDE_EFFECT_NAMES.startPrompt, { total, predecessor: chain.at(-1)?.name ?? null }, {
       kind: 'side-effect', startPrompt: true, chainLength: total,
