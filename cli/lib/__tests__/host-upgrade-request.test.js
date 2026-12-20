@@ -9,60 +9,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { detectConfigLockCapability } from '../config-lock.js';
 import { requestHostUpgrade } from '../sandbox/host-upgrade-request.js';
 import { previewComponentProfile } from '../sandbox/profile.js';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrade-request.js', import.meta.url));
 const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
-const failureNotifier = new URL('../upgrade-failure.js', import.meta.url).href;
-const successNotifier = new URL('../upgrade-success.js', import.meta.url).href;
-const download = new URL('../download.js', import.meta.url).href;
+const upgradeHelper = fileURLToPath(new URL('../../../test/helpers/run-host-upgrade-request.js', import.meta.url));
 
-async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false } = {}) {
-  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', `
-    import { cp, readFile, writeFile } from 'node:fs/promises';
-    import { join } from 'node:path';
-    import { registerSourceResolver } from ${JSON.stringify(download)};
-    import { runHostUpgradeWorker } from ${JSON.stringify(worker)};
-    import { notifyComponentUpgradeFailure } from ${JSON.stringify(failureNotifier)};
-    import { notifyComponentUpgradeSuccess } from ${JSON.stringify(successNotifier)};
-    if (${revokeDuringDownload}) {
-      registerSourceResolver('local-dir', {
-        async acquire(source, destination) {
-          await cp(source.path, destination, { recursive: true });
-          const file = join(process.env.ZYLOS_DIR, 'sandbox/profiles/components/example.json');
-          const profile = JSON.parse(await readFile(file, 'utf8'));
-          await writeFile(file, JSON.stringify({ ...profile, autoUpgrade: false }));
-          return { success: true, extractedDir: destination };
-        },
-      });
-    }
-    const notices = [];
-    const result = await runHostUpgradeWorker('example', {
-      upgrade: ${upgrade ? 'async () => (' + JSON.stringify(upgrade) + ')' : 'undefined'},
-      notifySuccess: data => notifyComponentUpgradeSuccess(data, {
-        owner: async message => {
-          notices.push(['success owner', message]);
-          if (${failSuccessNotice}) throw new Error('owner delivery failed');
-          return true;
-        },
-        execute: async (command, args) => {
-          notices.push(['success agent', args]);
-          return { stdout: '{"action":"queued"}' };
-        },
-        log: message => notices.push(['log', message]),
-      }),
-      notify: data => notifyComponentUpgradeFailure(data, {
-        owner: async message => { notices.push(['owner', message]); return true; },
-        execute: async (command, args) => {
-          notices.push(['agent', args.at(-1)]);
-          return { stdout: '{"action":"queued"}' };
-        },
-      }),
-    });
-    console.log(JSON.stringify({ result, notices }));
-  `], {
+async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false, failApprovalPrompt = false } = {}) {
+  const options = JSON.stringify({ revokeDuringDownload, upgrade, failSuccessNotice, failApprovalPrompt });
+  const { stdout } = await run(process.execPath, [upgradeHelper, '--worker-fixture', options], {
     env: { ...process.env, ZYLOS_DIR: root, PATH: root },
     timeout: 15000,
   });
@@ -184,9 +142,14 @@ test('a sandbox upgrade transaction blocks a host request before worker launch',
   }), { status: 409, code: 'UPGRADE_IN_PROGRESS' });
 });
 
-async function upgradeFixture(t, hook, canRemove) {
+async function upgradeFixture(t, hook, canRemove, { withFlock = true } = {}) {
   const { root, writeProfile } = await fixture(t, canRemove);
-  const source = path.join(root, 'source');
+  if (withFlock) {
+    const lock = detectConfigLockCapability();
+    assert.equal(lock?.backend, 'linux-flock', 'Host upgrade tests require an executable flock on the test process PATH');
+    await fs.symlink(path.resolve(lock.executable), path.join(root, 'flock'));
+  }
+  const source = path.join(root, 'example');
   const installed = path.join(root, '.claude/skills/example');
   const registration = path.join(root, '.zylos/components.json');
   await fs.mkdir(source);
@@ -201,7 +164,229 @@ async function upgradeFixture(t, hook, canRemove) {
   ].join('\n'));
   await fs.writeFile(path.join(source, 'upgrade.mjs'), hook);
   await writeProfile({ autoUpgrade: true });
-  return { root, registration, installed, source };
+  return { root, registration, installed, source, writeProfile,
+    profileFile: path.join(root, 'sandbox/profiles/components/example.json') };
+}
+
+const hostDefaultGrant = { action: 'groups.counts' };
+const sensitiveGrant = { action: 'groups.control', scope: { channel: 'example' } };
+const sensitiveId = 'dashboard:groups.control@example';
+const hostDefaultRequest = '  dashboard_api: [groups.counts]\n';
+const sensitiveRequest = '  dashboard_api:\n    - groups.counts\n    - action: groups.control\n      scope: own_channel\n';
+const domainRequest = '  domains: [api.example.org]\n';
+
+async function addUpgradeRequests({ source }, requests) {
+  const file = path.join(source, 'SKILL.md');
+  const manifest = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, manifest.replace(/---\n$/, 'sandbox:\n' + requests + '---\n'));
+}
+
+async function runUpgradeCommand(root, args, status = 0) {
+  const childArgs = [upgradeHelper, ...args, '--json', '--skip-eval'];
+  try {
+    const { stdout } = await run(process.execPath, childArgs, {
+      env: { ...process.env, ZYLOS_DIR: root, PATH: root },
+      timeout: 15000,
+    });
+    assert.equal(status, 0, stdout);
+    return JSON.parse(stdout);
+  } catch (error) {
+    assert.equal(error.code, status, error.stderr || error.message);
+    return JSON.parse(error.stdout);
+  }
+}
+
+async function assertInstalledVersion({ registration, installed }, version) {
+  assert.equal(JSON.parse(await fs.readFile(registration, 'utf8')).example.version, version);
+  assert.ok((await fs.readFile(path.join(installed, 'SKILL.md'), 'utf8')).includes(`version: ${version}\n`));
+}
+
+test('Host check describes additional permissions and preserves the old reply without additions', async t => {
+  const f = await upgradeFixture(t, '');
+  const unchanged = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.deepEqual(unchanged.items, []);
+  assert.equal(unchanged.approvalRequired, false);
+  assert.equal(unchanged.reply, 'example: 1.0.0 -> 1.1.0\n\nReply "upgrade example confirm" to proceed.');
+  assert.match(unchanged.approvalDigest, /^[a-f0-9]{64}$/);
+
+  await addUpgradeRequests(f, sensitiveRequest + domainRequest);
+  const preview = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.deepEqual(preview.items, [
+    { id: 'domain:api.example.org', kind: 'domain', value: 'api.example.org', sensitive: false, enforced: false },
+    { id: 'dashboard:groups.counts', kind: 'dashboard', value: hostDefaultGrant, sensitive: false, hostDefault: true },
+    { id: sensitiveId, kind: 'dashboard', value: sensitiveGrant, sensitive: true },
+  ]);
+  assert.equal(preview.approvalRequired, true);
+  assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
+  assert.notEqual(preview.approvalDigest, unchanged.approvalDigest);
+  assert.ok(preview.reply.startsWith(unchanged.reply));
+  assert.match(preview.reply, /groups\.control@example \(sensitive, selected\)/);
+  assert.match(preview.reply, /--yes --approve <approvalDigest>/);
+  await assertInstalledVersion(f, '1.0.0');
+
+  await f.writeProfile({ enabled: true });
+  const sandbox = await runUpgradeCommand(f.root, ['example', '--check']);
+  for (const key of ['items', 'approvalRequired', 'approvalDigest']) assert.equal(Object.hasOwn(sandbox, key), false);
+  assert.equal(sandbox.reply, unchanged.reply);
+});
+
+test('a Host upgrade preview can replace a malformed installed manifest', async t => {
+  const f = await upgradeFixture(t, '');
+  await fs.writeFile(path.join(f.installed, 'package.json'), '{"name":"example","version":"1.0.0"}');
+  await fs.writeFile(path.join(f.installed, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
+  await addUpgradeRequests(f, sensitiveRequest);
+  const preview = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.equal(preview.success, true);
+  assert.equal(preview.approvalRequired, true);
+  assert.ok(preview.items.some(item => item.id === sensitiveId));
+  await fs.writeFile(path.join(f.source, 'package.json'), '{"name":"example","version":"1.1.0"}');
+  await fs.writeFile(path.join(f.source, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
+  const invalid = await runUpgradeCommand(f.root, ['example', '--check'], 1);
+  assert.equal(invalid.success, false);
+  assert.equal(invalid.error, 'permission_preview_failed');
+});
+
+for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', 'all']) {
+  test(`Host upgrade permissions with ${mode}`, async t => {
+    const f = await upgradeFixture(t, '');
+    await addUpgradeRequests(f, sensitiveRequest + domainRequest);
+    if (mode === 'new profile' || mode === 'yes only') await fs.unlink(f.profileFile);
+    else await f.writeProfile({ autoUpgrade: true, network: { allowDomains: ['user.example.net'] },
+      dashboardApi: [{ action: 'usage.read' }, { action: 'instance.read' }] });
+    const before = await fs.readFile(f.profileFile, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    const flags = mode === 'declined' ? ['--decline', sensitiveId] : [];
+    const args = [mode === 'all' ? '--all' : 'example', '--yes'];
+    if (mode !== 'yes only' && mode !== 'all') {
+      const preview = await runUpgradeCommand(f.root, ['example', '--check', ...flags]);
+      if (mode === 'declined') {
+        const allSelected = await runUpgradeCommand(f.root, ['example', '--check']);
+        assert.notEqual(preview.approvalDigest, allSelected.approvalDigest);
+        assert.match(preview.reply, /groups\.control@example \(sensitive, declined\)/);
+      }
+      args.push('--approve', preview.approvalDigest, ...flags);
+    }
+    const upgraded = await runUpgradeCommand(f.root, args);
+    assert.equal(upgraded.success, true);
+    await assertInstalledVersion(f, '1.1.0');
+    if (mode === 'yes only') {
+      await assert.rejects(fs.stat(f.profileFile), { code: 'ENOENT' });
+    } else if (mode === 'declined' || mode === 'all') {
+      assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+    } else {
+      assert.deepEqual(upgraded.warnings ?? [], [], JSON.stringify(upgraded.warnings));
+      const profile = JSON.parse(await fs.readFile(f.profileFile, 'utf8'));
+      const base = before ? JSON.parse(before) : previewComponentProfile(f.root, 'example', f.installed).profile;
+      assert.equal(profile.enabled, false);
+      assert.deepEqual(profile, { ...base, dashboardApi: [...base.dashboardApi, sensitiveGrant] });
+      const { hostComponentGrants } = await import('../sandbox/host-component.js');
+      const effective = hostComponentGrants({ name: 'example', skillDir: f.installed, profile }, { root: f.root });
+      assert.deepEqual(effective.dashboardApi, [...base.dashboardApi, sensitiveGrant, hostDefaultGrant]);
+    }
+  });
+}
+
+test('Host upgrade reports approved permissions that could not be saved without flock', async t => {
+  const f = await upgradeFixture(t, '', undefined, { withFlock: false });
+  await addUpgradeRequests(f, sensitiveRequest);
+  const before = await fs.readFile(f.profileFile);
+  const preview = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.equal(preview.approvalRequired, true);
+  const upgraded = await runUpgradeCommand(f.root, ['example', '--yes', '--approve', preview.approvalDigest]);
+  assert.equal(upgraded.success, true);
+  await assertInstalledVersion(f, '1.1.0');
+  assert.deepEqual(await fs.readFile(f.profileFile), before);
+  const warning = upgraded.warnings?.find(message => message.includes('Approved Dashboard permissions'));
+  assert.match(warning ?? '', /were not saved and are not in effect \(Sandbox profile write lock is unavailable\)/);
+  assert.match(warning, /Dashboard sandbox settings for example/);
+  assert.ok(upgraded.reply.includes(`Warning: ${warning}`));
+});
+
+test('stale content, changed declines, and invalid approval flags leave the Host upgrade untouched', async t => {
+  const f = await upgradeFixture(t, '');
+  await addUpgradeRequests(f, sensitiveRequest);
+  const before = await fs.readFile(f.profileFile, 'utf8');
+  const { approvalDigest } = await runUpgradeCommand(f.root, ['example', '--check']);
+  const args = ['example', '--yes', '--approve', approvalDigest];
+  for (const [flags, code] of [
+    [['--decline', sensitiveId], 'approval_mismatch'],
+    [['--decline', 'dashboard:groups.counts'], 'invalid_decline'],
+    [['--decline'], 'invalid_decline'],
+    [['--approve', approvalDigest], 'invalid_approval'],
+  ]) {
+    assert.equal((await runUpgradeCommand(f.root, [...args, ...flags], 1)).error, code);
+    await assertInstalledVersion(f, '1.0.0');
+    assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+  }
+  await fs.writeFile(path.join(f.source, 'upgrade.mjs'), '// changed bytes, same version and permissions\n');
+  assert.equal((await runUpgradeCommand(f.root, args, 1)).error, 'approval_mismatch');
+  await assertInstalledVersion(f, '1.0.0');
+  assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+});
+
+test('the incoming manifest alone does not determine the Host approval digest', async t => {
+  const f = await upgradeFixture(t, '');
+  await addUpgradeRequests(f, sensitiveRequest + domainRequest);
+  const { approvalDigest } = await runUpgradeCommand(f.root, ['example', '--check']);
+  const skill = path.join(f.installed, 'SKILL.md');
+  const updated = (await fs.readFile(skill, 'utf8')).replace(/---\n$/, 'sandbox:\n' + domainRequest + '---\n');
+  await fs.writeFile(skill, updated);
+  const result = await runUpgradeCommand(f.root, ['example', '--yes', '--approve', approvalDigest], 1);
+  assert.equal(result.error, 'approval_mismatch');
+  await assertInstalledVersion(f, '1.0.0');
+});
+
+test('a Host upgrade rollback preserves the profile after a valid permission approval', async t => {
+  const f = await upgradeFixture(t, '');
+  await addUpgradeRequests(f, sensitiveRequest);
+  await fs.writeFile(path.join(f.source, 'package.json'), '{"name":"example","version":"1.1.0"}');
+  const before = await fs.readFile(f.profileFile, 'utf8');
+  const { approvalDigest } = await runUpgradeCommand(f.root, ['example', '--check']);
+  const result = await runUpgradeCommand(f.root, ['example', '--yes', '--approve', approvalDigest], 1);
+  assert.equal(result.rollback.performed, true);
+  await assertInstalledVersion(f, '1.0.0');
+  assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+});
+
+for (const failApprovalPrompt of [false, true]) {
+  test(`automatic Host upgrade waits for approval with ${failApprovalPrompt ? 'owner fallback' : 'an Agent prompt'}`, async t => {
+    const f = await upgradeFixture(t, '');
+    await addUpgradeRequests(f, sensitiveRequest + domainRequest);
+    const before = await fs.readFile(f.profileFile, 'utf8');
+    const { result, notices } = await runWorker(f.root, { failApprovalPrompt });
+    assert.equal(result.error, 'approval_required');
+    assert.equal(result.items.length, 3);
+    await assertInstalledVersion(f, '1.0.0');
+    assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+    assert.deepEqual(notices.map(([target]) => target),
+      failApprovalPrompt ? ['approval agent', 'approval owner'] : ['approval agent']);
+    const prompt = notices[0][1].at(-1);
+    assert.match(prompt, /example.*1\.0\.0 → 1\.1\.0/);
+    assert.match(prompt, /groups\.control@example \(sensitive/);
+    assert.match(prompt, /zylos upgrade example --check --json/);
+    assert.match(prompt, /zylos upgrade example --yes --approve <approvalDigest>/);
+    assert.match(prompt, /Start the owner-facing message with the component name/);
+    assert.match(prompt, /Keep raw JSON, approval digests and internal CLI commands out/);
+    if (failApprovalPrompt) {
+      assert.match(notices[1][1], /^example.*needs your approval.*1\.0\.0 → 1\.1\.0/);
+      assert.doesNotMatch(notices[1][1], /dashboard:|approvalDigest|zylos upgrade/);
+    }
+  });
+}
+
+for (const [kind, request] of [['default Dashboard action', hostDefaultRequest], ['domain', domainRequest]]) {
+  test(`automatic Host upgrade continues with only an additional ${kind}`, async t => {
+    const f = await upgradeFixture(t, '');
+    await addUpgradeRequests(f, request);
+    const before = await fs.readFile(f.profileFile, 'utf8');
+    const { result, notices } = await runWorker(f.root);
+    assert.equal(result.success, true);
+    await assertInstalledVersion(f, '1.1.0');
+    assert.equal(await fs.readFile(f.profileFile, 'utf8'), before);
+    assert.deepEqual(notices.map(([target]) => target), ['success owner', 'success agent']);
+  });
 }
 
 async function stopWorkerGroup(pidFile, pipeClosed) {

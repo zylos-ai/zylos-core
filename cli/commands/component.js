@@ -1,17 +1,22 @@
 import { registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
-import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
+import { resetUninstalledProfile, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
 /**
  * Component management commands
  */
 
 import { reloadSandboxGateway, requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
-import { readCaddySandboxProfile } from '../lib/sandbox/profile.js';
+import { previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
+import { addedPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
+import { hashComponentSourceTree } from '../lib/sandbox/staging.js';
+import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { authorizeHostUpgrade } from '../lib/sandbox/host-upgrade-request.js';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { isValidSha256Hex } from '../lib/checksum.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -316,6 +321,9 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
   const upgradeAll = args.includes('--all');
   const skipEval = args.includes('--skip-eval');
   const beta = args.includes('--beta');
+  const approvals = args.filter(arg => arg === '--approve');
+  const approval = approvals.length ? args[args.indexOf('--approve') + 1] : undefined;
+  const declines = args.flatMap((arg, index) => arg === '--decline' ? [args[index + 1]] : []);
   const hasTempDirFlag = args.includes('--temp-dir');
   let finalizeOptions;
   try {
@@ -396,7 +404,7 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
   }
 
   // Get target component (filter out flags and flag values)
-  const flagsWithValues = new Set(['--branch', '--mode', '--version']);
+  const flagsWithValues = new Set(['--branch', '--mode', '--version', '--approve', '--decline']);
   let target = args.find((a, i) => {
     if (a.startsWith('-')) return false;
     if (a === 'confirm') return false;
@@ -404,6 +412,19 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
     if (i > 0 && flagsWithValues.has(args[i - 1])) return false;
     return true;
   });
+
+  const action = checkOnly ? 'check' : 'upgrade';
+  const rejectPermissionFlags = (code, message) => {
+    const failure = reportComponentFailure(action, target, { error: code, message }, jsonOutput);
+    if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+    process.exitCode = 1;
+  };
+  if (approvals.length && (approvals.length > 1 || !isValidSha256Hex(approval) || upgradeSelf || upgradeAll)) {
+    return rejectPermissionFlags('invalid_approval', 'Pass one approval flag with a valid preview digest for a single Host component.');
+  }
+  if (declines.length && (upgradeSelf || upgradeAll || declines.some(id => !id || id.startsWith('-')))) {
+    return rejectPermissionFlags('invalid_decline', '--decline requires a permission item ID for a single Host component.');
+  }
 
   // Handle --self: upgrade zylos-core itself
   if (upgradeSelf) {
@@ -446,6 +467,8 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
     console.log('                 Cannot combine with --branch or --beta; e.g. --version 1.0.0');
     console.log('  --branch <b>   Upgrade from a specific branch (e.g. feat/xxx)');
     console.log('  --mode <m>     Merge mode: "merge" (default, smart three-way) or "overwrite"');
+    console.log('  --approve <digest>  Apply the selected Host Dashboard permissions from a preview');
+    console.log('  --decline <id>      Exclude a selectable permission item (repeatable)');
     console.log('\nExamples:');
     console.log('  zylos upgrade telegram --check --json');
     console.log('  zylos upgrade --self --check --beta');
@@ -455,7 +478,6 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
     process.exit(1);
   }
 
-  const action = checkOnly ? 'check' : 'upgrade';
   let localPath;
   let gitUrl;
   if (isGitSourceSpecifier(target)) {
@@ -526,11 +548,11 @@ export async function upgradeComponent(args, withUpstream = fn => fn(), { syncRu
 
   const run = async () => {
     if (checkOnly) {
-      return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval, localPath, gitUrl });
+      return handleCheckOnly(target, { jsonOutput, branch, beta, skipEval, localPath, gitUrl, approval, declines });
     }
     const result = await handleUpgradeFlow(target, {
-      jsonOutput, skipConfirm: skipConfirm || explicitConfirm, skipEval, branch, beta, mode, localPath, gitUrl,
-      syncRuntimeHooks,
+      jsonOutput, skipConfirm: skipConfirm || explicitConfirm || Boolean(approval), skipEval, branch, beta, mode,
+      localPath, gitUrl, syncRuntimeHooks, approval, declines,
     });
     if (jsonOutput) console.log(JSON.stringify(result, null, 2));
     if (!result.success) process.exitCode = 1;
@@ -546,13 +568,55 @@ function reportComponentFailure(action, component, failure, jsonOutput) {
   return result;
 }
 
+function hostUpgradePermissions(component, skillDir, tempDir, declines) {
+  const next = tempDir && previewComponentProfile(ZYLOS_DIR, component, tempDir, parseSkillMd(tempDir, { strict: true }));
+  let previous;
+  if (next) {
+    let installedSkill = null;
+    try { installedSkill = parseSkillMd(skillDir, { strict: true }); }
+    catch { /* A broken installed manifest is treated as having no declarations. */ }
+    previous = previewComponentProfile(ZYLOS_DIR, component, skillDir, installedSkill);
+  }
+  const items = next ? describePermissionItems(addedPermissions(previous, next, next.profile), { sandbox: false }) : [];
+  const { selectable, selected } = selectPermissionItems(items, declines, { sandbox: false });
+  return { items, selected, approvalRequired: selectable.length > 0 };
+}
+
+function hostUpgradeApprovalDigest(tempDir, { items, selected }) {
+  return createHash('sha256')
+    .update(JSON.stringify([hashComponentSourceTree(tempDir), items, selected.map(item => item.id)]))
+    .digest('hex');
+}
+
+function hostUpgradePermissionSummary(items, declines, target) {
+  return [
+    'Additional permissions:',
+    formatPermissionItems(items, declines),
+    `To approve the selected permissions, run zylos upgrade ${target} --yes --approve <approvalDigest> with the same --decline flags used for the preview.`,
+  ].join('\n');
+}
+
+function sandboxPermissionFlagError(approval) {
+  return {
+    error: approval ? 'invalid_approval' : 'invalid_decline',
+    message: 'Use the sandbox upgrade approval workflow for a sandboxed component.',
+  };
+}
+
 /**
  * Handle --check flag: check for updates only (no lock needed).
  * Also fetches changelog, detects local changes, and (unless --skip-eval) runs Claude eval for a complete preview.
  * When --branch is specified, downloads from branch and reads version from its package.json.
  */
-async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath, gitUrl }) {
+async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath, gitUrl, approval, declines }) {
+  const sandbox = componentSandboxSelected(ZYLOS_DIR, component);
   const sourceTarget = localPath || gitUrl;
+  const failCheck = details => {
+    const failure = reportComponentFailure('check', component, details, jsonOutput);
+    if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+    process.exitCode = 1;
+  };
+  if (sandbox && (approval || declines.length)) return failCheck(sandboxPermissionFlagError(approval));
   const result = await checkForUpdates(component, { beta, branch, localPath, gitUrl });
 
   if (!result.success && (!branch || result.error === 'invalid_args' || sourceTarget)) {
@@ -643,6 +707,24 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     }
   }
 
+  let permissions;
+  let permissionSummary;
+  const canPreviewPermissions = !shouldDownload || tempDir !== null;
+  if (!sandbox && ((jsonOutput && canPreviewPermissions) || declines.length)) {
+    try {
+      const { items, selected, approvalRequired } = hostUpgradePermissions(component, path.join(SKILLS_DIR, component), tempDir, declines);
+      const approvalDigest = tempDir ? hostUpgradeApprovalDigest(tempDir, { items, selected }) : null;
+      if (canPreviewPermissions) permissions = { items, approvalRequired, approvalDigest };
+      if (items.length) {
+        const target = formatUpgradeTarget(component, sourceTarget, { branch, beta });
+        permissionSummary = hostUpgradePermissionSummary(items, declines, target);
+      }
+    } catch (error) {
+      cleanupTemp(tempDir);
+      return failCheck({ error: error.code ?? 'permission_preview_failed', message: error.message });
+    }
+  }
+
   if (jsonOutput) {
     const output = { action: 'check', component, ...result };
     if (branch) output.branch = branch;
@@ -652,6 +734,8 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     output.reply = formatC4Reply('check', {
       component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta,
     });
+    Object.assign(output, permissions);
+    if (permissionSummary) output.reply += '\n\n' + permissionSummary;
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
@@ -706,7 +790,7 @@ export function runAutomaticHostUpgrade(component) {
 }
 
 async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval, branch, beta = false,
-  mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false, syncRuntimeHooks }) {
+  mode = 'merge', localPath, gitUrl, batch = false, automaticHost = false, syncRuntimeHooks, approval, declines = [] }) {
   const failure = (error, message, action = 'upgrade') => reportComponentFailure(action, component, { error, message }, jsonOutput);
   if (!skipConfirm && !process.stdin.isTTY) {
     const message = 'Upgrade requires confirmation in a non-interactive environment. Run again with --yes.';
@@ -719,6 +803,9 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
   catch (error) { return failure(error.code, error.message); }
 
   if (!automaticHost && componentSandboxSelected(ZYLOS_DIR, component)) {
+    if (approval || declines.length) {
+      return reportComponentFailure('upgrade', component, sandboxPermissionFlagError(approval), jsonOutput);
+    }
     if (!skipConfirm && !await promptYesNo('Proceed with sandbox upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout)) {
       if (!jsonOutput) console.log('Upgrade cancelled.');
       return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
@@ -749,6 +836,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
 
     if (!branch && check.success && !check.hasUpdate) {
+      if (declines.length) return failure('invalid_decline', `Permission item cannot be declined: ${declines[0]}`);
+      if (approval) return failure('approval_mismatch', 'Approval no longer matches the upgrade. Review a new preview.');
       if (!jsonOutput) console.log(success(`${bold(component)} is up to date (v${check.current})`));
       return { action: 'check', component, ...check, reply: formatC4Reply('check', { component, ...check }) };
     }
@@ -781,6 +870,21 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       return reportComponentFailure('upgrade', component, diagnostic, jsonOutput);
     }
     tempDir = dlResult.tempDir;
+
+    let permissions;
+    if (automaticHost || approval || declines.length || !skipConfirm) {
+      try {
+        permissions = hostUpgradePermissions(component, skillDir, tempDir, declines);
+      } catch (error) {
+        return failure(error.code ?? 'permission_preview_failed', error.message);
+      }
+      if (automaticHost && permissions.approvalRequired) {
+        return {
+          ...failure('approval_required', 'Additional Dashboard permissions require owner approval.'),
+          current: check.current, latest: check.latest, items: permissions.items,
+        };
+      }
+    }
 
     // 4. Show info: version diff, changelog, local changes + Claude eval
     const changes = detectChanges(skillDir);
@@ -849,16 +953,25 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     // 5. Confirmation
     if (!skipConfirm) {
-      const confirmed = await promptYesNo('Proceed with upgrade? [y/N]: ', false, jsonOutput ? process.stderr : process.stdout);
+      const output = jsonOutput ? process.stderr : process.stdout;
+      if (permissions.items.length) {
+        const target = formatUpgradeTarget(component, localPath || gitUrl, { branch, beta });
+        output.write(hostUpgradePermissionSummary(permissions.items, declines, target) + '\n');
+      }
+      const confirmed = await promptYesNo('Proceed with upgrade? [y/N]: ', false, output);
       if (!confirmed) {
         if (!jsonOutput) console.log('Upgrade cancelled.');
         return { action: 'upgrade', component, success: true, cancelled: true, reply: 'Upgrade cancelled.' };
       }
+      if (permissions.approvalRequired) output.write('Terminal confirmation uses the default Host permissions.\n');
     } else if (!jsonOutput) {
       console.log(`Upgrading ${bold(component)}...`);
     }
 
     try {
+      if (approval && approval.toLowerCase() !== hostUpgradeApprovalDigest(tempDir, permissions)) {
+        return failure('approval_mismatch', 'Approval no longer matches the downloaded upgrade and selected permissions. Review a new preview.');
+      }
       const checkAdmission = () => {
         if (automaticHost) {
           authorizeHostUpgrade(component);
@@ -923,6 +1036,31 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
       // Clean old backups (keep only the latest)
       cleanOldBackups(skillDir);
+
+      if (approval && permissions.selected.length) {
+        const persistWarning = message => { (result.warnings ??= []).push(message); };
+        try {
+          const saved = await updateSandboxProfile(ZYLOS_DIR, component, profile => ({
+            dashboardApi: [...profile.dashboardApi, ...permissions.selected.map(item => item.value)
+              .filter(grant => !profile.dashboardApi.some(existing => grantKey(existing) === grantKey(grant)))],
+          }));
+          if (saved.status !== 200) persistWarning('Approved Dashboard permissions were saved, but the sandbox gateway could not reload them.');
+        } catch (error) {
+          let allSaved = false;
+          try {
+            const { dashboardApi } = readComponentProfile(ZYLOS_DIR, component);
+            const savedKeys = new Set(dashboardApi.map(grantKey));
+            allSaved = permissions.selected.every(item => savedKeys.has(grantKey(item.value)));
+          } catch { /* An unreadable profile cannot confirm the grants. */ }
+          if (allSaved) {
+            persistWarning(`Approved Dashboard permissions were saved, but a later step failed (${error.message}). ` +
+              `Check them in the Dashboard sandbox settings for ${component}.`);
+          } else {
+            persistWarning(`Approved Dashboard permissions were not saved and are not in effect (${error.message}). ` +
+              `The upgrade itself completed. After fixing the cause, grant them from the Dashboard sandbox settings for ${component}.`);
+          }
+        }
+      }
     }
 
     if (result.success || result.rollback?.performed) {

@@ -52,6 +52,9 @@ The CLI checks for updates and prepares analysis metadata. JSON output includes:
 - `current`, `latest`, `hasUpdate` — version info
 - `changelog` — filtered changelog text
 - `localChanges` — local modifications detected against manifest
+- `items` — additional permissions requested by a Host upgrade
+- `approvalRequired` — true when any of the added Host permissions are selectable
+- `approvalDigest` — binds the downloaded Host package and the permission choices
 
 **If already at latest version, inform user and stop.**
 
@@ -66,6 +69,16 @@ The CLI checks for updates and prepares analysis metadata. JSON output includes:
    - **Unchanged files**: skip
 3. **Present everything** to user and ask for confirmation
 
+Include the added permissions on the Host upgrade card. Label `hostDefault: true`
+items **Enabled by default** and lock them. Label env, domain and route items
+with `enforced: false` **Unrestricted on Host** and omit their checkboxes.
+Identify sensitive actions, flag `*` as access to all public domains, and
+preselect every selectable Dashboard item.
+
+If the owner clears any checkbox, repeat the preview with one
+`--decline <id>` per unchecked item. Use the new `approvalDigest` and pass the
+same declines when applying the approved upgrade.
+
 ### Step 3: Execute CLI Upgrade
 
 Confirm flow always uses a fresh download:
@@ -73,6 +86,15 @@ Confirm flow always uses a fresh download:
 ```bash
 zylos upgrade <component> --yes --skip-eval --json
 ```
+
+For a Host upgrade with permission choices, use the approved digest:
+
+```bash
+zylos upgrade <component> --yes --skip-eval --json --approve <approvalDigest> [--decline <id> ...]
+```
+
+Use the same source and version flags as in the preview. On
+`approval_mismatch`, get a fresh preview and ask the owner to review it.
 
 The CLI handles: stop service, backup, smart merge, npm install, manifest, cleanup.
 The JSON output includes:
@@ -235,13 +257,15 @@ Reply with ALL of the following:
 2. Change summary: your synthesized analysis of what changed (using changelog + commits)
 3. File changes: new files, changed files
 4. Local changes: show if any, or "none"
-5. Confirm instruction
+5. For Host, show the additional permissions using the card rules in
+   [Step 2](#step-2-analyze-changes-compare-files-and-confirm).
+6. Ask the owner to confirm the upgrade and their permission choices.
 
 **You MUST analyze and explain what changed. Do NOT just show version numbers and ask to confirm.**
 
 Example reply:
 ```
-telegram: 0.1.0 -> 0.2.0
+Upgrade telegram (Host) from 0.1.0 to 0.2.0?
 
 Changes:
 - Fixed dotenv path resolution that caused config loading failures
@@ -253,8 +277,18 @@ File changes:
 
 Local changes: none
 
-Reply "upgrade telegram confirm" to proceed.
+Additional permissions
+- [x] Manage Telegram groups (sensitive)
+- Group counts (enabled by default, locked)
+- api.telegram.org (unrestricted on Host)
+
+Actions: Confirm upgrade / Cancel
 ```
+
+On plain-text channels, show the same upgrade details and number the selectable
+permissions. Ask the owner to reply `upgrade telegram confirm` to accept the
+choices as shown, or to explicitly confirm and name the permissions to decline.
+Repeat the preview with those declines and use its digest and matching flags.
 
 If there are local modifications, show them with Claude's analysis:
 ```
@@ -271,14 +305,18 @@ Smart merge will handle these automatically:
   src/bot.js: both sides changed — will attempt diff3 merge, backup if conflict
   custom-plugin.js: user-added file — will be preserved
 
-Reply "upgrade telegram confirm" to proceed.
+Reply "upgrade telegram confirm" to accept the shown choices, or explicitly
+confirm the upgrade and name any permission you want to decline.
 ```
 
 ### Step 2 — User confirms
 
 User: `upgrade telegram confirm`
 
-1. Run `zylos upgrade telegram --yes --skip-eval --json`
+1. For a Host upgrade with permission choices, run
+   `zylos upgrade telegram --yes --skip-eval --json --approve <approvalDigest>`
+   with all `--decline` values from the latest preview. For an upgrade with no
+   permission choices, run `zylos upgrade telegram --yes --skip-eval --json`.
 2. Verify the `post_upgrade_hook` step result — investigate on failure
 3. Verify the `start_service` step result — manually restart on failure
 4. **If `mergeConflicts` in result**: Review and re-merge backed-up local changes
