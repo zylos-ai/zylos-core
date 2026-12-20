@@ -12,8 +12,7 @@ import { assertOutboundSession, isNativeSingle, originReplyAllowed, readConfigur
 import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.js';
 import { composeSessionGroup } from './c4-session-group.js';
 import { prepareOutboundMedia } from './c4-outbound-media.js';
-import { CONTENT_PREFIX } from './c4-content-schema.js';
-import { convertForChannel } from './c4-content-projection.js';
+import { CONTENT_PREFIX, describeC4ContentRejection, parseC4Content } from './c4-content-schema.js';
 
 /** Dashboard has its own registered attachment envelope; plain MEDIA text stays text there. */
 export function parsesOutboundMedia(channel) {
@@ -144,10 +143,31 @@ export async function openExternalSend(request, { api, skillsDir, env = process.
   return { request, channel, endpoint, root, script, route, recordGroup, stdinDelivery, checkAdmission, applyHook };
 }
 
+/** Project a marked outbound message for a channel that accepts readable text. */
+function convertForChannel(content, tier) {
+  const parsed = parseC4Content(content, { submission: true });
+  if (parsed.kind === 'invalid') {
+    if (parsed.fallbackText) return parsed.fallbackText;
+    throw sendError('STRUCTURED_CONTENT_INVALID',
+      describeC4ContentRejection(content) + ' Nothing was sent or recorded.');
+  }
+  const envelope = parsed.envelope;
+  let body = envelope.fallbackText;
+  if (tier === 'markdown' && envelope.kind === 'message' && !envelope.interrupt) {
+    body = envelope.blocks
+      .map(block => block.type === 'markdown' ? block.data.text : block.fallbackText)
+      .filter(text => typeof text === 'string' && text.trim())
+      .join('\n\n') || body;
+  }
+  return body + parsed.suffix;
+}
+
 /**
  * `stageMedia` is set only by the host `c4-send.js` entry: it checks a
  * first-line `[MEDIA:]` attachment and copies it into a sandboxed target's
- * data directory. All callers apply the channel's structured content capability.
+ * data directory. Other callers, including the sandbox gateway, pass the
+ * delivery content through without attachment preparation. All callers apply
+ * the channel's structured content capability.
  */
 export async function sendExternal(request, message, { api, skillsDir, env = process.env,
   readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false,

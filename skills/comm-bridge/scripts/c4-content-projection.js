@@ -1,25 +1,4 @@
-import { describeC4ContentRejection, parseC4Content } from './c4-content-schema.js';
-import { sendError } from './c4-send-args.js';
-
-/** Project a marked outbound message for a channel that accepts readable text. */
-export function convertForChannel(content, tier) {
-  const parsed = parseC4Content(content, { submission: true });
-  if (parsed.kind === 'text') return parsed.text;
-  if (parsed.kind === 'invalid') {
-    if (parsed.fallbackText) return parsed.fallbackText;
-    throw sendError('STRUCTURED_CONTENT_INVALID',
-      describeC4ContentRejection(content) + ' Nothing was sent or recorded.');
-  }
-  const envelope = parsed.envelope;
-  let body = envelope.fallbackText;
-  if (tier === 'markdown' && envelope.kind === 'message' && !envelope.interrupt) {
-    body = envelope.blocks
-      .map(block => block.type === 'markdown' ? block.data.text : block.fallbackText)
-      .filter(text => typeof text === 'string' && text.trim())
-      .join('\n\n') || body;
-  }
-  return body + parsed.suffix;
-}
+import { parseC4Content } from './c4-content-schema.js';
 
 function c4Reference(c4Id) {
   const value = typeof c4Id === 'number' && Number.isSafeInteger(c4Id) ? String(c4Id) : c4Id;

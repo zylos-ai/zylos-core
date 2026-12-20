@@ -21,7 +21,7 @@ export function installMemoryScripts(zylosDir) {
   fs.mkdirSync(bridge, { recursive: true });
   fs.writeFileSync(path.join(skills, 'comm-bridge', 'package.json'), '{"type":"module"}');
   fs.copyFileSync(path.join(coreRoot, 'skills/comm-bridge/scripts/tool-paths.js'), path.join(bridge, 'tool-paths.js'));
-  for (const name of ['core-config-loader.js', 'c4-query-format.js', 'c4-session-group.js', 'c4-content-projection.js', 'c4-content-schema.js', 'c4-send-args.js', 'dashboard-endpoint.js']) {
+  for (const name of ['core-config-loader.js', 'c4-query-format.js', 'c4-session-group.js', 'c4-content-projection.js', 'c4-content-schema.js', 'dashboard-endpoint.js']) {
     fs.copyFileSync(path.join(coreRoot, 'skills', 'comm-bridge', 'scripts', name), path.join(bridge, name));
   }
   return path.join(target, 'memory-write.js');
