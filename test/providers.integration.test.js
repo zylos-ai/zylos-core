@@ -1,3 +1,6 @@
+// Run only under a dedicated test system user with isolated HOME, ZYLOS_DIR,
+// PM2_HOME and a short TMPDIR, using TZ=Asia/Singapore. Each fixture uses
+// isolated directories and stub tools to avoid touching live resources.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,8 +18,18 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'providers-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const instance = path.join(root, 'instance');
-  fs.mkdirSync(path.join(instance, '.zylos'), { recursive: true });
-  const pm2 = path.join(root, 'pm2');
+  const home = path.join(root, 'home');
+  const pm2Home = path.join(root, 'pm2');
+  const tmp = path.join(root, 'tmp');
+  const bin = path.join(root, 'bin');
+  for (const dir of [home, path.join(instance, '.zylos'), pm2Home, tmp, bin]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const env = {
+    HOME: home, ZYLOS_DIR: instance, PM2_HOME: pm2Home, TMPDIR: tmp, TMUX_TMPDIR: tmp,
+    TZ: 'Asia/Singapore', PATH: process.env.PATH,
+  };
+  const pm2 = path.join(bin, 'pm2');
   fs.writeFileSync(pm2, '#!/bin/sh\nif [ "$1" = jlist ]; then echo \'[{"name":"custom-a","pm2_env":{"status":"online"}},{"name":"zylos-b","pm2_env":{"status":"stopped"}}]\'; fi\n', { mode: 0o700 });
   fs.writeFileSync(path.join(instance, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: pm2 }));
   const registry = path.join(instance, '.zylos/providers.json');
@@ -28,7 +41,7 @@ function fixture(t) {
     return directory;
   };
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
-    cwd: root, env: { ...process.env, ZYLOS_DIR: instance }, encoding: 'utf8', timeout: 15000,
+    cwd: root, env, encoding: 'utf8', timeout: 15000,
   });
   const ok = (...args) => {
     const result = run(...args);
@@ -37,7 +50,7 @@ function fixture(t) {
   };
   const order = () => Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(registry))).map(
     ([cap, entries]) => [cap, entries.map(entry => entry.component)]));
-  return { root, instance, registry, write, run, ok, order };
+  return { root, instance, registry, env, write, run, ok, order };
 }
 
 // Exercise actual CLI lifecycle and registry integration using a temporary instance,
@@ -139,7 +152,7 @@ test('ordinary components successfully complete approved sandbox add', async t =
   try {
     const result = await promisify(execFile)(process.execPath, [cli, 'add', source, '--sandbox',
       '--approve-sandbox', preview.approvalDigest, '--json'], {
-      cwd: f.root, env: { ...process.env, ZYLOS_DIR: f.instance }, timeout: 15000,
+      cwd: f.root, env: f.env, timeout: 15000,
     });
     assert.equal(JSON.parse(result.stdout).success, true);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.instance, 'sandbox/profiles/components/ordinary.json'))).enabled, true);
@@ -152,7 +165,6 @@ test('ordinary components successfully complete approved sandbox add', async t =
 test('registry serializes concurrent writers through the commit callback', t => {
   const f = fixture(t);
   const module = new URL('../cli/lib/providers.js', import.meta.url).href;
-  const env = { ...process.env, ZYLOS_DIR: f.instance };
   const childCode = `
     import assert from 'node:assert/strict';
     import fs from 'node:fs';
@@ -175,7 +187,7 @@ test('registry serializes concurrent writers through the commit callback', t => 
     assert.equal(result.status, 0, result.stderr);
   `;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', childCode, f.registry],
-    { env, encoding: 'utf8', timeout: 15000 });
+    { env: f.env, encoding: 'utf8', timeout: 15000 });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(f.order(), { stt: ['a', 'b'], tts: [] });
 });
