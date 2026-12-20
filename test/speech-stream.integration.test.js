@@ -8,6 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSpeechTickets } from '../skills/dashboard/src/lib/speech-tickets.js';
 import { createSttStream } from '../skills/dashboard/src/lib/speech-stt-stream.js';
 import { handleSpeechRoutes, pcmToWav } from '../skills/dashboard/src/lib/speech-routes.js';
@@ -17,7 +18,7 @@ import { hasPermission } from '../skills/dashboard/src/lib/api-key-scope.js';
 const prefix = '/api/capabilities/v1';
 const start = { type: 'start', format: { encoding: 'pcm_s16le', rate: 16000, channels: 1 } };
 
-async function fixture(t, { native = false, mismatch = false } = {}) {
+async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, beforeTranscribe, nativeTts = false } = {}) {
   for (const variable of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[variable] && process.env[variable] !== os.userInfo().homedir &&
       !process.env[variable].startsWith(os.userInfo().homedir + path.sep));
@@ -53,9 +54,9 @@ async function fixture(t, { native = false, mismatch = false } = {}) {
   const provider = await listen(async (req, res) => {
     if (req.url === '/v1/info') {
       res.end(JSON.stringify({ protocol: 1,
-        stt: { batch: true, stream: native, interim: native, endpointing: 'client', max_seconds: 1,
+        stt: { batch: true, stream: native, interim: native, endpointing: 'client', max_seconds: maxSeconds,
           input_formats: ['audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/mpeg'], languages: [] },
-        tts: { batch: true, stream_output: false, output_formats: ['wav'], max_chars: 4096, voices: [] },
+        tts: { batch: true, stream_output: nativeTts, output_formats: ['wav'], max_chars: 4096, voices: [] },
       }));
       return;
     }
@@ -63,9 +64,21 @@ async function fixture(t, { native = false, mismatch = false } = {}) {
     for await (const chunk of req) parts.push(chunk);
     if (req.url.startsWith('/v1/stt/transcribe')) {
       calls.push(Buffer.concat(parts));
+      await beforeTranscribe?.(calls.length);
       res.end(JSON.stringify({ text: 'segment' }));
     } else {
       calls.push(JSON.parse(Buffer.concat(parts)));
+      if (nativeTts) {
+        const events = [
+          ['start', { format: start.format, warnings: [] }],
+          ['audio', { seg: 0, data: 'AQACAA==' }],
+          ['segment_end', { seg: 0, text: 'Hello.' }],
+          mismatch ? ['error', { code: 'provider_error', message: 'Upstream failed' }] : ['done', {}],
+        ];
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(events.map(([type, data]) => 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''));
+        return;
+      }
       const data = pcmToWav(Buffer.from([1, 0, 2, 0]));
       if (mismatch && calls.length === 2) data.writeUInt32LE(8000, 24);
       res.writeHead(200, { 'Content-Type': 'audio/wav' });
@@ -120,8 +133,9 @@ async function fixture(t, { native = false, mismatch = false } = {}) {
     });
     ws.on('close', () => clients.delete(ws));
     ws.activate();
-    return { events, wait: async type => {
-      while (!events.some(event => event.type === type)) {
+    return { events, wait: async (type, count = 1, code) => {
+      while (events.filter(event => event.type === type && (code === undefined || event.code === code)).length < count) {
+        assert.ok(!events.some(event => event.type === 'error'), JSON.stringify(events.at(-1)));
         await new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('Missing ' + type)), 5000);
           waiters.push(() => { clearTimeout(timer); resolve(); });
@@ -197,5 +211,60 @@ test('batch TTS streams matching PCM sentences and reports later format errors',
       mismatch ? ['First.'] : ['First.', ' Second.']);
     assert.equal(events.at(-1).type, mismatch ? 'error' : 'done');
     if (mismatch) assert.equal(events.at(-1).code, 'provider_error');
+  }
+});
+
+test('batch STT receives a full next segment during transcription', { timeout: 15000 }, async t => {
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  let firstStarted;
+  const started = new Promise(resolve => { firstStarted = resolve; });
+  const f = await fixture(t, { maxSeconds: 60, beforeTranscribe: async count => {
+    if (count === 1) {
+      firstStarted();
+      await blocked;
+    }
+  } });
+  const ws = await f.connect(await f.ticket());
+  const stream = f.collect(ws);
+  ws.sendText(JSON.stringify(start));
+  await stream.wait('ready');
+  async function sendSegment() {
+    for (let offset = 0; offset < 60 * 32000; offset += 64000) {
+      ws.sendBinary(Buffer.alloc(64000));
+      await delay(1);
+    }
+  }
+  await sendSegment();
+  await stream.wait('warning', 1, 'segment_auto_committed');
+  await Promise.race([started, delay(2000).then(() => { assert.fail('First transcription did not start'); })]);
+  await sendSegment();
+  await stream.wait('warning', 2, 'segment_auto_committed');
+  assert.equal(f.calls.length, 1);
+  assert.ok(!stream.events.some(event => event.type === 'error' || event.type === 'final'));
+  release();
+  ws.sendText(JSON.stringify({ type: 'end' }));
+  await stream.wait('done');
+  assert.deepEqual(stream.events.filter(event => event.type === 'final').map(event => event.seg), [0, 1]);
+  assert.equal(stream.events.at(-1).text, 'segmentsegment');
+  assert.ok(!stream.events.some(event => event.type === 'error'));
+});
+
+test('native TTS forwards PCM event data and provider errors', { timeout: 15000 }, async t => {
+  for (const mismatch of [false, true]) {
+    const f = await fixture(t, { nativeTts: true, mismatch });
+    const response = await f.post('/tts/synthesize', { headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello.', stream: true }) });
+    assert.equal(response.status, 200);
+    const events = (await response.text()).split('\n\n').filter(block => block.includes('event:')).map(block => ({
+      type: block.match(/^event: (.+)$/m)[1], ...JSON.parse(block.match(/^data: (.+)$/m)[1]),
+    }));
+    assert.deepEqual(events, [
+      { type: 'start', format: start.format, provider: 'fake', warnings: [] },
+      { type: 'audio', seg: 0, data: 'AQACAA==' },
+      { type: 'segment_end', seg: 0, text: 'Hello.' },
+      mismatch ? { type: 'error', code: 'provider_error', message: 'Upstream failed', recoverable: true } : { type: 'done' },
+    ]);
   }
 });

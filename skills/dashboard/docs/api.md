@@ -1539,8 +1539,9 @@ Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
 selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
 principal must retain `stt.use` throughout the connection.
 
-Send a JSON start event, then binary 16 kHz mono signed 16-bit little-endian
-PCM frames (maximum 64 KiB per message).
+Send a JSON start event. Wait for `ready` before sending audio, `commit` or
+`end`. Send binary 16 kHz mono signed 16-bit little-endian PCM frames
+(maximum 64 KiB per message).
 
 ```json
 {"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client"}
@@ -1562,8 +1563,10 @@ and provider_options. Send `{"type":"commit"}` to end a segment and
 Each partial replaces the full text of its segment. Finals are immutable and
 released in ascending segment order. Core emulates streaming by wrapping
 committed PCM segments as WAV. Emulated sessions report interim false.
-Segment length is bounded by 60 seconds or the provider limit, session length
-by 10 minutes, and inactivity by 30 seconds.
+Emulated segment length is bounded by 60 seconds or the provider limit, with
+a two-segment buffer. Native providers manage their own segment length.
+Session length is bounded by 10 minutes and inactivity by 30 seconds.
+Waiting for a batch call uses its own 120-second timeout.
 
 ### Streaming TTS events
 

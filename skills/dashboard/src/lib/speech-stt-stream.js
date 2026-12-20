@@ -4,7 +4,6 @@ import { loadCoreModule } from './core-modules.js';
 import { ERRORS, SpeechError, providerInfo, pcmToWav, callProvider, validateOptions, selectedOptions, sttStreamInfo, warnings } from './speech-routes.js';
 
 const FRAME_LIMIT = 64 * 1024;
-const BUFFER_LIMIT = 2 * 1024 * 1024;
 const SESSION_MS = 600_000;
 const IDLE_MS = 30_000;
 const PERMISSION_MS = 60_000;
@@ -34,7 +33,7 @@ function session(client, auth, context, root) {
   let chunks = [];
   let bytes = 0;
   let queuedBytes = 0;
-  let nativeBytes = 0;
+  let inFlight = 0;
   let pending = Promise.resolve();
   let phase = 'start';
   const send = event => {
@@ -59,6 +58,7 @@ function session(client, auth, context, root) {
   }
   function touch() {
     clearTimeout(idle);
+    if (inFlight || abort.signal.aborted) return;
     idle = setTimeout(() => fail(new SpeechError('provider_timeout')), IDLE_MS);
     idle.unref?.();
   }
@@ -78,7 +78,6 @@ function session(client, auth, context, root) {
       transcript += final.text;
       send(final);
     }
-    if (upstream && start.endpointing === 'auto') nativeBytes = 0;
   }
 
   function commit(auto = false) {
@@ -88,6 +87,8 @@ function session(client, auth, context, root) {
     bytes = 0;
     const id = segment++;
     queuedBytes += audio.length;
+    inFlight++;
+    touch();
     if (auto) send({ type: 'warning', code: 'segment_auto_committed', seg: id });
     pending = pending.then(async () => {
       if (abort.signal.aborted) return;
@@ -102,8 +103,10 @@ function session(client, auth, context, root) {
       queuedBytes -= audio.length;
       for (const warning of warnings(result.warnings)) send({ type: 'warning', ...warning, seg: id });
       releaseFinal({ seg: id, text: result.text });
+    }).catch(fail).finally(() => {
+      inFlight--;
       touch();
-    }).catch(fail);
+    });
   }
 
   async function begin(event) {
@@ -161,13 +164,11 @@ function session(client, auth, context, root) {
   function audio(buffer) {
     if (phase !== 'audio' || ended || buffer.length > FRAME_LIMIT || buffer.length % 2) throw new SpeechError('invalid_request');
     if (upstream) {
-      nativeBytes += buffer.length;
-      if (nativeBytes > Math.min(60, info.max_seconds) * BYTES_PER_SECOND) throw new SpeechError('input_too_long');
       upstream.sendBinary(buffer);
       return;
     }
     const limit = Math.max(2, Math.floor(Math.min(60, info.max_seconds) * BYTES_PER_SECOND / 2) * 2);
-    if (queuedBytes + bytes + buffer.length > BUFFER_LIMIT) throw new SpeechError('input_too_long');
+    if (queuedBytes + bytes + buffer.length > 2 * limit) throw new SpeechError('input_too_long');
     while (buffer.length) {
       const length = Math.min(limit - bytes, buffer.length);
       chunks.push(buffer.subarray(0, length));
@@ -191,7 +192,6 @@ function session(client, auth, context, root) {
       if (phase !== 'audio' || ended || !['commit', 'end'].includes(event.type)) throw new SpeechError('invalid_request');
       if (event.type === 'end') ended = true;
       if (upstream) {
-        nativeBytes = 0;
         upstream.sendText(JSON.stringify({ type: event.type }));
       } else {
         commit();

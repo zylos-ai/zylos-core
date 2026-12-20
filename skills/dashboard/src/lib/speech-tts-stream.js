@@ -7,7 +7,8 @@ function sentences(text, limit) {
   for (const sentence of text.match(/[^.!?。！？\n]+[.!?。！？\n]*|[.!?。！？\n]+/gu) ?? []) {
     const chars = [...sentence];
     for (let offset = 0; offset < chars.length; offset += limit) {
-      result.push(chars.slice(offset, offset + limit).join(''));
+      const part = chars.slice(offset, offset + limit).join('');
+      if (part.trim()) result.push(part);
     }
   }
   return result;
@@ -35,19 +36,19 @@ function wav(buffer) {
   return { format, pcm };
 }
 
-async function emitBatch(entry, fields, info, signal, send, localWarnings) {
+async function emitBatch(entry, fields, info, signal, send, localWarnings, batchCall) {
   const parts = sentences(fields.text, Math.max(1, Math.floor(info.max_chars)));
   let format;
   for (const [seg, text] of parts.entries()) {
     if (signal.aborted) return;
-    const result = await callProvider(entry, '/v1/tts/synthesize', {
+    const result = await batchCall(() => callProvider(entry, '/v1/tts/synthesize', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...fields, text, format: 'wav', stream: false }), signal,
     }, async response => {
       const bytes = Buffer.from(await response.arrayBuffer());
       const header = response.headers.get('X-Zylos-Warnings');
       return { ...wav(bytes), warnings: warnings(header === null ? undefined : JSON.parse(header)) };
-    });
+    }));
     if (!format) {
       format = result.format;
       const combined = [...new Map([...localWarnings, ...result.warnings].map(w => [JSON.stringify(w), w])).values()];
@@ -121,6 +122,7 @@ export async function streamTts(res, entry, fields, info, localWarnings) {
   const hub = new SseHub();
   const client = hub.addClient(res, null, { onClose: () => abort.abort() });
   let idle;
+  let inFlight = 0;
   let timeoutCode;
   const expire = code => {
     timeoutCode = code;
@@ -128,6 +130,7 @@ export async function streamTts(res, entry, fields, info, localWarnings) {
   };
   const touch = () => {
     clearTimeout(idle);
+    if (inFlight || abort.signal.aborted) return;
     idle = setTimeout(() => expire('provider_timeout'), 30_000);
     idle.unref?.();
   };
@@ -141,9 +144,15 @@ export async function streamTts(res, entry, fields, info, localWarnings) {
     // Give the transport a chance to drain between PCM chunks.
     await new Promise(resolve => setImmediate(resolve));
   };
+  const batchCall = async callback => {
+    inFlight++;
+    touch();
+    try { return await callback(); }
+    finally { inFlight--; touch(); }
+  };
   try {
     if (info.stream_output === true) await emitNative(entry, fields, abort.signal, send, localWarnings, touch);
-    else await emitBatch(entry, fields, info, abort.signal, send, localWarnings);
+    else await emitBatch(entry, fields, info, abort.signal, send, localWarnings, batchCall);
   } catch (error) {
     if (timeoutCode) {
       hub.sendTo(client, 'error', { code: timeoutCode, message: timeoutCode, recoverable: ERRORS[timeoutCode][1] });

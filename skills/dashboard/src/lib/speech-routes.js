@@ -65,7 +65,7 @@ async function discover(entries, scope) {
         ? { input_formats: [...new Set([...info.input_formats, PCM])], languages: info.languages,
           max_seconds: info.max_seconds, timestamps: triState(info.timestamps), stream: sttStreamInfo(info) }
         : { output_formats: info.output_formats, voices: info.voices, max_chars: info.max_chars,
-          instructions: triState(info.instructions) };
+          instructions: triState(info.instructions), stream: { native: info.stream_output === true } };
       return [cap, { available: true, provider, batch: true, ...fields }];
     } catch {
       return [cap, { available: false, provider, reason: 'provider_unreachable' }];
