@@ -50,7 +50,7 @@ export function previewSandboxSwitch(root, name, {
     if (names.length !== 1 || names[0] !== serviceName) reason = 'HOST_SERVICES_MISMATCH';
   }
   const current = stored ?? preview.profile;
-  const items = describePermissionItems(addedPermissions(empty, preview, current), { sandbox: true });
+  const items = describePermissionItems(addedPermissions(empty, preview, { ...current, enabled: true }), { sandbox: true });
   const result = { eligible: !reason, reason, items };
   if (reason) return result;
   const { selected } = selectPermissionItems(items, declines, { sandbox: true });
