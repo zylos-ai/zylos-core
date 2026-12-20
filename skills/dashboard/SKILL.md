@@ -73,9 +73,9 @@ person read it. If a send reports that the message is already stored, do not
 resend it. Delivery, question registration and recovery details:
 [docs/conversation-channel.md](docs/conversation-channel.md#delivery-and-question-registration).
 
-Use `[C4-JSON]` only when replying in a Dashboard conversation. Other channels
-receive the raw envelope text, so send them an ordinary text message.
-Markdown is fine where the channel renders it.
+Use `[C4-JSON]` for Dashboard replies. Core converts envelopes sent to channels
+without envelope support to Markdown or plain text. Send an ordinary message
+directly to those channels.
 
 ### Which session group a conversation belongs to
 
