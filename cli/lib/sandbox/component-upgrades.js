@@ -1,3 +1,4 @@
+import { assertHostProvider, PROVIDER_HOST_MESSAGE } from '../providers.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -186,6 +187,8 @@ function upgradePlan(root, name, installed, staged, current) {
   const afterSkill = readStagedSkill(staged);
   const before = beforeSkill.frontmatter;
   const after = afterSkill.frontmatter;
+  assertHostProvider(before);
+  assertHostProvider(after);
   if (String(after.name || '').replace(/^zylos-/, '') !== name) throw rpcError(400, 'COMPONENT_NAME_MISMATCH');
   const beforeLifecycle = before.lifecycle ?? {};
   const afterLifecycle = after.lifecycle ?? {};
@@ -280,7 +283,8 @@ export function createComponentUpgrades(root, {
     const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy,
       sessionShardsSync, hookApprovals } = job;
     return {
-      name, opId, phase, failure, current, latest, binding, expiresAt, ...(caddy && { caddy }),
+      name, opId, phase, failure, current, latest, binding, expiresAt,
+      ...(failure === 'PROVIDER_HOST_REQUIRED' && { message: PROVIDER_HOST_MESSAGE }), ...(caddy && { caddy }),
       ...(sessionShardsSync && { sessionShardsSync }),
       ...(hookApprovals && { hookApprovals }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,

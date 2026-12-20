@@ -669,3 +669,18 @@ for (const [description, before, after, reasons] of [
     assert.equal(effects.installs, 0);
   });
 }
+
+test('sandbox upgrade rejects a new provider declaration before installation or profile mutation', async t => {
+  const f = fixture(t, { after: 'provides:\n  protocol: 1\n  target: localhost:3110\n  capabilities: [stt]\n' });
+  const profile = path.join(f.root, 'sandbox/profiles/components/channel.json');
+  const registry = path.join(f.root, '.zylos/providers.json');
+  const before = fs.readFileSync(profile, 'utf8');
+  f.jobs.request(name, { automatic: true });
+  const result = await f.status('failed');
+  assert.equal(result.failure, 'PROVIDER_HOST_REQUIRED');
+  assert.match(result.message, /Install without --sandbox/);
+  assert.equal(f.effects.installs, 0);
+  assert.equal(f.effects.commits, 0);
+  assert.equal(fs.readFileSync(profile, 'utf8'), before);
+  assert.equal(fs.existsSync(registry), false);
+});
