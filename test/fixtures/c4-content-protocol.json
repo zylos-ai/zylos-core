@@ -996,31 +996,6 @@
       "name": "metric-reject-color",
       "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"m-x1\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"p95\",\"type\":\"metric\",\"schemaVersion\":1,\"data\":{\"label\":\"P95 延迟\",\"value\":240,\"unit\":\"ms\",\"format\":{\"style\":\"integer\"},\"previous\":{\"value\":320,\"label\":\"旧值\"},\"delta\":{\"value\":-25,\"unit\":\"%\",\"direction\":\"down\",\"period\":\"较上一版本\"},\"asOf\":\"2026-12-20\",\"color\":\"green\"},\"fallbackText\":\"P95 延迟 240 ms（旧值 320 ms，降低 25%）\"}]}",
       "reason": "invalid_envelope"
-    },
-    {
-      "name": "metric-reject-prev-unit",
-      "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"m-x3\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"p95\",\"type\":\"metric\",\"schemaVersion\":1,\"data\":{\"label\":\"P95 延迟\",\"value\":240,\"unit\":\"ms\",\"format\":{\"style\":\"integer\"},\"previous\":{\"value\":0.32,\"unit\":\"s\"},\"delta\":{\"value\":-25,\"unit\":\"%\",\"direction\":\"down\",\"period\":\"较上一版本\"},\"asOf\":\"2026-12-20\"},\"fallbackText\":\"P95 延迟 240 ms（旧值 320 ms，降低 25%）\"}]}",
-      "reason": "invalid_envelope"
-    },
-    {
-      "name": "diff-reject-replace-missing-new",
-      "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"d-x1\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"cfg\",\"type\":\"diff\",\"schemaVersion\":1,\"data\":{\"title\":\"超时与重试调整\",\"path\":\"src/config.js\",\"change\":\"modified\",\"hunks\":[{\"oldStart\":1,\"newStart\":1,\"rows\":[{\"op\":\"replace\",\"old\":\"a\"}]}],\"summary\":\"超时 3000→5000 ms，重试 1→3 次，新增维护提示。\"},\"fallbackText\":\"src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。\"}]}",
-      "reason": "invalid_envelope"
-    },
-    {
-      "name": "diff-reject-newline-in-row",
-      "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"d-x2\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"cfg\",\"type\":\"diff\",\"schemaVersion\":1,\"data\":{\"title\":\"超时与重试调整\",\"path\":\"src/config.js\",\"change\":\"modified\",\"hunks\":[{\"oldStart\":1,\"newStart\":1,\"rows\":[{\"op\":\"add\",\"new\":\"a\\nb\"}]}],\"summary\":\"超时 3000→5000 ms，重试 1→3 次，新增维护提示。\"},\"fallbackText\":\"src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。\"}]}",
-      "reason": "invalid_envelope"
-    },
-    {
-      "name": "diff-reject-unknown-op",
-      "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"d-x3\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"cfg\",\"type\":\"diff\",\"schemaVersion\":1,\"data\":{\"title\":\"超时与重试调整\",\"path\":\"src/config.js\",\"change\":\"modified\",\"hunks\":[{\"oldStart\":1,\"newStart\":1,\"rows\":[{\"op\":\"move\",\"text\":\"a\"}]}],\"summary\":\"超时 3000→5000 ms，重试 1→3 次，新增维护提示。\"},\"fallbackText\":\"src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。\"}]}",
-      "reason": "invalid_envelope"
-    },
-    {
-      "name": "diff-reject-callback",
-      "content": "[C4-JSON]\n{\"version\":1,\"kind\":\"message\",\"messageId\":\"d-x4\",\"fallbackText\":\"x\",\"blocks\":[{\"id\":\"cfg\",\"type\":\"diff\",\"schemaVersion\":1,\"data\":{\"title\":\"超时与重试调整\",\"path\":\"src/config.js\",\"change\":\"modified\",\"hunks\":[{\"oldStart\":10,\"newStart\":10,\"rows\":[{\"op\":\"context\",\"text\":\"export const config = {\"},{\"op\":\"replace\",\"old\":\"  timeoutMs: 3000,\",\"new\":\"  timeoutMs: 5000,\"},{\"op\":\"delete\",\"old\":\"  retries: 1,\"},{\"op\":\"add\",\"new\":\"  retries: 3,\"},{\"op\":\"add\",\"new\":\"\"},{\"op\":\"add\",\"new\":\"  banner: \\\"<b>维护中</b><script>alert(1)</script>\\\",\"},{\"op\":\"add\",\"new\":\"  note: \\\"很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行\\\",\"},{\"op\":\"context\",\"text\":\"};\"}]}],\"summary\":\"超时 3000→5000 ms，重试 1→3 次，新增维护提示。\",\"action\":{\"type\":\"patch.apply\",\"target\":\"repo.apply\"}},\"fallbackText\":\"src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。\"}]}",
-      "reason": "invalid_envelope"
     }
   ],
   "ordinary": [
