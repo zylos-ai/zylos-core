@@ -62,7 +62,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
-| `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe` |
+| `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe`, `POST /api/capabilities/v1/stt/stream-ticket`, `WS /api/capabilities/v1/stt/stream` |
 | `tts.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/tts/synthesize` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
@@ -1452,12 +1452,13 @@ capability. Host components may request these automatic permissions in
 
 Requires either speech permission. Returns one entry per allowed capability
 with its default provider metadata; unavailable capabilities are reported
-individually. Streaming metadata is omitted until streaming is available.
+individually. Available entries contain `stream`: STT has `native`, `interim`
+and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
 
 ```json
 {
   "stt": {"available":false,"reason":"provider_not_configured"},
-  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown"}
+  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}}
 }
 ```
 
@@ -1496,7 +1497,7 @@ Requires `tts.use`. Request JSON example
 Text is limited to 4096 characters and the provider limit. Optional parameters
 are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
 Format defaults to WAV. The result is raw audio with the provider's audio
-Content-Type. Streaming synthesis is scheduled for a subsequent delivery.
+Content-Type. With `stream:true`, the response is SSE with base64 PCM audio.
 
 For both batch routes, `provider_options` is an object keyed by provider name.
 Core forwards only the selected provider's object, unwrapped. Caller
@@ -1524,3 +1525,58 @@ CORS exposes both headers. Unsupported options may produce
 Speech errors use the Dashboard error envelope with a code, message and
 recoverable flag. Permission failures use the existing insufficient-scope
 error format.
+
+
+### POST /api/capabilities/v1/stt/stream-ticket
+
+Requires `stt.use`. Returns `{"ticket":"<opaque>","expires_in":30}`. Cookie
+requests require same-origin provenance. The ticket may be used once before
+expiry and is tied to the issuing principal.
+
+### WS /api/capabilities/v1/stt/stream
+
+Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
+selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
+principal must retain `stt.use` throughout the connection.
+
+Send a JSON start event, then binary 16 kHz mono signed 16-bit little-endian
+PCM frames (maximum 64 KiB per message).
+
+```json
+{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client"}
+```
+
+Optional start fields are language, interim, endpointing (client or auto),
+and provider_options. Send `{"type":"commit"}` to end a segment and
+`{"type":"end"}` to finish the session.
+
+| Event | Fields |
+|---|---|
+| ready | session, provider, effective {native, interim, endpointing}, warnings[] |
+| partial | seg, text |
+| final | seg, text, start_ms?, end_ms? |
+| warning | code, field?, message?, seg? |
+| error | code, message, recoverable |
+| done | text |
+
+Each partial replaces the full text of its segment. Finals are immutable and
+released in ascending segment order. Core emulates streaming by wrapping
+committed PCM segments as WAV. Emulated sessions report interim false.
+Segment length is bounded by 60 seconds or the provider limit, session length
+by 10 minutes, and inactivity by 30 seconds.
+
+### Streaming TTS events
+
+For `stream:true` the synthesis response uses these SSE events.
+
+| Event | Fields |
+|---|---|
+| start | format {encoding:"pcm_s16le", rate, channels}, provider, warnings[] |
+| audio | seg, data (base64 PCM) |
+| segment_end | seg, text |
+| error | code, message, recoverable |
+| done | — |
+
+Batch-only providers are called per sentence. Core removes WAV framing and
+checks that PCM rates and channel counts remain consistent. Failures after
+response headers have been written are reported through the SSE error event.

@@ -4,14 +4,14 @@ import { readUploadLimit } from '../../scripts/attachment-utils.js';
 import { loadCoreModule } from './core-modules.js';
 
 const PCM = 'audio/pcm;rate=16000';
-const ERRORS = {
+export const ERRORS = {
   provider_not_configured: [503, false], provider_unreachable: [502, true],
   provider_timeout: [504, true], invalid_request: [400, false],
   unsupported_format: [415, false], input_too_long: [413, false],
   rate_limited: [429, true], quota_exceeded: [429, false],
   provider_auth_failed: [502, false], provider_error: [502, true],
 };
-class SpeechError extends Error {
+export class SpeechError extends Error {
   constructor(code, message = code) {
     super(message);
     this.code = code;
@@ -19,15 +19,15 @@ class SpeechError extends Error {
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const triState = value => [true, false, 'unknown'].includes(value) ? value : 'unknown';
-function validateOptions(value) {
+export function validateOptions(value) {
   if (value !== undefined && (!object(value) || Object.values(value).some(entry => !object(entry)))) {
     throw new SpeechError('invalid_request', 'provider_options must contain objects keyed by provider');
   }
 }
-function selectedOptions(options, component) {
+export function selectedOptions(options, component) {
   return options && Object.hasOwn(options, component) ? options[component] : undefined;
 }
-function warnings(value) {
+export function warnings(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some(w => !object(w) || typeof w.code !== 'string' ||
     (w.field !== undefined && typeof w.field !== 'string') || (w.message !== undefined && typeof w.message !== 'string'))) {
@@ -43,9 +43,15 @@ function unsupported(info, fields) {
     .map(field => ({ code: 'unsupported_option', field }));
 }
 
-async function providerInfo(entry) {
+export async function providerInfo(entry) {
   try { return await (await loadCoreModule('provider-info.js')).readProviderInfo(entry); }
   catch { throw new SpeechError('provider_unreachable'); }
+}
+
+export function sttStreamInfo(info) {
+  const native = info.stream === true;
+  return { native, interim: native ? triState(info.interim) : false,
+    endpointing: native ? info.endpointing ?? 'client' : 'client' };
 }
 
 async function discover(entries, scope) {
@@ -57,7 +63,7 @@ async function discover(entries, scope) {
       const info = (await providerInfo(entry))[cap];
       const fields = cap === 'stt'
         ? { input_formats: [...new Set([...info.input_formats, PCM])], languages: info.languages,
-          max_seconds: info.max_seconds, timestamps: triState(info.timestamps) }
+          max_seconds: info.max_seconds, timestamps: triState(info.timestamps), stream: sttStreamInfo(info) }
         : { output_formats: info.output_formats, voices: info.voices, max_chars: info.max_chars,
           instructions: triState(info.instructions) };
       return [cap, { available: true, provider, batch: true, ...fields }];
@@ -92,13 +98,14 @@ export function pcmToWav(pcm) {
   return Buffer.concat([header, pcm]);
 }
 
-async function callProvider(entry, pathname, options, read) {
-  const signal = AbortSignal.timeout(120_000);
+export async function callProvider(entry, pathname, options, read) {
+  const timeout = AbortSignal.timeout(120_000);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   let response;
   try {
     response = await fetch('http://' + entry.declaration.target + pathname, { ...options, signal, redirect: 'error' });
   } catch {
-    throw new SpeechError(signal.aborted ? 'provider_timeout' : 'provider_unreachable');
+    throw new SpeechError(timeout.aborted ? 'provider_timeout' : 'provider_unreachable');
   }
   try {
     if (!response.ok) {
@@ -114,7 +121,7 @@ async function callProvider(entry, pathname, options, read) {
     }
     return await read(response);
   } catch (error) {
-    if (signal.aborted) throw new SpeechError('provider_timeout');
+    if (timeout.aborted) throw new SpeechError('provider_timeout');
     if (error instanceof SpeechError) throw error;
     throw new SpeechError('provider_error', 'Malformed provider response');
   }
@@ -176,7 +183,7 @@ function validateTts(body) {
     if (body[field] !== undefined && typeof body[field] !== 'string') throw new SpeechError('invalid_request', 'Invalid ' + field);
   }
   if (body.speed !== undefined && (typeof body.speed !== 'number' || !Number.isFinite(body.speed) || body.speed <= 0)) throw new SpeechError('invalid_request', 'Invalid speed');
-  if (body.stream !== undefined && body.stream !== false) throw new SpeechError('invalid_request', 'Streaming synthesis is not available');
+  if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new SpeechError('invalid_request', 'Invalid stream flag');
   validateOptions(body.provider_options);
 }
 
@@ -188,12 +195,17 @@ async function synthesize(req, res, entries) {
   const entry = choose(entries, 'tts', res);
   const info = (await providerInfo(entry)).tts;
   const { text, voice, language, speed, instructions, format = 'wav' } = body;
-  if ([...text].length > info.max_chars) throw new SpeechError('input_too_long');
+  if ((!body.stream || info.stream_output === true) && [...text].length > info.max_chars) throw new SpeechError('input_too_long');
   if (!info.output_formats.includes(format)) throw new SpeechError('unsupported_format');
   const fields = { text, voice, language, speed, instructions, format, stream: false };
   const localWarnings = unsupported(info, fields);
   for (const warning of localWarnings) delete fields[warning.field];
   fields.provider_options = selectedOptions(body.provider_options, entry.component);
+  if (body.stream) {
+    const { streamTts } = await import('./speech-tts-stream.js');
+    await streamTts(res, entry, fields, info, localWarnings);
+    return;
+  }
   const result = await callProvider(entry, '/v1/tts/synthesize', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
   }, async response => {

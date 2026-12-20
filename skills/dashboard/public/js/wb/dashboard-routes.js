@@ -98,6 +98,8 @@ export const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/fleet$/, 'fleet.read'],
   [['GET'], /^\/api\/capabilities\/v1$/, ['stt.use', 'tts.use']],
   [['POST'], /^\/api\/capabilities\/v1\/stt\/transcribe$/, 'stt.use'],
+  [['POST'], /^\/api\/capabilities\/v1\/stt\/stream-ticket$/, 'stt.use'],
+  [['GET'], /^\/api\/capabilities\/v1\/stt\/stream$/, 'stt.use'],
   [['POST'], /^\/api\/capabilities\/v1\/tts\/synthesize$/, 'tts.use'],
 ];
 

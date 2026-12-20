@@ -97,7 +97,7 @@ test('discovery projects caller permissions and shares the provider info cache',
   assert.equal(body.stt.available, true);
   assert.equal(body.stt.timestamps, 'unknown');
   assert.ok(body.stt.input_formats.includes('audio/pcm;rate=16000'));
-  assert.equal(body.stt.stream, undefined);
+  assert.deepEqual(body.stt.stream, { native: false, interim: false, endpointing: 'client' });
   assert.equal((await f.request('', {}, 'tts.use')).status, 200);
   assert.equal(f.reads(), 1);
   assert.equal((await f.request('/tts/synthesize', { method: 'POST' }, 'stt.use')).status, 403);
