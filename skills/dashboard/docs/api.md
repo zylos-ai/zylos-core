@@ -62,6 +62,8 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
+| `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe` |
+| `tts.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/tts/synthesize` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
@@ -1437,3 +1439,88 @@ For example, `{"action":"detach","group":"multica:issue-12"}` ends the
 relationship. The response is `{changed,allowlist}`, with a boolean `changed` and the current channel list. A change to the notification allowlist sends an owner
 notice. Invalid input returns HTTP 400, failed access checks return 403,
 and an unavailable C4 store returns 502.
+
+
+## Speech capabilities (v1)
+
+The local Dashboard session and admin keys may use both capabilities. Custom
+keys and host components require `stt.use` or `tts.use` for the respective
+capability. Host components may request these automatic permissions in
+`SKILL.md`. Cookie-authenticated POST requests require same-origin requests.
+
+### GET /api/capabilities/v1
+
+Requires either speech permission. Returns one entry per allowed capability
+with its default provider metadata; unavailable capabilities are reported
+individually. Streaming metadata is omitted until streaming is available.
+
+```json
+{
+  "stt": {"available":false,"reason":"provider_not_configured"},
+  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown"}
+}
+```
+
+Available STT entries carry `input_formats`, `languages`, `max_seconds`,
+and tri-state `timestamps`. The input formats include
+`audio/pcm;rate=16000`. Available TTS entries carry `output_formats`,
+`voices`, `max_chars`, and tri-state `instructions`. Tri-state fields
+default to `"unknown"`. A registered provider whose info is unreadable returns
+`available:false`, `provider`, and reason `provider_unreachable`.
+Info is cached for 60 seconds.
+
+### POST /api/capabilities/v1/stt/transcribe
+
+Requires `stt.use`. Send raw audio with its MIME type in `Content-Type`.
+Accepted formats are reported by discovery. PCM is mono signed little-endian
+16-bit audio at 16000 Hz; Core wraps it as WAV. Optional query fields are
+`language`, `model`, boolean `timestamps`, and JSON `provider_options`.
+The upload limit is `DASHBOARD_MAX_UPLOAD_MB` (default 20 MiB).
+
+Example result
+
+```json
+{"text":"Hello","provider":"local-speech","warnings":[]}
+```
+
+The result may include `language`, `duration_ms` and `segments`.
+
+### POST /api/capabilities/v1/tts/synthesize
+
+Requires `tts.use`. Request JSON example
+
+```json
+{"text":"Hello","format":"wav","stream":false}
+```
+
+Text is limited to 4096 characters and the provider limit. Optional parameters
+are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
+Format defaults to WAV. The result is raw audio with the provider's audio
+Content-Type. Streaming synthesis is scheduled for a subsequent delivery.
+
+For both batch routes, `provider_options` is an object keyed by provider name.
+Core forwards only the selected provider's object, unwrapped. Caller
+credentials are never forwarded. Batch calls time out after 120 seconds.
+Responses with a selected provider carry `X-Zylos-Provider`. STT returns
+warnings in the JSON body and batch TTS in the optional ASCII JSON
+`X-Zylos-Warnings` header (array of objects with `code` and optional `field`).
+CORS exposes both headers. Unsupported options may produce
+`unsupported_option` warnings.
+
+| Error | HTTP | Recoverable |
+|---|---|---|
+| insufficient_scope | 403 | false |
+| provider_not_configured | 503 | false |
+| provider_unreachable | 502 | true |
+| provider_timeout | 504 | true |
+| invalid_request | 400 | false |
+| unsupported_format | 415 | false |
+| input_too_long | 413 | false |
+| rate_limited | 429 | true |
+| quota_exceeded | 429 | false |
+| provider_auth_failed | 502 | false |
+| provider_error | 502 | true |
+
+Speech errors use the Dashboard error envelope with a code, message and
+recoverable flag. Permission failures use the existing insufficient-scope
+error format.

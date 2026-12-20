@@ -29,6 +29,8 @@ export const DASHBOARD_PERMISSIONS = Object.freeze({
   'terminal.read': sensitive,
   'terminal.control': false, // Permanently unavailable to components.
   'fleet.read': standard,
+  'stt.use': automatic,
+  'tts.use': automatic,
 });
 
 export const API_KEY_PERMISSIONS = Object.freeze(Object.entries(DASHBOARD_PERMISSIONS)

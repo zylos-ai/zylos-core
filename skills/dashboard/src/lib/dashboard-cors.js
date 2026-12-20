@@ -6,6 +6,9 @@ function allowedMethods(url) {
   if (pathname === '/api/device-pairing' || pathname === '/api/device-pairing/claim' ||
       pathname === '/api/auth/token') return ['POST'];
   if (pathname === '/api/stream' && searchParams.get('chat') === '1') return ['GET'];
+  if (pathname === '/api/capabilities/v1') return ['GET'];
+  if (['/api/capabilities/v1/stt/transcribe', '/api/capabilities/v1/stt/stream-ticket',
+    '/api/capabilities/v1/tts/synthesize'].includes(pathname)) return ['POST'];
   if (!isConversationApiPath(pathname)) return [];
   const methods = ['GET'];
   if (routePermission('POST', pathname) === 'conversations.send') methods.push('POST');
@@ -21,6 +24,9 @@ export function handleDashboardCors(req, res, url) {
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Zylos-Locale');
+  if (url.pathname === '/api/capabilities/v1' || url.pathname.startsWith('/api/capabilities/v1/')) {
+    res.setHeader('Access-Control-Expose-Headers', 'X-Zylos-Provider, X-Zylos-Warnings');
+  }
   if (!preflight) return false;
   res.setHeader('Access-Control-Allow-Methods', methods.join(', '));
   res.writeHead(204);

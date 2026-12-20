@@ -1,6 +1,8 @@
 import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
 
 export function componentBodyLimit(permission) {
+  if (permission === 'stt.use') return 20 * 1024 * 1024;
+  if (permission === 'tts.use') return 64 * 1024;
   if (permission === 'instance.settings.request') return SETTINGS_REQUEST_BODY_LIMIT;
   if (permission === 'memory.write') return 2 * 1024 * 1024 + 65536;
   if (permission === 'schedules.write') return 65536;
@@ -21,6 +23,7 @@ export function fullComponentGrant(method, url, grants) {
   const action = routePermission(method, pathname, new URLSearchParams(query));
   const full = unrestrictedActions(grants);
   if (Array.isArray(action)) {
+    if (pathname === '/api/capabilities/v1') return grants.find(g => action.includes(g.action) && full.includes(g.action)) ?? null;
     if (!full.some(p => action.includes(p) || p === 'groups.read') ||
         !full.some(p => !['instance.read', 'groups.counts', 'usage.read', 'instance.accounts', 'instance.settings.request'].includes(p))) return null;
     return grants.find(g => action.includes(g.action)) ?? grants.find(g => g.action === 'groups.read' && g.scope?.channel === '*');
@@ -93,6 +96,9 @@ export const ROUTE_PERMISSIONS = [
   [['POST'], /^\/api\/observer\/(?:agent-size|install|enable|disable)$/, 'terminal.control'],
   [['DELETE'], /^\/api\/observer\/install$/, 'terminal.control'],
   [['GET'], /^\/api\/fleet$/, 'fleet.read'],
+  [['GET'], /^\/api\/capabilities\/v1$/, ['stt.use', 'tts.use']],
+  [['POST'], /^\/api\/capabilities\/v1\/stt\/transcribe$/, 'stt.use'],
+  [['POST'], /^\/api\/capabilities\/v1\/tts\/synthesize$/, 'tts.use'],
 ];
 
 for (const [, , required] of ROUTE_PERMISSIONS) {

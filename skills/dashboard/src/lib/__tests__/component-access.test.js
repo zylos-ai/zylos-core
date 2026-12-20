@@ -59,6 +59,19 @@ test('dashboard routes default closed and full grants stay permission-specific',
   }
 });
 
+test('speech capability discovery requires a speech grant from components', () => {
+  const url = '/api/capabilities/v1';
+  const groups = [{ action: 'groups.read', scope: { channel: '*' } }];
+  assert.equal(fullComponentGrant('GET', url, groups), null);
+  assert.equal(dashboardRequestDecision('GET', url, 'example', { grants: groups }).grant, undefined);
+
+  for (const action of ['stt.use', 'tts.use']) {
+    const grant = { action };
+    assert.deepEqual(fullComponentGrant('GET', url, [grant]), grant);
+    assert.equal(dashboardRequestDecision('GET', url, 'example', { grants: [grant] }).grant?.key, action);
+  }
+});
+
 test('access records omit queries, rotate once and cannot block the caller', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-'));
   const file = path.join(root, 'sandbox/host-access.log');

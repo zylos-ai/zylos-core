@@ -786,6 +786,41 @@ test('full-access memory writes forward exactly 2 MiB + 64 KiB and reject one by
   assert.deepEqual(forwarded, [body]);
 });
 
+test('speech grants forward audio and JSON above the ordinary body limit with provider headers', { timeout: 10000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  await save({ ...profile, dashboardApi: [{ action: 'stt.use' }, { action: 'tts.use' }] });
+  const forwarded = [];
+  const upstream = http.createServer(async (req, res) => {
+    let length = 0;
+    for await (const chunk of req) length += chunk.length;
+    forwarded.push({ length, type: req.headers['content-type'] });
+    res.writeHead(200, { 'X-Zylos-Provider': 'a', 'X-Zylos-Warnings': '[]' });
+    res.end('audio');
+  });
+  upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
+  await once(upstream, 'listening');
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const post = (suffix, type, chunks) => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/capabilities/v1/' + suffix,
+    { method: 'POST', headers: { 'Content-Type': type }, chunks });
+  const stt = await post('stt/transcribe', 'audio/webm;codecs=opus', [Buffer.alloc(8192)]);
+  assert.equal(stt.status, 200);
+  assert.equal(stt.headers['x-zylos-provider'], 'a');
+  const tts = await post('tts/synthesize', 'application/json', [Buffer.alloc(65536)]);
+  assert.equal(tts.status, 200);
+  assert.equal(tts.headers['x-zylos-warnings'], '[]');
+  assert.equal((await post('tts/synthesize', 'application/json', [Buffer.alloc(65537)])).status, 413);
+  assert.deepEqual(forwarded, [
+    { length: 8192, type: 'audio/webm;codecs=opus' },
+    { length: 65536, type: 'application/json' },
+  ]);
+});
+
 test('Dashboard setting requests forward the bounded JSON body only with the request grant', { timeout: 5000 }, async t => {
   const root = await mkdtemp('/tmp/zg-');
   const { sockets, save, profile, record, running, admin } = await runFixture(t, root);
