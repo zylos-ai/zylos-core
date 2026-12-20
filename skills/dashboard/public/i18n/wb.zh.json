@@ -1258,6 +1258,7 @@
   "chat.question.draft.restored": "已恢复草稿",
   "chat.question.draft.unsaved": "草稿未保存",
   "chat.chart.data": "图表数据",
+  "chat.chart.showAll": "显示全部",
   "chat.question.correctFields": "请修正标注的字段后提交",
   "chat.attach": "添加附件",
   "chat.attachment.image": "图片",

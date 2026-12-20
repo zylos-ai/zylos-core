@@ -1629,6 +1629,22 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-chart-swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .conversation-page .conversation-chart-legend-label { color: var(--c-ink-2); }
 .conversation-page .conversation-chart-legend-value { color: var(--c-ink); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
+.conversation-page .conversation-chart-legend.conversation-chart-filters { gap: 8px; }
+.conversation-page .conversation-chart-filters li { max-width: 100%; }
+.conversation-page .conversation-chart-filters li[hidden] { display: none; }
+.conversation-page .conversation-chart-filters .wb-btn {
+  gap: 8px;
+  height: auto;
+  min-height: 30px;
+  min-width: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.conversation-page .conversation-chart-filters [aria-pressed="false"] { text-decoration: line-through; }
+@media (max-width: 760px) {
+  .conversation-page .conversation-chart-filters .wb-btn { min-height: 36px; }
+}
 /* Data disclosure and tabular values. */
 .conversation-page .conversation-chart-data { margin-top: 8px; font-size: var(--fs-body-sm); }
 .conversation-page .conversation-chart-data > summary { height: 28px; margin-inline-start: -12px; }
