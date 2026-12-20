@@ -13,7 +13,7 @@
  * Kept free of runtime and registry imports so CLI modules (hook sync, Codex
  * hook install) and the router can import it.
  */
-import { ladderDeadlineMs, tLinkMs } from './shard-sequencer.js';
+import { DEFAULT_T_LINK_MS, ladderDeadlineMs } from './shard-sequencer.js';
 
 // Floor for every shard process's backstop, measured from process start.
 export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
@@ -33,7 +33,7 @@ export const HOOK_TIMEOUT_MARGIN_MS = 1_000;
 
 /** Backstop for the content shard at 0-based chain position `chainIndex`. */
 export function contentShardBackstopMs(chainIndex, {
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
 } = {}) {
@@ -45,7 +45,7 @@ export function contentShardBackstopMs(chainIndex, {
  * ladder wait, plus its step budget, plus the margin. Never below the floor.
  */
 export function startPromptBackstopMs(chainLength, {
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   budgets = { startupPrompt: STARTUP_PROMPT_BUDGET_MS },
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
 } = {}) {
@@ -80,7 +80,7 @@ export function hookTimeoutSeconds(backstopMs, {
  */
 export function readyWindowMs(chainLength, {
   wholeChainBudgetMs = null,
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   graceMs = EXIT_CRITICAL_GRACE_MS,
 } = {}) {
   if (Number.isFinite(wholeChainBudgetMs) && wholeChainBudgetMs > 0) return wholeChainBudgetMs + graceMs;

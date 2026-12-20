@@ -4,10 +4,10 @@
 // Runtime implementations must not reach this module through static imports.
 import fs from 'node:fs';
 import { isMainModule } from './is-main-module.js';
+import { AGY_SESSION_START_BUDGET_MS } from './agy-session-start-budget.js';
 // Install this before loading hook modules. Native timeout kills only sh -c,
 // and timed-out optional shard promises can otherwise retain this Node process.
-// The SessionStart value is the adapter's hooks.sessionStartBudgetMs, inlined
-// because this must run before any module loads.
+// The SessionStart value comes from the dependency-free module shared with the adapter.
 const main = isMainModule(import.meta.url);
 // Tool tracking is observational. AGY treats an empty response or a failed
 // hook process as denial, so run_command must explicitly fail open.
@@ -17,7 +17,7 @@ const deadline = main ? setTimeout(() => {
   fs.writeSync(1, failOpen + '\n');
   process.stderr.write('Zylos AGY hook exceeded its process deadline.\n');
   process.exit(preToolUse ? 0 : 1);
-}, process.argv[2] === 'SessionStart' ? 55000 : 5000) : null;
+}, process.argv[2] === 'SessionStart' ? AGY_SESSION_START_BUDGET_MS : 5000) : null;
 deadline?.unref();
 function failHook() {
   // Never include native payloads or credentials in errors.
