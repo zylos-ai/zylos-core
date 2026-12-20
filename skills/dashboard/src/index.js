@@ -117,6 +117,8 @@ import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
+import { createSpeechTickets } from './lib/speech-tickets.js';
+import { createSttStream } from './lib/speech-stt-stream.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
@@ -1480,6 +1482,8 @@ async function handleMemoryApi(req, res, pathname, url) {
 }
 
 export function createServer() {
+  const speechTickets = createSpeechTickets(auth);
+  const speechStream = createSttStream({ auth, root: config.zylosDir, tickets: speechTickets });
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
   ensureOriginConversation(store.db);
   const sessionHostRoutes = createSessionHostRoutes({ auth, displayNames });
@@ -1618,6 +1622,7 @@ export function createServer() {
       observerService.closeRemoteAccess();
       publishCoreStateChange();
     } })) return;
+    if (speechTickets.handle(req, res, url)) return;
     if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
@@ -1915,6 +1920,8 @@ export function createServer() {
     return namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
   };
   server.on('close', () => {
+    speechTickets.clear();
+    speechStream.close();
     void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {
@@ -1927,6 +1934,10 @@ export function createServer() {
     try { url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); } catch {
       socket.on('error', () => socket.destroy());
       rejectObserverUpgrade(socket, 400, 'invalid_request');
+      return;
+    }
+    if (url.pathname === '/api/capabilities/v1/stt/stream') {
+      speechStream.upgrade(req, socket, head);
       return;
     }
     if (url.pathname.startsWith('/fleet/')) {
