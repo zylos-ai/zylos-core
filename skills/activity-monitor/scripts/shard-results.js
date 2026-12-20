@@ -32,9 +32,9 @@ export function shardResultDirectory(sessionId, options) {
   return results;
 }
 
-function shardStatePath(directory, source, name, state) {
+function requestPath(directory, source, name) {
   const trigger = ['startup', 'clear', 'compact', 'resume'].includes(source) ? source : 'other';
-  return path.join(directory, `${trigger}-${name}.${state}`);
+  return path.join(directory, `${trigger}-${name}.request`);
 }
 
 function readStartTime(pid) {
@@ -64,19 +64,19 @@ export function shardProcessExited({ pid, start }, {
 // session ID and source. A stopped producer's earlier results cannot satisfy it.
 export async function consumeShardResult({ directory, source, name, cutoff }) {
   const receipt = randomUUID();
-  const request = shardStatePath(directory, source, name, 'request');
+  const request = requestPath(directory, source, name);
   const result = path.join(directory, `${receipt}.json`);
   const registration = JSON.stringify({ pid: process.pid, start: readStartTime(process.pid), receipt });
   try {
     atomicWrite(request, registration);
     for (;;) {
       try {
-        if (fs.statSync(result).mtimeMs <= cutoff) return { result: JSON.parse(fs.readFileSync(result, 'utf8')), receipt };
+        if (fs.statSync(result).mtimeMs <= cutoff) return JSON.parse(fs.readFileSync(result, 'utf8'));
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }
       const remaining = cutoff - Date.now();
-      if (remaining <= 0) return { result: null, receipt };
+      if (remaining <= 0) return null;
       await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining));
     }
   } finally {
@@ -87,7 +87,7 @@ export async function consumeShardResult({ directory, source, name, cutoff }) {
 }
 
 export function readShardRequest({ directory, source, name }) {
-  const request = shardStatePath(directory, source, name, 'request');
+  const request = requestPath(directory, source, name);
   try {
     if (fs.statSync(request).mtimeMs < defaultFreshAfterMs()) return null;
     const { pid, start, receipt } = JSON.parse(fs.readFileSync(request, 'utf8')) ?? {};
@@ -103,17 +103,4 @@ export function readShardRequest({ directory, source, name }) {
 
 export function publishShardResult(directory, request, result) {
   atomicWrite(path.join(directory, `${request.receipt}.json`), JSON.stringify(result));
-}
-
-export function markShardEmitted({ directory, source, name, receipt }) {
-  atomicWrite(shardStatePath(directory, source, name, 'emitted'), receipt);
-}
-
-export function shardHasEmitted({ directory, source, name, receipt }) {
-  try {
-    return fs.readFileSync(shardStatePath(directory, source, name, 'emitted'), 'utf8') === receipt;
-  } catch (error) {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  }
 }

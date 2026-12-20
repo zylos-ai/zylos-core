@@ -227,9 +227,9 @@ function makeOrchestratorTemplate() {
 
 function assertShardTimeouts(hooks, zylosDir) {
   const { chain } = buildChain({ zylosDir });
-  const budgets = new Map(chain.map(({ name, chainIndex }) => [
+  const budgets = new Map(chain.map(({ name, before, fixedBoundaries }) => [
     name,
-    shardBackstopMs({ kind: 'content', before: chainIndex >= chain.length - 2 ? chainIndex : Math.min(chainIndex, 2), chainLength: chain.length }),
+    shardBackstopMs({ kind: 'content', before, fixedBoundaries, chainLength: chain.length }),
   ]));
   budgets.set('fg', shardBackstopMs({ kind: 'side-effect' }));
   budgets.set('start-prompt', shardBackstopMs({

@@ -195,5 +195,5 @@ test('a start-prompt shard with a long chain is backstopped at ladder + step bud
   await advance(t, 30_000);
   assert.deepEqual(f.events, [['exit', 16 * 1000 + 3_000 + 1_000]]);
   assert.equal(orchestrator.startPromptBackstopMs(16, { linkMs: 1000, legacy: true }), 20_000);
-  assert.equal(orchestrator.startPromptBackstopMs(2, { linkMs: 1000 }), 17_000);
+  assert.equal(orchestrator.startPromptBackstopMs(2, { linkMs: 1000, legacy: true }), 17_000);
 });

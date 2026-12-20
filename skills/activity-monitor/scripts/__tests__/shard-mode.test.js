@@ -95,6 +95,27 @@ describe('shard-registry chain', () => {
     assert.ok(chain.every(s => s.budget.maxChars === DEFAULT_SHARD_BUDGET.maxChars));
   });
 
+  it('assigns the same fixed boundaries with zero or two declared component shards', () => {
+    for (const componentNames of [[], ['first', 'second']]) {
+      const zylosDir = makeTmpdir();
+      if (componentNames.length) {
+        installShardFixture(zylosDir, 'example', componentNames.map((name, index) => ({
+          name, order: 10 + index, entry: 'emitter.mjs',
+        })));
+      }
+      const { chain, warnings } = buildChain({ zylosDir });
+      assert.deepEqual(warnings, []);
+      const middle = ['custom', ...componentNames, 'component-hooks'];
+      assert.deepEqual(chain.map(({ name, predecessors, before, fixed, fixedBoundaries }) => [name, predecessors, before, fixed, fixedBoundaries]), [
+        ['identity', [], 0, true, 0],
+        ['references', ['identity'], 1, true, 1],
+        ...middle.map(name => [name, ['references'], 2, false, 2]),
+        ['c4-conversations', middle, 2 + middle.length, true, 3],
+        ['onboarding', ['c4-conversations'], 3 + middle.length, true, 4],
+      ]);
+    }
+  });
+
   it('rejects invalid declarations without breaking the chain', () => {
     const zylosDir = makeTmpdir();
     writeDeclaration(zylosDir, 'reserved.json', { name: 'identity', order: 10, emitter: 'skills/x/e.js' });

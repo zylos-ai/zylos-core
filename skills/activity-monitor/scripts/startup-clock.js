@@ -17,7 +17,7 @@ export const SHARD_EMIT_BUDGET_MS = 5_500;
 export const SHARD_PAYLOAD_TIMEOUT_MS = 3_000;
 const SHARD_HANDOFF_RESERVE_MS = 250;
 const SHARD_GATE_STEP_MS = 500;
-export const SHARD_EMITTED_EXIT_GRACE_MS = 500;
+export const STARTUP_FIXED_BOUNDARIES = 4;
 // The start-prompt shard's own step after the chain tail (enqueue + READY).
 export const STARTUP_PROMPT_BUDGET_MS = 3_000;
 // Headroom above a shard's legitimate wait + work: process exit, diagnostics.
@@ -43,13 +43,17 @@ export function legacyContentShardBackstopMs(chainIndex, {
 export function contentShardDeadlinesMs(chainLength, before, {
   linkMs = DEFAULT_T_LINK_MS,
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
+  fixedBoundaries = 0,
 } = {}) {
   const computeMs = ladderDeadlineMs(chainLength - 1, linkMs) + emitBudgetMs;
-  const resultMs = computeMs + chainLength * SHARD_HANDOFF_RESERVE_MS;
+  const resultMs = Math.max(
+    computeMs + chainLength * SHARD_HANDOFF_RESERVE_MS,
+    DEFAULT_TOTAL_BUDGET_MS - SHARD_BACKSTOP_MARGIN_MS,
+  );
   return {
     resultMs,
     computeMs,
-    gateMs: resultMs + before * SHARD_GATE_STEP_MS,
+    gateMs: resultMs + before * SHARD_GATE_STEP_MS + fixedBoundaries * SHARD_BACKSTOP_MARGIN_MS,
   };
 }
 
@@ -63,7 +67,9 @@ export function contentShardBackstopMs(chainLength, before, {
 
 export function startPromptWaitMs(chainLength, options) {
   if (chainLength === 0) return 0;
-  const { gateMs } = contentShardDeadlinesMs(chainLength, chainLength - 1, options);
+  const { gateMs } = contentShardDeadlinesMs(chainLength, chainLength - 1, {
+    ...options, fixedBoundaries: Math.min(STARTUP_FIXED_BOUNDARIES, chainLength - 1),
+  });
   return gateMs + SHARD_HANDOFF_RESERVE_MS;
 }
 
@@ -83,8 +89,8 @@ export function startPromptBackstopMs(chainLength, {
  * shard by its position and chain length, start-prompt by the chain length, anything else
  * (foreground, unknown) the floor.
  */
-export function shardBackstopMs({ kind, before, chainLength, startPrompt = false }, options = {}) {
-  if (kind === 'content') return contentShardBackstopMs(chainLength, before, options);
+export function shardBackstopMs({ kind, before, fixedBoundaries, chainLength, startPrompt = false }, options = {}) {
+  if (kind === 'content') return contentShardBackstopMs(chainLength, before, { ...options, fixedBoundaries });
   if (startPrompt) return startPromptBackstopMs(chainLength, options);
   return DEFAULT_TOTAL_BUDGET_MS;
 }

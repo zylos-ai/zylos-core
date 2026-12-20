@@ -20,6 +20,19 @@ export function load(scripts, url, context, nextLoad) {
     if (!declaration.test(source)) throw new Error('Missing DEFAULT_T_LINK_MS declaration');
     return { ...loaded, source: source.replace(declaration, `const DEFAULT_T_LINK_MS = ${linkMs};`) };
   }
+  if (file === 'shard-results.js' && process.argv.at(-1) === process.env.FIXTURE_STALL_BEFORE_OUTPUT) {
+    const real = JSON.stringify(url + '?fixture-real');
+    return { format: 'module', shortCircuit: true, source: `
+      export * from ${real};
+      import { consumeShardResult as consume } from ${real};
+      import { setTimeout as sleep } from 'node:timers/promises';
+      export async function consumeShardResult(options) {
+        const result = await consume(options);
+        await sleep(60_000);
+        return result;
+      }
+    ` };
+  }
   if (file !== 'shard-registry.js') return nextLoad(url, context);
   return { format: 'module', shortCircuit: true, source: `
     export * from ${JSON.stringify(url + '?fixture-real')};

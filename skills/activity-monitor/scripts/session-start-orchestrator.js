@@ -21,9 +21,9 @@ import {
   fitToBudget,
   withinBudget,
 } from './shard-budget.js';
-import { CORE_SHARD_NAMES, SIDE_EFFECT_NAMES, MAX_SHARD_NAME_LENGTH, normalizeShardBudget } from './shard-declaration.js';
+import { SIDE_EFFECT_NAMES, MAX_SHARD_NAME_LENGTH, normalizeShardBudget } from './shard-declaration.js';
 import {
-  consumeShardResult, markShardEmitted, publishShardResult, readShardRequest, shardHasEmitted,
+  consumeShardResult, publishShardResult, readShardRequest,
   shardProcessExited, shardResultDirectory,
 } from './shard-results.js';
 import {
@@ -40,7 +40,7 @@ import {
   DEFAULT_TOTAL_BUDGET_MS,
   EXIT_CRITICAL_GRACE_MS,
   SHARD_EMIT_BUDGET_MS,
-  SHARD_EMITTED_EXIT_GRACE_MS,
+  STARTUP_FIXED_BOUNDARIES,
   SHARD_PAYLOAD_TIMEOUT_MS,
   STARTUP_PROMPT_BUDGET_MS,
   contentShardBackstopMs,
@@ -77,6 +77,7 @@ const SPILL_ROOT_NAME = `zylos-shard-spill-${perUserSuffix()}`;
  */
 export function installProcessBackstop({
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
+  shardName,
   exit = process.exit,
   now = Date.now,
   inFlight = exitCriticalInFlight,
@@ -87,6 +88,7 @@ export function installProcessBackstop({
   let timer = null;
   let cleared = false;
   let exited = false;
+  let waitingFor = [];
   const exitOnce = () => {
     if (exited || cleared) return;
     exited = true;
@@ -94,7 +96,10 @@ export function installProcessBackstop({
   };
   const fire = () => {
     timer = null;
-    console.error(`[session-start-orchestrator] total budget ${deadlineMs}ms exceeded; exiting`);
+    const shard = shardName ? ` shard=${shardName}` : '';
+    const gate = waitingFor.map(name => `gate=backstop:${name}`);
+    const detail = gate.length ? ` ${gate.join(' ')}` : '';
+    console.error(`[session-start-orchestrator] total budget ${deadlineMs}ms exceeded; exiting${shard}${detail}`);
     const pending = inFlight?.();
     if (!pending) {
       exitOnce();
@@ -117,6 +122,7 @@ export function installProcessBackstop({
   return {
     get startedAt() { return startedAt; },
     get deadlineMs() { return deadlineMs; },
+    setWaitingFor(names) { waitingFor = names; },
     extendTo(totalMs) {
       if (cleared || exited || !timer || !(totalMs > deadlineMs)) return;
       deadlineMs = totalMs;
@@ -566,7 +572,7 @@ async function emitShard(shard, payload, emitBudgetMs, { keepAlive = false } = {
 }
 
 async function outputShard({ shard, total, source, sessionId, sequencerOptions, startMs,
-  stdout, waitNote, waitExtra, result, emittedRegistration, writeExitFlag = true,
+  stdout, waitNote, waitExtra, result, writeExitFlag = true,
   registerExitFlagImpl = fn => process.once('exit', fn), writeFlagImpl = writeFlag,
 }) {
   const { name } = shard;
@@ -589,13 +595,6 @@ async function outputShard({ shard, total, source, sessionId, sequencerOptions, 
   }
 
   writeAllSync(stdout.fd ?? 1, composed.output);
-  if (emittedRegistration) {
-    try {
-      markShardEmitted(emittedRegistration);
-    } catch (error) {
-      console.error(`[session-start-orchestrator] cannot mark "${name}" emitted: ${error.message}`);
-    }
-  }
 
   // Legacy shard commands and start-prompt still use completion flags.
   // Generated content shards wait for predecessor process exit.
@@ -629,12 +628,13 @@ function parseSlotArg(argv, name) {
     }
     return slot;
   }
-  // A runtime can still hold a previously generated command during upgrade.
-  const { predecessors = slot.predecessor === null ? [] : [slot.predecessor], before = slot.index } = slot;
+  const { predecessors, before, fixedBoundaries } = slot;
   const budget = normalizeShardBudget(slot.budget);
   if (!isName(name) || !Number.isSafeInteger(slot.index) ||
       slot.index < 0 || slot.index >= slot.total || !budget ||
       !Number.isSafeInteger(before) || before < 0 || before > slot.index ||
+      !Number.isSafeInteger(fixedBoundaries) || fixedBoundaries < 0 ||
+      fixedBoundaries > Math.min(before, STARTUP_FIXED_BOUNDARIES) ||
       !Array.isArray(predecessors) || predecessors.length > before ||
       (before > 0 && predecessors.length === 0) ||
       new Set(predecessors).size !== predecessors.length ||
@@ -662,54 +662,42 @@ function emitConfiguredShard(emitters, name, payload, budget) {
     : unavailable(name, 'failed', 'shard declaration is missing');
 }
 
-async function waitForPredecessors({ directory, source, predecessors, cutoff, onPoll }) {
-  const waiting = new Map(predecessors.map(name => [name, 'unregistered']));
-  const emittedAt = new Map();
+async function waitForPredecessors({ directory, source, predecessors, cutoff, backstop, onPoll }) {
+  const waiting = new Map(predecessors.map(name => [name, null]));
   const releases = [];
-  while (waiting.size > 0) {
-    onPoll?.();
-    const now = Date.now();
-    let nextPoll = Math.min(cutoff, now + DEFAULT_POLL_INTERVAL_MS);
-    for (const name of waiting.keys()) {
-      const request = readShardRequest({ directory, source, name });
-      if (!request) {
-        waiting.set(name, 'unregistered');
-      } else if (shardProcessExited(request)) {
-        waiting.delete(name);
-      } else if (shardHasEmitted({ directory, source, name, receipt: request.receipt })) {
-        waiting.set(name, 'emitted');
-        const deadline = emittedAt.get(request.receipt) ?? now + SHARD_EMITTED_EXIT_GRACE_MS;
-        emittedAt.set(request.receipt, deadline);
-        if (now >= deadline && deadline <= cutoff) {
-          releases.push(`gate=grace:${name}`);
+  try {
+    while (waiting.size > 0) {
+      onPoll?.();
+      for (const [name, previous] of waiting) {
+        const request = readShardRequest({ directory, source, name }) ?? previous;
+        if (request) {
+          if (shardProcessExited(request)) waiting.delete(name);
+          else waiting.set(name, request);
+        } else if (Date.now() >= cutoff) {
           waiting.delete(name);
-        } else {
-          nextPoll = Math.min(nextPoll, deadline);
+          releases.push(`gate=cap:${name}:unregistered`);
         }
-      } else {
-        waiting.set(name, 'pending');
+      }
+      backstop?.setWaitingFor([...waiting.keys()]);
+      if (waiting.size > 0) {
+        const remaining = cutoff - Date.now();
+        await sleep(remaining > 0 ? Math.min(DEFAULT_POLL_INTERVAL_MS, remaining) : DEFAULT_POLL_INTERVAL_MS);
       }
     }
-    if (waiting.size === 0 || Date.now() >= cutoff) break;
-    await sleep(Math.max(0, nextPoll - Date.now()));
+  } finally {
+    backstop?.setWaitingFor([]);
   }
-  for (const [name, state] of waiting) releases.push(`gate=cap:${name}:${state}`);
   return releases.join(':') || 'gate=exit';
 }
 
-const priorityShards = [
-  CORE_SHARD_NAMES.identity, CORE_SHARD_NAMES.references,
-  CORE_SHARD_NAMES.conversations, CORE_SHARD_NAMES.onboarding,
-];
-
 async function produceShards(names, payload, { directory, source, computeCutoff, gateCutoff,
-  predecessors, emitBudgetMs, zylosDir,
+  predecessors, backstop, emitBudgetMs, zylosDir,
 }) {
   const results = new Map();
   const emitters = await resolveEmitters(zylosDir);
   const computeOrder = [
-    ...priorityShards.filter(name => names.includes(name)),
-    ...names.filter(name => !priorityShards.includes(name)),
+    ...names.filter(name => emitters.get(name)?.fixed),
+    ...names.filter(name => !emitters.get(name)?.fixed),
   ];
   for (const name of computeOrder) {
     const budget = Math.min(emitBudgetMs, computeCutoff - Date.now());
@@ -737,7 +725,7 @@ async function produceShards(names, payload, { directory, source, computeCutoff,
   };
   publishRegistered();
   const waitExtra = await waitForPredecessors({
-    directory, source, predecessors, cutoff: gateCutoff, onPoll: publishRegistered,
+    directory, source, predecessors, cutoff: gateCutoff, backstop, onPoll: publishRegistered,
   });
   return { result: tailResult, waitExtra };
 }
@@ -759,10 +747,10 @@ async function runGeneratedShard(name, slot, payload, {
     return;
   }
 
-  const { index, total, budget, predecessors, before } = slot;
-  backstop?.extendTo(contentShardBackstopMs(total, before, { linkMs, emitBudgetMs }));
+  const { index, total, budget, predecessors, before, fixedBoundaries } = slot;
+  backstop?.extendTo(contentShardBackstopMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries }));
   const hookStartedAt = backstop?.startedAt ?? startMs;
-  const deadlines = contentShardDeadlinesMs(total, before, { linkMs, emitBudgetMs });
+  const deadlines = contentShardDeadlinesMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries });
   const gateCutoff = hookStartedAt + deadlines.gateMs;
   let directory = null;
   try {
@@ -773,7 +761,6 @@ async function runGeneratedShard(name, slot, payload, {
   }
 
   let result;
-  let receipt;
   let waitExtra = 'wait=none';
   try {
     if (!directory) {
@@ -782,12 +769,12 @@ async function runGeneratedShard(name, slot, payload, {
     } else if (slot.produce) {
       ({ result, waitExtra } = await produceShards(slot.produce, payload, {
         directory, source, predecessors, computeCutoff: hookStartedAt + deadlines.computeMs,
-        gateCutoff, emitBudgetMs, zylosDir,
+        gateCutoff, backstop, emitBudgetMs, zylosDir,
       }));
     } else {
-      ({ result, receipt } = await consumeShardResult({
+      result = await consumeShardResult({
         directory, source, name, cutoff: hookStartedAt + deadlines.resultMs,
-      }));
+      });
     }
   } catch (error) {
     result = unavailable(name, 'failed', error);
@@ -795,7 +782,7 @@ async function runGeneratedShard(name, slot, payload, {
 
   if (directory && !slot.produce) {
     try {
-      waitExtra = await waitForPredecessors({ directory, source, predecessors, cutoff: gateCutoff });
+      waitExtra = await waitForPredecessors({ directory, source, predecessors, cutoff: gateCutoff, backstop });
     } catch (error) {
       console.error(`[session-start-orchestrator] cannot check predecessors of "${name}": ${error.message}`);
     }
@@ -804,7 +791,6 @@ async function runGeneratedShard(name, slot, payload, {
     shard: { name, chainIndex: index, budget }, total, source,
     sessionId, sequencerOptions, startMs, stdout, writeExitFlag: Boolean(slot.produce),
     waitExtra,
-    emittedRegistration: receipt ? { directory, source, name, receipt } : null,
     result: result ?? unavailable(name, 'timeout', 'slot deadline exceeded'),
   });
 }
@@ -842,7 +828,7 @@ async function main() {
     return;
   }
   const isContent = !Object.values(SIDE_EFFECT_NAMES).includes(shardName);
-  const backstop = installProcessBackstop();
+  const backstop = installProcessBackstop({ shardName });
   const readStartedAt = Date.now();
   let timeoutDiagnostic;
   try {

@@ -48,3 +48,14 @@ if (shard === process.env.FIXTURE_SLOW_EXIT_AFTER_FLAG) {
     exit.call(process, code);
   };
 }
+
+if (shard === process.env.FIXTURE_STALL_AFTER_OUTPUT) {
+  const exit = process.exit;
+  let deferred = false;
+  process.exit = function deferNormalExit(code) {
+    if (deferred) return exit.call(process, code);
+    // The backstop captured this function when it was installed.
+    deferred = true;
+    setTimeout(() => {}, 60_000);
+  };
+}

@@ -83,24 +83,29 @@ and onboarding. It publishes the batch to registered consumers and continues
 to serve late registrations while waiting for c4-conversations. References
 waits for identity. The middle hooks wait for references and can finish in
 any order. C4-conversations waits for all middle hooks, and onboarding waits
-for c4-conversations. A hook releases its wait when the predecessor exits,
-500 ms after observing the predecessor's matching output marker, or at the
-hard deadline, whichever comes first.
+for c4-conversations. Each hook checks whether all its predecessors have
+exited. A hook waits for registered predecessors until they exit or its own
+backstop expires. If its backstop expires, the hook exits without writing
+its section. The gate deadline releases only predecessors that have yet to
+register.
 
-With `N` content shards and `B` shards ordered before a given hook, the clock uses these
+With `N` content shards `B` shards and `F` fixed boundaries before a given hook, the clock uses these
 deadlines from each hook's own start:
 
 | Deadline | Formula |
 |---|---|
 | Producer compute cutoff `C` | `(N − 1) × T_LINK + 5.5 s` |
-| Consumer result cutoff `E` | `C + N × 250 ms` |
-| Predecessor gate `G` | `E + B × 500 ms` |
+| Consumer result cutoff `E` | `max(C + N × 250 ms, 16 s)` |
+| Predecessor gate `G` | `E + B × 500 ms + F × 1 s` |
 | Start-prompt tail flag wait `W` | `G_(N−1) + 250 ms` |
 
 Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
 A consumer emits `UNAVAILABLE` if its result misses the result cutoff.
 `T_LINK` is fixed at 1,000 ms.
-Numeric `order` values and gaps do not add slots.
+A component's `order` determines its configured slot number and relative
+injection order in Codex. Claude can inject the middle shards in any order.
+Component authors must allow for other components' shards to arrive later.
+Gaps between `order` values add no slots.
 
 The tail records its completion flag on exit. The start-prompt hook waits
 for it up to `W` and then runs the normal startup-prompt action. Its wait

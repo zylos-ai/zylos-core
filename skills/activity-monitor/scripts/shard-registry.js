@@ -1,3 +1,4 @@
+import { STARTUP_FIXED_BOUNDARIES } from './startup-clock.js';
 /**
  * Session-start shard registry: chain membership, order, emitters and output budgets.
  * Authoritative component contract, timing limits and lifecycle instructions:
@@ -243,9 +244,11 @@ async function emitComponentShard(declaration, payload, root, options) {
  */
 export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
   const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
-  const core = CORE_SHARDS.map(shard => ({ ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core' }));
-  const chain = [
-    ...core.slice(0, -2),
+  const [identity, references, custom, conversations, onboarding] = CORE_SHARDS.map(shard => ({
+    ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core',
+  }));
+  const middle = [
+    custom,
     ...declarations.map(declaration => ({
       name: declaration.name,
       order: declaration.order,
@@ -260,7 +263,13 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       emit: async (payload, options) =>
         (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload, options),
     },
-    ...core.slice(-2),
+  ];
+  const chain = [
+    { ...identity, predecessors: [], before: 0, fixedBoundaries: 0, fixed: true },
+    { ...references, predecessors: [identity.name], before: 1, fixedBoundaries: 1, fixed: true },
+    ...middle.map(shard => ({ ...shard, predecessors: [references.name], before: 2, fixedBoundaries: 2, fixed: false })),
+    { ...conversations, predecessors: middle.map(shard => shard.name), before: middle.length + 2, fixedBoundaries: STARTUP_FIXED_BOUNDARIES - 1, fixed: true },
+    { ...onboarding, predecessors: [conversations.name], before: middle.length + 3, fixedBoundaries: STARTUP_FIXED_BOUNDARIES, fixed: true },
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };
 }

@@ -167,11 +167,11 @@ middle shards wait for references and can finish in any order under Claude.
 C4-conversations waits for the whole middle group, and onboarding waits for
 c4-conversations.
 
-A hook normally waits for its predecessors to exit. A predecessor that has
-written output gets 500 ms to exit after the successor observes its matching
-receipt marker. The hard deadline bounds the wait even if a predecessor
-never outputs. Hook timing logs record the predecessor and reason for each
-release by grace or by deadline. If the same session ID and trigger source
+A hook waits for its predecessors to exit, including after they have written
+their output. The gate deadline releases predecessors that have yet to
+register and lists them in the hook timing log. A hook still waiting on a
+registered predecessor at its own backstop exits without writing its
+section and lists the predecessor on stderr. If the same session ID and trigger source
 recur within the 10-second freshness window, a retained record for an exited
 predecessor can release its successor early.
 
