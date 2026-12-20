@@ -53,17 +53,24 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
     lateShard, lateMs = 0, lateAfterShard, producerInputDelayMs = 0, killProducer = false,
-    slowWrite = '', slowWriteMs = 0, stallBeforeOutput = '', stallAfterOutput = '',
+    slowWrite = '', slowWriteMs = 0, waitForExitBeforeWrite = '', identityWriteAfterReferencesStartMs = 0,
+    stallBeforeOutput = '', stallAfterOutput = '',
     payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
     const stdinMarker = producerInputDelayMs ? path.join(root, `producer-stdin-${randomUUID()}`) : '';
+    const exitMarkers = waitForExitBeforeWrite ? fs.mkdtempSync(path.join(root, 'hook-exits-')) : '';
+    const referencesStartMarker = identityWriteAfterReferencesStartMs
+      ? path.join(root, `references-start-${randomUUID()}`) : '';
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       FIXTURE_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
       FIXTURE_PRODUCER_STDIN_MARKER: stdinMarker, FIXTURE_PRODUCER: producer,
       FIXTURE_SLOW_WRITE: slowWrite, FIXTURE_SLOW_WRITE_MS: String(slowWriteMs),
+      FIXTURE_REFERENCES_START_MARKER: referencesStartMarker,
+      FIXTURE_IDENTITY_WRITE_MARKER: exitMarkers ? path.join(exitMarkers, waitForExitBeforeWrite) : referencesStartMarker,
+      FIXTURE_IDENTITY_WRITE_AFTER_MARKER_MS: String(exitMarkers ? 500 : identityWriteAfterReferencesStartMs),
       FIXTURE_STALL_BEFORE_OUTPUT: stallBeforeOutput, FIXTURE_STALL_AFTER_OUTPUT: stallAfterOutput,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload}`].filter(Boolean).join(' '),
       FIXTURE_HOOK_SCRIPTS: scripts, FIXTURE_SLOW_EXIT_AFTER_FLAG: slowExitAfterFlag,
@@ -88,6 +95,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
         if (kill && signal === 'SIGKILL') resolve({ name, stdout, stderr, elapsedMs: Date.now() - start });
         else if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
         else {
+          if (exitMarkers) fs.writeFileSync(path.join(exitMarkers, name), '');
           closeOrder.push(name);
           if (name === lateAfterShard) releaseLateShard();
           resolve({ name, stdout, stderr, elapsedMs: Date.now() - start });
@@ -342,16 +350,18 @@ describe('SessionStart output ordering', () => {
 
   it('waits past G for a registered predecessor that started late', { timeout: 29_000 }, async t => {
     const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { gateMs } = contentShardDeadlinesMs(chain.length, 1, { fixedBoundaries: 1 });
     const { results, closeOrder } = await run({
-      source: 'compact', lateShard: 'identity', lateMs: 3000, slowWrite: 'identity', slowWriteMs: 15_750,
+      source: 'compact', lateShard: 'identity', lateMs: 3000,
+      identityWriteAfterReferencesStartMs: gateMs + 400,
     });
-    const gate = contentShardDeadlinesMs(chain.length, 1, { fixedBoundaries: 1 }).gateMs;
-    assert.ok(results.identity.elapsedMs > gate, 'predecessor exits after the successor gate');
     assert.match(results.identity.stdout, /body for identity/);
     assert.match(results.references.stdout, /body for references/);
     assertContentOrder(chain, closeOrder);
     const timing = fs.readFileSync(path.join(root, 'activity-monitor', 'hook-timing.log'), 'utf8');
-    assert.match(timing, /hook=session-start-orchestrator:shard-references:.*:gate=exit /);
+    const referencesTiming = timing.match(/hook=session-start-orchestrator:shard-references:[^\n]*:gate=exit duration=(\d+)ms/);
+    assert.ok(referencesTiming, 'references exited through its predecessor gate');
+    assert.ok(Number(referencesTiming[1]) > gateMs, `references duration ${referencesTiming[1]}ms must exceed G (${gateMs}ms)`);
   });
 
   it('omits the successor if a late registered predecessor outlives its backstop', { timeout: 29_000 }, async t => {
@@ -371,7 +381,7 @@ describe('SessionStart output ordering', () => {
   it('keeps the middle shards behind identity when references reaches its backstop first', { timeout: 29_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const { results, closeOrder } = await run({
-      source: 'compact', lateShard: 'identity', lateMs: 3000, slowWrite: 'identity', slowWriteMs: 17_000,
+      source: 'compact', lateShard: 'identity', lateMs: 3000, waitForExitBeforeWrite: 'references',
     });
     assert.equal(results.references.stdout, '');
     assert.match(results.references.stderr, /shard=references gate=backstop:identity/);
