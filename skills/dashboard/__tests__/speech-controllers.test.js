@@ -50,7 +50,11 @@ function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate 
         onmessage: null,
         postMessage: message => {
           log.push(`worklet:${message}`);
-          if (message === 'flush' && answerFlush) queueMicrotask(() => this.port.onmessage?.({ data: 'flushed' }));
+          if (message === 'flush' && answerFlush) queueMicrotask(() => {
+            // Like the real worklet: the partly filled last chunk goes out before the answer.
+            if (this.tail) this.port.onmessage?.({ data: this.tail });
+            this.port.onmessage?.({ data: 'flushed' });
+          });
         }
       };
       nodes.push(this);
@@ -198,6 +202,7 @@ test('stop while waiting for ready turns the microphone off promptly and sends t
   const [node] = browser.nodes;
   socket.open();
   node.emit({ label: 'chunk-1' });
+  node.tail = { label: 'tail' };
   controller.stop();
   await settle();
   assert.equal(states.at(-1), 'finishing');
@@ -206,11 +211,12 @@ test('stop while waiting for ready turns the microphone off promptly and sends t
   assert.equal(browser.tracks[0].stopped, true);
   assert.equal(node.connected, false);
   node.emit({ label: 'chunk-after-stop' });
-  // Ready arrives later: the audio from before Stop goes out, then the segment is closed; nothing captured after Stop.
+  // Ready arrives later: the audio from before Stop, including the flushed last chunk, goes out, then the segment is
+  // closed; nothing captured after Stop.
   socket.receive({ type: 'ready' });
   await settle();
   const sent = socket.sent.map(data => (typeof data === 'string' ? JSON.parse(data).type : data.label));
-  assert.deepEqual(sent, ['start', 'chunk-1', 'commit', 'end']);
+  assert.deepEqual(sent, ['start', 'chunk-1', 'tail', 'commit', 'end']);
 });
 
 test('stop while waiting for ready bounds the flush when the worklet never answers', async () => {
