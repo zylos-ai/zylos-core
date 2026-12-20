@@ -1261,6 +1261,7 @@
   "chat.question.draft.restored": "Draft restored",
   "chat.question.draft.unsaved": "Draft not saved",
   "chat.chart.data": "Chart data",
+  "chat.chart.showAll": "Show all",
   "chat.question.correctFields": "Please correct the highlighted fields before submitting.",
   "chat.attach": "Attach files",
   "chat.attachment.image": "Image",

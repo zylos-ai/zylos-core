@@ -1,6 +1,9 @@
 import { element } from './plain-text.js';
 import { formatZoned, instanceZone, zonedInputValue } from './instance-zone.js';
 import { formatDuration } from './duration-format.js';
+import { createChartSeriesStore } from './chart-series-store.js';
+
+const seriesStore = createChartSeriesStore();
 
 const colors = ['#35a998', '#e1a33d', '#4f8cf7', '#e06b83', '#aa79e8', '#73859f'];
 const halfDay = 12 * 60 * 60 * 1000;
@@ -310,7 +313,7 @@ export function conversationChartConfig(block, { text = '#526170', muted = '#647
       padding: { top: block.type === 'category_series' ? (data.reference ? 18 : 0) : block.type === 'breakdown' ? 0 : 6, right: 0, bottom: 0, left: 0 } },
     interaction: type === 'line' ? { mode: 'index', intersect: false } : { mode: 'nearest', intersect: true },
     scales, plugins: { conversationValues: marks ?? false,
-    legend: { display: block.type === 'time_series' && (multi || !data.title), align: 'start', onClick: null,
+    legend: { display: block.type === 'time_series' && !multi && !data.title, align: 'start', onClick: null,
       labels: { color: text, usePointStyle: true, pointStyle: 'rectRounded', boxWidth: 8, boxHeight: 8, padding: 16, font: { family: font, size: 12 } } },
     tooltip: { backgroundColor: tooltipBg, titleColor: tooltipText, bodyColor: tooltipText, borderWidth: 0, cornerRadius: 8,
       padding: { x: 10, y: 8 }, caretPadding: 8, titleMarginBottom: 4, usePointStyle: true,
@@ -337,6 +340,44 @@ function breakdownLegend(document, block, locale) {
     list.append(item);
   }
   return list;
+}
+
+function seriesLegend(document, series, toggle, showAll) {
+  const list = element(document, 'ul', undefined, 'conversation-chart-legend conversation-chart-filters');
+  const appendButton = (text, onClick) => {
+    const item = element(document, 'li');
+    const button = element(document, 'button', text, 'wb-btn');
+    button.type = 'button';
+    button.addEventListener('click', onClick);
+    item.append(button);
+    list.append(item);
+    return button;
+  };
+  const buttons = series.map(({ key, label }, index) => {
+    const button = appendButton('', () => toggle(key));
+    const swatch = element(document, 'span', undefined, 'conversation-chart-swatch');
+    swatch.style.background = colors[index % colors.length];
+    swatch.setAttribute('aria-hidden', 'true');
+    button.append(swatch, element(document, 'span', label));
+    return button;
+  });
+  const reset = appendButton('', () => {
+    const hadFocus = document.activeElement === reset;
+    showAll();
+    if (hadFocus) buttons[0].focus();
+  });
+  return {
+    node: list,
+    update(hidden, resetLabel) {
+      buttons.forEach((button, index) => {
+        const visible = !hidden.has(series[index].key);
+        button.setAttribute('aria-pressed', String(visible));
+        button.disabled = visible && series.length - hidden.size === 1;
+      });
+      reset.textContent = resetLabel;
+      reset.parentElement.hidden = !hidden.size;
+    }
+  };
 }
 
 function chartTableData(block, { locale, timeZone, noValue, tableHeaders }) {
@@ -395,7 +436,7 @@ function numericTables(document, tables) {
  * The page mounts after attachment and destroys before dropping its message DOM. `timeZone` returns the instance
  * time zone daily points are read in; each mount re-reads it, so a changed zone redraws the chart.
  */
-export function conversationChartResource({ document, block, fallback, t = key => key, timeZone = () => null }) {
+export function conversationChartResource({ document, block, fallback, t = key => key, timeZone = () => null, seriesScope = null }) {
   const plot = element(document, 'div', undefined, 'conversation-chart-plot');
   const canvas = element(document, 'canvas');
   canvas.setAttribute('role', 'img');
@@ -406,7 +447,19 @@ export function conversationChartResource({ document, block, fallback, t = key =
   fallback.insertBefore(plot, fallback.querySelector('.chat-chart-series'));
   const axes = fallback.querySelector('.chat-chart-axes'), axisDescription = axes?.textContent;
   const staticEntries = [...fallback.querySelectorAll('.chat-chart-series, .chat-chart-baseline')];
+  const filterable = block.type === 'time_series' && block.data.series.length > 1;
+  const seriesKeys = filterable ? block.data.series.map(series => series.key) : [];
+  let hidden, filters;
   let chart, appearance, details, detailsSummary, legend, destroyed = false;
+  function applySeriesVisibility() {
+    seriesKeys.forEach((key, index) => chart.setDatasetVisibility(index, !hidden.has(key)));
+  }
+  function saveSeriesVisibility() {
+    applySeriesVisibility();
+    chart.update('none');
+    filters.update(hidden, t('chat.chart.showAll'));
+    seriesStore.save(seriesScope, hidden);
+  }
   function updateData(palette) {
     const tables = chartTableData(block, palette);
     canvas.setAttribute('aria-label', [block.data.title ?? block.data.summary ?? block.fallbackText,
@@ -434,6 +487,7 @@ export function conversationChartResource({ document, block, fallback, t = key =
             const next = conversationChartConfig(block, palette);
             chart.options = next.options;
             chart.data = next.data;
+            if (filterable) applySeriesVisibility();
             chart.update('none');
             if (legend) {
               const nextLegend = breakdownLegend(document, block, palette.locale);
@@ -442,6 +496,7 @@ export function conversationChartResource({ document, block, fallback, t = key =
             updateData(palette);
             appearance = signature;
           }
+          filters?.update(hidden, t('chat.chart.showAll'));
           if (detailsSummary) detailsSummary.textContent = t('chat.chart.data');
           chart.resize();
           return;
@@ -453,6 +508,24 @@ export function conversationChartResource({ document, block, fallback, t = key =
         if (block.type === 'breakdown') {
           legend = breakdownLegend(document, block, palette.locale);
           fallback.insertBefore(legend, plot.nextSibling ?? fallback.querySelector('.chat-chart-series'));
+        }
+        if (filterable) {
+          hidden ??= seriesStore.load(seriesScope, seriesKeys);
+          filters = seriesLegend(document, block.data.series, key => {
+            if (hidden.has(key)) hidden.delete(key);
+            else if (seriesKeys.length - hidden.size > 1) hidden.add(key);
+            else return;
+            saveSeriesVisibility();
+          }, () => {
+            hidden.clear();
+            saveSeriesVisibility();
+          });
+          filters.update(hidden, t('chat.chart.showAll'));
+          fallback.insertBefore(filters.node, plot.nextSibling);
+          if (hidden.size) {
+            applySeriesVisibility();
+            chart.update('none');
+          }
         }
         appearance = signature;
         // Category value marks already expose every value, including missing values.
@@ -473,6 +546,7 @@ export function conversationChartResource({ document, block, fallback, t = key =
         chart = undefined; appearance = undefined; plot.hidden = true;
         if (axes) { axes.textContent = axisDescription; axes.hidden = false; }
         legend?.remove(); legend = undefined;
+        filters?.node.remove(); filters = undefined;
         for (const entry of staticEntries) entry.hidden = false;
         if (details) { details.remove(); details = undefined; detailsSummary = undefined; }
         fallback.classList.remove('conversation-chart-enhanced');

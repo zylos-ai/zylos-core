@@ -43,6 +43,7 @@ export function renderConversationContent({
   attachmentContext = {},
   showTechnicalDetails = false,
   chartTimeZone = () => null,
+  chartScope = null,
   onLocate = null
 }) {
   const resources = [];
@@ -67,7 +68,8 @@ export function renderConversationContent({
     },
     renderChart({ block, fallback }) {
       hasCharts = true;
-      const resource = conversationChartResource({ document, block, fallback, t, timeZone: chartTimeZone });
+      const resource = conversationChartResource({ document, block, fallback, t, timeZone: chartTimeZone,
+        seriesScope: { ...chartScope, blockId: block.id } });
       resources.push(resource);
       return resource.node;
     },
