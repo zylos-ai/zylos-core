@@ -818,7 +818,7 @@ COMPONENT_CATALOG.push({
           ],
           "summary": "超时 3000→5000 ms，重试 1→3 次，新增维护提示。"
         },
-        "fallbackText": "src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。"
+        "fallbackText": "src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+5 −2 行）。"
       }
     ]
   }
