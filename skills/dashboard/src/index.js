@@ -116,6 +116,7 @@ import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedu
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
+import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
@@ -1617,6 +1618,7 @@ export function createServer() {
       observerService.closeRemoteAccess();
       publishCoreStateChange();
     } })) return;
+    if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (pathname.startsWith('/api/conversations/')) {

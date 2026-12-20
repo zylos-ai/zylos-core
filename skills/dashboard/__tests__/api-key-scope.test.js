@@ -72,6 +72,8 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'terminal.read': ['GET', '/api/observer/history/sessions'],
     'terminal.control': ['POST', '/api/observer/leases'],
     'fleet.read': ['GET', '/api/fleet'],
+    'stt.use': ['POST', '/api/capabilities/v1/stt/transcribe'],
+    'tts.use': ['POST', '/api/capabilities/v1/tts/synthesize'],
   };
   assert.deepEqual(Object.keys(routes).sort(), [...API_KEY_PERMISSIONS].sort());
   const { key, send } = gateWithKey(t, 'groups.read');
@@ -91,6 +93,16 @@ test('a custom key reaches only the routes its permissions name', async t => {
     ['POST', '/api/instance/actions/unknown-future-action'], ['GET', '/api/schedules/task-1/runs'],
     ['POST', '/api/schedules/task-1/actions/run-now']]) {
     assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `${method} ${path}`);
+  }
+});
+
+test('speech discovery requires either speech permission and grants no other capability', async t => {
+  const { key, send } = gateWithKey(t, 'read');
+  assert.equal((await send('GET', '/api/capabilities/v1')).status, 403);
+  for (const scope of ['stt.use', 'tts.use']) {
+    key.scope = scope;
+    assert.equal((await send('GET', '/api/capabilities/v1')).status, 'pass');
+    assert.equal((await send('POST', '/api/capabilities/v1/' + (scope === 'stt.use' ? 'tts/synthesize' : 'stt/transcribe'))).status, 403);
   }
 });
 
