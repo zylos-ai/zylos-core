@@ -46,11 +46,15 @@ export function writeSwitchMark(storage, machine, name, at) {
 export function clearSwitchMark(storage, machine, name) {
   try { storage?.removeItem(switchKey(machine, name)); } catch { /* Nothing to clear. */ }
 }
+/** The browser's localStorage, or null where reading it throws (site storage blocked); the page then remembers nothing. */
+export function browserStorage() {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
 
 const componentOf = source => (typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : source ?? '');
 
 export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {},
-  now = () => Date.now(), machine = () => 'local', storage = globalThis.localStorage }) {
+  now = () => Date.now(), machine = () => 'local', storage = browserStorage() }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
   const status = (text, cls = 'cs-status') => { const el = node('p', text, cls); el.setAttribute('role', 'status'); return el; };
@@ -494,10 +498,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       watchSwitch();
     }, SWITCH_POLL_MS);
   }
-  function startSwitch(name) {
+  // `target` and `since` are the machine and epoch the request was sent to: the record stays with that machine, and
+  // the drawer shows it only while it still shows that machine's component.
+  function startSwitch(name, target, since) {
     const at = now();
-    writeSwitchMark(storage, machine(), name, at);
-    if (current?.name !== name) return;
+    writeSwitchMark(storage, target, name, at);
+    if (since !== epoch || machine() !== target || current?.name !== name) return;
     current.switching = at; current.notice = 'switching';
     renderSide();
     watchSwitch();
@@ -595,15 +601,23 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
 
   // One acknowledgement per distinct warning, shown while a pick carrying it is checked; OK waits for every shown one.
-  // Appends the warning boxes to `nodes` and returns the function that re-applies the rule.
+  // Appends the warning boxes to `nodes` and returns `lock(on)`: while locked (a request is pending) every pick,
+  // acknowledgement and OK stay disabled; unlocking re-applies the rule.
   function gateOnAcks(picks, nodes, ok) {
     const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
+    let locked = false;
     const sync = () => {
       for (const [message, warn] of warnings) {
         warn.box.hidden = !picks.some(item => item.warning === message && item.box.checked);
         if (warn.box.hidden) warn.ack.checked = false;
       }
-      ok.disabled = [...warnings.values()].some(warn => !warn.box.hidden && !warn.ack.checked);
+      ok.disabled = locked || [...warnings.values()].some(warn => !warn.box.hidden && !warn.ack.checked);
+    };
+    const lock = on => {
+      locked = on;
+      for (const item of picks) item.box.disabled = on;
+      for (const warn of warnings.values()) warn.ack.disabled = on;
+      sync();
     };
     for (const message of warnings.keys()) {
       const warn = sensitiveWarning(message);
@@ -613,7 +627,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     }
     for (const item of picks) item.box.addEventListener('change', sync);
     sync();
-    return sync;
+    return lock;
   }
 
   // Lists what the switch would grant, all checked; confirming hands the switch to the agent in Origin, which runs the
@@ -645,26 +659,28 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         nodes.push(row);
         return { id: item.id, box, warning };
       });
-      const sync = gateOnAcks(picks, nodes, ok);
+      const lock = gateOnAcks(picks, nodes, ok);
       nodes.push(node('p', t('wb.cs.sbx.switch.home', { name }), 'cs-dlg-lead'));
       content.replaceChildren(...nodes);
       ok.addEventListener('click', async () => {
-        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        if (ok.disabled) return;
+        lock(true); ok.setAttribute('aria-busy', 'true');
         const decline = picks.filter(item => !item.box.checked).map(item => item.id);
+        // The request goes to the machine viewed now; the answer may arrive after the owner has moved on.
+        const target = machine(), since = epoch;
         const answer = await post(`/api/sandbox/components/${encoded(name)}/switch`, { decline });
         ok.removeAttribute('aria-busy');
         result.hidden = false;
         if (!answer.ok) {
           result.className = 'cs-dlg-result cs-error';
           result.replaceChildren(node('span', errorText(answer.body)));
-          sync();
+          lock(false);
           return;
         }
         result.className = 'cs-dlg-result cs-done';
         result.replaceChildren(icon(document, 'check', 'xs'), node('span', t('wb.cs.handedOver')));
-        for (const item of picks) item.box.disabled = true;
         ok.hidden = true; cancel.textContent = t('wb.close');
-        startSwitch(name);
+        startSwitch(name, target, since);
       });
     } });
   }
@@ -710,10 +726,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         p.publicWeb.enabled = true;
         for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
       }));
-      gateOnAcks(picks, nodes, ok);
+      const lock = gateOnAcks(picks, nodes, ok);
       content.replaceChildren(...nodes);
       ok.addEventListener('click', async () => {
-        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
+        if (ok.disabled) return;
+        lock(true); ok.setAttribute('aria-busy', 'true');
         const profile = structuredClone(base);
         profile.enabled = true;
         for (const item of picks) if (item.box.checked) item.apply(profile);
@@ -722,7 +739,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         if (!saved.ok) {
           result.hidden = false; result.className = 'cs-dlg-result cs-error';
           result.replaceChildren(node('span', errorText(saved.body)));
-          ok.disabled = Boolean(saved.failure);
+          lock(false);
+          if (saved.failure) ok.disabled = true;
           return;
         }
         closeDialog();

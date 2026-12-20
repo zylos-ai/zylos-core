@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { allNodes, createDocument, storage, tick } from './fixtures/workbench-dom.js';
+import { allNodes, createDocument, deferred, storage, tick } from './fixtures/workbench-dom.js';
 import { DASHBOARD_API_TIERS, defaultProfile } from '../public/js/wb/sandbox-profile.js';
 
 // The page's runtime descriptors are generated at install time; the source module stands in for them.
@@ -21,14 +21,14 @@ const { formatZoned } = await import('../public/js/wb/instance-zone.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
 function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [], postAnswer = () => ({ ok: true, status: 200, body: {} }),
-  detailAnswer = () => detail, store = storage(), now = () => Date.now() } = {}) {
+  detailAnswer = () => detail, store = storage(), now = () => Date.now(), machine = () => 'local', withStorage = true } = {}) {
   const document = createDocument();
   const puts = [];
   const posts = [];
   const dialogs = [];
   const ui = createSandboxUi({
     document, t,
-    now, storage: store, machine: () => 'local',
+    now, machine, ...(withStorage ? { storage: store } : {}),
     call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detailAnswer() } :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
@@ -50,7 +50,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
     node.textContent.includes(`wb.cs.sbx.api.${action}`));
   const checkbox = row => allNodes(row).find(node => node.tagName === 'INPUT');
   const text = () => nodes().map(node => node.text).join('\n');
-  return { ui, puts, posts, nodes, apiRow, checkbox, text, dialogs, document };
+  return { ui, puts, posts, nodes, apiRow, checkbox, text, dialogs, document, storage: store };
 }
 
 const hostDetail = (overrides = {}) => ({
@@ -673,5 +673,119 @@ test('an ineligible component cannot be switched and the drawer says why in both
       assert.ok(why, `${lang} ${reason}`);
       assert.ok(f.text().includes(t('wb.cs.sbx.err.switch_not_eligible', { reason: why })), `${lang} ${reason}`);
     }
+  }
+});
+
+test('a switch answered after the owner moved to another machine stays with the machine that accepted it', async t => {
+  // Mocked so that a switch shown by mistake cannot leave a real poll running.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let viewed = 'alpha';
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, machine: () => viewed, now: () => 2_000_000,
+    postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const { content, ok } = f.dialogs.at(-1);
+  change(f.checkbox(allNodes(content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(f.posts.length, 1);
+
+  // The owner opens the same component on another machine before the answer arrives.
+  f.ui.reset();
+  viewed = 'beta';
+  await f.ui.openComponent('openmax');
+  pending.resolve({ ok: true, status: 200, body: { ok: true } });
+  await tick();
+  const store = f.storage;
+  assert.equal(store.values.get('zylos-dashboard-sandbox-switch:alpha:openmax'), '2000000');
+  assert.equal(store.values.has('zylos-dashboard-sandbox-switch:beta:openmax'), false);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching'), undefined);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+  assert.equal(f.text().includes('wb.cs.sbx.notice.switching'), false);
+});
+
+test('the switch dialog stays locked while its request is pending and unlocks when it is refused', async t => {
+  // Mocked so that a switch shown by mistake cannot leave a real poll running.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const { content, ok } = f.dialogs.at(-1);
+  const boxes = () => allNodes(content).filter(el => el.tagName === 'INPUT');
+  const ack = f.checkbox(allNodes(content).find(el => el.classList.contains('cs-sbx-warn')));
+  change(ack, true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(ok.disabled, true);
+  assert.ok(boxes().every(box => box.disabled), 'every pick and acknowledgement is locked');
+  // A change event that still reaches the dialog cannot re-enable confirm or start a second request.
+  change(f.checkbox(allNodes(content).find(el => el.dataset.switchItem === 'env:API_TOKEN')), false);
+  assert.equal(ok.disabled, true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(f.posts.length, 1);
+
+  pending.resolve({ ok: false, status: 409, body: { error: { code: 'already_sandboxed' } } });
+  await tick();
+  assert.ok(boxes().every(box => !box.disabled), 'a refused request unlocks the dialog');
+  assert.equal(ok.disabled, false);
+});
+
+test('the previous assignment dialog stays locked while its save is pending', async t => {
+  // Mocked so that a switch shown by mistake cannot leave a real poll running.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const detail = hostDetail();
+  detail.preview.requested.domains = ['example.com'];
+  const pending = deferred();
+  const f = drawer(detail, { allowDialogs: true, saveAnswer: () => pending.promise });
+  await f.ui.openComponent(detail.name);
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const { content, ok, result } = f.dialogs.at(-1);
+  const boxes = () => allNodes(content).filter(el => el.tagName === 'INPUT');
+  const acks = allNodes(content).filter(el => el.classList.contains('cs-sbx-warn')).map(f.checkbox);
+  for (const box of boxes()) change(box, true);
+  for (const ack of acks) change(ack, true);
+  assert.equal(ok.disabled, false);
+  ok.dispatch('click');
+  await tick();
+  assert.ok(boxes().every(box => box.disabled));
+  change(boxes()[0], false);
+  assert.equal(ok.disabled, true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(f.puts.length, 1);
+
+  pending.resolve({ ok: false, status: 400, body: { error: { code: 'invalid_profile', message: 'bad' } } });
+  await tick();
+  assert.equal(result.hidden, false);
+  assert.ok(boxes().every(box => !box.disabled));
+});
+
+test('a browser that blocks site storage still gets the page and the switch, without remembering it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('SecurityError'); } });
+  try {
+    const { createComponentsPage } = await import('../public/js/wb/components-page.js');
+    const document = createDocument();
+    document.addEventListener = () => {}; // The page listens for locale changes and Escape on the document.
+    assert.doesNotThrow(() => createComponentsPage({ root: document.createElement('div'), document,
+      request: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, items: [] }) }) }));
+
+    const f = drawer(switchDetail(), { allowDialogs: true, withStorage: false });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+    const { content, ok } = f.dialogs.at(-1);
+    change(f.checkbox(allNodes(content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+    ok.dispatch('click');
+    await tick();
+    assert.equal(f.posts.length, 1);
+    assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching'), 'the open drawer still shows the switch');
+    f.ui.closeComponent();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
   }
 });
