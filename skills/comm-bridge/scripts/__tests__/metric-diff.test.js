@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CONTENT_PREFIX, parseC4Content, findC4ContentError, REGISTERED_COMPONENT_KEYS, MODEL_INSTRUCTIONS } from '../c4-content-schema.js';
+import { CONTENT_PREFIX, parseC4Content, findC4ContentError } from '../c4-content-schema.js';
 
 const encode = envelope => CONTENT_PREFIX + JSON.stringify(envelope);
 const message = (type, data) => ({
@@ -71,10 +71,4 @@ test('diff permits at most 50 hunks', () => {
 test('diff permits at most 500 aggregate rows on submission', () => {
   accepts(diff([hunk(Array(250).fill(row)), hunk(Array(250).fill(row))]));
   rejects(diff([hunk(Array(250).fill(row)), hunk(Array(251).fill(row))]), 'diffRowLimit', '/hunks', true);
-});
-test('metric and diff are omitted from implemented component guidance', () => {
-  for (const key of ['metric@1', 'diff@1']) {
-    assert.equal(REGISTERED_COMPONENT_KEYS.includes(key), false);
-    assert.equal(MODEL_INSTRUCTIONS.includes(key), false);
-  }
 });

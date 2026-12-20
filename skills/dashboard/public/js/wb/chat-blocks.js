@@ -13,6 +13,9 @@ const diagramIcons = new Map([
     'code', 'layers', 'tool', 'file', 'book', 'chart', 'key', 'lock', 'clock', 'alert', 'check', 'search', 'target'].map(name => [name, name]),
   ['network', 'wifi'], ['terminal', 'term'], ['component', 'hex'], ['settings', 'gear'], ['message', 'msg'],
 ]);
+const deltaArrows = { up: '\u2191', down: '\u2193', flat: '\u2192' };
+// A diff's side-by-side or inline choice lasts while the page is loaded.
+const diffLayouts = new Map();
 
 /** Render the validated shared protocol as inert DOM; the host owns answers. */
 export function renderChatContent({ document, row, t = key => key, renderQuestion, supportsBlock, renderChart, renderAttachment, external = false, layout, showTechnicalDetails = true } = {}) {
@@ -175,6 +178,142 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
     text(figure, data.summary, 'chat-diagram-summary');
     return figure;
   }
+  // Good or bad is never inferred from direction or sign: only the sender's
+  // assessment colors a value, and the arrow and number stay neutral.
+  function metric(data) {
+    const figure = node('figure', undefined, 'chat-metric');
+    figure.append(node('figcaption', data.label, 'chat-metric-label'));
+    const current = node('p', undefined, 'chat-metric-current');
+    current.append(node('span', data.value === null ? '\u2014' : value(data.value, undefined, data.format), 'chat-metric-value'));
+    if (data.unit && data.value !== null) current.append(node('span', data.unit, 'chat-metric-unit'));
+    if (data.assessment) {
+      const badge = node('span', data.assessment.label ?? t('chat.metric.assessment.' + data.assessment.status), 'chat-metric-assessment');
+      badge.dataset.status = data.assessment.status;
+      current.append(badge);
+    }
+    figure.append(current);
+    const compare = node('p', undefined, 'chat-metric-compare');
+    if (data.previous) {
+      const previous = node('span', undefined, 'chat-metric-previous');
+      previous.append(node('span', data.previous.label ?? t('chat.metric.previous'), 'chat-metric-previous-label'),
+        node('span', data.previous.value === null ? '\u2014' : value(data.previous.value, data.unit, data.format), 'chat-metric-previous-value'));
+      if (data.previous.asOf) previous.append(node('span', data.previous.asOf, 'chat-metric-asof'));
+      compare.append(previous);
+    }
+    if (data.delta) {
+      const delta = node('span', undefined, 'chat-metric-delta');
+      const arrow = deltaArrows[data.delta.direction];
+      const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6, signDisplay: arrow ? 'never' : 'exceptZero' }).format(data.delta.value);
+      const unit = data.delta.unit ? (data.delta.unit === '%' ? '%' : ` ${data.delta.unit}`) : '';
+      delta.append(node('span', arrow ? `${arrow} ${amount}${unit}` : `${amount}${unit}`, 'chat-metric-delta-value'));
+      if (data.delta.assessment) delta.dataset.status = data.delta.assessment.status;
+      if (data.delta.period) delta.append(node('span', data.delta.period, 'chat-metric-period'));
+      if (data.delta.assessment?.label) delta.append(node('span', data.delta.assessment.label, 'chat-metric-delta-assessment'));
+      compare.append(delta);
+    }
+    if (compare.childNodes.length) figure.append(compare);
+    if (data.assessment?.detail) text(figure, data.assessment.detail, 'chat-metric-detail');
+    if (data.description) text(figure, data.description, 'chat-metric-detail');
+    if (data.asOf) text(figure, data.asOf, 'chat-block-asof');
+    return figure;
+  }
+  // Rows are shown exactly as sent: text nodes only, wrapped, never truncated
+  // or re-aligned. A wide block offers side-by-side; narrow ones are inline.
+  function diff(block) {
+    const data = block.data, key = `${row.id}:${block.id}`;
+    const figure = node('figure', undefined, 'chat-diff');
+    figure.dataset.layout = diffLayouts.get(key) ?? 'split';
+    const header = node('div', undefined, 'chat-diff-header');
+    const heading = node('div', undefined, 'chat-diff-heading');
+    if (data.title) heading.append(node('p', data.title, 'chat-block-title'));
+    const file = node('p', undefined, 'chat-diff-file');
+    const change = data.change ?? 'modified';
+    const badge = node('span', t('chat.diff.change.' + change), 'chat-diff-change');
+    badge.dataset.change = change;
+    file.append(badge, node('span', data.oldPath && data.oldPath !== data.path ? `${data.oldPath} \u2192 ${data.path}` : data.path, 'chat-diff-path'));
+    let added = 0, removed = 0;
+    for (const hunk of data.hunks) for (const entry of hunk.rows) {
+      if (entry.op === 'add' || entry.op === 'replace') added += 1;
+      if (entry.op === 'delete' || entry.op === 'replace') removed += 1;
+    }
+    const counts = node('span', undefined, 'chat-diff-counts');
+    counts.append(node('span', `+${added}`, 'chat-diff-count-add'), node('span', `\u2212${removed}`, 'chat-diff-count-delete'));
+    counts.setAttribute('aria-label', t('chat.diff.counts').replace('{added}', added).replace('{removed}', removed));
+    file.append(counts);
+    heading.append(file);
+    header.append(heading);
+    const toggle = node('span', undefined, 'wb-seg-sm chat-diff-layout');
+    toggle.setAttribute('role', 'group'); toggle.setAttribute('aria-label', t('chat.diff.layout'));
+    for (const layout of ['split', 'inline']) {
+      const button = node('button', t('chat.diff.layout.' + layout));
+      button.type = 'button'; button.dataset.layout = layout;
+      button.setAttribute('aria-pressed', String(figure.dataset.layout === layout));
+      button.addEventListener('click', () => {
+        figure.dataset.layout = layout; diffLayouts.set(key, layout);
+        for (const other of toggle.children) other.setAttribute('aria-pressed', String(other.dataset.layout === layout));
+      });
+      toggle.append(button);
+    }
+    header.append(toggle);
+    figure.append(header);
+    if (data.summary) text(figure, data.summary, 'chat-diff-summary');
+    const views = { split: node('table', undefined, 'chat-diff-table chat-diff-split'), inline: node('table', undefined, 'chat-diff-table chat-diff-inline') };
+    const cell = (tag, content, cls) => node(tag, content, cls);
+    const number = value => cell('td', value === undefined ? '' : String(value), 'chat-diff-num');
+    const line = (content, cls) => {
+      const td = cell('td', undefined, 'chat-diff-text ' + cls);
+      td.append(node('span', content, 'chat-diff-code'));
+      return td;
+    };
+    const blank = () => cell('td', undefined, 'chat-diff-text chat-diff-empty');
+    const inlineRow = (op, oldLine, newLine, content) => {
+      const tr = node('tr', undefined, 'chat-diff-row'); tr.dataset.op = op;
+      const sign = node('span', op === 'add' ? '+' : op === 'delete' ? '\u2212' : ' ', 'chat-diff-sign');
+      sign.setAttribute('aria-hidden', 'true');
+      const td = line(content, 'chat-diff-' + op);
+      td.prepend(sign);
+      tr.append(number(oldLine), number(newLine), td);
+      views.inline.append(tr);
+    };
+    for (const hunk of data.hunks) {
+      for (const [view, span] of [['split', 4], ['inline', 3]]) {
+        const tr = node('tr', undefined, 'chat-diff-hunk'), td = cell('td', `@@ \u2212${hunk.oldStart} +${hunk.newStart} @@`);
+        td.colSpan = span; tr.append(td); views[view].append(tr);
+      }
+      let oldLine = hunk.oldStart, newLine = hunk.newStart;
+      for (const entry of hunk.rows) {
+        const split = node('tr', undefined, 'chat-diff-row'); split.dataset.op = entry.op;
+        if (entry.op === 'context') {
+          split.append(number(oldLine), line(entry.text, 'chat-diff-context'), number(newLine), line(entry.text, 'chat-diff-context'));
+          inlineRow('context', oldLine, newLine, entry.text);
+          oldLine += 1; newLine += 1;
+        } else if (entry.op === 'delete') {
+          split.append(number(oldLine), line(entry.old, 'chat-diff-delete'), number(), blank());
+          inlineRow('delete', oldLine, undefined, entry.old);
+          oldLine += 1;
+        } else if (entry.op === 'add') {
+          split.append(number(), blank(), number(newLine), line(entry.new, 'chat-diff-add'));
+          inlineRow('add', undefined, newLine, entry.new);
+          newLine += 1;
+        } else {
+          split.append(number(oldLine), line(entry.old, 'chat-diff-delete'), number(newLine), line(entry.new, 'chat-diff-add'));
+          inlineRow('delete', oldLine, undefined, entry.old);
+          inlineRow('add', undefined, newLine, entry.new);
+          oldLine += 1; newLine += 1;
+        }
+        views.split.append(split);
+      }
+    }
+    for (const [name, view] of Object.entries(views)) {
+      const columns = node('colgroup');
+      for (const kind of name === 'split' ? ['num', 'text', 'num', 'text'] : ['num', 'num', 'text']) columns.append(node('col', undefined, 'chat-diff-col-' + kind));
+      view.prepend(columns);
+      const viewport = node('div', undefined, 'chat-diff-view chat-diff-view-' + name);
+      viewport.append(view); figure.append(viewport);
+    }
+    if (data.omittedRows) text(figure, t('chat.diff.omitted').replace('{count}', new Intl.NumberFormat().format(data.omittedRows)), 'chat-diff-omitted');
+    return figure;
+  }
   function staticQuestion(block, { showChoiceOptions = true, showFormFields = true } = {}) {
     const part = node('div', undefined, 'chat-question-description'), data = block.data;
     if (block.type === 'choice') {
@@ -270,6 +409,8 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
         part.append(renderChart?.({ block, fallback }) ?? fallback);
       }
       else if (block.type === 'diagram') part.append(diagram(block.data));
+      else if (block.type === 'metric') part.append(metric(block.data));
+      else if (block.type === 'diff') part.append(diff(block));
       else if (interactive.has(block.type)) {
         let question;
         if (renderQuestion && envelope.interrupt?.blockId === block.id) {

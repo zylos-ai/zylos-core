@@ -46,6 +46,17 @@ test('every advertised component has a shipped renderer beyond fallback text', (
       }
       continue;
     }
+    if (item.type === 'diff') {
+      // Rows are literal text: markup in a row never becomes an element.
+      const rows = block.data.hunks.flatMap(hunk => hunk.rows);
+      assert.equal(root.querySelectorAll('.chat-diff-split .chat-diff-row').length, rows.length, item.key);
+      const inline = root.querySelectorAll('.chat-diff-inline .chat-diff-row');
+      assert.equal(inline.length, rows.length + rows.filter(row => row.op === 'replace').length, item.key);
+      const markup = rows.find(row => /<script>/.test(row.new ?? row.old ?? row.text ?? '')).new;
+      assert.ok(inline.some(row => row.textContent.includes(markup)), item.key);
+      assert.equal(allNodes(root).some(node => ['B', 'SCRIPT'].includes(node.tagName)), false, item.key);
+      continue;
+    }
     const expectedTag = ['time_series', 'breakdown', 'category_series'].includes(item.type) ? 'TABLE'
       : item.type === 'choice' ? 'UL' : item.type === 'form_intent' ? 'DL' : 'P';
     assert.ok(allNodes(root).some(node => node.tagName === expectedTag), item.key);
