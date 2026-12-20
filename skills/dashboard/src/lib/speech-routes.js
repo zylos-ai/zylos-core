@@ -177,7 +177,7 @@ async function transcribe(req, res, url, entries, root) {
 }
 
 function validateTts(body) {
-  if (!object(body) || typeof body.text !== 'string' || !body.text.length) throw new SpeechError('invalid_request');
+  if (!object(body) || typeof body.text !== 'string' || !body.text.trim()) throw new SpeechError('invalid_request');
   if ([...body.text].length > 4096) throw new SpeechError('input_too_long');
   for (const field of ['voice', 'language', 'format', 'instructions']) {
     if (body[field] !== undefined && typeof body[field] !== 'string') throw new SpeechError('invalid_request', 'Invalid ' + field);

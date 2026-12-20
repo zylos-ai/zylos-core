@@ -1494,7 +1494,8 @@ Requires `tts.use`. Request JSON example
 {"text":"Hello","format":"wav","stream":false}
 ```
 
-Text is limited to 4096 characters and the provider limit. Optional parameters
+Text must contain at least one non-whitespace character and is limited to 4096
+characters and the provider limit. Optional parameters
 are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
 Format defaults to WAV. The result is raw audio with the provider's audio
 Content-Type. With `stream:true`, the response is SSE with base64 PCM audio.
