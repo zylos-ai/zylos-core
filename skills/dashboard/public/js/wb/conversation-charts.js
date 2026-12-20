@@ -122,7 +122,8 @@ const valueMarks = {
     ctx.save();
     ctx.font = `600 12px ${font}`;
     let right = 0, left = 0;
-    if (kind === 'line') for (const dataset of chart.data.datasets) {
+    if (kind === 'line') for (const [datasetIndex, dataset] of chart.data.datasets.entries()) {
+      if (!chart.isDatasetVisible(datasetIndex)) continue;
       const index = lastPoint(dataset);
       if (index >= 0) right = Math.max(right, ctx.measureText(format(dataset.data[index].y, dataset.unit)).width + 14);
     }
@@ -150,6 +151,7 @@ const valueMarks = {
       }
       ctx.font = `600 12px ${font}`; ctx.textAlign = 'left'; ctx.fillStyle = strong;
       chart.data.datasets.forEach((dataset, datasetIndex) => {
+        if (!chart.isDatasetVisible(datasetIndex)) return;
         const index = lastPoint(dataset), point = chart.getDatasetMeta(datasetIndex).data[index];
         if (!point || point.skip || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
         ctx.fillText(format(dataset.data[index].y, dataset.unit), point.x + 9, point.y);
@@ -353,8 +355,8 @@ function seriesLegend(document, series, toggle, showAll) {
     list.append(item);
     return button;
   };
-  const buttons = series.map(({ key, label }, index) => {
-    const button = appendButton('', () => toggle(key));
+  const buttons = series.map(({ label }, index) => {
+    const button = appendButton('', () => toggle(index));
     const swatch = element(document, 'span', undefined, 'conversation-chart-swatch');
     swatch.style.background = colors[index % colors.length];
     swatch.setAttribute('aria-hidden', 'true');
@@ -368,11 +370,11 @@ function seriesLegend(document, series, toggle, showAll) {
   });
   return {
     node: list,
-    update(hidden, canHide, resetLabel) {
+    update(hidden, resetLabel) {
       buttons.forEach((button, index) => {
-        const visible = !hidden.has(series[index].key);
+        const visible = !hidden.has(index);
         button.setAttribute('aria-pressed', String(visible));
-        button.disabled = visible && !canHide;
+        button.disabled = visible && series.length - hidden.size === 1;
       });
       reset.textContent = resetLabel;
       reset.parentElement.hidden = !hidden.size;
@@ -449,20 +451,17 @@ export function conversationChartResource({ document, block, fallback, t = key =
   const staticEntries = [...fallback.querySelectorAll('.chat-chart-series, .chat-chart-baseline')];
   const filterable = block.type === 'time_series' && block.data.series.length > 1;
   const seriesKeys = filterable ? block.data.series.map(series => series.key) : [];
-  const seriesKeyCount = new Set(seriesKeys).size;
+  const rememberSeries = filterable && new Set(seriesKeys).size === seriesKeys.length;
   let hidden, filters;
   let chart, appearance, details, detailsSummary, legend, destroyed = false;
-  function canHideSeries() {
-    return seriesKeyCount - hidden.size > 1;
-  }
   function applySeriesVisibility() {
-    seriesKeys.forEach((key, index) => chart.setDatasetVisibility(index, !hidden.has(key)));
+    seriesKeys.forEach((_, index) => chart.setDatasetVisibility(index, !hidden.has(index)));
   }
   function saveSeriesVisibility() {
     applySeriesVisibility();
     chart.update('none');
-    filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
-    seriesStore.save(seriesScope, hidden);
+    filters.update(hidden, t('chat.chart.showAll'));
+    if (rememberSeries) seriesStore.save(seriesScope, new Set([...hidden].map(index => seriesKeys[index])));
   }
   function updateData(palette) {
     const tables = chartTableData(block, palette);
@@ -500,12 +499,22 @@ export function conversationChartResource({ document, block, fallback, t = key =
             updateData(palette);
             appearance = signature;
           }
-          if (filters) filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
+          if (filters) filters.update(hidden, t('chat.chart.showAll'));
           if (detailsSummary) detailsSummary.textContent = t('chat.chart.data');
           chart.resize();
           return;
         }
         const config = conversationChartConfig(block, palette);
+        if (filterable) {
+          if (!hidden) {
+            hidden = new Set();
+            if (rememberSeries) {
+              const savedKeys = seriesStore.load(seriesScope, seriesKeys);
+              seriesKeys.forEach((key, index) => { if (savedKeys.has(key)) hidden.add(index); });
+            }
+          }
+          for (const index of hidden) config.data.datasets[index].hidden = true;
+        }
         plot.hidden = false;
         chart = new Chart(canvas, config);
         if ('ctx' in chart && !chart.ctx) throw new Error('Canvas context unavailable');
@@ -514,22 +523,17 @@ export function conversationChartResource({ document, block, fallback, t = key =
           fallback.insertBefore(legend, plot.nextSibling ?? fallback.querySelector('.chat-chart-series'));
         }
         if (filterable) {
-          hidden ??= seriesStore.load(seriesScope, seriesKeys);
-          filters = seriesLegend(document, block.data.series, key => {
-            if (hidden.has(key)) hidden.delete(key);
-            else if (canHideSeries()) hidden.add(key);
+          filters = seriesLegend(document, block.data.series, index => {
+            if (hidden.has(index)) hidden.delete(index);
+            else if (seriesKeys.length - hidden.size > 1) hidden.add(index);
             else return;
             saveSeriesVisibility();
           }, () => {
             hidden.clear();
             saveSeriesVisibility();
           });
-          filters.update(hidden, canHideSeries(), t('chat.chart.showAll'));
+          filters.update(hidden, t('chat.chart.showAll'));
           fallback.insertBefore(filters.node, plot.nextSibling);
-          if (hidden.size) {
-            applySeriesVisibility();
-            chart.update('none');
-          }
         }
         appearance = signature;
         // Category value marks already expose every value, including missing values.
