@@ -35,11 +35,11 @@ function fixtureZylosDir() {
 
 const CORE_SHARD_SEQUENCE = [
   'identity',
-  'custom',
   'references',
+  'custom',
+  'component-hooks',
   'c4-conversations',
   'onboarding',
-  'component-hooks',
   'fg',
   'start-prompt',
 ];
@@ -229,7 +229,7 @@ function assertShardTimeouts(hooks, zylosDir) {
   const { chain } = buildChain({ zylosDir });
   const budgets = new Map(chain.map(({ name, chainIndex }) => [
     name,
-    shardBackstopMs({ kind: 'content', chainIndex, chainLength: chain.length }),
+    shardBackstopMs({ kind: 'content', before: chainIndex >= chain.length - 2 ? chainIndex : Math.min(chainIndex, 2), chainLength: chain.length }),
   ]));
   budgets.set('fg', shardBackstopMs({ kind: 'side-effect' }));
   budgets.set('start-prompt', shardBackstopMs({

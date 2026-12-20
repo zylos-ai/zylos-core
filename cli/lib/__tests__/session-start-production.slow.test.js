@@ -46,13 +46,14 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
   const hooks = new Map(commands.map(command => [command.match(/ --shard (\S+)$/)[1], command]));
   assert.deepEqual([...hooks.keys()], [...chain.map(({ name }) => name), 'fg', 'start-prompt']);
 
+  const producer = chain.at(-1).name;
   const calls = path.join(root, 'emitter-calls');
   const ready = path.join(root, 'current-session.json');
 
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
     lateShard, lateMs = 0, lateAfterShard, producerInputDelayMs = 0, killProducer = false,
-    payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
+    slowWrite = '', slowWriteMs = 0, payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
     const stdinMarker = producerInputDelayMs ? path.join(root, `producer-stdin-${randomUUID()}`) : '';
@@ -60,7 +61,8 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       FIXTURE_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
-      FIXTURE_PRODUCER_STDIN_MARKER: stdinMarker,
+      FIXTURE_PRODUCER_STDIN_MARKER: stdinMarker, FIXTURE_PRODUCER: producer,
+      FIXTURE_SLOW_WRITE: slowWrite, FIXTURE_SLOW_WRITE_MS: String(slowWriteMs),
       NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload}`].filter(Boolean).join(' '),
       FIXTURE_HOOK_SCRIPTS: scripts, FIXTURE_SLOW_EXIT_AFTER_FLAG: slowExitAfterFlag,
       FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit, FIXTURE_SLOW_EXIT_MS: String(slowExitMs),
@@ -77,7 +79,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
       child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
       child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
       child.on('error', reject);
-      const kill = killProducer && name === 'component-hooks';
+      const kill = killProducer && name === producer;
       const killTimer = kill ? setTimeout(() => child.kill('SIGKILL'), 250) : null;
       child.on('close', (code, signal) => {
         clearTimeout(killTimer);
@@ -95,7 +97,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
           hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload,
         }));
       };
-      if (name === 'component-hooks' && producerInputDelayMs) {
+      if (name === producer && producerInputDelayMs) {
         const sendLatePayload = async () => {
           const markerDeadline = Date.now() + 5000;
           while (!fs.existsSync(stdinMarker) && Date.now() < markerDeadline && !child.stdin.destroyed) {
@@ -111,9 +113,9 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
       }
     });
     const results = await Promise.all([...hooks]
-      .filter(([name]) => !skipped.includes(name) && (!noProducer || name !== 'component-hooks'))
+      .filter(([name]) => !skipped.includes(name) && (!noProducer || name !== producer))
       .map(async entry => {
-        if (waitForRegistration && entry[0] === 'component-hooks') {
+        if (waitForRegistration && entry[0] === producer) {
           const request = requestPath('identity');
           while (!fs.existsSync(request) && Date.now() - start < 2500) await sleep(10);
           assert.ok(fs.existsSync(request), 'consumer registered before the producer was launched');
@@ -142,17 +144,21 @@ for (const [runtime, getHooks] of [
     it('limits a slow emitter and publishes READY after the batch within the derived window', { timeout: 25_000 }, async t => {
       const { chain, root, run } = fixture(t, getHooks);
       const { start, results, calls, ready } = await run({ slow: true });
-      for (const [index, name] of ['identity', 'custom', 'references'].entries()) {
+      const timing = fs.readFileSync(path.join(root, 'activity-monitor', 'hook-timing.log'), 'utf8');
+      for (const [index, name] of ['identity', 'references', 'custom'].entries()) {
         assert.match(results[name].stdout, new RegExp(`\\[${index + 1}/12\\] ${name}`));
         if (name === 'identity') assert.match(results[name].stdout, /IDENTITY UNAVAILABLE/);
         else assert.match(results[name].stdout, new RegExp(`body for ${name}`));
       }
+      for (const { name } of chain) {
+        assert.match(timing, new RegExp(`hook=session-start-orchestrator:shard-${name}:.*:gate=exit(?=[: ])`));
+      }
       assert.match(results['c4-conversations'].stdout, /body for c4-conversations/);
-      assert.deepEqual(calls, chain.map(({ name }) => name));
+      assert.deepEqual(calls, computeOrder(chain));
       assert.equal(ready.sessionId, 'fixture-session');
       assert.equal(ready.runId, 'test-run');
       assert.ok(ready.ts >= start && ready.ts - start < readyWindowMs(chain.length));
-      const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+      const tailFlag = fs.statSync(flagPath(sessionId, 'onboarding', { tmpdir: root }));
       assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
     });
 
@@ -161,10 +167,10 @@ for (const [runtime, getHooks] of [
       fs.rmSync(path.join(declarations, 'fixture-1.json'));
       declare('new-shard', 25);
       const first = await run({ source: 'compact', linkMs: 100 });
-      assert.match(first.results['fixture-1'].stdout, /\[7\/12\].*fixture-1/);
+      assert.match(first.results['fixture-1'].stdout, /\[5\/12\].*fixture-1/);
       assert.match(first.results['fixture-1'].stdout, /FIXTURE-1 UNAVAILABLE/);
-      assert.deepEqual(first.calls, chain.map(({ name }) => name).filter(name => name !== 'fixture-1'));
-      assert.ok(withinBudget(first.results['fixture-0'].stdout, chain[5].budget));
+      assert.deepEqual(first.calls, computeOrder(chain).filter(name => name !== 'fixture-1'));
+      assert.ok(withinBudget(first.results['fixture-0'].stdout, chain.find(({ name }) => name === 'fixture-0').budget));
       assert.equal(fs.readFileSync(first.spill, 'utf8'), longBody);
       assert.match(first.results['fixture-0'].stdout, /shard output truncated/);
       assert.ok(first.results['fixture-0'].stdout.includes(`Read the full copy first: ${first.spill}]`));
@@ -188,7 +194,7 @@ describe('SessionStart producer fallback and cleanup', () => {
     fs.chmodSync(flags, 0o775);
     const { results, calls } = await run({ source: 'compact' });
     assert.match(results.identity.stdout, /body for identity/);
-    assert.deepEqual(calls, chain.map(({ name }) => name));
+    assert.deepEqual(calls, computeOrder(chain));
     assert.equal(fs.statSync(flags).mode & 0o777, 0o700);
   });
 
@@ -213,14 +219,14 @@ describe('SessionStart producer fallback and cleanup', () => {
     } });
     assert.deepEqual(calls.sort(), chain.map(({ name }) => name).sort());
     assert.match(results.identity.stdout, /\[1\/12\] identity ===\nbody for identity/);
-    assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
+    assert.match(results.custom.stdout, /\[3\/12\] custom ===\nbody for custom/);
   });
 
   it('exits the tail before READY when a late consumer never registers', { timeout: 27_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks);
     const { ready, results } = await run({ skipped: ['fixture-5'] });
-    assert.match(results['component-hooks'].stdout, /body for component-hooks/);
-    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    assert.match(results.onboarding.stdout, /body for onboarding/);
+    const tailFlag = fs.statSync(flagPath(sessionId, 'onboarding', { tmpdir: root }));
     assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
   });
 
@@ -228,7 +234,7 @@ describe('SessionStart producer fallback and cleanup', () => {
     const { run } = fixture(t, claudeHooks);
     const { results, closeOrder } = await run({ source: 'compact', payload: { identityDelay: 1800 } });
     assert.match(results.identity.stdout, /body for identity/);
-    assert.match(results.custom.stdout, /\[2\/12\] custom ===\nbody for custom/);
+    assert.match(results.custom.stdout, /\[3\/12\] custom ===\nbody for custom/);
     assert.ok(closeOrder.indexOf('identity') < closeOrder.indexOf('custom'), 'identity exited ahead of custom');
   });
 
@@ -236,8 +242,8 @@ describe('SessionStart producer fallback and cleanup', () => {
     const { root, run } = fixture(t, claudeHooks);
     const { ready, results } = await run({ payload: { lingeringEmitter: true } });
     assert.match(results.identity.stdout, /IDENTITY UNAVAILABLE/);
-    assert.match(results['component-hooks'].stdout, /body for component-hooks/);
-    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    assert.match(results.onboarding.stdout, /body for onboarding/);
+    const tailFlag = fs.statSync(flagPath(sessionId, 'onboarding', { tmpdir: root }));
     assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail exited before READY');
   });
 });
@@ -250,12 +256,12 @@ describe('SessionStart slot ordering under slow hook loading', () => {
     assertContentOrder(chain, closeOrder);
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
-    assert.match(results['component-hooks'].stdout, /\[10\/10\] component-hooks ===\nbody for component-hooks/);
+    assert.match(results.onboarding.stdout, /\[10\/10\] onboarding ===\nbody for onboarding/);
     for (const { name, chainIndex } of chain) {
       const header = results[name].stdout.split('\n', 1)[0];
       assert.equal(header, `=== ZYLOS STARTUP CONTEXT [${chainIndex + 1}/10] ${name} ===`);
     }
-    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    const tailFlag = fs.statSync(flagPath(sessionId, 'onboarding', { tmpdir: root }));
     assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
   });
 
@@ -270,45 +276,64 @@ describe('SessionStart slot ordering under slow hook loading', () => {
     const { results, closeOrder } = await run({
       source: 'compact', linkMs: missingConsumerLinkMs, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
     });
-    assert.match(results['component-hooks'].stdout, /\[12\/12\] component-hooks ===\nbody for component-hooks/);
-    assert.ok(closeOrder.indexOf('fixture-5') < closeOrder.indexOf('component-hooks'));
+    assert.match(results.onboarding.stdout, /\[12\/12\] onboarding ===\nbody for onboarding/);
+    assert.ok(closeOrder.indexOf('fixture-5') < closeOrder.indexOf('c4-conversations'));
   });
 });
 
 
-describe('SessionStart output after predecessor process exit', () => {
-  it('delivers the configured order when a predecessor lingers after its exit handlers begin', { timeout: 15_000 }, async t => {
+function assertContentOrder(chain, closeOrder, { lingering } = {}) {
+  const order = closeOrder.filter(name => name !== 'fg' && name !== 'start-prompt' && name !== lingering);
+  const prefix = ['identity', 'references'].filter(name => name !== lingering);
+  assert.deepEqual(order.slice(0, prefix.length), prefix);
+  assert.deepEqual(order.slice(-2), ['c4-conversations', 'onboarding']);
+  assert.deepEqual(order.slice(prefix.length, -2).sort(), chain.slice(2, -2).map(({ name }) => name).sort());
+}
+
+function computeOrder(chain) {
+  return [...chain.slice(0, 2), ...chain.slice(-2), ...chain.slice(2, -2)].map(({ name }) => name);
+}
+
+describe('SessionStart output ordering', () => {
+  it('lets middle shards overtake a slow middle shard and waits for all of them before c4', { timeout: 15_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    const { results, closeOrder } = await run({
-      source: 'compact', slowExitAfterFlag: 'identity', slowExitMs: 1200,
-    });
-    assert.match(results.identity.stdout, /body for identity/);
-    assert.match(results.custom.stdout, /body for custom/);
-    assert.deepEqual(closeOrder.filter(name => name !== 'fg' && name !== 'start-prompt'),
-      chain.map(({ name }) => name));
+    const { closeOrder } = await run({ source: 'compact', slowWrite: 'custom', slowWriteMs: 2000 });
+    assert.ok(closeOrder.indexOf('fixture-0') < closeOrder.indexOf('custom'));
+    assertContentOrder(chain, closeOrder);
   });
 
-  it('stops waiting at the successor gate when its predecessor stays alive', { timeout: 19_000 }, async t => {
-    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+  it('gives an emitted predecessor exit grace and then releases its successor', { timeout: 15_000 }, async t => {
+    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { start, results, closeOrder } = await run({
+      source: 'compact', slowExitAfterFlag: 'identity', slowExitMs: 2000,
+    });
+    const identityEmitted = fs.statSync(path.join(sessionFlagDir(sessionId, { tmpdir: root }),
+      'results', 'compact-identity.emitted')).mtimeMs;
+    assert.match(results.references.stdout, /body for references/);
+    assert.ok(start + results.references.elapsedMs - identityEmitted >= 490, 'waits for exit grace');
+    assert.ok(closeOrder.indexOf('references') < closeOrder.indexOf('identity'), 'releases before stalled exit');
+    assertContentOrder(chain, closeOrder, { lingering: 'identity' });
+    const timing = fs.readFileSync(path.join(root, 'activity-monitor', 'hook-timing.log'), 'utf8');
+    assert.match(timing, /hook=session-start-orchestrator:shard-references:.*:gate=grace:identity /);
+  });
+
+  it('uses the hard gate when references stays alive before output and keeps the tail ordered', { timeout: 25_000 }, async t => {
+    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const linkMs = 100;
     const { results, closeOrder } = await run({
-      source: 'compact', linkMs, slowExitAfterFlag: 'identity', slowExitMs: 9500,
+      source: 'compact', linkMs, slowWrite: 'references', slowWriteMs: 12_000,
     });
     assert.match(results.custom.stdout, /body for custom/);
-    const { gateMs } = contentShardDeadlinesMs(chain.length, 1, { linkMs });
-    assert.ok(results.custom.elapsedMs >= gateMs - 25 && results.custom.elapsedMs < gateMs + 1500);
-    const productionGateMs = contentShardDeadlinesMs(chain.length, 1).gateMs;
-    assert.ok(results.custom.elapsedMs < productionGateMs, 'the hook uses the fixture link interval');
-    assert.ok(closeOrder.indexOf('custom') < closeOrder.indexOf('identity'));
-    assert.deepEqual(closeOrder.filter(name => chain.slice(1).some(shard => shard.name === name)),
-      chain.slice(1).map(({ name }) => name));
+    const { gateMs } = contentShardDeadlinesMs(chain.length, 2, { linkMs });
+    assert.ok(results.custom.elapsedMs >= gateMs - 25);
+    assert.ok(results.custom.elapsedMs < contentShardDeadlinesMs(chain.length, 2).gateMs,
+      'the hook uses the fixture link interval');
+    assert.ok(closeOrder.indexOf('custom') < closeOrder.indexOf('references'));
+    assertContentOrder(chain, closeOrder, { lingering: 'references' });
+    const timing = fs.readFileSync(path.join(root, 'activity-monitor', 'hook-timing.log'), 'utf8');
+    assert.match(timing, /hook=session-start-orchestrator:shard-custom:.*:gate=cap:references:pending /);
   });
 });
-
-function assertContentOrder(chain, closeOrder) {
-  assert.deepEqual(closeOrder.filter(name => name !== 'fg' && name !== 'start-prompt'),
-    chain.map(({ name }) => name));
-}
 
 describe('SessionStart batch production', () => {
   it('publishes every section after blocking work even when a consumer starts late', { timeout: 17_000 }, async t => {
@@ -340,10 +365,10 @@ describe('SessionStart batch production', () => {
     fs.writeFileSync(path.join(directory, 'startup-identity.request'), JSON.stringify({
       pid: exited.pid, start: null, receipt,
     }));
-    // Custom can exit only after the batch has been published. Its predecessor
-    // gate sees the old identity registration and lets custom finish.
+    // References can exit only after the batch has been published. Its gate
+    // sees the old identity registration and lets references finish.
     const { results, requestPath } = await run({
-      linkMs: 100, lateShard: 'identity', lateAfterShard: 'custom',
+      linkMs: 100, lateShard: 'identity', lateAfterShard: 'references',
       slowExit: 'fixture-3', slowExitMs: 3000,
     });
     assert.match(results.custom.stdout, /body for custom/);
@@ -359,7 +384,7 @@ describe('SessionStart batch production', () => {
     assertContentOrder(chain, closeOrder);
   });
 
-  it('keeps all earlier content and exits in order when the tail runs out of compute time', { timeout: 15_000 }, async t => {
+  it('keeps all earlier content and exits in order when the a middle shard runs out of compute time', { timeout: 15_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const linkMs = 100;
     const { computeMs } = contentShardDeadlinesMs(chain.length, chain.length - 1, { linkMs });
@@ -368,9 +393,24 @@ describe('SessionStart batch production', () => {
       source: 'compact', linkMs,
       payload: { identityDelay: firstDelay, delayShard: 'component-hooks', delayMs: 2600 },
     });
-    for (const { name } of chain.slice(0, -1)) assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
+    for (const { name } of chain.filter(({ name }) => name !== 'component-hooks')) {
+      assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
+    }
     assert.match(results['component-hooks'].stdout, /COMPONENT-HOOKS UNAVAILABLE/);
     assert.ok(results.identity.elapsedMs >= computeMs - 50, 'identity waits for batch completion');
+    assertContentOrder(chain, closeOrder);
+  });
+
+  it('computes c4 and onboarding before a component exhausts the compute budget', { timeout: 20_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, calls, closeOrder } = await run({
+      source: 'compact', linkMs: 100,
+      payload: { identityDelay: 1250, delayShard: 'fixture-0', delayMs: 6000 },
+    });
+    assert.deepEqual(calls.slice(0, 4), ['identity', 'references', 'c4-conversations', 'onboarding']);
+    assert.match(results['fixture-0'].stdout, /FIXTURE-0 UNAVAILABLE/);
+    assert.match(results['c4-conversations'].stdout, /body for c4-conversations/);
+    assert.match(results.onboarding.stdout, /body for onboarding/);
     assertContentOrder(chain, closeOrder);
   });
 

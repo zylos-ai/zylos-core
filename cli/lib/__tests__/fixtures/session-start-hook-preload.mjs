@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,7 +13,7 @@ if (loadMs > 0) await sleep(loadMs);
 
 const shard = process.argv.at(-1);
 const stdinMarker = process.env.FIXTURE_PRODUCER_STDIN_MARKER;
-if (shard === 'component-hooks' && stdinMarker) {
+if (shard === (process.env.FIXTURE_PRODUCER || 'component-hooks') && stdinMarker) {
   const stdin = process.stdin;
   const on = stdin.on;
   stdin.on = function markStdinRead(event, listener) {
@@ -23,6 +23,16 @@ if (shard === 'component-hooks' && stdinMarker) {
       writeFileSync(stdinMarker, '');
     }
     return stream;
+  };
+}
+if (shard === process.env.FIXTURE_SLOW_WRITE) {
+  const writeSync = fs.writeSync;
+  fs.writeSync = function delayStdout(fd, ...args) {
+    if (fd === 1) {
+      fs.writeSync = writeSync;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FIXTURE_SLOW_WRITE_MS));
+    }
+    return writeSync(fd, ...args);
   };
 }
 const blockExit = () => {

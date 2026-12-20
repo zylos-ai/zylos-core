@@ -68,28 +68,33 @@ described under [Script execution](#script-execution).
 
 ## Session-start timing
 
-Claude, Codex and Antigravity share the same five core shards (identity,
-custom, references, c4-conversations and onboarding). The onboarding shard
-always occupies position 5, with an empty body unless
+Claude, Codex and Antigravity share the core startup shards. Identity and
+references come first. Custom directives, declared component shards and
+component-hooks come next, followed by c4-conversations and onboarding.
+The final onboarding shard has an empty body unless
 `.zylos/onboarding-pending` exists; its body comes from the packaged
 `templates/onboarding.md`, so no deployed instruction copy is needed.
 
 Claude runtime hooks can run in parallel and attach context in completion
 order. Codex attaches hook output in configuration order, with generated shard
 commands kept in chain order. On both runtimes the last content hook computes
-all results sequentially and publishes them as a batch to registered
-consumers. It also publishes to late consumers while waiting for its
-predecessor. Each content hook waits for the preceding hook process to exit
-before writing its own output, up to its gate deadline.
+all results sequentially, starting with identity, references, c4-conversations
+and onboarding. It publishes the batch to registered consumers and continues
+to serve late registrations while waiting for c4-conversations. References
+waits for identity. The middle hooks wait for references and can finish in
+any order. C4-conversations waits for all middle hooks, and onboarding waits
+for c4-conversations. A hook releases its wait when the predecessor exits,
+500 ms after observing the predecessor's matching output marker, or at the
+hard deadline, whichever comes first.
 
-With `N` content shards and a 0-based position `k`, the clock uses these
+With `N` content shards and `B` shards ordered before a given hook, the clock uses these
 deadlines from each hook's own start:
 
 | Deadline | Formula |
 |---|---|
 | Producer compute cutoff `C` | `(N − 1) × T_LINK + 5.5 s` |
 | Consumer result cutoff `E` | `C + N × 250 ms` |
-| Predecessor gate `G_k` | `E + k × 100 ms` |
+| Predecessor gate `G` | `E + B × 500 ms` |
 | Start-prompt tail flag wait `W` | `G_(N−1) + 250 ms` |
 
 Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
@@ -115,7 +120,7 @@ shards moves them together:
 
 | Hook process | Backstop |
 |---|---|
-| Content shard at 0-based position `k` | `max(17 s, G_k + 1 s)` |
+| Content shard | `max(17 s, G + 1 s)` |
 | `start-prompt` | `max(17 s, W + 3 s + 1 s)` |
 | `fg` | 17 s |
 

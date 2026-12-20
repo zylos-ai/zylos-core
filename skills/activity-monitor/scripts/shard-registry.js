@@ -36,19 +36,19 @@ export const CORE_SHARDS = Object.freeze([
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('identity', payload),
   },
   {
-    // Deployment/user-provided standing directives — reads
-    // ~/zylos/custom-hooks/session-start/*.md at every session start. Sits right
-    // after identity so custom directives frame everything downstream.
-    name: CORE_SHARD_NAMES.custom,
-    order: 2,
-    emit: async () =>
-      (await import('./emit-custom-inject.js')).emitCustomInject(),
-  },
-  {
     name: CORE_SHARD_NAMES.references,
-    order: 3,
+    order: 2,
     emit: async payload =>
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('references', payload),
+  },
+  {
+    // Deployment/user-provided standing directives — reads
+    // ~/zylos/custom-hooks/session-start/*.md at every session start. Runs in the
+    // middle group after references.
+    name: CORE_SHARD_NAMES.custom,
+    order: 3,
+    emit: async () =>
+      (await import('./emit-custom-inject.js')).emitCustomInject(),
   },
   {
     // Passes the shard budget so the emitter packs whole messages
@@ -236,15 +236,16 @@ async function emitComponentShard(declaration, payload, root, options) {
 }
 
 /**
- * Build the injection chain: core shards followed by registered component
- * shards, each annotated with its 0-based chainIndex. The chain length N is
+ * Build the injection chain with fixed first and last pairs and registered
+ * component shards in the middle. The chain length N is
  * decided at runtime from this result — headers ([k/N]) and the start-prompt
  * chain-tail wait both derive from it, never from a hardcoded count.
  */
 export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
   const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
+  const core = CORE_SHARDS.map(shard => ({ ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core' }));
   const chain = [
-    ...CORE_SHARDS.map(shard => ({ ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core' })),
+    ...core.slice(0, -2),
     ...declarations.map(declaration => ({
       name: declaration.name,
       order: declaration.order,
@@ -259,6 +260,7 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
       emit: async (payload, options) =>
         (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload, options),
     },
+    ...core.slice(-2),
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };
 }

@@ -35,12 +35,17 @@ test('generated hook deadlines and the READY window cover chains of 1 through 20
     assert.equal(waitMs, tail.gateMs + 250);
     assert.equal(readyWindow, startPromptBackstop + EXIT_CRITICAL_GRACE_MS);
     assert.ok(startPromptBackstop >= waitMs + STARTUP_PROMPT_BUDGET_MS + SHARD_BACKSTOP_MARGIN_MS);
+    if (length >= 5) {
+      const middle = contentShardDeadlinesMs(length, 2, options);
+      const conversations = contentShardDeadlinesMs(length, length - 2, options);
+      assert.equal(conversations.gateMs - middle.gateMs, (length - 4) * 500);
+    }
     for (let index = 0; index < length; index++) {
-      const slot = { kind: 'content', chainIndex: index, chainLength: length };
+      const slot = { kind: 'content', before: index, chainLength: length };
       const deadlines = contentShardDeadlinesMs(length, index, options);
       const backstop = contentShardBackstopMs(length, index, options);
       assert.equal(deadlines.resultMs, tail.resultMs);
-      assert.equal(deadlines.gateMs, deadlines.resultMs + index * 100);
+      assert.equal(deadlines.gateMs, deadlines.resultMs + index * 500);
       assert.equal(backstop, Math.max(DEFAULT_TOTAL_BUDGET_MS, deadlines.gateMs + SHARD_BACKSTOP_MARGIN_MS));
       assert.equal(shardBackstopMs(slot, options), backstop);
       assert.ok(readyWindow >= backstop + EXIT_CRITICAL_GRACE_MS);
@@ -52,13 +57,24 @@ test('generated hook deadlines and the READY window cover chains of 1 through 20
 test('the ten-shard chain uses the agreed compute and READY windows', () => {
   const options = { linkMs };
   assert.deepEqual(contentShardDeadlinesMs(10, 9, options), {
-    computeMs: 14_500, resultMs: 17_000, gateMs: 17_900,
+    computeMs: 14_500, resultMs: 17_000, gateMs: 21_500,
   });
-  assert.equal(startPromptWaitMs(10, options), 18_150);
-  assert.equal(readyWindowMs(10, options), 24_150);
+  assert.equal(startPromptWaitMs(10, options), 21_750);
+  assert.equal(readyWindowMs(10, options), 27_750);
   assert.equal(hookTimeoutSeconds(contentShardBackstopMs(10, 0, options)), 21);
-  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(10, 9, options)), 22);
-  assert.equal(hookTimeoutSeconds(startPromptBackstopMs(10, options)), 26);
+  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(10, 9, options)), 26);
+  assert.equal(hookTimeoutSeconds(startPromptBackstopMs(10, options)), 29);
+});
+
+test('the twenty-shard chain scales both the tail gate and READY window', () => {
+  const options = { linkMs };
+  assert.deepEqual(contentShardDeadlinesMs(20, 19, options), {
+    computeMs: 24_500, resultMs: 29_500, gateMs: 39_000,
+  });
+  assert.equal(startPromptWaitMs(20, options), 39_250);
+  assert.equal(readyWindowMs(20, options), 45_250);
+  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(20, 19, options)), 43);
+  assert.equal(hookTimeoutSeconds(startPromptBackstopMs(20, options)), 47);
 });
 
 test('a runtime hook timeout sits above the backstop plus the exit grace', () => {

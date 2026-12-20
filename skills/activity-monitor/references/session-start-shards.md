@@ -17,9 +17,9 @@ Keep startup context fast and local:
    missing or stale, return an explicit instruction instead of waiting silently.
 
 This reference applies to Zylos Core 1.1.0 and later.
-Claude, Codex and Antigravity use the same five core shards: identity, custom,
-references, c4-conversations and onboarding, so the first component shard is
-position 6.
+The configured order starts with identity, references and custom. Declared
+component shards start at position 4, followed by component-hooks,
+c4-conversations and onboarding.
 A shard is startup context, not a place to perform network setup, authentication,
 package installation, or a large remote rules fetch.
 
@@ -160,13 +160,20 @@ shard change or synchronization succeeded.
 
 ## Understand the startup clock
 
-The final content hook computes the configured shards in sequence and
-publishes all results together. A consumer whose result misses the common
-result deadline emits `UNAVAILABLE`. Before emitting, each hook waits for
-its predecessor to exit. The wait has a deadline that increases with the
-shard's position. If the same session ID and trigger source recur within
-the 10-second freshness window, a retained record for an exited predecessor
-can release its successor early, and the two shards can appear out of order.
+Onboarding computes the four fixed-position shards first, then the middle
+shards, and publishes all results together. A consumer whose result misses
+the common deadline emits `UNAVAILABLE`. References waits for identity. All
+middle shards wait for references and can finish in any order under Claude.
+C4-conversations waits for the whole middle group, and onboarding waits for
+c4-conversations.
+
+A hook normally waits for its predecessors to exit. A predecessor that has
+written output gets 500 ms to exit after the successor observes its matching
+receipt marker. The hard deadline bounds the wait even if a predecessor
+never outputs. Hook timing logs record the predecessor and reason for each
+release by grace or by deadline. If the same session ID and trigger source
+recur within the 10-second freshness window, a retained record for an exited
+predecessor can release its successor early.
 
 The startup prompt waits for the last shard's completion flag, then runs
 the READY publication step. Adding shards increases the computed deadlines,

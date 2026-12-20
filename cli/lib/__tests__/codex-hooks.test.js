@@ -63,13 +63,32 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
     assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 25));
   });
 
-  it('keeps ten content hooks at 25 s and gives start-prompt 26 s', () => {
+  it('uses the ten-shard formula with the Codex timeout floor', () => {
     const { zylosDir } = makeEnv();
     declareShards(zylosDir, 4);
     const { 'start-prompt': startPrompt, fg, ...content } = timeouts(zylosDir);
-    assert.equal(startPrompt, 26);
+    assert.equal(startPrompt, 29);
     assert.equal(fg, 25);
-    assert.deepEqual(Object.values(content), Array(10).fill(25));
+    assert.deepEqual(content, Object.fromEntries(Object.keys(content).map(name => [name, name === 'onboarding' ? 26 : 25])));
+  });
+
+  it('generates fixed boundary slots and makes c4 depend on every middle shard', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 1);
+    const slots = coreSessionStartHooks(zylosDir).slice(0, -2).map(({ command }) => {
+      const [, encoded, name] = command.match(/ --slot ([^ ]+) --shard ([^ ]+)$/);
+      const { index, total, before, predecessors } = JSON.parse(Buffer.from(encoded, 'base64url'));
+      return [name, index, total, before, predecessors];
+    });
+    assert.deepEqual(slots, [
+      ['identity', 0, 7, 0, []],
+      ['references', 1, 7, 1, ['identity']],
+      ['custom', 2, 7, 2, ['references']],
+      ['demo-00', 3, 7, 2, ['references']],
+      ['component-hooks', 4, 7, 2, ['references']],
+      ['c4-conversations', 5, 7, 5, ['custom', 'demo-00', 'component-hooks']],
+      ['onboarding', 6, 7, 6, ['c4-conversations']],
+    ]);
   });
 
   it('raises the start-prompt and tail shard timeouts above their backstop + grace on a long chain', () => {
@@ -79,9 +98,9 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
     const names = Object.keys(byName);
     const chainLength = names.length - 2; // minus fg and start-prompt
     assert.equal(chainLength, 26, `fixture chain: ${names.join(',')}`);
-    // N=26 gives C=30.5 s, E=37 s, tail G=39.5 s and W=39.75 s.
-    assert.equal(byName['start-prompt'], 47);
-    assert.equal(byName[names[chainLength - 1]], 44);
+    // N=26 gives C=30.5 s, E=37 s, tail G=49.5 s and W=49.75 s.
+    assert.equal(byName['start-prompt'], 57);
+    assert.equal(byName[names[chainLength - 1]], 54);
     assert.equal(byName.fg, 25);
     assert.equal(byName[names[0]], 41);
     // The installed hooks file carries the same values.
@@ -152,7 +171,7 @@ describe('Codex core hook installer', () => {
     // one contiguous group in chain order.
     assert.deepEqual(
       coreGroup.hooks.map(h => h.command.match(/--shard (\S+)$/)?.[1]),
-      ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'component-hooks', 'fg', 'start-prompt']
+      ['identity', 'references', 'custom', 'component-hooks', 'c4-conversations', 'onboarding', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
       assert.equal(hook.timeout, 25);

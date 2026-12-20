@@ -119,7 +119,7 @@ Use for shared deployment rules that must apply every session without prompting 
 
 ### Memory Update Practices
 
-1. **Startup:** identity, custom directives, references, scope conversations and onboarding arrive in five numbered `=== ZYLOS STARTUP CONTEXT [k/N] <name> ===` blocks. Missing numbers in 1..N mean lost blocks: read their sources; truncation notes identify full-content files.
+1. **Startup:** identity, references, custom directives, component context, scope conversations and onboarding arrive in numbered `=== ZYLOS STARTUP CONTEXT [k/N] <name> ===` blocks. Missing numbers in 1..N mean lost blocks: read their sources; truncation notes identify full-content files.
 2. **Before resuming.** When Bootstrap reports a handoff, follow the procedure below. Ask the responsible group via an internal message for work that belongs to another scope. Use shared references for longer-term history.
 3. **Reference and identity content.** Follow the table's placement rules and preserve necessary identity. After an authorized identity change, request rotation via `request-rotation.js --reason identity`.
 

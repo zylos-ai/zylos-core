@@ -16,7 +16,8 @@ export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
 export const SHARD_EMIT_BUDGET_MS = 5_500;
 export const SHARD_PAYLOAD_TIMEOUT_MS = 3_000;
 const SHARD_HANDOFF_RESERVE_MS = 250;
-const SHARD_GATE_STEP_MS = 100;
+const SHARD_GATE_STEP_MS = 500;
+export const SHARD_EMITTED_EXIT_GRACE_MS = 500;
 // The start-prompt shard's own step after the chain tail (enqueue + READY).
 export const STARTUP_PROMPT_BUDGET_MS = 3_000;
 // Headroom above a shard's legitimate wait + work: process exit, diagnostics.
@@ -39,7 +40,7 @@ export function legacyContentShardBackstopMs(chainIndex, {
 }
 
 /** Deadlines measured from the start of each generated content hook. */
-export function contentShardDeadlinesMs(chainLength, index, {
+export function contentShardDeadlinesMs(chainLength, before, {
   linkMs = DEFAULT_T_LINK_MS,
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
 } = {}) {
@@ -48,15 +49,15 @@ export function contentShardDeadlinesMs(chainLength, index, {
   return {
     resultMs,
     computeMs,
-    gateMs: resultMs + index * SHARD_GATE_STEP_MS,
+    gateMs: resultMs + before * SHARD_GATE_STEP_MS,
   };
 }
 
-export function contentShardBackstopMs(chainLength, index, {
+export function contentShardBackstopMs(chainLength, before, {
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
   ...options
 } = {}) {
-  const { gateMs } = contentShardDeadlinesMs(chainLength, index, options);
+  const { gateMs } = contentShardDeadlinesMs(chainLength, before, options);
   return Math.max(DEFAULT_TOTAL_BUDGET_MS, gateMs + marginMs);
 }
 
@@ -82,8 +83,8 @@ export function startPromptBackstopMs(chainLength, {
  * shard by its position and chain length, start-prompt by the chain length, anything else
  * (foreground, unknown) the floor.
  */
-export function shardBackstopMs({ kind, chainIndex, chainLength, startPrompt = false }, options = {}) {
-  if (kind === 'content') return contentShardBackstopMs(chainLength, chainIndex, options);
+export function shardBackstopMs({ kind, before, chainLength, startPrompt = false }, options = {}) {
+  if (kind === 'content') return contentShardBackstopMs(chainLength, before, options);
   if (startPrompt) return startPromptBackstopMs(chainLength, options);
   return DEFAULT_TOTAL_BUDGET_MS;
 }
