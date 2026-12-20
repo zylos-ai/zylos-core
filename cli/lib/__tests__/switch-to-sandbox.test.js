@@ -156,13 +156,12 @@ test('approval stages fresh dependencies, retains existing grants and keeps the 
   }
 });
 
-test('approval rejects changes to source, previous profile and selected items without installing', async t => {
-  for (const change of ['source', 'profile', 'persistentHome', 'decline']) {
+test('approval rejects changes to previous profile and selected items without installing', async t => {
+  for (const change of ['profile', 'persistentHome', 'decline']) {
     const f = fixture(t);
     const profile = defaultProfile(name);
     f.seed(profile);
     const { approvalDigest, targetProfileHash } = f.preview();
-    if (change === 'source') fs.writeFileSync(path.join(f.live, 'main.js'), '// changed\n');
     if (change === 'profile') f.seed({ ...profile, autoUpgrade: true });
     if (change === 'persistentHome') {
       f.seed({ ...profile, mount: { ...profile.mount, persistentHome: true } });
@@ -176,6 +175,47 @@ test('approval rejects changes to source, previous profile and selected items wi
     assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
     assert.deepEqual(f.events, []);
   }
+});
+
+test('source changes after preview retain approval and switch the current code', async t => {
+  const f = fixture(t);
+  const profile = defaultProfile(name);
+  profile.network.allowDomains.push('existing.example.com');
+  f.seed(profile);
+  const initial = f.preview();
+  fs.writeFileSync(path.join(f.live, 'main.js'), '// changed\n');
+  const updated = f.preview();
+  assert.equal(updated.approvalDigest, initial.approvalDigest);
+  assert.notEqual(updated.sourceTreeSha256, initial.sourceTreeSha256);
+  const result = await f.execute(initial.approvalDigest);
+  assert.equal(result.status, 'switched');
+  assert.equal(readComponentProfile(f.root, name).enabled, true);
+  assert.equal(hashComponentSourceTree(f.live), updated.sourceTreeSha256);
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Sandbox');
+  assert.deepEqual(f.events, ['install', 'stop', 'probe', 'delete Host', 'start Sandbox']);
+});
+
+test('source changes during staging reject the switch before touching Host', async t => {
+  const f = fixture(t);
+  const initial = f.preview();
+  const registration = fs.readFileSync(f.registry, 'utf8');
+  const ecosystem = fs.readFileSync(path.join(f.root, 'pm2/ecosystem.config.cjs'), 'utf8');
+  const main = path.join(f.live, 'main.js');
+  let changedSource;
+  f.options.install = async () => {
+    fs.writeFileSync(main, '// concurrent change\n');
+    changedSource = hashComponentSourceTree(f.live, { includeDependencies: true });
+  };
+  await assert.rejects(f.execute(initial.approvalDigest), { code: 'approval_mismatch', rollback: 'none' });
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), changedSource);
+  assert.equal(fs.readFileSync(main, 'utf8'), '// concurrent change\n');
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
+  assert.equal(fs.readFileSync(path.join(f.data, 'data'), 'utf8'), 'original');
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registration);
+  assert.equal(fs.readFileSync(path.join(f.root, 'pm2/ecosystem.config.cjs'), 'utf8'), ecosystem);
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.zylos/staging')), []);
+  assert.deepEqual(f.events, []);
 });
 
 test('a dependency install failure leaves Host running and creates no profile', async t => {

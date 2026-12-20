@@ -63,7 +63,7 @@ export function previewSandboxSwitch(root, name, {
   const targetProfileHash = hashUpgradeProfile(targetProfile);
   const currentProfileHash = stored ? hashUpgradeProfile(stored) : null;
   const approvalDigest = createHash('sha256')
-    .update(JSON.stringify([sourceTreeSha256, currentProfileHash, targetProfileHash])).digest('hex');
+    .update(JSON.stringify([currentProfileHash, targetProfileHash])).digest('hex');
   return { ...result, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest, targetProfile, directory, stored,
     initialProfile: preview.profile, registrationHash: hashUpgradeProfile(installed), serviceName, serviceScript: service?.entry };
 }

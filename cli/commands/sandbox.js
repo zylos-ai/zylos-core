@@ -112,11 +112,11 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       } else {
         const info = previewSwitch(root, name, { declines: decline });
         if (!info) throw Object.assign(new Error('Component is already assigned to the sandbox'), { code: 'already_sandboxed' });
-        const { eligible, reason, items, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest } = info;
+        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest } = info;
         if (!eligible) throw Object.assign(new Error('Component is ineligible for sandbox switching (' + reason + ')'), { code: reason });
         result = {
           action: 'sandbox_switch_preview', component: name, approvalRequired: true, items,
-          install: { sandboxAllowed: eligible, reason }, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest,
+          install: { sandboxAllowed: eligible, reason }, currentProfileHash, targetProfileHash, approvalDigest,
           reply: [
             'Installation mode: Sandbox',
             items.length ? 'Requested permissions:\n' + formatPermissionItems(items, decline) : 'No additional permissions requested.',
