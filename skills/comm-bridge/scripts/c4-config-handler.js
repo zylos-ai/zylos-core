@@ -74,6 +74,7 @@ export function classifyConfigRunning({ kind, runtime, sessionGroup, sessionMode
 export function createConfigHandler({ store, validateComponent, readSessionMode, observeRunning, restart }) {
   return async function handle(kind, request) {
     validateRequest(kind, request);
+    if (kind === 'model' && request.action === 'set') await store.loadModelValidation?.();
     let sessionGroup;
     if (own(request, 'sessionGroup')) {
       sessionGroup = request.sessionGroup;

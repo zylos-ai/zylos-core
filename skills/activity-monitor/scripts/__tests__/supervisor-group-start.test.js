@@ -198,3 +198,28 @@ test('a failed start marker rolls back both launch overrides', async t => {
   assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [] });
   assert.deepEqual(f.db.listRunEndings([group]), []);
 });
+
+test('requested start awaits model validation before checking session mode only for model or effort', async () => {
+  const calls = [];
+  const lifecycle = new SupervisorLifecycle({
+    db: { async loadModelValidation() {
+      calls.push('load');
+      await Promise.resolve();
+      calls.push('loaded');
+    } },
+  });
+  const context = { get configuration() {
+    calls.push('mode');
+    return { mode: 'single' };
+  } };
+  for (const [pair, expected] of [
+    [{ model: 'm' }, ['load', 'loaded', 'mode']],
+    [{ effort: 'high' }, ['load', 'loaded', 'mode']],
+    [{ runtime: 'claude' }, ['mode']],
+  ]) {
+    calls.length = 0;
+    assert.deepEqual(await lifecycle.requestStart({ sessionGroup: 'origin', ...pair }, context),
+      { ok: false, result: 'rejected', reason: 'not_multi' });
+    assert.deepEqual(calls, expected);
+  }
+});

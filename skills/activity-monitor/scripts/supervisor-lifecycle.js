@@ -490,6 +490,7 @@ export class SupervisorLifecycle {
   // and a full pool makes room through ordinary capacity eviction, so a start is accepted only when a
   // slot is free, already held by the group, or can be freed by evicting another group.
   async requestStart(request, context) {
+    if (request.model !== undefined || request.effort !== undefined) await this.d.db.loadModelValidation?.();
     const reject = reason => ({ ok: false, result: 'rejected', reason });
     const group = request.sessionGroup;
     if (modeOf(context) !== 'multi' || legacy(context)) return reject('not_multi');
