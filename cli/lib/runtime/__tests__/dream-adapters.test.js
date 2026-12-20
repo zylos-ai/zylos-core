@@ -16,7 +16,7 @@ test('dream runtime adapters select their default model and medium effort with a
   const model = {
     claude: ['claude-sonnet-5-5', 'medium'],
     codex: ['gpt-6.1-terra', 'model_reasoning_effort="medium"'],
-    agy: ['gemini-4-hydrogen-medium'],
+    agy: ['gemini-helium-medium'],
   };
   for (const [id, expected] of Object.entries(model)) {
     const runtime = await getRuntime(id);

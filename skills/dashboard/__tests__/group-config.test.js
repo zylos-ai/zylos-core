@@ -59,8 +59,8 @@ function createFixture({
         current_model: 'neon',
         current_effort: 'xhigh',
         models: [
-          { id: 'neon', display_name: 'Gemini 4 Neon' },
-          { id: 'carbon', display_name: 'Gemini 4 Carbon' },
+          { id: 'neon', display_name: 'Gemini Neon' },
+          { id: 'carbon', display_name: 'Gemini Carbon' },
           { id: 'orchestrator', display_name: 'Orchestrator' },
         ],
         efforts_by_model: {

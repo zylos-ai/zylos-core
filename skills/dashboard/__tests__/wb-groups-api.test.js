@@ -32,7 +32,7 @@ test('custom launched models have a readable description when native observation
   const api = createGroupsApi({ workbench: f.service });
   const listRow = (await api.list()).items.find(row => row.id === key);
   const detail = await api.detail(key);
-  const labels = ['Gemini 4 Carbon (Medium)', 'Gemini 4 Neon (XHigh)'];
+  const labels = ['Gemini Carbon (Medium)', 'Gemini Neon (XHigh)'];
   assert.equal(listRow.model, null);
   assert.deepEqual(listRow.customModel, { label: 'wb.config.customOrchestrator', labels });
   assert.equal(detail.modelObserved, false);

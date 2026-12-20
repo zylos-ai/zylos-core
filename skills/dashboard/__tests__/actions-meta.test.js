@@ -137,8 +137,8 @@ test('custom default saves validate against the live account and describe stored
   process.env.AGY_BIN = bin;
   const rows = {
     preset: 'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
-    planner: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
-    regular: 'gemini-4-neon-high\tGemini 4 Neon (High)',
+    planner: 'gemini-4-carbon-medium\tGemini Carbon (Medium)',
+    regular: 'gemini-4-neon-high\tGemini Neon (High)',
   };
   const catalog = (...lines) => fs.writeFileSync(bin, lines.length
     ? '#!/bin/sh\n[ "$3" = models ] || exit 1\ncat <<\'MODELS\'\n' + lines.join('\n') + '\nMODELS\n'
@@ -161,7 +161,7 @@ test('custom default saves validate against the live account and describe stored
   assert.equal(result.ok, true);
   assert.equal(result.model, encoded);
   assert.deepEqual(getActionsMeta(config).session_model.current, {
-    ...custom, label: 'wb.config.customOrchestrator', labels: ['Gemini 4 Carbon (Medium)', null],
+    ...custom, label: 'wb.config.customOrchestrator', labels: ['Gemini Carbon (Medium)', null],
   });
   assert.equal((await save('orchestrator-custom::')).ok, true);
   assert.equal((await save('gemini-4-neon', 'high')).ok, true);

@@ -6,13 +6,13 @@ import { test } from 'node:test';
 import { modelConfig } from '../agy/models.js';
 import { buildArgs } from '../agy/launch.js';
 import { context } from '../agy/context.js';
-import { encodeOrchestrator, loadOrchestratorChoices, validateSessionOverride } from '../agy/orchestrator.js';
+import { encodeOrchestrator, loadOrchestratorChoices, orchestratorSettings, validateSessionOverride } from '../agy/orchestrator.js';
 
 const neonPreset = 'gemini-pro-orchestrator-neon\tOrchestrator (Neon)';
 const carbonPreset = 'gemini-pro-orchestrator\tOrchestrator (Carbon)';
 const planner = 'gemini-4-carbon-medium';
 const executor = 'gemini-4-neon-xhigh';
-const plannerRow = planner + '\tGemini 4 Carbon (Medium)';
+const plannerRow = planner + '\tGemini Carbon (Medium)';
 const executorRow = executor + '\tGemini 4 Neon (XHigh)';
 const settings = { root: process.env.ZYLOS_DIR, env: { AGY_BIN: process.execPath } };
 const pair = (planner, executor) => ({ model: encodeOrchestrator([planner, executor]), effort: 'not_applicable' });
@@ -21,14 +21,13 @@ test('custom Orchestrator configurations share the Neon status line threshold ke
   const key = context.thresholdKeys.key;
   assert.equal(key(pair(planner, executor).model), 'gemini-pro-orchestrator-neon');
   assert.equal(key(pair('', '').model), key('Orchestrator (Neon)'));
-  assert.notEqual(key('gemini-pro-orchestrator-argon'), key(pair(planner, executor).model));
 });
 
 test('account choices and session writes share the same positive signal and variant intersection', async () => {
   const list = [neonPreset, carbonPreset, plannerRow, executorRow, 'gemini-4-carbon-high\tChanged label'].join('\n');
   const choices = await loadOrchestratorChoices(settings.root, { ...settings, execute: async () => ({ stdout: list }) });
   assert.deepEqual(choices.map(({ models }) => models.flatMap(({ variants }) => variants.map(({ id }) => id))), [
-    [executor, planner], [executor],
+    [executor, planner, 'gemini-4-carbon-high'], [executor],
   ]);
   const validate = (model, stdout) => validateSessionOverride(model, { ...settings, execute: () => stdout });
   assert.equal(validate(pair(planner, executor), list), true);
@@ -46,11 +45,11 @@ test('session launches map role variants to native labels in one settings argume
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-orchestrator-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, '.zylos'));
-  const launch = config => buildArgs(config, { root, env: { GEMINI_API_KEY: 'fixture' } });
+  const launch = config => buildArgs(config, { root, env: { AGY_BIN: path.join(root, 'missing-agy'), GEMINI_API_KEY: 'fixture' } });
   const roleSettings = [
-    [planner, executor, { planner: 'Gemini 4 Carbon (Medium)', executor: 'Gemini 4 Neon (XHigh)' }],
-    [planner, '', { planner: 'Gemini 4 Carbon (Medium)' }],
-    ['', executor, { executor: 'Gemini 4 Neon (XHigh)' }],
+    [planner, executor, { planner: 'Gemini Carbon (Medium)', executor: 'Gemini Neon (XHigh)' }],
+    [planner, '', { planner: 'Gemini Carbon (Medium)' }],
+    ['', executor, { executor: 'Gemini Neon (XHigh)' }],
     ['', '', {}],
   ];
   for (const [planningId, executionId, orchestrator] of roleSettings) {
@@ -69,4 +68,31 @@ test('session launches map role variants to native labels in one settings argume
   const args = launch({ mode: 'default' });
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-neon-high');
   assert.equal(Object.hasOwn(JSON.parse(args[args.indexOf('--settings') + 1]), 'orchestrator'), false);
+});
+
+test('the AGY 1.6.1 account catalog offers supported roles including Helium as Executor', async () => {
+  const stdout = fs.readFileSync(new URL('./fixtures/agy-models-1.6.1.tsv', import.meta.url), 'utf8');
+  const choices = await loadOrchestratorChoices(settings.root, { ...settings, execute: async () => ({ stdout }) });
+  const [planning, execution] = choices;
+  assert.equal(planning.role, 'planner');
+  assert.ok(planning.models.some(({ id }) => id === 'gemini-4-carbon'));
+  assert.equal(planning.models.some(({ id }) => id === 'gemini-helium'), false);
+  assert.equal(execution.role, 'executor');
+  assert.deepEqual(execution.models.find(({ id }) => id === 'gemini-helium')?.variants.map(({ id }) => id), [
+    'gemini-helium-low', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh',
+  ]);
+});
+
+test('Orchestrator settings use one native label lookup and fall back for unavailable labels', () => {
+  const queries = [];
+  const selections = [planner, executor];
+  const overrides = orchestratorSettings(selections, { ...settings, execute: (_command, args) => {
+    queries.push(args.at(-1));
+    return planner + '\tGemini 4 Carbon (Medium)';
+  } });
+  assert.deepEqual(queries, ['models']);
+  assert.deepEqual(overrides, { planner: 'Gemini 4 Carbon (Medium)', executor: 'Gemini Neon (XHigh)' });
+  assert.deepEqual(orchestratorSettings(selections, { ...settings, execute: () => { throw new Error('offline'); } }), {
+    planner: 'Gemini Carbon (Medium)', executor: 'Gemini Neon (XHigh)',
+  });
 });

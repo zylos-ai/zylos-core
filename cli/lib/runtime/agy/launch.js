@@ -14,13 +14,14 @@ export const promptPlacement = 'kick';
 export const efforts = Object.freeze([...variantEfforts, noEffort]);
 export const overrideHelpFlags = Object.freeze(['--model']);
 
-export function buildArgs(config, { root, env: sessionEnv, bypassPermissions = true }) {
+export function buildArgs(config, { root, env: sessionEnv, command, bypassPermissions = true }) {
   const args = [];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
   const selected = config?.mode === 'override' ? config : modelConfig.read(root);
   const choices = decodeOrchestrator(selected.model);
   const model = choices ? orchestratorPreset : selected.model && modelId(selected.model, selected.effort);
-  const orchestrator = choices ? orchestratorSettings(choices) : undefined;
+  const queryEnv = command ? { ...sessionEnv, AGY_BIN: command } : sessionEnv;
+  const orchestrator = choices ? orchestratorSettings(choices, { root, env: queryEnv }) : undefined;
   if (model) args.push('--model', model);
   args.push(...settingsArgs(root, sessionEnv ? sessionEnv.GEMINI_API_KEY : agyApiKey(root), { orchestrator }), '-i', buildKickPrompt());
   return args;

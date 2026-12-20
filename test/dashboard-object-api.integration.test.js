@@ -614,7 +614,9 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
           assert.equal(options.current_model, 'gemini-4-neon');
           assert.equal(options.current_effort, 'high');
           assert.ok(options.efforts_by_model['gemini-4-neon'].includes('high'));
-          for (const id of ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon']) {
+          assert.equal(options.models.find(model => model.id === 'gemini-helium')?.display_name, 'Gemini Helium');
+          assert.deepEqual(options.efforts_by_model['gemini-helium'], ['low', 'medium', 'high', 'xhigh']);
+          for (const id of ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator']) {
             assert.ok(options.models.some(model => model.id === id));
             assert.deepEqual(options.efforts_by_model[id], []);
           }

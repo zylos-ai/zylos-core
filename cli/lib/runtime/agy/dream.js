@@ -10,8 +10,8 @@ const toolGuard = fileURLToPath(new URL('./dream-tool-guard.js', import.meta.url
 const toolEvidence = cwd => path.join(cwd, 'dream-tool-access.jsonl');
 
 export const dream = Object.freeze({
-  // The effort level is part of the Antigravity model name.
-  defaultModel: 'gemini-4-hydrogen-medium',
+  // The effort level is part of the Antigravity model ID.
+  defaultModel: 'gemini-helium-medium',
   defaultEffort: UNSUPPORTED,
   decodeOutput(stdout) {
     // A single input turn produces one terminal result after the step updates.

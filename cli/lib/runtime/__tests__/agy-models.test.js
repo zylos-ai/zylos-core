@@ -5,13 +5,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { loadReleaseCatalog, modelVariants } from '../agy/model-catalog.js';
 import { buildArgs } from '../agy/launch.js';
-import { loadModelCatalog, modelConfig, parseModels, validateOverride } from '../agy/models.js';
+import { loadModelCatalog, modelConfig, observedModelId, parseModels, validateOverride } from '../agy/models.js';
 
 const groups = [
-  ['gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high', 'xhigh']],
-  ['gemini-4-carbon', 'Gemini 4 Carbon', ['low', 'medium', 'high']],
+  ['gemini-4-neon', 'Gemini Neon', ['low', 'medium', 'high', 'xhigh']],
+  ['gemini-4-carbon', 'Gemini Carbon', ['low', 'medium', 'high']],
   ['claude-opus-5-5', 'Claude Opus 5.5', ['low', 'medium', 'high']],
-  ...['neon', 'argon', ''].map(id => [`gemini-pro-orchestrator${id ? '-' + id : ''}`, 'Gemini Pro Orchestrator', []]),
+  ...['neon', ''].map(id => [`gemini-pro-orchestrator${id ? '-' + id : ''}`, 'Gemini Pro Orchestrator', []]),
 ];
 const common = groups.flatMap(([id, label, efforts]) =>
   efforts.length ? efforts.map(effort => `${id}-${effort}\t${label} (${effort})`) : [`${id}\t${label}`]);
@@ -21,7 +21,7 @@ const catalog = size => [...common, ...Array.from({ length: size - common.length
 test('catalog preserves base labels, available variants and models without independent effort across auth modes', () => {
   for (const size of [19, 25]) {
     const { models, effortsByModel } = parseModels(catalog(size));
-    assert.equal(models[0].display_name, 'Gemini 4 Neon');
+    assert.equal(models[0].display_name, 'Gemini Neon');
     for (const [id, , efforts] of groups) assert.deepEqual(effortsByModel[id], efforts);
   }
 });
@@ -29,12 +29,12 @@ test('catalog preserves base labels, available variants and models without indep
 test('the bundled catalog exposes a native variant label alongside its grouped model', () => {
   const variant = modelVariants.find(({ id }) => id === 'gemini-4-carbon-medium');
   assert.deepEqual(variant, {
-    id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', effort: 'medium',
+    id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)', effort: 'medium',
   });
 
   const { models, effortsByModel } = loadReleaseCatalog();
   assert.deepEqual(models.find(({ id }) => id === 'gemini-4-carbon'), {
-    id: 'gemini-4-carbon', display_name: 'Gemini 4 Carbon',
+    id: 'gemini-4-carbon', display_name: 'Gemini Carbon',
   });
   assert.ok(effortsByModel['gemini-4-carbon'].includes(variant.effort));
 });
@@ -90,4 +90,20 @@ test('stored defaults and overrides launch with a single complete model ID', t =
   modelConfig.write(root, 'model', 'gemini-pro-orchestrator', { effort: null });
   assert.deepEqual(modelConfig.read(root), { model: 'gemini-pro-orchestrator', effort: null });
   launch({ mode: 'default' }, 'gemini-pro-orchestrator');
+});
+
+test('new and legacy status labels resolve to the same catalog IDs', () => {
+  const pairs = [
+    ['Gemini Neon', 'Gemini 4 Neon', 'gemini-4-neon'],
+    ['Gemini Carbon (High)', 'Gemini 4 Carbon (High)', 'gemini-4-carbon-high'],
+    ['Gemini Hydrogen (Medium)', 'Gemini 4 Hydrogen (Medium)', 'gemini-4-hydrogen-medium'],
+    ['Gemini Helium (XHigh)', 'gemini-helium-xhigh', 'gemini-helium-xhigh'],
+    ['Orchestrator (Neon)', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator-neon'],
+    ['Orchestrator (Carbon)', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator'],
+  ];
+  for (const [current, legacy, id] of pairs) {
+    assert.equal(observedModelId(current), id, current);
+    assert.equal(observedModelId(legacy), id, legacy);
+  }
+  assert.equal(observedModelId('Unknown Model (High)'), 'unknown-model-high');
 });
