@@ -88,10 +88,12 @@ function modifyRegistry(change, commit = () => {}) {
   const fd = fs.openSync(file + '.lock', 'a', 0o600);
   try {
     // The inherited descriptor shares the lock with this process until close.
-    const child = spawnSync(capability.executable,
-      configLockArgs(capability, 5000, [process.execPath, '-e', '']), {
-        stdio: ['ignore', 'ignore', 'pipe', fd],
-      });
+    const args = capability.backend === 'linux-flock'
+      ? ['--exclusive', '--conflict-exit-code', '75', '--timeout', '5', '3']
+      : configLockArgs(capability, 5000, [process.execPath, '-e', '']);
+    const child = spawnSync(capability.executable, args, {
+      stdio: ['ignore', 'ignore', 'pipe', fd],
+    });
     if (child.status !== 0) throw new Error('Cannot acquire provider registry lock');
     const registry = readRegistry(ZYLOS_DIR);
     const before = structuredClone(registry);

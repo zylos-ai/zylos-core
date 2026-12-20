@@ -1714,7 +1714,12 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
     }
 
     // 2.5. Remove Caddy routes and provider registrations
-    registerProvider(target, null);
+    try {
+      registerProvider(target, null);
+    } catch (err) {
+      steps.push({ action: 'Provider registration removal failed', success: false, error: err.message });
+      if (!jsonOutput) console.log(warn(`Provider registration removal failed: ${err.message}`));
+    }
     let caddyResult;
     try {
       caddyResult = removeCaddyRoutes(target);

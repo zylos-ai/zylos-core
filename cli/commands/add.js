@@ -690,11 +690,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
   components[resolved.name] = componentEntry;
   try {
-    registerProvider(resolved.name, readProvides(skillDir), () => {
-      Object.assign(components, loadComponents());
-      components[resolved.name] = componentEntry;
-      saveComponents(components);
-    });
+    registerProvider(resolved.name, readProvides(skillDir), () => saveComponents(components));
   } catch (err) {
     cleanup(skillDir);
     throw err;
@@ -703,9 +699,8 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   // Step 4: Create bin symlinks
   const binResult = staged ? null : linkBins(skillDir, fm.bin);
   if (binResult) {
-    const current = loadComponents();
-    current[resolved.name].bin = binResult;
-    saveComponents(current);
+    components[resolved.name].bin = binResult;
+    saveComponents(components);
     if (!jsonOutput) {
       for (const cmd of Object.keys(binResult)) {
         console.log(`  ${success(`CLI command: ${bold(cmd)}`)}`);
