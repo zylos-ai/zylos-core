@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createComponentFixtures } from '../../../../scripts/generate-component-catalog.js';
-import { CONTENT_PREFIX } from '../c4-content-schema.js';
+import { CONTENT_PREFIX, parseC4Content } from '../c4-content-schema.js';
 import { sendExternal } from '../c4-send-external.js';
 import { fixture } from './c4-v2-test-helpers.js';
 
@@ -15,7 +15,7 @@ const ordinary = envelopes.get('markdown@1');
 
 // Exercise the shared send path and C4 storage with a fake sender. Run when
 // message projection, capability handling, or outbound media ordering changes.
-function setup(t, tier) {
+function setup(t, tier, { senderExitCode = 0 } = {}) {
   const { db, store } = fixture(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-content-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -42,7 +42,7 @@ function setup(t, tier) {
     spawnSender(_command, args) {
       delivered.push(args.at(-1));
       const child = new EventEmitter();
-      queueMicrotask(() => child.emit('close', 0, null));
+      queueMicrotask(() => child.emit('close', senderExitCode, null));
       return child;
     },
   });
@@ -62,6 +62,29 @@ test('Markdown projection preserves block order and uses the whole fallback for 
   assert.deepEqual(f.delivered, [markdown.data.text + '\n\n' + chart.fallbackText, question.fallbackText]);
   assert.deepEqual(f.recorded(), [message, questionMessage]);
   assert.deepEqual(f.converted, [['example', 'markdown'], ['example', 'markdown']]);
+});
+
+test('a Markdown channel receives the whole fallback for a control envelope', async t => {
+  const f = setup(t, 'markdown');
+  const control = {
+    version: 1,
+    kind: 'control',
+    messageId: 'stop_question',
+    fallbackText: 'The question was closed.',
+    interruptId: 'question_interrupt',
+    control: { operation: 'stop', messageId: 'original_question' },
+  };
+  const message = encode(control);
+  assert.equal(parseC4Content(message, { submission: true }).kind, 'envelope');
+  await f.send(message);
+  assert.deepEqual(f.delivered, [control.fallbackText]);
+});
+
+test('a failed delivery does not notify the sender of conversion', async t => {
+  const f = setup(t, 'markdown', { senderExitCode: 1 });
+  await assert.rejects(f.send(encode(ordinary)), { code: 'SEND_FAILED', exitCode: 1 });
+  assert.deepEqual(f.delivered, [ordinary.blocks[0].data.text]);
+  assert.deepEqual(f.converted, []);
 });
 
 test('an envelope-capable channel receives the original envelope', async t => {
