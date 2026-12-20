@@ -58,7 +58,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
-      ZYLOS_SHARD_T_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
+      FIXTURE_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload}`].filter(Boolean).join(' '),
       FIXTURE_HOOK_SCRIPTS: scripts, FIXTURE_SLOW_EXIT_AFTER_FLAG: slowExitAfterFlag,
       FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit, FIXTURE_SLOW_EXIT_MS: String(slowExitMs),
@@ -277,6 +277,8 @@ describe('SessionStart output after predecessor process exit', () => {
     assert.match(results.custom.stdout, /body for custom/);
     const { gateMs } = contentShardDeadlinesMs(chain.length, 1, { linkMs });
     assert.ok(results.custom.elapsedMs >= gateMs - 25 && results.custom.elapsedMs < gateMs + 1500);
+    const productionGateMs = contentShardDeadlinesMs(chain.length, 1).gateMs;
+    assert.ok(results.custom.elapsedMs < productionGateMs, 'the hook uses the fixture link interval');
     assert.ok(closeOrder.indexOf('custom') < closeOrder.indexOf('identity'));
     assert.deepEqual(closeOrder.filter(name => chain.slice(1).some(shard => shard.name === name)),
       chain.slice(1).map(({ name }) => name));
@@ -306,7 +308,7 @@ describe('SessionStart batch production', () => {
     assertContentOrder(chain, closeOrder);
   });
 
-  it('skips a fresh request for an exited process and delivers to the late replacement', { timeout: 17_000 }, async t => {
+  it('skips a fresh request for an exited process and delivers to the late replacement', { timeout: 20_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const exited = spawnSync(process.execPath, ['-e', ''], { timeout: 2000 });
     assert.equal(exited.status, 0);
@@ -322,7 +324,7 @@ describe('SessionStart batch production', () => {
     // gate sees the old identity registration and lets custom finish.
     const { results, requestPath } = await run({
       linkMs: 100, lateShard: 'identity', lateAfterShard: 'custom',
-      slowExit: 'fixture-3', slowExitMs: 1500,
+      slowExit: 'fixture-3', slowExitMs: 3000,
     });
     assert.match(results.custom.stdout, /body for custom/);
     assert.match(results.identity.stdout, /body for identity/);

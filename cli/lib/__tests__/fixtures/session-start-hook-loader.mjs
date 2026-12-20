@@ -11,6 +11,15 @@ export function load(scripts, url, context, nextLoad) {
   if (Object.hasOwn(sideEffects, file)) {
     return { format: 'module', source: sideEffects[file], shortCircuit: true };
   }
+  if (file === 'shard-sequencer.js' && process.env.FIXTURE_LINK_MS) {
+    const linkMs = Number(process.env.FIXTURE_LINK_MS);
+    if (!Number.isSafeInteger(linkMs) || linkMs <= 0) throw new Error('Invalid fixture shard link interval');
+    const loaded = nextLoad(url, context);
+    const source = typeof loaded.source === 'string' ? loaded.source : new TextDecoder().decode(loaded.source);
+    const declaration = /\bconst DEFAULT_T_LINK_MS = [\d_]+;/;
+    if (!declaration.test(source)) throw new Error('Missing DEFAULT_T_LINK_MS declaration');
+    return { ...loaded, source: source.replace(declaration, `const DEFAULT_T_LINK_MS = ${linkMs};`) };
+  }
   if (file !== 'shard-registry.js') return nextLoad(url, context);
   return { format: 'module', shortCircuit: true, source: `
     export * from ${JSON.stringify(url + '?fixture-real')};

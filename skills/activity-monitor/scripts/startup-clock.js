@@ -8,7 +8,7 @@
  * Kept free of runtime and registry imports so CLI modules (hook sync, Codex
  * hook install) and the router can import it.
  */
-import { ladderDeadlineMs, tLinkMs } from './shard-sequencer.js';
+import { DEFAULT_T_LINK_MS, ladderDeadlineMs } from './shard-sequencer.js';
 
 // Floor for every shard process's backstop, measured from process start.
 export const DEFAULT_TOTAL_BUDGET_MS = 17_000;
@@ -31,7 +31,7 @@ export const HOOK_TIMEOUT_MARGIN_MS = 1_000;
 
 /** Original ladder for legacy commands without a generated slot. */
 export function legacyContentShardBackstopMs(chainIndex, {
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
 } = {}) {
@@ -40,7 +40,7 @@ export function legacyContentShardBackstopMs(chainIndex, {
 
 /** Deadlines measured from the start of each generated content hook. */
 export function contentShardDeadlinesMs(chainLength, index, {
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   emitBudgetMs = SHARD_EMIT_BUDGET_MS,
 } = {}) {
   const computeMs = ladderDeadlineMs(chainLength - 1, linkMs) + emitBudgetMs;
@@ -68,7 +68,7 @@ export function startPromptWaitMs(chainLength, options) {
 
 /** Backstop for the chain-tail wait and the READY publication step. */
 export function startPromptBackstopMs(chainLength, {
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   budgets = { startupPrompt: STARTUP_PROMPT_BUDGET_MS },
   marginMs = SHARD_BACKSTOP_MARGIN_MS,
   legacy = false,
@@ -105,7 +105,7 @@ export function hookTimeoutSeconds(backstopMs, {
  */
 export function readyWindowMs(chainLength, {
   wholeChainBudgetMs = null,
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   graceMs = EXIT_CRITICAL_GRACE_MS,
 } = {}) {
   if (Number.isFinite(wholeChainBudgetMs) && wholeChainBudgetMs > 0) return wholeChainBudgetMs + graceMs;

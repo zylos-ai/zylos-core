@@ -169,7 +169,9 @@ export function createDelivery(deps, configuration = {}) {
     const single = deps.getSessionMode() === 'single';
     const group = single ? 'origin' : row.session_group;
     const binding=type==='control' && row.target_binding ? (typeof row.target_binding==='string'?JSON.parse(row.target_binding):row.target_binding) : null;
-    const standaloneStopNotice = type === 'control' && row.priority === STOP_NOTICE_PRIORITY;
+    // New notices are ordinary inbound rows with this reserved priority.
+    const stopNotice = row.priority === STOP_NOTICE_PRIORITY;
+    const standaloneStopNotice = type === 'control' && stopNotice;
     // Notices queued by beta.1 still carry require_idle.
     const requiresIdle = row.require_idle === 1 && !standaloneStopNotice;
     const continuation=type==='control' && row.content==='Continue' && row.require_idle===1 && binding?.expectedRunId && binding?.expectedSessionId;
@@ -291,7 +293,7 @@ export function createDelivery(deps, configuration = {}) {
     try {
       // The lane delivers Escape first. Give the runtime time to process the key
       // before resolving the bound target and checking the input for the notice.
-      if (standaloneStopNotice) await waitForPacing(STOP_NOTICE_DELAY_MS);
+      if (stopNotice) await waitForPacing(STOP_NOTICE_DELAY_MS);
       if (stopped || draining) gateCode = 'delivery_stopped';
       else {
         connection = await open(options.tmux ?? {});
@@ -374,7 +376,7 @@ export function createDelivery(deps, configuration = {}) {
             });
             pastedAt = now();
             // Record successful text input even while Enter verification is still pending.
-            if (!standaloneStopNotice) {
+            if (!stopNotice) {
               try { deps.db.recordInputAfterEscape?.(group); }
               catch (cause) { emit('escape_input_record_failed', { reason: cause.code ?? cause.message }); }
             }

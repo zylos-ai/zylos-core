@@ -94,7 +94,7 @@ deadlines from each hook's own start:
 
 Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
 A consumer emits `UNAVAILABLE` if its result misses the result cutoff.
-`T_LINK` defaults to 1,000 ms and can be set with `ZYLOS_SHARD_T_LINK_MS`.
+`T_LINK` is fixed at 1,000 ms.
 Numeric `order` values and gaps do not add slots.
 
 The tail records its completion flag on exit. The start-prompt hook waits

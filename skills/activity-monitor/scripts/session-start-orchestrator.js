@@ -27,10 +27,10 @@ import {
 } from './shard-results.js';
 import {
   DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_T_LINK_MS,
   ladderDeadlineMs,
   perUserSuffix,
   sweepStaleFlags,
-  tLinkMs,
   waitForFlag,
   writeFlag,
 } from './shard-sequencer.js';
@@ -458,7 +458,7 @@ export async function runSessionStartShard(name, payload = {}, {
   stdout = process.stdout,
   zylosDir,
   tmpdir,
-  linkMs = tLinkMs(),
+  linkMs = DEFAULT_T_LINK_MS,
   resolveShardImpl,
   waitForFlagImpl = waitForFlag,
   writeFlagImpl = writeFlag,
@@ -690,7 +690,7 @@ async function produceShards(names, payload, { directory, source, computeCutoff,
 }
 
 async function runGeneratedShard(name, slot, payload, {
-  backstop, linkMs = tLinkMs(), emitBudgetMs = SHARD_EMIT_BUDGET_MS,
+  backstop, linkMs = DEFAULT_T_LINK_MS, emitBudgetMs = SHARD_EMIT_BUDGET_MS,
   zylosDir, tmpdir, budgets = STEP_BUDGETS_MS, stdout = process.stdout,
   actions = { foreground: runForeground, startupPrompt: runStartupPrompt },
 } = {}) {

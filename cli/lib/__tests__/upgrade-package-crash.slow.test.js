@@ -6,28 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createProtectedPackageCrashFixture } from './helpers/protected-package-crash.js';
 
-// The fixture peaks near 460 MiB with the historical install and target copies.
-const minShmFreeBytes = 640 * 1024 * 1024;
-
-function createFixtureRoot() {
-  if (process.platform === 'linux') {
-    try {
-      const { bavail, bsize } = fs.statfsSync('/dev/shm');
-      if (bavail * bsize >= minShmFreeBytes) return fs.mkdtempSync('/dev/shm/pkg-crash-');
-    } catch (error) {
-      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC'].includes(error.code)) throw error;
-    }
-  }
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'pkg-crash-'));
-}
-
 // Integration: real npm install and recovery before and after installer exit.
 // Run for package recovery changes, not unrelated CLI changes. Use the isolated
 // runner; the fixture uses a private HOME, ZYLOS_DIR, PM2_HOME and npm prefix.
 for (const managedDashboard of [false, true]) for (const stage of ['before', 'after']) test(`real npm SIGKILL ${stage} install recovers v0.9.2-as-0.9.3 and permits retry${managedDashboard ? ' with retained Dashboard v20' : ''}`, {
   timeout: 1200000,
 }, async t => {
-  const root = createFixtureRoot();
+  // The runner places TMPDIR inside the run root required by the test home guard.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pkg-crash-'));
   t.diagnostic(`Isolated fixture (retained on failure) at ${root}`);
   const f = createProtectedPackageCrashFixture(root, { managedDashboard }), { target } = await f.build();
   const original = f.logicalDatabases();

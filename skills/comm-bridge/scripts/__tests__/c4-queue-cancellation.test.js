@@ -148,8 +148,8 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
     tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' },
   };
   const options = { requestId: 'atomic', notice: 'Continue', sendNotice: true, targetBinding };
-  db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON control_queue
-    WHEN NEW.content='Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
+  db.exec(`CREATE TRIGGER fail_stop_notice BEFORE INSERT ON conversations
+    WHEN NEW.content='[System note] Continue' BEGIN SELECT RAISE(ABORT, 'test rejects notice'); END`);
   assert.throws(() => store.cancelQueued('a', options), /test rejects notice/);
   assert.equal(store.getNextPending().id, inbound.id);
   assert.equal(store.getNextPendingControl(undefined, { sessionGroups: ['a'] }), null);
@@ -159,8 +159,9 @@ test('failure to enqueue the stop notice rolls back Escape, cancellation, and it
   const result = store.cancelQueued('a', options);
   assert.equal(result.interrupt.status, 'queued');
   assert.equal(status(db, inbound.id), 'cancelled');
-  stop(store, 'a', 'second-stop');
-  assert.equal(db.prepare("SELECT status FROM control_queue WHERE content='Continue'").pluck().get(), 'pending');
+  const notice = store.getNextPending({ sessionGroups: ['a'] });
+  assert.ok(notice.id > result.cancel.cutoffId);
+  assert.equal(notice.content, '[System note] Continue');
 });
 
 test('Escape dedup ignores undelivered terminal rows and controls bound to another run', t => {
@@ -180,19 +181,6 @@ test('Escape dedup ignores undelivered terminal rows and controls bound to anoth
   assert.notEqual(enqueue('replacement').id, prior.id);
   now += 6000;
   assert.equal(enqueue('current').id, prior.id, 'a still-pending matching Escape is reused');
-});
-
-test('a later stop supersedes an undelivered stop notice', t => {
-  const { db, store } = fixture(t);
-  const enqueue = expectedRunId => store.queueBoundInterrupt('origin', {
-    targetBinding: { expectedRunId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } },
-    notice: 'Stop notice', deduplicate: true,
-  });
-  enqueue('old');
-  enqueue('new');
-  const notes = db.prepare("SELECT status FROM control_queue WHERE raw_content LIKE 'stop-notice:%' ORDER BY id").all();
-  assert.deepEqual(notes.map(row => row.status), ['superseded', 'pending']);
-
 });
 
 test('a reused pending Escape moves ahead of ordinary controls even without a notice', t => {
