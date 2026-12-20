@@ -6,6 +6,7 @@ import { spawnSync, execFile } from 'node:child_process';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { startSandboxGateway } from '../cli/lib/sandbox/host-gateway.js';
+import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const cli = new URL('../cli/zylos.js', import.meta.url).pathname;
 const provides = 'provides:\n  protocol: 1\n  target: localhost:3110\n  capabilities: [stt, tts]\n';
@@ -107,6 +108,28 @@ test('sandbox add and enable reject provider without changing registry or profil
   assert.equal(fs.readFileSync(f.registry, 'utf8'), before);
   assert.equal(fs.existsSync(profile), false);
 });
+
+for (const [description, profileContent] of [
+  ['enabled', JSON.stringify({ ...defaultProfile('a'), enabled: true })],
+  ['malformed', '{invalid json'],
+]) {
+  test(`ordinary add rejects provider with an existing ${description} sandbox profile`, t => {
+    const f = fixture(t);
+    const source = f.write('a', provides);
+    const profile = path.join(f.instance, 'sandbox/profiles/components/a.json');
+    fs.mkdirSync(path.dirname(profile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(profile, profileContent, { mode: 0o600 });
+
+    const result = f.run('add', source, '--yes', '--json');
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.success, false);
+    assert.equal(output.error, 'PROVIDER_HOST_REQUIRED');
+    assert.equal(fs.existsSync(f.registry), false);
+    assert.equal(fs.existsSync(path.join(f.instance, '.claude/skills/a')), false);
+    assert.equal(fs.readFileSync(profile, 'utf8'), profileContent);
+  });
+}
 
 test('ordinary components successfully complete approved sandbox add', async t => {
   const f = fixture(t);
