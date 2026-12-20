@@ -375,6 +375,23 @@ test('unchanged permission requests do not reappear when the current profile omi
   assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
 });
 
+test('dependency staging for a sandbox upgrade receives the approved target domains', async t => {
+  const install = t.mock.fn();
+  const { jobs, status, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  domains: [installed.example.org]\n',
+    after: 'sandbox:\n  domains: [approved.example.org, declined.example.org]\n',
+    install,
+  });
+  saveProfile({ network: { allowDomains: ['installed.example.org', 'owner.example.org'] } });
+  jobs.request(name);
+  const pending = await status('awaiting_approval');
+  jobs.approve(name, pending.opId, { decline: ['domain:declined.example.org'] });
+  await status('upgraded');
+  assert.equal(install.mock.callCount(), 1);
+  assert.deepEqual(install.mock.calls[0].arguments[0].domains,
+    ['installed.example.org', 'owner.example.org', 'approved.example.org']);
+});
+
 test('each permission kind can be declined while other grants of the same kind are applied', async t => {
   const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants +
     '  env: [KEEP_ENV, DROP_ENV]\n  domains: [keep.example.org, drop.example.org]\n' +
