@@ -498,12 +498,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       watchSwitch();
     }, SWITCH_POLL_MS);
   }
-  // `target` and `since` are the machine and epoch the request was sent to: the record stays with that machine, and
-  // the drawer shows it only while it still shows that machine's component.
-  function startSwitch(name, target, since) {
+  // `target` is the machine the request was sent to: the record stays with that machine, and an open drawer shows it
+  // whenever that drawer is on that machine's component, including one reopened while the request was pending.
+  function startSwitch(name, target) {
     const at = now();
     writeSwitchMark(storage, target, name, at);
-    if (since !== epoch || machine() !== target || current?.name !== name) return;
+    if (machine() !== target || current?.name !== name) return;
     current.switching = at; current.notice = 'switching';
     renderSide();
     watchSwitch();
@@ -667,7 +667,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         lock(true); ok.setAttribute('aria-busy', 'true');
         const decline = picks.filter(item => !item.box.checked).map(item => item.id);
         // The request goes to the machine viewed now; the answer may arrive after the owner has moved on.
-        const target = machine(), since = epoch;
+        const target = machine();
         const answer = await post(`/api/sandbox/components/${encoded(name)}/switch`, { decline });
         ok.removeAttribute('aria-busy');
         result.hidden = false;
@@ -680,7 +680,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         result.className = 'cs-dlg-result cs-done';
         result.replaceChildren(icon(document, 'check', 'xs'), node('span', t('wb.cs.handedOver')));
         ok.hidden = true; cancel.textContent = t('wb.close');
-        startSwitch(name, target, since);
+        startSwitch(name, target);
       });
     } });
   }

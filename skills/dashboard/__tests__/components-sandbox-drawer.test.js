@@ -705,6 +705,47 @@ test('a switch answered after the owner moved to another machine stays with the 
   assert.equal(f.text().includes('wb.cs.sbx.notice.switching'), false);
 });
 
+test('a switch answered after the owner came back to its machine shows in the reopened drawer and is watched', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let viewed = 'alpha';
+  let current = switchDetail();
+  const clock = 2_000_000;
+  const pending = deferred();
+  const f = drawer(current, { allowDialogs: true, machine: () => viewed, now: () => clock, detailAnswer: () => current,
+    postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const { content, ok } = f.dialogs.at(-1);
+  change(f.checkbox(allNodes(content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(f.posts.length, 1);
+
+  // A -> B -> A before the answer arrives: the drawer reopened on A has no record yet.
+  f.ui.reset();
+  viewed = 'beta';
+  await f.ui.openComponent('openmax');
+  f.ui.reset();
+  viewed = 'alpha';
+  await f.ui.openComponent('openmax');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+
+  pending.resolve({ ok: true, status: 200, body: { ok: true } });
+  await tick();
+  assert.equal(f.storage.values.get('zylos-dashboard-sandbox-switch:alpha:openmax'), String(clock));
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching').disabled, true);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined);
+  assert.ok(f.text().includes('wb.cs.sbx.notice.switching'));
+
+  // The reopened drawer polls and ends the switch when the profile is enabled.
+  current = sandboxedDetail();
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.ok(f.text().includes('wb.cs.sbx.notice.switched'));
+  assert.equal(f.storage.values.has('zylos-dashboard-sandbox-switch:alpha:openmax'), false);
+  assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'));
+});
+
 test('the switch dialog stays locked while its request is pending and unlocks when it is refused', async t => {
   // Mocked so that a switch shown by mistake cannot leave a real poll running.
   t.mock.timers.enable({ apis: ['setTimeout'] });
