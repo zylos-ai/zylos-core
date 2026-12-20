@@ -57,10 +57,12 @@ test('diff rejects CR and LF inside a row', () => {
     rejects(diff([hunk([{ op: 'context', text }])]), 'not', '/hunks/0/rows/0/text');
   }
 });
-test('diff data is closed to actions', () => {
+test('diff data and rows reject extra fields', () => {
   const envelope = diff([hunk([row])]);
   envelope.blocks[0].data.action = { type: 'patch.apply' };
   rejects(envelope, 'additionalProperties', '');
+  rejects(diff([hunk([{ op: 'add', new: 'x', url: 'https://example.com' }])]),
+    'additionalProperties', '/hunks/0/rows/0');
 });
 test('diff permits at most 50 hunks', () => {
   accepts(diff(Array.from({ length: 50 }, () => hunk([row]))));
