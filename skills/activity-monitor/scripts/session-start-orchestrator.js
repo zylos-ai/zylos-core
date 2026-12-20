@@ -13,16 +13,21 @@ export { shardHeader } from './shard-format.js';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { isMainModule } from './is-main-module.js';
 import { formatSection } from '../../comm-bridge/scripts/session-format.js';
 import {
-  SIDE_EFFECT_NAMES,
   estimateTokens,
   fitToBudget,
-  resolveShard,
   withinBudget,
-} from './shard-registry.js';
+} from './shard-budget.js';
+import { SIDE_EFFECT_NAMES, MAX_SHARD_NAME_LENGTH, normalizeShardBudget } from './shard-declaration.js';
 import {
+  consumeShardResult, publishShardResult, readShardRequest,
+  shardProcessExited, shardResultDirectory,
+} from './shard-results.js';
+import {
+  DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_T_LINK_MS,
   ladderDeadlineMs,
   perUserSuffix,
@@ -35,9 +40,14 @@ import {
   DEFAULT_TOTAL_BUDGET_MS,
   EXIT_CRITICAL_GRACE_MS,
   SHARD_EMIT_BUDGET_MS,
+  STARTUP_FIXED_BOUNDARIES,
+  SHARD_PAYLOAD_TIMEOUT_MS,
   STARTUP_PROMPT_BUDGET_MS,
   contentShardBackstopMs,
+  contentShardDeadlinesMs,
+  legacyContentShardBackstopMs,
   startPromptBackstopMs,
+  startPromptWaitMs,
 } from './startup-clock.js';
 
 // Every startup deadline is derived from the chain length in startup-clock.js.
@@ -45,7 +55,7 @@ export {
   DEFAULT_TOTAL_BUDGET_MS,
   EXIT_CRITICAL_GRACE_MS,
   SHARD_EMIT_BUDGET_MS,
-  contentShardBackstopMs,
+  legacyContentShardBackstopMs,
   startPromptBackstopMs,
 } from './startup-clock.js';
 export const STEP_BUDGETS_MS = {
@@ -67,6 +77,7 @@ const SPILL_ROOT_NAME = `zylos-shard-spill-${perUserSuffix()}`;
  */
 export function installProcessBackstop({
   totalBudgetMs = DEFAULT_TOTAL_BUDGET_MS,
+  shardName,
   exit = process.exit,
   now = Date.now,
   inFlight = exitCriticalInFlight,
@@ -77,6 +88,7 @@ export function installProcessBackstop({
   let timer = null;
   let cleared = false;
   let exited = false;
+  let waitingFor = [];
   const exitOnce = () => {
     if (exited || cleared) return;
     exited = true;
@@ -84,7 +96,10 @@ export function installProcessBackstop({
   };
   const fire = () => {
     timer = null;
-    console.error(`[session-start-orchestrator] total budget ${deadlineMs}ms exceeded; exiting`);
+    const shard = shardName ? ` shard=${shardName}` : '';
+    const gate = waitingFor.map(name => `gate=backstop:${name}`);
+    const detail = gate.length ? ` ${gate.join(' ')}` : '';
+    console.error(`[session-start-orchestrator] total budget ${deadlineMs}ms exceeded; exiting${shard}${detail}`);
     const pending = inFlight?.();
     if (!pending) {
       exitOnce();
@@ -107,6 +122,7 @@ export function installProcessBackstop({
   return {
     get startedAt() { return startedAt; },
     get deadlineMs() { return deadlineMs; },
+    setWaitingFor(names) { waitingFor = names; },
     extendTo(totalMs) {
       if (cleared || exited || !timer || !(totalMs > deadlineMs)) return;
       deadlineMs = totalMs;
@@ -143,6 +159,7 @@ export function writeAllSync(fd, text, {
 export function readStdinPayload({
   stdin = process.stdin,
   timeoutMs = 500,
+  onTimeout,
 } = {}) {
   return new Promise((resolve) => {
     let input = '';
@@ -165,7 +182,10 @@ export function readStdinPayload({
         finish({});
       }
     };
-    const timer = setTimeout(() => finish({}), timeoutMs);
+    const timer = setTimeout(() => {
+      finish({});
+      onTimeout?.();
+    }, timeoutMs);
     timer.unref?.();
     stdin.setEncoding?.('utf8');
     stdin.on?.('data', onData);
@@ -190,7 +210,7 @@ async function logStep({ name, source, status, durationMs, stdoutBytes = 0, extr
   }
 }
 
-function withTimeout(promise, timeoutMs, label, controller) {
+function withTimeout(promise, timeoutMs, label, controller, { keepAlive = false } = {}) {
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
@@ -198,7 +218,7 @@ function withTimeout(promise, timeoutMs, label, controller) {
       controller?.abort(error);
       reject(error);
     }, timeoutMs);
-    timer.unref?.();
+    if (!keepAlive) timer.unref?.();
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -383,7 +403,9 @@ async function runShardSideEffect(name, payload, {
   source,
   budgets,
   actions,
-  chain,
+  chainLength,
+  tailName,
+  legacy = true,
   sessionId,
   linkMs,
   waitForFlagImpl,
@@ -412,12 +434,13 @@ async function runShardSideEffect(name, payload, {
   // This process publishes readiness, so the default backstop (sized for
   // content shards) must not kill it during its legitimate chain-tail wait or
   // its own step: extend it to the ladder deadline + step budget + margin.
-  backstop?.extendTo(startPromptBackstopMs(chain.length, { linkMs, budgets }));
+  backstop?.extendTo(startPromptBackstopMs(chainLength, { linkMs, budgets, legacy }));
   let waitExtra = '';
-  const tail = chain.at(-1);
-  if (tail && sessionId) {
-    const wait = await waitForFlagImpl(sessionId, tail.name, {
-      deadlineMs: ladderDeadlineMs(chain.length, linkMs),
+  if (tailName && sessionId) {
+    const waitMs = legacy ? ladderDeadlineMs(chainLength, linkMs) : startPromptWaitMs(chainLength, { linkMs });
+    const elapsedMs = !legacy && backstop ? Date.now() - backstop.startedAt : 0;
+    const wait = await waitForFlagImpl(sessionId, tailName, {
+      deadlineMs: Math.max(0, waitMs - elapsedMs),
       ...sequencerOptions,
     });
     waitExtra = `wait=${wait.ok ? 'ok' : 'timeout'}:${wait.waitedMs}`;
@@ -444,7 +467,7 @@ export async function runSessionStartShard(name, payload = {}, {
   zylosDir,
   tmpdir,
   linkMs = DEFAULT_T_LINK_MS,
-  resolveShardImpl = resolveShard,
+  resolveShardImpl,
   waitForFlagImpl = waitForFlag,
   writeFlagImpl = writeFlag,
   registerExitFlagImpl = fn => process.once('exit', fn),
@@ -462,7 +485,8 @@ export async function runSessionStartShard(name, payload = {}, {
     sweepStaleFlags(sequencerOptions);
   } catch { /* best-effort janitor */ }
 
-  const resolved = resolveShardImpl(name, zylosDir ? { zylosDir } : {});
+  const resolve = resolveShardImpl ?? (await import('./shard-registry.js')).resolveShard;
+  const resolved = resolve(name, zylosDir ? { zylosDir } : {});
   if (!resolved) {
     console.error(`[session-start-orchestrator] unknown shard "${name}"; emitting nothing (fail-open)`);
     await logStep({ name: `shard-${name}`, source, status: 'unknown-shard', durationMs: 0 });
@@ -477,7 +501,8 @@ export async function runSessionStartShard(name, payload = {}, {
       source,
       budgets,
       actions,
-      chain: resolved.chain,
+      chainLength: resolved.chain.length,
+      tailName: resolved.chain.at(-1)?.name,
       sessionId,
       linkMs,
       waitForFlagImpl,
@@ -493,7 +518,7 @@ export async function runSessionStartShard(name, payload = {}, {
   // predecessor and then emit for its full budget. Past position ~12 that
   // exceeds the default backstop, which would kill the shard mid-emit and drop
   // its section without the UNAVAILABLE notice.
-  backstop?.extendTo(contentShardBackstopMs(shard.chainIndex, { linkMs, emitBudgetMs }));
+  backstop?.extendTo(legacyContentShardBackstopMs(shard.chainIndex, { linkMs, emitBudgetMs }));
 
   // Serialize: wait for the predecessor's flag with this shard's ladder
   // deadline. No session id means no isolation key, so skip serialization
@@ -512,30 +537,50 @@ export async function runSessionStartShard(name, payload = {}, {
     console.error(`[session-start-orchestrator] shard "${name}": no session_id in hook payload; emitting without serialization`);
   }
 
-  let body = '';
-  let status = 'ok';
-  let error = null;
-  try {
-    const controller = new AbortController();
-    const deadline = performance.now() + emitBudgetMs;
-    const emit = Promise.resolve().then(() => shard.emit(payload, { deadline, signal: controller.signal }));
-    const output = await withTimeout(emit, emitBudgetMs, name, controller);
-    body = output == null ? '' : String(output);
-  } catch (err) {
-    // Keep the failure visible in the injected stream (and keep the [k/N]
-    // numbering intact) instead of silently dropping the section.
-    error = err;
-    status = /timed out/.test(String(err?.message || err)) ? 'timeout' : 'failed';
-    body = formatSection(
-      `${name.toUpperCase()} UNAVAILABLE`,
-      `session-start shard "${name}" ${status === 'timeout' ? 'timed out' : 'failed'}: ${err?.message || err}`,
-    );
-  }
+  const result = await emitShard(shard, payload, emitBudgetMs);
+  await outputShard({ shard, total: chain.length, source, sessionId, sequencerOptions, startMs,
+    stdout, waitNote, waitExtra, result, writeFlagImpl, registerExitFlagImpl });
+}
 
+function unavailable(name, status, error) {
+  return {
+    status,
+    error: String(error?.message || error),
+    body: formatSection(
+      `${name.toUpperCase()} UNAVAILABLE`,
+      `session-start shard "${name}" ${status === 'timeout' ? 'timed out' : 'failed'}: ${error?.message || error}`,
+    ),
+  };
+}
+
+async function emitShard(shard, payload, emitBudgetMs, { keepAlive = false } = {}) {
+  const { name } = shard;
+  if (emitBudgetMs <= 0) return unavailable(name, 'timeout', 'slot deadline exceeded');
+  const controller = new AbortController();
+  const deadline = performance.now() + emitBudgetMs;
+  try {
+    const emit = Promise.resolve().then(() => shard.emit(payload, { deadline, signal: controller.signal }));
+    const output = await withTimeout(emit, emitBudgetMs, name, controller, { keepAlive });
+    if (keepAlive && performance.now() >= deadline) {
+      controller.abort();
+      return unavailable(name, 'timeout', 'slot deadline exceeded');
+    }
+    return { body: output == null ? '' : String(output), status: 'ok' };
+  } catch (error) {
+    return unavailable(name, /timed out/.test(String(error?.message || error)) ? 'timeout' : 'failed', error);
+  }
+}
+
+async function outputShard({ shard, total, source, sessionId, sequencerOptions, startMs,
+  stdout, waitNote, waitExtra, result, writeExitFlag = true,
+  registerExitFlagImpl = fn => process.once('exit', fn), writeFlagImpl = writeFlag,
+}) {
+  const { name } = shard;
+  const { body, status, error } = result;
   const header = shardHeader({
     position: shard.chainIndex + 1,
-    total: chain.length,
-    name: shard.name,
+    total,
+    name,
     waitNote,
   });
   const spillPath = shardSpillPath(sessionId, shard.name, sequencerOptions);
@@ -551,20 +596,9 @@ export async function runSessionStartShard(name, payload = {}, {
 
   writeAllSync(stdout.fd ?? 1, composed.output);
 
-  // The flag is the "injected" signal successors serialize on, and it must
-  // mark this PROCESS's completion, not its stdout write: the runtime
-  // attaches hook output in process-exit order, and after stdout there is
-  // still a tail (diagnostics below, event-loop drain of whatever the
-  // emitter imported). An ultra-cheap successor can detect an early flag,
-  // emit, and exit inside that tail, deterministically inverting the link
-  // (observed: the 3-line custom emitter overtaking identity in every
-  // sandbox run). Deferring the flag to the exit hook shrinks the
-  // predecessor's post-flag tail to ~0ms, while a successor's post-detect
-  // path always includes at least its emitter import + emit + diagnostics.
-  // An emitter failure still flags: the failure notice was emitted in this
-  // shard's slot, so successors must not burn their ladder deadline waiting
-  // for a shard that already spoke.
-  if (sessionId) {
+  // Legacy shard commands and start-prompt still use completion flags.
+  // Generated content shards wait for predecessor process exit.
+  if (sessionId && writeExitFlag) {
     registerExitFlagImpl(() => writeFlagImpl(sessionId, shard.name, sequencerOptions));
   }
 
@@ -576,6 +610,187 @@ export async function runSessionStartShard(name, payload = {}, {
     stdoutBytes: Buffer.byteLength(composed.output),
     extra: [waitExtra, composed.truncated ? 'truncated=1' : ''].filter(Boolean).join(':'),
     error,
+  });
+}
+
+function parseSlotArg(argv, name) {
+  const index = argv.indexOf('--slot');
+  if (index === -1) return null;
+  const slot = JSON.parse(Buffer.from(argv[index + 1], 'base64url').toString());
+  const validName = new RegExp(`^[a-z0-9][a-z0-9_-]{0,${MAX_SHARD_NAME_LENGTH - 1}}$`);
+  const isName = value => typeof value === 'string' && validName.test(value);
+  if (!Number.isSafeInteger(slot?.total) || slot.total <= 0) {
+    throw new Error('Invalid generated SessionStart chain');
+  }
+  if (Object.values(SIDE_EFFECT_NAMES).includes(name)) {
+    if (slot.predecessor !== null && !isName(slot.predecessor)) {
+      throw new Error('Invalid generated SessionStart side effect');
+    }
+    return slot;
+  }
+  const { predecessors, fixedBoundaries } = slot;
+  const budget = normalizeShardBudget(slot.budget);
+  if (!isName(name) || !Number.isSafeInteger(slot.index) ||
+      slot.index < 0 || slot.index >= slot.total || !budget ||
+      !Number.isSafeInteger(fixedBoundaries) || fixedBoundaries < 0 ||
+      !Array.isArray(predecessors) || predecessors.length > slot.index ||
+      fixedBoundaries > Math.min(predecessors.length, STARTUP_FIXED_BOUNDARIES) ||
+      new Set(predecessors).size !== predecessors.length ||
+      predecessors.some(entry => entry === name || !isName(entry)) ||
+      (slot.produce != null && (!Array.isArray(slot.produce) || slot.index !== slot.total - 1 ||
+        slot.produce.length !== slot.total || slot.produce.at(-1) !== name ||
+        new Set(slot.produce).size !== slot.total || slot.produce.some(entry => !isName(entry))))) {
+    throw new Error('Invalid generated SessionStart slot');
+  }
+  return { ...slot, budget };
+}
+
+async function resolveEmitters(zylosDir) {
+  const { buildChain } = await import('./shard-registry.js');
+  const { chain, warnings } = buildChain({ zylosDir });
+  for (const warning of warnings) {
+    console.error(`[session-start-orchestrator] shard declaration warning: ${warning}`);
+  }
+  return new Map(chain.map(shard => [shard.name, shard]));
+}
+
+function emitConfiguredShard(emitters, name, payload, budget) {
+  const shard = emitters.get(name);
+  return shard ? emitShard(shard, payload, budget, { keepAlive: true })
+    : unavailable(name, 'failed', 'shard declaration is missing');
+}
+
+async function waitForPredecessors({ directory, source, predecessors, cutoff, backstop, onPoll }) {
+  const waiting = new Map(predecessors.map(name => [name, null]));
+  const releases = [];
+  try {
+    while (waiting.size > 0) {
+      onPoll?.();
+      for (const [name, previous] of waiting) {
+        const request = readShardRequest({ directory, source, name }) ?? previous;
+        if (request) {
+          if (shardProcessExited(request)) waiting.delete(name);
+          else waiting.set(name, request);
+        } else if (Date.now() >= cutoff) {
+          waiting.delete(name);
+          releases.push(`gate=cap:${name}:unregistered`);
+        }
+      }
+      backstop?.setWaitingFor([...waiting.keys()]);
+      if (waiting.size > 0) {
+        const remaining = cutoff - Date.now();
+        await sleep(remaining > 0 ? Math.min(DEFAULT_POLL_INTERVAL_MS, remaining) : DEFAULT_POLL_INTERVAL_MS);
+      }
+    }
+  } finally {
+    backstop?.setWaitingFor([]);
+  }
+  return releases.join(':') || 'gate=exit';
+}
+
+async function produceShards(names, payload, { directory, source, computeCutoff, gateCutoff,
+  predecessors, backstop, emitBudgetMs, zylosDir,
+}) {
+  const results = new Map();
+  const emitters = await resolveEmitters(zylosDir);
+  const computeOrder = [
+    ...names.filter(name => emitters.get(name)?.fixed),
+    ...names.filter(name => !emitters.get(name)?.fixed),
+  ];
+  for (const name of computeOrder) {
+    const budget = Math.min(emitBudgetMs, computeCutoff - Date.now());
+    results.set(name, budget > 0
+      ? await emitConfiguredShard(emitters, name, payload, budget)
+      : unavailable(name, 'timeout', 'production deadline exceeded'));
+  }
+  const tail = names.at(-1);
+  const tailResult = results.get(tail);
+  results.delete(tail);
+
+  const publishRegistered = () => {
+    for (const [name, result] of results) {
+      try {
+        const request = readShardRequest({ directory, source, name });
+        // A retained request may belong to a previous trigger. Keep the
+        // result available until the current consumer registers.
+        if (!request || shardProcessExited(request)) continue;
+        publishShardResult(directory, request, result);
+      } catch (error) {
+        console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);
+      }
+      results.delete(name);
+    }
+  };
+  publishRegistered();
+  const waitExtra = await waitForPredecessors({
+    directory, source, predecessors, cutoff: gateCutoff, backstop, onPoll: publishRegistered,
+  });
+  return { result: tailResult, waitExtra };
+}
+
+async function runGeneratedShard(name, slot, payload, {
+  backstop, linkMs = DEFAULT_T_LINK_MS, emitBudgetMs = SHARD_EMIT_BUDGET_MS,
+  zylosDir, tmpdir, budgets = STEP_BUDGETS_MS, stdout = process.stdout,
+  actions = { foreground: runForeground, startupPrompt: runStartupPrompt },
+} = {}) {
+  const source = payload?.source || null;
+  const sessionId = typeof payload?.session_id === 'string' && payload.session_id ? payload.session_id : null;
+  const sequencerOptions = tmpdir ? { tmpdir } : {};
+  const startMs = Date.now();
+  if (Object.values(SIDE_EFFECT_NAMES).includes(name)) {
+    await runShardSideEffect(name, payload, {
+      source, sessionId, linkMs, budgets, actions, backstop, sequencerOptions,
+      chainLength: slot.total, tailName: slot.predecessor, legacy: false, waitForFlagImpl: waitForFlag,
+    });
+    return;
+  }
+
+  const { index, total, budget, predecessors, fixedBoundaries } = slot;
+  const before = predecessors.length;
+  backstop?.extendTo(contentShardBackstopMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries }));
+  const hookStartedAt = backstop?.startedAt ?? startMs;
+  const deadlines = contentShardDeadlinesMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries });
+  const gateCutoff = hookStartedAt + deadlines.gateMs;
+  let directory = null;
+  try {
+    if (sessionId) directory = shardResultDirectory(sessionId, sequencerOptions);
+    if (slot.produce) sweepStaleFlags({ ...sequencerOptions, activeSessionId: sessionId });
+  } catch (error) {
+    console.error(`[session-start-orchestrator] shard results unavailable: ${error.message}`);
+  }
+
+  let result;
+  let waitExtra = 'wait=none';
+  try {
+    if (!directory) {
+      const emitters = await resolveEmitters(zylosDir);
+      result = await emitConfiguredShard(emitters, name, payload, emitBudgetMs);
+    } else if (slot.produce) {
+      ({ result, waitExtra } = await produceShards(slot.produce, payload, {
+        directory, source, predecessors, computeCutoff: hookStartedAt + deadlines.computeMs,
+        gateCutoff, backstop, emitBudgetMs, zylosDir,
+      }));
+    } else {
+      result = await consumeShardResult({
+        directory, source, name, cutoff: hookStartedAt + deadlines.resultMs,
+      });
+    }
+  } catch (error) {
+    result = unavailable(name, 'failed', error);
+  }
+
+  if (directory && !slot.produce) {
+    try {
+      waitExtra = await waitForPredecessors({ directory, source, predecessors, cutoff: gateCutoff, backstop });
+    } catch (error) {
+      console.error(`[session-start-orchestrator] cannot check predecessors of "${name}": ${error.message}`);
+    }
+  }
+  await outputShard({
+    shard: { name, chainIndex: index, budget }, total, source,
+    sessionId, sequencerOptions, startMs, stdout, writeExitFlag: Boolean(slot.produce),
+    waitExtra,
+    result: result ?? unavailable(name, 'timeout', 'slot deadline exceeded'),
   });
 }
 
@@ -606,7 +821,37 @@ export async function runShardProcess(shardName, {
 async function main() {
   const shardName = parseShardArg(process.argv.slice(2));
   if (!shardName) return;
-  await runShardProcess(shardName);
+  const slot = parseSlotArg(process.argv.slice(2), shardName);
+  if (!slot) {
+    await runShardProcess(shardName);
+    return;
+  }
+  const isContent = !Object.values(SIDE_EFFECT_NAMES).includes(shardName);
+  const backstop = installProcessBackstop({ shardName });
+  const readStartedAt = Date.now();
+  let timeoutDiagnostic;
+  try {
+    const payload = await readStdinPayload({
+      ...(isContent ? { timeoutMs: SHARD_PAYLOAD_TIMEOUT_MS } : {}),
+      onTimeout() {
+        timeoutDiagnostic = logStep({
+          name: `shard-${shardName}-payload`,
+          status: 'timeout',
+          durationMs: Date.now() - readStartedAt,
+          extra: slot.produce ? 'role=producer' : undefined,
+        });
+      },
+    });
+    await runGeneratedShard(shardName, slot, payload, { backstop });
+  } catch (error) {
+    console.error(`[session-start-orchestrator] fatal: ${error?.stack || error?.message || error}`);
+  } finally {
+    if (timeoutDiagnostic) await timeoutDiagnostic;
+    if (isContent) {
+      // Close the hook after writing stdout, even if an emitter left active handles.
+      process.exit(0);
+    }
+  }
 }
 
 if (isMainModule(import.meta.url)) {

@@ -79,20 +79,43 @@ function fakeResolver(chain) {
 }
 
 describe('shard-registry chain', () => {
-  it('places component hook context after the core shards', () => {
+  it('places component hook context between the fixed pairs', () => {
     const { chain } = buildChain({ zylosDir: makeTmpdir() });
     assert.deepEqual(
       chain.map(s => [s.name, s.chainIndex]),
       [
         ['identity', 0],
-        ['custom', 1],
-        ['references', 2],
-        ['c4-conversations', 3],
-        ['onboarding', 4],
-        ['component-hooks', 5],
+        ['references', 1],
+        ['custom', 2],
+        ['component-hooks', 3],
+        ['c4-conversations', 4],
+        ['onboarding', 5],
       ]
     );
     assert.ok(chain.every(s => s.budget.maxChars === DEFAULT_SHARD_BUDGET.maxChars));
+  });
+
+  it('assigns the same fixed boundaries with zero or two declared component shards', () => {
+    for (const componentNames of [[], ['first', 'second']]) {
+      const zylosDir = makeTmpdir();
+      if (componentNames.length) {
+        installShardFixture(zylosDir, 'example', componentNames.map((name, index) => ({
+          name, order: 10 + index, entry: 'emitter.mjs',
+        })));
+      }
+      const { chain, warnings } = buildChain({ zylosDir });
+      assert.deepEqual(warnings, []);
+      const middle = ['custom', ...componentNames, 'component-hooks'];
+      const leading = ['identity', 'references'];
+      const beforeConversations = [...leading, ...middle];
+      assert.deepEqual(chain.map(({ name, predecessors, fixed, fixedBoundaries }) => [name, predecessors, fixed, fixedBoundaries]), [
+        ['identity', [], true, 0],
+        ['references', ['identity'], true, 1],
+        ...middle.map(name => [name, leading, false, 2]),
+        ['c4-conversations', beforeConversations, true, 3],
+        ['onboarding', [...beforeConversations, 'c4-conversations'], true, 4],
+      ]);
+    }
   });
 
   it('rejects invalid declarations without breaking the chain', () => {
@@ -142,10 +165,10 @@ describe('shard-registry chain', () => {
     ]);
     const { chain, warnings } = buildChain({ zylosDir });
     assert.deepEqual(warnings, []);
-    assert.deepEqual(chain.slice(CORE_SHARDS.length, -1).map(({ name, order, budget, chainIndex }) =>
+    assert.deepEqual(chain.slice(3, -3).map(({ name, order, budget, chainIndex }) =>
       [name, order, budget, chainIndex]), [
-      ['first', 11, DEFAULT_SHARD_BUDGET, 5],
-      ['later', 50, { ...DEFAULT_SHARD_BUDGET, maxChars: 900 }, 6],
+      ['first', 11, DEFAULT_SHARD_BUDGET, 3],
+      ['later', 50, { ...DEFAULT_SHARD_BUDGET, maxChars: 900 }, 4],
     ]);
   });
 
@@ -162,7 +185,7 @@ describe('shard-registry chain', () => {
       const valid = { name: 'accepted', order: 10, entry: 'emitter.mjs' };
       installShardFixture(zylosDir, 'example', [{ ...valid, name: 'rejected', ...fields }, valid]);
       const { chain, warnings } = buildChain({ zylosDir });
-      assert.deepEqual(chain.slice(CORE_SHARDS.length, -1).map(shard => shard.name), ['accepted']);
+      assert.deepEqual(chain.slice(3, -3).map(shard => shard.name), ['accepted']);
       assert.equal(warnings.length, 1);
       assert.match(warnings[0], warning);
     });
@@ -203,7 +226,7 @@ describe('shard-registry chain', () => {
       else process.env.ZYLOS_PACKAGE_ROOT = previous;
     });
     const { chain, warnings } = buildChain({ zylosDir });
-    assert.deepEqual(chain.map(shard => shard.name), [...CORE_SHARDS.map(shard => shard.name), 'legacy', 'component-hooks']);
+    assert.deepEqual(chain.map(shard => shard.name), ['identity', 'references', 'custom', 'legacy', 'component-hooks', 'c4-conversations', 'onboarding']);
     assert.match(warnings[0], /Cannot load manifest shards/);
   });
 

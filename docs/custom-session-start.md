@@ -18,7 +18,7 @@ The hook-scoped layout (`custom-hooks/<hook-name>/`) leaves room for future hook
 ## Semantics
 
 - **When it fires:** at every session start — fresh startup, after `/clear`, and after context compaction. The content is (re)injected each time, so it survives context rotation.
-- **Where it lands:** as the numbered shard right after the identity shard (`=== ZYLOS STARTUP CONTEXT [2/N] custom ===`), so custom directives frame everything that follows (references, state, conversation context).
+- **Where it lands:** in the middle group after identity and references. Its configured slot is `=== ZYLOS STARTUP CONTEXT [3/N] custom ===`. Claude can receive the middle shards in any order.
 - **Ordering:** files concatenate in lexicographic filename order, conf.d style — use numeric prefixes (`10-`, `20-`, ...) to control precedence.
 - **What is read:** entries whose **name** ends in `.md`; dotfiles and other extensions are ignored. The filter is name-based only — **a symlink named `*.md` is followed and its target's content is injected**, so only link to files you own and intend to inject, never to anything that may hold sensitive content. An unreadable file is skipped (it never breaks session start).
 - **How content lands:** each file's content is trimmed of leading/trailing whitespace; non-empty files are concatenated with one blank line between them (not byte-for-byte verbatim).
@@ -60,4 +60,4 @@ system Go. Go builds and tests must run through the GVM environment.
 EOF
 ```
 
-From the next session start onward, the directive arrives in the `[2/N] custom` shard of the startup context.
+From the next session start onward, the directive arrives in the `[3/N] custom` shard of the startup context.

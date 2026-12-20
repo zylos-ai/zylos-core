@@ -19,10 +19,8 @@
  *   require the flag to be FRESH — written no earlier than this process's
  *   start minus a skew tolerance. Old-round flags count as absent; the
  *   predecessor's rewrite this round bumps the mtime and unblocks normally.
- * - Waits use a ladder deadline — shard k (1-based chain position) waits at
- *   most (k-1) x T_LINK. A flat deadline makes every shard downstream of a
- *   mid-chain failure expire simultaneously and race; the ladder keeps
- *   survivors strictly ordered.
+ * - Wait deadlines progress with chain position. A flat deadline makes
+ *   every shard downstream of a mid-chain failure expire simultaneously.
  * - All waits fail open: a missing predecessor delays a shard, never drops it.
  */
 
@@ -99,6 +97,31 @@ export function sessionFlagDir(sessionId, options = {}) {
   return path.join(flagRoot(options), sanitizeSessionId(sessionId));
 }
 
+// Repair directories created by older hooks under a group-writable umask.
+export function ensureOwnedFlagDirectory(directory) {
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const stat = fs.lstatSync(directory);
+  if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) {
+    throw new Error('Untrusted shard flag directory');
+  }
+  if (stat.mode & 0o022) fs.chmodSync(directory, 0o700);
+}
+
+export function ensureSessionFlagDirectory(sessionId, options) {
+  const root = flagRoot(options);
+  const session = sessionFlagDir(sessionId, options);
+  if (path.dirname(session) !== root) throw new Error('Invalid shard flag session directory');
+  ensureOwnedFlagDirectory(root);
+  ensureOwnedFlagDirectory(session);
+  const now = new Date();
+  fs.utimesSync(session, now, now);
+  return session;
+}
+
 export function flagPath(sessionId, shardName, options = {}) {
   return path.join(sessionFlagDir(sessionId, options), `${shardName}.flag`);
 }
@@ -110,7 +133,7 @@ export function flagPath(sessionId, shardName, options = {}) {
  */
 export function writeFlag(sessionId, shardName, options = {}) {
   try {
-    fs.mkdirSync(sessionFlagDir(sessionId, options), { recursive: true });
+    ensureSessionFlagDirectory(sessionId, options);
     fs.writeFileSync(flagPath(sessionId, shardName, options), '1');
     return true;
   } catch {
@@ -159,7 +182,7 @@ export async function waitForFlag(sessionId, shardName, {
  * uses its own session_id), so this is a bounded janitor, not a correctness
  * mechanism.
  */
-export function sweepStaleFlags({ ttlMs = DEFAULT_FLAG_TTL_MS, tmpdir } = {}) {
+export function sweepStaleFlags({ ttlMs = DEFAULT_FLAG_TTL_MS, tmpdir, activeSessionId } = {}) {
   let root = flagRoot(tmpdir ? { tmpdir } : {});
   let removed = 0;
   let entries;
@@ -171,10 +194,13 @@ export function sweepStaleFlags({ ttlMs = DEFAULT_FLAG_TTL_MS, tmpdir } = {}) {
     return removed;
   }
   const cutoff = Date.now() - ttlMs;
+  const active = activeSessionId && sanitizeSessionId(activeSessionId);
   for (const entry of entries) {
+    if (entry === active) continue;
     const dir = path.join(root, entry);
     try {
-      if (fs.statSync(dir).mtimeMs < cutoff) {
+      const stat = fs.lstatSync(dir);
+      if (stat.isDirectory() && stat.mtimeMs < cutoff) {
         removeOwnedTree(root, dir);
         removed += 1;
       }

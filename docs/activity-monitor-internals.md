@@ -138,3 +138,46 @@ pane process is ignored and never counts as a rotation; the run keeps the last
 READY its pane process published. Because it compares with tmux `pane_pid`,
 this also covers panes started before `pane-process.json` existed. A READY
 without publisher fields (written by an earlier version) is accepted.
+
+
+## SessionStart shard production
+
+Claude and Codex generate one hook command per content shard. The generated
+commands fix the order, output budgets, and predecessor of each slot until the
+next hook sync. The final content hook loads the current emitter registry once
+and calls the configured emitters in order. A removed declaration produces an
+`UNAVAILABLE` section in its existing slot. A new declaration enters the chain
+at hook sync. Antigravity runs its whole-chain hook.
+
+Each earlier content hook registers a fresh request in the per-session flag
+directory with its PID and, on Linux, its process start time. A request has
+its own result file even when compact reuses the session ID. The producer
+computes slots in order and publishes results by atomic rename. It waits
+for the preceding consumer's process to disappear or for its PID to belong
+to a different process. The same check gates the producer's own final
+section. This observes process exit. The runtime controls when to inject
+the collected output.
+
+For a zero-based slot `k`, the result cutoff is `k × T_LINK + 5.5 s` from
+the start of content handling after reading the hook payload. Each emitter
+gets up to 5.5 seconds within its slot. The producer releases an ordering
+wait near the slot cutoff so the consumer has time to read the result.
+When a predecessor never registers, the producer can proceed after the
+predecessor's cutoff. The tail uses the earlier of that cutoff and its
+original predecessor wait deadline so start-prompt can receive its flag.
+
+Consumers format their own numbered output within the configured character
+and token budgets and spill over-budget bodies to disk. When the producer
+stops, a consumer can still read a result published for its request. At its
+cutoff a consumer without a result outputs a numbered `UNAVAILABLE`
+section. The tail writes its completion flag on exit.
+
+A content hook runs its own configured emitter when its payload lacks a
+session ID or the result directory cannot be opened. Opening a session's
+flag directory refreshes its age so an active session stays eligible for
+context injection during compact.
+
+The foreground hook runs separately. The startup-prompt hook waits up to
+`N × T_LINK` for the configured tail, then runs its startup step. Its backstop
+is `max(17 s, N × T_LINK + 3 s + 1 s)`. An in-flight READY write can finish
+during the existing 2-second grace. Compact skips startup-prompt.

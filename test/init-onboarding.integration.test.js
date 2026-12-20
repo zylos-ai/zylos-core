@@ -39,7 +39,7 @@ function fixture(t) {
 // Run for init/onboarding/template/shard membership changes; unrelated changes
 // may skip. Official runner and each case isolate all paths before children;
 // no tmux/PM2/network/model launches. Children are bounded and joined before cleanup.
-test('fresh init marks onboarding pending and every group receives the fifth shard', t => {
+test('fresh init marks onboarding pending and every group receives the last shard', t => {
   const f = fixture(t); f.child('fresh');
   assert.ok(fs.existsSync(f.marker));
   assert.equal(fs.existsSync(path.join(f.env.ZYLOS_DIR, 'memory/session-groups/origin/state.md')), false);
@@ -47,10 +47,10 @@ test('fresh init marks onboarding pending and every group receives the fifth sha
   assert.equal(fs.existsSync(path.join(f.env.ZYLOS_DIR,'.zylos/instructions/onboarding.md')),false);
   for (const group of [undefined,'origin','telegram:other']) {
     const result = f.inspect(group);
-    assert.equal(result.pending,true); assert.equal(result.body,template); assert.equal(result.position,5);
+    assert.equal(result.pending,true); assert.equal(result.body,template); assert.equal(result.position,6);
     assert.equal(result.scopeRead,false); assert.equal(result.prompt.reason,'onboarding_pending');
-    assert.deepEqual(result.names,['identity','custom','references','c4-conversations','onboarding','component-hooks']);
-    assert.equal(f.child('shard',group),`=== ZYLOS STARTUP CONTEXT [5/6] onboarding ===\n${template.trimEnd()}\n`);
+    assert.deepEqual(result.names,['identity','references','custom','component-hooks','c4-conversations','onboarding']);
+    assert.equal(f.child('shard',group),`=== ZYLOS STARTUP CONTEXT [6/6] onboarding ===\n${template.trimEnd()}\n`);
   }
 });
 

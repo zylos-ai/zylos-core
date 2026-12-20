@@ -160,9 +160,9 @@ test('a tail content shard is backstopped at its ladder deadline + emit budget +
   runShard(t, f, 'shard-15', { chainLength: 16, tailFlagAtMs: null });
   await advance(t, 30_000);
   assert.deepEqual(f.events, [['exit', 15 * 1000 + 5_500 + 1_000]]);
-  assert.equal(orchestrator.contentShardBackstopMs(15, { linkMs: 1000 }), 21_500);
-  assert.equal(orchestrator.contentShardBackstopMs(12, { linkMs: 1000 }), 18_500);
-  assert.equal(orchestrator.contentShardBackstopMs(10, { linkMs: 1000 }), 17_000);
+  assert.equal(orchestrator.legacyContentShardBackstopMs(15, { linkMs: 1000 }), 21_500);
+  assert.equal(orchestrator.legacyContentShardBackstopMs(12, { linkMs: 1000 }), 18_500);
+  assert.equal(orchestrator.legacyContentShardBackstopMs(10, { linkMs: 1000 }), 17_000);
 });
 
 test('a content shard at position 13 whose predecessor speaks at 13 s finishes a 5 s emit instead of being killed at 17 s', async (t) => {
@@ -194,6 +194,6 @@ test('a start-prompt shard with a long chain is backstopped at ladder + step bud
   runShard(t, f, 'start-prompt', { chainLength: 16, tailFlagAtMs: null });
   await advance(t, 30_000);
   assert.deepEqual(f.events, [['exit', 16 * 1000 + 3_000 + 1_000]]);
-  assert.equal(orchestrator.startPromptBackstopMs(16, { linkMs: 1000 }), 20_000);
-  assert.equal(orchestrator.startPromptBackstopMs(2, { linkMs: 1000 }), 17_000);
+  assert.equal(orchestrator.startPromptBackstopMs(16, { linkMs: 1000, legacy: true }), 20_000);
+  assert.equal(orchestrator.startPromptBackstopMs(2, { linkMs: 1000, legacy: true }), 17_000);
 });

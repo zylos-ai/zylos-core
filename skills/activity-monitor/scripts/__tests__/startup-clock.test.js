@@ -6,11 +6,16 @@ import { test } from 'node:test';
 
 import {
   DEFAULT_TOTAL_BUDGET_MS,
+  EXIT_CRITICAL_GRACE_MS,
+  SHARD_BACKSTOP_MARGIN_MS,
+  STARTUP_PROMPT_BUDGET_MS,
   contentShardBackstopMs,
+  contentShardDeadlinesMs,
   hookTimeoutSeconds,
   readyWindowMs,
   shardBackstopMs,
   startPromptBackstopMs,
+  startPromptWaitMs,
 } from '../startup-clock.js';
 import { findLaunchSessionStart } from '../../../../cli/lib/event-log.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
@@ -18,16 +23,90 @@ import { readyWindowForRuntime } from '../../../comm-bridge/scripts/router/ready
 
 const linkMs = 1000;
 
-test('every shard backstop derives from the ladder, with the 17 s floor', () => {
-  assert.equal(contentShardBackstopMs(0, { linkMs }), DEFAULT_TOTAL_BUDGET_MS);
-  assert.equal(contentShardBackstopMs(10, { linkMs }), DEFAULT_TOTAL_BUDGET_MS);
-  assert.equal(contentShardBackstopMs(12, { linkMs }), 12_000 + 5_500 + 1_000);
-  assert.equal(contentShardBackstopMs(20, { linkMs: 2000 }), 40_000 + 5_500 + 1_000);
-  assert.equal(startPromptBackstopMs(16, { linkMs }), 20_000);
-  assert.equal(startPromptBackstopMs(30, { linkMs }), 34_000);
-  assert.equal(shardBackstopMs({ kind: 'content', chainIndex: 14 }, { linkMs }), 20_500);
-  assert.equal(shardBackstopMs({ kind: 'side-effect', startPrompt: true, chainLength: 16 }, { linkMs }), 20_000);
-  assert.equal(shardBackstopMs({ kind: 'side-effect' }, { linkMs }), DEFAULT_TOTAL_BUDGET_MS);
+test('generated hook deadlines and the READY window cover chains of 1 through 20 content shards', () => {
+  const options = { linkMs };
+  for (let length = 1; length <= 20; length++) {
+    const waitMs = startPromptWaitMs(length, options);
+    const startPromptBackstop = startPromptBackstopMs(length, options);
+    const readyWindow = readyWindowMs(length, options);
+    const tail = contentShardDeadlinesMs(length, length - 1, { ...options, fixedBoundaries: Math.min(4, length - 1) });
+    assert.ok(tail.computeMs > 0);
+    assert.equal(tail.resultMs, Math.max(tail.computeMs + length * 250, 16_000));
+    assert.equal(waitMs, tail.gateMs + 250);
+    assert.equal(readyWindow, startPromptBackstop + EXIT_CRITICAL_GRACE_MS);
+    assert.ok(startPromptBackstop >= waitMs + STARTUP_PROMPT_BUDGET_MS + SHARD_BACKSTOP_MARGIN_MS);
+    if (length >= 5) {
+      const middle = contentShardDeadlinesMs(length, 2, { ...options, fixedBoundaries: 2 });
+      const conversations = contentShardDeadlinesMs(length, length - 2, { ...options, fixedBoundaries: 3 });
+      assert.equal(conversations.gateMs - middle.gateMs, (length - 4) * 500 + SHARD_BACKSTOP_MARGIN_MS);
+    }
+    for (let index = 0; index < length; index++) {
+      const slot = { kind: 'content', before: index, chainLength: length };
+      const deadlines = contentShardDeadlinesMs(length, index, options);
+      const backstop = contentShardBackstopMs(length, index, options);
+      assert.equal(deadlines.resultMs, tail.resultMs);
+      assert.equal(deadlines.gateMs, deadlines.resultMs + index * 500);
+      assert.equal(backstop, Math.max(DEFAULT_TOTAL_BUDGET_MS, deadlines.gateMs + SHARD_BACKSTOP_MARGIN_MS));
+      assert.equal(shardBackstopMs(slot, options), backstop);
+      assert.ok(readyWindow >= backstop + EXIT_CRITICAL_GRACE_MS);
+    }
+  }
+  assert.equal(shardBackstopMs({ kind: 'side-effect' }, options), DEFAULT_TOTAL_BUDGET_MS);
+});
+
+test('each boundary gate is later than every predecessor backstop for 6 through 20 shards', () => {
+  for (let length = 6; length <= 20; length++) {
+    const stages = [
+      { before: 0, fixedBoundaries: 0 },
+      { before: 1, fixedBoundaries: 1 },
+      { before: 2, fixedBoundaries: 2 },
+      { before: length - 2, fixedBoundaries: 3 },
+      { before: length - 1, fixedBoundaries: 4 },
+    ];
+    for (let index = 1; index < stages.length; index++) {
+      const predecessor = stages[index - 1];
+      const successor = stages[index];
+      const backstop = contentShardBackstopMs(length, predecessor.before, predecessor);
+      const { gateMs } = contentShardDeadlinesMs(length, successor.before, successor);
+      const successorBackstop = contentShardBackstopMs(length, successor.before, successor);
+      assert.equal(successorBackstop, gateMs + SHARD_BACKSTOP_MARGIN_MS);
+      assert.ok(successorBackstop - backstop >= 1500);
+      assert.ok(gateMs > backstop, `N=${length} boundary ${index}: gate ${gateMs} <= backstop ${backstop}`);
+    }
+  }
+});
+
+test('the default six-shard chain keeps the earlier backstop ahead of the next gate', () => {
+  assert.deepEqual(contentShardDeadlinesMs(6, 0), {
+    computeMs: 10_500, resultMs: 16_000, gateMs: 16_000,
+  });
+  assert.equal(contentShardBackstopMs(6, 0), 17_000);
+  assert.equal(contentShardDeadlinesMs(6, 1, { fixedBoundaries: 1 }).gateMs, 17_500);
+  assert.equal(contentShardBackstopMs(6, 1, { fixedBoundaries: 1 }), 18_500);
+  assert.equal(readyWindowMs(6), 28_750);
+});
+
+test('the ten-shard chain uses the agreed compute and READY windows', () => {
+  const options = { linkMs };
+  assert.deepEqual(contentShardDeadlinesMs(10, 9, { ...options, fixedBoundaries: 4 }), {
+    computeMs: 14_500, resultMs: 17_000, gateMs: 25_500,
+  });
+  assert.equal(startPromptWaitMs(10, options), 25_750);
+  assert.equal(readyWindowMs(10, options), 31_750);
+  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(10, 0, options)), 21);
+  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(10, 9, { ...options, fixedBoundaries: 4 })), 30);
+  assert.equal(hookTimeoutSeconds(startPromptBackstopMs(10, options)), 33);
+});
+
+test('the twenty-shard chain scales both the tail gate and READY window', () => {
+  const options = { linkMs };
+  assert.deepEqual(contentShardDeadlinesMs(20, 19, { ...options, fixedBoundaries: 4 }), {
+    computeMs: 24_500, resultMs: 29_500, gateMs: 43_000,
+  });
+  assert.equal(startPromptWaitMs(20, options), 43_250);
+  assert.equal(readyWindowMs(20, options), 49_250);
+  assert.equal(hookTimeoutSeconds(contentShardBackstopMs(20, 19, { ...options, fixedBoundaries: 4 })), 47);
+  assert.equal(hookTimeoutSeconds(startPromptBackstopMs(20, options)), 51);
 });
 
 test('a runtime hook timeout sits above the backstop plus the exit grace', () => {
@@ -36,8 +115,8 @@ test('a runtime hook timeout sits above the backstop plus the exit grace', () =>
 });
 
 test('READY window: start-prompt backstop + grace, or a whole-chain budget + grace', () => {
-  assert.equal(readyWindowMs(24, { linkMs }), 28_000 + 2_000);
-  assert.equal(readyWindowMs(4, { linkMs }), 17_000 + 2_000);
+  assert.equal(readyWindowMs(24, { linkMs }), startPromptBackstopMs(24, { linkMs }) + EXIT_CRITICAL_GRACE_MS);
+  assert.equal(readyWindowMs(0, { linkMs }), DEFAULT_TOTAL_BUDGET_MS + EXIT_CRITICAL_GRACE_MS);
   assert.equal(readyWindowMs(24, { linkMs, wholeChainBudgetMs: 55_000 }), 57_000);
 });
 
@@ -47,8 +126,8 @@ test('the router window per runtime: Antigravity uses its adapter whole-chain bu
   const findRuntime = name => getRuntime(name);
   assert.equal((await getRuntime('agy')).hooks.sessionStartBudgetMs, 55_000);
   assert.equal(await readyWindowForRuntime('agy', { env, findRuntime, chainBuilder }), 57_000);
-  assert.equal(await readyWindowForRuntime('claude', { env, findRuntime, chainBuilder }), 30_000);
-  assert.equal(await readyWindowForRuntime('codex', { env, findRuntime, chainBuilder }), 30_000);
+  assert.equal(await readyWindowForRuntime('claude', { env, findRuntime, chainBuilder }), readyWindowMs(24, { linkMs }));
+  assert.equal(await readyWindowForRuntime('codex', { env, findRuntime, chainBuilder }), readyWindowMs(24, { linkMs }));
 });
 
 test('findLaunchSessionStart: earliest launch row of this run, ignoring subagents, other runs and rows before the launch', t => {

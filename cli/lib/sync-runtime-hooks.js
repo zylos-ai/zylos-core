@@ -23,14 +23,8 @@ import os from 'os';
 import { randomBytes } from 'node:crypto';
 import { hookScriptKey, hookScriptBaseKey, HOOK_ENTRY_SCRIPT } from './hook-utils.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from './runtime/index.js';
-import {
-  SIDE_EFFECT_NAMES,
-  buildChain,
-} from '../../skills/activity-monitor/scripts/shard-registry.js';
-import {
-  hookTimeoutSeconds,
-  shardBackstopMs,
-} from '../../skills/activity-monitor/scripts/startup-clock.js';
+import { sessionStartHookCommands } from './session-start-hooks.js';
+import { hookTimeoutSeconds } from '../../skills/activity-monitor/scripts/startup-clock.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 const ASSEMBLER_TIMEOUT_SECONDS = 20;
@@ -86,24 +80,12 @@ export function desiredSessionStartHooks({
   zylosDir = ZYLOS_DIR,
   existsSync = fs.existsSync,
 } = {}) {
-  const { chain } = buildChain({ zylosDir });
-  const shards = [
-    ...chain.map(({ name, chainIndex }) => ({
-      name,
-      backstopMs: shardBackstopMs({ kind: 'content', chainIndex }),
-    })),
-    { name: SIDE_EFFECT_NAMES.foreground, backstopMs: shardBackstopMs({ kind: 'side-effect' }) },
-    {
-      name: SIDE_EFFECT_NAMES.startPrompt,
-      backstopMs: shardBackstopMs({ kind: 'side-effect', startPrompt: true, chainLength: chain.length }),
-    },
-  ];
   const orchestrator = zylosClaudeScript('skills/activity-monitor/scripts/session-start-orchestrator.js', zylosDir);
   const { assemblerPath } = instructionAssetPaths({ zylosDir });
   const assemblerHook = canonicalAssemblerEntry({ zylosDir });
-  const hooks = shards.map(({ name, backstopMs }) => ({
+  const hooks = sessionStartHookCommands(orchestrator, zylosDir).map(({ command, backstopMs }) => ({
     type: 'command',
-    command: `${orchestrator} --shard ${name}`,
+    command,
     timeout: hookTimeoutSeconds(backstopMs),
   }));
   // postinstall can run before `zylos init` materializes the assembler.

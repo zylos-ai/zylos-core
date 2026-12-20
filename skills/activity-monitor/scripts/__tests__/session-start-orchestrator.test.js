@@ -149,7 +149,7 @@ describe('session-start-orchestrator', () => {
 // The injection-order contract used to be the legacy assertions above
 // ("memory then C4" inside one process). With the shard split, the single
 // authoritative order is the registry chain
-// identity→custom→references→c4-conversations→onboarding: shards run as
+// identity→references→custom→c4-conversations→onboarding: shards run as
 // independent hook processes and the flag chain — not process scheduling —
 // decides what lands in context first. These tests pin that contract at the
 // whole-chain level (shard-mode.test.js covers the per-link mechanics).
@@ -157,10 +157,10 @@ describe('authoritative injection order (shard chain)', () => {
   it('subsumes the legacy contract: every memory shard precedes every C4 shard in the chain', () => {
     const names = CORE_SHARDS.map(shard => shard.name);
     const lastMemory = Math.max(
-      ...['identity', 'custom', 'references'].map(name => names.indexOf(name)));
+      ...['identity', 'references', 'custom'].map(name => names.indexOf(name)));
     const firstC4 = Math.min(
       ...['c4-conversations'].map(name => names.indexOf(name)));
-    assert.deepEqual(names, ['identity', 'custom', 'references', 'c4-conversations', 'onboarding']);
+    assert.deepEqual(names, ['identity', 'references', 'custom', 'c4-conversations', 'onboarding']);
     assert.ok(lastMemory >= 0 && firstC4 > lastMemory,
       `chain ${names.join('→')} must keep memory shards ahead of C4 shards`);
   });

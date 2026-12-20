@@ -68,34 +68,51 @@ described under [Script execution](#script-execution).
 
 ## Session-start timing
 
-Claude, Codex and Antigravity share the same five core shards (identity,
-custom, references, c4-conversations and onboarding). The onboarding shard
-always occupies position 5, with an empty body unless
+Claude, Codex and Antigravity share the core startup shards. Identity and
+references come first. Custom directives, declared component shards and
+component-hooks come next, followed by c4-conversations and onboarding.
+The final onboarding shard has an empty body unless
 `.zylos/onboarding-pending` exists; its body comes from the packaged
 `templates/onboarding.md`, so no deployed instruction copy is needed.
 
 Claude runtime hooks can run in parallel and attach context in completion
 order. Codex attaches hook output in configuration order, with generated shard
-commands kept in chain order. Core also uses per-session completion flags on
-both runtimes to coordinate the shard chain. A flag is written when that
-shard's hook process exits, after its stdout has been written.
+commands kept in chain order. On both runtimes the last content hook computes
+all results sequentially, starting with identity, references, c4-conversations
+and onboarding. It publishes the batch to registered consumers and continues
+to serve late registrations while waiting for its predecessors. Each hook
+waits for every shard in the earlier groups to exit. The groups are identity,
+references, the middle shards, c4-conversations and onboarding. Middle
+shards can finish in any order. Each hook checks whether all its predecessors have
+exited. A hook waits for registered predecessors until they exit or its own
+backstop expires. If its backstop expires, the hook exits without writing
+its section. The gate deadline releases only predecessors that have yet to
+register.
 
-For content shard **k** (1-based position), the predecessor wait lasts at most
-`(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
-`T_LINK` is 1,000 ms and applies only to the predecessor wait. Numeric `order`
-values and gaps do not add wait slots. The current chain has five Core content
-shards, so the first component is position 6 and can wait 5 seconds if its
-predecessor is absent.
+With `N` content shards, and `B` shards and `F` fixed boundaries before a given hook, the clock uses these
+deadlines from each hook's own start:
 
-The `start-prompt` step waits for the chain tail's completion flag, for at most
-`content shard count × T_LINK`, then runs the normal startup-prompt action even
-if the flag never appeared. Its wait is concurrent with the content hooks, not
-an extra wait that starts after every emitter has finished. With one component,
-that tail wait is up to 5 seconds. Compact triggers skip this startup-prompt
-step.
+| Deadline | Formula |
+|---|---|
+| Producer compute cutoff `C` | `(N − 1) × T_LINK + 5.5 s` |
+| Consumer result cutoff `E` | `max(C + N × 250 ms, 16 s)` |
+| Predecessor gate `G` | `E + B × 500 ms + F × 1 s` |
+| Start-prompt tail flag wait `W` | `G_(N−1) + 250 ms` |
 
-The 5,500 ms deadline starts when Core hands control to a shard, after the
-predecessor wait. It includes host authorization, sandbox admission and its
+Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
+A consumer emits `UNAVAILABLE` if its result misses the result cutoff.
+`T_LINK` is fixed at 1,000 ms.
+A component's `order` determines its configured slot number and relative
+injection order in Codex. Claude can inject the middle shards in any order.
+Component authors must allow for other components' shards to arrive later.
+Gaps between `order` values add no slots.
+
+The tail records its completion flag on exit. The start-prompt hook waits
+for it up to `W` and then runs the normal startup-prompt action. Its wait
+runs concurrently with the content hooks. Compact triggers skip the
+startup-prompt step.
+
+The emitter budget starts when Core hands control to a shard. It includes host authorization, sandbox admission and its
 lock wait, process startup, and the hook. The hook process gets the smaller
 of its declared timeout and the remaining time minus 500 ms. That margin
 reserves time for process cleanup and reporting. Core skips process launch
@@ -108,19 +125,15 @@ shards moves them together:
 
 | Hook process | Backstop |
 |---|---|
-| Content shard at 0-based position `k` | `max(17 s, k × T_LINK + 5.5 s + 1 s)` |
-| `start-prompt` | `max(17 s, N × T_LINK + 3 s + 1 s)`, N = content shard count |
+| Content shard | `max(17 s, G + 1 s)` |
+| `start-prompt` | `max(17 s, W + 3 s + 1 s)` |
 | `fg` | 17 s |
 
-With the default `T_LINK`, content shards from position 11 (0-based) on and a
-`start-prompt` step for more than 13 shards get more than 17 seconds. When the
-`start-prompt` backstop fires while it is writing the ready file, it waits up
-to 2 more seconds for that write to finish.
-
-Runtime hook timeouts come from the same values. Codex shard hooks are written
-with `backstop + 2 s + 1 s`, rounded up to whole seconds, and at least 25
-seconds; the list is regenerated whenever the chain changes. Antigravity runs
-the whole chain in one hook process with a 55-second budget.
+When the `start-prompt` backstop fires during a READY write, it waits up to
+2 more seconds for that write to finish. Claude and Codex hook timeouts use
+`backstop + 2 s + 1 s`, rounded up to whole seconds. Codex applies a
+25-second minimum. Antigravity runs the whole chain in one hook process
+with a 55-second budget.
 
 The router waits for the session to publish READY. It stops a launch that is
 not READY 30 seconds after the launch, unless the runtime has reached

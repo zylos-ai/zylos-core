@@ -101,6 +101,11 @@ changes and fixes the stop notice that could stall queued input in Claude Code.
 
 ### Changed
 
+- **Startup context order.** Identity and references lead, and scope
+  conversations and onboarding come last. Custom moves from `[2/N]` to
+  `[3/N]`. Claude no longer guarantees the relative order of component
+  shards.
+
 - **Escape deduplication (#2088, #2094).** Every interrupt requests Escape for the
   current session. Repeated requests within five seconds reuse the same Escape
   until Core pastes fresh input into that session.
