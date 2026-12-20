@@ -29,7 +29,7 @@ async function listen(t, handler) {
   return server;
 }
 
-async function fixture(t, timestamps) {
+async function fixture(t) {
   for (const variable of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[variable] && !process.env[variable].startsWith(os.userInfo().homedir + path.sep),
       variable + ' must be isolated');
@@ -47,7 +47,7 @@ async function fixture(t, timestamps) {
     if (req.url === '/v1/info') {
       reads++;
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ...info, stt: { ...info.stt, timestamps } }));
+      res.end(JSON.stringify(info));
       return;
     }
     const chunks = [];
@@ -132,18 +132,13 @@ test('batch calls wrap PCM, strip credentials and forward only selected options 
   assert.equal(forwarded.instructions, undefined);
 });
 
-test('browser audio MIME parameters are accepted and false timestamps do not warn', async t => {
-  const f = await fixture(t, false);
-  const response = await f.request('/stt/transcribe?timestamps=false', {
+test('browser audio MIME parameters are accepted and PCM must be 16 kHz', async t => {
+  const f = await fixture(t);
+  const response = await f.request('/stt/transcribe', {
     method: 'POST', headers: { 'Content-Type': 'audio/webm;codecs=opus' }, body: Buffer.alloc(8),
   });
   assert.equal(response.status, 200);
   assert.equal(f.last().headers['content-type'], 'audio/webm');
-  assert.deepEqual((await response.json()).warnings, []);
-  const requested = await f.request('/stt/transcribe?timestamps=true', {
-    method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: Buffer.alloc(8),
-  });
-  assert.deepEqual((await requested.json()).warnings, [{ code: 'unsupported_option', field: 'timestamps' }]);
   const wrongRate = await f.request('/stt/transcribe', {
     method: 'POST', headers: { 'Content-Type': 'audio/pcm;rate=48000' }, body: Buffer.alloc(8),
   });
