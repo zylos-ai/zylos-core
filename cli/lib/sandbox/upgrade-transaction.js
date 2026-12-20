@@ -93,7 +93,7 @@ function readTransaction(root, name, file) {
   for (const key of ['stagingDir', 'liveDir', 'previousDir', 'dataDir', 'dataSnapshot', 'profileBackup']) {
     if (txn[key] !== paths[key]) throw new Error('Invalid component upgrade path ' + key);
   }
-  if (txn.name !== name || !phases.includes(txn.phase) ||
+  if (txn.name !== name || !phases.includes(txn.phase) || (txn.kind !== undefined && txn.kind !== 'switch') ||
       !['oldProfileHash', 'newProfileHash'].every(key => /^[a-f0-9]{64}$/.test(txn[key]))) {
     throw new Error('Invalid component upgrade transaction');
   }
@@ -107,7 +107,7 @@ const pm2 = (root, args, env = process.env) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 
-export async function findService(root, service, name, runPm2 = (root, ...args) => pm2(root, args)) {
+export async function findService(root, service, name, runPm2 = (root, ...args) => pm2(root, args), { host = false, sandbox = !host } = {}) {
   const { stdout } = await runPm2(root, 'jlist');
   const matches = JSON.parse(stdout).filter(row => row.name === service);
   if (!matches.length) return;
@@ -117,15 +117,45 @@ export async function findService(root, service, name, runPm2 = (root, ...args) 
   const [script, options] = args.slice(runnerIndex);
   let command;
   try { command = JSON.parse(options); } catch { /* Reject an unrelated service below. */ }
-  if (matches.length !== 1 || typeof script !== 'string' || !script.endsWith('/cli/lib/sandbox/runner.js') ||
-      command?.name !== name || command.root !== root || command.opId !== undefined) {
+  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
+  const isSandbox = usesRunner && command?.name === name && command.root === root && command.opId === undefined;
+  const directory = path.join(root, '.claude/skills', name);
+  const executable = match.pm2_env?.pm_exec_path;
+  const isHost = !usesRunner && (match.pm2_env?.ZYLOS_COMPONENT === name ||
+    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)));
+  if (matches.length !== 1 || !(sandbox && isSandbox || host && isHost)) {
     throw new Error('PM2 service name belongs to another process: ' + service);
   }
   return match;
 }
 
-async function stopService(root, service, name) {
-  if (service && await findService(root, service, name)) await pm2(root, ['stop', service]);
+const hostService = { host: true };
+const eitherService = { host: true, sandbox: true };
+
+async function stopService(root, service, name, options) {
+  if (service && await findService(root, service, name, undefined, options)) await pm2(root, ['stop', service]);
+}
+
+async function deleteHostService(root, service, name) {
+  if (!service || !await findService(root, service, name, undefined, hostService)) return;
+  await pm2(root, ['delete', service]);
+  await pm2(root, ['save', '--force']);
+}
+
+async function startHostService(root, service, name) {
+  if (await findService(root, service, name, undefined, eitherService)) await pm2(root, ['delete', service]);
+  await pm2(root, ['start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
+    ecosystemStartEnvironment(process.env));
+  const deadline = performance.now() + 30_000;
+  do {
+    const record = await findService(root, service, name, undefined, hostService);
+    if (record?.pm2_env?.status === 'online') {
+      await pm2(root, ['save']);
+      return;
+    }
+    await sleep(250);
+  } while (performance.now() < deadline);
+  throw new Error('Host service did not become online: ' + service);
 }
 
 async function waitForManagedService(root, service, name) {
@@ -231,7 +261,8 @@ function dependencies(overrides) {
       await sandboxGatewayRequest(root, 'unregister', record.id);
       removeSandboxRun(root, record);
     } }),
-    findService, stopService, startService, reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
+    findService, stopService, startService, deleteHostService, startHostService,
+    reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
     alert: message => {
@@ -284,7 +315,7 @@ function writeRegistration(paths, txn, replacement) {
 async function restore(root, paths, txn, deps) {
   const switched = txn.phase !== 'draining';
   if (switched) advance(root, paths, txn, deps, 'restoring');
-  await deps.stopService(root, txn.previousServiceName, txn.name);
+  await deps.stopService(root, txn.previousServiceName, txn.name, ...(txn.kind === 'switch' ? [eitherService] : []));
   await deps.drain(root, txn.name);
   if (!switched) return;
   // Each rename and copy can be replayed after a crash. The original
@@ -319,7 +350,11 @@ async function finishRestart(root, paths, txn, deps) {
     if (caddy?.error || caddy?.notice) {
       deps.log('Caddy routes for ' + txn.name + ': ' + (caddy.error || caddy.notice));
     }
-    if (txn.restartService) await deps.startService(root, txn.restartService, txn.name);
+    if (txn.restartService) {
+      const restart = txn.kind === 'switch' && txn.restartProfileHash === txn.oldProfileHash
+        ? deps.startHostService : deps.startService;
+      await restart(root, txn.restartService, txn.name);
+    }
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
     removeOwnedTree(root, directory);
@@ -358,7 +393,8 @@ async function finishReceipt(root, paths, txn, deps) {
   try {
     await deps.notifyFailure({
       name: txn.name, current, latest: txn.newRegistration?.version ?? '?',
-      code: 'UPGRADE_INTERRUPTED', rollback: 'succeeded', restoredVersion: current,
+      code: txn.kind === 'switch' ? 'SANDBOX_SWITCH_INTERRUPTED' : 'UPGRADE_INTERRUPTED',
+      rollback: 'succeeded', restoredVersion: current,
     });
     // A crash after delivery but before this acknowledgement can repeat the notice.
     acknowledge();
@@ -383,7 +419,7 @@ function closeTransaction(root, paths, txn, restartService, restartProfileHash, 
 }
 
 export async function commitComponentUpgrade(root, name, {
-  opId, stagingDir, targetProfile, checkEligibility, preUpgrade, postUpgrade, rollback,
+  kind, opId, stagingDir, targetProfile, checkEligibility, preUpgrade, postUpgrade, rollback,
   serviceScript, serviceName = serviceScript ? 'zylos-' + name : null, previousServiceName = serviceName,
   version, source, downloadResult, recovery = {},
 }, overrides) {
@@ -391,13 +427,17 @@ export async function commitComponentUpgrade(root, name, {
   const deps = dependencies(overrides);
   const paths = locations(root, name, opId);
   if (path.resolve(stagingDir) !== paths.stagingDir) throw new Error('Invalid component upgrade staging directory');
+  if (kind !== undefined && kind !== 'switch') throw new Error('Invalid component upgrade transaction kind');
+  const switching = kind === 'switch';
   const target = validateComponentProfile(targetProfile, { root, name });
   const newProfileHash = hashUpgradeProfile(target);
   validateServiceName(serviceName);
   validateServiceName(previousServiceName);
-  const previousService = previousServiceName ? await deps.findService(root, previousServiceName, name) : null;
+  const previousService = previousServiceName
+    ? await deps.findService(root, previousServiceName, name, ...(switching ? [undefined, hostService] : []))
+    : null;
   if (serviceName && serviceName !== previousServiceName) await deps.findService(root, serviceName, name);
-  const wasRunning = !!previousService?.pid;
+  const wasRunning = switching ? previousService?.pm2_env?.status === 'online' : !!previousService?.pid;
   const txn = deps.admission(root, name, () => {
     assertComponentAdmission(root, name);
     if (exists(paths.receipt)) throw new Error('A component upgrade restart is pending');
@@ -415,7 +455,7 @@ export async function commitComponentUpgrade(root, name, {
     }
     ensurePrivateDirectory(path.dirname(paths.file));
     const record = {
-      name, opId, ownerPid: process.pid, ownerPidStartTime: deps.stat(process.pid).startTime,
+      name, opId, kind, ownerPid: process.pid, ownerPidStartTime: deps.stat(process.pid).startTime,
       bootId: deps.boot(), phase: 'draining', liveDir: paths.liveDir, previousDir: paths.previousDir,
       stagingDir: paths.stagingDir, dataDir: paths.dataDir, dataSnapshot: paths.dataSnapshot,
       profileBackup: paths.profileBackup, oldProfileHash: hashUpgradeProfile(oldProfile), newProfileHash,
@@ -427,7 +467,7 @@ export async function commitComponentUpgrade(root, name, {
   active.add(paths.file);
   try {
     try {
-      await deps.stopService(root, previousServiceName, name);
+      await deps.stopService(root, previousServiceName, name, ...(switching ? [hostService] : []));
       await deps.drain(root, name);
       await captureBackups(root, paths, txn, deps);
       if (preUpgrade) {
@@ -455,6 +495,7 @@ export async function commitComponentUpgrade(root, name, {
         advance(root, paths, txn, deps, 'switching');
         await deps.drain(root, name);
       }
+      if (switching) await deps.deleteHostService(root, previousServiceName, name);
       if (txn.newRegistration) {
         advance(root, paths, txn, deps, 'publishing');
         deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
@@ -486,7 +527,7 @@ export async function commitComponentUpgrade(root, name, {
       else recovery.rollback = 'succeeded';
       throw error;
     }
-    closeTransaction(root, paths, txn, wasRunning || !previousServiceName ? serviceName : null, txn.newProfileHash, deps);
+    closeTransaction(root, paths, txn, wasRunning || (!switching && !previousServiceName) ? serviceName : null, txn.newProfileHash, deps);
     let caddy;
     try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
     catch (error) {

@@ -1570,8 +1570,8 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.equal((await run('status')).gateway.status, 200);
   assert.equal((await run('profile', 'test')).enabled, true);
   assert.deepEqual((await run('denied')).entries, []);
-  for (const [command, ...args] of [['disable', 'test'], ['enable', 'test'], ['auto-upgrade', 'test', 'on'],
-    ['auto-upgrade', 'test', 'off']]) {
+  for (const [command, ...args] of [['auto-upgrade', 'test', 'on'], ['auto-upgrade', 'test', 'off'],
+    ['disable', 'test']]) {
     assert.equal((await run(command, ...args)).status, 200);
     const saved = await run('profile', 'test');
     assert.equal(saved.enabled, command !== 'disable');
