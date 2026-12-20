@@ -50,6 +50,7 @@ const commands = {
   stop: stopServices,
   restart: restartServices,
   // Component management
+  provider: async (...args) => (await import('./commands/provider.js')).providerCommand(...args),
   component: async (...args) => (await import('./commands/component-access.js')).componentCommand(...args),
   sandbox: async (...args) => (await import('./commands/sandbox.js')).sandboxCommand(...args),
   add: addComponent,
@@ -195,6 +196,7 @@ Component Management:
                       --check   Show component info without installing
                       --yes/-y  Skip confirmation prompts
   info <name>         Show component details (--json)
+  provider list|default  List providers or set the default for stt or tts
   component access <name> show|grant|revoke  Manage Dashboard permissions (owner request only)
   upgrade <name|git-url|local-path>  Upgrade a component
   upgrade --all       Upgrade all components

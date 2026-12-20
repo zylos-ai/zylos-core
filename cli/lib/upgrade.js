@@ -1,3 +1,4 @@
+import { readProvides, registerProvider } from './providers.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
@@ -617,6 +618,7 @@ function step3_smartMerge(ctx) {
       return { step: 3, name: 'smart_merge', status: 'failed', error: mergeResult.errors.join('; '), duration: Date.now() - startTime };
     }
 
+    readProvides(ctx.skillDir);
     ctx.nextManifest = mergeResult.nextManifest;
 
     return { step: 3, name: 'smart_merge', status: 'done', message: msg, duration: Date.now() - startTime };
@@ -673,7 +675,8 @@ function step5_generateManifest(ctx) {
 function step9_commitBaseline(ctx) {
   const startTime = Date.now();
   try {
-    saveMergeBaseline(ctx.skillDir, ctx.tempDir, ctx.nextManifest);
+    registerProvider(ctx.component, readProvides(ctx.skillDir),
+      () => saveMergeBaseline(ctx.skillDir, ctx.tempDir, ctx.nextManifest));
     return { step: 9, name: 'commit_baseline', status: 'done', message: 'authoritative source baseline committed', duration: Date.now() - startTime };
   } catch (err) {
     return { step: 9, name: 'commit_baseline', status: 'failed', error: `Baseline commit failed: ${err.message}`, duration: Date.now() - startTime };
@@ -998,6 +1001,12 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
       action: 'upgrade', component, success: false, failedStep: 0,
       error: markerCheck.error, steps: [], rollback: { performed: false, steps: [] },
     };
+  }
+
+  try {
+    readProvides(ctx.tempDir);
+  } catch (error) {
+    return { action: 'upgrade', component, success: false, failedStep: 0, error: error.message, steps: [] };
   }
 
   // Record current version

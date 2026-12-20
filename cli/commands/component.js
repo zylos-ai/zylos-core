@@ -1,3 +1,4 @@
+import { registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { resetUninstalledProfile } from '../lib/sandbox/profile-control.js';
@@ -1712,7 +1713,13 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
       if (!jsonOutput) console.log(`  ${success('Bin symlinks removed')}`);
     }
 
-    // 2.5. Remove Caddy routes
+    // 2.5. Remove Caddy routes and provider registrations
+    try {
+      registerProvider(target, null);
+    } catch (err) {
+      steps.push({ action: 'Provider registration removal failed', success: false, error: err.message });
+      if (!jsonOutput) console.log(warn(`Provider registration removal failed: ${err.message}`));
+    }
     let caddyResult;
     try {
       caddyResult = removeCaddyRoutes(target);
