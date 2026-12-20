@@ -47,7 +47,7 @@ test('stored preset names in mixed scopes confer no preset privileges', async t 
   key.scope = 'admin,conversations.write,groups.read';
   assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
   assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
-  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'admin' });
+  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'conversations.send' });
 });
 
 test('a custom key reaches only the routes its permissions name', async t => {
@@ -67,6 +67,8 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'schedules.read': ['GET', '/api/schedules/task-1/history'],
     'schedules.write': ['DELETE', '/api/schedules/task-1'],
     'conversations.read': ['GET', '/api/stream?chat=1'],
+    'conversations.send': ['POST', '/api/conversations/example/send'],
+    'conversations.mark_read': ['PUT', '/api/conversations/example/read'],
     'terminal.read': ['GET', '/api/observer/history/sessions'],
     'terminal.control': ['POST', '/api/observer/leases'],
     'fleet.read': ['GET', '/api/fleet'],
@@ -83,10 +85,6 @@ test('a custom key reaches only the routes its permissions name', async t => {
   // Even every permission at once opens nothing outside the table: key management, the remote switch, Fleet
   // registration, session hosts, deletion, the Fleet proxy and routes the table does not name.
   key.scope = API_KEY_PERMISSIONS.join(',');
-  for (const [method, route] of [['POST', '/api/conversations/example/send'],
-    ['PUT', '/api/conversations/example/read'], ['PATCH', '/api/conversations/example']]) {
-    assert.deepEqual(await send(method, route), { status: 403, required: 'admin' });
-  }
   for (const [method, path] of [['GET', '/api/keys'], ['PATCH', '/api/keys/reader'], ['PUT', '/api/settings/chat'],
     ['POST', '/api/fleet/agents'], ['GET', '/api/session-hosts'], ['GET', '/api/groups/g1/deletion-preview'],
     ['DELETE', '/api/groups/g1'], ['GET', '/api/conversations/drafts/d1/deletion'], ['GET', '/fleet/Remote/api/groups'],

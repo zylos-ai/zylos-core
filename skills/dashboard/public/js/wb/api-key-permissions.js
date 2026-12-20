@@ -24,6 +24,8 @@ export const DASHBOARD_PERMISSIONS = Object.freeze({
   'schedules.read': ownChannel,
   'schedules.write': high,
   'conversations.read': sensitive,
+  'conversations.send': false,
+  'conversations.mark_read': false,
   'terminal.read': sensitive,
   'terminal.control': false, // Permanently unavailable to components.
   'fleet.read': standard,

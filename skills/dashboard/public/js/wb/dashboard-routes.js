@@ -84,6 +84,8 @@ export const ROUTE_PERMISSIONS = [
   [['PUT', 'DELETE'], new RegExp(`^/api/schedules/${GROUP}$`), 'schedules.write'],
   // A draft's deletion preview (GET .../drafts/<id>/deletion) is a deletion route, not conversation data.
   [['GET'], /^\/api\/conversations(?!\/drafts\/[^/]+\/deletion$)(?:\/.*)?$/, 'conversations.read'],
+  [['POST'], /^\/api\/conversations\/[^/]+\/send$/, 'conversations.send'],
+  [['PUT'], /^\/api\/conversations\/[^/]+\/read$/, 'conversations.mark_read'],
   [['GET'], /^\/api\/stream$/, STREAM_CARRIERS, 'stream'],
   [['GET'], /^\/api\/observer\/(?:status|history\/.+)$/, 'terminal.read'],
   [['GET'], /^\/observer\/(?:frame|stream)$/, 'terminal.control'],
