@@ -7,6 +7,8 @@ const MAX_QUEUED_CHUNKS = 100;
 // A batch-emulated provider may take up to 120 s to transcribe the last segment.
 const FINISH_TIMEOUT_MS = 130_000;
 const FLUSH_TIMEOUT_MS = 500;
+// From requesting the ticket to the server's ready event (provider connection included).
+const READY_TIMEOUT_MS = 20_000;
 
 /** Error code from a speech JSON error body (`{error:"code"}` or `{error:{code}}`). */
 export function speechErrorCode(payload, fallback = 'generic') {
@@ -79,6 +81,7 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
     current.ws = ws;
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
+      if (session !== current) return;
       ws.send(JSON.stringify({ type: 'start', format: { encoding: 'pcm_s16le', rate: STT_RATE, channels: 1 }, interim: true, endpointing: 'auto' }));
     };
     ws.onmessage = event => {
@@ -87,6 +90,7 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'ready') {
         current.ready = true;
+        view.clearTimeout(current.readyTimer);
         for (const chunk of current.queue.splice(0)) ws.send(chunk);
         if (current.stopped) void sendEnd(current);
         else setState(current, 'listening');
@@ -108,13 +112,20 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
     };
   }
 
+  // Turns the microphone off: tracks stopped (the browser's recording indicator goes out) and the worklet silenced.
+  function stopTracks(current) {
+    for (const track of current.stream?.getTracks?.() ?? []) track.stop();
+    try { current.node?.disconnect(); } catch { /* already disconnected */ }
+    if (current.node) current.node.port.onmessage = null;
+  }
+
   function release(current) {
     current.closed = true;
     current.abort.abort();
     view.clearTimeout(current.finishTimer);
-    for (const track of current.stream?.getTracks?.() ?? []) track.stop();
-    try { current.node?.disconnect(); } catch { /* already disconnected */ }
-    if (current.node) current.node.port.onmessage = null;
+    view.clearTimeout(current.readyTimer);
+    current.flushed?.();
+    stopTracks(current);
     void current.context?.close?.().catch(() => {});
     if (current.ws && current.ws.readyState < 2) current.ws.close(1000);
   }
@@ -135,20 +146,28 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
     finish(current);
   }
 
+  // Takes what the worklet still holds (at most FLUSH_TIMEOUT_MS), then turns the microphone off. Runs once per
+  // session, on stop, whether or not the server is ready: audio before ready waits in the queue.
+  function stopCapture(current) {
+    current.captureStopped ??= (async () => {
+      if (current.node && !current.closed) {
+        current.flushing = true;
+        await new Promise(resolve => {
+          current.flushed = resolve;
+          view.setTimeout(resolve, FLUSH_TIMEOUT_MS);
+          current.node.port.postMessage('flush');
+        });
+        current.flushing = false;
+      }
+      stopTracks(current);
+    })();
+    return current.captureStopped;
+  }
+
   async function sendEnd(current) {
     if (current.ending || session !== current) return;
     current.ending = true;
-    // Send what the worklet still holds before closing the segment.
-    if (current.node) {
-      current.flushing = true;
-      await new Promise(resolve => {
-        current.flushed = resolve;
-        view.setTimeout(resolve, FLUSH_TIMEOUT_MS);
-        current.node.port.postMessage('flush');
-      });
-      current.flushing = false;
-    }
-    for (const track of current.stream?.getTracks?.() ?? []) track.stop();
+    await stopCapture(current);
     if (session !== current || current.ws?.readyState !== 1) return;
     current.ws.send(JSON.stringify({ type: 'commit' }));
     current.ws.send(JSON.stringify({ type: 'end' }));
@@ -165,24 +184,32 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
       if (view.isSecureContext === false) return fail(current, 'insecure_context');
       const media = view.navigator?.mediaDevices;
       if (!media?.getUserMedia || !view.AudioWorkletNode || !(view.AudioContext || view.webkitAudioContext)) return fail(current, 'microphone_unavailable');
-      const [stream, issued] = await Promise.allSettled([
-        media.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
-        ticket(current)
-      ]);
-      if (stream.status === 'fulfilled') {
-        current.stream = stream.value;
-        if (session !== current) return release(current);
+      // The microphone first: the permission prompt can take any time, and a ticket lives only 30 s, so the ticket is
+      // requested right before connecting. A stream that arrives after a cancel is turned off at once.
+      try {
+        current.stream = await media.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (error) {
+        return fail(current, microphoneError(error));
       }
-      if (session !== current) return;
-      if (stream.status === 'rejected') return fail(current, microphoneError(stream.reason));
-      if (issued.status === 'rejected') return fail(current, issued.reason?.speech || 'connection_lost');
+      if (session !== current) return release(current);
       try {
         await capture(current, current.stream);
       } catch {
+        if (session !== current) return release(current);
         return fail(current, 'microphone_unavailable');
       }
-      if (session !== current) return;
-      connect(current, issued.value);
+      if (session !== current) return release(current);
+      // Ticket, connection and the server's ready together get READY_TIMEOUT_MS.
+      current.readyTimer = view.setTimeout(() => { if (!current.ready) fail(current, 'provider_timeout'); }, READY_TIMEOUT_MS);
+      let issued;
+      try {
+        issued = await ticket(current);
+      } catch (error) {
+        if (session !== current) return release(current);
+        return fail(current, error?.speech || 'connection_lost');
+      }
+      if (session !== current) return release(current);
+      connect(current, issued);
     },
     // Stops the microphone, closes the segment and waits for the remaining finals.
     stop() {
@@ -190,11 +217,11 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
       if (!current || current.stopped) return;
       current.stopped = true;
       setState(current, 'finishing');
-      if (current.ready) void sendEnd(current);
       // Stopped before the connection opened: nothing was transcribed yet, so end quietly.
-      else if (!current.ws) finish(current);
-      // Connecting: the end goes out on ready; a server that never gets ready must not keep the input locked.
-      else current.finishTimer = view.setTimeout(() => fail(current, 'provider_timeout'), FINISH_TIMEOUT_MS);
+      if (!current.ws) return finish(current);
+      // The microphone goes off now, ready or not; the end goes out once the server is ready (bounded by its timeout).
+      void stopCapture(current);
+      if (current.ready) void sendEnd(current);
     },
     // Drops the session without touching the input (conversation switch, page teardown).
     cancel() {

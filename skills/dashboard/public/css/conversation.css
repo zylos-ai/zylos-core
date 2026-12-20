@@ -940,7 +940,8 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
 .conversation-page .conversation-compose-box>.conversation-mic[data-state=listening] { color:var(--wb-err); }
 .conversation-page .conversation-compose-box>.conversation-mic:is([data-state=starting],[data-state=finishing]) .wb-ico,
 .conversation-read-button[data-state=loading] .wb-ico { animation:conversation-activity-spin 1s linear infinite; }
-.conversation-page .conversation-dictating>.conversation-input { color:transparent; caret-color:transparent; }
+/* Transparent ink only while the mirror draws the text, so the draft never blanks out. */
+.conversation-page .conversation-dictating:has(>.conversation-dictation-mirror:not([hidden]))>.conversation-input { color:transparent; caret-color:transparent; }
 .conversation-dictation-mirror { position:absolute; margin:0; border-style:solid; border-color:transparent; background:transparent; color:var(--text); white-space:pre-wrap; overflow:hidden; pointer-events:none; }
 .conversation-dictation-mirror[hidden] { display:none; }
 .conversation-dictation-interim { color:var(--text-muted); }
@@ -953,6 +954,8 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
 .conversation-message:is(:hover,:focus-within) .conversation-read-button,
 .conversation-read-button:is(:focus-visible,[data-state=loading],[data-state=playing]) { opacity:1; }
 .conversation-read-button[data-state=playing] { color:var(--accent-hover); }
+.conversation-read-feedback { font-size:var(--fs-caption); color:var(--wb-err); }
+.conversation-read-feedback:empty { display:none; }
 @media (hover:hover) { .conversation-read-button:hover { background:var(--wb-hover); color:var(--text); } }
 .conversation-read-button:focus-visible { outline:2px solid var(--wb-accent-line); outline-offset:1px; }
 @media (prefers-reduced-motion:reduce) {

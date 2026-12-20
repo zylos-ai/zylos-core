@@ -4,7 +4,8 @@ import { speechErrorCode } from './speech-dictation.js';
 
 /**
  * Plays one message at a time. `onState(key, state)` receives loading / playing / idle for the message key;
- * `onError(code)` an error code. Starting another message stops the current one.
+ * `onError(code, key)` an error code for that message. Starting another message stops the current one, and a stopped
+ * session reports nothing more.
  */
 export function createReadAloud({ view = globalThis, fetch: fetcher = globalThis.fetch, endpoint = path => path,
   onState = () => {}, onError = () => {} } = {}) {
@@ -14,6 +15,10 @@ export function createReadAloud({ view = globalThis, fetch: fetcher = globalThis
     if (session !== current || current.state === state) return;
     current.state = state;
     onState(current.key, state);
+  };
+  // Only the session still playing may report; checked after every await.
+  const report = (current, code) => {
+    if (session === current && !current.abort.signal.aborted) onError(code, current.key);
   };
 
   function stop() {
@@ -58,29 +63,34 @@ export function createReadAloud({ view = globalThis, fetch: fetcher = globalThis
     if (!response.ok || !response.body) {
       let payload = null;
       try { payload = await response.json(); } catch { /* reported below */ }
-      onError(speechErrorCode(payload, `http_${response.status}`));
+      report(current, speechErrorCode(payload, `http_${response.status}`));
       return false;
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const parse = createSseParser();
     let format = null;
-    for (;;) {
-      const { value, done } = await reader.read();
-      const records = parse(done ? decoder.decode() : decoder.decode(value, { stream: true }));
-      for (const { event, data } of records) {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
         if (session !== current) return false;
-        if (event === 'start') format = data.format;
-        else if (event === 'audio' && format && typeof data.data === 'string') schedule(current, format, data.data);
-        else if (event === 'error') {
-          onError(data.code || 'generic');
+        const records = parse(done ? decoder.decode() : decoder.decode(value, { stream: true }));
+        for (const { event, data } of records) {
+          if (event === 'start') format = data.format;
+          else if (event === 'audio' && format && typeof data.data === 'string') schedule(current, format, data.data);
+          else if (event === 'error') {
+            report(current, data.code || 'generic');
+            return false;
+          } else if (event === 'done') return true;
+        }
+        if (done) {
+          report(current, 'connection_lost');
           return false;
-        } else if (event === 'done') return true;
+        }
       }
-      if (done) {
-        onError('connection_lost');
-        return false;
-      }
+    } finally {
+      // Releases the response stream on every exit (done, error, stop or a newer session).
+      void reader.cancel().catch(() => {});
     }
   }
 
@@ -90,7 +100,7 @@ export function createReadAloud({ view = globalThis, fetch: fetcher = globalThis
         if (!(await speak(current, part)) || session !== current) break;
       }
     } catch {
-      if (session === current && !current.abort.signal.aborted) onError('connection_lost');
+      report(current, 'connection_lost');
     }
     if (session !== current) return;
     // Let the queued audio finish, then report idle.
@@ -110,17 +120,34 @@ export function createReadAloud({ view = globalThis, fetch: fetcher = globalThis
       stop();
       const parts = splitForSynthesis(text);
       if (!parts.length) {
-        onError('nothing_to_read');
+        onError('nothing_to_read', key);
         return;
       }
       const Context = view.AudioContext || view.webkitAudioContext;
-      if (!Context) {
-        onError('generic');
+      let context;
+      try {
+        context = new Context();
+      } catch {
+        context = null;
+      }
+      if (!context) {
+        onError('generic', key);
         return;
       }
-      const current = session = { key, state: 'idle', context: new Context(), sources: new Set(), next: 0, abort: new AbortController() };
-      void current.context.resume?.();
+      const current = session = { key, state: 'idle', context, sources: new Set(), next: 0, abort: new AbortController() };
       setState(current, 'loading');
+      // resume() is called synchronously, inside the click's user gesture. Audio that cannot start would leave the
+      // button loading: report it and go idle.
+      let resumed;
+      try {
+        resumed = context.resume?.();
+      } catch (error) {
+        resumed = Promise.reject(error);
+      }
+      Promise.resolve(resumed).catch(() => {
+        report(current, 'generic');
+        if (session === current) stop();
+      });
       void run(current, parts);
     }
   };

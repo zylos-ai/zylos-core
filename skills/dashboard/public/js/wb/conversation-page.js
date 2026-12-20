@@ -538,7 +538,7 @@ export function mountConversationPage({
   // While dictating, the input holds committed + interim text in transparent ink (so it keeps its height) and a mirror
   // laid over it draws the committed text normally and the interim text lighter; the draft stores only committed text.
   let speech = { stt: null, tts: null }, speechLoad = 0, speechError = null, dictationKey = null;
-  let readAloudState = { key: null, state: 'idle' };
+  let readAloudState = { key: null, state: 'idle' }, readError = null, mirrorValue = null;
   const speechNotice = node('p', '', 'chat-notice conversation-speech-notice');
   speechNotice.setAttribute('role', 'status');
   speechNotice.hidden = true;
@@ -561,7 +561,8 @@ export function mountConversationPage({
       const record = messages.get(key);
       if (record?.readButton) renderReadButton(record);
     },
-    onError: code => showSpeechError(code) });
+    // Shown beside the message's own button: read-aloud also works where the composer (and its notice) is absent.
+    onError: (code, key) => showReadError(key, code) });
   mic.addEventListener('click', () => {
     if (destroyed) return;
     if (dictation.state !== 'idle') {
@@ -1027,6 +1028,7 @@ export function mountConversationPage({
     input.style.height = `${Math.min(180, height)}px`;
     input.style.overflowY = input.value && input.scrollHeight > input.clientHeight ? 'auto' : 'hidden';
     input.scrollTop = atBottom ? input.scrollHeight : oldTop;
+    placeMirror();
   }
   async function requestSend() {
     const selected = selectedKey;
@@ -1400,14 +1402,16 @@ export function mountConversationPage({
     copyFeedback.setAttribute('role', 'status');
     copyBubbleFeedback.setAttribute('role', 'status');
     // Read-aloud is for agent replies only; the page root shows it while a synthesis provider is available.
-    let readButton = null;
+    let readButton = null, readFeedback = null;
     if (row.direction === 'out') {
       readButton = node('button', undefined, 'conversation-read-button');
       readButton.type = 'button';
       readButton.dataset.action = 'readAloud';
+      readFeedback = node('span', '', 'conversation-read-feedback');
+      readFeedback.setAttribute('role', 'status');
     }
     // Before the quote control: the copy button overhangs the space after its zero-width slot.
-    meta.append(...(readButton ? [readButton] : []), quoteButton, copyAction, copyFeedback);
+    meta.append(...(readButton ? [readButton, readFeedback] : []), quoteButton, copyAction, copyFeedback);
     const questions = [];
     const content = renderConversationContent({
       document,
@@ -1490,6 +1494,7 @@ export function mountConversationPage({
       copyFeedback,
       copyBubbleFeedback,
       readButton,
+      readFeedback,
       time: timeNode,
       date,
       fold,
@@ -1499,8 +1504,7 @@ export function mountConversationPage({
     // Synchronous from the click: browsers let audio start only in response to a user gesture.
     readButton?.addEventListener('click', () => {
       if (destroyed || !speech.tts) return;
-      speechError = null;
-      renderSpeech(currentSnapshot);
+      showReadError(null);
       readAloud.toggle(String(record.row.id), speakableText(readableText(record.row, { t })));
     });
     patchMessage(record, row, s);
@@ -1514,6 +1518,8 @@ export function mountConversationPage({
     button.title = title;
     button.setAttribute('aria-label', title);
     button.dataset.state = value;
+    const failed = readError?.key === String(record.row.id) ? readError.code : null;
+    text(record.readFeedback, failed ? t(speechErrorKey(failed)) : '');
     const symbol = value === 'idle' ? 'volume' : value === 'loading' ? 'loader' : 'stop';
     if (button.dataset.icon !== symbol) {
       button.dataset.icon = symbol;
@@ -1536,7 +1542,10 @@ export function mountConversationPage({
     }
     composeBox.classList.toggle('conversation-dictating', !idle);
     input.readOnly = !idle || !!s?.pending;
+    // From the first moment of dictation the mirror shows the input's text (the existing draft), so nothing blanks
+    // out while the microphone and the connection start or a batch provider has not answered yet.
     if (idle) showMirror(null);
+    else if (!mirrorValue) showMirror({ committed: input.value, interim: '' });
     page.classList.toggle('conversation-speech-tts', !!speech.tts);
     speechNotice.hidden = !speechError;
     text(speechNotice, speechError ? t(speechErrorKey(speechError)) : '');
@@ -1545,6 +1554,16 @@ export function mountConversationPage({
     if (destroyed) return;
     speechError = code;
     if (currentSnapshot) renderSpeech(currentSnapshot);
+  }
+  /** One read-aloud error at a time, on the message it belongs to; `showReadError(null)` clears it. */
+  function showReadError(key, code) {
+    if (destroyed) return;
+    const previous = readError?.key;
+    readError = key ? { key: String(key), code } : null;
+    for (const id of new Set([previous, readError?.key])) {
+      const record = id ? messages.get(id) : null;
+      if (record?.readButton) renderReadButton(record);
+    }
   }
   /** Reads which speech capabilities the viewed instance offers; any failure leaves speech hidden. */
   async function loadSpeech() {
@@ -1575,12 +1594,17 @@ export function mountConversationPage({
     annotations.updatePreview(s);
     showMirror(done ? null : value);
   }
-  /** Lays the mirror exactly over the input, with the same box, type and scroll position. */
   function showMirror(value) {
+    mirrorValue = value;
     mirror.hidden = !value;
-    if (!value || !view) return;
+    if (!value) return;
     text(mirrorCommitted, value.committed);
     text(mirrorInterim, value.interim);
+    placeMirror();
+  }
+  /** Lays the mirror exactly over the input, with the same box, type and scroll position (again after every fit). */
+  function placeMirror() {
+    if (mirror.hidden || !view) return;
     const style = view.getComputedStyle(input);
     for (const name of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'textAlign',
       'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
@@ -2302,6 +2326,7 @@ export function mountConversationPage({
       selectedKey = key;
       readAloud.stop();
       speechError = null;
+      readError = null;
       cancelReadTimer();
       attemptedRead = 0;
       timelineRevision = null;
