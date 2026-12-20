@@ -195,8 +195,9 @@ total, and each row at most 2,000 characters with no line breaks. Rows are
 yourself. Cut anything beyond the limit and put the count in `omittedRows`. The
 block is read only and has no actions: to ask the user to approve a change,
 send a separate `confirmation` that names the version and summarizes the
-change. Run `components.js describe metric@1|diff@1` for the fields and
-`components.js example metric@1|diff@1` for complete messages.
+change. Run `components.js describe metric@1` or `components.js describe diff@1`
+for the fields, and `components.js example metric@1` or
+`components.js example diff@1` for a complete message.
 
 #### Arranging blocks with `metadata.view`
 

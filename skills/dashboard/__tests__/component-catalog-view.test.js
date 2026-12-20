@@ -46,6 +46,13 @@ test('every advertised component has a shipped renderer beyond fallback text', (
       }
       continue;
     }
+    if (item.type === 'metric') {
+      // The current and the earlier value both carry the unit.
+      assert.equal(root.querySelector('.chat-metric-value').textContent, String(block.data.value), item.key);
+      assert.equal(root.querySelector('.chat-metric-unit').textContent, block.data.unit, item.key);
+      assert.equal(root.querySelector('.chat-metric-previous-value').textContent, `${block.data.previous.value} ${block.data.unit}`, item.key);
+      continue;
+    }
     if (item.type === 'diff') {
       // Rows are literal text: markup in a row never becomes an element.
       const rows = block.data.hunks.flatMap(hunk => hunk.rows);

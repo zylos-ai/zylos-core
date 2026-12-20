@@ -14,11 +14,17 @@ const diagramIcons = new Map([
   ['network', 'wifi'], ['terminal', 'term'], ['component', 'hex'], ['settings', 'gear'], ['message', 'msg'],
 ]);
 const deltaArrows = { up: '\u2191', down: '\u2193', flat: '\u2192' };
-// A diff's side-by-side or inline choice lasts while the page is loaded.
+// A diff's side-by-side or inline choice lasts while the page is loaded. It is
+// keyed by the same scope as chart series state: row IDs are local to one
+// instance's database, so a key without the instance would cross instances.
 const diffLayouts = new Map();
+const diffLayoutKey = (scope, blockId) => {
+  const parts = [scope?.authRoot, scope?.instance, scope?.conversationId, scope?.messageId, blockId];
+  return parts.every(part => (typeof part === 'string' && part) || Number.isSafeInteger(part)) ? JSON.stringify(parts.map(String)) : null;
+};
 
 /** Render the validated shared protocol as inert DOM; the host owns answers. */
-export function renderChatContent({ document, row, t = key => key, renderQuestion, supportsBlock, renderChart, renderAttachment, external = false, layout, showTechnicalDetails = true } = {}) {
+export function renderChatContent({ document, row, t = key => key, renderQuestion, supportsBlock, renderChart, renderAttachment, external = false, layout, showTechnicalDetails = true, stateScope = null } = {}) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const root = node('div', undefined, 'chat-message-content');
   const reference = () => {
@@ -181,11 +187,16 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
   // Good or bad is never inferred from direction or sign: only the sender's
   // assessment colors a value, and the arrow and number stay neutral.
   function metric(data) {
+    // One rule for the current and the earlier value: a formatted duration is
+    // self-contained, any other value is followed by the unit.
+    const amount = number => ({ text: number === null ? '\u2014' : value(number, undefined, data.format),
+      unit: number === null || (typeof number === 'number' && data.format?.style === 'duration') ? null : data.unit ?? null });
     const figure = node('figure', undefined, 'chat-metric');
     figure.append(node('figcaption', data.label, 'chat-metric-label'));
     const current = node('p', undefined, 'chat-metric-current');
-    current.append(node('span', data.value === null ? '\u2014' : value(data.value, undefined, data.format), 'chat-metric-value'));
-    if (data.unit && data.value !== null) current.append(node('span', data.unit, 'chat-metric-unit'));
+    const now = amount(data.value);
+    current.append(node('span', now.text, 'chat-metric-value'));
+    if (now.unit) current.append(node('span', now.unit, 'chat-metric-unit'));
     if (data.assessment) {
       const badge = node('span', data.assessment.label ?? t('chat.metric.assessment.' + data.assessment.status), 'chat-metric-assessment');
       badge.dataset.status = data.assessment.status;
@@ -195,8 +206,9 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
     const compare = node('p', undefined, 'chat-metric-compare');
     if (data.previous) {
       const previous = node('span', undefined, 'chat-metric-previous');
+      const before = amount(data.previous.value);
       previous.append(node('span', data.previous.label ?? t('chat.metric.previous'), 'chat-metric-previous-label'),
-        node('span', data.previous.value === null ? '\u2014' : value(data.previous.value, data.unit, data.format), 'chat-metric-previous-value'));
+        node('span', before.unit ? `${before.text} ${before.unit}` : before.text, 'chat-metric-previous-value'));
       if (data.previous.asOf) previous.append(node('span', data.previous.asOf, 'chat-metric-asof'));
       compare.append(previous);
     }
@@ -220,9 +232,9 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
   // Rows are shown exactly as sent: text nodes only, wrapped, never truncated
   // or re-aligned. A wide block offers side-by-side; narrow ones are inline.
   function diff(block) {
-    const data = block.data, key = `${row.id}:${block.id}`;
+    const data = block.data, key = diffLayoutKey(stateScope, block.id);
     const figure = node('figure', undefined, 'chat-diff');
-    figure.dataset.layout = diffLayouts.get(key) ?? 'split';
+    figure.dataset.layout = (key && diffLayouts.get(key)) ?? 'split';
     const header = node('div', undefined, 'chat-diff-header');
     const heading = node('div', undefined, 'chat-diff-heading');
     if (data.title) heading.append(node('p', data.title, 'chat-block-title'));
@@ -249,7 +261,8 @@ export function renderChatContent({ document, row, t = key => key, renderQuestio
       button.type = 'button'; button.dataset.layout = layout;
       button.setAttribute('aria-pressed', String(figure.dataset.layout === layout));
       button.addEventListener('click', () => {
-        figure.dataset.layout = layout; diffLayouts.set(key, layout);
+        figure.dataset.layout = layout;
+        if (key) diffLayouts.set(key, layout);
         for (const other of toggle.children) other.setAttribute('aria-pressed', String(other.dataset.layout === layout));
       });
       toggle.append(button);

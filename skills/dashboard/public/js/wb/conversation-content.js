@@ -62,6 +62,7 @@ export function renderConversationContent({
     supportsBlock,
     external: attachmentContext.external === true,
     showTechnicalDetails,
+    stateScope: chartScope,
     layout: (root, view, blockNodes) => {
       applyChatView(document, root, view, blockNodes);
       root.classList.add('conversation-composed-content');
