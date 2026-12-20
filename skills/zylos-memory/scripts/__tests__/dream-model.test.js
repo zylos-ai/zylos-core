@@ -62,7 +62,7 @@ process.stdin.on('end', () => {
       agy: () => [after('--model')] }[config.runtime]();
   }
   const save = (config, id, kind, value) => evaluateConfigUpdate(config, dreamSettingUpdate(runtimes[id], kind, value)).config;
-  const defaults = { claude: ['claude-sonnet-5-5', 'medium'], codex: ['gpt-6.1-terra', 'model_reasoning_effort="medium"'], agy: ['Gemini 4 Hydrogen (Medium)'] };
+  const defaults = { claude: ['claude-sonnet-5-5', 'medium'], codex: ['gpt-6.1-terra', 'model_reasoning_effort="medium"'], agy: ['gemini-4-hydrogen-medium'] };
   for (const id of Object.keys(runtimes)) assert.deepEqual(await launch({ runtime: id }), defaults[id]);
 
   let config = save({ runtime: 'claude' }, 'claude', 'model', ' claude-opus-5-5 ');
