@@ -93,7 +93,7 @@ export function createDocument() {
 export function allNodes(root) { return [root, ...root.children.flatMap(allNodes)]; }
 export function storage(seed = {}) {
   const values = new Map(Object.entries(seed));
-  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), values };
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key), values };
 }
 export function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 export const tick = () => new Promise(resolve => setImmediate(resolve));

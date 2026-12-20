@@ -425,6 +425,10 @@ The grant dialog for own-channel control notices describes the allowed recipient
 
 Public web route validation and alignment messages appear beside the route list. The drawer uses the existing saved and pending restart states when a public web grant changes.
 
+Putting a Host component in the sandbox opens a switch dialog. It lists the default grants, then each permission the switch would add as a checkbox, all checked, followed by a note that the sandbox uses its own home directory and the component may need to sign in again. Each sensitive Dashboard API row carries the 「敏感」 tag. Its acknowledgment checkbox appears while the row is checked, and Confirm stays disabled until every shown acknowledgment is checked. Confirming hands the switch to the agent: the dialog shows the same hand-over result as component upgrade and uninstall, disables the checkboxes, and changes Cancel to Close. When the component cannot be switched, the drawer disables 「放入沙箱」 and shows the reason in plain words below the actions.
+
+While a handed-over switch is pending, the drawer shows a status notice, the assign button reads 「切换中…」 and is disabled, and Save is disabled with a hint. The drawer refreshes the component every few seconds and clears these states once the component is in the sandbox. The browser remembers the pending switch per machine and component, so a reload restores it. After 15 minutes the drawer stops checking and points the owner to the Origin conversation.
+
 ### API keys in Settings
 
 Component attribution appears below the key name and wraps within the name
