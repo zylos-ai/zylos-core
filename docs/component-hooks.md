@@ -80,16 +80,16 @@ order. Codex attaches hook output in configuration order, with generated shard
 commands kept in chain order. On both runtimes the last content hook computes
 all results sequentially, starting with identity, references, c4-conversations
 and onboarding. It publishes the batch to registered consumers and continues
-to serve late registrations while waiting for c4-conversations. References
-waits for identity. The middle hooks wait for references and can finish in
-any order. C4-conversations waits for all middle hooks, and onboarding waits
-for c4-conversations. Each hook checks whether all its predecessors have
+to serve late registrations while waiting for its predecessors. Each hook
+waits for every shard in the earlier groups to exit. The groups are identity,
+references, the middle shards, c4-conversations and onboarding. Middle
+shards can finish in any order. Each hook checks whether all its predecessors have
 exited. A hook waits for registered predecessors until they exit or its own
 backstop expires. If its backstop expires, the hook exits without writing
 its section. The gate deadline releases only predecessors that have yet to
 register.
 
-With `N` content shards `B` shards and `F` fixed boundaries before a given hook, the clock uses these
+With `N` content shards, and `B` shards and `F` fixed boundaries before a given hook, the clock uses these
 deadlines from each hook's own start:
 
 | Deadline | Formula |

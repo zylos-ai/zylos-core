@@ -106,12 +106,14 @@ describe('shard-registry chain', () => {
       const { chain, warnings } = buildChain({ zylosDir });
       assert.deepEqual(warnings, []);
       const middle = ['custom', ...componentNames, 'component-hooks'];
-      assert.deepEqual(chain.map(({ name, predecessors, before, fixed, fixedBoundaries }) => [name, predecessors, before, fixed, fixedBoundaries]), [
-        ['identity', [], 0, true, 0],
-        ['references', ['identity'], 1, true, 1],
-        ...middle.map(name => [name, ['references'], 2, false, 2]),
-        ['c4-conversations', middle, 2 + middle.length, true, 3],
-        ['onboarding', ['c4-conversations'], 3 + middle.length, true, 4],
+      const leading = ['identity', 'references'];
+      const beforeConversations = [...leading, ...middle];
+      assert.deepEqual(chain.map(({ name, predecessors, fixed, fixedBoundaries }) => [name, predecessors, fixed, fixedBoundaries]), [
+        ['identity', [], true, 0],
+        ['references', ['identity'], true, 1],
+        ...middle.map(name => [name, leading, false, 2]),
+        ['c4-conversations', beforeConversations, true, 3],
+        ['onboarding', [...beforeConversations, 'c4-conversations'], true, 4],
       ]);
     }
   });

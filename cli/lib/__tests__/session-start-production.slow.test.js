@@ -368,6 +368,18 @@ describe('SessionStart output ordering', () => {
     assert.deepEqual(injected.slice(0, -2).sort(), chain.slice(2, -2).map(({ name }) => name).sort());
   });
 
+  it('keeps the middle shards behind identity when references reaches its backstop first', { timeout: 29_000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { results, closeOrder } = await run({
+      source: 'compact', lateShard: 'identity', lateMs: 3000, slowWrite: 'identity', slowWriteMs: 17_000,
+    });
+    assert.equal(results.references.stdout, '');
+    assert.match(results.references.stderr, /shard=references gate=backstop:identity/);
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.ok(closeOrder.indexOf('references') < closeOrder.indexOf('identity'));
+    assertContentOrder(chain, closeOrder, { missing: 'references' });
+  });
+
   it('releases at G and logs a predecessor that never registers', { timeout: 27_000 }, async t => {
     const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const { results, closeOrder } = await run({ source: 'compact', skipped: ['identity'] });
@@ -440,7 +452,7 @@ describe('SessionStart batch production', () => {
     assertContentOrder(chain, closeOrder);
   });
 
-  it('keeps all earlier content and exits in order when the a middle shard runs out of compute time', { timeout: 15_000 }, async t => {
+  it('keeps all earlier content and exits in order when a middle shard runs out of compute time', { timeout: 15_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
     const linkMs = 100;
     const { computeMs } = contentShardDeadlinesMs(chain.length, chain.length - 1, { linkMs });

@@ -264,12 +264,14 @@ export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
         (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload, options),
     },
   ];
+  const leading = [identity.name, references.name];
+  const beforeConversations = [...leading, ...middle.map(shard => shard.name)];
   const chain = [
-    { ...identity, predecessors: [], before: 0, fixedBoundaries: 0, fixed: true },
-    { ...references, predecessors: [identity.name], before: 1, fixedBoundaries: 1, fixed: true },
-    ...middle.map(shard => ({ ...shard, predecessors: [references.name], before: 2, fixedBoundaries: 2, fixed: false })),
-    { ...conversations, predecessors: middle.map(shard => shard.name), before: middle.length + 2, fixedBoundaries: STARTUP_FIXED_BOUNDARIES - 1, fixed: true },
-    { ...onboarding, predecessors: [conversations.name], before: middle.length + 3, fixedBoundaries: STARTUP_FIXED_BOUNDARIES, fixed: true },
+    { ...identity, predecessors: [], fixedBoundaries: 0, fixed: true },
+    { ...references, predecessors: [identity.name], fixedBoundaries: 1, fixed: true },
+    ...middle.map(shard => ({ ...shard, predecessors: leading, fixedBoundaries: 2, fixed: false })),
+    { ...conversations, predecessors: beforeConversations, fixedBoundaries: STARTUP_FIXED_BOUNDARIES - 1, fixed: true },
+    { ...onboarding, predecessors: [...beforeConversations, conversations.name], fixedBoundaries: STARTUP_FIXED_BOUNDARIES, fixed: true },
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };
 }

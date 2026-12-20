@@ -81,16 +81,17 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
     const slots = coreSessionStartHooks(zylosDir).slice(0, -2).map(({ command }) => {
       const [, encoded, name] = command.match(/ --slot ([^ ]+) --shard ([^ ]+)$/);
       const { index, total, before, predecessors, fixedBoundaries } = JSON.parse(Buffer.from(encoded, 'base64url'));
-      return [name, index, total, before, fixedBoundaries, predecessors];
+      assert.equal(before, undefined);
+      return [name, index, total, fixedBoundaries, predecessors];
     });
     assert.deepEqual(slots, [
-      ['identity', 0, 7, 0, 0, []],
-      ['references', 1, 7, 1, 1, ['identity']],
-      ['custom', 2, 7, 2, 2, ['references']],
-      ['demo-00', 3, 7, 2, 2, ['references']],
-      ['component-hooks', 4, 7, 2, 2, ['references']],
-      ['c4-conversations', 5, 7, 5, 3, ['custom', 'demo-00', 'component-hooks']],
-      ['onboarding', 6, 7, 6, 4, ['c4-conversations']],
+      ['identity', 0, 7, 0, []],
+      ['references', 1, 7, 1, ['identity']],
+      ['custom', 2, 7, 2, ['identity', 'references']],
+      ['demo-00', 3, 7, 2, ['identity', 'references']],
+      ['component-hooks', 4, 7, 2, ['identity', 'references']],
+      ['c4-conversations', 5, 7, 3, ['identity', 'references', 'custom', 'demo-00', 'component-hooks']],
+      ['onboarding', 6, 7, 4, ['identity', 'references', 'custom', 'demo-00', 'component-hooks', 'c4-conversations']],
     ]);
   });
 

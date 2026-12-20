@@ -11,10 +11,10 @@ export function sessionStartHookCommands(base, zylosDir) {
   });
   const names = chain.map(({ name }) => name);
   return [
-    ...chain.map(({ name, chainIndex, budget, predecessors, before, fixedBoundaries }) => command(name, {
-      index: chainIndex, total, predecessors, before, fixedBoundaries, budget,
+    ...chain.map(({ name, chainIndex, budget, predecessors, fixedBoundaries }) => command(name, {
+      index: chainIndex, total, predecessors, fixedBoundaries, budget,
       ...(chainIndex === total - 1 ? { produce: names } : {}),
-    }, { kind: 'content', before, fixedBoundaries, chainLength: total })),
+    }, { kind: 'content', before: predecessors.length, fixedBoundaries, chainLength: total })),
     command(SIDE_EFFECT_NAMES.foreground, { total, predecessor: null }, { kind: 'side-effect' }),
     command(SIDE_EFFECT_NAMES.startPrompt, { total, predecessor: chain.at(-1)?.name ?? null }, {
       kind: 'side-effect', startPrompt: true, chainLength: total,

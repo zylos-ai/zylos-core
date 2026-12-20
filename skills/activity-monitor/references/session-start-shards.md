@@ -162,10 +162,10 @@ shard change or synchronization succeeded.
 
 Onboarding computes the four fixed-position shards first, then the middle
 shards, and publishes all results together. A consumer whose result misses
-the common deadline emits `UNAVAILABLE`. References waits for identity. All
-middle shards wait for references and can finish in any order under Claude.
-C4-conversations waits for the whole middle group, and onboarding waits for
-c4-conversations.
+the common deadline emits `UNAVAILABLE`. Each hook waits for every shard in
+the earlier groups to exit. The groups are identity, references, the middle
+shards, c4-conversations and onboarding. Middle shards can finish in any order
+under Claude.
 
 A hook waits for its predecessors to exit, including after they have written
 their output. The gate deadline releases predecessors that have yet to
@@ -173,7 +173,8 @@ register and lists them in the hook timing log. A hook still waiting on a
 registered predecessor at its own backstop exits without writing its
 section and lists the predecessor on stderr. If the same session ID and trigger source
 recur within the 10-second freshness window, a retained record for an exited
-predecessor can release its successor early.
+predecessor can release its successor early, and the two shards can appear
+out of order.
 
 The startup prompt waits for the last shard's completion flag, then runs
 the READY publication step. Adding shards increases the computed deadlines,

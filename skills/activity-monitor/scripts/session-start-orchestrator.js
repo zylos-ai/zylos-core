@@ -628,15 +628,13 @@ function parseSlotArg(argv, name) {
     }
     return slot;
   }
-  const { predecessors, before, fixedBoundaries } = slot;
+  const { predecessors, fixedBoundaries } = slot;
   const budget = normalizeShardBudget(slot.budget);
   if (!isName(name) || !Number.isSafeInteger(slot.index) ||
       slot.index < 0 || slot.index >= slot.total || !budget ||
-      !Number.isSafeInteger(before) || before < 0 || before > slot.index ||
       !Number.isSafeInteger(fixedBoundaries) || fixedBoundaries < 0 ||
-      fixedBoundaries > Math.min(before, STARTUP_FIXED_BOUNDARIES) ||
-      !Array.isArray(predecessors) || predecessors.length > before ||
-      (before > 0 && predecessors.length === 0) ||
+      !Array.isArray(predecessors) || predecessors.length > slot.index ||
+      fixedBoundaries > Math.min(predecessors.length, STARTUP_FIXED_BOUNDARIES) ||
       new Set(predecessors).size !== predecessors.length ||
       predecessors.some(entry => entry === name || !isName(entry)) ||
       (slot.produce != null && (!Array.isArray(slot.produce) || slot.index !== slot.total - 1 ||
@@ -644,7 +642,7 @@ function parseSlotArg(argv, name) {
         new Set(slot.produce).size !== slot.total || slot.produce.some(entry => !isName(entry))))) {
     throw new Error('Invalid generated SessionStart slot');
   }
-  return { ...slot, predecessors, before, budget };
+  return { ...slot, budget };
 }
 
 async function resolveEmitters(zylosDir) {
@@ -747,7 +745,8 @@ async function runGeneratedShard(name, slot, payload, {
     return;
   }
 
-  const { index, total, budget, predecessors, before, fixedBoundaries } = slot;
+  const { index, total, budget, predecessors, fixedBoundaries } = slot;
+  const before = predecessors.length;
   backstop?.extendTo(contentShardBackstopMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries }));
   const hookStartedAt = backstop?.startedAt ?? startMs;
   const deadlines = contentShardDeadlinesMs(total, before, { linkMs, emitBudgetMs, fixedBoundaries });
