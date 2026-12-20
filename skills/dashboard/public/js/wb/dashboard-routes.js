@@ -1,6 +1,8 @@
 import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
 
 export function componentBodyLimit(permission) {
+  if (permission === 'stt.use') return 20 * 1024 * 1024;
+  if (permission === 'tts.use') return 64 * 1024;
   if (permission === 'instance.settings.request') return SETTINGS_REQUEST_BODY_LIMIT;
   if (permission === 'memory.write') return 2 * 1024 * 1024 + 65536;
   if (permission === 'schedules.write') return 65536;

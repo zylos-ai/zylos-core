@@ -139,17 +139,20 @@ async function transcribe(req, res, url, entries, root) {
     if (url.searchParams.has('provider_options')) options = JSON.parse(url.searchParams.get('provider_options'));
     validateOptions(options);
   } catch { throw new SpeechError('invalid_request', 'Invalid provider_options'); }
-  let format = String(req.headers['content-type'] || '').toLowerCase().replace(/;\s+/g, ';');
+  const [mime, ...parameters] = String(req.headers['content-type'] || '').toLowerCase().split(';').map(value => value.trim());
+  let format = mime;
   let body = await readAudio(req, readUploadLimit(root));
   const entry = choose(entries, 'stt', res);
   const info = (await providerInfo(entry)).stt;
-  if (format === PCM) {
+  if (format === 'audio/pcm') {
+    const rates = parameters.filter(value => /^rate\s*=/.test(value));
+    if (rates.length !== 1 || !/^rate\s*=\s*16000$/.test(rates[0])) throw new SpeechError('unsupported_format');
     if (body.length / 32000 > info.max_seconds) throw new SpeechError('input_too_long');
     body = pcmToWav(body);
     format = 'audio/wav';
   }
   if (!info.input_formats.includes(format)) throw new SpeechError('unsupported_format');
-  const localWarnings = unsupported(info, fields);
+  const localWarnings = unsupported(info, { ...fields, timestamps: fields.timestamps === 'true' ? true : undefined });
   for (const warning of localWarnings) delete fields[warning.field];
   const query = new URLSearchParams(fields);
   const providerOptions = selectedOptions(options, entry.component);
