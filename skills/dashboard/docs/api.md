@@ -892,6 +892,10 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `dashboard.api` | Any other method or path (group messages, unlisted writes, `/api/sandbox/*`, `/api/keys/*`, `/api/auth/token`) | None: 400 `grant_unsupported`. |
 | Other host RPC denials | Any | Fixed boundary. The grant endpoint returns 403 `not_grantable`. |
 
+Dependency staging records an unapproved network request as `action: "network.connect"`
+and `reasonCode: "STAGING_NOT_ALLOWED"`, with `grantable: false`. The grant
+endpoint returns 403 `not_grantable` for that record.
+
 **Gateway permission refusals.** When a registered Dashboard request lacks a grant, the component receives HTTP 403 with `code: "SANDBOX_PERMISSION_DENIED"`. The grantable denial list entry uses `reasonCode: "API_NOT_ALLOWED"`. For example, a profile with only `groups.read` sees this response and denial entry on `GET /api/groups/counts`.
 
 The optional profile field `control.hostedTargets` is a list of up to 200 distinct full C4 group names excluding `origin`. Omitted and empty lists are equivalent. Saving an empty list omits the field from the profile. A saved grant stops applying while its source is deleted or unhosted. For example, `"control":{"allowActions":[],"hostedTargets":["openmax:dm-example"]}` permits that source to send ordinary notices to its current host.

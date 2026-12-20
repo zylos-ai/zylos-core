@@ -4,6 +4,9 @@ import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, res
 import { sandboxProxyWarning } from '../lib/sandbox/upstream-proxy.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, readNetworkErrors, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
+import { readComponentProfile } from '../lib/sandbox/profile.js';
+import { resolveControlTarget } from '../lib/sandbox/c4-group-scope.js';
+import { lookupDeniedGrant, withGrant } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadComponents } from '../lib/components.js';
@@ -11,7 +14,7 @@ import { readComponentHook } from '../lib/component-hook-declarations.js';
 import { approveComponentHook, componentHookApprovalRequired, describeComponentHook } from '../lib/component-hook-approvals.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
-const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | network-errors | reload [component] | gateway restart\n' +
+const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | grant <id> | network-errors | reload [component] | gateway restart\n' +
   '       zylos sandbox auto-upgrade <name> on|off | upgrade <name> | upgrade-status <name>\n' +
   '       zylos sandbox upgrade-approve <name> <opId> [--decline <id>]...\n' +
   '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [all|session-group ...]]';
@@ -44,6 +47,35 @@ function manageHook(root, [action, name, event, digest, ...groups]) {
   return approval;
 }
 
+async function grantDeniedRequest(root, id) {
+  const registry = loadComponents(path.join(root, '.zylos/components.json'));
+  const { entries } = await readDenied(root);
+  const { error, message, entry, name, grant } = lookupDeniedGrant(entries, id, registry);
+  if (error) throw new Error(`${error}: ${message}`);
+  if (grant.field === 'autoUpgrade') {
+    throw new Error(`grant_unsupported: To enable automatic upgrades, use zylos sandbox auto-upgrade ${name} on.`);
+  }
+  if (grant.field === 'control.hostedTargets') {
+    const target = await resolveControlTarget(name, entry.target);
+    if (target?.hostedSource !== entry.target) throw new Error('hosted_target_unavailable: The group is no longer hosted.');
+  }
+  const requireProfile = () => {
+    try { readComponentProfile(root, name); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw new Error('no_profile: This component has no sandbox profile.');
+      throw error;
+    }
+  };
+  requireProfile();
+  const result = await updateSandboxProfile(root, name, profile => {
+    requireProfile();
+    const next = withGrant(profile, grant);
+    const field = grant.field.split('.')[0];
+    return { [field]: next[field] };
+  });
+  return { ...result, granted: { id, ...grant, sensitive: grant.sensitive === true } };
+}
+
 export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway } = {}) {
   const [action, name, value] = args;
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(action))) {
@@ -55,6 +87,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
     if (action === 'hooks') result = manageHook(root, args.slice(1));
     else if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
+    else if (args.length === 2 && action === 'grant') result = await grantDeniedRequest(root, name);
     else if (args.length === 1 && action === 'network-errors') result = await readNetworkErrors(root);
     else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {

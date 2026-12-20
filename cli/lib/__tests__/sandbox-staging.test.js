@@ -16,7 +16,7 @@ function fixture(t) {
   return root;
 }
 
-function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false, json = true, npm = !host } = {}) {
+function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false, json = true, npm = !host, blockedDomain } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
@@ -29,7 +29,9 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false,
   const at = relative => new URL(relative, import.meta.url).href;
   const script = `
     import { mock } from 'node:test';
-    import { appendFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+    import { EventEmitter } from 'node:events';
+    import path from 'node:path';
     const idle = () => {};
     mock.module(${JSON.stringify(at('../sandbox/probe.js'))}, { namedExports: {
       ...await import(${JSON.stringify(at('../sandbox/probe.js'))}),
@@ -45,7 +47,30 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false,
     } });
     const staging = await import(${JSON.stringify(at('../sandbox/staging.js'))});
     mock.module(${JSON.stringify(at('../sandbox/staging.js'))}, { namedExports: {
-      ...staging, installStagedDependencies: () => writeFileSync(${JSON.stringify(path.join(root, 'install-called'))}, ''),
+      ...staging, installStagedDependencies: options => {
+        writeFileSync(${JSON.stringify(path.join(root, 'install-called'))}, JSON.stringify(options.domains));
+        const blockedDomain = ${JSON.stringify(blockedDomain)};
+        if (!blockedDomain) return;
+        return staging.installStagedDependencies(options, {
+          run() {
+            const child = new EventEmitter();
+            process.nextTick(() => {
+              const sandboxDir = path.join(options.root, 'sandbox');
+              mkdirSync(sandboxDir, { recursive: true, mode: 0o700 });
+              const row = { source: 'component:' + options.name, reasonCode: 'STAGING_NOT_ALLOWED',
+                action: 'network.connect', grantable: false, target: blockedDomain, lastSeen: new Date().toISOString() };
+              writeFileSync(path.join(sandboxDir, 'denied.json'), JSON.stringify({ schemaVersion: 1, entries: [
+                row, row,
+                { ...row, target: 'stale.example.org', lastSeen: new Date(0).toISOString() },
+                { ...row, target: 'other-component.example.org', source: 'component:other' },
+                { ...row, target: 'unrelated.example.org', reasonCode: 'NON_PUBLIC_ADDRESS' },
+              ] }));
+              child.emit('close', 1, null);
+            });
+            return child;
+          },
+        });
+      },
     } });
     mock.module(${JSON.stringify(at('../sandbox/gateway-lifecycle.js'))}, { namedExports: {
       ...await import(${JSON.stringify(at('../sandbox/gateway-lifecycle.js'))}),
@@ -75,9 +100,29 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, { host = false,
   return {
     run, zylos, home,
     installedDependencies: () => fs.existsSync(path.join(root, 'install-called')),
+    stagedDomains: () => JSON.parse(fs.readFileSync(path.join(root, 'install-called'), 'utf8')),
     acquisitions: () => fs.readFileSync(path.join(root, 'acquisitions'), 'utf8').trim().split('\n').length,
   };
 }
+
+test('sandbox add stages only approved domains and reports new dependency denials on failure', t => {
+  const blockedDomain = 'declined.example.org';
+  const { run, zylos, stagedDomains } = runComponentAdd(t,
+    'sandbox:\n  confinement: sandbox\n  domains: [approved.example.org, declined.example.org]\n',
+    undefined, { blockedDomain });
+  const decline = ['--decline', 'domain:' + blockedDomain];
+  const preview = output(run('--check', ...decline));
+  const failure = output(run('--approve', preview.approvalDigest, ...decline), 1);
+  assert.deepEqual(stagedDomains(), ['approved.example.org']);
+  assert.equal(failure.error, 'npm_install_failed');
+  assert.deepEqual(failure.blockedDomains, [blockedDomain]);
+  assert.ok(failure.message.includes(blockedDomain));
+  assert.doesNotMatch(failure.message, /stale|unrelated|other-component/);
+  assert.ok(failure.reply.includes(blockedDomain));
+  assert.equal(fs.existsSync(path.join(zylos, installedSkill)), false);
+  assert.equal(fs.existsSync(path.join(zylos, profilePath)), false);
+  assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+});
 
 test('sandbox add persists HOME for an approved manifest with sandbox support', t => {
   const { run, zylos, home, installedDependencies } = runComponentAdd(t, 'sandbox:\n  confinement: sandbox\n');
@@ -363,9 +408,11 @@ test('staging runs npm ci for a lockfile and rejects source changes while ignori
     },
   });
   const update = skill => fs.writeFileSync(path.join(staged.directory, 'SKILL.md'), skill);
-  await installStagedDependencies({ root, name: 'test', ...staged }, {
+  const domains = ['api.example.org', '*.cdn.example.org'];
+  await installStagedDependencies({ root, name: 'test', ...staged, domains }, {
     run(options) {
       assert.equal(options.staging, 'test-install');
+      assert.deepEqual(options.stagingDomains, domains);
       assert.equal(options.command, '/zylos/runtime/bin/npm');
       assert.equal(options.args[0], 'ci');
       const child = new EventEmitter();

@@ -642,7 +642,7 @@ async function addStagedComponent(resolved, {
     releaseGateway = await acquireSandboxGatewayUse(ZYLOS_DIR);
     await ensureSandboxGateway(ZYLOS_DIR);
     await installStagedDependencies({
-      root: ZYLOS_DIR, name, staging: staged.staging,
+      root: ZYLOS_DIR, name, staging: staged.staging, domains: targetProfile.network.allowDomains,
     }, { stdio: jsonOutput ? ['ignore', 'ignore', 'ignore'] : 'inherit' });
     withComponentAdmission(ZYLOS_DIR, name, () => {
       assertNotInstalled();
@@ -701,7 +701,8 @@ async function addStagedComponent(resolved, {
       }
     }
   }
-  if (failure) fileFlagError(failure.code || (sandbox ? 'sandbox_install_failed' : 'host_install_failed'), failure.message, failure.details);
+  if (failure) fileFlagError(failure.code || (sandbox ? 'sandbox_install_failed' : 'host_install_failed'), failure.message,
+    failure.blockedDomains ? { ...failure.details, blockedDomains: failure.blockedDomains } : failure.details);
 }
 
 // Match uninstall's admission handling on hosts without Linux flock.

@@ -23,8 +23,10 @@ export function stagingRegistry(root) {
   return registry;
 }
 
-export function stagingProfileHash(root, staging, registry = stagingRegistry(root)) {
-  return hashText(JSON.stringify([staging, registry.href]));
+export function stagingProfileHash(root, staging, registry = stagingRegistry(root), domains = []) {
+  const binding = [staging, registry.href];
+  if (domains.length) binding.push(domains);
+  return hashText(JSON.stringify(binding));
 }
 
 export function componentStagingPath(root, name, staging) {
@@ -142,7 +144,7 @@ export async function prepareComponentStaging({ root, name, opId, source, host =
   }
 }
 
-export async function installStagedDependencies({ root, name, staging }, {
+export async function installStagedDependencies({ root, name, staging, domains = [] }, {
   run, stdio = ['ignore', 'ignore', 'ignore'], timeout = 300000,
 } = {}) {
   const directory = componentStagingPath(root, name, staging);
@@ -154,7 +156,8 @@ export async function installStagedDependencies({ root, name, staging }, {
   args.push('--omit=dev', '--no-audit', '--no-fund', `--maxsockets=${maxSockets}`);
   const { spawnComponentSandbox, waitForSandboxChild } = await import('./runner.js');
   const spawn = run ?? spawnComponentSandbox;
-  const child = spawn({ root, name, staging, command: '/zylos/runtime/bin/npm', args }, { stdio });
+  const startedAt = Date.now();
+  const child = spawn({ root, name, staging, stagingDomains: domains, command: '/zylos/runtime/bin/npm', args }, { stdio });
   let expired = false;
   const timer = setTimeout(() => {
     expired = true;
@@ -164,8 +167,19 @@ export async function installStagedDependencies({ root, name, staging }, {
     const { code, signal, error } = await waitForSandboxChild(child);
     if (error) throw error;
     if (expired || code !== 0) {
-      throw Object.assign(new Error(expired ? 'Staged npm install timed out' : 'Staged npm install failed (' + (code ?? signal) + ')'),
-        { code: 'npm_install_failed' });
+      let message = expired ? 'Staged npm install timed out' : 'Staged npm install failed (' + (code ?? signal) + ')';
+      let blockedDomains = [];
+      try {
+        const { readDenied } = await import('./profile-control.js');
+        const { entries } = await readDenied(root);
+        blockedDomains = [...new Set(entries.filter(entry => entry.source === 'component:' + name &&
+          entry.reasonCode === 'STAGING_NOT_ALLOWED' && Date.parse(entry.lastSeen) >= startedAt)
+          .map(entry => entry.target))].sort();
+      } catch {
+        // The denial record is diagnostic. Keep the npm failure if it is unreadable.
+      }
+      if (blockedDomains.length) message += '. Blocked domains outside the component manifest: ' + blockedDomains.join(', ') + '.';
+      throw Object.assign(new Error(message), { code: 'npm_install_failed', ...(blockedDomains.length && { blockedDomains }) });
     }
   } finally {
     clearTimeout(timer);

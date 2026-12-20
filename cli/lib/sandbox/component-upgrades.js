@@ -310,7 +310,8 @@ export function createComponentUpgrades(root, {
       assertComponentAdmission(root, job.name);
       checkEligibility(job);
       recovery = {};
-      await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
+      await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill,
+        domains: job.plan.targetProfile.network.allowDomains });
       const approvalsBefore = snapshotComponentHookApprovals(root, job.name);
       let expectedSourceTreeSha256 = null;
       try { expectedSourceTreeSha256 = sourceTreeSha256(job.staged.directory); }

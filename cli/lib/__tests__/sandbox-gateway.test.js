@@ -7,7 +7,7 @@ import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { Readable, Writable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
@@ -28,6 +28,7 @@ import { hashComponentProfile } from '../sandbox/profile.js';
 import { prepareSandboxSocketDir, readBootId, writeSandboxRun } from '../sandbox/run-record.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { bindIngressSocket } from '../sandbox/runner.js';
+import { stagingProfileHash } from '../sandbox/staging.js';
 
 function deferred() {
   let resolve;
@@ -334,6 +335,74 @@ async function readSandboxEntries(root, file) {
     return [];
   }
 }
+
+test('staging egress uses approved domains and persists boundary refusals before replying', { timeout: 10000 }, async t => {
+  const root = await fixture(t);
+  const id = 'staging-run';
+  const staging = 'test-install';
+  const sockets = prepareSandboxSocketDir(root, id);
+  const stagingDomains = ['api.example.com', '*.cdn.example.net', '*.npmjs.org'];
+  const record = {
+    id, kind: 'component', target: 'component:test', state: 'running', staging, stagingDomains,
+    runnerPid: 1, runnerPidStartTime: '1', pgid: 1, bootId: 'test',
+    childPid: 2, childPidStartTime: '2', innerPid: 3, innerPidStartTime: '3',
+    socketDir: sockets, profileHash: stagingProfileHash(root, staging, undefined, stagingDomains),
+    startedAt: new Date().toISOString(), lastError: null,
+  };
+  const resolved = [];
+  const dialed = [];
+  const gateway = await startSandboxGateway({
+    root,
+    proxy: 'http://proxy.example.org:8080',
+    verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async domain => { resolved.push(domain); return ['9.9.9.9']; },
+    dial: async (address, port) => { dialed.push([address, port]); return new PassThrough(); },
+    dialProxy: async () => assert.fail('Staging must resolve locally'),
+  });
+  t.after(gateway.close);
+  const register = async () => {
+    const { status, body } = await unixHttp(path.join(root, 'sandbox/admin.sock'), '/admin/register', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, chunks: [JSON.stringify({ id })],
+    });
+    return { status, error: JSON.parse(body).code };
+  };
+  assert.notEqual(record.profileHash, stagingProfileHash(root, staging));
+  writeSandboxRun(root, { ...record, stagingDomains: ['other.example.org'] }, { create: true });
+  assert.deepEqual(await register(), { status: 403, error: 'SANDBOX_PROFILE_CHANGED' });
+  const invalid = ['https://api.example.com'];
+  writeSandboxRun(root, { ...record, stagingDomains: invalid,
+    profileHash: stagingProfileHash(root, staging, undefined, invalid) });
+  assert.deepEqual(await register(), { status: 403, error: 'SANDBOX_PROFILE_CHANGED' });
+  writeSandboxRun(root, record);
+  assert.equal((await register()).status, 200);
+
+  async function connect(authority) {
+    const socket = createConnection(path.join(sockets, 'egress.sock'));
+    try {
+      await once(socket, 'connect');
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+      const [response] = await once(socket, 'data');
+      return Number(response.toString().split(' ')[1]);
+    } finally {
+      socket.destroy();
+    }
+  }
+  assert.equal(await connect('api.example.com:443'), 200);
+  assert.equal(await connect('x.cdn.example.net:8443'), 200);
+  assert.equal(await connect('other.example.org:443'), 403);
+  assert.equal(await connect('other.example.org:443'), 403);
+  const rows = await readSandboxEntries(root, 'denied.json');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].source, 'component:test');
+  assert.equal(rows[0].action, 'network.connect');
+  assert.equal(rows[0].target, 'other.example.org');
+  assert.equal(rows[0].reasonCode, 'STAGING_NOT_ALLOWED');
+  assert.equal(rows[0].grantable, false);
+  assert.equal(rows[0].count, 2);
+  assert.equal(await connect('registry.npmjs.org:8443'), 403);
+  assert.deepEqual(resolved, ['api.example.com', 'x.cdn.example.net']);
+  assert.deepEqual(dialed, [['9.9.9.9', 443], ['9.9.9.9', 8443]]);
+});
 
 test('DNS timeouts accrue diagnostics without adding a denied request', { timeout: 5000 }, async t => {
   const { root, sockets, record, running, admin } = await runFixture(t);
@@ -1527,6 +1596,64 @@ test('sandbox network-errors CLI returns empty or stored diagnostics', async t =
   await mkdir(path.join(root, 'sandbox'));
   await writeFile(path.join(root, 'sandbox/network-errors.json'), JSON.stringify(diagnostics));
   assert.deepEqual(await run(), diagnostics);
+});
+
+test('sandbox grant CLI reloads a permitted domain and rejects fixed or unsupported requests', async t => {
+  const { root, profile, save, sockets, record, running, admin } = await runFixture(t);
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), '{"test":{},"no-profile":{}}');
+  const row = { source: 'component:test', action: 'network.connect', target: 'api.example.org',
+    reasonCode: 'PERMISSION_DENIED', grantable: true, lastSeen: new Date().toISOString() };
+  const fixtures = [
+    { ...row, id: '0000000000000001' },
+    { ...row, id: '0000000000000002', target: '127.0.0.1', reasonCode: 'NON_PUBLIC_ADDRESS', grantable: false },
+    { ...row, id: '0000000000000003', target: 'blocked.example.org', reasonCode: 'STAGING_NOT_ALLOWED', grantable: false },
+    { ...row, id: '0000000000000004', action: 'component.upgrade', target: 'upgrade', reasonCode: 'RPC_NOT_ALLOWED' },
+    { ...row, id: '0000000000000005', source: 'component:unknown' },
+    { ...row, id: '0000000000000006', source: 'component:no-profile' },
+    { ...row, id: '0000000000000007', action: 'unsupported' },
+  ];
+  await writeFile(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: fixtures }));
+  await save(profile);
+  const resolved = [];
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }),
+    resolve: async domain => { resolved.push(domain); return ['9.9.9.9']; },
+    dial: async () => { throw new Error('Injected dial failure'); },
+  });
+  t.after(gateway.close);
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+  const log = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const exitCode = process.exitCode;
+  t.after(() => { process.exitCode = exitCode; });
+  const file = path.join(root, 'sandbox/profiles/components/test.json');
+  const before = await readFile(file, 'utf8');
+  for (const [id, error] of [
+    [fixtures[1].id, /not_grantable/], [fixtures[2].id, /not_grantable/],
+    [fixtures[3].id, /grant_unsupported:.*zylos sandbox auto-upgrade test on/],
+    [fixtures[4].id, /unknown_component/], [fixtures[5].id, /no_profile/],
+    [fixtures[6].id, /grant_unsupported/], ['missing', /denied_entry_not_found/],
+  ]) {
+    process.exitCode = 0;
+    await sandboxCommand(['grant', id], { root });
+    assert.equal(process.exitCode, 1);
+    assert.match(errors.mock.calls.at(-1).arguments[0], error);
+    assert.equal(await readFile(file, 'utf8'), before);
+    assert.equal(log.mock.callCount(), 0);
+  }
+  assert.equal(await connectEgress(sockets, row.target), 403);
+  assert.deepEqual(resolved, []);
+  process.exitCode = 0;
+  await sandboxCommand(['grant', fixtures[0].id], { root });
+  assert.equal(process.exitCode, 0);
+  const result = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.granted, { id: fixtures[0].id, field: 'network.allowDomains', value: row.target, sensitive: false });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).network.allowDomains, ['example.org', row.target]);
+  assert.equal(await connectEgress(sockets, row.target), 502);
+  assert.deepEqual(resolved, [row.target]);
 });
 
 test('sandbox CLI checks partial approval support before sending decline options', async t => {

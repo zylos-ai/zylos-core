@@ -4,7 +4,8 @@ import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, lookupDeniedGrant, profileChanges, requestedGrants,
+  validIdentifier, validateProfile, withGrant,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readNetworkErrors, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -209,22 +210,6 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       reason: reloaded.reason, saved: true, ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
   }
 
-  function withGrant(profile, grant) {
-    const next = structuredClone(profile);
-    if (grant.field === 'autoUpgrade') {
-      next.autoUpgrade = grant.value;
-      return next;
-    }
-    if (grant.field === 'dashboardApi') {
-      if (!next.dashboardApi.some(item => grantKey(item) === grantKey(grant.value))) next.dashboardApi.push(grant.value);
-      return next;
-    }
-    const [group, key] = grant.field.split('.');
-    const values = next[group][key] ?? [];
-    if (!values.includes(grant.value)) next[group][key] = [...values, grant.value];
-    return next;
-  }
-
   async function currentNoticeHost(entry, name) {
     try {
       const target = await controlTarget(name, entry.target);
@@ -356,17 +341,13 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         let entries;
         try { entries = readDenied(zylosDir); }
         catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
-        const entry = entries.find(item => item.id === param);
-        if (!entry) { sendJson(res, 404, { error: { code: 'denied_entry_not_found', message: 'This denied request is no longer listed.' } }); return true; }
-        if (!entry.grantable) {
-          sendJson(res, 403, { error: { code: 'not_grantable', message: 'This request crosses a fixed sandbox boundary and cannot be granted.' } });
+        const lookup = lookupDeniedGrant(entries, param, registry);
+        if (lookup.error) {
+          sendJson(res, lookup.status, { error: { code: lookup.error, message: lookup.message } });
           return true;
         }
-        const name = entry.source.startsWith('component:') ? entry.source.slice(10) : null;
-        if (!registered(res, registry, name)) return true;
-        const found = deniedGrant(entry, name);
-        const grant = found && { field: found.field, value: found.value };
-        if (!grant) { sendJson(res, 400, { error: { code: 'grant_unsupported', message: 'This kind of request cannot be granted from here.' } }); return true; }
+        const { entry, name, grant: { field, value } } = lookup;
+        const grant = { field, value };
         if (grant.field === 'control.hostedTargets' && !await currentNoticeHost(entry, name)) {
           fail(res, 409, 'hosted_target_unavailable');
           return true;

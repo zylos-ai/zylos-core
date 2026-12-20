@@ -1730,6 +1730,7 @@
   "wb.cs.sbx.deniedReason.API_NOT_REGISTERED": "这个 Dashboard 接口不对组件开放。",
   "wb.cs.sbx.deniedReason.PERMISSION_DENIED.network.connect": "沙箱档案没有允许连接这个域名。",
   "wb.cs.sbx.deniedReason.NON_PUBLIC_ADDRESS": "目标是内网或本机地址，沙箱不允许连接。",
+  "wb.cs.sbx.deniedReason.STAGING_NOT_ALLOWED": "安装依赖时访问了批准列表之外的域名，安装期间无法临时放行。",
   "wb.cs.sbx.deniedReason.DNS_RESOLUTION_FAILED": "域名解析失败。",
   "wb.cs.sbx.deniedReason.ROUTE_NOT_ALLOWED": "这个公开网页路径没有在档案里开放。",
   "wb.cs.sbx.deniedReason.other": "沙箱拒绝了这个请求。",

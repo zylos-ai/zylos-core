@@ -11,7 +11,7 @@ import { publicWebSocket } from '../caddy.js';
 import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
-import { proxyResolves } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { domainRuleMatches, proxyResolves, validDomain } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
 import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
@@ -162,15 +162,26 @@ export async function startSandboxGateway({
     const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
-      if (run.staging && (domain !== run.staging.registry.hostname ||
-          port !== Number(run.staging.registry.port || 443))) {
-        throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
-      }
       const grant = { source: 'network', key: domain };
-      track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
+      const nonPublic = (isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost');
+      if (run.staging) {
+        const { registry, domains } = run.staging;
+        const allowed = domain === registry.hostname
+          ? port === Number(registry.port || 443)
+          : domains.some(rule => domainRuleMatches(rule, domain));
+        if (!allowed) {
+          if (!nonPublic) {
+            denied.record(run.component, { ...rejection, reasonCode: 'STAGING_NOT_ALLOWED', grantable: false });
+            try { await denied.flush(); }
+            catch { console.error('Could not persist staging sandbox denial'); }
+          }
+          throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
+        }
+      }
+      track(run, socket, grant);
       // RFC 6761 reserves .localhost for loopback; refuse it before any resolver, ours or the proxy's, sees it.
-      if ((isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost')) {
+      if (nonPublic) {
         if (!run.staging && current(run).profile?.enabled) {
           denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'NON_PUBLIC_ADDRESS' });
         }
@@ -330,10 +341,12 @@ export async function startSandboxGateway({
     const cached = profiles.get(component);
     if (record.staging) {
       const registry = stagingRegistry(root);
-      if (stagingProfileHash(root, record.staging, registry) !== record.profileHash) {
+      const domains = record.stagingDomains === undefined ? [] : record.stagingDomains;
+      if (!Array.isArray(domains) || !domains.every(validDomain) ||
+          stagingProfileHash(root, record.staging, registry, domains) !== record.profileHash) {
         throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
       }
-      staging = { registry, version: 1, profile: { enabled: true, network: { allowDomains: [registry.hostname] } } };
+      staging = { registry, domains, version: 1, profile: { enabled: true, network: { allowDomains: [registry.hostname, ...domains] } } };
     } else {
       try { profile = await loadPolicy(root, component); }
       catch (error) { if (!recovering) throw error; }
