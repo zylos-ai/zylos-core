@@ -1,5 +1,5 @@
 /*
-Protocol constraints adapted from zz-howard/chatweave @ 5c4288338e2a6a50c236d06e51e346c080ae7141,
+Protocol constraints adapted from zz-howard/chatweave @ e87443f3d5cbf63f97a892de71b0dcb632a94c63,
 schemas/v0.1/content-block.schema.json and action.schema.json.
 
 MIT License
@@ -26,7 +26,7 @@ SOFTWARE.
 */
 // The fixed v1 definitions live here; generated delivery data is embedded in the schema module.
 export const CATALOG_SOURCE = { coreCommit: '977958c913d19be5ebe80fa03a5133f61b4acbb9',
-  chatweaveCommit: '5c4288338e2a6a50c236d06e51e346c080ae7141' };
+  chatweaveCommit: 'e87443f3d5cbf63f97a892de71b0dcb632a94c63' };
 
 const BLOCK_SCHEMA = {"type":"object","required":["id","type","schemaVersion"],"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/blockId"},"type":{"enum":["markdown","time_series","breakdown","category_series","choice","confirmation","form_intent"]},"schemaVersion":{"const":1},"data":{"type":"object"},"fallbackText":{"type":"string","maxLength":2000},"metadata":{"$ref":"#/$defs/blockMetadata"},"status":{"type":"string","enum":["complete","pending","error"]},"reason":{"type":"string","maxLength":500}},"allOf":[{"if":{"properties":{"type":{"not":{"const":"markdown"}}}},"then":{"required":["fallbackText"]}},{"if":{"properties":{"type":{"const":"markdown"}}},"then":{"properties":{"data":{"$ref":"#/$defs/markdownData"}}}},{"if":{"properties":{"type":{"const":"time_series"}}},"then":{"properties":{"data":{"$ref":"#/$defs/timeSeriesData"}}}},{"if":{"properties":{"type":{"const":"breakdown"}}},"then":{"properties":{"data":{"$ref":"#/$defs/breakdownData"}}}},{"if":{"properties":{"type":{"const":"category_series"}}},"then":{"properties":{"data":{"$ref":"#/$defs/categorySeriesData"}}}},{"if":{"properties":{"type":{"const":"choice"}}},"then":{"properties":{"data":{"$ref":"#/$defs/choiceData"}}}},{"if":{"properties":{"type":{"const":"confirmation"}}},"then":{"properties":{"data":{"$ref":"#/$defs/confirmationData"}}}},{"if":{"properties":{"type":{"const":"form_intent"}}},"then":{"properties":{"data":{"$ref":"#/$defs/formIntentData"}}}},{"if":{"properties":{"status":{"enum":["pending","error"]}},"required":["status"]},"then":{"required":["fallbackText"]},"else":{"required":["data"]}},{"if":{"properties":{"status":{"const":"error"}},"required":["status"]},"else":{"not":{"required":["reason"]}}},{"if":{"properties":{"metadata":{"properties":{"provenance":{"const":"adapter"}},"required":["provenance"]}},"required":["metadata"]},"then":{"properties":{"type":{"const":"markdown"}}}}],"$defs":{"blockId":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},"key":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},"label":{"type":"string","minLength":1,"maxLength":120},"shortLabel":{"type":"string","minLength":1,"maxLength":24},"text":{"type":"string","maxLength":2000},"unit":{"type":"string","minLength":1,"maxLength":32},"scalar":{"type":["number","string","boolean","null"],"maxLength":500},"temporal":{"type":"string","anyOf":[{"format":"date"},{"format":"date-time"}]},"assessment":{"type":"object","required":["status"],"additionalProperties":false,"properties":{"status":{"type":"string","enum":["positive","negative","warning","critical","neutral","info"]},"label":{"$ref":"#/$defs/label"},"detail":{"$ref":"#/$defs/text"}}},"valueFormat":{"type":"object","additionalProperties":false,"properties":{"style":{"type":"string","enum":["decimal","integer","percent","currency","duration"]},"currency":{"type":"string","pattern":"^[A-Z]{3}$"},"minorUnits":{"type":"boolean"},"maximumFractionDigits":{"type":"integer","minimum":0,"maximum":6}}},"blockMetadata":{"type":"object","additionalProperties":false,"properties":{"provenance":{"type":"string","enum":["model","tool","host","adapter"]},"asOf":{"type":"string","format":"date-time"},"citations":{"type":"array","maxItems":10,"items":{"type":"object","required":["label"],"additionalProperties":false,"properties":{"label":{"$ref":"#/$defs/label"},"url":{"type":"string","format":"uri","maxLength":2000},"ref":{"type":"string","maxLength":128}}}},"host":{"type":"object","maxProperties":16}}},"blockState":{"type":"object","required":["status"],"additionalProperties":false,"properties":{"status":{"type":"string","enum":["open","resolved","expired","cancelled","superseded"]},"selected":{"type":"array","maxItems":10,"items":{"$ref":"action.schema.json#/$defs/optionId"},"minItems":1,"uniqueItems":true},"freeText":{"type":"string","maxLength":500,"minLength":1},"outcome":{"type":"string","enum":["confirm","cancel"]},"values":{"type":"object","maxProperties":12},"resolvedBy":{"type":"string","minLength":1,"maxLength":128},"resolvedAt":{"type":"string","format":"date-time"},"supersededBy":{"type":"string","maxLength":200},"reason":{"type":"object","required":["code"],"additionalProperties":false,"properties":{"code":{"type":"string","enum":["withdrawn","policy","record_changed","record_deleted","permission_changed","stopped","other"]},"text":{"type":"string","maxLength":200}}},"note":{"$ref":"#/$defs/text"}},"allOf":[{"if":{"properties":{"status":{"const":"resolved"}},"required":["status"]},"then":{"required":["resolvedAt"]}},{"if":{"properties":{"status":{"const":"cancelled"}},"required":["status"]},"then":{"required":["reason"]}},{"if":{"properties":{"status":{"enum":["cancelled","expired","superseded"]}},"required":["status"]},"then":{"not":{"required":["resolvedBy"]}}},{"if":{"properties":{"status":{"enum":["open","resolved"]}},"required":["status"]},"then":{"not":{"required":["reason"]}}},{"if":{"properties":{"status":{"const":"resolved"}},"required":["status"]},"then":{"oneOf":[{"required":["selected"],"not":{"anyOf":[{"required":["outcome"]},{"required":["values"]},{"required":["freeText"]}]}},{"required":["outcome"],"not":{"anyOf":[{"required":["selected"]},{"required":["values"]},{"required":["freeText"]}]}},{"required":["values"],"not":{"anyOf":[{"required":["selected"]},{"required":["outcome"]},{"required":["freeText"]}]}},{"required":["freeText"],"not":{"anyOf":[{"required":["selected"]},{"required":["outcome"]},{"required":["values"]}]}}]},"else":{"not":{"anyOf":[{"required":["selected"]},{"required":["outcome"]},{"required":["values"]},{"required":["freeText"]},{"required":["resolvedAt"]},{"required":["resolvedBy"]}]}}},{"if":{"properties":{"status":{"const":"superseded"}},"required":["status"]},"then":{"required":["supersededBy"]},"else":{"not":{"required":["supersededBy"]}}}]},"markdownData":{"type":"object","required":["text"],"additionalProperties":false,"properties":{"text":{"type":"string","maxLength":32768}}},"timeSeriesData":{"type":"object","required":["xType","series"],"additionalProperties":false,"properties":{"title":{"$ref":"#/$defs/label"},"xType":{"type":"string","enum":["date","datetime","number","category"]},"xLabel":{"$ref":"#/$defs/label"},"yLabel":{"$ref":"#/$defs/label"},"yUnit":{"$ref":"#/$defs/unit"},"format":{"$ref":"#/$defs/valueFormat"},"series":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"object","required":["key","label","points"],"additionalProperties":false,"properties":{"key":{"$ref":"#/$defs/key"},"label":{"$ref":"#/$defs/label"},"unit":{"$ref":"#/$defs/unit"},"points":{"type":"array","maxItems":500,"items":{"type":"object","required":["x","y"],"additionalProperties":false,"properties":{"x":{"type":["string","number"],"maxLength":64},"y":{"type":["number","null"]}}}}}}},"summary":{"$ref":"#/$defs/text"}}},"breakdownData":{"type":"object","required":["parts"],"additionalProperties":false,"properties":{"title":{"$ref":"#/$defs/label"},"unit":{"$ref":"#/$defs/unit"},"format":{"$ref":"#/$defs/valueFormat"},"parts":{"type":"array","minItems":2,"maxItems":12,"items":{"type":"object","required":["key","label","value"],"additionalProperties":false,"properties":{"key":{"$ref":"#/$defs/key"},"label":{"$ref":"#/$defs/label"},"value":{"type":"number","minimum":0},"mergedCount":{"type":"integer","minimum":2}}}},"asOf":{"$ref":"#/$defs/temporal"},"summary":{"$ref":"#/$defs/text"}}},"categorySeriesData":{"type":"object","required":["points"],"additionalProperties":false,"properties":{"title":{"$ref":"#/$defs/label"},"xLabel":{"$ref":"#/$defs/label"},"yLabel":{"$ref":"#/$defs/label"},"unit":{"$ref":"#/$defs/unit"},"format":{"$ref":"#/$defs/valueFormat"},"points":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","required":["key","label","value"],"additionalProperties":false,"properties":{"key":{"$ref":"#/$defs/key"},"label":{"$ref":"#/$defs/label"},"value":{"type":["number","null"]},"assessment":{"$ref":"#/$defs/assessment"}}}},"reference":{"type":"object","required":["label","value"],"additionalProperties":false,"properties":{"label":{"$ref":"#/$defs/label"},"value":{"type":"number"}}},"summary":{"$ref":"#/$defs/text"}}},"option":{"type":"object","required":["id","label"],"additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},"label":{"$ref":"#/$defs/label"},"description":{"$ref":"#/$defs/text"}}},"choiceData":{"type":"object","required":["prompt","options","action"],"additionalProperties":false,"properties":{"prompt":{"$ref":"#/$defs/text"},"options":{"type":"array","minItems":2,"maxItems":10,"items":{"$ref":"#/$defs/option"}},"selection":{"type":"string","enum":["single","multiple"]},"minSelect":{"type":"integer","minimum":0,"maximum":10},"maxSelect":{"type":"integer","minimum":1,"maximum":10},"allowFreeText":{"type":"boolean"},"action":{"allOf":[{"$ref":"action.schema.json#/$defs/actionSpec"},{"properties":{"type":{"const":"choice.select"}}}]},"state":{"$ref":"#/$defs/blockState"}},"allOf":[{"properties":{"state":{"not":{"anyOf":[{"required":["outcome"]},{"required":["values"]}]}}}}]},"confirmationData":{"type":"object","required":["title","severity","action"],"additionalProperties":false,"properties":{"title":{"$ref":"#/$defs/label"},"body":{"$ref":"#/$defs/text"},"severity":{"type":"string","enum":["normal","destructive"]},"details":{"type":"array","maxItems":12,"items":{"type":"object","required":["label","value"],"additionalProperties":false,"properties":{"label":{"$ref":"#/$defs/label"},"value":{"$ref":"#/$defs/scalar"},"unit":{"$ref":"#/$defs/unit"},"format":{"$ref":"#/$defs/valueFormat"}}}},"confirmLabel":{"$ref":"#/$defs/shortLabel"},"cancelLabel":{"$ref":"#/$defs/shortLabel"},"action":{"allOf":[{"$ref":"action.schema.json#/$defs/actionSpec"},{"properties":{"type":{"const":"confirmation.respond"}}}]},"state":{"$ref":"#/$defs/blockState"}},"if":{"properties":{"action":{"properties":{"requiresConfirmation":{"const":true}},"required":["requiresConfirmation"]}}},"then":{"properties":{"severity":{"const":"destructive"}}},"allOf":[{"properties":{"state":{"not":{"anyOf":[{"required":["selected"]},{"required":["values"]}]}}}}]},"formField":{"type":"object","required":["key","label","type"],"additionalProperties":false,"properties":{"key":{"$ref":"#/$defs/key"},"label":{"$ref":"#/$defs/label"},"type":{"type":"string","enum":["text","multiline_text","number","integer","date","datetime","boolean","single_select","multi_select"]},"required":{"type":"boolean"},"options":{"type":"array","maxItems":20,"items":{"$ref":"#/$defs/option"}},"min":{"type":"number"},"max":{"type":"number"},"maxLength":{"type":"integer","minimum":1,"maximum":2000},"unit":{"$ref":"#/$defs/unit"},"placeholder":{"$ref":"#/$defs/label"},"help":{"$ref":"#/$defs/text"},"defaultValue":{"anyOf":[{"$ref":"#/$defs/scalar"},{"type":"array","maxItems":20,"items":{"type":"string","maxLength":64}}]}},"allOf":[{"if":{"properties":{"type":{"enum":["single_select","multi_select"]}}},"then":{"required":["options"],"properties":{"options":{"minItems":1}}}}]},"formIntentData":{"type":"object","required":["fields","action"],"additionalProperties":false,"properties":{"title":{"$ref":"#/$defs/label"},"purpose":{"$ref":"#/$defs/text"},"fields":{"type":"array","minItems":1,"maxItems":12,"items":{"$ref":"#/$defs/formField"}},"submitLabel":{"$ref":"#/$defs/shortLabel"},"action":{"allOf":[{"$ref":"action.schema.json#/$defs/actionSpec"},{"properties":{"type":{"const":"form.submit"}}}]},"state":{"$ref":"#/$defs/blockState"}},"allOf":[{"properties":{"state":{"not":{"anyOf":[{"required":["selected"]},{"required":["outcome"]}]}}}}]}}};
 const ACTION_SCHEMA = {"$defs":{"messageId":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},"blockId":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},"optionId":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},"actionId":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$"},"actionType":{"type":"string","enum":["choice.select","confirmation.respond","form.submit"]},"target":{"type":"string","pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){0,3}$","maxLength":64},"actionSpec":{"type":"object","required":["type","target"],"additionalProperties":false,"properties":{"type":{"$ref":"#/$defs/actionType"},"target":{"$ref":"#/$defs/target"},"requiresConfirmation":{"type":"boolean"},"expiresAt":{"type":"string","format":"date-time"}},"if":{"properties":{"requiresConfirmation":{"const":true}},"required":["requiresConfirmation"]},"then":{"properties":{"type":{"const":"confirmation.respond"}}}},"actionContext":{"type":"object","required":["messageId","blockId"],"additionalProperties":false,"properties":{"conversationId":{"$ref":"#/$defs/messageId"},"messageId":{"$ref":"#/$defs/messageId"},"blockId":{"$ref":"#/$defs/blockId"}}},"choiceSelectPayload":{"type":"object","additionalProperties":false,"properties":{"selected":{"type":"array","items":{"$ref":"#/$defs/optionId"},"minItems":1,"maxItems":10,"uniqueItems":true},"freeText":{"$ref":"#/$defs/freeText"}},"oneOf":[{"required":["selected"]},{"required":["freeText"]}]},"freeText":{"type":"string","minLength":1,"maxLength":500},"confirmationRespondPayload":{"type":"object","additionalProperties":false,"properties":{"outcome":{"type":"string","enum":["confirm","cancel"]},"freeText":{"$ref":"#/$defs/freeText"}},"oneOf":[{"required":["outcome"]},{"required":["freeText"]}]},"formSubmitPayload":{"type":"object","additionalProperties":false,"oneOf":[{"required":["values"]},{"required":["freeText"]}],"properties":{"freeText":{"$ref":"#/$defs/freeText"},"values":{"type":"object","maxProperties":12,"propertyNames":{"pattern":"^[a-z][a-z0-9_]{0,31}$"},"additionalProperties":{"anyOf":[{"type":["string","number","boolean","null"],"maxLength":2000},{"type":"array","maxItems":20,"items":{"type":"string","maxLength":64}}]}}}},"actionRequest":{"type":"object","required":["id","protocolVersion","type","target","context","payload"],"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/actionId"},"protocolVersion":{"type":"string","pattern":"^[0-9]+\\.[0-9]+$"},"type":{"$ref":"#/$defs/actionType"},"target":{"$ref":"#/$defs/target"},"context":{"$ref":"#/$defs/actionContext"},"payload":{"type":"object"},"clientTs":{"type":"string","format":"date-time"}},"allOf":[{"if":{"properties":{"type":{"const":"choice.select"}}},"then":{"properties":{"payload":{"$ref":"#/$defs/choiceSelectPayload"}}}},{"if":{"properties":{"type":{"const":"confirmation.respond"}}},"then":{"properties":{"payload":{"$ref":"#/$defs/confirmationRespondPayload"}}}},{"if":{"properties":{"type":{"const":"form.submit"}}},"then":{"properties":{"payload":{"$ref":"#/$defs/formSubmitPayload"}}}}]}}};
@@ -381,10 +381,311 @@ const VIEW_SCHEMA = {
   ] } },
 };
 
+// The discriminated branches preserve the upstream row constraints and report
+// the invalid member instead of only the enclosing oneOf.
+const METRIC_DIFF_DEFINITIONS = {
+  "metricValue": {
+    "type": [
+      "number",
+      "string",
+      "null"
+    ],
+    "maxLength": 64
+  },
+  "metricData": {
+    "type": "object",
+    "required": [
+      "label",
+      "value"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "label": {
+        "$ref": "#/$defs/label"
+      },
+      "value": {
+        "$ref": "#/$defs/metricValue"
+      },
+      "unit": {
+        "$ref": "#/$defs/unit"
+      },
+      "format": {
+        "$ref": "#/$defs/valueFormat"
+      },
+      "previous": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "$ref": "#/$defs/metricValue"
+          },
+          "label": {
+            "$ref": "#/$defs/label"
+          },
+          "asOf": {
+            "$ref": "#/$defs/temporal"
+          }
+        }
+      },
+      "delta": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "unit": {
+            "$ref": "#/$defs/unit"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "flat"
+            ]
+          },
+          "period": {
+            "$ref": "#/$defs/label"
+          },
+          "assessment": {
+            "$ref": "#/$defs/assessment"
+          }
+        }
+      },
+      "assessment": {
+        "$ref": "#/$defs/assessment"
+      },
+      "asOf": {
+        "$ref": "#/$defs/temporal"
+      },
+      "description": {
+        "$ref": "#/$defs/text"
+      }
+    }
+  },
+  "diffLine": {
+    "type": "string",
+    "maxLength": 2000,
+    "not": {
+      "pattern": "[\\r\\n]"
+    }
+  },
+  "diffHunk": {
+    "type": "object",
+    "required": [
+      "oldStart",
+      "newStart",
+      "rows"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "oldStart": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "newStart": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "rows": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "$ref": "#/$defs/diffRow"
+        }
+      }
+    }
+  },
+  "diffData": {
+    "description": "Read-only aligned rows for one file. The aggregate row limit across hunks is 500, checked by protocol validation.",
+    "type": "object",
+    "required": [
+      "path",
+      "hunks"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "oldPath": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "change": {
+        "type": "string",
+        "enum": [
+          "added",
+          "deleted",
+          "modified",
+          "renamed"
+        ],
+        "default": "modified"
+      },
+      "title": {
+        "$ref": "#/$defs/label"
+      },
+      "summary": {
+        "$ref": "#/$defs/text"
+      },
+      "hunks": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "$ref": "#/$defs/diffHunk"
+        }
+      },
+      "omittedRows": {
+        "type": "integer",
+        "minimum": 1
+      }
+    }
+  },
+  "diffRow": {
+    "type": "object",
+    "required": [
+      "op"
+    ],
+    "properties": {
+      "op": {
+        "type": "string",
+        "enum": [
+          "context",
+          "add",
+          "delete",
+          "replace"
+        ]
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "context"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "op",
+            "text"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "context"
+            },
+            "text": {
+              "$ref": "#/$defs/diffLine"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "add"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "op",
+            "new"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "add"
+            },
+            "new": {
+              "$ref": "#/$defs/diffLine"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "delete"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "op",
+            "old"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "delete"
+            },
+            "old": {
+              "$ref": "#/$defs/diffLine"
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "replace"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "required": [
+            "op",
+            "old",
+            "new"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "replace"
+            },
+            "old": {
+              "$ref": "#/$defs/diffLine"
+            },
+            "new": {
+              "$ref": "#/$defs/diffLine"
+            }
+          }
+        }
+      }
+    ]
+  }
+};
+
 function blockSchemaWithHostDefinitions() {
   const schema = clone(BLOCK_SCHEMA);
-  schema.properties.type.enum.push('diagram', 'x-zylos.image', 'x-zylos.file');
-  Object.assign(schema.$defs, clone(DIAGRAM_DEFINITIONS));
+  schema.properties.type.enum.push('metric', 'diff', 'diagram', 'x-zylos.image', 'x-zylos.file');
+  Object.assign(schema.$defs, clone(DIAGRAM_DEFINITIONS), clone(METRIC_DIFF_DEFINITIONS));
+  for (const [type, dataSchema] of [['metric', 'metricData'], ['diff', 'diffData']]) {
+    schema.allOf.push({ if: { properties: { type: { const: type } } },
+      then: { properties: { data: { $ref: '#/$defs/' + dataSchema } } } });
+  }
   schema.allOf.push({ if: { properties: { type: { const: 'diagram' } } },
     then: { properties: { data: { $ref: '#/$defs/diagramData' } } } });
   schema.properties.schemaVersion = { enum: [1, 2] };
@@ -410,6 +711,118 @@ function blockSchemaWithHostDefinitions() {
   }
   return schema;
 }
+
+COMPONENT_CATALOG.push({
+  "type": "metric",
+  "schemaVersion": 1,
+  "dataSchema": "metricData",
+  "interactive": false,
+  "description": "A labeled metric with optional previous value, unit, format, delta, assessment and timestamp. Delta direction must agree with the signed numeric change.",
+  "useWhen": "Use to highlight a current measurement and its previous value or change. Include the key conclusion in fallbackText.",
+  "example": {
+    "version": 1,
+    "kind": "message",
+    "messageId": "p95-latency-1220",
+    "fallbackText": "P95 延迟从 320 ms 降到 240 ms，降低 25%。",
+    "blocks": [
+      {
+        "id": "p95",
+        "type": "metric",
+        "schemaVersion": 1,
+        "data": {
+          "label": "P95 延迟",
+          "value": 240,
+          "unit": "ms",
+          "format": {
+            "style": "integer"
+          },
+          "previous": {
+            "value": 320,
+            "label": "旧值"
+          },
+          "delta": {
+            "value": -25,
+            "unit": "%",
+            "direction": "down",
+            "period": "较上一版本"
+          },
+          "asOf": "2026-12-20"
+        },
+        "fallbackText": "P95 延迟 240 ms（旧值 320 ms，降低 25%）"
+      }
+    ]
+  }
+});
+
+COMPONENT_CATALOG.push({
+  "type": "diff",
+  "schemaVersion": 1,
+  "dataSchema": "diffData",
+  "interactive": false,
+  "description": "A read-only file diff with up to 50 hunks and 500 rows total. Rows contain single-line literal text.",
+  "useWhen": "Use to show a bounded proposed or completed file change. Ask for confirmation in a separate message when approval is needed.",
+  "example": {
+    "version": 1,
+    "kind": "message",
+    "messageId": "cfg-diff-v2",
+    "fallbackText": "第 2 版改动 src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示。",
+    "blocks": [
+      {
+        "id": "cfg",
+        "type": "diff",
+        "schemaVersion": 1,
+        "data": {
+          "title": "超时与重试调整",
+          "path": "src/config.js",
+          "change": "modified",
+          "hunks": [
+            {
+              "oldStart": 10,
+              "newStart": 10,
+              "rows": [
+                {
+                  "op": "context",
+                  "text": "export const config = {"
+                },
+                {
+                  "op": "replace",
+                  "old": "  timeoutMs: 3000,",
+                  "new": "  timeoutMs: 5000,"
+                },
+                {
+                  "op": "delete",
+                  "old": "  retries: 1,"
+                },
+                {
+                  "op": "add",
+                  "new": "  retries: 3,"
+                },
+                {
+                  "op": "add",
+                  "new": ""
+                },
+                {
+                  "op": "add",
+                  "new": "  banner: \"<b>维护中</b><script>alert(1)</script>\","
+                },
+                {
+                  "op": "add",
+                  "new": "  note: \"很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行很长的一行\","
+                },
+                {
+                  "op": "context",
+                  "text": "};"
+                }
+              ]
+            }
+          ],
+          "summary": "超时 3000→5000 ms，重试 1→3 次，新增维护提示。"
+        },
+        "fallbackText": "src/config.js：超时 3000→5000 ms，重试 1→3 次，新增维护提示（+4 −1 ~1 行）。"
+      }
+    ]
+  }
+});
 
 COMPONENT_CATALOG.push({ type: 'diagram', schemaVersion: 1, dataSchema: 'diagramData', interactive: false,
   useWhen: 'Use for a bounded workflow or architecture with two to eight ordered steps and one to three parallel nodes per step. Include a readable fallback explaining the flow.',
