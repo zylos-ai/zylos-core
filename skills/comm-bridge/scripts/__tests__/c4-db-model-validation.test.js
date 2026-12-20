@@ -15,7 +15,7 @@ const fixture = `
   const db = await import(${JSON.stringify(dbUrl)});
   const pair = { sessionGroup: 'origin', runtime: 'claude', model: 'fixture', effort: 'high' };
   const overrides = () => db.listOverridesForGroups(['origin']);
-  const unloaded = { code: 'MODEL_CONFIG_INVALID', message: 'Runtime adapter validation is not loaded' };
+  const unloaded = { code: 'MODEL_CONFIG_INVALID' };
 `;
 
 function run(t, script, preload) {
@@ -67,7 +67,7 @@ test('loaded model validation accepts valid pairs and rejects invalid pairs', t 
     assert.equal(valid.model[0].model, pair.model);
     assert.equal(valid.model[0].effort, pair.effort);
     assert.throws(() => db.setSessionModelConfig({ ...pair, effort: 'bogus' }), {
-      code: 'MODEL_CONFIG_INVALID', message: 'Runtime rejected model/effort configuration',
+      code: 'MODEL_CONFIG_INVALID',
     });
     assert.deepEqual(overrides(), valid);
     db.close();

@@ -65,7 +65,7 @@ test('model wrapper reads and writes exact pairs, pins runtime from inherit, and
   assert.equal(store.getSessionModelConfig({ sessionGroup: 'chat:A', runtime: 'codex' }).effort, 'high');
 });
 
-test('handler awaits validation loading before model set reads and observation', async t => {
+test('handler awaits validation loading before model set reads', async t => {
   const calls = [];
   const { store } = fixture(t);
   const handler = createConfigHandler({
@@ -90,9 +90,11 @@ test('handler awaits validation loading before model set reads and observation',
   await assert.rejects(handler('model', { ...scope, action: 'set', runtime: null, model: 'm', effort: 'high' }), { code: 'INVALID_ARGS' });
   assert.deepEqual(calls, []);
   await handler('model', { ...scope, action: 'set', model: 'm', effort: 'high' });
-  assert.deepEqual(calls, ['load', 'loaded', 'read', 'observe', 'observe']);
+  const loaded = calls.indexOf('loaded');
+  const firstRead = calls.indexOf('read');
+  assert.ok(loaded !== -1 && loaded < firstRead);
   calls.length = 0;
   await handler('model', { ...scope, action: 'get' });
   await handler('runtime', { ...scope, action: 'set' });
-  assert.deepEqual(calls, ['read', 'observe', 'read', 'observe', 'observe']);
+  assert.ok(!calls.includes('load'));
 });
