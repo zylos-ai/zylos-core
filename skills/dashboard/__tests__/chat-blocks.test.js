@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { createDocument, allNodes } from './fixtures/workbench-dom.js';
+import { createDocument, allNodes } from './helpers/conversation-dom.js';
 import { CONTENT_PREFIX, makeQuestionSummary } from '../../comm-bridge/scripts/c4-content-schema.js';
 
 // Resolve the browser alias to the same shared source; never evaluate source text.
