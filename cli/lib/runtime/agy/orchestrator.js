@@ -6,7 +6,7 @@ export const orchestratorPreset = 'gemini-pro-orchestrator-neon';
 const prefix = customModel + ':';
 const roleModels = {
   planner: new Set(['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5']),
-  executor: new Set(['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']),
+  executor: new Set(['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']),
 };
 const roles = Object.keys(roleModels);
 const { models: releaseModels } = loadReleaseCatalog();
@@ -32,18 +32,27 @@ export function decodeOrchestrator(model) {
   return selections;
 }
 
-export function orchestratorSettings(selections) {
+export function orchestratorSettings(selections, launchOptions) {
+  // Dashboard projections use bundled labels. Launches resolve native labels once.
+  let labels;
+  if (launchOptions && selections.some(Boolean)) {
+    try {
+      labels = new Map(Array.from(modelRows(queryModelsSync(launchOptions)), ({ id, label }) => [id, label]));
+    } catch {
+      // A failed lookup falls back to the bundled labels.
+    }
+  }
   return Object.fromEntries(roles.flatMap((role, index) => {
     const id = selections[index];
-    return id ? [[role, releaseCatalog.get(id).label]] : [];
+    return id ? [[role, labels?.get(id) ?? releaseCatalog.get(id).label]] : [];
   }));
 }
 
 function accountVariants(stdout) {
-  const available = new Map(Array.from(modelRows(stdout), ({ id, label }) => [id, label]));
+  const available = new Set(Array.from(modelRows(stdout), ({ id }) => id));
   if (!available.size) parseModels(stdout); // Keep the native catalog's empty-output error.
-  if (available.get(orchestratorPreset) !== releaseCatalog.get(orchestratorPreset).label) return null;
-  return new Set(modelVariants.filter(({ id, label }) => available.get(id) === label).map(({ id }) => id));
+  if (!available.has(orchestratorPreset)) return null;
+  return available;
 }
 
 function orchestratorChoices(available) {

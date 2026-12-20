@@ -53,7 +53,7 @@ test('saved model IDs and observed display labels share the rotation policy entr
   modelConfig.write(root, 'model', 'gemini-4-neon', { effort: 'high' });
   const defaults = readDefaultModels({ zylosDir: root, contexts });
   const context = contexts.agy;
-  const facts = context.usageFacts({ model: { id: 'Gemini 4 Neon (High)', effort: 'high' },
+  const facts = context.usageFacts({ model: { id: 'Gemini Neon (High)', effort: 'high' },
     context_window: { context_window_size: 1_048_576, used_percentage: 42 } });
   const options = { ...facts, context, runtime: 'agy', defaultModel: defaults.agy,
     launchConfig: { runtime: 'agy', mode: 'default' } };
@@ -63,4 +63,14 @@ test('saved model IDs and observed display labels share the rotation policy entr
   assert.equal(modelThreshold(config, options), 43);
   assert.equal(modelThreshold(config, { ...options, model: 'Gemini 4 Carbon (High)' }), 20);
   assert.equal(context.usageFacts({ context_window: { context_window_size: 0 } }).contextWindow, null);
+});
+
+test('status line display names resolve to the model window and rotation threshold key', async () => {
+  const { context } = await getRuntime('agy');
+  const sample = context.usageFacts({ model: { id: 'Gemini Hydrogen (Medium)' } });
+  assert.equal(context.contextWindowFor(sample.model), 1_048_576);
+  assert.equal(context.thresholdKeys.key(sample.model), 'gemini-4-hydrogen');
+  assert.equal(context.thresholdKeys.key('Gemini 4 Hydrogen (Medium)'), 'gemini-4-hydrogen');
+  assert.equal(context.contextWindowFor('Gemini Helium (Medium)'), 1_048_576);
+  assert.equal(context.thresholdKeys.key('Gemini Helium (Medium)'), 'gemini-helium');
 });

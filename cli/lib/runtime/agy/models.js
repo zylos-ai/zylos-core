@@ -6,36 +6,31 @@ import { readConfigStrict, configUnreadable } from '../../config-store.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { launchEnvironment, runtimeExecutable } from '../session-command.js';
 import { providerSettings } from './hooks.js';
+import { baseModelLabel, catalogError, customModel, efforts, modelRows, parseModels, releaseRows, splitModel } from './model-catalog.js';
 
-export const efforts = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+export { customModel, efforts, modelRows, parseModels, splitModel };
+
 export const noEffort = 'not_applicable';
 export const env = Object.freeze({
   fromDotenv: Object.freeze([]),
   fromDotenvOrProcess: Object.freeze(['GEMINI_API_KEY', 'HTTPS_PROXY']),
   fixed: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }),
 });
-export const customModel = 'orchestrator-custom';
-const suffix = new RegExp(`^(.+)-(${efforts.join('|')})$`);
 const key = 'agy_session_model';
 const configFile = root => path.join(root, '.zylos/config.json');
 
-const orchestratorIds = new Map([
-  ['orchestrator-neon', 'gemini-pro-orchestrator-neon'],
-  ['orchestrator-carbon', 'gemini-pro-orchestrator'],
-  ['orchestrator-argon', 'gemini-pro-orchestrator-argon'],
-]);
+const normalizeLabel = label => label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
+const observedIds = new Map();
+for (const { id, label } of modelRows(releaseRows.join('\n'))) {
+  observedIds.set(normalizeLabel(label), id);
+  const { model, effort } = splitModel(id);
+  if (effort) observedIds.set(normalizeLabel(baseModelLabel(label, effort)), model);
+}
 
 export function observedModelId(label) {
   if (typeof label !== 'string') return null;
-  const normalized = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, '');
-  return orchestratorIds.get(normalized) ?? normalized;
-}
-
-export function splitModel(id) {
-  if (typeof id !== 'string' || !id) return { model: null, effort: null };
-  if (id.startsWith(customModel + ':')) return { model: id, effort: null };
-  const match = suffix.exec(id);
-  return { model: match?.[1] ?? id, effort: match?.[2] ?? null };
+  const normalized = normalizeLabel(label);
+  return observedIds.get(normalized) ?? normalized;
 }
 
 export function modelId(model, effort) {
@@ -48,32 +43,6 @@ export function settingsArgs(root, apiKey, { forceSubscription = false, orchestr
   if (orchestrator !== undefined) settings.orchestrator = orchestrator;
   if (forceSubscription && !apiKey) settings.modelProvider = '';
   return ['--settings', JSON.stringify(settings)];
-}
-
-export function* modelRows(stdout) {
-  for (const line of stdout.split(/\r?\n/)) {
-    const [id, label] = line.split('\t');
-    if (/^[a-z0-9][a-z0-9._-]*$/i.test(id) && label?.trim()) yield { id, label: label.trim() };
-  }
-}
-
-export function parseModels(stdout) {
-  const grouped = new Map();
-  for (const { id, label } of modelRows(stdout)) {
-    const { model, effort } = splitModel(id);
-    const baseLabel = effort ? label.replace(new RegExp(`\\s*\\(${effort}\\)$`, 'i'), '') : label;
-    const entry = grouped.get(model) ?? { id: model, display_name: baseLabel, efforts: new Set() };
-    if (effort) entry.efforts.add(effort);
-    grouped.set(model, entry);
-  }
-  const models = [...grouped.values()].map(({ id, display_name }) => ({ id, display_name }));
-  const effortsByModel = Object.fromEntries([...grouped].map(([id, entry]) => [id, efforts.filter(value => entry.efforts.has(value))]));
-  if (!models.length) throw catalogError('empty_catalog', 'Antigravity returned no models.');
-  return { models, effortsByModel };
-}
-
-function catalogError(code, message) {
-  return Object.assign(new Error(message), { code });
 }
 
 function classify(error) {
