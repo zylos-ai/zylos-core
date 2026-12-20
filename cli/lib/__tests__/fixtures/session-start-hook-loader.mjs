@@ -11,6 +11,16 @@ export function load(scripts, url, context, nextLoad) {
   if (Object.hasOwn(sideEffects, file)) {
     return { format: 'module', source: sideEffects[file], shortCircuit: true };
   }
+  // Only shorten the fixed shard interval inside isolated tests, preserving all other behavior.
+  if (file === 'shard-sequencer.js' && process.env.FIXTURE_LINK_MS) {
+    const linkMs = Number(process.env.FIXTURE_LINK_MS);
+    if (!Number.isSafeInteger(linkMs) || linkMs <= 0) throw new Error('Invalid fixture shard link interval');
+    const loaded = nextLoad(url, context);
+    const source = typeof loaded.source === 'string' ? loaded.source : new TextDecoder().decode(loaded.source);
+    const declaration = /\bconst DEFAULT_T_LINK_MS = [\d_]+;/;
+    if (!declaration.test(source)) throw new Error('Missing DEFAULT_T_LINK_MS declaration');
+    return { ...loaded, source: source.replace(declaration, `const DEFAULT_T_LINK_MS = ${linkMs};`) };
+  }
   if (file === 'shard-results.js' && process.argv.at(-1) === process.env.FIXTURE_STALL_BEFORE_OUTPUT) {
     const real = JSON.stringify(url + '?fixture-real');
     return { format: 'module', shortCircuit: true, source: `
@@ -37,8 +47,7 @@ export function load(scripts, url, context, nextLoad) {
         if (shard.name === payload.blockShard) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, payload.blockMs);
         }
-        const delay = payload.shardDelays?.[shard.name];
-        if (delay) await sleep(delay, null, { signal });
+        if (shard.name === payload.delayShard) await sleep(payload.delayMs, null, { signal });
         if (shard.name === 'identity' && payload.identityDelay) await sleep(payload.identityDelay);
         if (shard.name === 'identity' && payload.lingeringEmitter) {
           setTimeout(() => {}, 45_000);

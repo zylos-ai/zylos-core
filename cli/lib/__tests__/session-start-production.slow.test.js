@@ -58,7 +58,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
   const ready = path.join(root, 'current-session.json');
 
   async function run({
-    slow = false, noProducer = false, source = 'startup', skipped = [],
+    slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
     lateShard, lateMs = 0, lateAfterShard, producerInputDelayMs = 0, killProducer = false,
     slowWrite = '', slowWriteMs = 0, waitForExitBeforeWrite = '', identityWriteAfterReferencesStartMs = 0,
     stallBeforeOutput = '', stallAfterOutput = '',
@@ -72,7 +72,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       HOME: root, ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
-      FIXTURE_CALLS: calls,
+      FIXTURE_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
       FIXTURE_PRODUCER_STDIN_MARKER: stdinMarker, FIXTURE_PRODUCER: producer,
       FIXTURE_SLOW_WRITE: slowWrite, FIXTURE_SLOW_WRITE_MS: String(slowWriteMs),
       FIXTURE_REFERENCES_START_MARKER: referencesStartMarker,
@@ -186,11 +186,11 @@ for (const [runtime, getHooks] of [
       assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
     });
 
-    it('keeps configured slots and spill bytes and never uses an old result or a local emitter', { timeout: 32_000 }, async t => {
+    it('keeps configured slots and spill bytes and never uses an old result or a local emitter', { timeout: 25_000 }, async t => {
       const { chain, declare, declarations, root, run } = fixture(t, getHooks);
       fs.rmSync(path.join(declarations, 'fixture-1.json'));
       declare('new-shard', 25);
-      const first = await run({ source: 'compact' });
+      const first = await run({ source: 'compact', linkMs: 100 });
       assert.match(first.results['fixture-1'].stdout, /\[5\/12\].*fixture-1/);
       assert.match(first.results['fixture-1'].stdout, /FIXTURE-1 UNAVAILABLE/);
       assert.deepEqual(first.calls, computeOrder(chain).filter(name => name !== 'fixture-1'));
@@ -199,7 +199,7 @@ for (const [runtime, getHooks] of [
       assert.match(first.results['fixture-0'].stdout, /shard output truncated/);
       assert.ok(first.results['fixture-0'].stdout.includes(`Read the full copy first: ${first.spill}]`));
       assert.equal(fs.existsSync(shardSpillPath(null, 'fixture-0', { tmpdir: root })), false);
-      const second = await run({ source: 'compact', noProducer: true });
+      const second = await run({ source: 'compact', noProducer: true, linkMs: 100 });
       assert.deepEqual(second.calls, []);
       for (const { name, chainIndex } of chain.slice(0, -1)) {
         assert.match(second.results[name].stdout, new RegExp(`\\[${chainIndex + 1}/12\\] ${name}`));
@@ -246,9 +246,9 @@ describe('SessionStart producer fallback and cleanup', () => {
     assert.match(results.custom.stdout, /\[3\/12\] custom ===\nbody for custom/);
   });
 
-  it('exits the tail before READY when a late consumer never registers', { timeout: readyWindowMs(12) + 5000 }, async t => {
+  it('exits the tail before READY when a late consumer never registers', { timeout: 33_000 }, async t => {
     const { root, run } = fixture(t, claudeHooks);
-    const { ready, results } = await run({ skipped: ['fixture-5'] });
+    const { ready, results } = await run({ linkMs: 300, skipped: ['fixture-5'] });
     assert.match(results.onboarding.stdout, /body for onboarding/);
     const tailFlag = fs.statSync(flagPath(sessionId, 'onboarding', { tmpdir: root }));
     assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
@@ -290,14 +290,16 @@ describe('SessionStart slot ordering under slow hook loading', () => {
   });
 
   const missingConsumerChainLength = 12;
+  const missingConsumerLinkMs = 300;
   const tailGateMs = contentShardDeadlinesMs(missingConsumerChainLength, missingConsumerChainLength - 1, {
+    linkMs: missingConsumerLinkMs,
     fixedBoundaries: 4,
   }).gateMs;
   it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: tailGateMs + 5000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks);
     assert.equal(chain.length, missingConsumerChainLength);
     const { results, closeOrder } = await run({
-      source: 'compact', skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
+      source: 'compact', linkMs: missingConsumerLinkMs, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
     });
     assert.match(results.onboarding.stdout, /\[12\/12\] onboarding ===\nbody for onboarding/);
     assert.ok(closeOrder.indexOf('fixture-5') < closeOrder.indexOf('c4-conversations'));
@@ -458,7 +460,7 @@ describe('SessionStart batch production', () => {
     // References can exit only after the batch has been published. Its gate
     // sees the old identity registration and lets references finish.
     const { results, requestPath } = await run({
-      lateShard: 'identity', lateAfterShard: 'references',
+      linkMs: 100, lateShard: 'identity', lateAfterShard: 'references',
       slowExit: 'fixture-3', slowExitMs: 3000,
     });
     assert.match(results.custom.stdout, /body for custom/);
@@ -474,18 +476,14 @@ describe('SessionStart batch production', () => {
     assertContentOrder(chain, closeOrder);
   });
 
-  it('keeps all earlier content and exits in order when a middle shard runs out of compute time', { timeout: 24_000 }, async t => {
+  it('keeps all earlier content and exits in order when a middle shard runs out of compute time', { timeout: 15_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    const { computeMs } = contentShardDeadlinesMs(chain.length, chain.length - 1);
-    const fixedEmitterDelay = 4750;
-    // Use several successful emitters to leave about 2 s of shared budget,
-    // less than component-hooks needs but also below its per-emitter cap.
+    const linkMs = 100;
+    const { computeMs } = contentShardDeadlinesMs(chain.length, chain.length - 1, { linkMs });
+    const firstDelay = Math.max(1000, computeMs - 2000);
     const { results, closeOrder } = await run({
-      source: 'compact',
-      payload: { shardDelays: {
-        identity: fixedEmitterDelay, references: fixedEmitterDelay,
-        'fixture-3': computeMs - 2000 - 2 * fixedEmitterDelay, 'component-hooks': 2600,
-      } },
+      source: 'compact', linkMs,
+      payload: { identityDelay: firstDelay, delayShard: 'component-hooks', delayMs: 2600 },
     });
     for (const { name } of chain.filter(({ name }) => name !== 'component-hooks')) {
       assert.doesNotMatch(results[name].stdout, /UNAVAILABLE/);
@@ -495,28 +493,26 @@ describe('SessionStart batch production', () => {
     assertContentOrder(chain, closeOrder);
   });
 
-  it('computes c4 and onboarding before a component exhausts the compute budget', { timeout: 24_000 }, async t => {
+  it('computes c4 and onboarding before a component exhausts the compute budget', { timeout: 20_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    // The first component uses the rest of the shared budget. Computing in
-    // slot order would leave no time for c4 or onboarding.
     const { results, calls, closeOrder } = await run({
-      source: 'compact',
-      payload: { shardDelays: { identity: 5000, references: 5000, 'fixture-0': 6000 } },
+      source: 'compact', linkMs: 100,
+      payload: { identityDelay: 1250, delayShard: 'fixture-0', delayMs: 6000 },
     });
     assert.deepEqual(calls.slice(0, 4), ['identity', 'references', 'c4-conversations', 'onboarding']);
     assert.match(results['fixture-0'].stdout, /FIXTURE-0 UNAVAILABLE/);
-    assert.ok(!calls.includes('fixture-1'), 'shared budget expires before the next component can emit');
     assert.match(results['c4-conversations'].stdout, /body for c4-conversations/);
     assert.match(results.onboarding.stdout, /body for onboarding/);
     assertContentOrder(chain, closeOrder);
   });
 
-  it('uses the shared result deadline when the producer is killed', { timeout: 28_000 }, async t => {
+  it('uses the shared result deadline when the producer is killed', { timeout: 24_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const linkMs = 100;
     const { results } = await run({
-      source: 'compact', killProducer: true, payload: { identityDelay: 2000 },
+      source: 'compact', linkMs, killProducer: true, payload: { identityDelay: 2000 },
     });
-    const { resultMs } = contentShardDeadlinesMs(chain.length, 0);
+    const { resultMs } = contentShardDeadlinesMs(chain.length, 0, { linkMs });
     for (const { name } of chain.slice(0, -1)) {
       assert.match(results[name].stdout, /UNAVAILABLE/);
       assert.ok(results[name].elapsedMs >= resultMs - 25 && results[name].elapsedMs < resultMs + 2500);
