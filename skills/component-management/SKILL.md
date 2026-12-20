@@ -98,6 +98,21 @@ including the added permissions and sensitive items. Use the
 [component upgrade workflow](references/upgrade.md#c4-mode--component-upgrade)
 to preview any declines and apply the approved digest.
 
+## Switch a Host Component to Sandbox
+
+Run `zylos sandbox enable <name>` to preview the switch. Show the owner the
+same permission choices as for [installation](references/install.md). Select
+optional items by default, call out the `*` network rule, and repeat the preview
+with `--decline <id>` for each excluded item to get the matching digest.
+The component gets its own Sandbox HOME and may require signing in again.
+
+After approval, run `zylos sandbox enable <name> --approve <digest>` with the
+same declines. For a switch confirmed in Dashboard, follow the Origin
+instruction and compare the preview against the approved and declined IDs
+before applying it. Dashboard already collected the owner's confirmation.
+Use `zylos sandbox disable <name>` to return to Host mode without a permission
+card.
+
 ## Denied Sandbox Requests
 
 Run `zylos sandbox denied` to find the request. Tell the owner what the component

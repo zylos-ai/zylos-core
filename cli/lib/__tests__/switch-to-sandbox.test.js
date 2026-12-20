@@ -1,0 +1,318 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
+import { sandboxCommand } from '../../commands/sandbox.js';
+import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { readComponentProfile, sandboxInstallEligibility } from '../sandbox/profile.js';
+import { hashComponentSourceTree } from '../sandbox/staging.js';
+import { executeSandboxSwitch, previewSandboxSwitch } from '../sandbox/switch-to-sandbox.js';
+import { commitComponentUpgrade, findService, recoverComponentUpgrades } from '../sandbox/upgrade-transaction.js';
+
+const name = 'demo';
+const service = 'zylos-demo';
+const domain = 'domain:api.example.com';
+
+function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], running = true } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zy-switch-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const live = path.join(root, '.claude/skills', name);
+  const data = path.join(root, 'components', name);
+  const file = path.join(root, 'sandbox/profiles/components', name + '.json');
+  const registry = path.join(root, '.zylos/components.json');
+  const oldDependencies = path.join(live, 'node_modules/marker');
+  for (const dir of [data, path.dirname(oldDependencies), path.dirname(registry), path.join(root, 'pm2')]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  fs.chmodSync(live, 0o755);
+  fs.writeFileSync(path.join(live, 'SKILL.md'), [
+    '---\nname: demo\nversion: 1.0.0\nlifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
+    sandbox,
+    '  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n---\n',
+  ].join(''));
+  fs.writeFileSync(path.join(live, 'main.js'), '', { mode: 0o751 });
+  fs.symlinkSync('main.js', path.join(live, 'entry.js'));
+  fs.writeFileSync(oldDependencies, 'Host');
+  fs.writeFileSync(path.join(data, 'data'), 'original');
+  fs.writeFileSync(registry, JSON.stringify({ demo: { version: '1.0.0' } }));
+  fs.writeFileSync(path.join(root, 'pm2/ecosystem.config.cjs'), 'module.exports = ' + JSON.stringify({
+    apps: apps.map(name => ({ name, env: { ZYLOS_COMPONENT: 'demo' } })),
+  }));
+  const seed = (profile = defaultProfile(name)) => {
+    for (const suffix of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
+      fs.mkdirSync(path.join(root, suffix), { recursive: true, mode: 0o700 });
+    }
+    fs.writeFileSync(file, JSON.stringify(profile), { mode: 0o600 });
+  };
+  const events = [];
+  const aborted = [];
+  const host = { name: service, pid: running ? 25 : 0, pm2_env: { status: running ? 'online' : 'stopped', ZYLOS_COMPONENT: name } };
+  const deps = {
+    findService: (root, service, name, _unused, options) => findService(root, service, name,
+      async () => ({ stdout: JSON.stringify([host]) }), options),
+    stopService: async () => { events.push('stop'); },
+    deleteHostService: async () => { events.push('delete Host'); },
+    startService: async () => { events.push('start Sandbox'); },
+    startHostService: async () => {
+      assert.equal(readComponentProfile(root, name).enabled, false);
+      events.push('start Host');
+    },
+    spawnRun: () => ({}),
+    probe: async () => { events.push('probe'); },
+    drain: async () => {},
+    reconcile: async () => {},
+    reload: async () => ({ status: 200 }),
+    alert: () => {},
+    notifyFailure: async notice => { aborted.push(notice); },
+  };
+  const options = {
+    preview: (root, name, args) => previewSandboxSwitch(root, name, {
+      ...args, eligibility: manifest => sandboxInstallEligibility(manifest, { probeSupport: false }),
+    }),
+    acquireGateway: async () => () => {},
+    ensureGateway: async () => {},
+    stopGateway: async () => {},
+    install: async ({ staging, domains }) => {
+      events.push('install');
+      assert.ok(domains.includes('existing.example.com'));
+      const dir = path.join(root, '.zylos/staging', staging, 'node_modules');
+      assert.equal(fs.existsSync(dir), false);
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'marker'), 'Sandbox');
+    },
+    commit: (root, name, input) => commitComponentUpgrade(root, name, input, deps),
+  };
+  const preview = (declines = []) => options.preview(root, name, { declines });
+  const execute = (digest, declines) => executeSandboxSwitch(root, name, digest, declines, options);
+  return { root, live, file, data, registry, oldDependencies, seed, preview, execute, deps, options, events, aborted };
+}
+
+test('ineligible Host installations cannot be previewed or approved through the CLI', async t => {
+  for (const [input, reason] of [
+    [{ sandbox: '' }, 'CONFINEMENT_NOT_DECLARED'],
+    [{ sandbox: '  confinement: sandbox\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
+    [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
+  ]) {
+    const f = fixture(t, input);
+    const before = hashComponentSourceTree(f.live, { includeDependencies: true });
+    const log = t.mock.method(console, 'log', () => {});
+    const status = process.exitCode;
+    try {
+      for (const flags of [[], ['--approve', 'unrelated']]) {
+        await sandboxCommand(['enable', name, ...flags], { root: f.root, previewSwitch: f.options.preview,
+          executeSwitch: (_root, _name, approval, decline) => f.execute(approval, decline) });
+        assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, reason);
+        assert.equal(process.exitCode, 1);
+      }
+    } finally {
+      process.exitCode = status;
+      log.mock.restore();
+    }
+    assert.equal(fs.existsSync(f.file), false);
+    assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), before);
+    assert.deepEqual(f.events, []);
+  }
+});
+
+test('preview lists only additional Sandbox permissions and binds the selection', t => {
+  const f = fixture(t);
+  assert.equal(f.preview().currentProfileHash, null);
+  const profile = defaultProfile(name);
+  profile.dashboardApi.push({ action: 'groups.counts' });
+  f.seed(profile);
+  const initial = f.preview();
+  assert.deepEqual(initial.items.map(({ id }) => id), [domain, 'dashboard:memory.read']);
+  assert.equal(initial.items[1].sensitive, true);
+  assert.equal(Object.hasOwn(initial.items[0], 'enforced'), false);
+  assert.notEqual(initial.approvalDigest, f.preview([domain]).approvalDigest);
+});
+
+test('approval stages fresh dependencies, retains existing grants and keeps the Host service run state', async t => {
+  for (const running of [true, false]) {
+    const f = fixture(t, { running });
+    const profile = defaultProfile(name);
+    profile.network.allowDomains.push('existing.example.com');
+    profile.autoUpgrade = true;
+    f.seed(profile);
+    const before = hashComponentSourceTree(f.live);
+    const registration = fs.readFileSync(f.registry, 'utf8');
+    const declines = [domain];
+    const result = await f.execute(f.preview(declines).approvalDigest, declines);
+    const saved = readComponentProfile(f.root, name);
+    assert.equal(result.status, 'switched');
+    assert.equal(saved.enabled, true);
+    assert.equal(saved.mount.persistentHome, true);
+    assert.deepEqual(saved.network.allowDomains, ['existing.example.com']);
+    assert.equal(saved.dashboardApi.some(({ action }) => action === 'memory.read'), true);
+    assert.equal(saved.autoUpgrade, true);
+    assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Sandbox');
+    assert.equal(hashComponentSourceTree(f.live), before);
+    assert.equal(fs.readFileSync(f.registry, 'utf8'), registration);
+    assert.deepEqual(fs.readdirSync(path.join(f.root, '.zylos/staging')), []);
+    assert.deepEqual(f.events, ['install', 'stop', 'probe', 'delete Host', ...(running ? ['start Sandbox'] : [])]);
+  }
+});
+
+test('approval rejects changes to previous profile and selected items without installing', async t => {
+  for (const change of ['profile', 'persistentHome', 'decline']) {
+    const f = fixture(t);
+    const profile = defaultProfile(name);
+    f.seed(profile);
+    const { approvalDigest, targetProfileHash } = f.preview();
+    if (change === 'profile') f.seed({ ...profile, autoUpgrade: true });
+    if (change === 'persistentHome') {
+      f.seed({ ...profile, mount: { ...profile.mount, persistentHome: true } });
+      assert.equal(f.preview().targetProfileHash, targetProfileHash);
+    }
+    const saved = fs.readFileSync(f.file, 'utf8');
+    const source = hashComponentSourceTree(f.live, { includeDependencies: true });
+    await assert.rejects(f.execute(approvalDigest, change === 'decline' ? [domain] : []),
+      { code: 'approval_mismatch', rollback: 'none' });
+    assert.equal(fs.readFileSync(f.file, 'utf8'), saved);
+    assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
+    assert.deepEqual(f.events, []);
+  }
+});
+
+test('source changes after preview retain approval and switch the current code', async t => {
+  const f = fixture(t);
+  const profile = defaultProfile(name);
+  profile.network.allowDomains.push('existing.example.com');
+  f.seed(profile);
+  const initial = f.preview();
+  fs.writeFileSync(path.join(f.live, 'main.js'), '// changed\n');
+  const updated = f.preview();
+  assert.equal(updated.approvalDigest, initial.approvalDigest);
+  assert.notEqual(updated.sourceTreeSha256, initial.sourceTreeSha256);
+  const result = await f.execute(initial.approvalDigest);
+  assert.equal(result.status, 'switched');
+  assert.equal(readComponentProfile(f.root, name).enabled, true);
+  assert.equal(hashComponentSourceTree(f.live), updated.sourceTreeSha256);
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Sandbox');
+  assert.deepEqual(f.events, ['install', 'stop', 'probe', 'delete Host', 'start Sandbox']);
+});
+
+test('source changes during staging reject the switch before touching Host', async t => {
+  const f = fixture(t);
+  const initial = f.preview();
+  const registration = fs.readFileSync(f.registry, 'utf8');
+  const ecosystem = fs.readFileSync(path.join(f.root, 'pm2/ecosystem.config.cjs'), 'utf8');
+  const main = path.join(f.live, 'main.js');
+  let changedSource;
+  f.options.install = async () => {
+    fs.writeFileSync(main, '// concurrent change\n');
+    changedSource = hashComponentSourceTree(f.live, { includeDependencies: true });
+  };
+  await assert.rejects(f.execute(initial.approvalDigest), { code: 'approval_mismatch', rollback: 'none' });
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), changedSource);
+  assert.equal(fs.readFileSync(main, 'utf8'), '// concurrent change\n');
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
+  assert.equal(fs.readFileSync(path.join(f.data, 'data'), 'utf8'), 'original');
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registration);
+  assert.equal(fs.readFileSync(path.join(f.root, 'pm2/ecosystem.config.cjs'), 'utf8'), ecosystem);
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.zylos/staging')), []);
+  assert.deepEqual(f.events, []);
+});
+
+test('a dependency install failure leaves Host running and creates no profile', async t => {
+  const f = fixture(t);
+  const source = hashComponentSourceTree(f.live, { includeDependencies: true });
+  f.options.install = async () => { throw new Error('Dependency install failure'); };
+  await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'none' });
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
+  assert.deepEqual(f.events, []);
+});
+
+test('a failed Sandbox trial restores Host dependencies, data, profile and service', async t => {
+  const f = fixture(t);
+  f.seed();
+  const oldProfile = fs.readFileSync(f.file, 'utf8');
+  f.options.install = async () => {};
+  f.deps.probe = async () => {
+    fs.writeFileSync(path.join(f.data, 'data'), 'changed');
+    throw new Error('Trial failed');
+  };
+  await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'succeeded' });
+  assert.equal(fs.readFileSync(f.file, 'utf8'), oldProfile);
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
+  assert.equal(fs.readFileSync(path.join(f.data, 'data'), 'utf8'), 'original');
+  assert.equal(f.events.at(-1), 'start Host');
+});
+
+async function interruptedSwitch(t) {
+  const f = fixture(t);
+  f.options.install = async () => {};
+  let interrupted = false;
+  f.deps.probe = async () => {
+    interrupted = true;
+    throw new Error('Trial interrupted');
+  };
+  f.deps.drain = async () => {
+    if (interrupted) throw new Error('Coordinator interrupted');
+  };
+  await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'failed' });
+  const marker = path.join(f.root, 'sandbox/upgrades/demo.json');
+  const record = JSON.parse(fs.readFileSync(marker, 'utf8'));
+  assert.equal(record.kind, 'switch');
+  fs.writeFileSync(marker, JSON.stringify({ ...record, bootId: 'previous-boot' }));
+  interrupted = false;
+  return { ...f, marker, receipt: path.join(f.root, 'sandbox/upgrades/demo.restart') };
+}
+
+test('interrupted switch recovery restores Host and sends the switch notice', async t => {
+  const f = await interruptedSwitch(t);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(readComponentProfile(f.root, name).enabled, false);
+  assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
+  assert.equal(f.events.at(-1), 'start Host');
+  assert.equal(f.aborted.length, 1);
+  assert.equal(f.aborted[0].name, name);
+  assert.equal(f.aborted[0].code, 'SANDBOX_SWITCH_INTERRUPTED');
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('uncertain owner delivery acknowledges the switch receipt without resending', async t => {
+  const f = await interruptedSwitch(t);
+  let attempts = 0;
+  const prompts = [];
+  f.deps.notifyFailure = notice => notifyComponentUpgradeFailure(notice, {
+    owner: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('Delivery timed out'), { code: OWNER_NOTICE_SEND_UNKNOWN });
+    },
+    execute: async (_file, args) => {
+      prompts.push(args.at(-1));
+      return { stdout: '{"action":"queued"}' };
+    },
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), false);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Do not repeat this notice/);
+});
+
+test('failed owner delivery queues the switch notice for the agent and clears the receipt', async t => {
+  const f = await interruptedSwitch(t);
+  const prompts = [];
+  f.deps.notifyFailure = notice => notifyComponentUpgradeFailure(notice, {
+    owner: async () => false,
+    execute: async (_file, args) => {
+      prompts.push(args.at(-1));
+      return { stdout: '{"action":"queued"}' };
+    },
+    log: () => {},
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Switch to Sandbox.*Host mode/);
+  assert.match(prompts[0], /Tell the owner/);
+  assert.match(prompts[0], /zylos sandbox status/);
+  assert.equal(fs.existsSync(f.receipt), false);
+});

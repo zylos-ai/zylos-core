@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { readJsonBody, sendJson } from '../http.js';
+import { readJsonBody, sendCommandJson, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
@@ -22,6 +22,7 @@ const ROUTES = [
   ['GET', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'detail'],
   ['PUT', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'save'],
   ['POST', new RegExp(`^/api/sandbox/components/(${NAME})/restart$`), 'restart'],
+  ['POST', new RegExp(`^/api/sandbox/components/(${NAME})/switch$`), 'switch'],
   ['POST', /^\/api\/sandbox\/reload$/, 'reload'],
   ['POST', /^\/api\/sandbox\/gateway\/restart$/, 'gateway-restart'],
   ['GET', /^\/api\/sandbox\/denied$/, 'denied'],
@@ -66,6 +67,10 @@ const FAILURES = {
   denied_unreadable: 'The denied request list could not be read.',
   auto_upgrade_ack_required: 'Acknowledge the automatic upgrade risk before granting this request.',
   restart_failed: 'The restart did not finish.',
+  sandbox_switch_required: 'Use the sandbox switch flow to enable sandboxing for this component.',
+  switch_not_eligible: 'This component cannot switch to Sandbox.',
+  already_sandboxed: 'This component is already assigned to the sandbox.',
+  unknown_item: 'A declined item is not available for this switch.',
   probe_failed: 'The sandbox support check did not finish.',
 };
 const RELOAD_MESSAGE = {
@@ -85,7 +90,7 @@ function fail(res, status, code, extra = {}) {
  * holds while it runs on the host, or null when it has none to report.
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
-  gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
+  gatewayNeeded, ensureGateway, stopGatewayIfIdle, previewSwitch, sendToOrigin, profileSaved = async () => {}, hostGrants = async () => null,
   reconcilePublicRoutes = async () => undefined, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
@@ -179,9 +184,16 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
 
   // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
   async function saveAndReload(res, name, before, profile, extra = {}) {
-    try { await withAdmission(name, () => writeProfile(zylosDir, profile)); }
+    try {
+      await withAdmission(name, () => {
+        if (profile.enabled && !readProfile(zylosDir, name)?.enabled) {
+          throw Object.assign(new Error(FAILURES.sandbox_switch_required), { code: 'sandbox_switch_required' });
+        }
+        writeProfile(zylosDir, profile);
+      });
+    }
     catch (error) {
-      if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+      if (!['UPGRADE_IN_PROGRESS', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }
@@ -374,8 +386,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       const saved = savedProfile(res, name);
       if (!saved) return true;
       const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
+      const switchPreview = saved.profile?.enabled ? null : await previewSwitch?.(name);
       sendJson(res, 200, {
         name,
+        switch: switchPreview ?? null,
         profile: saved.profile,
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
         isolation: isolation(name, saved.profile),
@@ -393,9 +407,59 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         if (!saved) return true;
         const profile = await checkedProfile(res, input, name);
         if (!profile) return true;
+        if (profile.enabled && !saved.profile?.enabled) {
+          fail(res, 409, 'sandbox_switch_required');
+          return true;
+        }
         await saveAndReload(res, name, saved.profile, profile);
         return true;
       });
+    }
+
+    if (route === 'switch') {
+      const input = await body(req, res, { allowEmpty: true });
+      if (!input) return true;
+      const { decline = [] } = input;
+      if (Object.keys(input).some(key => key !== 'decline') || !Array.isArray(decline) ||
+          decline.some(id => typeof id !== 'string')) {
+        sendJson(res, 400, { error: 'invalid_request' });
+        return true;
+      }
+      const saved = savedProfile(res, name);
+      if (!saved) return true;
+      if (saved.profile?.enabled) {
+        fail(res, 409, 'already_sandboxed');
+        return true;
+      }
+      let preview;
+      try { preview = await previewSwitch(name, decline); }
+      catch (error) {
+        if (error.code !== 'invalid_decline') throw error;
+        fail(res, 400, 'unknown_item');
+        return true;
+      }
+      if (!preview) {
+        fail(res, 409, 'already_sandboxed');
+        return true;
+      }
+      if (!preview.eligible) {
+        fail(res, 409, 'switch_not_eligible', { reason: preview.reason });
+        return true;
+      }
+      const declined = [...new Set(decline)];
+      const approved = preview.items.map(item => item.id).filter(id => !declined.includes(id));
+      const flags = declined.map(id => " --decline '" + id.replaceAll("'", "'\\''") + "'").join('');
+      const command = 'zylos sandbox enable ' + name;
+      const queued = await sendToOrigin([
+        `The owner confirmed in Dashboard: switch ${name} from Host to Sandbox.`,
+        `Approved permission IDs: ${JSON.stringify(approved)}`,
+        `Declined permission IDs: ${JSON.stringify(declined)}`,
+        `1. Run ${command}${flags}. If it fails, or if the preview item IDs do not exactly match the union of the approved and declined IDs, stop and tell the owner.`,
+        `2. Run ${command} --approve <approvalDigest from step 1>${flags}.`,
+        '3. Report the result in the Origin conversation. The component uses a separate Sandbox HOME and may require signing in again.',
+      ].join('\n'), { rejected: 'C4 did not queue the instruction', logLabel: 'Component sandbox switch' });
+      sendCommandJson(res, 200, queued);
+      return true;
     }
 
     // restart
