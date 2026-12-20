@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AGY_SESSION_START_BUDGET_MS } from '../../../../skills/activity-monitor/scripts/agy-session-start-budget.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { writePrivateFile } from '../../private-file.js';
 import { runDirFromEnv } from '../../session-group-paths.js';
@@ -287,10 +288,7 @@ function output({ event, result }) {
   return JSON.stringify({ injectSteps: messages.map(text => ({ systemMessage: { systemMessage: text } })) });
 }
 
-// agy-hooks.js runs the whole SessionStart chain in one process with this budget
-// (its native process deadline uses the same value).
-export const AGY_SESSION_START_BUDGET_MS = 55_000;
-
+// The SessionStart budget comes from the same dependency-free module as the process deadline in agy-hooks.js.
 export const hooks = Object.freeze({
   sessionIdEnv: UNSUPPORTED,
   sessionStartBudgetMs: AGY_SESSION_START_BUDGET_MS,

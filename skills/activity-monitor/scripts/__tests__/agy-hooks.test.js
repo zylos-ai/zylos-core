@@ -8,19 +8,12 @@ import { handleAgyHook, runAgySessionStart } from '../agy-hooks.js';
 import { SessionActivity } from '../session-activity.js';
 import { collectHealthHook } from '../hook-health.js';
 import { HealthStore } from '../health-store.js';
-import { AGY_SESSION_START_BUDGET_MS, hooks } from '../../../../cli/lib/runtime/agy/hooks.js';
+import { hooks } from '../../../../cli/lib/runtime/agy/hooks.js';
 import { buildKickPrompt } from '../../../../cli/lib/runtime/kick-prompt.js';
 
 const agyHookHealth = (await getRuntime('agy')).health.hookHealth;
 const maxMessageBytes = 47 * 1024;
 const clearReminder = '\nMessages in RECENT CONVERSATIONS that you have already replied to are finished: do not reply to them again.\n';
-
-test('the inlined SessionStart process deadline matches the adapter budget', () => {
-  const source = fs.readFileSync(new URL('../agy-hooks.js', import.meta.url), 'utf8');
-  const deadline = source.match(/\bconst deadline\s*=\s*main\s*\?\s*setTimeout\([^]*?},\s*process\.argv\[2\]\s*===\s*['"]SessionStart['"]\s*\?\s*(\d[\d_]*)\s*:/);
-  assert.ok(deadline, 'Expected an inlined SessionStart timeout in the process deadline timer');
-  assert.equal(Number(deadline[1].replaceAll('_', '')), AGY_SESSION_START_BUDGET_MS);
-});
 
 function injectedMessages(event, result) {
   return JSON.parse(hooks.output({ event, result })).injectSteps.map(step => step.systemMessage.systemMessage);
