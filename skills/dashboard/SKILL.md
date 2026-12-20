@@ -72,6 +72,9 @@ person read it. If a send reports that the message is already stored, do not
 resend it. Delivery, question registration and recovery details:
 [docs/conversation-channel.md](docs/conversation-channel.md#delivery-and-question-registration).
 
+Use `[C4-JSON]` only when replying in a Dashboard conversation. Other channels
+receive the raw envelope text, so send them plain text instead.
+
 ### Which session group a conversation belongs to
 
 Each Dashboard conversation is its own session group. Its local ID (the endpoint
@@ -166,8 +169,9 @@ error as `<path> [<code>] <message>`, where path is a JSON Pointer such as
 or `{ok:false,error:{code,path,message}}`. Fix that location and validate again.
 Attachment IDs and reply routing are checked only when sending.
 
-Write each envelope and block `fallbackText` as the real message in plain
-words; channels without a renderer show only that text. A stored C4 message is
+Write each envelope and block `fallbackText` as the actual message in plain
+words. Dashboard shows it when it cannot render a block. Previews and history
+also use it. A stored C4 message is
 never updated in place: a block sent with `status: "pending"` stays pending, so
 send the complete block in a later message. Omit `action.expiresAt`; the host
 neither displays nor enforces it, and a late answer to an open question is
