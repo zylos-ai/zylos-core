@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { readComponentProfile, sandboxInstallEligibility } from '../sandbox/profile.js';
@@ -64,8 +66,7 @@ function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], ru
     reconcile: async () => {},
     reload: async () => ({ status: 200 }),
     alert: () => {},
-    notifyFailure: async () => assert.fail('Switch recovery must use the switch notice'),
-    notifySwitchInterrupted: async name => { aborted.push(name); return true; },
+    notifyFailure: async notice => { aborted.push(notice); },
   };
   const options = {
     preview: (root, name, args) => previewSandboxSwitch(root, name, {
@@ -203,7 +204,7 @@ test('a failed Sandbox trial restores Host dependencies, data, profile and servi
   assert.equal(f.events.at(-1), 'start Host');
 });
 
-test('interrupted switch recovery restores Host and sends the switch notice', async t => {
+async function interruptedSwitch(t) {
   const f = fixture(t);
   f.options.install = async () => {};
   let interrupted = false;
@@ -220,10 +221,58 @@ test('interrupted switch recovery restores Host and sends the switch notice', as
   assert.equal(record.kind, 'switch');
   fs.writeFileSync(marker, JSON.stringify({ ...record, bootId: 'previous-boot' }));
   interrupted = false;
+  return { ...f, marker, receipt: path.join(f.root, 'sandbox/upgrades/demo.restart') };
+}
+
+test('interrupted switch recovery restores Host and sends the switch notice', async t => {
+  const f = await interruptedSwitch(t);
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(readComponentProfile(f.root, name).enabled, false);
   assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
   assert.equal(f.events.at(-1), 'start Host');
-  assert.deepEqual(f.aborted, [name]);
-  assert.equal(fs.existsSync(marker), false);
+  assert.equal(f.aborted.length, 1);
+  assert.equal(f.aborted[0].name, name);
+  assert.equal(f.aborted[0].code, 'SANDBOX_SWITCH_INTERRUPTED');
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('uncertain owner delivery acknowledges the switch receipt without resending', async t => {
+  const f = await interruptedSwitch(t);
+  let attempts = 0;
+  const prompts = [];
+  f.deps.notifyFailure = notice => notifyComponentUpgradeFailure(notice, {
+    owner: async () => {
+      attempts += 1;
+      throw Object.assign(new Error('Delivery timed out'), { code: OWNER_NOTICE_SEND_UNKNOWN });
+    },
+    execute: async (_file, args) => {
+      prompts.push(args.at(-1));
+      return { stdout: '{"action":"queued"}' };
+    },
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), false);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Do not repeat this notice/);
+});
+
+test('failed owner delivery queues the switch notice for the agent and clears the receipt', async t => {
+  const f = await interruptedSwitch(t);
+  const prompts = [];
+  f.deps.notifyFailure = notice => notifyComponentUpgradeFailure(notice, {
+    owner: async () => false,
+    execute: async (_file, args) => {
+      prompts.push(args.at(-1));
+      return { stdout: '{"action":"queued"}' };
+    },
+    log: () => {},
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Switch to Sandbox.*Host mode/);
+  assert.match(prompts[0], /Tell the owner/);
+  assert.match(prompts[0], /zylos sandbox status/);
+  assert.equal(fs.existsSync(f.receipt), false);
 });

@@ -10,7 +10,6 @@ import {
   assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission,
 } from './admission.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
-import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
 import { ecosystemStartEnvironment } from '../pm2.js';
@@ -263,10 +262,6 @@ function dependencies(overrides) {
       removeSandboxRun(root, record);
     } }),
     findService, stopService, startService, deleteHostService, startHostService,
-    notifySwitchInterrupted: name => notifyOwner(renderProgramNotice({
-      en: `Switch to Sandbox was interrupted for ${name}. The component is back in Host mode.`,
-      zh: `组件 ${name} 切换到沙箱被中断，已回到 Host 模式。`,
-    }), { readConfig: readZylosConfigOrThrow, reportUnknown: true, log: console.error }),
     reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
@@ -396,13 +391,10 @@ async function finishReceipt(root, paths, txn, deps) {
   }
   const current = txn.oldRegistration?.version ?? '?';
   try {
-    if (txn.kind === 'switch') {
-      if (!await deps.notifySwitchInterrupted(txn.name)) {
-        throw new Error('Switch recovery notice was not delivered');
-      }
-    } else await deps.notifyFailure({
+    await deps.notifyFailure({
       name: txn.name, current, latest: txn.newRegistration?.version ?? '?',
-      code: 'UPGRADE_INTERRUPTED', rollback: 'succeeded', restoredVersion: current,
+      code: txn.kind === 'switch' ? 'SANDBOX_SWITCH_INTERRUPTED' : 'UPGRADE_INTERRUPTED',
+      rollback: 'succeeded', restoredVersion: current,
     });
     // A crash after delivery but before this acknowledgement can repeat the notice.
     acknowledge();
