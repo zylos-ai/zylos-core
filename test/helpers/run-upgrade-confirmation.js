@@ -14,6 +14,7 @@ const record = name => fs.appendFileSync(path.join(root, 'calls'), name + '\n');
 const check = { success: true, hasUpdate: true, current: '1.0.0', latest: '1.0.1', repo: 'fixture/component' };
 const download = () => {
   record('download');
+  if (process.env.UPGRADE_DOWNLOAD_FAIL === '1') return { success: false, error: 'fixture download failed' };
   return { success: true, tempDir: path.join(root, 'target') };
 };
 mock.module('../../cli/lib/upgrade.js', { namedExports: {
