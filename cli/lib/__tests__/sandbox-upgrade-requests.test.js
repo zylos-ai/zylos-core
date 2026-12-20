@@ -375,6 +375,23 @@ test('unchanged permission requests do not reappear when the current profile omi
   assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
 });
 
+test('dependency staging for a sandbox upgrade receives the approved target domains', async t => {
+  const install = t.mock.fn();
+  const { jobs, status, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  domains: [installed.example.org]\n',
+    after: 'sandbox:\n  domains: [approved.example.org, declined.example.org]\n',
+    install,
+  });
+  saveProfile({ network: { allowDomains: ['installed.example.org', 'owner.example.org'] } });
+  jobs.request(name);
+  const pending = await status('awaiting_approval');
+  jobs.approve(name, pending.opId, { decline: ['domain:declined.example.org'] });
+  await status('upgraded');
+  assert.equal(install.mock.callCount(), 1);
+  assert.deepEqual(install.mock.calls[0].arguments[0].domains,
+    ['installed.example.org', 'owner.example.org', 'approved.example.org']);
+});
+
 test('sandbox upgrade asks once for a new domain and preserves removed and owner-added grants', async t => {
   const requests = [];
   const oldDomains = ['retired.example.org', 'owner.example.org'];

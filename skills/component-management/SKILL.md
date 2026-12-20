@@ -98,6 +98,13 @@ including the added permissions and sensitive items. Use the
 [component upgrade workflow](references/upgrade.md#c4-mode--component-upgrade)
 to preview any declines and apply the approved digest.
 
+## Denied Sandbox Requests
+
+Run `zylos sandbox denied` to find the request. Tell the owner what the component
+attempted, what the requested rule would let it do, and whether the permission
+is sensitive. Run `zylos sandbox grant <id>` only after the owner explicitly
+approves that rule. For automatic upgrades, follow the workflow above.
+
 ## SKILL.md Config Format
 
 Components declare their configuration requirements in SKILL.md frontmatter:
@@ -170,6 +177,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 | auto-upgrade \<name\> on | Explain the risk and ask the owner to confirm |
 | auto-upgrade \<name\> on confirm | `zylos sandbox auto-upgrade <name> on` after the owner confirms the explained change |
 | auto-upgrade \<name\> off | `zylos sandbox auto-upgrade <name> off` at the owner's request |
+| Review a denied sandbox request | `zylos sandbox denied`, then `zylos sandbox grant <id>` after the owner explicitly approves the rule |
 | add \<name\> | Run `zylos add <name> --check --json` and preview `--sandbox` when eligible. Present the installation mode and permissions for approval. |
 | Install approval by card or explicit text confirmation | `zylos add <name> [--sandbox] --json --approve <approvalDigest> [--decline <id> …]`. If the user unchecks any items, first preview again with the same mode and `--decline` arguments and use the new digest. |
 | upgrade zylos | `zylos upgrade --self --check --json` **(CHECK ONLY)** |
