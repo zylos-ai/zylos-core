@@ -113,6 +113,8 @@ function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate 
     },
     /** Moves the clock, firing due timers in order. */
     async advance(ms) {
+      // Pending callbacks run first, so timers they set before `now + ms` fire in this advance.
+      await settle();
       const end = now + ms;
       for (;;) {
         const due = [...timers.entries()].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
