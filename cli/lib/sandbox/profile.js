@@ -156,11 +156,11 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
   return { profile, dashboardApi, requests, manifest };
 }
 
-export function sandboxInstallEligibility(manifest) {
+export function sandboxInstallEligibility(manifest, { probeSupport = true } = {}) {
   let reason = null;
   if (manifest.confinement !== 'sandbox') reason = 'CONFINEMENT_NOT_DECLARED';
   else if (manifest.systemPackages !== null) reason = 'SYSTEM_PACKAGES_DECLARED';
-  else {
+  else if (probeSupport) {
     const support = probeSandboxSupport();
     if (!support.ok) reason = support.code;
   }

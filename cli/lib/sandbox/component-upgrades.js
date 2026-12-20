@@ -191,7 +191,7 @@ export function createComponentUpgrades(root, {
       });
     }
     const staged = await entries(stagingDirectory);
-    const pattern = /^([a-z0-9][a-z0-9._-]{0,95})-(upgrade-[0-9a-f-]{36})$/;
+    const pattern = /^([a-z0-9][a-z0-9._-]{0,95})-((?:upgrade|switch)-[0-9a-f-]{36})$/;
     const abandoned = [];
     for (const basename of staged) {
       const match = basename.match(pattern);
