@@ -73,7 +73,8 @@ resend it. Delivery, question registration and recovery details:
 [docs/conversation-channel.md](docs/conversation-channel.md#delivery-and-question-registration).
 
 Use `[C4-JSON]` only when replying in a Dashboard conversation. Other channels
-receive the raw envelope text, so send them plain text instead.
+receive the raw envelope text, so send them an ordinary text message.
+Markdown is fine where the channel renders it.
 
 ### Which session group a conversation belongs to
 
