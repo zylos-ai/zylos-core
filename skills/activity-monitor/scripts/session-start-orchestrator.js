@@ -672,7 +672,9 @@ async function produceShards(names, payload, { directory, source, computeCutoff,
     for (const [name, result] of results) {
       try {
         const request = readShardRequest({ directory, source, name });
-        if (!request) continue;
+        // A retained request may belong to a previous trigger. Keep the
+        // result available until the current consumer registers.
+        if (!request || shardProcessExited(request)) continue;
         publishShardResult(directory, request, result);
       } catch (error) {
         console.error(`[session-start-orchestrator] cannot publish "${name}": ${error.message}`);

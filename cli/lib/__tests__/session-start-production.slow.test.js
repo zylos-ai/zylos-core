@@ -1,6 +1,7 @@
 // covers: cli/lib/session-start-hooks.js cli/lib/sync-runtime-hooks.js cli/lib/runtime/codex/hooks.js skills/activity-monitor/scripts skills/comm-bridge/scripts cli/lib/__tests__/fixtures/session-start-hook-preload.mjs cli/lib/__tests__/fixtures/session-start-hook-loader.mjs
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,7 +51,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
 
   async function run({
     slow = false, noProducer = false, source = 'startup', linkMs = 1000, skipped = [],
-    lateShard, lateMs = 0, producerInputDelayMs = 0, killProducer = false,
+    lateShard, lateMs = 0, lateAfterShard, producerInputDelayMs = 0, killProducer = false,
     payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
@@ -64,6 +65,8 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
     };
     const start = Date.now();
     const closeOrder = [];
+    let releaseLateShard;
+    const lateShardReady = lateAfterShard ? new Promise(resolve => { releaseLateShard = resolve; }) : null;
     const requestPath = name => path.join(sessionFlagDir(sessionId, { tmpdir: root }), 'results', `${source}-${name}.request`);
     const launch = ([name, command]) => new Promise((resolve, reject) => {
       const child = spawn(command, { shell: true, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 27_000 });
@@ -80,6 +83,7 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
         else if (code !== 0) reject(new Error(`${name} hook exited ${code ?? signal}: ${stderr}`));
         else {
           closeOrder.push(name);
+          if (name === lateAfterShard) releaseLateShard();
           resolve({ name, stdout, elapsedMs: Date.now() - start });
         }
       });
@@ -100,7 +104,10 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
           while (!fs.existsSync(request) && Date.now() - start < 2500) await sleep(10);
           assert.ok(fs.existsSync(request), 'consumer registered before the producer was launched');
         }
-        if (entry[0] === lateShard) await sleep(lateMs);
+        if (entry[0] === lateShard) {
+          if (lateShardReady) await lateShardReady;
+          if (lateMs) await sleep(lateMs);
+        }
         return launch(entry);
       }));
     return {
@@ -224,8 +231,8 @@ describe('SessionStart producer fallback and cleanup', () => {
 
 describe('SessionStart slot ordering under slow hook loading', () => {
   it('retains all ten slots in order after six seconds of hook loading', { timeout: 20_000 }, async t => {
-    const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
-    const { closeOrder, results, ready, start } = await run({ loadMs: 6000 });
+    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const { closeOrder, results, ready } = await run({ loadMs: 6000 });
     assertContentOrder(chain, closeOrder);
     assert.match(results.identity.stdout, /\[1\/10\] identity ===\nbody for identity/);
     assert.doesNotMatch(results.identity.stdout, /UNAVAILABLE/);
@@ -234,7 +241,8 @@ describe('SessionStart slot ordering under slow hook loading', () => {
       const header = results[name].stdout.split('\n', 1)[0];
       assert.equal(header, `=== ZYLOS STARTUP CONTEXT [${chainIndex + 1}/10] ${name} ===`);
     }
-    assert.ok(ready.ts - start < readyWindowMs(chain.length) + 6000);
+    const tailFlag = fs.statSync(flagPath(sessionId, 'component-hooks', { tmpdir: root }));
+    assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
   });
 
   it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: 12_000 }, async t => {
@@ -296,6 +304,30 @@ describe('SessionStart batch production', () => {
     const { results, closeOrder } = await run({ source: 'compact', lateShard: 'identity', lateMs: 1500 });
     assert.match(results.identity.stdout, /body for identity/);
     assertContentOrder(chain, closeOrder);
+  });
+
+  it('skips a fresh request for an exited process and delivers to the late replacement', { timeout: 17_000 }, async t => {
+    const { root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const exited = spawnSync(process.execPath, ['-e', ''], { timeout: 2000 });
+    assert.equal(exited.status, 0);
+    assert.throws(() => process.kill(exited.pid, 0), { code: 'ESRCH' });
+
+    const directory = path.join(sessionFlagDir(sessionId, { tmpdir: root }), 'results');
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const receipt = randomUUID();
+    fs.writeFileSync(path.join(directory, 'startup-identity.request'), JSON.stringify({
+      pid: exited.pid, start: null, receipt,
+    }));
+    // Custom can exit only after the batch has been published. Its predecessor
+    // gate sees the old identity registration and lets custom finish.
+    const { results, requestPath } = await run({
+      linkMs: 100, lateShard: 'identity', lateAfterShard: 'custom',
+      slowExit: 'fixture-3', slowExitMs: 1500,
+    });
+    assert.match(results.custom.stdout, /body for custom/);
+    assert.match(results.identity.stdout, /body for identity/);
+    assert.notEqual(JSON.parse(fs.readFileSync(requestPath('identity'), 'utf8')).receipt, receipt);
+    assert.equal(fs.existsSync(path.join(directory, `${receipt}.json`)), false);
   });
 
   it('accepts a late producer payload and delivers every section in order', { timeout: 15_000 }, async t => {

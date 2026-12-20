@@ -121,8 +121,9 @@ shards moves them together:
 
 When the `start-prompt` backstop fires during a READY write, it waits up to
 2 more seconds for that write to finish. Claude and Codex hook timeouts use
-`backstop + 2 s + 1 s`, rounded up to whole seconds. Antigravity runs the
-whole chain in one hook process with a 55-second budget.
+`backstop + 2 s + 1 s`, rounded up to whole seconds. Codex applies a
+25-second minimum. Antigravity runs the whole chain in one hook process
+with a 55-second budget.
 
 The router waits for the session to publish READY. It stops a launch that is
 not READY 30 seconds after the launch, unless the runtime has reached

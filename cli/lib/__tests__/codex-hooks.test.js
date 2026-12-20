@@ -58,9 +58,18 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
   const timeouts = zylosDir => Object.fromEntries(coreSessionStartHooks(zylosDir)
     .map(({ command, timeout }) => [command.split(' --shard ')[1], timeout]));
 
-  it('uses the shared backstop formula on a short chain', () => {
+  it('keeps the 25 s timeout floor on a short chain', () => {
     const { zylosDir } = makeEnv();
-    assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 20));
+    assert.ok(Object.values(timeouts(zylosDir)).every(timeout => timeout === 25));
+  });
+
+  it('keeps ten content hooks at 25 s and gives start-prompt 26 s', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 4);
+    const { 'start-prompt': startPrompt, fg, ...content } = timeouts(zylosDir);
+    assert.equal(startPrompt, 26);
+    assert.equal(fg, 25);
+    assert.deepEqual(Object.values(content), Array(10).fill(25));
   });
 
   it('raises the start-prompt and tail shard timeouts above their backstop + grace on a long chain', () => {
@@ -73,7 +82,7 @@ describe('Codex SessionStart hook timeouts follow the chain', () => {
     // N=26 gives C=30.5 s, E=37 s, tail G=39.5 s and W=39.75 s.
     assert.equal(byName['start-prompt'], 47);
     assert.equal(byName[names[chainLength - 1]], 44);
-    assert.equal(byName.fg, 20);
+    assert.equal(byName.fg, 25);
     assert.equal(byName[names[0]], 41);
     // The installed hooks file carries the same values.
     installCoreCodexHook({ zylosDir });
@@ -146,7 +155,7 @@ describe('Codex core hook installer', () => {
       ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'component-hooks', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
-      assert.equal(hook.timeout, 20);
+      assert.equal(hook.timeout, 25);
       assert.equal(hook.async, undefined);
     }
     assert.ok(config.hooks.SessionStart.some(group =>

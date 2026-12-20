@@ -164,7 +164,9 @@ The final content hook computes the configured shards in sequence and
 publishes all results together. A consumer whose result misses the common
 result deadline emits `UNAVAILABLE`. Before emitting, each hook waits for
 its predecessor to exit. The wait has a deadline that increases with the
-shard's position.
+shard's position. If the same session ID and trigger source recur within
+the 10-second freshness window, a retained record for an exited predecessor
+can release its successor early, and the two shards can appear out of order.
 
 The startup prompt waits for the last shard's completion flag, then runs
 the READY publication step. Adding shards increases the computed deadlines,
