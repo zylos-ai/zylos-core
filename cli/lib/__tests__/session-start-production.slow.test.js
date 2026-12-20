@@ -55,10 +55,12 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
     payload = {}, waitForRegistration = false, loadMs = 0, slowExit = '', slowExitAfterFlag = '', slowExitMs = 0,
   } = {}) {
     fs.writeFileSync(calls, '');
+    const stdinMarker = producerInputDelayMs ? path.join(root, `producer-stdin-${randomUUID()}`) : '';
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_'))),
       ZYLOS_DIR: root, ZYLOS_PACKAGE_ROOT: repo, ZYLOS_RUN_ID: 'test-run', TMPDIR: root,
       FIXTURE_LINK_MS: String(linkMs), FIXTURE_CALLS: calls,
+      FIXTURE_PRODUCER_STDIN_MARKER: stdinMarker,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload}`].filter(Boolean).join(' '),
       FIXTURE_HOOK_SCRIPTS: scripts, FIXTURE_SLOW_EXIT_AFTER_FLAG: slowExitAfterFlag,
       FIXTURE_LOAD_MS: String(loadMs), FIXTURE_SLOW_EXIT: slowExit, FIXTURE_SLOW_EXIT_MS: String(slowExitMs),
@@ -93,8 +95,20 @@ function fixture(t, getHooks, { declarationsCount = 6 } = {}) {
           hook_event_name: 'SessionStart', source, session_id: sessionId, slow, ...payload,
         }));
       };
-      if (name === 'component-hooks' && producerInputDelayMs) setTimeout(sendPayload, producerInputDelayMs);
-      else sendPayload();
+      if (name === 'component-hooks' && producerInputDelayMs) {
+        const sendLatePayload = async () => {
+          const markerDeadline = Date.now() + 5000;
+          while (!fs.existsSync(stdinMarker) && Date.now() < markerDeadline && !child.stdin.destroyed) {
+            await sleep(10);
+          }
+          assert.ok(fs.existsSync(stdinMarker), 'producer began reading stdin');
+          await sleep(producerInputDelayMs);
+          sendPayload();
+        };
+        sendLatePayload().catch(reject);
+      } else {
+        sendPayload();
+      }
     });
     const results = await Promise.all([...hooks]
       .filter(([name]) => !skipped.includes(name) && (!noProducer || name !== 'component-hooks'))
@@ -245,10 +259,16 @@ describe('SessionStart slot ordering under slow hook loading', () => {
     assert.ok(Math.floor(tailFlag.mtimeMs) <= ready.ts, 'tail delivered before READY');
   });
 
-  it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: 12_000 }, async t => {
-    const { run } = fixture(t, claudeHooks);
+  const missingConsumerChainLength = 12;
+  const missingConsumerLinkMs = 300;
+  const tailGateMs = contentShardDeadlinesMs(missingConsumerChainLength, missingConsumerChainLength - 1, {
+    linkMs: missingConsumerLinkMs,
+  }).gateMs;
+  it('waits for a registered tail predecessor when an earlier consumer is absent', { timeout: tailGateMs + 5000 }, async t => {
+    const { chain, run } = fixture(t, claudeHooks);
+    assert.equal(chain.length, missingConsumerChainLength);
     const { results, closeOrder } = await run({
-      source: 'compact', linkMs: 300, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
+      source: 'compact', linkMs: missingConsumerLinkMs, skipped: ['identity'], slowExit: 'fixture-5', slowExitMs: 500,
     });
     assert.match(results['component-hooks'].stdout, /\[12\/12\] component-hooks ===\nbody for component-hooks/);
     assert.ok(closeOrder.indexOf('fixture-5') < closeOrder.indexOf('component-hooks'));
