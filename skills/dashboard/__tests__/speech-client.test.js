@@ -11,6 +11,8 @@ test('dictated pieces join with a space between words and none around CJK text o
   assert.equal(joinSpeech('Hello,', 'world'), 'Hello, world');
   assert.equal(joinSpeech('你好', '世界'), '你好世界');
   assert.equal(joinSpeech('Zylos', '支持'), 'Zylos支持');
+  assert.equal(joinSpeech('备注：', 'hello'), '备注：hello');
+  assert.equal(joinSpeech('好的。', 'Next'), '好的。Next');
   assert.equal(joinSpeech('line\n', 'next'), 'line\nnext');
   assert.equal(joinSpeech('', 'first'), 'first');
   assert.equal(joinSpeech('kept', ''), 'kept');

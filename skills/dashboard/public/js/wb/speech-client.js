@@ -12,7 +12,8 @@ export const TTS_MAX_CHARS = 4096;
 
 const WORD_START = /^[\p{L}\p{N}]/u;
 const WORD_END = /[\p{L}\p{N}\p{P}]$/u;
-const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+// CJK scripts plus CJK and full-width punctuation (。、「」：，！？), which take no space after them either.
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 
 /** Joins two pieces of dictated text: a space between words, none around CJK text or existing whitespace. */
 export function joinSpeech(before, after) {
