@@ -2,13 +2,14 @@
 import { createTranscript, STT_PROTOCOL, STT_RATE, STT_STREAM_PATH, STT_TICKET_PATH } from './speech-client.js';
 
 const WORKLET_URL = new URL('./speech-capture-worklet.js', import.meta.url);
-// Audio captured before the server is ready is held back, up to 10 s.
-const MAX_QUEUED_CHUNKS = 100;
 // A batch-emulated provider may take up to 120 s to transcribe the last segment.
 const FINISH_TIMEOUT_MS = 130_000;
 const FLUSH_TIMEOUT_MS = 500;
 // From requesting the ticket to the server's ready event (provider connection included).
 const READY_TIMEOUT_MS = 20_000;
+// Audio captured before the server is ready is held back for the whole startup deadline (100 ms chunks, plus 2 s for
+// capture setup and the final flush). Reaching the cap ends the dictation visibly instead of dropping speech.
+const MAX_QUEUED_CHUNKS = READY_TIMEOUT_MS / 100 + 20;
 
 /** Error code from a speech JSON error body (`{error:"code"}` or `{error:{code}}`). */
 export function speechErrorCode(payload, fallback = 'generic') {
@@ -44,17 +45,18 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
 
   async function capture(current, stream) {
     const Context = view.AudioContext || view.webkitAudioContext;
-    let context = new Context({ sampleRate: STT_RATE });
+    // Each context belongs to the session as soon as it exists, so release() closes it whatever fails next.
+    let context = current.context = new Context({ sampleRate: STT_RATE });
     let source;
     try {
       source = context.createMediaStreamSource(stream);
     } catch {
       // Some browsers refuse a microphone source at a context rate other than the device's; resample in the worklet.
-      await context.close();
-      context = new Context();
+      await context.close().catch(() => {});
+      if (current.closed) return;
+      context = current.context = new Context();
       source = context.createMediaStreamSource(stream);
     }
-    current.context = context;
     await context.audioWorklet.addModule(WORKLET_URL);
     if (current.closed) return;
     const node = new view.AudioWorkletNode(context, 'zylos-speech-capture');
@@ -67,6 +69,7 @@ export function createDictation({ view = globalThis, fetch: fetcher = globalThis
       if (current.closed || current.stopped && !current.flushing) return;
       if (current.ready && current.ws?.readyState === 1) current.ws.send(event.data);
       else if (current.queue.length < MAX_QUEUED_CHUNKS) current.queue.push(event.data);
+      else fail(current, 'provider_timeout');
     };
     source.connect(node);
     // The worklet writes no output; connecting it keeps the graph pulling it in every browser.

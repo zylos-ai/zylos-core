@@ -17,7 +17,7 @@ async function settle() {
 }
 
 /** A fake window: timers only fire on `advance`, and every microphone, audio graph and socket is recorded. */
-function fakeBrowser({ answerFlush = true } = {}) {
+function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate = null } = {}) {
   const log = [];
   let now = 0, nextTimer = 1;
   const timers = new Map();
@@ -25,16 +25,23 @@ function fakeBrowser({ answerFlush = true } = {}) {
   const microphone = { requests: [] };
 
   class FakeAudioContext {
-    constructor() {
+    constructor(options) {
+      this.options = options;
       this.state = 'running';
       this.currentTime = 0;
       this.destination = {};
       this.audioWorklet = { addModule: async () => {} };
       contexts.push(this);
     }
-    createMediaStreamSource() { return { connect() {} }; }
+    createMediaStreamSource() {
+      if (sourceFails(this)) throw new DOMException('rate mismatch', 'NotSupportedError');
+      return { connect() {} };
+    }
     async resume() {}
-    async close() { this.state = 'closed'; }
+    async close() {
+      this.state = 'closed';
+      if (closeGate) await closeGate;
+    }
   }
   class FakeWorkletNode {
     constructor() {
@@ -236,6 +243,68 @@ test('a server that never gets ready ends the dictation with a timeout and relea
   assert.equal(browser.sockets[0].readyState, 3);
   assert.equal(browser.contexts[0].state, 'closed');
   assert.deepEqual(texts.at(-1), { committed: 'Draft', interim: '', text: 'Draft', done: true });
+});
+
+test('a cancel while the mismatched-rate context closes leaves no second context behind', async () => {
+  const gate = deferred();
+  // The first context (16 kHz) refuses the microphone, so capture closes it and falls back to the device rate.
+  const browser = fakeBrowser({ sourceFails: context => !!context.options?.sampleRate, closeGate: gate.promise });
+  const { controller } = dictation(browser, ticketFetch(browser));
+  void controller.start('');
+  await settle();
+  browser.microphone.requests[0].resolve(browser.stream());
+  await settle();
+  assert.equal(browser.contexts.length, 1);
+  controller.cancel();
+  gate.resolve();
+  await settle();
+  assert.equal(browser.contexts.length, 1, 'no fallback context for a cancelled session');
+  assert.equal(browser.tracks[0].stopped, true);
+  assert.equal(browser.sockets.length, 0);
+});
+
+test('a fallback context that also refuses the microphone is closed with the failed session', async () => {
+  const browser = fakeBrowser({ sourceFails: () => true });
+  const { controller, errors, states } = dictation(browser, ticketFetch(browser));
+  void controller.start('');
+  await settle();
+  browser.microphone.requests[0].resolve(browser.stream());
+  await settle();
+  assert.deepEqual(errors, ['microphone_unavailable']);
+  assert.equal(states.at(-1), 'idle');
+  assert.equal(browser.contexts.length, 2);
+  assert.deepEqual(browser.contexts.map(context => context.state), ['closed', 'closed']);
+  assert.equal(browser.tracks[0].stopped, true);
+});
+
+test('a slow startup keeps all audio until ready, and a full startup buffer ends the dictation visibly', async () => {
+  const slow = fakeBrowser();
+  const kept = dictation(slow, ticketFetch(slow));
+  void kept.controller.start('');
+  await settle();
+  slow.microphone.requests[0].resolve(slow.stream());
+  await settle();
+  slow.sockets[0].open();
+  // 20 s of 100 ms chunks: the whole startup deadline.
+  for (let i = 0; i < 200; i += 1) slow.nodes[0].emit({ label: `chunk-${i}` });
+  slow.sockets[0].receive({ type: 'ready' });
+  await settle();
+  const audio = slow.sockets[0].sent.filter(data => typeof data !== 'string');
+  assert.equal(audio.length, 200, 'no chunk dropped before ready');
+  assert.deepEqual(kept.errors, []);
+
+  const full = fakeBrowser();
+  const ended = dictation(full, ticketFetch(full));
+  void ended.controller.start('');
+  await settle();
+  full.microphone.requests[0].resolve(full.stream());
+  await settle();
+  full.sockets[0].open();
+  for (let i = 0; i < 400; i += 1) full.nodes[0].emit({ label: `chunk-${i}` });
+  await settle();
+  assert.deepEqual(ended.errors, ['provider_timeout'], 'the cap is reported, not silent');
+  assert.equal(ended.states.at(-1), 'idle');
+  assert.equal(full.tracks[0].stopped, true);
 });
 
 function readAloud(browser, fetcher) {
