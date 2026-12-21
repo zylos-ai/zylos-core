@@ -1,8 +1,8 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant, grantKey,
-  isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant,
+  isNormalizedPath, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
 // The component sandbox parts of 「组件与技能」: the support bar, the isolation column, the profile section of the
@@ -25,6 +25,42 @@ export function reloadFailure(body) {
   return { reason: RELOAD_REASONS.includes(error.reason) ? error.reason : 'GATEWAY_RELOAD_TIMEOUT', message: error.gateway?.message ?? null };
 }
 
+// Why a Host component cannot be switched to Sandbox, as Core reports it in the detail's `switch.reason`.
+const SWITCH_REASONS = ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+  'PROVIDER_HOST_REQUIRED'];
+export const SWITCH_POLL_MS = 5000;
+const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };
+// Failure codes Core records on a switch that have a plain-language reason under `wb.cs.sbx.op.why.`. Core's catch-all
+// `sandbox_switch_failed` adds nothing to the failed line; any other code is shown as is, so it can still be looked up.
+const SWITCH_FAILURES = ['npm_install_failed', 'SANDBOX_SOURCE_CHANGED', 'approval_mismatch', 'UPGRADE_IN_PROGRESS',
+  'SANDBOX_SWITCH_INTERRUPTED', 'SWITCH_START_FAILED', 'PUBLIC_WEB_ROUTE_CONFLICT', 'UPGRADE_DRAIN_UNVERIFIABLE'];
+
+/**
+ * How the drawer shows the component's latest switch, read from the detail's `operation`. Core records it on the
+ * machine whoever started it (this page, another browser or the agent's CLI). Null for no record or another kind.
+ * `active` while the switch runs or Core is recovering it; `key` names its text under `wb.cs.sbx.op.`; `at` is when
+ * a finished one ended.
+ */
+export function operationView(operation) {
+  if (operation?.kind !== 'switch') return null;
+  const view = (key, active = false) => ({ active, key, failure: null, rollback: null,
+    at: active ? null : operation.finishedAt ?? operation.updatedAt ?? null });
+  switch (operation.status) {
+    case 'running': return view(SWITCH_PHASES[operation.phase] ?? 'preparing', true);
+    case 'recovering': return view('recovering', true);
+    case 'switched': return view('switched');
+    case 'restart_pending': return view('restartPending');
+    case 'interrupted': return view('interrupted');
+    case 'failed': return { ...view(operation.rollback === 'failed' ? 'failedStuck' : 'failed'),
+      failure: operation.failure ?? null, rollback: operation.rollback ?? null };
+    default: return null;
+  }
+}
+// A finished switch that leaves nothing to do is shown only by a drawer that watched it end, so a sandboxed component
+// does not carry the old result forever. A failed or interrupted one stays, with its time, until the next switch.
+const QUIET_RESULTS = new Set(['switched', 'restartPending']);
+const FAILED_RESULTS = new Set(['failed', 'failedStuck', 'interrupted']);
+
 const componentOf = source => (typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : source ?? '');
 
 export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {} }) {
@@ -37,6 +73,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (failure) return t(`wb.cs.sbx.reload.${failure.reason}`);
     const error = body?.error;
     const code = typeof error === 'object' ? error?.code : error;
+    if (code === 'switch_not_eligible') return t('wb.cs.sbx.err.switch_not_eligible', { reason: switchReasonText(error.reason) });
     if (code === 'invalid_profile') {
       const detail = error.message ?? '';
       return error.field ? t('wb.cs.sbx.err.invalid', { field: error.field, detail }) :
@@ -50,7 +87,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   let states = new Map();
   let denied = null, deniedError = null;
   let networkErrors = null, networkLoading = false, networkUnavailable = false, networkFailed = false;
-  let current = null; // { name, detail, error, draft, failure, notice, busy }
+  let current = null; // { name, detail, error, draft, failure, notice, busy, watched, reread }
+  let switchTimer = null, watchToken = 0;
+  const switchReasonText = reason => (SWITCH_REASONS.includes(reason) ? t(`wb.cs.sbx.switch.reason.${reason}`)
+    : t('wb.cs.sbx.switch.reason.other', { code: reason ?? '' }));
   // Bumped by reset(), so an answer from the machine viewed before a switch is dropped.
   let epoch = 0;
   const absent = answer => answer.status === 404 || answer.status === 403;
@@ -425,16 +465,62 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const notice = keepNotice && current?.name === name ? current.notice : null;
     const proxyWarning = keepNotice && current?.name === name ? current.proxyWarning : null;
     const failure = current?.name === name ? current.failure : null;
-    current = { name, detail: null, error: null, draft: null, failure, notice, proxyWarning, busy: false };
+    stopWatch();
+    current = { name, detail: null, error: null, draft: null, failure, notice, proxyWarning, busy: false, watched: false,
+      reread: false };
     renderSide();
     const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
     if (at !== epoch || current?.name !== name) return;
-    if (answer.ok) { current.detail = answer.body; current.draft = structuredClone(savedOrDefault()); }
-    else current.error = errorText(answer.body);
+    if (answer.ok) {
+      current.detail = answer.body; current.draft = structuredClone(savedOrDefault());
+    } else current.error = errorText(answer.body);
     renderSide();
+    watchSwitch();
   }
-  function closeComponent() { current = null; }
+  function closeComponent() { stopWatch(); current = null; }
+
+  // ─── Host to Sandbox switch, run by Core on the machine ───
+  const switchView = () => operationView(current?.detail?.operation);
+  const switchActive = () => Boolean(switchView()?.active);
+  function stopWatch() { clearTimeout(switchTimer); switchTimer = null; watchToken += 1; }
+  // While the switch runs, reads the detail every SWITCH_POLL_MS. There is no time limit: Core reports a switch whose
+  // process is gone as recovering or interrupted, so the record always ends. A finished switch changed the profile,
+  // so the draft restarts from the saved one. A switch Core reported as already over is read until a read succeeds
+  // (`reread`): the detail still holds the profile from before the switch.
+  function watchSwitch() {
+    stopWatch();
+    if (!switchActive() && !current.reread) return;
+    current.watched = true;
+    const name = current.name, at = epoch, token = watchToken;
+    switchTimer = setTimeout(() => { switchTimer = null; readSwitch(name, at, token); }, SWITCH_POLL_MS);
+  }
+  async function readSwitch(name, at, token) {
+    const answer = await call(`/api/sandbox/components/${encoded(name)}`);
+    if (at !== epoch || token !== watchToken || current?.name !== name) return;
+    if (answer.ok) {
+      current.detail = answer.body; current.reread = false;
+      if (!switchActive()) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
+      renderSide();
+    }
+    watchSwitch();
+  }
+  function operationLine(view) {
+    const failed = FAILED_RESULTS.has(view.key);
+    const parts = [t(`wb.cs.sbx.op.${view.key}`, { name: current.name })];
+    if (SWITCH_FAILURES.includes(view.failure)) parts.push(t(`wb.cs.sbx.op.why.${view.failure}`));
+    else if (SWITCH_REASONS.includes(view.failure)) parts.push(switchReasonText(view.failure));
+    else if (view.failure && view.failure !== 'sandbox_switch_failed') parts.push(t('wb.cs.sbx.op.code', { code: view.failure }));
+    // A Chinese sentence ends in full-width punctuation that already carries its own space; English needs one.
+    let text = parts.reduce((joined, part) => (/[。！？）]$/.test(joined) ? joined + part : `${joined} ${part}`));
+    // The finish time is not a sentence: it always stands apart, so 「。」 is not followed directly by 「·」.
+    const time = view.at ? formatZoned(view.at) : '';
+    if (time) text += ` ${t('wb.cs.sbx.op.at', { time })}`;
+    const line = status(text, failed ? 'cs-status cs-error' : 'cs-status cs-sbx-notice');
+    line.dataset.switchOp = view.key;
+    if (view.active) line.setAttribute('aria-busy', 'true');
+    return line;
+  }
 
   // A component without a profile is edited from the default one; saving writes it as an unassigned profile.
   const savedOrDefault = () => current.detail.profile ?? current.detail.preview.profile;
@@ -528,78 +614,103 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return answer;
   }
 
-  function openAssign() {
+  // One acknowledgement per distinct warning, shown while a pick carrying it is checked; OK waits for every shown one.
+  // Appends the warning boxes to `nodes` and returns `lock(on)`: while locked (a request is pending) every pick,
+  // acknowledgement and OK stay disabled; unlocking re-applies the rule.
+  function gateOnAcks(picks, nodes, ok) {
+    const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
+    let locked = false;
+    const sync = () => {
+      for (const [message, warn] of warnings) {
+        warn.box.hidden = !picks.some(item => item.warning === message && item.box.checked);
+        if (warn.box.hidden) warn.ack.checked = false;
+      }
+      ok.disabled = locked || [...warnings.values()].some(warn => !warn.box.hidden && !warn.ack.checked);
+    };
+    const lock = on => {
+      locked = on;
+      for (const item of picks) item.box.disabled = on;
+      for (const warn of warnings.values()) warn.ack.disabled = on;
+      sync();
+    };
+    for (const message of warnings.keys()) {
+      const warn = sensitiveWarning(message);
+      warnings.set(message, warn);
+      nodes.push(warn.box);
+      warn.ack.addEventListener('change', sync);
+    }
+    for (const item of picks) item.box.addEventListener('change', sync);
+    sync();
+    return lock;
+  }
+
+  // Lists what the switch would grant, all checked. Confirming sends every listed item and the unchecked ones; Core
+  // refuses the request if the list changed, otherwise starts the switch on the machine and answers at once. The
+  // drawer then follows the switch (see watchSwitch).
+  function openSwitch() {
     const { name, detail } = current;
-    const requested = detail.preview?.requested ?? { env: [], domains: [], dashboardApi: [], publicWeb: [] };
-    const base = structuredClone(detail.profile ?? detail.preview.profile);
-    modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
-      ok.textContent = t('wb.cs.sbx.assign.confirm'); ok.disabled = false;
-      const nodes = [node('p', t('wb.cs.sbx.assign.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
+    const base = detail.profile ?? detail.preview.profile;
+    const items = detail.switch.items ?? [];
+    const dialog = modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
+      ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
+      const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
       allowed(apiLabel({ action: 'instance.read' }));
       if (base.messaging.outboundChannels.includes(name)) allowed(t('wb.cs.sbx.assign.send', { value: name }));
-      nodes.push(defaults);
-      const picks = [];
-      const pick = (label, apply, warning = null) => {
-        const row = node('label', undefined, 'cs-check cs-sbx-pick');
-        const box = node('input'); box.type = 'checkbox';
+      nodes.push(defaults, node('h4', t('wb.cs.sbx.assign.requested')));
+      nodes.push(node('p', t(items.length ? 'wb.cs.sbx.switch.requestedLead' : 'wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
+      const picks = items.map(item => {
+        const label = item.kind === 'env' ? t('wb.cs.sbx.assign.env', { value: item.value })
+          : item.kind === 'domain' ? (item.wildcard ? t('wb.cs.sbx.assign.allPublicDomains') : t('wb.cs.sbx.assign.domain', { value: item.value }))
+          : item.kind === 'route' ? t('wb.cs.sbx.assign.publicWeb', { value: item.value })
+          : item.kind === 'dashboard' ? apiLabel(item.value) : item.id;
+        const warning = item.sensitive && item.kind === 'dashboard'
+          ? apiWarning(item.value.action, name, item.value.scope?.channel === '*') : null;
+        const row = node('label', undefined, 'cs-check cs-sbx-pick'); row.dataset.switchItem = item.id;
+        const box = node('input'); box.type = 'checkbox'; box.checked = true;
         row.append(box, node('span', label));
         if (warning) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        picks.push({ box, apply, warning });
-        return row;
-      };
-      const apiRequests = requested.dashboardApi.filter(grant => !grant.scope || grant.scope.channel === name);
-      const any = requested.env.length || requested.domains.length || apiRequests.length || requested.publicWeb.length;
-      nodes.push(node('h4', t('wb.cs.sbx.assign.requested')));
-      if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
-      else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
-      for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
-      for (const domain of requested.domains) {
-        const label = domain === '*' ? t('wb.cs.sbx.assign.allPublicDomains') : t('wb.cs.sbx.assign.domain', { value: domain });
-        nodes.push(pick(label, p => {
-          if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain);
-        }));
-      }
-      for (const grant of apiRequests) nodes.push(pick(apiLabel(grant), p => {
-        if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
-      }, isSensitiveGrant(grant) ? apiWarning(grant.action, name) : null));
-      if (requested.publicWeb.length) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb', { value: requested.publicWeb.join(', ') }), p => {
-        p.publicWeb.enabled = true;
-        for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
-      }));
-      const warnings = new Map(picks.filter(item => item.warning).map(item => [item.warning, null]));
-      for (const message of warnings.keys()) {
-        const warn = sensitiveWarning(message);
-        warn.box.hidden = true;
-        warnings.set(message, warn);
-        nodes.push(warn.box);
-        warn.ack.addEventListener('change', () => sync());
+        nodes.push(row);
+        return { id: item.id, box, warning };
+      });
+      const lock = gateOnAcks(picks, nodes, ok);
+      nodes.push(node('p', t('wb.cs.sbx.switch.home', { name }), 'cs-dlg-lead'));
+      // Core's upstream proxy warning, shown before the owner confirms so the proxy can be fixed first.
+      const proxyWarning = detail.switch.proxyWarning;
+      if (proxyWarning) {
+        // A div, not a status <p>: the modal's own `p` rule would restyle it as plain body text.
+        const warn = node('div', t('wb.cs.sbx.switch.proxyWarning', { detail: proxyWarning }), 'cs-warn cs-sbx-proxy');
+        warn.dataset.switchProxyWarning = '';
+        nodes.push(warn);
       }
       content.replaceChildren(...nodes);
-      const sync = () => {
-        for (const [message, warn] of warnings) {
-          warn.box.hidden = !picks.some(item => item.warning === message && item.box.checked);
-          if (warn.box.hidden) warn.ack.checked = false;
-        }
-        ok.disabled = [...warnings.values()].some(warn => !warn.box.hidden && !warn.ack.checked);
-      };
-      for (const item of picks) item.box.addEventListener('change', sync);
       ok.addEventListener('click', async () => {
-        ok.disabled = true; ok.setAttribute('aria-busy', 'true');
-        const profile = structuredClone(base);
-        profile.enabled = true;
-        for (const item of picks) if (item.box.checked) item.apply(profile);
-        const saved = await saveProfile(profile);
+        if (ok.disabled) return;
+        lock(true); ok.setAttribute('aria-busy', 'true');
+        const decline = picks.filter(item => !item.box.checked).map(item => item.id);
+        const at = epoch;
+        const answer = await post(`/api/sandbox/components/${encoded(name)}/switch`, { items: picks.map(item => item.id), decline });
         ok.removeAttribute('aria-busy');
-        if (!saved.ok) {
+        if (!answer.ok) {
           result.hidden = false; result.className = 'cs-dlg-result cs-error';
-          result.replaceChildren(node('span', errorText(saved.body)));
-          ok.disabled = Boolean(saved.failure);
+          result.replaceChildren(node('span', errorText(answer.body)));
+          lock(false);
           return;
         }
-        closeDialog();
-        await restartComponent();
+        // Only this dialog: the owner may have closed it while the request was pending and opened another one.
+        closeDialog(dialog);
+        // The switch runs on the machine either way; a drawer opened since then reads it from the detail.
+        if (at !== epoch || current?.name !== name || !current.detail) return;
+        current.detail = { ...current.detail, operation: answer.body?.operation ?? null };
+        current.notice = null;
+        if (switchActive()) { renderSide(); watchSwitch(); return; }
+        // Core can answer with the switch already over (or its record already gone). The profile changed with it, so
+        // read the detail now; this drawer started the switch, so it shows the result.
+        stopWatch();
+        current.watched = true; current.reread = true;
+        renderSide();
+        readSwitch(name, epoch, watchToken);
       });
     } });
   }
@@ -901,35 +1012,53 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       const text = typeof current.notice === 'object' ? current.notice.error : t(`wb.cs.sbx.notice.${current.notice}`);
       section.append(status(text, typeof current.notice === 'object' ? 'cs-status cs-error' : 'cs-status cs-sbx-notice'));
     }
+    const op = switchView();
+    // Until the detail is read again after a finished switch, its profile is stale: keep every action locked.
+    const active = Boolean(op?.active) || current.reread;
+    if (op && (!QUIET_RESULTS.has(op.key) || current.watched)) section.append(operationLine(op));
     const acts = node('div', undefined, 'cs-sbx-acts');
     const enabled = detail.profile?.enabled === true;
+    // A machine whose Dashboard predates the switch endpoint has no `switch` in its detail; it cannot be switched here.
+    const outdated = !('switch' in detail);
+    const blockedSwitch = !enabled && detail.switch?.eligible !== true;
     if (!enabled) {
-      const assign = button(undefined, 'wb-btn wb-btn-primary'); assign.append(icon(document, 'lock', 'xs'), node('span', t('wb.cs.sbx.action.assign')));
-      assign.disabled = current.busy; assign.addEventListener('click', openAssign); acts.append(assign);
+      const assign = button(undefined, 'wb-btn wb-btn-primary');
+      assign.append(icon(document, 'lock', 'xs'), node('span', t(active ? 'wb.cs.sbx.action.switching' : 'wb.cs.sbx.action.assign')));
+      assign.disabled = current.busy || active || blockedSwitch;
+      if (active) assign.setAttribute('aria-busy', 'true');
+      assign.addEventListener('click', openSwitch); acts.append(assign);
     }
     if (state === 'pending_restart' || state === 'blocked') {
       const restart = button(undefined, 'wb-btn wb-btn-primary');
       restart.append(icon(document, 'restart', 'xs'), node('span', t(state === 'blocked' ? 'wb.cs.sbx.action.repair' : 'wb.cs.sbx.action.restart')));
-      restart.disabled = current.busy; restart.addEventListener('click', restartComponent); acts.append(restart);
+      restart.disabled = current.busy || active; restart.addEventListener('click', restartComponent); acts.append(restart);
     }
     if (enabled) {
       const cancel = button(t('wb.cs.sbx.action.unassign'));
-      cancel.disabled = current.busy; cancel.addEventListener('click', openUnassign); acts.append(cancel);
+      cancel.disabled = current.busy || active; cancel.addEventListener('click', openUnassign); acts.append(cancel);
     }
     section.append(acts);
+    if (blockedSwitch && !active) {
+      section.append(node('p', detail.switch ? t('wb.cs.sbx.err.switch_not_eligible', { reason: switchReasonText(detail.switch.reason) })
+        : t(outdated ? 'wb.cs.sbx.switch.outdated' : 'wb.cs.sbx.switch.unavailable'), 'cs-sbx-note'));
+    }
     if (!enabled) section.append(node('p', t('wb.cs.sbx.hostNote'), 'cs-sbx-note'));
     section.append(...profileEditor(current.draft, detail.paths ?? {}));
     const save = node('div', undefined, 'cs-sbx-save');
     const changes = dirty() ? profileChanges(savedOrDefault(), current.draft) : { channel: [], boundary: [] };
-    const hint = changes.boundary.length ? t('wb.cs.sbx.save.restartHint') : changes.channel.length ? t('wb.cs.sbx.save.nowHint') : '';
+    const hint = active ? t('wb.cs.sbx.save.switchingHint')
+      : changes.boundary.length ? t('wb.cs.sbx.save.restartHint') : changes.channel.length ? t('wb.cs.sbx.save.nowHint') : '';
     const undo = button(t('wb.cs.sbx.save.undo'));
     undo.disabled = !dirty() || current.busy;
     undo.addEventListener('click', () => { current.draft = structuredClone(savedOrDefault()); renderSide(); });
     const ok = button(t('wb.cs.sbx.save.save'), 'wb-btn wb-btn-primary');
-    ok.disabled = !dirty() || current.busy;
+    ok.disabled = !dirty() || current.busy || active;
     if (current.busy) ok.setAttribute('aria-busy', 'true');
     ok.addEventListener('click', () => saveProfile(current.draft));
-    save.append(node('span', hint, 'cs-sbx-note'), node('span', undefined, 'wb-grow'), undo, ok);
+    // The two buttons stay together on the right when a long hint pushes them onto a second line.
+    const buttons = node('div', undefined, 'cs-sbx-save-acts');
+    buttons.append(undo, ok);
+    save.append(node('span', hint, 'cs-sbx-note'), buttons);
     section.append(save);
     return section;
   }
@@ -940,6 +1069,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     openComponent, closeComponent, drawerSection, drawerBanner,
     reset() {
       epoch += 1;
+      stopWatch();
       support = null; supportLoading = false; supportError = false; states = new Map(); denied = null; deniedError = null; current = null;
       networkErrors = null; networkLoading = false; networkUnavailable = false; networkFailed = false;
     },

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { allNodes, createDocument, tick } from './fixtures/workbench-dom.js';
+import { allNodes, createDocument, deferred, tick } from './fixtures/workbench-dom.js';
 import { DASHBOARD_API_TIERS, defaultProfile } from '../public/js/wb/sandbox-profile.js';
 
 // The page's runtime descriptors are generated at install time; the source module stands in for them.
@@ -16,30 +16,42 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js');
+const { createSandboxUi, operationView, SWITCH_POLL_MS } = await import('../public/js/wb/components-sandbox.js');
 const { formatZoned } = await import('../public/js/wb/instance-zone.js');
 
+// A detail read that fails, as the page's call() reports it: a network error has no status.
+const READ_FAILED = Symbol('read failed');
+const failedRead = (status, body) => ({ [READ_FAILED]: true, status, body });
+const readAnswer = body => (body?.[READ_FAILED] ? { ok: false, status: body.status, body: body.body } : { ok: true, status: 200, body });
+
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
-function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [] } = {}) {
+function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [], postAnswer = () => ({ ok: true, status: 200, body: {} }),
+  detailAnswer = () => detail } = {}) {
   const document = createDocument();
   const puts = [];
   const posts = [];
   const dialogs = [];
+  const reads = [];
   const ui = createSandboxUi({
     document, t,
-    call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detail } :
+    call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), readAnswer(await detailAnswer())) :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
-    post: async (target, body) => { posts.push({ target, body }); return { ok: true, status: 200, body: {} }; },
+    post: async (target, body) => { posts.push({ target, body }); return postAnswer(target, body); },
     modal({ build }) {
       assert.ok(allowDialogs, 'no dialog expected');
       const content = document.createElement('div'), ok = document.createElement('button');
-      ok.disabled = true;
-      build({ content, ok });
-      const dialog = { content, ok, close() {} };
+      const cancel = document.createElement('button'), result = document.createElement('div');
+      ok.disabled = true; result.hidden = true;
+      build({ content, ok, cancel, result });
+      // close is a closure, like the real modal's, so code that keeps a detached reference to it still works.
+      const dialog = { content, ok, cancel, result, closed: false };
+      dialog.close = () => { dialog.closed = true; };
       dialogs.push(dialog);
       return dialog;
-    }, closeDialog() { dialogs.at(-1).close(); }, rerender() {}, renderSide() {},
+    },
+    // Like the page: only the last dialog can be open, and a handle closes it only while it is that one.
+    closeDialog(only) { const open = dialogs.at(-1); if (!only || only === open) open.close(); }, rerender() {}, renderSide() {},
   });
   const render = () => ui.drawerSection(detail.name, null);
   const nodes = () => allNodes(render());
@@ -47,7 +59,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
     node.textContent.includes(`wb.cs.sbx.api.${action}`));
   const checkbox = row => allNodes(row).find(node => node.tagName === 'INPUT');
   const text = () => nodes().map(node => node.text).join('\n');
-  return { ui, puts, posts, nodes, apiRow, checkbox, text, dialogs, document };
+  return { ui, puts, posts, reads, nodes, apiRow, checkbox, text, dialogs, document };
 }
 
 const hostDetail = (overrides = {}) => ({
@@ -259,31 +271,6 @@ test('both locales explain every grant and every all-channel scope', () => {
     }
   }
   assert.deepEqual(missing, []);
-});
-
-test('assigning a component grants all public domains only when selected', async () => {
-  for (const [lang, label] of [['en', 'Connect to all public domains (*)'], ['zh', '连接所有公网域名（*）']]) {
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    for (const selected of [false, true]) {
-      const detail = hostDetail();
-      detail.preview.requested.domains = ['*'];
-      const { ui, nodes, dialogs, checkbox, puts } = drawer(detail, {
-        allowDialogs: true, t: key => messages[key] ?? key, saveAnswer: body => ({ ok: true, body: { profile: body } }),
-      });
-      await ui.openComponent(detail.name);
-      nodes().find(el => el.tagName === 'BUTTON' && el.textContent === messages['wb.cs.sbx.action.assign']).dispatch('click');
-      const { content, ok } = dialogs.at(-1);
-      const row = allNodes(content).find(el => el.tagName === 'LABEL' && el.textContent === label);
-      assert.ok(row, label);
-      const box = checkbox(row);
-      assert.equal(Boolean(box.checked), false);
-      box.checked = selected;
-      box.dispatch('change');
-      ok.dispatch('click');
-      await tick();
-      assert.deepEqual(puts[0].body.network.allowDomains, selected ? ['*'] : []);
-    }
-  }
 });
 
 test('the proxy resolution switch is written only while on and states its risk without a dialog', async () => {
@@ -528,4 +515,482 @@ test('highly sensitive grants require their own explicit acknowledgements', asyn
     await f.accept();
     assert.deepEqual(await f.saveGrants(), [{ action }]);
   }
+});
+
+// ─── Host to Sandbox switch ───
+const switchDetail = (overrides = {}) => hostDetail({
+  switch: { eligible: true, reason: null, items: [
+    { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN', sensitive: false },
+    { id: 'domain:*', kind: 'domain', value: '*', sensitive: false, wildcard: true },
+    { id: 'dashboard:memory.write', kind: 'dashboard', value: { action: 'memory.write' }, sensitive: true },
+  ] },
+  operation: null,
+  ...overrides,
+});
+const sandboxedDetail = (overrides = {}) => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true }, switch: null,
+  isolation: { state: 'sandboxed', lastError: null, run: null }, hostDefaults: null, operation: null, ...overrides });
+const operation = (status, extra = {}) => ({ kind: 'switch', opId: 'switch-1', phase: status === 'running' ? 'preparing' : status,
+  status, initiator: 'dashboard', startedAt: '2026-12-21T07:00:00.000Z', updatedAt: '2026-12-21T07:00:05.000Z',
+  finishedAt: status === 'running' || status === 'recovering' ? null : '2026-12-21T07:03:00.000Z', failure: null, rollback: null, ...extra });
+const accepted = op => ({ ok: true, status: 202, body: { ok: true, operation: op } });
+const buttonNamed = (nodes, key) => nodes.find(el => el.tagName === 'BUTTON' && el.textContent === key);
+const change = (box, checked) => { box.checked = checked; box.dispatch('change'); };
+const opLine = f => f.nodes().find(el => el.dataset?.switchOp);
+// Opens the switch dialog, acknowledges the sensitive row and confirms.
+async function confirmSwitch(f) {
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const dialog = f.dialogs.at(-1);
+  change(f.checkbox(allNodes(dialog.content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+  dialog.ok.dispatch('click');
+  await tick();
+  return dialog;
+}
+
+test('operationView maps each recorded switch state to what the drawer shows', () => {
+  const cases = [
+    [operation('running', { phase: 'pending' }), true, 'preparing'],
+    [operation('running', { phase: 'preparing' }), true, 'preparing'],
+    [operation('running', { phase: 'installing' }), true, 'installing'],
+    [operation('running', { phase: 'switching' }), true, 'switching'],
+    [operation('recovering', { phase: 'switching' }), true, 'recovering'],
+    [operation('switched'), false, 'switched'],
+    [operation('restart_pending'), false, 'restartPending'],
+    [operation('interrupted', { phase: 'installing' }), false, 'interrupted'],
+    [operation('failed', { rollback: 'none' }), false, 'failed'],
+    [operation('failed', { rollback: 'succeeded' }), false, 'failed'],
+    [operation('failed', { rollback: 'failed' }), false, 'failedStuck'],
+  ];
+  for (const [op, active, key] of cases) {
+    const view = operationView(op);
+    assert.equal(view.active, active, `${op.status}/${op.phase}`);
+    assert.equal(view.key, key, `${op.status}/${op.phase}`);
+    assert.equal(view.at, active ? null : op.finishedAt, `${op.status}/${op.phase}`);
+  }
+  assert.equal(operationView(null), null);
+  assert.equal(operationView({ ...operation('running'), kind: 'upgrade' }), null);
+  assert.equal(operationView(operation('unknown')), null);
+  const failed = operationView(operation('failed', { failure: 'npm_install_failed', rollback: 'none' }));
+  assert.equal(failed.failure, 'npm_install_failed');
+  assert.equal(failed.rollback, 'none');
+});
+
+test('the switch dialog checks every item, gates sensitive ones and sends every item with the unticked ones declined', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => accepted(operation('running', { phase: 'pending' })) });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const dialog = f.dialogs.at(-1);
+  const { content, ok } = dialog;
+  const row = id => allNodes(content).find(el => el.dataset.switchItem === id);
+  const ids = ['env:API_TOKEN', 'domain:*', 'dashboard:memory.write'];
+  for (const id of ids) assert.equal(f.checkbox(row(id)).checked, true, id);
+  const warn = allNodes(content).find(el => el.classList.contains('cs-sbx-warn'));
+  const ack = f.checkbox(warn);
+  assert.equal(warn.hidden, false);
+  assert.equal(ok.disabled, true);
+
+  change(f.checkbox(row('dashboard:memory.write')), false);
+  assert.equal(warn.hidden, true);
+  assert.equal(ok.disabled, false);
+  change(f.checkbox(row('dashboard:memory.write')), true);
+  assert.equal(ok.disabled, true);
+  change(ack, true);
+  assert.equal(ok.disabled, false);
+
+  change(f.checkbox(row('env:API_TOKEN')), false);
+  ok.dispatch('click');
+  await tick();
+  assert.deepEqual(f.posts, [{ target: '/api/sandbox/components/openmax/switch', body: { items: ids, decline: ['env:API_TOKEN'] } }]);
+  assert.equal(f.puts.length, 0);
+  assert.equal(dialog.closed, true, 'an accepted switch closes the dialog');
+});
+
+test('the switch dialog shows Core\'s upstream proxy warning before confirming, in both locales, and only when there is one', async () => {
+  const detailText = 'The sandbox gateway no longer reads PROXY. Set HTTPS_PROXY (and HTTP_PROXY if needed).';
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    assert.ok(messages['wb.cs.sbx.switch.proxyWarning']?.includes('{detail}'), lang);
+    const base = switchDetail();
+    const f = drawer(switchDetail({ switch: { ...base.switch, proxyWarning: detailText } }), { t, allowDialogs: true });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const { content, ok } = f.dialogs.at(-1);
+    const warn = allNodes(content).find(el => el.dataset.switchProxyWarning !== undefined);
+    assert.ok(warn, lang);
+    assert.equal(warn.textContent, t('wb.cs.sbx.switch.proxyWarning', { detail: detailText }), lang);
+    assert.ok(warn.classList.contains('cs-warn'), lang);
+    assert.equal(content.children.at(-1), warn, `${lang}: the warning is the last thing above the confirm button`);
+    assert.equal(ok.disabled, true, `${lang}: the warning does not replace the sensitive-grant acknowledgement`);
+
+    const quiet = drawer(switchDetail(), { t, allowDialogs: true });
+    await quiet.ui.openComponent('openmax');
+    buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    assert.equal(allNodes(quiet.dialogs.at(-1).content).find(el => el.dataset.switchProxyWarning !== undefined), undefined, lang);
+  }
+});
+
+test('while a switch runs the drawer shows its step and keeps the assign button and Save locked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => accepted(operation('running', { phase: 'pending' })) });
+  await f.ui.openComponent('openmax');
+  await confirmSwitch(f);
+  assert.equal(opLine(f).dataset.switchOp, 'preparing');
+  assert.equal(opLine(f).getAttribute('aria-busy'), 'true');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching').disabled, true);
+  // An edit would change the profile the switch is about to write, so Save waits for the switch.
+  change(f.nodes().find(el => el.dataset?.grantControl === 'memory.list'), true);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.undo').disabled, false, 'the draft is dirty');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.save').disabled, true);
+  assert.ok(f.text().includes('wb.cs.sbx.save.switchingHint'));
+});
+
+test('an accepted switch is followed through its steps until it ends in the sandbox', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let current = switchDetail();
+  const f = drawer(current, { allowDialogs: true, detailAnswer: () => current,
+    postAnswer: () => accepted(operation('running', { phase: 'pending' })) });
+  await f.ui.openComponent('openmax');
+  await confirmSwitch(f);
+  const reads = f.reads.length;
+
+  current = switchDetail({ operation: operation('running', { phase: 'installing' }) });
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(f.reads.length, reads + 1);
+  assert.equal(opLine(f).dataset.switchOp, 'installing');
+
+  current = switchDetail({ operation: operation('running', { phase: 'switching' }) });
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(opLine(f).dataset.switchOp, 'switching');
+
+  change(f.nodes().find(el => el.dataset?.grantControl === 'memory.list'), true);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.undo').disabled, false, 'an edit made during the switch');
+
+  current = sandboxedDetail({ operation: operation('switched') });
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(opLine(f).dataset.switchOp, 'switched', 'the drawer that watched it shows the result');
+  assert.ok(f.text().includes('wb.cs.sbx.op.switched'));
+  assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'));
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.undo').disabled, true, 'the draft restarts from the profile the switch saved');
+
+  const done = f.reads.length;
+  t.mock.timers.tick(SWITCH_POLL_MS * 3);
+  await tick();
+  assert.equal(f.reads.length, done, 'polling stops once the switch has ended');
+});
+
+test('a drawer opened on a switch started elsewhere shows it, polls it and unlocks when it fails', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let current = switchDetail({ operation: operation('running', { phase: 'installing', initiator: 'cli' }) });
+  const f = drawer(current, { detailAnswer: () => current });
+  await f.ui.openComponent('openmax');
+  assert.equal(opLine(f).dataset.switchOp, 'installing');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching').disabled, true);
+
+  current = switchDetail({ operation: operation('failed', { initiator: 'cli', rollback: 'succeeded', failure: 'SANDBOX_SWITCH_INTERRUPTED' }) });
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(opLine(f).dataset.switchOp, 'failed');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+});
+
+test('a switch Core is recovering keeps every action locked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = drawer(switchDetail({ operation: operation('recovering', { phase: 'switching' }) }));
+  await host.ui.openComponent('openmax');
+  assert.equal(opLine(host).dataset.switchOp, 'recovering');
+  assert.equal(buttonNamed(host.nodes(), 'wb.cs.sbx.action.switching').disabled, true);
+
+  // The new code may already be in place when the switch process died; removing it now would race the recovery.
+  const sandboxed = drawer(sandboxedDetail({ operation: operation('recovering', { phase: 'switching' }) }));
+  await sandboxed.ui.openComponent('openmax');
+  assert.equal(opLine(sandboxed).dataset.switchOp, 'recovering');
+  assert.equal(buttonNamed(sandboxed.nodes(), 'wb.cs.sbx.action.unassign').disabled, true);
+});
+
+test('a failed switch says whether the component is back on the host, why in plain words, and when', async () => {
+  const t = (key, params = {}) => (Object.keys(params).length ? `${key}${JSON.stringify(params)}` : key);
+  const finishedAt = '2026-12-21T07:03:00.000Z';
+  const back = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure: 'npm_install_failed' }) }), { t });
+  await back.ui.openComponent('openmax');
+  const line = opLine(back);
+  assert.equal(line.dataset.switchOp, 'failed');
+  assert.ok(line.classList.contains('cs-error'));
+  assert.ok(line.textContent.includes('wb.cs.sbx.op.why.npm_install_failed'));
+  assert.ok(!line.textContent.includes('wb.cs.sbx.op.code'));
+  assert.ok(line.textContent.includes(JSON.stringify({ time: formatZoned(finishedAt) })));
+  assert.equal(buttonNamed(back.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+
+  const reasonOf = async failure => {
+    const f = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure }) }), { t });
+    await f.ui.openComponent('openmax');
+    return opLine(f).textContent;
+  };
+  assert.ok((await reasonOf('SYSTEM_PACKAGES_DECLARED')).includes('wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED'));
+  const generic = await reasonOf('sandbox_switch_failed');
+  assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
+  assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
+
+  const stuck = drawer(switchDetail({ operation: operation('failed', { rollback: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED' }) }), { t });
+  await stuck.ui.openComponent('openmax');
+  assert.equal(opLine(stuck).dataset.switchOp, 'failedStuck');
+});
+
+test('an interrupted switch stays shown and the component can be moved again', async () => {
+  const f = drawer(switchDetail({ operation: operation('interrupted', { phase: 'installing' }) }));
+  await f.ui.openComponent('openmax');
+  assert.equal(opLine(f).dataset.switchOp, 'interrupted');
+  assert.ok(opLine(f).classList.contains('cs-error'));
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+});
+
+test('a finished switch the drawer did not watch leaves no notice behind', async () => {
+  for (const status of ['switched', 'restart_pending']) {
+    const f = drawer(sandboxedDetail({ operation: operation(status) }));
+    await f.ui.openComponent('openmax');
+    assert.equal(opLine(f), undefined, status);
+  }
+});
+
+test('a refused switch shows its reason in both locales and keeps the dialog open and usable', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
+  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
+    [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'core_upgrade_in_progress'],
+    [502, 'switch_start_failed']];
+  for (const lang of ['en', 'zh']) {
+    // Real messages: an error code is shown by its own text only when the page has a translation for it.
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    for (const [status, code] of refusals) {
+      assert.ok(messages[`wb.cs.sbx.err.${code}`], `${lang} ${code}`);
+      const body = code === 'invalid_request' ? { error: code } : { error: { code, message: `Core text for ${code}` } };
+      const f = drawer(switchDetail(), { allowDialogs: true, t: key => messages[key] ?? key,
+        postAnswer: () => ({ ok: false, status, body }) });
+      await f.ui.openComponent('openmax');
+      buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+      const dialog = f.dialogs.at(-1);
+      change(f.checkbox(allNodes(dialog.content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+      dialog.ok.dispatch('click');
+      await tick();
+      assert.equal(dialog.result.textContent, messages[`wb.cs.sbx.err.${code}`], `${lang} ${code}`);
+      assert.equal(dialog.closed, false);
+      assert.equal(dialog.ok.disabled, false);
+      assert.ok(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']));
+      const reads = f.reads.length;
+      t.mock.timers.tick(SWITCH_POLL_MS);
+      await tick();
+      assert.equal(f.reads.length, reads, 'a refused switch starts no polling');
+    }
+  }
+});
+
+test('an accepted switch answered after the drawer was reopened does not touch the new drawer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  await confirmSwitch(f);
+  assert.equal(f.posts.length, 1);
+
+  // The owner moves to another machine and back before the answer arrives; the new drawer reads its own detail.
+  f.ui.reset();
+  await f.ui.openComponent('openmax');
+  pending.resolve(accepted(operation('running', { phase: 'pending' })));
+  await tick();
+  assert.equal(opLine(f), undefined);
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
+  const reads = f.reads.length;
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(f.reads.length, reads, 'no polling was started for the old drawer');
+});
+
+test('closing the drawer stops polling a running switch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = drawer(switchDetail({ operation: operation('running', { phase: 'installing' }) }));
+  await f.ui.openComponent('openmax');
+  f.ui.closeComponent();
+  const reads = f.reads.length;
+  t.mock.timers.tick(SWITCH_POLL_MS * 2);
+  await tick();
+  assert.equal(f.reads.length, reads);
+});
+
+test('an ineligible component cannot be switched and the drawer says why in both locales', async () => {
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    for (const reason of ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+      'PROVIDER_HOST_REQUIRED']) {
+      const f = drawer(switchDetail({ switch: { eligible: false, reason, items: [] } }), { t });
+      await f.ui.openComponent('openmax');
+      assert.equal(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).disabled, true);
+      const why = messages[`wb.cs.sbx.switch.reason.${reason}`];
+      assert.ok(why, `${lang} ${reason}`);
+      assert.ok(f.text().includes(t('wb.cs.sbx.err.switch_not_eligible', { reason: why })), `${lang} ${reason}`);
+    }
+  }
+});
+
+test('a machine whose Dashboard has no switch endpoint cannot be switched and the drawer says so in both locales', async () => {
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const detail = hostDetail();
+    assert.equal('switch' in detail, false);
+    const f = drawer(detail, { allowDialogs: true, t: key => messages[key] ?? key });
+    await f.ui.openComponent(detail.name);
+    const assign = buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']);
+    assert.equal(assign.disabled, true, lang);
+    assert.ok(messages['wb.cs.sbx.switch.outdated'], lang);
+    assert.ok(f.text().includes(messages['wb.cs.sbx.switch.outdated']), lang);
+    assert.ok(!f.text().includes(messages['wb.cs.sbx.switch.unavailable']), lang);
+  }
+  // A Host component whose switch preview Core could not read still says to look again later.
+  const f = drawer(switchDetail({ switch: null }));
+  await f.ui.openComponent('openmax');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, true);
+  assert.ok(f.text().includes('wb.cs.sbx.switch.unavailable'));
+});
+
+test('the switch dialog stays locked while its request is pending and unlocks when it is refused', async t => {
+  // Mocked so that a switch shown by mistake cannot leave a real poll running.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const { content, ok } = f.dialogs.at(-1);
+  const boxes = () => allNodes(content).filter(el => el.tagName === 'INPUT');
+  const ack = f.checkbox(allNodes(content).find(el => el.classList.contains('cs-sbx-warn')));
+  change(ack, true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(ok.disabled, true);
+  assert.ok(boxes().every(box => box.disabled), 'every pick and acknowledgement is locked');
+  // A change event that still reaches the dialog cannot re-enable confirm or start a second request.
+  change(f.checkbox(allNodes(content).find(el => el.dataset.switchItem === 'env:API_TOKEN')), false);
+  assert.equal(ok.disabled, true);
+  ok.dispatch('click');
+  await tick();
+  assert.equal(f.posts.length, 1);
+
+  pending.resolve({ ok: false, status: 409, body: { error: { code: 'already_sandboxed' } } });
+  await tick();
+  assert.ok(boxes().every(box => !box.disabled), 'a refused request unlocks the dialog');
+  assert.equal(ok.disabled, false);
+});
+
+test('a switch that turned ineligible is refused with its reason in both locales', async () => {
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    const f = drawer(switchDetail(), { allowDialogs: true, t, postAnswer: () => ({ ok: false, status: 409,
+      body: { error: { code: 'switch_not_eligible', message: 'This component cannot switch to Sandbox.', reason: 'HOST_SERVICES_MISMATCH' } } }) });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const dialog = f.dialogs.at(-1);
+    change(f.checkbox(allNodes(dialog.content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+    dialog.ok.dispatch('click');
+    await tick();
+    const why = messages['wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH'];
+    assert.ok(why, lang);
+    assert.equal(dialog.result.textContent, t('wb.cs.sbx.err.switch_not_eligible', { reason: why }), lang);
+    assert.equal(dialog.closed, false);
+  }
+});
+
+test('a switch Core reports as already over when it accepts it is read again and shown as the drawer\'s result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [answered, after, key] of [
+    [operation('switched'), sandboxedDetail({ operation: operation('switched') }), 'switched'],
+    [operation('restart_pending'), sandboxedDetail({ operation: operation('restart_pending') }), 'restartPending'],
+    [null, sandboxedDetail({ operation: operation('switched') }), 'switched'],
+    [operation('failed', { failure: 'npm_install_failed', rollback: 'none' }),
+      switchDetail({ operation: operation('failed', { failure: 'npm_install_failed', rollback: 'none' }) }), 'failed'],
+  ]) {
+    let current = switchDetail();
+    const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => accepted(answered) });
+    await f.ui.openComponent('openmax');
+    const reads = f.reads.length;
+    current = after;
+    await confirmSwitch(f);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, `${key}: the detail is read at once, without waiting for a poll`);
+    assert.equal(opLine(f)?.dataset.switchOp, key, `${key}: the drawer that started it shows the result`);
+    if (key !== 'failed') {
+      assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), `${key}: the drawer shows the sandbox profile`);
+      assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined, key);
+    }
+    t.mock.timers.tick(SWITCH_POLL_MS * 2);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, `${key}: nothing is polled after that`);
+  }
+});
+
+test('a switch Core reports as already over keeps being read when that read fails, with the actions locked meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const failure of [failedRead(undefined, { error: { code: 'network', message: 'offline' } }),
+    failedRead(503, { error: { code: 'unavailable', message: 'busy' } })]) {
+    let current = switchDetail();
+    const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => accepted(operation('switched')) });
+    await f.ui.openComponent('openmax');
+    const reads = f.reads.length;
+    current = failure;
+    await confirmSwitch(f);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, 'the detail is read at once');
+    const assign = buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching');
+    assert.ok(assign?.disabled, 'the stale host profile cannot be acted on');
+    current = sandboxedDetail({ operation: operation('switched') });
+    t.mock.timers.tick(SWITCH_POLL_MS);
+    await tick();
+    assert.equal(f.reads.length, reads + 2, 'the failed read is retried');
+    assert.equal(opLine(f)?.dataset.switchOp, 'switched');
+    assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), 'the drawer shows the sandbox profile');
+    assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined);
+    t.mock.timers.tick(SWITCH_POLL_MS * 2);
+    await tick();
+    assert.equal(f.reads.length, reads + 2, 'nothing is polled after a successful read');
+  }
+});
+
+test('an accepted switch closes only its own dialog, not one opened while it was pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  const first = await confirmSwitch(f);
+  first.close(); // Cancel or Escape while the request is pending
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const second = f.dialogs.at(-1);
+  assert.notEqual(second, first);
+  pending.resolve(accepted(operation('running', { phase: 'pending' })));
+  await tick();
+  assert.equal(second.closed, false, 'the replacement dialog stays open');
+  assert.equal(opLine(f).dataset.switchOp, 'preparing', 'the drawer still follows the accepted switch');
+});
+
+test('a poll answered after the drawer was closed and reopened does not overwrite the new drawer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = deferred();
+  const answers = [switchDetail({ operation: operation('running', { phase: 'installing' }) }), late.promise,
+    switchDetail({ operation: operation('running', { phase: 'switching' }) })];
+  const f = drawer(answers[0], { detailAnswer: () => answers.shift() ?? switchDetail({ operation: operation('running', { phase: 'switching' }) }) });
+  await f.ui.openComponent('openmax');
+  t.mock.timers.tick(SWITCH_POLL_MS); // the first drawer's poll is now waiting for its answer
+  await tick();
+  f.ui.closeComponent();
+  await f.ui.openComponent('openmax');
+  assert.equal(opLine(f).dataset.switchOp, 'switching');
+  const reads = f.reads.length;
+  late.resolve(sandboxedDetail({ operation: operation('switched') }));
+  await tick();
+  assert.equal(opLine(f).dataset.switchOp, 'switching', 'the old answer is dropped');
+  assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching'));
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(f.reads.length, reads + 1, 'only the new drawer polls');
 });
