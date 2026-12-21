@@ -5,49 +5,106 @@ All notable changes to zylos-core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-21
+
+This minor release adds speech providers and Dashboard dictation and read-aloud,
+scoped device pairing, structured metric and diff blocks, chart series filters,
+and explicit idle-TTL exemptions. It also improves session startup reliability
+and channel delivery.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **C4 database migration 8 → 9 (#2048).** C4 migrates `comm-bridge/c4.db` to
+  schema 9, adding `ttl_exempt` to `slot_occupancy` and `run_endings` with a
+  default of 0. To return to 1.1.4 after migration, restore the pre-upgrade C4
+  database together with the 1.1.4 installation. Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+- **Sandbox upstream proxy configuration (#2121).** The sandbox gateway reads
+  `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` for plain HTTP. Instances that
+  used `PROXY` must configure `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` if
+  plain HTTP forwarding via a proxy is also needed. The gateway no longer
+  reads `PROXY`.
+- **SessionStart shard interval (#2143).** The `ZYLOS_SHARD_T_LINK_MS` environment
+  variable has been removed. Startup shards use a fixed 1,000 ms link interval.
 
 ### Added
 
-- **Idle TTL exemption for a started group.** `zylos group start --group <group> --ttl-exempt`
-  keeps the group's run from being reclaimed by idle TTL, for example to keep one call-handling
-  session warm. Memory-pressure reclaim, voluntary release and group deletion still apply, and the
-  mark follows the run's slot: a restart that relaunches into the held slot keeps it, and a release,
-  reclaim, deletion or expired held slot drops it (run the start command again to re-apply it). It is
-  independent of `--evict-exempt`.
-  `zylos group ttl-exempt clear --group <group>` removes the mark while the session keeps running.
-  The C4 schema moves to version 9 (adds `ttl_exempt` to `slot_occupancy` and `run_endings`).
+- **Speech providers (#2157, #2161, #2167, #2173).** Host components can declare
+  and register speech-to-text and text-to-speech providers. Core exposes
+  capability discovery, batch transcription and synthesis, WebSocket STT and
+  streaming TTS, with batch emulation for providers without native streaming.
+  The respective `stt.use` and `tts.use` permissions govern access. Streaming
+  synthesis also accepts WAV data with an unknown declared length.
+- **Dashboard speech (#2172).** With a configured speech provider, the composer
+  supports microphone dictation with interim feedback and committed draft text.
+  Agent replies can be read aloud, one at a time.
+- **Dashboard device pairing (#2138).** Owners can approve or deny a device's
+  requested permissions from Settings > Account using its pairing code or link.
+  Approval can grant a subset of permissions. Scoped conversation write
+  permissions support authorized external clients.
+- **Metric and read-only diff blocks (#2158, #2159, #2169).** Structured C4
+  messages support validated metric tiles with previous values, changes and
+  optional assessments, and file diffs with inline or side-by-side rendering.
+  Narrow cards use inline diffs.
+- **Conversation chart filters (#2154).** Dashboard readers can select which
+  data series are visible.
+- **Idle TTL exemption for a started group (#2048).** `zylos group start --group
+  <group> --ttl-exempt` keeps the group's run from being reclaimed by idle TTL.
+  The mark follows the held slot across a qualifying restart and is dropped
+  when the slot is released, reclaimed, deleted or expires. Capacity eviction,
+  memory-pressure reclaim and voluntary release still apply. The exemption is
+  independent of `--evict-exempt`. Use `zylos group ttl-exempt clear --group
+  <group>` to clear it while the session keeps running.
+
+### Changed
+
+- **Antigravity models (#2152).** The catalog follows the Antigravity CLI 1.6.1
+  model IDs and labels, including Gemini Neon, Carbon, Helium, Hydrogen and
+  Claude 5.5. Dreaming and conversation naming default to Helium.
+- **Session launch concurrency (#2130).** Router admission limits concurrent
+  launches based on available CPU, including container CPU quotas, to reduce
+  contention during bursts of session starts.
+- **SessionStart context (#2126, #2143).** Startup context shards are computed
+  once per session and published in order, with bounded waits and fallback
+  handling for hooks that fail or time out.
+- **Structured channel delivery (#2170, #2171).** Core projects structured C4
+  envelopes according to the destination channel's declared content capability,
+  delivering fallback text when needed while retaining the original envelope
+  in C4. The content protocol and channel guidance document this behavior.
+- **C4 model validation (#2166).** Model validation loads on demand, reducing
+  startup work for C4 commands that do not need it.
 
 ### Fixed
 
-- **Session groups that fail to start together no longer retry together.** When several groups
-  failed to start at the same moment, they all retried after exactly the same delay, competed for
-  the host again and often failed again. Each retry delay now varies by up to 25 % either way, so
-  their retries spread out. The variation applies after the one-hour cap, so the longest delay is
-  now about 75 minutes.
+- **Session startup (#2046).** Slow startup hooks get deadlines based on the
+  shard chain, and READY publication finishes even if a hook reaches its
+  deadline. The router wakes immediately on READY to deliver the first prompt
+  and waits for the startup hook's own window before relaunching a slow session.
+- **Retry contention (#2047).** Failed group starts now retry with up to 25%
+  jitter on their backoff. With the one-hour cap applied before jitter, the
+  longest delay is about 75 minutes.
+- **Stop notices (#2116, #2117).** Interrupt actions send notices to ready idle
+  sessions as well as busy ones. Notices are recorded as prioritized inbound
+  messages so a replacement session can receive them after startup. A pending
+  notice alone does not start a session.
+- **Claude hook timeouts (#2119).** Generated hook timeouts use seconds, as
+  required by Claude Code.
+- **Dashboard unread counts (#2124).** Mine badges, unread dividers and browser
+  title counts reflect replies to each conversation's own Dashboard address,
+  including Origin in either session mode.
+- **Dashboard Mine previews (#2128).** Preview sender attribution uses the
+  message's actual channel, including hosted conversations.
+- **Observer process identity (#2165).** Handle `ESRCH` when a process exits
+  during identity inspection.
+- **Runtime assembler (#2149).** Guard main-module detection when the runtime
+  assembler is imported rather than executed directly.
 
-- **Sandbox upstream proxies (#2065).** The gateway uses `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` for plain HTTP. Instances using `PROXY` must set `HTTPS_PROXY` instead and set `HTTP_PROXY` if they also need plain HTTP forwarding through a proxy.
+### Internal
 
-- **Dashboard unread messages (#2123).** The Mine badges, unread divider and browser title count now reflect replies to each conversation's own Dashboard address, including Origin in either session mode.
-
-- **Stop notices (#2115).** Both interrupt actions now send a stop notice after Escape to a ready session, even when it is idle, so the agent can stop background work from the interrupted request.
-- **A slow session start no longer loses its ready signal.** With many startup context sections,
-  the hook that publishes readiness could be stopped by its fixed 17-second limit after it had
-  queued the startup prompt but before it wrote the ready file. The supervisor then timed out and
-  relaunched the session (about 32 seconds lost). Every startup hook's limit now grows with its
-  place in the chain of sections, Codex hook timeouts follow the same values, and a stopping hook
-  first finishes a ready signal it has already started. Late sections in a long chain are no
-  longer cut off while they are still being written.
-- **A new session gets its first prompt as soon as it is ready.** After a session finished
-  starting, the first prompt waited up to about two seconds for the message router's next
-  routine checks. The session now signals the router the moment it is ready, and the router
-  checks that one session right away. The routine checks remain as a fallback.
-- **A slow-to-start session is no longer stopped while its startup is still on time.** The message
-  router counted a new session's 30-second readiness deadline from the moment it launched it, but the
-  startup hooks only start counting once the assistant itself is up, which can take several seconds
-  more on a busy host. Once the assistant has started its startup hooks, the router now waits until
-  their window, measured from that start, has ended. A session whose startup never begins is still
-  stopped after 30 seconds.
+- Improve test isolation and reliability for package crash, Dashboard SQLite,
+  socket and timezone fixtures, run-ending slot exemptions, and PM2 cleanup
+  (#2114, #2122, #2146, #2142, #2163).
 
 ## [1.1.4] - 2026-12-18
 
