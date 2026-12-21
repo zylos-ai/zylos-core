@@ -59,10 +59,10 @@ async function confirmation(service, target, operationId) {
   const { cutoffId } = await service.preview(target);
   return { confirmed: true, actor: 'owner', operationId, cutoffId };
 }
-function stoppedService(t, f, onStage = () => {}) {
+function stoppedService(t, f, { onStage, now, sleep } = {}) {
   const coreStore = createStore(f.c4Db, { readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
   const service = createGroupDeletion({ zylosDir: f.zylos, homeDir: f.home, database: f.c4Db,
-    store: coreStore, participant: f.participant, waitMs: 1000, onStage,
+    store: coreStore, participant: f.participant, waitMs: 1000, onStage, now, sleep,
     requestStop: async request => {
       const audit = coreStore.beginGroupDeletion(request.sessionGroup, request);
       coreStore.recordRunEnd(request.sessionGroup, { runId: audit.operationId, reason: 'delete' });
@@ -82,11 +82,16 @@ for (const status of ['missing', 'active']) {
     fs.unlinkSync(file);
     f.store.updateUsageTranscript(file, { byte_offset: 0, status, now: new Date().toISOString() });
     let settled;
-    const { service } = stoppedService(t, f, stage => {
-      if (stage === 'usage_imported') settled = f.store.getUsageTranscript(file);
+    const fixedNow = Date.now();
+    const { service } = stoppedService(t, f, {
+      now: () => fixedNow,
+      sleep: () => assert.fail('The stop fixture should record the runtime exit before polling'),
+      onStage: stage => {
+        if (stage === 'usage_imported') settled = f.store.getUsageTranscript(file);
+      },
     });
     const result = await service.delete(group, await confirmation(service, group, `delete-${status}`));
-    assert.equal(result.pending, false, JSON.stringify(result));
+    assert.equal(result.pending, false, `Deletion reason: ${result.reason ?? 'none'}. Result: ${JSON.stringify(result)}`);
     assert.equal(settled.status, 'finished');
     assert.equal(settled.byte_offset, 0);
     assert.equal(f.store.getUsageTranscript(file).status, 'finished');
