@@ -72,6 +72,30 @@ const hostDetail = (overrides = {}) => ({
   ...overrides,
 });
 
+test('a disconnected unassignment rereads the running state and leaves restart to the owner', async () => {
+  const profile = { ...defaultProfile('openmax'), enabled: true };
+  let actual = hostDetail({ profile, isolation: { state: 'sandboxed' } });
+  const { ui, nodes, dialogs, posts } = drawer(actual, {
+    allowDialogs: true,
+    detailAnswer: () => actual,
+    saveAnswer: body => {
+      actual = hostDetail({ profile: body, isolation: { state: 'pending_restart' } });
+      return { ok: false, status: 0, body: {} };
+    },
+  });
+  await ui.openComponent('openmax');
+  nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign').dispatch('click');
+  dialogs.at(-1).ok.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, []);
+  assert.equal(nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign'), undefined);
+  const restart = nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.restart');
+  assert.ok(restart && !restart.disabled);
+  restart.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, [{ target: '/api/sandbox/components/openmax/restart', body: {} }]);
+});
+
 test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {
   const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.zh.json', import.meta.url), 'utf8'));
   const entry = { source: 'component:openmax', reasonCode: 'RPC_NOT_ALLOWED', grantable: true };
