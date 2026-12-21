@@ -5,10 +5,29 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { TmuxObserverContainment } from '../src/lib/observer-containment-tmux.js';
 
-import { writeAtomic, exists, privateEnvironment } from '../src/lib/observer-tmux-state.js';
+import { writeAtomic, exists, privateEnvironment, identity } from '../src/lib/observer-tmux-state.js';
 import { assertObserverTestIsolation } from './helpers/observer-isolation.js';
 
 assertObserverTestIsolation();
+
+test('identity returns null when a Linux process exits during the stat read', { skip: process.platform !== 'linux' }, async t => {
+  const pid = 12345;
+  t.mock.method(fs, 'readFile', async file => {
+    assert.equal(file, `/proc/${pid}/stat`);
+    throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+  });
+  assert.equal(await identity(pid, [{ pid }]), null);
+});
+
+test('identity propagates unexpected Linux stat read errors', { skip: process.platform !== 'linux' }, async t => {
+  const pid = 12345;
+  const error = Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+  t.mock.method(fs, 'readFile', async file => {
+    assert.equal(file, `/proc/${pid}/stat`);
+    throw error;
+  });
+  await assert.rejects(identity(pid, [{ pid }]), actual => actual === error);
+});
 
 test('private observer environment removes inherited identity and preserves unrelated values', t => {
   const inherited = {
