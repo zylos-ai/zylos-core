@@ -36,14 +36,23 @@ function enabled(root, name) {
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
 
+function matchesOperation(file, opId) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8'))?.opId === opId; }
+  catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
 export function read(root, name) {
   const record = readRecord(root, name);
   if (!record) return null;
   const { bootId, ownerPid, ownerPidStartTime, request, ...operation } = record;
-  const { phase, startedAt } = operation;
+  const { opId, phase, rollback, startedAt } = operation;
   let status;
   if (finished.has(phase)) {
-    if (enabled(root, name) !== (phase !== 'failed')) return null;
+    const rollbackFailed = phase === 'failed' && rollback === 'failed';
+    if (!rollbackFailed && enabled(root, name) !== (phase !== 'failed')) return null;
     status = phase;
   } else if (phase === 'pending' && Date.now() - Date.parse(startedAt) > pendingLifetimeMs) {
     status = 'interrupted';
@@ -51,7 +60,7 @@ export function read(root, name) {
     status = 'running';
   } else {
     const transaction = upgradeTransactionPath(root, name);
-    status = fs.existsSync(transaction) || fs.existsSync(transaction.slice(0, -5) + '.restart')
+    status = matchesOperation(transaction, opId) || matchesOperation(transaction.slice(0, -5) + '.restart', opId)
       ? 'recovering' : enabled(root, name) ? 'switched' : 'interrupted';
   }
   return { ...operation, status };

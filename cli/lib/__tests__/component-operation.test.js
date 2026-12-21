@@ -100,13 +100,31 @@ test('live and recovering records block begin without modifying the record', t =
       seed({ bootId: 'previous-boot' });
       const txn = upgradeTransactionPath(root, name);
       fs.mkdirSync(path.dirname(txn));
-      fs.writeFileSync(txn.slice(0, -5) + marker, '{}');
+      fs.writeFileSync(txn.slice(0, -5) + marker, JSON.stringify({ opId: input.opId }));
     }
     const before = fs.readFileSync(file, 'utf8');
     assert.equal(read(root, name).status, marker ? 'recovering' : 'running');
     assert.throws(() => begin(root, name, { ...input, opId: 'switch-new' }), { code: 'operation_in_progress', status: 409 });
     assert.equal(fs.readFileSync(file, 'utf8'), before);
   }
+});
+
+test('an unrelated upgrade does not make an old switch appear to be recovering', t => {
+  const { root, profile, seed } = fixture(t);
+  begin(root, name, input);
+  seed({ phase: 'switching', bootId: 'previous-boot' });
+  const transaction = upgradeTransactionPath(root, name);
+  const receipt = transaction.slice(0, -5) + '.restart';
+  fs.mkdirSync(path.dirname(transaction));
+  const unrelated = JSON.stringify({ opId: 'upgrade-other' });
+  fs.writeFileSync(transaction, unrelated);
+  assert.equal(read(root, name).status, 'interrupted');
+  assert.throws(() => assertComponentAdmission(root, name), { code: 'UPGRADE_IN_PROGRESS' });
+
+  fs.renameSync(transaction, receipt);
+  profile({ enabled: true });
+  assert.equal(read(root, name).status, 'switched');
+  assert.doesNotThrow(() => assertComponentAdmission(root, name));
 });
 
 test('the profile resolves completed and contradictory records', t => {
@@ -117,7 +135,11 @@ test('the profile resolves completed and contradictory records', t => {
   assert.equal(read(root, name).status, 'switched');
   advance(root, name, input.opId, { phase: 'failed' });
   assert.equal(read(root, name), null);
-  advance(root, name, input.opId, { phase: 'switched' });
+  advance(root, name, input.opId, { phase: 'failed', failure: 'SWITCH_FAILED', rollback: 'failed' });
+  const failed = read(root, name);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.rollback, 'failed');
+  advance(root, name, input.opId, { phase: 'switched', failure: null, rollback: 'none' });
   profile({ enabled: false });
   assert.equal(read(root, name), null);
 });
