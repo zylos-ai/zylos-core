@@ -264,31 +264,6 @@ test('both locales explain every grant and every all-channel scope', () => {
   assert.deepEqual(missing, []);
 });
 
-test('assigning a component grants all public domains only when selected', async () => {
-  for (const [lang, label] of [['en', 'Connect to all public domains (*)'], ['zh', '连接所有公网域名（*）']]) {
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    for (const selected of [false, true]) {
-      const detail = hostDetail();
-      detail.preview.requested.domains = ['*'];
-      const { ui, nodes, dialogs, checkbox, puts } = drawer(detail, {
-        allowDialogs: true, t: key => messages[key] ?? key, saveAnswer: body => ({ ok: true, body: { profile: body } }),
-      });
-      await ui.openComponent(detail.name);
-      nodes().find(el => el.tagName === 'BUTTON' && el.textContent === messages['wb.cs.sbx.action.assign']).dispatch('click');
-      const { content, ok } = dialogs.at(-1);
-      const row = allNodes(content).find(el => el.tagName === 'LABEL' && el.textContent === label);
-      assert.ok(row, label);
-      const box = checkbox(row);
-      assert.equal(Boolean(box.checked), false);
-      box.checked = selected;
-      box.dispatch('change');
-      ok.dispatch('click');
-      await tick();
-      assert.deepEqual(puts[0].body.network.allowDomains, selected ? ['*'] : []);
-    }
-  }
-});
-
 test('the proxy resolution switch is written only while on and states its risk without a dialog', async () => {
   const sandboxed = network => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true, network },
     hostDefaults: null, isolation: { state: 'sandboxed', lastError: null, run: null } });
@@ -822,6 +797,26 @@ test('an ineligible component cannot be switched and the drawer says why in both
   }
 });
 
+test('a machine whose Dashboard has no switch endpoint cannot be switched and the drawer says so in both locales', async () => {
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const detail = hostDetail();
+    assert.equal('switch' in detail, false);
+    const f = drawer(detail, { allowDialogs: true, t: key => messages[key] ?? key });
+    await f.ui.openComponent(detail.name);
+    const assign = buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']);
+    assert.equal(assign.disabled, true, lang);
+    assert.ok(messages['wb.cs.sbx.switch.outdated'], lang);
+    assert.ok(f.text().includes(messages['wb.cs.sbx.switch.outdated']), lang);
+    assert.ok(!f.text().includes(messages['wb.cs.sbx.switch.unavailable']), lang);
+  }
+  // A Host component whose switch preview Core could not read still says to look again later.
+  const f = drawer(switchDetail({ switch: null }));
+  await f.ui.openComponent('openmax');
+  assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').disabled, true);
+  assert.ok(f.text().includes('wb.cs.sbx.switch.unavailable'));
+});
+
 test('the switch dialog stays locked while its request is pending and unlocks when it is refused', async t => {
   // Mocked so that a switch shown by mistake cannot leave a real poll running.
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -850,32 +845,3 @@ test('the switch dialog stays locked while its request is pending and unlocks wh
   assert.equal(ok.disabled, false);
 });
 
-test('the previous assignment dialog stays locked while its save is pending', async t => {
-  // Mocked so that a switch shown by mistake cannot leave a real poll running.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const detail = hostDetail();
-  detail.preview.requested.domains = ['example.com'];
-  const pending = deferred();
-  const f = drawer(detail, { allowDialogs: true, saveAnswer: () => pending.promise });
-  await f.ui.openComponent(detail.name);
-  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
-  const { content, ok, result } = f.dialogs.at(-1);
-  const boxes = () => allNodes(content).filter(el => el.tagName === 'INPUT');
-  const acks = allNodes(content).filter(el => el.classList.contains('cs-sbx-warn')).map(f.checkbox);
-  for (const box of boxes()) change(box, true);
-  for (const ack of acks) change(ack, true);
-  assert.equal(ok.disabled, false);
-  ok.dispatch('click');
-  await tick();
-  assert.ok(boxes().every(box => box.disabled));
-  change(boxes()[0], false);
-  assert.equal(ok.disabled, true);
-  ok.dispatch('click');
-  await tick();
-  assert.equal(f.puts.length, 1);
-
-  pending.resolve({ ok: false, status: 400, body: { error: { code: 'invalid_profile', message: 'bad' } } });
-  await tick();
-  assert.equal(result.hidden, false);
-  assert.ok(boxes().every(box => !box.disabled));
-});

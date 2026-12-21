@@ -1,8 +1,8 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant, grantKey,
-  isNormalizedPath, isSensitiveGrant, isSensitiveMount, profileChanges, validDomain, validEnvName,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant,
+  isNormalizedPath, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
 // The component sandbox parts of 「组件与技能」: the support bar, the isolation column, the profile section of the
@@ -693,70 +693,6 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     } });
   }
 
-  // For a machine whose Dashboard predates the switch endpoint (its detail has no `switch`): enable the profile directly.
-  function openAssign() {
-    const { name, detail } = current;
-    const requested = detail.preview?.requested ?? { env: [], domains: [], dashboardApi: [], publicWeb: [] };
-    const base = structuredClone(detail.profile ?? detail.preview.profile);
-    modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
-      ok.textContent = t('wb.cs.sbx.assign.confirm'); ok.disabled = false;
-      const nodes = [node('p', t('wb.cs.sbx.assign.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
-      const defaults = node('ul', undefined, 'cs-will');
-      const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
-      allowed(apiLabel({ action: 'instance.read' }));
-      if (base.messaging.outboundChannels.includes(name)) allowed(t('wb.cs.sbx.assign.send', { value: name }));
-      nodes.push(defaults);
-      const picks = [];
-      const pick = (label, apply, warning = null) => {
-        const row = node('label', undefined, 'cs-check cs-sbx-pick');
-        const box = node('input'); box.type = 'checkbox';
-        row.append(box, node('span', label));
-        if (warning) row.append(node('span', t('wb.cs.sbx.sensitiveTag'), 'wb-tag cs-sbx-hot'));
-        picks.push({ box, apply, warning });
-        return row;
-      };
-      const apiRequests = requested.dashboardApi.filter(grant => !grant.scope || grant.scope.channel === name);
-      const any = requested.env.length || requested.domains.length || apiRequests.length || requested.publicWeb.length;
-      nodes.push(node('h4', t('wb.cs.sbx.assign.requested')));
-      if (!any) nodes.push(node('p', t('wb.cs.sbx.assign.none'), 'cs-dlg-lead'));
-      else nodes.push(node('p', t('wb.cs.sbx.assign.requestedLead'), 'cs-dlg-lead'));
-      for (const env of requested.env) nodes.push(pick(t('wb.cs.sbx.assign.env', { value: env }), p => { if (!p.env.allowNames.includes(env)) p.env.allowNames.push(env); }));
-      for (const domain of requested.domains) {
-        const label = domain === '*' ? t('wb.cs.sbx.assign.allPublicDomains') : t('wb.cs.sbx.assign.domain', { value: domain });
-        nodes.push(pick(label, p => {
-          if (!p.network.allowDomains.includes(domain)) p.network.allowDomains.push(domain);
-        }));
-      }
-      for (const grant of apiRequests) nodes.push(pick(apiLabel(grant), p => {
-        if (!p.dashboardApi.some(item => grantKey(item) === grantKey(grant))) p.dashboardApi.push(grant);
-      }, isSensitiveGrant(grant) ? apiWarning(grant.action, name) : null));
-      if (requested.publicWeb.length) nodes.push(pick(t('wb.cs.sbx.assign.publicWeb', { value: requested.publicWeb.join(', ') }), p => {
-        p.publicWeb.enabled = true;
-        for (const route of requested.publicWeb) if (!p.publicWeb.routes.includes(route)) p.publicWeb.routes.push(route);
-      }));
-      const lock = gateOnAcks(picks, nodes, ok);
-      content.replaceChildren(...nodes);
-      ok.addEventListener('click', async () => {
-        if (ok.disabled) return;
-        lock(true); ok.setAttribute('aria-busy', 'true');
-        const profile = structuredClone(base);
-        profile.enabled = true;
-        for (const item of picks) if (item.box.checked) item.apply(profile);
-        const saved = await saveProfile(profile);
-        ok.removeAttribute('aria-busy');
-        if (!saved.ok) {
-          result.hidden = false; result.className = 'cs-dlg-result cs-error';
-          result.replaceChildren(node('span', errorText(saved.body)));
-          lock(false);
-          if (saved.failure) ok.disabled = true;
-          return;
-        }
-        closeDialog();
-        await restartComponent();
-      });
-    } });
-  }
-
   function openUnassign() {
     const { name } = current;
     const dataDir = current.dataDir ?? null;
@@ -1058,14 +994,15 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (op && (!QUIET_RESULTS.has(op.key) || current.watched)) section.append(operationLine(op));
     const acts = node('div', undefined, 'cs-sbx-acts');
     const enabled = detail.profile?.enabled === true;
-    const legacy = !('switch' in detail);
-    const blockedSwitch = !enabled && !legacy && detail.switch?.eligible !== true;
+    // A machine whose Dashboard predates the switch endpoint has no `switch` in its detail; it cannot be switched here.
+    const outdated = !('switch' in detail);
+    const blockedSwitch = !enabled && detail.switch?.eligible !== true;
     if (!enabled) {
       const assign = button(undefined, 'wb-btn wb-btn-primary');
       assign.append(icon(document, 'lock', 'xs'), node('span', t(active ? 'wb.cs.sbx.action.switching' : 'wb.cs.sbx.action.assign')));
       assign.disabled = current.busy || active || blockedSwitch;
       if (active) assign.setAttribute('aria-busy', 'true');
-      assign.addEventListener('click', legacy ? openAssign : openSwitch); acts.append(assign);
+      assign.addEventListener('click', openSwitch); acts.append(assign);
     }
     if (state === 'pending_restart' || state === 'blocked') {
       const restart = button(undefined, 'wb-btn wb-btn-primary');
@@ -1079,7 +1016,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     section.append(acts);
     if (blockedSwitch && !active) {
       section.append(node('p', detail.switch ? t('wb.cs.sbx.err.switch_not_eligible', { reason: switchReasonText(detail.switch.reason) })
-        : t('wb.cs.sbx.switch.unavailable'), 'cs-sbx-note'));
+        : t(outdated ? 'wb.cs.sbx.switch.outdated' : 'wb.cs.sbx.switch.unavailable'), 'cs-sbx-note'));
     }
     if (!enabled) section.append(node('p', t('wb.cs.sbx.hostNote'), 'cs-sbx-note'));
     section.append(...profileEditor(current.draft, detail.paths ?? {}));
