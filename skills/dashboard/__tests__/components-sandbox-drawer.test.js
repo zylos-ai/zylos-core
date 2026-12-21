@@ -39,7 +39,9 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
       const cancel = document.createElement('button'), result = document.createElement('div');
       ok.disabled = true; result.hidden = true;
       build({ content, ok, cancel, result });
-      const dialog = { content, ok, cancel, result, closed: false, close() { this.closed = true; } };
+      // close is a closure, like the real modal's, so code that keeps a detached reference to it still works.
+      const dialog = { content, ok, cancel, result, closed: false };
+      dialog.close = () => { dialog.closed = true; };
       dialogs.push(dialog);
       return dialog;
     }, closeDialog() { dialogs.at(-1).close(); }, rerender() {}, renderSide() {},
