@@ -821,22 +821,25 @@ test('switch starts a worker and returns the public operation after it is claime
   const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'] });
   assert.equal(accepted.status, 202);
   assert.equal(accepted.body.ok, true);
+  const acceptedOpId = input.opId;
   assert.equal(input.kind, 'switch');
   assert.equal(input.initiator, 'dashboard');
   assert.equal(input.phase, 'pending');
   assert.deepEqual(input.request, { approval: 'approved-digest', decline: ['domain:*'] });
-  assert.equal(accepted.body.operation.opId, input.opId);
+  assert.equal(accepted.body.operation.opId, acceptedOpId);
   assert.equal(accepted.body.operation.phase, 'preparing');
   assert.equal(Object.hasOwn(accepted.body.operation, 'request'), false);
-  assert.equal((await detail()).body.operation.opId, input.opId);
+  assert.equal((await detail()).body.operation.opId, acceptedOpId);
+  const acceptedRecord = operations.readRecord(root, 'pages');
   const conflict = await confirm();
   assert.equal(conflict.status, 409);
   assert.equal(conflict.body.error.code, 'operation_in_progress');
+  assert.deepEqual(operations.readRecord(root, 'pages'), acceptedRecord);
   assert.equal(calls.reload.length, 0);
   seed();
   const sandboxed = await detail();
   assert.equal(sandboxed.body.switch, null);
-  assert.equal(sandboxed.body.operation.opId, input.opId);
+  assert.equal(sandboxed.body.operation.opId, acceptedOpId);
 });
 
 test('switch expires an unclaimed operation when startup fails or times out', async t => {
