@@ -11,6 +11,7 @@ import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import { assertComponentAdmission, withComponentAdmission } from '../../../../../../cli/lib/sandbox/admission.js';
 import * as operations from '../../../../../../cli/lib/sandbox/component-operation.js';
 import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
 
@@ -715,6 +716,51 @@ test('Host profiles cannot be enabled by saving them', async t => {
   await refuse();
   assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
   assert.equal(calls.reload.length, 0);
+});
+
+test('saving and restarting a component with an active switch return the admission conflict', async t => {
+  let restartChecks = 0;
+  const endpoint = '/api/sandbox/components/pages';
+  const { serve, seed, profileFile, zylosDir, calls } = harness(t, { lifecycle: {
+    async withAdmission(name, operation) {
+      if (!operation) restartChecks += 1;
+      return withComponentAdmission(zylosDir, name, () => {
+        assertComponentAdmission(zylosDir, name);
+        return operation?.();
+      });
+    },
+  } });
+  seed(defaultProfile('pages'));
+  const before = fs.readFileSync(profileFile('pages'), 'utf8');
+  operations.begin(zylosDir, 'pages', { kind: 'switch', opId: 'switch-active', phase: 'preparing',
+    initiator: 'cli', request: { approval: 'approved-digest', decline: [] } });
+  for (const [method, target] of [['PUT', endpoint], ['POST', endpoint + '/restart']]) {
+    const conflict = await serve(request(method, target, owner));
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error.code, 'operation_in_progress');
+  }
+  assert.equal(restartChecks, 1);
+  assert.equal(calls.restarts.length, 0);
+  assert.equal(calls.reload.length, 0);
+  assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
+});
+
+test('restart reports a switch that starts during service lookup as an admission conflict', async t => {
+  let checks = 0;
+  const { serve, zylosDir, calls } = harness(t, { lifecycle: {
+    async withAdmission(name) {
+      checks += 1;
+      if (checks === 2) {
+        operations.begin(zylosDir, name, { kind: 'switch', opId: 'switch-active', phase: 'preparing',
+          initiator: 'cli', request: { approval: 'approved-digest', decline: [] } });
+      }
+      assertComponentAdmission(zylosDir, name);
+    },
+  } });
+  const restart = await serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+  assert.equal(restart.status, 409);
+  assert.equal(restart.body.error.code, 'operation_in_progress');
+  assert.equal(calls.restarts.length, 0);
 });
 
 function switchHarness(t, lifecycle = {}) {
