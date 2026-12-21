@@ -26,7 +26,8 @@ export function reloadFailure(body) {
 }
 
 // Why a Host component cannot be switched to Sandbox, as Core reports it in the detail's `switch.reason`.
-const SWITCH_REASONS = ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH'];
+const SWITCH_REASONS = ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+  'PROVIDER_HOST_REQUIRED'];
 export const SWITCH_POLL_MS = 5000;
 const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };
 // Failure codes Core records on a switch that have a plain-language reason under `wb.cs.sbx.op.why.`. Core's catch-all
@@ -672,6 +673,13 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       });
       const lock = gateOnAcks(picks, nodes, ok);
       nodes.push(node('p', t('wb.cs.sbx.switch.home', { name }), 'cs-dlg-lead'));
+      // Core's upstream proxy warning, shown before the owner confirms so the proxy can be fixed first.
+      const proxyWarning = detail.switch.proxyWarning;
+      if (proxyWarning) {
+        const warn = status(t('wb.cs.sbx.switch.proxyWarning', { detail: proxyWarning }), 'cs-status cs-warn');
+        warn.dataset.switchProxyWarning = '';
+        nodes.push(warn);
+      }
       content.replaceChildren(...nodes);
       ok.addEventListener('click', async () => {
         if (ok.disabled) return;

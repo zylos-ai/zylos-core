@@ -605,6 +605,31 @@ test('the switch dialog checks every item, gates sensitive ones and sends every 
   assert.equal(dialog.closed, true, 'an accepted switch closes the dialog');
 });
 
+test('the switch dialog shows Core\'s upstream proxy warning before confirming, in both locales, and only when there is one', async () => {
+  const detailText = 'The sandbox gateway no longer reads PROXY. Set HTTPS_PROXY (and HTTP_PROXY if needed).';
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    assert.ok(messages['wb.cs.sbx.switch.proxyWarning']?.includes('{detail}'), lang);
+    const base = switchDetail();
+    const f = drawer(switchDetail({ switch: { ...base.switch, proxyWarning: detailText } }), { t, allowDialogs: true });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const { content, ok } = f.dialogs.at(-1);
+    const warn = allNodes(content).find(el => el.dataset.switchProxyWarning !== undefined);
+    assert.ok(warn, lang);
+    assert.equal(warn.textContent, t('wb.cs.sbx.switch.proxyWarning', { detail: detailText }), lang);
+    assert.ok(warn.classList.contains('cs-warn'), lang);
+    assert.equal(content.children.at(-1), warn, `${lang}: the warning is the last thing above the confirm button`);
+    assert.equal(ok.disabled, true, `${lang}: the warning does not replace the sensitive-grant acknowledgement`);
+
+    const quiet = drawer(switchDetail(), { t, allowDialogs: true });
+    await quiet.ui.openComponent('openmax');
+    buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    assert.equal(allNodes(quiet.dialogs.at(-1).content).find(el => el.dataset.switchProxyWarning !== undefined), undefined, lang);
+  }
+});
+
 test('while a switch runs the drawer shows its step and keeps the assign button and Save locked', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => accepted(operation('running', { phase: 'pending' })) });
@@ -798,7 +823,8 @@ test('an ineligible component cannot be switched and the drawer says why in both
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    for (const reason of ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH']) {
+    for (const reason of ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+      'PROVIDER_HOST_REQUIRED']) {
       const f = drawer(switchDetail({ switch: { eligible: false, reason, items: [] } }), { t });
       await f.ui.openComponent('openmax');
       assert.equal(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).disabled, true);
