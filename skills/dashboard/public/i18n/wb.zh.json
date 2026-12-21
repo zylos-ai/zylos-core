@@ -1875,7 +1875,7 @@
   "wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH": "组件在宿主机上登记的服务和它声明的不一致。",
   "wb.cs.sbx.switch.reason.other": "检查没有通过（{code}）。",
   "wb.cs.sbx.switch.unavailable": "现在读不到能否放入沙箱，请稍后再打开。",
-  "wb.cs.sbx.switch.outdated": "这台机器的 Zylos 版本较旧，不能在这里放入沙箱。升级后再试。",
+  "wb.cs.sbx.switch.outdated": "这台机器上的 Zylos 还不支持在这里放入沙箱，升级到最新版本后就可以了。",
   "wb.cs.sbx.unassign.title": "把 {name} 移出沙箱",
   "wb.cs.sbx.unassign.lead": "{name} 会在沙箱外重启，能访问agent 能访问的所有内容。",
   "wb.cs.sbx.unassign.keep": "数据目录",

@@ -1914,7 +1914,7 @@
   "wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH": "The services registered for it on the host do not match what it declares.",
   "wb.cs.sbx.switch.reason.other": "A check did not pass ({code}).",
   "wb.cs.sbx.switch.unavailable": "Cannot read whether it can move to the sandbox right now. Open it again later.",
-  "wb.cs.sbx.switch.outdated": "This machine's Zylos is too old to move components to the sandbox from here. Upgrade it, then try again.",
+  "wb.cs.sbx.switch.outdated": "Moving to the sandbox from here needs a newer Zylos on this machine. It will be available after you upgrade.",
   "wb.cs.sbx.unassign.title": "Remove {name} from the sandbox",
   "wb.cs.sbx.unassign.lead": "{name} restarts without a sandbox and can reach everything the agent can.",
   "wb.cs.sbx.unassign.keep": "The data directory",
