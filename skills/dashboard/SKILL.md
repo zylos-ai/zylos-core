@@ -75,7 +75,7 @@ resend it. Delivery, question registration and recovery details:
 
 Use `[C4-JSON]` for Dashboard replies. Core converts envelopes sent to channels
 without envelope support to Markdown or plain text. Send an ordinary message
-directly to those channels.
+directly to those channels. Markdown is fine where the channel renders it.
 
 ### Which session group a conversation belongs to
 
