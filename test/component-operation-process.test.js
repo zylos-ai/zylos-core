@@ -29,6 +29,9 @@ test('the worker leaves the launch caller and receives only the system identity 
     }
     assert.ok(worker);
     assert.notEqual(worker.parent, process.pid);
+    assert.equal(worker.pgid, worker.pid);
+    assert.equal(worker.sid, worker.pid);
+    assert.notEqual(worker.pgid, readProcStat(process.pid).pgid);
     assert.equal(worker.root, root);
     assert.deepEqual(worker.args, ['demo', 'switch-fixture']);
     assert.deepEqual(worker.identityKeys, []);
