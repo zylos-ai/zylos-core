@@ -9,6 +9,7 @@ import { AuthGate } from '../../auth.js';
 import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
 import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
+import { createCoreSandbox } from '../core-bridge.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
 import { assertComponentAdmission, withComponentAdmission } from '../../../../../../cli/lib/sandbox/admission.js';
@@ -67,7 +68,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   });
   t.after(() => clearInterval(gate._cleanupTimer));
 
-  const calls = { reload: [], restarts: [], gatewayRestarts: 0, probes: 0, validated: 0 };
+  const calls = { reload: [], restarts: [], updates: [], gatewayRestarts: 0, probes: 0, validated: 0 };
   const gateway = createGatewayClient({
     socketPath: sandboxPaths(zylosDir).adminSocket,
     request: async (socketPath, { path: route, body }) => {
@@ -89,6 +90,11 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     gatewayNeeded: async () => true,
     ensureGateway: async () => {},
     stopGatewayIfIdle: async () => {},
+    async updateSandboxProfile(name, profile) {
+      calls.updates.push(name);
+      seed(profile);
+      return { status: 200, ok: true, profile };
+    },
     ...lifecycle,
     liveRun: () => false,
   });
@@ -109,7 +115,8 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     fs.mkdirSync(path.join(zylosDir, 'sandbox'), { recursive: true });
     fs.writeFileSync(path.join(zylosDir, 'sandbox', 'denied.json'), JSON.stringify({ schemaVersion: 1, entries }));
   };
-  const work = () => calls.reload.length + calls.restarts.length + calls.gatewayRestarts + calls.probes + calls.validated;
+  const work = () => calls.reload.length + calls.restarts.length + calls.updates.length +
+    calls.gatewayRestarts + calls.probes + calls.validated;
   return { serve, calls, zylosDir, profileFile, readSaved, writeDenied, work, seed };
 }
 
@@ -269,6 +276,28 @@ test('unassignment finishes after a disconnect and a queued restart waits for it
   } finally {
     finish.resolve();
   }
+});
+
+test('unassignment preserves Core admission errors across the subprocess and HTTP boundaries', async t => {
+  const { serve, zylosDir, readSaved } = harness(t, {
+    assigned: true,
+    lifecycle: {
+      updateSandboxProfile(name, profile) {
+        const core = createCoreSandbox({
+          zylosDir,
+          coreDirectory: () => path.join(zylosDir, 'core'),
+          execute: async () => ({ stdout: JSON.stringify({
+            error: { code: 'UPGRADE_IN_PROGRESS', message: 'Upgrade in progress' },
+          }) }),
+        });
+        return core.updateSandboxProfile(name, profile);
+      },
+    },
+  });
+  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.equal(readSaved('pages').enabled, true);
 });
 
 test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
@@ -716,7 +745,11 @@ test('a host component reports the grants it holds without its profile, and savi
   assert.equal(await detail(), null);
   assert.deepEqual(saved, ['pages', 'pages']);
 
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  const unassigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  assert.equal(unassigned.status, 200);
+  assert.deepEqual(fixture.calls.updates, ['pages']);
+  assert.equal(fixture.readSaved('pages').enabled, false);
+  assert.deepEqual(saved, ['pages', 'pages', 'pages']);
   failing = true;
   assert.equal(await detail(), null);
 });
