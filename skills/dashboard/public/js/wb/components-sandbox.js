@@ -29,6 +29,10 @@ export function reloadFailure(body) {
 const SWITCH_REASONS = ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH'];
 export const SWITCH_POLL_MS = 5000;
 const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };
+// Failure codes Core records on a switch that have a plain-language reason under `wb.cs.sbx.op.why.`. Core's catch-all
+// `sandbox_switch_failed` adds nothing to the failed line; any other code is shown as is, so it can still be looked up.
+const SWITCH_FAILURES = ['npm_install_failed', 'SANDBOX_SOURCE_CHANGED', 'approval_mismatch', 'UPGRADE_IN_PROGRESS',
+  'SANDBOX_SWITCH_INTERRUPTED', 'SWITCH_START_FAILED', 'PUBLIC_WEB_ROUTE_CONFLICT', 'UPGRADE_DRAIN_UNVERIFIABLE'];
 
 /**
  * How the drawer shows the component's latest switch, read from the detail's `operation`. Core records it on the
@@ -500,7 +504,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   function operationLine(view) {
     const failed = FAILED_RESULTS.has(view.key);
     const parts = [t(`wb.cs.sbx.op.${view.key}`, { name: current.name })];
-    if (view.failure) parts.push(t('wb.cs.sbx.op.code', { code: view.failure }));
+    if (SWITCH_FAILURES.includes(view.failure)) parts.push(t(`wb.cs.sbx.op.why.${view.failure}`));
+    else if (SWITCH_REASONS.includes(view.failure)) parts.push(switchReasonText(view.failure));
+    else if (view.failure && view.failure !== 'sandbox_switch_failed') parts.push(t('wb.cs.sbx.op.code', { code: view.failure }));
     const time = view.at ? formatZoned(view.at) : '';
     if (time) parts.push(t('wb.cs.sbx.op.at', { time }));
     const line = status(parts.join(' '), failed ? 'cs-status cs-error' : 'cs-status cs-sbx-notice');

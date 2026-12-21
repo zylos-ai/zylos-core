@@ -585,8 +585,8 @@ test('operationView maps each recorded switch state to what the drawer shows', (
   assert.equal(operationView(null), null);
   assert.equal(operationView({ ...operation('running'), kind: 'upgrade' }), null);
   assert.equal(operationView(operation('unknown')), null);
-  const failed = operationView(operation('failed', { failure: 'NPM_INSTALL_FAILED', rollback: 'none' }));
-  assert.equal(failed.failure, 'NPM_INSTALL_FAILED');
+  const failed = operationView(operation('failed', { failure: 'npm_install_failed', rollback: 'none' }));
+  assert.equal(failed.failure, 'npm_install_failed');
   assert.equal(failed.rollback, 'none');
 });
 
@@ -681,7 +681,7 @@ test('a drawer opened on a switch started elsewhere shows it, polls it and unloc
   assert.equal(opLine(f).dataset.switchOp, 'installing');
   assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching').disabled, true);
 
-  current = switchDetail({ operation: operation('failed', { initiator: 'cli', rollback: 'succeeded', failure: 'SANDBOX_PROBE_FAILED' }) });
+  current = switchDetail({ operation: operation('failed', { initiator: 'cli', rollback: 'succeeded', failure: 'SANDBOX_SWITCH_INTERRUPTED' }) });
   t.mock.timers.tick(SWITCH_POLL_MS);
   await tick();
   assert.equal(opLine(f).dataset.switchOp, 'failed');
@@ -702,19 +702,30 @@ test('a switch Core is recovering keeps every action locked', async t => {
   assert.equal(buttonNamed(sandboxed.nodes(), 'wb.cs.sbx.action.unassign').disabled, true);
 });
 
-test('a failed switch says whether the component is back on the host, with its error code and time', async () => {
+test('a failed switch says whether the component is back on the host, why in plain words, and when', async () => {
   const t = (key, params = {}) => (Object.keys(params).length ? `${key}${JSON.stringify(params)}` : key);
   const finishedAt = '2026-12-21T07:03:00.000Z';
-  const back = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure: 'SANDBOX_PROBE_FAILED' }) }), { t });
+  const back = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure: 'npm_install_failed' }) }), { t });
   await back.ui.openComponent('openmax');
   const line = opLine(back);
   assert.equal(line.dataset.switchOp, 'failed');
   assert.ok(line.classList.contains('cs-error'));
-  assert.ok(line.textContent.includes('SANDBOX_PROBE_FAILED'));
+  assert.ok(line.textContent.includes('wb.cs.sbx.op.why.npm_install_failed'));
+  assert.ok(!line.textContent.includes('wb.cs.sbx.op.code'));
   assert.ok(line.textContent.includes(JSON.stringify({ time: formatZoned(finishedAt) })));
   assert.equal(buttonNamed(back.nodes(), 'wb.cs.sbx.action.assign').disabled, false);
 
-  const stuck = drawer(switchDetail({ operation: operation('failed', { rollback: 'failed', failure: 'SANDBOX_PROBE_FAILED' }) }), { t });
+  const reasonOf = async failure => {
+    const f = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure }) }), { t });
+    await f.ui.openComponent('openmax');
+    return opLine(f).textContent;
+  };
+  assert.ok((await reasonOf('SYSTEM_PACKAGES_DECLARED')).includes('wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED'));
+  const generic = await reasonOf('sandbox_switch_failed');
+  assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
+  assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
+
+  const stuck = drawer(switchDetail({ operation: operation('failed', { rollback: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED' }) }), { t });
   await stuck.ui.openComponent('openmax');
   assert.equal(opLine(stuck).dataset.switchOp, 'failedStuck');
 });
