@@ -403,7 +403,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     cancel.focus();
     return dialog;
   }
-  function closeDialog() { const open = dialog; dialog = null; open?.close(); }
+  // With a dialog handle, closes it only while it is still the open one.
+  function closeDialog(only) { if (only && only !== dialog) return; const open = dialog; dialog = null; open?.close(); }
   const h4 = key => node('h4', t(key));
   // After the hand-over the dialog only reports that the agent has it; nothing waits for the result.
   function handedOver({ ok, cancel, result, content }, answer) {
