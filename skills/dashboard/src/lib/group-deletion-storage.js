@@ -186,7 +186,13 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
       const file = transcriptFile(row);
       let identity;
       try { identity = fs.statSync(file); }
-      catch (error) { if (error.code === 'ENOENT' && row.status === 'finished') continue; throw fail('group_delete_usage_pending'); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw fail('group_delete_usage_pending');
+        if (row.status !== 'finished') {
+          store.updateUsageTranscript(file, { byte_offset: row.byte_offset, status: 'finished', now: new Date().toISOString() });
+        }
+        continue;
+      }
       try {
         const offset = collectors.get(row.runtime).flush(instances.get(row.runtime), row, file, identity,
           { ...ownership, store, withinBudget, sessionGroup });

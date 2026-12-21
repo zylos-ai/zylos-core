@@ -73,6 +73,51 @@ function stoppedService(t, f, onStage = () => {}) {
   return { service, coreStore };
 }
 
+for (const status of ['missing', 'active']) {
+  test(`deleting a stopped group settles an absent ${status} transcript`, async t => {
+    const f = fixture(t), group = `dashboard:no-turn-${status}`;
+    f.register(`no-turn-${status}`);
+    f.message(group);
+    const file = f.transcript(group, `session-${status}`);
+    fs.unlinkSync(file);
+    f.store.updateUsageTranscript(file, { byte_offset: 0, status, now: new Date().toISOString() });
+    let settled;
+    const { service } = stoppedService(t, f, stage => {
+      if (stage === 'usage_imported') settled = f.store.getUsageTranscript(file);
+    });
+    const result = await service.delete(group, await confirmation(service, group, `delete-${status}`));
+    assert.equal(result.pending, false, JSON.stringify(result));
+    assert.equal(settled.status, 'finished');
+    assert.equal(settled.byte_offset, 0);
+    assert.equal(f.store.getUsageTranscript(file).status, 'finished');
+  });
+}
+
+test('an absent transcript remains pending before the runtime exits', t => {
+  const f = fixture(t), group = 'dashboard:running-no-turn';
+  const file = f.transcript(group, 'running-session');
+  fs.unlinkSync(file);
+  const before = f.store.getUsageTranscript(file);
+  assert.throws(() => f.participant.finalizeTranscripts({ sessionGroup: group, processExited: false }),
+    { code: 'group_delete_usage_pending' });
+  assert.deepEqual(f.store.getUsageTranscript(file), before);
+});
+
+test('a non-ENOENT transcript stat error remains pending after the runtime exits', t => {
+  const f = fixture(t), group = 'dashboard:stat-denied';
+  const file = f.transcript(group, 'denied-session');
+  fs.unlinkSync(file);
+  const before = f.store.getUsageTranscript(file);
+  const statSync = fs.statSync;
+  t.mock.method(fs, 'statSync', (candidate, ...args) => {
+    if (candidate === file) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return statSync(candidate, ...args);
+  });
+  assert.throws(() => f.participant.finalizeTranscripts({ sessionGroup: group, processExited: true }),
+    { code: 'group_delete_usage_pending' });
+  assert.deepEqual(f.store.getUsageTranscript(file), before);
+});
+
 test('deleting a bound group preserves a same-local-id registration owned by another namespace', t => {
   const f = fixture(t), group = 'dashboard:same-local';
   f.message(group);
