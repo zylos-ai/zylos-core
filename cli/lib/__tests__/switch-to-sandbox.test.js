@@ -9,6 +9,7 @@ import { sandboxCommand } from '../../commands/sandbox.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { readComponentProfile, sandboxInstallEligibility } from '../sandbox/profile.js';
 import { begin, read, readRecord } from '../sandbox/component-operation.js';
+import { runComponentOperationWorker } from '../sandbox/component-operation-worker.js';
 import { hashComponentSourceTree } from '../sandbox/staging.js';
 import { executeSandboxSwitch, previewSandboxSwitch } from '../sandbox/switch-to-sandbox.js';
 import { commitComponentUpgrade, findService, recoverComponentUpgrades } from '../sandbox/upgrade-transaction.js';
@@ -16,8 +17,9 @@ import { commitComponentUpgrade, findService, recoverComponentUpgrades } from '.
 const name = 'demo';
 const service = 'zylos-demo';
 const domain = 'domain:api.example.com';
+const provider = 'provides:\n  protocol: 1\n  target: 127.0.0.1:4600\n  capabilities: [stt]\n';
 
-function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], running = true } = {}) {
+function fixture(t, { sandbox = '  confinement: sandbox\n', provides = '', apps = [service], running = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zy-switch-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -30,7 +32,8 @@ function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], ru
   }
   fs.chmodSync(live, 0o755);
   fs.writeFileSync(path.join(live, 'SKILL.md'), [
-    '---\nname: demo\nversion: 1.0.0\nlifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
+    '---\nname: demo\nversion: 1.0.0\n', provides,
+    'lifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
     sandbox,
     '  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n---\n',
   ].join(''));
@@ -96,6 +99,7 @@ test('ineligible Host installations cannot be previewed or approved through the 
     [{ sandbox: '' }, 'CONFINEMENT_NOT_DECLARED'],
     [{ sandbox: '  confinement: sandbox\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
     [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
+    [{ provides: provider }, 'PROVIDER_HOST_REQUIRED'],
   ]) {
     const f = fixture(t, input);
     const before = hashComponentSourceTree(f.live, { includeDependencies: true });
@@ -117,6 +121,32 @@ test('ineligible Host installations cannot be previewed or approved through the 
     assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), before);
     assert.deepEqual(f.events, []);
   }
+});
+
+test('a Host provider cannot switch through preview, execution or a claimed Dashboard operation', async t => {
+  const f = fixture(t, { provides: provider });
+  f.seed();
+  const profile = fs.readFileSync(f.file, 'utf8');
+  const registry = fs.readFileSync(f.registry, 'utf8');
+  const source = hashComponentSourceTree(f.live, { includeDependencies: true });
+  const rejected = { code: 'PROVIDER_HOST_REQUIRED', rollback: 'none' };
+  assert.deepEqual(f.preview(), { eligible: false, reason: rejected.code, items: [] });
+  await assert.rejects(f.execute('stale-approval'), rejected);
+  assert.equal(read(f.root, name), null);
+
+  const opId = 'switch-provider';
+  begin(f.root, name, { kind: 'switch', opId, initiator: 'dashboard', phase: 'pending',
+    request: { approval: 'stale-approval', decline: [] } });
+  await assert.rejects(runComponentOperationWorker(f.root, name, opId, {
+    execute: (root, component, approval, decline, options) =>
+      executeSandboxSwitch(root, component, approval, decline, { ...f.options, ...options }),
+  }), rejected);
+  assert.equal(read(f.root, name).failure, rejected.code);
+  assert.equal(read(f.root, name).status, 'failed');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), profile);
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+  assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
+  assert.deepEqual(f.events, []);
 });
 
 test('preview lists only additional Sandbox permissions and binds the selection', t => {

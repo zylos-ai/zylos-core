@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { loadComponents } from '../components.js';
 import { isLocked } from '../lock.js';
+import { assertHostProvider } from '../providers.js';
 import { parseSkillMd } from '../skill.js';
 import { componentEcosystemServices } from '../pm2.js';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
@@ -42,6 +43,11 @@ export function previewSandboxSwitch(root, name, {
 
   const directory = path.join(root, '.claude/skills', name);
   const skill = parseSkillMd(directory);
+  try { assertHostProvider(skill?.frontmatter); }
+  catch (error) {
+    if (error.code !== 'PROVIDER_HOST_REQUIRED') throw error;
+    return { eligible: false, reason: error.code, items: [] };
+  }
   const preview = previewComponentProfile(root, name, directory, skill);
   const service = skill?.frontmatter?.lifecycle?.service;
   const serviceName = service?.name || 'zylos-' + name;

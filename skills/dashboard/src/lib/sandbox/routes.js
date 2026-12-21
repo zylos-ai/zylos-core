@@ -190,6 +190,14 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
   }
 
   // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
+  async function readProxyWarning() {
+    try { return await proxyWarning(); }
+    catch {
+      log('[sandbox] could not check upstream proxy settings');
+      return null;
+    }
+  }
+
   async function saveAndReload(res, name, before, profile, extra = {}) {
     try {
       await withAdmission(name, () => {
@@ -215,9 +223,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       catch (error) { caddy = { success: false, error: error.message }; }
       if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
     }
-    const warning = profile.enabled && !before?.enabled
-      ? await proxyWarning().catch(() => { log('[sandbox] could not check upstream proxy settings'); return null; })
-      : null;
+    const warning = profile.enabled && !before?.enabled ? await readProxyWarning() : null;
     const payload = { profile, changes, effect, isolation: isolation(name, profile), ...(warning && { proxyWarning: warning }),
       hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
@@ -397,9 +403,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       if (!saved) return true;
       const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
       const switchPreview = saved.profile?.enabled ? null : await previewSwitch?.(name);
+      const warning = switchPreview?.eligible ? await readProxyWarning() : null;
       sendJson(res, 200, {
         name,
-        switch: switchPreview ?? null,
+        switch: warning ? { ...switchPreview, proxyWarning: warning } : switchPreview ?? null,
         operation: componentOperations ? (await componentOperations()).read(zylosDir, name) : null,
         profile: saved.profile,
         preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },

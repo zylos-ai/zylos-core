@@ -14,6 +14,7 @@ import { launchHash, sandboxPaths } from '../files.js';
 import { assertComponentAdmission, withComponentAdmission } from '../../../../../../cli/lib/sandbox/admission.js';
 import * as operations from '../../../../../../cli/lib/sandbox/component-operation.js';
 import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
+import { previewSandboxSwitch } from '../../../../../../cli/lib/sandbox/switch-to-sandbox.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const COOKIE = 'c'.repeat(64);
@@ -802,6 +803,53 @@ test('switch validates the complete permission set before reserving an operation
   assert.equal(ineligible.body.error.reason, 'HOST_SERVICES_MISMATCH');
   seed();
   assert.equal((await confirm()).body.error.code, 'already_sandboxed');
+});
+
+test('Dashboard refuses switching a Host provider before reserving an operation', async t => {
+  const { serve, zylosDir, profileFile } = harness(t, { lifecycle: {
+    previewSwitch: (name, declines) => previewSandboxSwitch(zylosDir, name, { declines, probeSupport: false, bindSource: false }),
+    componentOperations: async () => assert.fail('Ineligible switch reserved an operation'),
+  } });
+  const directory = path.join(zylosDir, '.claude/skills/pages');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'SKILL.md'), [
+    '---', 'name: pages', 'provides:', '  protocol: 1', '  target: 127.0.0.1:4600', '  capabilities: [stt]',
+    'sandbox:', '  confinement: sandbox', '---', '',
+  ].join('\n'));
+  const result = await serve(request('POST', '/api/sandbox/components/pages/switch', owner, { items: [] }));
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error.code, 'switch_not_eligible');
+  assert.equal(result.body.error.reason, 'PROVIDER_HOST_REQUIRED');
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+});
+
+test('switch detail includes an upstream proxy warning only for eligible Host components when available', async t => {
+  let warning = 'Check the upstream proxy configuration';
+  let checks = 0;
+  const logs = [];
+  const { serve, seed } = harness(t, { lifecycle: {
+    previewSwitch: async name => ({ eligible: name === 'pages', reason: name === 'pages' ? null : 'HOST_SERVICES_MISMATCH', items: [] }),
+    proxyWarning: async () => {
+      checks += 1;
+      if (warning instanceof Error) throw warning;
+      return warning;
+    },
+    log: message => logs.push(message),
+  } });
+  const detail = name => serve(request('GET', '/api/sandbox/components/' + name, owner));
+  assert.equal((await detail('pages')).body.switch.proxyWarning, warning);
+  assert.equal(Object.hasOwn((await detail('telegram')).body.switch, 'proxyWarning'), false);
+  assert.equal(checks, 1);
+  warning = null;
+  assert.equal(Object.hasOwn((await detail('pages')).body.switch, 'proxyWarning'), false);
+  warning = new Error('Proxy check failed');
+  const failedCheck = await detail('pages');
+  assert.equal(failedCheck.status, 200);
+  assert.equal(Object.hasOwn(failedCheck.body.switch, 'proxyWarning'), false);
+  assert.deepEqual(logs, ['[sandbox] could not check upstream proxy settings']);
+  seed();
+  assert.equal((await detail('pages')).body.switch, null);
+  assert.equal(checks, 3);
 });
 
 test('switch starts a worker and returns the public operation after it is claimed', async t => {
