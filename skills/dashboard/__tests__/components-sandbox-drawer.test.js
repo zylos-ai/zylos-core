@@ -20,22 +20,27 @@ const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js'
 const { formatZoned } = await import('../public/js/wb/instance-zone.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
-function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [] } = {}) {
+function drawer(detail, { saveAnswer, readDetail, t = key => key, allowDialogs = false, deniedItems = [] } = {}) {
   const document = createDocument();
   const puts = [];
   const posts = [];
   const dialogs = [];
   const ui = createSandboxUi({
     document, t,
-    call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: detail } :
+    call: async target => (target.startsWith('/api/sandbox/components/') ? { ok: true, status: 200, body: readDetail?.() ?? detail } :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
-    put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
+    put: async (target, body) => {
+      puts.push({ target, body });
+      const answer = saveAnswer(body);
+      if (answer.ok && answer.body.profile) detail = { ...detail, ...answer.body };
+      return answer;
+    },
     post: async (target, body) => { posts.push({ target, body }); return { ok: true, status: 200, body: {} }; },
     modal({ build }) {
       assert.ok(allowDialogs, 'no dialog expected');
       const content = document.createElement('div'), ok = document.createElement('button');
       ok.disabled = true;
-      build({ content, ok });
+      build({ content, ok, result: document.createElement('div') });
       const dialog = { content, ok, close() {} };
       dialogs.push(dialog);
       return dialog;
@@ -58,6 +63,30 @@ const hostDetail = (overrides = {}) => ({
   hostDefaults: [{ action: 'groups.counts' }, { action: 'usage.read' }],
   paths: { root: '/home/owner/zylos', home: '/home/owner' },
   ...overrides,
+});
+
+test('a disconnected unassignment rereads the running state and leaves restart to the owner', async () => {
+  const profile = { ...defaultProfile('openmax'), enabled: true };
+  let actual = hostDetail({ profile, isolation: { state: 'sandboxed' } });
+  const { ui, nodes, dialogs, posts } = drawer(actual, {
+    allowDialogs: true,
+    readDetail: () => actual,
+    saveAnswer: body => {
+      actual = hostDetail({ profile: body, isolation: { state: 'pending_restart' } });
+      return { ok: false, status: 0, body: {} };
+    },
+  });
+  await ui.openComponent('openmax');
+  nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign').dispatch('click');
+  dialogs.at(-1).ok.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, []);
+  assert.equal(nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign'), undefined);
+  const restart = nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.restart');
+  assert.ok(restart && !restart.disabled);
+  restart.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, [{ target: '/api/sandbox/components/openmax/restart', body: {} }]);
 });
 
 test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {
