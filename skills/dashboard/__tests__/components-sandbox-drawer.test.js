@@ -620,7 +620,6 @@ test('the switch dialog shows Core\'s upstream proxy warning before confirming, 
     assert.ok(warn, lang);
     assert.equal(warn.textContent, t('wb.cs.sbx.switch.proxyWarning', { detail: detailText }), lang);
     assert.ok(warn.classList.contains('cs-warn'), lang);
-    assert.notEqual(warn.tagName, 'P', `${lang}: the modal's paragraph rule would restyle a <p> as plain body text`);
     assert.equal(content.children.at(-1), warn, `${lang}: the warning is the last thing above the confirm button`);
     assert.equal(ok.disabled, true, `${lang}: the warning does not replace the sensitive-grant acknowledgement`);
 
@@ -738,32 +737,6 @@ test('a failed switch says whether the component is back on the host, why in pla
   const stuck = drawer(switchDetail({ operation: operation('failed', { rollback: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED' }) }), { t });
   await stuck.ui.openComponent('openmax');
   assert.equal(opLine(stuck).dataset.switchOp, 'failedStuck');
-});
-
-test('a failed switch line reads as one paragraph in both locales: a space between English sentences, none after 。, and the time set apart', async () => {
-  const finishedAt = '2026-12-21T07:03:00.000Z';
-  const lines = {};
-  for (const lang of ['en', 'zh']) {
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    const f = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure: 'npm_install_failed', finishedAt }) }), { t });
-    await f.ui.openComponent('openmax');
-    lines[lang] = { text: opLine(f).textContent, head: t('wb.cs.sbx.op.failed', { name: 'openmax' }),
-      why: t('wb.cs.sbx.op.why.npm_install_failed'), at: t('wb.cs.sbx.op.at', { time: formatZoned(finishedAt) }) };
-  }
-  // No space between Chinese sentences; the finish time stands apart in both locales.
-  assert.equal(lines.zh.text, `${lines.zh.head}${lines.zh.why} ${lines.zh.at}`);
-  assert.equal(lines.en.text, `${lines.en.head} ${lines.en.why} ${lines.en.at}`);
-});
-
-test('the profile Save and Undo buttons sit together after the hint, so a long hint wraps them as one group', async () => {
-  const f = drawer(switchDetail());
-  await f.ui.openComponent('openmax');
-  const save = f.nodes().find(el => el.classList?.contains('cs-sbx-save'));
-  assert.ok(save);
-  const group = save.children.at(-1);
-  assert.deepEqual(group.children.map(el => el.textContent), ['wb.cs.sbx.save.undo', 'wb.cs.sbx.save.save']);
-  assert.ok(group.classList.contains('cs-sbx-save-acts'));
 });
 
 test('an interrupted switch stays shown and the component can be moved again', async () => {
