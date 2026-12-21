@@ -69,7 +69,12 @@ async function main() {
     // check sees any other trailing whitespace. Everything else is trimmed.
     const legacyMedia = parsesOutboundMedia(request.channel) && opensOutboundMedia(raw);
     const outbound = legacyMedia ? raw.replace(/\r?\n$/, '') : message;
-    await sendExternal(request, outbound, { api, skillsDir: SKILLS_DIR, stageMedia: true });
+    await sendExternal(request, outbound, { api, skillsDir: SKILLS_DIR, stageMedia: true,
+      onConverted(channel, tier) {
+        const format = tier === 'markdown' ? 'Markdown' : 'plain text';
+        console.error(`[C4] Hint: ${channel} does not render [C4-JSON]; sent as ${format}. Send this channel an ordinary message; use --attach for files.`);
+      },
+    });
     warnArgv();
     console.log(`[C4] Message sent via ${request.channel}`);
     if (legacyMedia) {
