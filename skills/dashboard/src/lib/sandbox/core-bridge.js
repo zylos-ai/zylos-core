@@ -24,6 +24,11 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     return reconcilePublicWebRoutes(zylosDir, name);
   }
 
+  async function updateSandboxProfile(name, profile) {
+    const core = await import(pathToFileURL(module('profile-control.js')).href);
+    return core.updateSandboxProfile(zylosDir, name, profile);
+  }
+
   async function probe() {
     const file = module('probe.js');
     const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', PROBE_SCRIPT, file],
@@ -42,7 +47,7 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
     });
   }
 
-  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes };
+  return { validateCoreProfile, probe, withAdmission, reconcilePublicRoutes, updateSandboxProfile };
 }
 
 export function createPm2Control({ execute, zylosDir, coreDirectory }) {

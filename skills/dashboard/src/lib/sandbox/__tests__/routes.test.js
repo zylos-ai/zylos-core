@@ -89,8 +89,8 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     ...lifecycle,
     liveRun: () => false,
   });
-  const serve = async req => {
-    const res = response(), url = new URL(req.url, 'http://dash.test');
+  const serve = async (req, res = response()) => {
+    const url = new URL(req.url, 'http://dash.test');
     if (!(await gate.handle(req, res, url))) assert.equal(await handler(req, res, url), true, req.url);
     return res;
   };
@@ -230,6 +230,44 @@ test('a disabled save can skip the idle gateway and a later restart tolerates re
   assert.deepEqual(events, ['restart', 'stop']);
 });
 
+test('unassignment finishes after a disconnect and a queued restart waits for it', { timeout: 3000 }, async t => {
+  const events = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { serve, seed, readSaved, calls } = harness(t, { assigned: true, events, lifecycle: {
+    async updateSandboxProfile(name, profile) {
+      assert.equal(name, 'pages');
+      assert.equal(profile.enabled, false);
+      seed(profile);
+      started.resolve();
+      await finish.promise;
+      events.push('core restart complete');
+      return { status: 200, ok: true, profile };
+    },
+    async profileSaved(name) { events.push('saved ' + name); },
+  } });
+  const res = response();
+  const pathname = '/api/sandbox/components/pages';
+  const saving = serve(request('PUT', pathname, owner), res);
+  try {
+    await started.promise;
+    res.destroyed = true;
+    res.end = () => {};
+    const restarting = serve(request('POST', pathname + '/restart', owner));
+    const during = await serve(request('GET', pathname, owner));
+    assert.equal(during.body.profile.enabled, false);
+    assert.deepEqual(events, []);
+    finish.resolve();
+    await saving;
+    assert.equal((await restarting).status, 200);
+    assert.equal(readSaved('pages').enabled, false);
+    assert.deepEqual(events, ['core restart complete', 'saved pages', 'restart']);
+    assert.deepEqual(calls.reload, []);
+  } finally {
+    finish.resolve();
+  }
+});
+
 test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
   const events = [];
   let needed = false;
@@ -266,7 +304,7 @@ test('an admin API key reaches every sandbox route, writes included, without any
   assert.equal(saved.status, 200);
   assert.equal(readSaved('pages').enabled, true);
   for (const [method, pathname] of ROUTES) {
-    const res = await serve(request(method, pathname, bearer('admin')));
+    const res = await serve(request(method, pathname, bearer('admin'), method === 'PUT' ? enabled() : undefined));
     assert.ok(![401, 403].includes(res.status), `${method} ${pathname} answered ${res.status}`);
   }
   assert.deepEqual(readSaved('pages').network.allowDomains, ['api.example.com']);
