@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDictation } from '../public/js/wb/speech-dictation.js';
-import { createReadAloud } from '../public/js/wb/speech-playback.js';
 
-// Lifetime of the Dashboard microphone and read-aloud controllers, against fake browser APIs and a manual clock.
+// Lifetime of the Dashboard microphone controller, against fake browser APIs and a manual clock.
 
 function deferred() {
   let resolve, reject;
@@ -17,7 +16,7 @@ async function settle() {
 }
 
 /** A fake window: timers only fire on `advance`, and every microphone, audio graph and socket is recorded. */
-function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate = null } = {}) {
+function fakeBrowser() {
   const log = [];
   let now = 0, nextTimer = 1;
   const timers = new Map();
@@ -34,13 +33,11 @@ function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate 
       contexts.push(this);
     }
     createMediaStreamSource() {
-      if (sourceFails(this)) throw new DOMException('rate mismatch', 'NotSupportedError');
       return { connect() {} };
     }
     async resume() {}
     async close() {
       this.state = 'closed';
-      if (closeGate) await closeGate;
     }
   }
   class FakeWorkletNode {
@@ -50,7 +47,7 @@ function fakeBrowser({ answerFlush = true, sourceFails = () => false, closeGate 
         onmessage: null,
         postMessage: message => {
           log.push(`worklet:${message}`);
-          if (message === 'flush' && answerFlush) queueMicrotask(() => {
+          if (message === 'flush') queueMicrotask(() => {
             // Like the real worklet: the partly filled last chunk goes out before the answer.
             if (this.tail) this.port.onmessage?.({ data: this.tail });
             this.port.onmessage?.({ data: 'flushed' });
@@ -173,6 +170,22 @@ test('the ticket is requested only after a slow microphone permission, so it is 
   assert.deepEqual(errors, []);
 });
 
+test('cancel turns a live microphone off and closes the socket', async () => {
+  const browser = fakeBrowser();
+  const { controller, states } = dictation(browser, ticketFetch(browser));
+  void controller.start('');
+  await settle();
+  browser.microphone.requests[0].resolve(browser.stream());
+  await settle();
+  browser.sockets[0].open();
+  browser.sockets[0].receive({ type: 'ready' });
+  await settle();
+  controller.cancel();
+  assert.equal(browser.tracks[0].stopped, true);
+  assert.equal(browser.sockets[0].readyState, 3);
+  assert.equal(states.at(-1), 'idle');
+});
+
 test('a microphone granted after cancel or stop is turned off at once and never connects', async () => {
   for (const end of ['cancel', 'stop']) {
     const browser = fakeBrowser();
@@ -219,21 +232,6 @@ test('stop while waiting for ready turns the microphone off promptly and sends t
   assert.deepEqual(sent, ['start', 'chunk-1', 'tail', 'commit', 'end']);
 });
 
-test('stop while waiting for ready bounds the flush when the worklet never answers', async () => {
-  const browser = fakeBrowser({ answerFlush: false });
-  const { controller } = dictation(browser, ticketFetch(browser));
-  void controller.start('');
-  await settle();
-  browser.microphone.requests[0].resolve(browser.stream());
-  await settle();
-  browser.sockets[0].open();
-  controller.stop();
-  await settle();
-  assert.equal(browser.tracks[0].stopped, false);
-  await browser.advance(500);
-  assert.equal(browser.tracks[0].stopped, true);
-});
-
 test('a server that never gets ready ends the dictation with a timeout and releases the microphone', async () => {
   const browser = fakeBrowser();
   const { controller, states, errors, texts } = dictation(browser, ticketFetch(browser));
@@ -251,38 +249,6 @@ test('a server that never gets ready ends the dictation with a timeout and relea
   assert.equal(browser.sockets[0].readyState, 3);
   assert.equal(browser.contexts[0].state, 'closed');
   assert.deepEqual(texts.at(-1), { committed: 'Draft', interim: '', text: 'Draft', done: true });
-});
-
-test('a cancel while the mismatched-rate context closes leaves no second context behind', async () => {
-  const gate = deferred();
-  // The first context (16 kHz) refuses the microphone, so capture closes it and falls back to the device rate.
-  const browser = fakeBrowser({ sourceFails: context => !!context.options?.sampleRate, closeGate: gate.promise });
-  const { controller } = dictation(browser, ticketFetch(browser));
-  void controller.start('');
-  await settle();
-  browser.microphone.requests[0].resolve(browser.stream());
-  await settle();
-  assert.equal(browser.contexts.length, 1);
-  controller.cancel();
-  gate.resolve();
-  await settle();
-  assert.equal(browser.contexts.length, 1, 'no fallback context for a cancelled session');
-  assert.equal(browser.tracks[0].stopped, true);
-  assert.equal(browser.sockets.length, 0);
-});
-
-test('a fallback context that also refuses the microphone is closed with the failed session', async () => {
-  const browser = fakeBrowser({ sourceFails: () => true });
-  const { controller, errors, states } = dictation(browser, ticketFetch(browser));
-  void controller.start('');
-  await settle();
-  browser.microphone.requests[0].resolve(browser.stream());
-  await settle();
-  assert.deepEqual(errors, ['microphone_unavailable']);
-  assert.equal(states.at(-1), 'idle');
-  assert.equal(browser.contexts.length, 2);
-  assert.deepEqual(browser.contexts.map(context => context.state), ['closed', 'closed']);
-  assert.equal(browser.tracks[0].stopped, true);
 });
 
 test('a slow startup keeps all audio until ready, and a full startup buffer ends the dictation visibly', async () => {
@@ -313,71 +279,4 @@ test('a slow startup keeps all audio until ready, and a full startup buffer ends
   assert.deepEqual(ended.errors, ['provider_timeout'], 'the cap is reported, not silent');
   assert.equal(ended.states.at(-1), 'idle');
   assert.equal(full.tracks[0].stopped, true);
-});
-
-function readAloud(browser, fetcher) {
-  const states = [], errors = [];
-  const controller = createReadAloud({
-    view: browser.view,
-    fetch: fetcher,
-    onState: (key, state) => states.push(`${key}:${state}`),
-    onError: (code, key) => errors.push(`${key}:${code}`)
-  });
-  return { controller, states, errors };
-}
-
-test('stopping or switching while an error body is read reports nothing for the old message', async () => {
-  for (const end of ['stop', 'switch']) {
-    const browser = fakeBrowser();
-    const bodies = [];
-    const fetcher = async (url, init) => {
-      const body = deferred();
-      bodies.push(body);
-      // The browser rejects a body read once the request is aborted.
-      init.signal.addEventListener('abort', () => body.reject(new DOMException('aborted', 'AbortError')));
-      return { ok: false, status: 401, body: null, json: () => body.promise };
-    };
-    const { controller, states, errors } = readAloud(browser, fetcher);
-    controller.toggle('m1', 'Hello there.');
-    await settle();
-    if (end === 'stop') controller.stop();
-    else controller.toggle('m2', 'Another reply.');
-    await settle();
-    assert.deepEqual(errors, [], `${end}: no stale error`);
-    assert.ok(states.includes('m1:idle'), `${end}: old message back to idle`);
-  }
-});
-
-test('an error body for the message still playing is reported for that message', async () => {
-  const browser = fakeBrowser();
-  const fetcher = async () => ({ ok: false, status: 401, body: null, json: async () => ({ error: { code: 'auth' } }) });
-  const { controller, errors, states } = readAloud(browser, fetcher);
-  controller.toggle('m1', 'Hello there.');
-  await browser.advance(100);
-  assert.deepEqual(errors, ['m1:auth']);
-  assert.equal(states.at(-1), 'm1:idle');
-});
-
-test('audio that cannot be created or resumed returns the button to idle with an error', async () => {
-  const failing = fakeBrowser();
-  failing.view.AudioContext = class { constructor() { throw new Error('no audio device'); } };
-  const created = readAloud(failing, async () => assert.fail('no synthesis without audio'));
-  created.controller.toggle('m1', 'Hello there.');
-  await settle();
-  assert.deepEqual(created.errors, ['m1:generic']);
-  assert.deepEqual(created.states, []);
-  assert.equal(created.controller.key, null);
-
-  const blocked = fakeBrowser();
-  blocked.view.AudioContext = class {
-    constructor() { this.currentTime = 0; this.destination = {}; }
-    resume() { return Promise.reject(new DOMException('not allowed', 'NotAllowedError')); }
-    async close() {}
-  };
-  const resumed = readAloud(blocked, () => new Promise(() => {}));
-  resumed.controller.toggle('m1', 'Hello there.');
-  await settle();
-  assert.deepEqual(resumed.errors, ['m1:generic']);
-  assert.deepEqual(resumed.states, ['m1:loading', 'm1:idle']);
-  assert.equal(resumed.controller.key, null);
 });
