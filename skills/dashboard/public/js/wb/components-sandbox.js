@@ -86,7 +86,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   let states = new Map();
   let denied = null, deniedError = null;
   let networkErrors = null, networkLoading = false, networkUnavailable = false, networkFailed = false;
-  let current = null; // { name, detail, error, draft, failure, notice, busy, watched }
+  let current = null; // { name, detail, error, draft, failure, notice, busy, watched, reread }
   let switchTimer = null, watchToken = 0;
   const switchReasonText = reason => (SWITCH_REASONS.includes(reason) ? t(`wb.cs.sbx.switch.reason.${reason}`)
     : t('wb.cs.sbx.switch.reason.other', { code: reason ?? '' }));
@@ -464,7 +464,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const notice = keepNotice && current?.name === name ? current.notice : null;
     const failure = current?.name === name ? current.failure : null;
     stopWatch();
-    current = { name, detail: null, error: null, draft: null, failure, notice, busy: false, watched: false };
+    current = { name, detail: null, error: null, draft: null, failure, notice, busy: false, watched: false, reread: false };
     renderSide();
     const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
@@ -483,10 +483,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   function stopWatch() { clearTimeout(switchTimer); switchTimer = null; watchToken += 1; }
   // While the switch runs, reads the detail every SWITCH_POLL_MS. There is no time limit: Core reports a switch whose
   // process is gone as recovering or interrupted, so the record always ends. A finished switch changed the profile,
-  // so the draft restarts from the saved one.
+  // so the draft restarts from the saved one. A switch Core reported as already over is read until a read succeeds
+  // (`reread`): the detail still holds the profile from before the switch.
   function watchSwitch() {
     stopWatch();
-    if (!switchActive()) return;
+    if (!switchActive() && !current.reread) return;
     current.watched = true;
     const name = current.name, at = epoch, token = watchToken;
     switchTimer = setTimeout(() => { switchTimer = null; readSwitch(name, at, token); }, SWITCH_POLL_MS);
@@ -495,7 +496,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
     if (at !== epoch || token !== watchToken || current?.name !== name) return;
     if (answer.ok) {
-      current.detail = answer.body;
+      current.detail = answer.body; current.reread = false;
       if (!switchActive()) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
       renderSide();
     }
@@ -692,7 +693,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         // Core can answer with the switch already over (or its record already gone). The profile changed with it, so
         // read the detail now; this drawer started the switch, so it shows the result.
         stopWatch();
-        current.watched = true;
+        current.watched = true; current.reread = true;
         renderSide();
         readSwitch(name, epoch, watchToken);
       });
@@ -996,7 +997,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       section.append(status(text, typeof current.notice === 'object' ? 'cs-status cs-error' : 'cs-status cs-sbx-notice'));
     }
     const op = switchView();
-    const active = Boolean(op?.active);
+    // Until the detail is read again after a finished switch, its profile is stale: keep every action locked.
+    const active = Boolean(op?.active) || current.reread;
     if (op && (!QUIET_RESULTS.has(op.key) || current.watched)) section.append(operationLine(op));
     const acts = node('div', undefined, 'cs-sbx-acts');
     const enabled = detail.profile?.enabled === true;

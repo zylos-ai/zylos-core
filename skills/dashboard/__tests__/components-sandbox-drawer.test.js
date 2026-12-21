@@ -19,6 +19,11 @@ registerHooks({
 const { createSandboxUi, operationView, SWITCH_POLL_MS } = await import('../public/js/wb/components-sandbox.js');
 const { formatZoned } = await import('../public/js/wb/instance-zone.js');
 
+// A detail read that fails, as the page's call() reports it: a network error has no status.
+const READ_FAILED = Symbol('read failed');
+const failedRead = (status, body) => ({ [READ_FAILED]: true, status, body });
+const readAnswer = body => (body?.[READ_FAILED] ? { ok: false, status: body.status, body: body.body } : { ok: true, status: 200, body });
+
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
 function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [], postAnswer = () => ({ ok: true, status: 200, body: {} }),
   detailAnswer = () => detail } = {}) {
@@ -29,7 +34,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
   const reads = [];
   const ui = createSandboxUi({
     document, t,
-    call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), { ok: true, status: 200, body: await detailAnswer() }) :
+    call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), readAnswer(await detailAnswer())) :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
     post: async (target, body) => { posts.push({ target, body }); return postAnswer(target, body); },
@@ -729,7 +734,7 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
   const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
-    [409, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'core_upgrade_in_progress'],
+    [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'core_upgrade_in_progress'],
     [502, 'switch_start_failed']];
   for (const lang of ['en', 'zh']) {
     // Real messages: an error code is shown by its own text only when the page has a translation for it.
@@ -896,6 +901,33 @@ test('a switch Core reports as already over when it accepts it is read again and
     t.mock.timers.tick(SWITCH_POLL_MS * 2);
     await tick();
     assert.equal(f.reads.length, reads + 1, `${key}: nothing is polled after that`);
+  }
+});
+
+test('a switch Core reports as already over keeps being read when that read fails, with the actions locked meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const failure of [failedRead(undefined, { error: { code: 'network', message: 'offline' } }),
+    failedRead(503, { error: { code: 'unavailable', message: 'busy' } })]) {
+    let current = switchDetail();
+    const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => accepted(operation('switched')) });
+    await f.ui.openComponent('openmax');
+    const reads = f.reads.length;
+    current = failure;
+    await confirmSwitch(f);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, 'the detail is read at once');
+    const assign = buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching');
+    assert.ok(assign?.disabled, 'the stale host profile cannot be acted on');
+    current = sandboxedDetail({ operation: operation('switched') });
+    t.mock.timers.tick(SWITCH_POLL_MS);
+    await tick();
+    assert.equal(f.reads.length, reads + 2, 'the failed read is retried');
+    assert.equal(opLine(f)?.dataset.switchOp, 'switched');
+    assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), 'the drawer shows the sandbox profile');
+    assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined);
+    t.mock.timers.tick(SWITCH_POLL_MS * 2);
+    await tick();
+    assert.equal(f.reads.length, reads + 2, 'nothing is polled after a successful read');
   }
 });
 
