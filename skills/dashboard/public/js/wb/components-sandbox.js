@@ -513,7 +513,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     else if (view.failure && view.failure !== 'sandbox_switch_failed') parts.push(t('wb.cs.sbx.op.code', { code: view.failure }));
     const time = view.at ? formatZoned(view.at) : '';
     if (time) parts.push(t('wb.cs.sbx.op.at', { time }));
-    const line = status(parts.join(' '), failed ? 'cs-status cs-error' : 'cs-status cs-sbx-notice');
+    // A Chinese sentence ends in full-width punctuation that already carries its own space; English needs one.
+    const text = parts.reduce((joined, part) => (/[。！？）]$/.test(joined) ? joined + part : `${joined} ${part}`));
+    const line = status(text, failed ? 'cs-status cs-error' : 'cs-status cs-sbx-notice');
     line.dataset.switchOp = view.key;
     if (view.active) line.setAttribute('aria-busy', 'true');
     return line;
@@ -676,7 +678,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       // Core's upstream proxy warning, shown before the owner confirms so the proxy can be fixed first.
       const proxyWarning = detail.switch.proxyWarning;
       if (proxyWarning) {
-        const warn = status(t('wb.cs.sbx.switch.proxyWarning', { detail: proxyWarning }), 'cs-status cs-warn');
+        // A div, not a status <p>: the modal's own `p` rule would restyle it as plain body text.
+        const warn = node('div', t('wb.cs.sbx.switch.proxyWarning', { detail: proxyWarning }), 'cs-warn cs-sbx-proxy');
         warn.dataset.switchProxyWarning = '';
         nodes.push(warn);
       }
@@ -1051,7 +1054,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     ok.disabled = !dirty() || current.busy || active;
     if (current.busy) ok.setAttribute('aria-busy', 'true');
     ok.addEventListener('click', () => saveProfile(current.draft));
-    save.append(node('span', hint, 'cs-sbx-note'), node('span', undefined, 'wb-grow'), undo, ok);
+    // The two buttons stay together on the right when a long hint pushes them onto a second line.
+    const buttons = node('div', undefined, 'cs-sbx-save-acts');
+    buttons.append(undo, ok);
+    save.append(node('span', hint, 'cs-sbx-note'), buttons);
     section.append(save);
     return section;
   }
