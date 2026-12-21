@@ -89,6 +89,24 @@ test('a disconnected unassignment rereads the running state and leaves restart t
   assert.deepEqual(posts, [{ target: '/api/sandbox/components/openmax/restart', body: {} }]);
 });
 
+test('successful unassignment only requests a restart while the component is pending restart', async () => {
+  const profile = { ...defaultProfile('openmax'), enabled: true };
+  for (const state of ['unisolated', 'pending_restart']) {
+    const { ui, nodes, dialogs, posts } = drawer(hostDetail({ profile, isolation: { state: 'sandboxed' } }), {
+      allowDialogs: true,
+      saveAnswer: body => ({
+        ok: true, status: 200, body: { profile: body, isolation: { state } },
+      }),
+    });
+    await ui.openComponent('openmax');
+    nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign').dispatch('click');
+    dialogs.at(-1).ok.dispatch('click');
+    await tick();
+    assert.deepEqual(posts, state === 'pending_restart' ?
+      [{ target: '/api/sandbox/components/openmax/restart', body: {} }] : [], state);
+  }
+});
+
 test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {
   const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.zh.json', import.meta.url), 'utf8'));
   const entry = { source: 'component:openmax', reasonCode: 'RPC_NOT_ALLOWED', grantable: true };
