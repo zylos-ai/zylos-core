@@ -32,7 +32,7 @@ function fixture(t) {
     },
   });
   const cli = (...args) => run('../../zylos.js', ...args);
-  const save = changes => fs.writeFileSync(file, JSON.stringify({ ...defaultProfile('example'), ...changes }));
+  const save = changes => fs.writeFileSync(file, JSON.stringify({ ...defaultProfile('example'), ...changes }), { mode: 0o600 });
   const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
   const access = (verb, ...args) => componentAccess(root, 'example', verb, args);
   return { root, cli, run, read, save, file, access, dir, skill };
