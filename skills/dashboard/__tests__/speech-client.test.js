@@ -4,11 +4,12 @@ import { createSseParser, createTranscript, decodePcm, splitForSynthesis, usable
 
 // Pure browser helpers behind the Dashboard microphone and read-aloud.
 
-test('a transcript keeps finals in segment order, replaces partials whole and never rewrites a final', () => {
+test('a transcript keeps finals in segment order, replaces a partial segment whole and never rewrites a final', () => {
   const transcript = createTranscript('Draft');
   assert.ok(transcript.apply({ type: 'partial', seg: 0, text: 'hel' }));
   assert.deepEqual(transcript.view(), { committed: 'Draft', interim: ' hel', text: 'Draft hel' });
   transcript.apply({ type: 'partial', seg: 0, text: 'hello' });
+  assert.equal(transcript.view().interim, ' hello');
   transcript.apply({ type: 'final', seg: 0, text: 'hello there' });
   assert.equal(transcript.apply({ type: 'partial', seg: 0, text: 'rewritten' }), false);
   assert.equal(transcript.apply({ type: 'final', seg: 0, text: 'rewritten' }), false);
@@ -23,10 +24,16 @@ test('a transcript keeps finals in segment order, replaces partials whole and ne
   assert.equal(transcript.apply({ type: 'warning', seg: 3, text: 'x' }), false);
 });
 
-test('long text splits into pieces under the synthesis limit, and whitespace-only text into none', () => {
+test('long text splits into pieces under the synthesis limit without losing text, and whitespace-only text into none', () => {
   const unbroken = splitForSynthesis('x'.repeat(25), 10);
   assert.deepEqual(unbroken.map(part => part.length), [10, 10, 5]);
-  for (const part of splitForSynthesis('word '.repeat(2000))) assert.ok(part.length <= 4096);
+  // Distinct words, so a dropped or repeated piece changes the joined text.
+  const original = Array.from({ length: 1500 }, (_, i) => `w${i}`).join(' ');
+  assert.ok(original.length > 4096);
+  const parts = splitForSynthesis(original);
+  assert.ok(parts.length > 1);
+  for (const part of parts) assert.ok(part.length <= 4096);
+  assert.equal(parts.join(' '), original);
   assert.deepEqual(splitForSynthesis('   '), []);
 });
 
