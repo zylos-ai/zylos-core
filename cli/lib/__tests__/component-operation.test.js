@@ -168,6 +168,7 @@ test('the worker uses the recorded request and sends a single notice only after 
   for (const rollback of ['none', 'succeeded', 'failed']) {
     const { root } = fixture(t);
     begin(root, name, input);
+    const error = Object.assign(new Error('Switch failed'), { rollback });
     const notify = t.mock.fn(async () => {});
     await assert.rejects(runComponentOperationWorker(root, name, input.opId, {
       execute: async (dir, component, approval, decline, options) => {
@@ -177,13 +178,30 @@ test('the worker uses the recorded request and sends a single notice only after 
         assert.deepEqual(decline, request.decline);
         assert.equal(options.initiator, 'dashboard');
         assert.equal(options.opId, input.opId);
-        throw Object.assign(new Error('Switch failed'), { rollback });
+        throw error;
       },
       notify,
-    }), { rollback });
+    }), thrown => thrown === error);
     assert.equal(notify.mock.callCount(), rollback === 'failed' ? 1 : 0);
     if (rollback === 'failed') {
-      assert.equal(notify.mock.calls[0].arguments[0].code, 'SANDBOX_SWITCH_ROLLBACK_FAILED');
+      assert.deepEqual(notify.mock.calls[0].arguments[0], {
+        name, code: 'SANDBOX_SWITCH_ROLLBACK_FAILED', rollback: 'failed',
+      });
     }
   }
+});
+
+test('the worker logs notification failure and rethrows the original switch error', async t => {
+  const { root } = fixture(t);
+  begin(root, name, input);
+  const error = Object.assign(new Error('Switch failed'), { rollback: 'failed' });
+  const notify = t.mock.fn(async () => { throw new Error('Notification failed'); });
+  const log = t.mock.fn();
+  await assert.rejects(runComponentOperationWorker(root, name, input.opId, {
+    execute: async () => { throw error; },
+    notify,
+    log,
+  }), thrown => thrown === error);
+  assert.equal(notify.mock.callCount(), 1);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['Sandbox switch rollback failure notification failed']]);
 });
