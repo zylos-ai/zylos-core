@@ -64,9 +64,9 @@ test('upgrade repairs only ineffective or repeated grants and leaves malformed f
     { action: 'groups.read', scope: { channel: '**' } },
     { action: 'schedules.read', scope: { channel: 'invalid channel' } },
     { action: 'groups.counts', scope: { channel: 'example' } },
-  ] }));
-  fs.writeFileSync(broken, '{');
-  fs.writeFileSync(orphan, JSON.stringify({ ...defaultProfile('orphan'), dashboardApi: [{ action: 'stream.read' }] }));
+  ] }), { mode: 0o600 });
+  fs.writeFileSync(broken, '{', { mode: 0o600 });
+  fs.writeFileSync(orphan, JSON.stringify({ ...defaultProfile('orphan'), dashboardApi: [{ action: 'stream.read' }] }), { mode: 0o600 });
   const notices = [], logs = [];
   const options = { log: message => logs.push(message), notice: message => notices.push(message) };
   await repairComponentProfiles(root, options);
