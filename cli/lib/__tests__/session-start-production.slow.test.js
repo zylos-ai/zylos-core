@@ -12,8 +12,8 @@ import { desiredSessionStartHooks } from '../sync-runtime-hooks.js';
 import { coreSessionStartHooks } from '../runtime/codex/hooks.js';
 import { buildChain, withinBudget } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { shardSpillPath } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
-import { flagPath, flagRoot, sessionFlagDir, sweepStaleFlags } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
-import { contentShardDeadlinesMs, readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
+import { DEFAULT_T_LINK_MS, flagPath, flagRoot, sessionFlagDir, sweepStaleFlags } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
+import { contentShardBackstopMs, contentShardDeadlinesMs, readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const preload = new URL('./fixtures/session-start-hook-preload.mjs', import.meta.url).href;
@@ -380,8 +380,18 @@ describe('SessionStart output ordering', () => {
 
   it('omits the successor if a late registered predecessor outlives its backstop', { timeout: 29_000 }, async t => {
     const { chain, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+    const linkMs = DEFAULT_T_LINK_MS;
+    const backstopMs = name => {
+      const { predecessors, fixedBoundaries } = chain.find(shard => shard.name === name);
+      return contentShardBackstopMs(chain.length, predecessors.length, { linkMs, fixedBoundaries });
+    };
+    const identityBackstop = backstopMs('identity');
+    const referencesBackstop = backstopMs('references');
+    const middleBackstop = backstopMs('custom');
+    // Let references time out before identity exits, with time for the middle shards to deliver.
+    const lateMs = (referencesBackstop + middleBackstop) / 2 - identityBackstop;
     const { results, closeOrder } = await run({
-      source: 'compact', lateShard: 'identity', lateMs: 3000, stallBeforeOutput: 'identity',
+      source: 'compact', linkMs, lateShard: 'identity', lateMs, stallBeforeOutput: 'identity',
     });
     assert.equal(results.references.stdout, '');
     assert.equal(results.identity.stdout, '');
