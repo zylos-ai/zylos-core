@@ -14,7 +14,7 @@ import { parseSkillMd } from '../skill.js';
 import { selectPublicWebRoutes } from '../caddy.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
-import { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
+import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
 import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
@@ -24,7 +24,7 @@ import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId
 const runner = fileURLToPath(import.meta.url);
 
 export function componentHookProcess(root, { component, directory, entry, legacy }) {
-  assertComponentAdmission(root, component);
+  assertTransactionAdmission(root, component);
   let profile;
   try {
     profile = readComponentProfile(root, component);
@@ -194,7 +194,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     root = path.resolve(root);
     validateSandboxName(name);
     validateSandboxName(id);
-    if (!staging) assertComponentAdmission(root, name, opId, { id });
+    if (!staging) assertTransactionAdmission(root, name, opId, { id });
     const support = probe();
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
     if (hook) {
@@ -219,7 +219,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
     const admit = () => {
-      const upgrade = staging ? undefined : assertComponentAdmission(root, name, opId, { id });
+      const upgrade = staging ? undefined : assertTransactionAdmission(root, name, opId, { id });
       const profile = staging ? { name } : readComponentProfile(root, name);
       if (!staging && !profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
       const socketDir = prepareSandboxSocketDir(root, id);

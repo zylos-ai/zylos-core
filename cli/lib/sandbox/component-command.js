@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertComponentAdmission } from './admission.js';
+import { assertTransactionAdmission } from './admission.js';
 import { readComponentProfile } from './profile.js';
 
 export function componentSandboxSelected(root, name) {
@@ -13,7 +13,7 @@ export function componentSandboxSelected(root, name) {
 
 export function componentSandboxCommand(root, name, skillDir, script, args = [], { opId, id } = {}) {
   // The authorized coordinator's wrapper checks ownership under the lock.
-  if (opId === undefined) assertComponentAdmission(root, name);
+  if (opId === undefined) assertTransactionAdmission(root, name);
   if (opId === undefined && !componentSandboxSelected(root, name)) return null;
   const relative = path.relative(skillDir, path.resolve(skillDir, script));
   if (!relative || relative === '..' || relative.startsWith('../') || path.isAbsolute(relative)) {

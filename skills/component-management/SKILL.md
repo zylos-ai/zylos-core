@@ -107,9 +107,7 @@ with `--decline <id>` for each excluded item to get the matching digest.
 The component gets its own Sandbox HOME and may require signing in again.
 
 After approval, run `zylos sandbox enable <name> --approve <digest>` with the
-same declines. For a switch confirmed in Dashboard, follow the Origin
-instruction and compare the preview against the approved and declined IDs
-before applying it. Dashboard already collected the owner's confirmation.
+same declines.
 Use `zylos sandbox disable <name>` to return to Host mode without a permission
 card.
 

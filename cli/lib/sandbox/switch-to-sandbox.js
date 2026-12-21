@@ -6,6 +6,7 @@ import { isLocked } from '../lock.js';
 import { parseSkillMd } from '../skill.js';
 import { componentEcosystemServices } from '../pm2.js';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
+import { advance, begin, claim } from './component-operation.js';
 import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { addedPermissions, applyPermissions, describePermissionItems, selectPermissionItems } from './permission-items.js';
 import { componentProfilePath } from './policy.js';
@@ -71,18 +72,27 @@ export function previewSandboxSwitch(root, name, {
 export async function executeSandboxSwitch(root, name, approval, declines = [], {
   preview = previewSandboxSwitch, acquireGateway = acquireSandboxGatewayUse, ensureGateway = ensureSandboxGateway,
   stopGateway = stopSandboxGatewayIfIdle, install = installStagedDependencies, commit = commitComponentUpgrade,
+  initiator = 'cli', opId, log = console.error,
 } = {}) {
   const recovery = { rollback: 'none' };
-  let staging, release;
+  let staging, release, started;
+  const record = patch => {
+    try { advance(root, name, opId, patch); }
+    catch { log('Could not update the component operation for ' + name); }
+  };
   try {
     root = fs.realpathSync(root);
+    if (opId) {
+      if (!claim(root, name, opId)) return;
+      started = true;
+    }
     const plan = preview(root, name, { declines });
     if (!plan) throw failure('already_sandboxed', 'Component is already assigned to the sandbox');
     if (!plan.eligible) throw failure(plan.reason, 'Component is ineligible for sandbox switching (' + plan.reason + ')');
     const mismatch = () => failure('approval_mismatch', 'Switch approval does not match the current preview');
     if (approval !== plan.approvalDigest) throw mismatch();
     const check = expected => {
-      assertComponentAdmission(root, name);
+      assertComponentAdmission(root, name, undefined, { operationId: started ? opId : undefined });
       if (isLocked(name).locked) throw failure('UPGRADE_IN_PROGRESS', 'Component is being upgraded');
       const current = storedProfile(root, name);
       if (hashUpgradeProfile(current ?? null) !== hashUpgradeProfile(expected ?? null) ||
@@ -90,10 +100,16 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
           hashComponentSourceTree(plan.directory) !== plan.sourceTreeSha256) throw mismatch();
     };
 
-    check(plan.stored);
+    if (started) {
+      withComponentAdmission(root, name, () => check(plan.stored));
+    } else {
+      opId = 'switch-' + randomUUID();
+      begin(root, name, { kind: 'switch', opId, initiator, phase: 'preparing', request: { approval, decline: declines } },
+        () => check(plan.stored));
+      started = true;
+    }
     release = await acquireGateway(root);
     await ensureGateway(root);
-    const opId = 'switch-' + randomUUID();
     const sourceMode = fs.statSync(plan.directory).mode & 0o7777;
     staging = await prepareComponentStaging({ root, name, opId, host: false }, {
       acquire: async (_source, destination) => {
@@ -107,6 +123,7 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
     // Staging initializes the mount root to 0700 and its parent stays private.
     fs.chmodSync(staging.directory, sourceMode);
     assertStagedSourceHash(staging.directory, plan.sourceTreeSha256);
+    record({ phase: 'installing' });
     await install({ root, name, staging: staging.staging, domains: plan.targetProfile.network.allowDomains },
       { stdio: ['ignore', 'ignore', 'ignore'] });
     assertStagedSourceHash(staging.directory, plan.sourceTreeSha256);
@@ -123,6 +140,7 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
         finally { fs.unlinkSync(temporary); }
       }
     });
+    record({ phase: 'switching' });
     const result = await commit(root, name, {
       kind: 'switch', opId, stagingDir: staging.directory, targetProfile: plan.targetProfile, recovery,
       serviceName: plan.serviceName, serviceScript: plan.serviceScript,
@@ -131,11 +149,14 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
         assertStagedSourceHash(staging.directory, plan.sourceTreeSha256);
       },
     });
-    return { component: name, action: 'sandbox_switch', status: result.status === 'upgraded' ? 'switched' : result.status,
+    const status = result.status === 'upgraded' ? 'switched' : result.status;
+    record({ phase: status, failure: null, rollback: 'none' });
+    return { component: name, action: 'sandbox_switch', status,
       ...(result.caddy && { caddy: result.caddy }) };
   } catch (error) {
     error.code ||= 'sandbox_switch_failed';
     error.rollback = recovery.rollback;
+    if (started) record({ phase: 'failed', failure: error.code, rollback: recovery.rollback });
     throw error;
   } finally {
     try {
