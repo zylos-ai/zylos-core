@@ -9,13 +9,21 @@ const original = 'original routes';
 const candidate = 'updated routes';
 const product = new URL('../caddy.js', import.meta.url).href;
 
-function deploy(t, { status = 'online', failReload = false } = {}) {
+function deploy(t, { status = 'online', laterStatus = status, otherOnline = false, failReload = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'caddy-reload-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const caddyfile = path.join(root, 'Caddyfile');
   const caddyBin = path.join(root, 'caddy');
   const pm2 = path.join(root, 'pm2');
   const calls = path.join(root, 'calls');
+  const processList = path.join(root, 'processes.json');
+  const laterProcessList = path.join(root, 'later-processes.json');
+  const processes = caddyStatus => JSON.stringify([
+    { name: 'caddy', pm2_env: { status: caddyStatus } },
+    ...(otherOnline ? [{ name: 'dashboard', pm2_env: { status: 'online' } }] : []),
+  ]);
+  fs.writeFileSync(processList, processes(status));
+  fs.writeFileSync(laterProcessList, processes(laterStatus));
   fs.mkdirSync(path.join(root, '.zylos'));
   fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: pm2 }));
   fs.writeFileSync(caddyfile, original);
@@ -34,7 +42,9 @@ function deploy(t, { status = 'online', failReload = false } = {}) {
   fs.writeFileSync(pm2, [
     '#!/bin/sh',
     'case "$*" in',
-    '  jlist) printf \'[{"name":"caddy","pm2_env":{"status":"%s"}}]\\n\' "$TEST_CADDY_STATUS" ;;',
+    '  jlist)',
+    '    cat "$TEST_CADDY_PROCESS_LIST"',
+    '    cp "$TEST_CADDY_LATER_PROCESS_LIST" "$TEST_CADDY_PROCESS_LIST" ;;',
     '  "reload caddy") printf "pm2 reload: %s\\n" "$(cat "$TEST_CADDYFILE")" >> "$TEST_CADDY_CALLS" ;;',
     '  *) exit 2 ;;',
     'esac', '',
@@ -48,7 +58,8 @@ function deploy(t, { status = 'online', failReload = false } = {}) {
     timeout: 10000,
     env: {
       ...process.env, ZYLOS_DIR: root, TEST_CADDYFILE: caddyfile, TEST_CADDY_CALLS: calls,
-      TEST_CADDY_STATUS: status, TEST_CADDY_FAIL: String(failReload),
+      TEST_CADDY_PROCESS_LIST: processList, TEST_CADDY_LATER_PROCESS_LIST: laterProcessList,
+      TEST_CADDY_FAIL: String(failReload),
     },
   });
   return {
@@ -77,4 +88,18 @@ test('deploy starts a stopped Caddy through PM2', t => {
   assert.deepEqual(deployed.result, { success: true });
   assert.deepEqual(deployed.calls, ['pm2 reload: ' + candidate]);
   assert.equal(deployed.content, candidate);
+});
+
+test('another online PM2 process does not prevent starting a stopped Caddy', t => {
+  const deployed = deploy(t, { status: 'stopped', otherOnline: true });
+  assert.deepEqual(deployed.result, { success: true });
+  assert.deepEqual(deployed.calls, ['pm2 reload: ' + candidate]);
+  assert.equal(deployed.content, candidate);
+});
+
+test('rollback keeps the native reload method when Caddy stops after the initial status check', t => {
+  const deployed = deploy(t, { laterStatus: 'stopped', failReload: true });
+  assert.deepEqual(deployed.result, { success: false, error: 'Caddy reload failed; original Caddyfile restored.' });
+  assert.deepEqual(deployed.calls, ['caddy reload: ' + candidate, 'caddy reload: ' + original]);
+  assert.equal(deployed.content, original);
 });
