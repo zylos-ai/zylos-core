@@ -50,7 +50,7 @@ test('a PM2 service can restart a filtered ecosystem app without replacing its o
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       return fields[0] === 'Z' ? null : fields[19];
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') return null;
       throw error;
     }
   };
