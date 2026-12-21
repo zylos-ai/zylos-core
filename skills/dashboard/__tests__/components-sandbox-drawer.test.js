@@ -29,7 +29,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
   const reads = [];
   const ui = createSandboxUi({
     document, t,
-    call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), { ok: true, status: 200, body: detailAnswer() }) :
+    call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), { ok: true, status: 200, body: await detailAnswer() }) :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
     post: async (target, body) => { posts.push({ target, body }); return postAnswer(target, body); },
@@ -44,7 +44,9 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
       dialog.close = () => { dialog.closed = true; };
       dialogs.push(dialog);
       return dialog;
-    }, closeDialog() { dialogs.at(-1).close(); }, rerender() {}, renderSide() {},
+    },
+    // Like the page: only the last dialog can be open, and a handle closes it only while it is that one.
+    closeDialog(only) { const open = dialogs.at(-1); if (!only || only === open) open.close(); }, rerender() {}, renderSide() {},
   });
   const render = () => ui.drawerSection(detail.name, null);
   const nodes = () => allNodes(render());
@@ -725,15 +727,18 @@ test('a finished switch the drawer did not watch leaves no notice behind', async
 
 test('a refused switch shows its reason in both locales and keeps the dialog open and usable', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const codes = ['already_sandboxed', 'switch_items_changed', 'unknown_item', 'invalid_request', 'operation_in_progress',
-    'UPGRADE_IN_PROGRESS', 'core_upgrade_in_progress', 'switch_start_failed'];
+  // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
+  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
+    [409, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'core_upgrade_in_progress'],
+    [502, 'switch_start_failed']];
   for (const lang of ['en', 'zh']) {
     // Real messages: an error code is shown by its own text only when the page has a translation for it.
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    for (const code of codes) {
+    for (const [status, code] of refusals) {
       assert.ok(messages[`wb.cs.sbx.err.${code}`], `${lang} ${code}`);
+      const body = code === 'invalid_request' ? { error: code } : { error: { code, message: `Core text for ${code}` } };
       const f = drawer(switchDetail(), { allowDialogs: true, t: key => messages[key] ?? key,
-        postAnswer: () => ({ ok: false, status: 409, body: { error: { code } } }) });
+        postAnswer: () => ({ ok: false, status, body }) });
       await f.ui.openComponent('openmax');
       buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
       const dialog = f.dialogs.at(-1);
@@ -847,3 +852,87 @@ test('the switch dialog stays locked while its request is pending and unlocks wh
   assert.equal(ok.disabled, false);
 });
 
+test('a switch that turned ineligible is refused with its reason in both locales', async () => {
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    const f = drawer(switchDetail(), { allowDialogs: true, t, postAnswer: () => ({ ok: false, status: 409,
+      body: { error: { code: 'switch_not_eligible', message: 'This component cannot switch to Sandbox.', reason: 'HOST_SERVICES_MISMATCH' } } }) });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const dialog = f.dialogs.at(-1);
+    change(f.checkbox(allNodes(dialog.content).find(el => el.classList.contains('cs-sbx-warn'))), true);
+    dialog.ok.dispatch('click');
+    await tick();
+    const why = messages['wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH'];
+    assert.ok(why, lang);
+    assert.equal(dialog.result.textContent, t('wb.cs.sbx.err.switch_not_eligible', { reason: why }), lang);
+    assert.equal(dialog.closed, false);
+  }
+});
+
+test('a switch Core reports as already over when it accepts it is read again and shown as the drawer\'s result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [answered, after, key] of [
+    [operation('switched'), sandboxedDetail({ operation: operation('switched') }), 'switched'],
+    [operation('restart_pending'), sandboxedDetail({ operation: operation('restart_pending') }), 'restartPending'],
+    [null, sandboxedDetail({ operation: operation('switched') }), 'switched'],
+    [operation('failed', { failure: 'npm_install_failed', rollback: 'none' }),
+      switchDetail({ operation: operation('failed', { failure: 'npm_install_failed', rollback: 'none' }) }), 'failed'],
+  ]) {
+    let current = switchDetail();
+    const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => accepted(answered) });
+    await f.ui.openComponent('openmax');
+    const reads = f.reads.length;
+    current = after;
+    await confirmSwitch(f);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, `${key}: the detail is read at once, without waiting for a poll`);
+    assert.equal(opLine(f)?.dataset.switchOp, key, `${key}: the drawer that started it shows the result`);
+    if (key !== 'failed') {
+      assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), `${key}: the drawer shows the sandbox profile`);
+      assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined, key);
+    }
+    t.mock.timers.tick(SWITCH_POLL_MS * 2);
+    await tick();
+    assert.equal(f.reads.length, reads + 1, `${key}: nothing is polled after that`);
+  }
+});
+
+test('an accepted switch closes only its own dialog, not one opened while it was pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = deferred();
+  const f = drawer(switchDetail(), { allowDialogs: true, postAnswer: () => pending.promise });
+  await f.ui.openComponent('openmax');
+  const first = await confirmSwitch(f);
+  first.close(); // Cancel or Escape while the request is pending
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const second = f.dialogs.at(-1);
+  assert.notEqual(second, first);
+  pending.resolve(accepted(operation('running', { phase: 'pending' })));
+  await tick();
+  assert.equal(second.closed, false, 'the replacement dialog stays open');
+  assert.equal(opLine(f).dataset.switchOp, 'preparing', 'the drawer still follows the accepted switch');
+});
+
+test('a poll answered after the drawer was closed and reopened does not overwrite the new drawer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = deferred();
+  const answers = [switchDetail({ operation: operation('running', { phase: 'installing' }) }), late.promise,
+    switchDetail({ operation: operation('running', { phase: 'switching' }) })];
+  const f = drawer(answers[0], { detailAnswer: () => answers.shift() ?? switchDetail({ operation: operation('running', { phase: 'switching' }) }) });
+  await f.ui.openComponent('openmax');
+  t.mock.timers.tick(SWITCH_POLL_MS); // the first drawer's poll is now waiting for its answer
+  await tick();
+  f.ui.closeComponent();
+  await f.ui.openComponent('openmax');
+  assert.equal(opLine(f).dataset.switchOp, 'switching');
+  const reads = f.reads.length;
+  late.resolve(sandboxedDetail({ operation: operation('switched') }));
+  await tick();
+  assert.equal(opLine(f).dataset.switchOp, 'switching', 'the old answer is dropped');
+  assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching'));
+  t.mock.timers.tick(SWITCH_POLL_MS);
+  await tick();
+  assert.equal(f.reads.length, reads + 1, 'only the new drawer polls');
+});

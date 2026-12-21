@@ -489,17 +489,17 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (!switchActive()) return;
     current.watched = true;
     const name = current.name, at = epoch, token = watchToken;
-    switchTimer = setTimeout(async () => {
-      switchTimer = null;
-      const answer = await call(`/api/sandbox/components/${encoded(name)}`);
-      if (at !== epoch || token !== watchToken || current?.name !== name) return;
-      if (answer.ok) {
-        current.detail = answer.body;
-        if (!switchActive()) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
-        renderSide();
-      }
-      watchSwitch();
-    }, SWITCH_POLL_MS);
+    switchTimer = setTimeout(() => { switchTimer = null; readSwitch(name, at, token); }, SWITCH_POLL_MS);
+  }
+  async function readSwitch(name, at, token) {
+    const answer = await call(`/api/sandbox/components/${encoded(name)}`);
+    if (at !== epoch || token !== watchToken || current?.name !== name) return;
+    if (answer.ok) {
+      current.detail = answer.body;
+      if (!switchActive()) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
+      renderSide();
+    }
+    watchSwitch();
   }
   function operationLine(view) {
     const failed = FAILED_RESULTS.has(view.key);
@@ -643,7 +643,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const { name, detail } = current;
     const base = detail.profile ?? detail.preview.profile;
     const items = detail.switch.items ?? [];
-    modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
+    const dialog = modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
       ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
       const defaults = node('ul', undefined, 'cs-will');
@@ -682,13 +682,19 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
           lock(false);
           return;
         }
-        closeDialog();
+        // Only this dialog: the owner may have closed it while the request was pending and opened another one.
+        closeDialog(dialog);
         // The switch runs on the machine either way; a drawer opened since then reads it from the detail.
         if (at !== epoch || current?.name !== name || !current.detail) return;
         current.detail = { ...current.detail, operation: answer.body?.operation ?? null };
         current.notice = null;
+        if (switchActive()) { renderSide(); watchSwitch(); return; }
+        // Core can answer with the switch already over (or its record already gone). The profile changed with it, so
+        // read the detail now; this drawer started the switch, so it shows the result.
+        stopWatch();
+        current.watched = true;
         renderSide();
-        watchSwitch();
+        readSwitch(name, epoch, watchToken);
       });
     } });
   }
