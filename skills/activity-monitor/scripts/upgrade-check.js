@@ -170,7 +170,7 @@ async function notifyUpgrades(upgrades, {
         continue;
       }
       logger(`Upgrade check: automatic upgrade for ${name} was not started (${error ?? 'unexpected response'})`);
-      if (error === 'UPGRADE_IN_PROGRESS') continue;
+      if (['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error)) continue;
     }
     if (notice.notified !== record.latest) reminders.push([name, record]);
   }

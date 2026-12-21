@@ -15,6 +15,7 @@ import { readZylosConfigOrThrow } from '../config.js';
 import { ecosystemStartEnvironment } from '../pm2.js';
 import { recordedSource } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
+import { advance as advanceComponentOperation } from './component-operation.js';
 import { componentSandboxCommand } from './component-command.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { sandboxGatewayRequest } from './gateway.js';
@@ -256,7 +257,7 @@ export async function waitForUpgradeProbe(root, txn, id, run, {
 
 function dependencies(overrides) {
   return {
-    admission: withComponentAdmission, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
+    admission: withComponentAdmission, advanceComponentOperation, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
     drain: (root, name) => drainComponentRuns(root, name, { release: async record => {
       await sandboxGatewayRequest(root, 'unregister', record.id);
       removeSandboxRun(root, record);
@@ -345,7 +346,7 @@ async function finishRestart(root, paths, txn, deps) {
   catch (error) { if (!missing(error)) throw error; }
   let caddy;
   if (actual === txn.restartProfileHash && exists(paths.liveDir)) {
-    try { caddy = await deps.reconcile(root, txn.name); }
+    try { caddy = await deps.reconcile(root, txn.name, txn.kind === 'switch' ? txn.opId : undefined); }
     catch (error) { caddy = { success: false, error: error.message }; }
     if (caddy?.error || caddy?.notice) {
       deps.log('Caddy routes for ' + txn.name + ': ' + (caddy.error || caddy.notice));
@@ -439,7 +440,7 @@ export async function commitComponentUpgrade(root, name, {
   if (serviceName && serviceName !== previousServiceName) await deps.findService(root, serviceName, name);
   const wasRunning = switching ? previousService?.pm2_env?.status === 'online' : !!previousService?.pid;
   const txn = deps.admission(root, name, () => {
-    assertComponentAdmission(root, name);
+    assertComponentAdmission(root, name, undefined, { operationId: switching ? opId : undefined });
     if (exists(paths.receipt)) throw new Error('A component upgrade restart is pending');
     if (checkEligibility() instanceof Promise) throw new Error('Component upgrade gate must be synchronous');
     const oldProfile = readComponentProfile(root, name);
@@ -585,6 +586,15 @@ export async function recoverComponentUpgrades(root, overrides) {
       const receipt = path.join(directory, name + '.restart');
       if (exists(receipt)) {
         const { txn, paths } = readTransaction(root, name, receipt);
+        if (txn.kind === 'switch' && txn.rollbackNotice) {
+          try {
+            deps.advanceComponentOperation(root, name, txn.opId, {
+              phase: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED', rollback: 'succeeded',
+            }, deps.admission);
+          } catch {
+            deps.log('Could not record interrupted sandbox switch for ' + name);
+          }
+        }
         await finishReceipt(root, paths, txn, deps);
       }
     } catch (error) {

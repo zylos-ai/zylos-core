@@ -22,7 +22,7 @@ export function parsesOutboundMedia(channel) {
 const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-group-paths.js');
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
 
-const { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
+const { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
 const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
 
@@ -77,7 +77,7 @@ export async function openExternalSend(request, { api, skillsDir, env = process.
   }
   const root = path.resolve(skillsDir, '../..');
   const checkAdmission = () => {
-    try { assertComponentAdmission(root, channel); }
+    try { assertTransactionAdmission(root, channel); }
     catch (error) { if (error.code === UPGRADE_IN_PROGRESS) throw upgradeBlocked(); throw error; }
   };
   checkAdmission();

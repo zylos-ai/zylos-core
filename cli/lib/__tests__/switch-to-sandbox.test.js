@@ -8,6 +8,8 @@ import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { readComponentProfile, sandboxInstallEligibility } from '../sandbox/profile.js';
+import { begin, read, readRecord } from '../sandbox/component-operation.js';
+import { runComponentOperationWorker } from '../sandbox/component-operation-worker.js';
 import { hashComponentSourceTree } from '../sandbox/staging.js';
 import { executeSandboxSwitch, previewSandboxSwitch } from '../sandbox/switch-to-sandbox.js';
 import { commitComponentUpgrade, findService, recoverComponentUpgrades } from '../sandbox/upgrade-transaction.js';
@@ -15,8 +17,9 @@ import { commitComponentUpgrade, findService, recoverComponentUpgrades } from '.
 const name = 'demo';
 const service = 'zylos-demo';
 const domain = 'domain:api.example.com';
+const provider = 'provides:\n  protocol: 1\n  target: 127.0.0.1:4600\n  capabilities: [stt]\n';
 
-function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], running = true } = {}) {
+function fixture(t, { sandbox = '  confinement: sandbox\n', provides = '', apps = [service], running = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zy-switch-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -29,7 +32,8 @@ function fixture(t, { sandbox = '  confinement: sandbox\n', apps = [service], ru
   }
   fs.chmodSync(live, 0o755);
   fs.writeFileSync(path.join(live, 'SKILL.md'), [
-    '---\nname: demo\nversion: 1.0.0\nlifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
+    '---\nname: demo\nversion: 1.0.0\n', provides,
+    'lifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
     sandbox,
     '  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n---\n',
   ].join(''));
@@ -95,6 +99,7 @@ test('ineligible Host installations cannot be previewed or approved through the 
     [{ sandbox: '' }, 'CONFINEMENT_NOT_DECLARED'],
     [{ sandbox: '  confinement: sandbox\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
     [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
+    [{ provides: provider }, 'PROVIDER_HOST_REQUIRED'],
   ]) {
     const f = fixture(t, input);
     const before = hashComponentSourceTree(f.live, { includeDependencies: true });
@@ -106,6 +111,7 @@ test('ineligible Host installations cannot be previewed or approved through the 
           executeSwitch: (_root, _name, approval, decline) => f.execute(approval, decline) });
         assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, reason);
         assert.equal(process.exitCode, 1);
+        assert.equal(read(f.root, name), null);
       }
     } finally {
       process.exitCode = status;
@@ -115,6 +121,32 @@ test('ineligible Host installations cannot be previewed or approved through the 
     assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), before);
     assert.deepEqual(f.events, []);
   }
+});
+
+test('a Host provider cannot switch through preview, execution or a claimed Dashboard operation', async t => {
+  const f = fixture(t, { provides: provider });
+  f.seed();
+  const profile = fs.readFileSync(f.file, 'utf8');
+  const registry = fs.readFileSync(f.registry, 'utf8');
+  const source = hashComponentSourceTree(f.live, { includeDependencies: true });
+  const rejected = { code: 'PROVIDER_HOST_REQUIRED', rollback: 'none' };
+  assert.deepEqual(f.preview(), { eligible: false, reason: rejected.code, items: [] });
+  await assert.rejects(f.execute('stale-approval'), rejected);
+  assert.equal(read(f.root, name), null);
+
+  const opId = 'switch-provider';
+  begin(f.root, name, { kind: 'switch', opId, initiator: 'dashboard', phase: 'pending',
+    request: { approval: 'stale-approval', decline: [] } });
+  await assert.rejects(runComponentOperationWorker(f.root, name, opId, {
+    execute: (root, component, approval, decline, options) =>
+      executeSandboxSwitch(root, component, approval, decline, { ...f.options, ...options }),
+  }), rejected);
+  assert.equal(read(f.root, name).failure, rejected.code);
+  assert.equal(read(f.root, name).status, 'failed');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), profile);
+  assert.equal(fs.readFileSync(f.registry, 'utf8'), registry);
+  assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
+  assert.deepEqual(f.events, []);
 });
 
 test('preview lists only additional Sandbox permissions and binds the selection', t => {
@@ -174,6 +206,7 @@ test('approval rejects changes to previous profile and selected items without in
     assert.equal(fs.readFileSync(f.file, 'utf8'), saved);
     assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
     assert.deepEqual(f.events, []);
+    assert.equal(read(f.root, name), null);
   }
 });
 
@@ -221,11 +254,17 @@ test('source changes during staging reject the switch before touching Host', asy
 test('a dependency install failure leaves Host running and creates no profile', async t => {
   const f = fixture(t);
   const source = hashComponentSourceTree(f.live, { includeDependencies: true });
-  f.options.install = async () => { throw new Error('Dependency install failure'); };
+  f.options.install = async () => {
+    throw Object.assign(new Error('Dependency install failure'), { code: 'INSTALL_FAILED' });
+  };
   await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'none' });
   assert.equal(fs.existsSync(f.file), false);
   assert.equal(hashComponentSourceTree(f.live, { includeDependencies: true }), source);
   assert.deepEqual(f.events, []);
+  const operation = read(f.root, name);
+  assert.equal(operation.status, 'failed');
+  assert.equal(operation.failure, 'INSTALL_FAILED');
+  assert.equal(operation.rollback, 'none');
 });
 
 test('a failed Sandbox trial restores Host dependencies, data, profile and service', async t => {
@@ -242,6 +281,7 @@ test('a failed Sandbox trial restores Host dependencies, data, profile and servi
   assert.equal(fs.readFileSync(f.oldDependencies, 'utf8'), 'Host');
   assert.equal(fs.readFileSync(path.join(f.data, 'data'), 'utf8'), 'original');
   assert.equal(f.events.at(-1), 'start Host');
+  assert.equal(read(f.root, name).rollback, 'succeeded');
 });
 
 async function interruptedSwitch(t) {
@@ -259,6 +299,7 @@ async function interruptedSwitch(t) {
   const marker = path.join(f.root, 'sandbox/upgrades/demo.json');
   const record = JSON.parse(fs.readFileSync(marker, 'utf8'));
   assert.equal(record.kind, 'switch');
+  assert.equal(readRecord(f.root, name).rollback, 'failed');
   fs.writeFileSync(marker, JSON.stringify({ ...record, bootId: 'previous-boot' }));
   interrupted = false;
   return { ...f, marker, receipt: path.join(f.root, 'sandbox/upgrades/demo.restart') };
@@ -274,6 +315,11 @@ test('interrupted switch recovery restores Host and sends the switch notice', as
   assert.equal(f.aborted[0].name, name);
   assert.equal(f.aborted[0].code, 'SANDBOX_SWITCH_INTERRUPTED');
   assert.equal(fs.existsSync(f.marker), false);
+  const operation = read(f.root, name);
+  assert.equal(operation.status, 'failed');
+  assert.equal(operation.failure, 'SANDBOX_SWITCH_INTERRUPTED');
+  assert.equal(operation.rollback, 'succeeded');
+  assert.ok(operation.finishedAt);
 });
 
 test('uncertain owner delivery acknowledges the switch receipt without resending', async t => {
@@ -315,4 +361,106 @@ test('failed owner delivery queues the switch notice for the agent and clears th
   assert.match(prompts[0], /Tell the owner/);
   assert.match(prompts[0], /zylos sandbox status/);
   assert.equal(fs.existsSync(f.receipt), false);
+});
+
+test('recovery leaves a record belonging to another operation unchanged', async t => {
+  const f = await interruptedSwitch(t);
+  const file = path.join(f.root, 'sandbox/operations/demo.json');
+  const unrelated = { ...readRecord(f.root, name), opId: 'switch-other' };
+  fs.writeFileSync(file, JSON.stringify(unrelated));
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.deepEqual(readRecord(f.root, name), unrelated);
+});
+
+test('the CLI preserves switch output while recording progress and restart status', async t => {
+  for (const status of ['switched', 'restart_pending']) {
+    const f = fixture(t);
+    const phases = [];
+    f.options.acquireGateway = async () => {
+      phases.push(read(f.root, name).phase);
+      return () => {};
+    };
+    f.options.install = async () => { phases.push(read(f.root, name).phase); };
+    f.deps.probe = async () => { phases.push(read(f.root, name).phase); };
+    if (status === 'restart_pending') f.deps.startService = async () => { throw new Error('Restart failed'); };
+    const log = t.mock.method(console, 'log', () => {});
+    const previous = process.exitCode;
+    try {
+      await sandboxCommand(['enable', name, '--approve', f.preview().approvalDigest], {
+        root: f.root,
+        executeSwitch: (_root, _name, approval, decline) => f.execute(approval, decline),
+      });
+      assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), { component: name, action: 'sandbox_switch', status });
+    } finally {
+      process.exitCode = previous;
+      log.mock.restore();
+    }
+    const operation = read(f.root, name);
+    assert.deepEqual([...phases, operation.phase], ['preparing', 'installing', 'switching', status]);
+    assert.equal(operation.status, status);
+    assert.equal(operation.initiator, 'cli');
+    assert.equal(operation.failure, null);
+    assert.equal(operation.rollback, 'none');
+    assert.ok(operation.finishedAt);
+  }
+});
+
+test('the CLI reports a competing operation without replacing its record', async t => {
+  const f = fixture(t);
+  const existing = begin(f.root, name, {
+    kind: 'switch', opId: 'switch-existing', phase: 'pending', initiator: 'dashboard',
+    request: { approval: f.preview().approvalDigest, decline: [] },
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  const previous = process.exitCode;
+  try {
+    await sandboxCommand(['enable', name, '--approve', existing.request.approval], {
+      root: f.root, executeSwitch: (_root, _name, approval) => f.execute(approval),
+    });
+    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, 'operation_in_progress');
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.exitCode = previous;
+    log.mock.restore();
+  }
+  assert.deepEqual(readRecord(f.root, name), existing);
+});
+
+test('an early worker rejection records its own failure and an expired worker does nothing', async t => {
+  const f = fixture(t);
+  const input = {
+    kind: 'switch', opId: 'switch-existing', phase: 'pending', initiator: 'dashboard',
+    request: { approval: 'stale', decline: [] },
+  };
+  begin(f.root, name, input);
+  assert.equal(await executeSandboxSwitch(f.root, name, 'stale', [], { ...f.options, opId: 'switch-expired' }), undefined);
+  assert.equal(read(f.root, name).phase, 'pending');
+  await assert.rejects(executeSandboxSwitch(f.root, name, 'stale', [],
+    { ...f.options, initiator: 'dashboard', opId: input.opId }), { code: 'approval_mismatch' });
+  assert.equal(read(f.root, name).opId, input.opId);
+  assert.equal(read(f.root, name).phase, 'failed');
+  assert.equal(read(f.root, name).failure, 'approval_mismatch');
+  assert.deepEqual(f.events, []);
+});
+
+test('the CLI leaves the last operation untouched when the component is already sandboxed or upgrading', async t => {
+  for (const sandboxed of [true, false]) {
+    const f = fixture(t);
+    const existing = begin(f.root, name, {
+      kind: 'switch', opId: 'switch-existing', phase: 'preparing', initiator: 'cli', request: { approval: '', decline: [] },
+    });
+    const digest = f.preview().approvalDigest;
+    if (sandboxed) {
+      f.seed({ ...defaultProfile(name), enabled: true });
+    } else {
+      fs.mkdirSync(path.join(f.root, 'sandbox/upgrades'));
+      fs.writeFileSync(path.join(f.root, 'sandbox/upgrades/demo.json'), '{}');
+      fs.writeFileSync(path.join(f.root, 'sandbox/operations/demo.json'), JSON.stringify({ ...existing, phase: 'failed' }));
+    }
+    const before = readRecord(f.root, name);
+    await assert.rejects(f.execute(digest), { code: sandboxed ? 'already_sandboxed' : 'UPGRADE_IN_PROGRESS' });
+    assert.deepEqual(readRecord(f.root, name), before);
+    assert.deepEqual(f.events, []);
+  }
 });

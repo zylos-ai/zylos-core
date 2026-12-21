@@ -197,6 +197,20 @@ test('host exceptions and sandbox conflict responses suppress reminders without 
   assert.equal(check.readState().example.autoStarted, '1.1.0');
 });
 
+test('the daily check skips a component that is switching and tries again on the next check', async t => {
+  const check = fixture(t, { readAutoUpgrade: () => 'host' });
+  await check.run({
+    requestHost: () => { throw Object.assign(new Error(), { code: 'operation_in_progress' }); },
+  });
+  assert.equal(check.reminders.length, 1);
+  assert.doesNotMatch(check.reminders[0], /example/);
+  assert.equal(check.readState().example, undefined);
+
+  await check.run();
+  assert.equal(check.requests.length, 1);
+  assert.equal(check.readState().example.autoStarted, '1.1.0');
+});
+
 test('sandbox rate limits preserve the reminder and allow a later attempt', async t => {
   const check = fixture(t, { readAutoUpgrade: () => 'sandbox' });
   await check.run({ requestSandbox: () => ({ status: 429, code: 'UPGRADE_LIMIT' }) });
