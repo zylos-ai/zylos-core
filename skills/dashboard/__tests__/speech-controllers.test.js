@@ -16,7 +16,7 @@ async function settle() {
 }
 
 /** A fake window: timers only fire on `advance`, and every microphone, audio graph and socket is recorded. */
-function fakeBrowser() {
+function fakeBrowser({ answerFlush = true } = {}) {
   const log = [];
   let now = 0, nextTimer = 1;
   const timers = new Map();
@@ -47,7 +47,7 @@ function fakeBrowser() {
         onmessage: null,
         postMessage: message => {
           log.push(`worklet:${message}`);
-          if (message === 'flush') queueMicrotask(() => {
+          if (message === 'flush' && answerFlush) queueMicrotask(() => {
             // Like the real worklet: the partly filled last chunk goes out before the answer.
             if (this.tail) this.port.onmessage?.({ data: this.tail });
             this.port.onmessage?.({ data: 'flushed' });
@@ -230,6 +230,21 @@ test('stop while waiting for ready turns the microphone off promptly and sends t
   await settle();
   const sent = socket.sent.map(data => (typeof data === 'string' ? JSON.parse(data).type : data.label));
   assert.deepEqual(sent, ['start', 'chunk-1', 'tail', 'commit', 'end']);
+});
+
+test('stop while waiting for ready bounds the flush when the worklet never answers', async () => {
+  const browser = fakeBrowser({ answerFlush: false });
+  const { controller } = dictation(browser, ticketFetch(browser));
+  void controller.start('');
+  await settle();
+  browser.microphone.requests[0].resolve(browser.stream());
+  await settle();
+  browser.sockets[0].open();
+  controller.stop();
+  await settle();
+  assert.equal(browser.tracks[0].stopped, false);
+  await browser.advance(500);
+  assert.equal(browser.tracks[0].stopped, true);
 });
 
 test('a server that never gets ready ends the dictation with a timeout and releases the microphone', async () => {
