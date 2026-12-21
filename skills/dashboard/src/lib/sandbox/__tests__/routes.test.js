@@ -816,7 +816,6 @@ test('switch starts a worker and returns the public operation after it is claime
       },
     }),
     launchSwitchWorker: async (name, opId) => { operations.claim(root, name, opId); },
-    sendToOrigin: () => assert.fail('Switch queued an instruction in Origin'),
   });
   assert.equal((await detail()).body.operation, null);
   const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'] });

@@ -223,7 +223,7 @@ export function createComponentUpgrades(root, {
         assertComponentAdmission(root, name);
         removeComponentStaging(root, name, basename);
       } catch (error) {
-        if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) throw error;
       }
     }
   }

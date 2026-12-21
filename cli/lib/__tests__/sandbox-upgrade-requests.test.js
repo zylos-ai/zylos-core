@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
+import { begin } from '../sandbox/component-operation.js';
 import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
 import { hashUpgradeProfile, readComponentProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
@@ -83,6 +84,21 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
   };
   return { root, live, jobs, status, effects, saveProfile };
 }
+
+test('staging cleanup preserves an active switch and continues cleaning other components', async t => {
+  const { root, jobs } = fixture(t, { now: () => Date.now() + 60 * 60 * 1000 });
+  const opId = 'switch-00000000-0000-4000-8000-000000000001';
+  const active = path.join(root, '.zylos/staging', name + '-' + opId);
+  const abandoned = path.join(root, '.zylos/staging', 'other-' + opId);
+  for (const directory of [active, abandoned]) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
+  begin(root, name, { kind: 'switch', opId, phase: 'preparing', initiator: 'cli', request: {} });
+
+  await jobs.reapAbandonedStaging();
+  assert.equal(fs.existsSync(active), true);
+  assert.equal(fs.existsSync(abandoned), false);
+});
 
 test('automatic upgrades require opt-in and reject a duplicate preparation', async t => {
   const { jobs, status, saveProfile, effects } = fixture(t, { before: hook });

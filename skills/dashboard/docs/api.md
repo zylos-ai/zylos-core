@@ -868,10 +868,10 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | Status | Meaning |
 |---|---|
 | `running` | The current process is alive, including when Dashboard is waiting for a worker to claim the operation. |
-| `recovering` | The process ended and a transaction or restart receipt remains for Core to recover. |
+| `recovering` | The process ended and a transaction or restart receipt for this operation remains for Core to recover. |
 | `switched` | The component is assigned to Sandbox. This can also be inferred after the process exits. |
 | `restart_pending` | Core committed the switch and still needs to finish the restart or cleanup. |
-| `failed` | Core recorded a failure. Read `failure` and `rollback` for its outcome. |
+| `failed` | Core recorded a failure. A rollback failure remains visible even if the profile is enabled. Read `failure` and `rollback` for its outcome. |
 | `interrupted` | The process ended without committing and has no pending recovery, or the operation stayed unclaimed for over 30 seconds. |
 
 `GET /api/sandbox/network-errors` uses the same owner session and admin key access as denied requests. It is a read-only [collection](list-api-standard.md). It accepts `limit` (1–100, default 50), `cursor` and `include=total`. Rows are ordered by descending `lastSeen`, then ascending `id`. Each row contains a string `id`, `component`, `domain` and `errorCode`, a positive integer `count`, and ISO 8601 timestamps `firstSeen` and `lastSeen`. The resolver error code is the value recorded by the gateway, including `UNKNOWN` when the gateway could not record the original code. Invalid queries return 400 `invalid_parameter` or `invalid_cursor`. A missing, unreadable or malformed diagnostics file returns an empty collection. Example response to `GET /api/sandbox/network-errors` with no diagnostics is `{"items":[],"nextCursor":null}`.
