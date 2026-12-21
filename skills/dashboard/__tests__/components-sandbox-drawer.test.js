@@ -333,6 +333,26 @@ test('assigning a component grants all public domains only when selected', async
   }
 });
 
+test('successful legacy assignment only requests a restart while the component is pending restart', async () => {
+  for (const state of ['sandboxed', 'pending_restart']) {
+    const { ui, nodes, dialogs, puts, posts } = drawer(hostDetail(), {
+      allowDialogs: true,
+      saveAnswer: body => ({
+        ok: true, status: 200, body: { profile: body, isolation: { state } },
+      }),
+    });
+    await ui.openComponent('openmax');
+    nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.assign').dispatch('click');
+    dialogs.at(-1).ok.dispatch('click');
+    await tick();
+    assert.equal(puts.length, 1, state);
+    assert.equal(puts[0].target, '/api/sandbox/components/openmax', state);
+    assert.equal(puts[0].body.enabled, true, state);
+    assert.deepEqual(posts, state === 'pending_restart' ?
+      [{ target: '/api/sandbox/components/openmax/restart', body: {} }] : [], state);
+  }
+});
+
 test('the proxy resolution switch is written only while on and states its risk without a dialog', async () => {
   const sandboxed = network => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true, network },
     hostDefaults: null, isolation: { state: 'sandboxed', lastError: null, run: null } });
