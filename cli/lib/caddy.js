@@ -22,6 +22,7 @@ import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { CADDYFILE, CADDY_BIN, ZYLOS_DIR, getZylosConfig } from './config.js';
+import { readPm2List } from './pm2.js';
 
 /**
  * Check if Caddy is available (binary + Caddyfile exist).
@@ -557,7 +558,7 @@ export function removeCaddyRoutes(componentName, deps = {}) {
 
 /**
  * Validate new Caddyfile content, then atomically replace the Caddyfile
- * and reload Caddy via PM2. No sudo needed (user-space Caddy).
+ * and gracefully reload a running Caddy or start it via PM2 if offline.
  * On validation failure, does not modify the Caddyfile.
  *
  * @param {string} newContent - New Caddyfile content
@@ -568,8 +569,19 @@ export function validateAndDeploy(newContent, originalContent, {
   caddyfile = CADDYFILE,
   caddyBin = CADDY_BIN,
   validate = file => execFileSync(caddyBin, ['validate', '--config', file, '--adapter', 'caddyfile'], {stdio:'pipe', timeout:10000}),
-  reload = () => execFileSync(toolPath('pm2'), ['reload', 'caddy'], {stdio:'pipe', timeout:10000}),
+  reload,
 } = {}) {
+  let online;
+  reload ??= () => {
+    // Keep the same reload method during rollback. Never restart an online Caddy after a failed reload.
+    online ??= readPm2List().some(process => process.name === 'caddy' && process.pm2_env?.status === 'online');
+    const options = { stdio: 'pipe', timeout: 10000 };
+    if (online) {
+      execFileSync(caddyBin, ['reload', '--config', caddyfile, '--adapter', 'caddyfile'], options);
+    } else {
+      execFileSync(toolPath('pm2'), ['reload', 'caddy'], options);
+    }
+  };
   let temporary;
   let replaced = false;
   let originalStat;
