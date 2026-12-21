@@ -14,9 +14,9 @@ import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
 import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
-export function reconcilePublicWebRoutes(root, name) {
+export function reconcilePublicWebRoutes(root, name, operationId) {
   return withComponentAdmission(root, name, () => {
-    assertComponentAdmission(root, name);
+    assertComponentAdmission(root, name, undefined, { operationId });
     let installed;
     try { installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8')); }
     catch (error) {

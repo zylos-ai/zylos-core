@@ -6,7 +6,7 @@ import { loadCoreModule } from './router/core-modules.js';
 import { SKILLS_DIR } from './c4-config.js';
 import { validateGroupName } from './c4-session-group.js';
 
-const { assertComponentAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
+const { assertTransactionAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
 
 export { fixedAddressSessionGroup } from './c4-fixed-address.js';
@@ -22,7 +22,7 @@ export function queryComponentSessionGroup({ component, endpoint }, { skillsDir 
     throw queryFailure('invalid', 'could not start: invalid component');
   }
   const root = path.resolve(skillsDir, '../..');
-  assertComponentAdmission(root, component);
+  assertTransactionAdmission(root, component);
   if (endpoint === null) return { groupName: null };
   if (typeof endpoint !== 'string' || endpoint.includes('\0')) throw queryFailure(component, 'could not start: invalid endpoint');
   const componentDir = path.join(skillsDir, component);

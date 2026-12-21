@@ -434,12 +434,15 @@ const sandboxCore = createCoreSandbox({ zylosDir: config.zylosDir, execute: sand
   coreDirectory: resolveCoreDirectory });
 // Host components reach Dashboard on ~/zylos/sock/dashboard.sock; Core names the caller and its grants.
 const hostComponents = createHostComponentAccess({ zylosDir: config.zylosDir, loadCoreModule });
-const sandboxRoutes = createSandboxRoutes({ auth, sendToOrigin, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
+const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, profileSaved: hostComponents.revalidate,
   controlTarget: async (...args) => (await loadCoreModule('sandbox/c4-group-scope.js')).resolveControlTarget(...args),
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   previewSwitch: async (name, declines) => (await loadCoreModule('sandbox/switch-to-sandbox.js'))
-    .previewSandboxSwitch(config.zylosDir, name, { declines, probeSupport: false, bindSource: false }),
+    .previewSandboxSwitch(config.zylosDir, name, { declines, probeSupport: false, bindSource: declines !== undefined }),
+  componentOperations: () => loadCoreModule('sandbox/component-operation.js'),
+  launchSwitchWorker: async (name, opId, signal) => (await loadCoreModule('sandbox/component-operation-launcher.js'))
+    .launchComponentOperationWorker(config.zylosDir, name, opId, signal),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,

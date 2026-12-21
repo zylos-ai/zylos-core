@@ -11,6 +11,7 @@ import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import * as operations from '../../../../../../cli/lib/sandbox/component-operation.js';
 import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -716,42 +717,114 @@ test('Host profiles cannot be enabled by saving them', async t => {
   assert.equal(calls.reload.length, 0);
 });
 
-test('switch preview and confirmation use the current Core items before queuing Origin', async t => {
+function switchHarness(t, lifecycle = {}) {
   const requested = [{ id: 'domain:api.example.com' }, { id: 'domain:*' }];
-  const queued = [];
+  const ids = requested.map(item => item.id);
+  const endpoint = '/api/sandbox/components/pages';
   const { serve, seed, calls } = harness(t, { lifecycle: {
     previewSwitch: async (name, declines = []) => {
       if (name === 'telegram') return { eligible: false, reason: 'HOST_SERVICES_MISMATCH', items: [] };
-      if (declines.some(id => !requested.some(item => item.id === id))) {
+      if (declines.some(id => !ids.includes(id))) {
         throw Object.assign(new Error('Unknown decline'), { code: 'invalid_decline' });
       }
-      return { eligible: true, reason: null, items: requested };
+      return { eligible: true, reason: null, items: requested, approvalDigest: 'approved-digest' };
     },
-    sendToOrigin: async content => { queued.push(content); return { ok: true, queued: true }; },
+    componentOperations: async () => operations,
+    ...lifecycle,
   } });
-  const endpoint = '/api/sandbox/components/pages';
-  const confirm = (decline, base = endpoint) => serve(request('POST', base + '/switch', owner, { decline }));
-  const detail = await serve(request('GET', endpoint, owner));
-  assert.deepEqual(detail.body.switch, { eligible: true, reason: null, items: requested });
+  const confirm = (input = { items: ids }, base = endpoint) => serve(request('POST', base + '/switch', owner, input));
+  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids };
+}
+
+test('switch validates the complete permission set before reserving an operation', async t => {
+  const { confirm, detail, seed, calls, ids } = switchHarness(t, {
+    componentOperations: async () => ({ read: () => null, begin: () => assert.fail('Unexpected begin') }),
+  });
+  assert.equal((await detail()).body.switch.items.length, 2);
   assert.equal(calls.probes, 0);
-  const unknown = await confirm(['domain:unknown.example.com']);
-  assert.equal(unknown.status, 400);
+  for (const invalid of [{}, { items: 'wrong' }, { items: ids, digest: 'wrong' }]) {
+    assert.equal((await confirm(invalid)).status, 400);
+  }
+  const unknown = await confirm({ items: ids, decline: ['domain:unknown.example.com'] });
   assert.equal(unknown.body.error.code, 'unknown_item');
-  const ineligible = await confirm([], '/api/sandbox/components/telegram');
+  const changed = await confirm({ items: ids.slice(1) });
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.error.code, 'switch_items_changed');
+  const ineligible = await confirm({ items: [] }, '/api/sandbox/components/telegram');
   assert.equal(ineligible.status, 409);
   assert.equal(ineligible.body.error.code, 'switch_not_eligible');
   assert.equal(ineligible.body.error.reason, 'HOST_SERVICES_MISMATCH');
-  assert.equal(queued.length, 0);
-  const result = await confirm(['domain:*']);
-  assert.equal(result.status, 200);
-  assert.match(queued[0], /Approved permission IDs: \["domain:api\.example\.com"\]/);
-  assert.match(queued[0], /Declined permission IDs: \["domain:\*"\]/);
-  assert.match(queued[0], /zylos sandbox enable pages --decline 'domain:\*'/);
-  assert.match(queued[0], /zylos sandbox enable pages --approve .* --decline 'domain:\*'/);
   seed();
-  assert.equal((await serve(request('GET', endpoint, owner))).body.switch, null);
-  const already = await confirm([]);
-  assert.equal(already.status, 409);
-  assert.equal(already.body.error.code, 'already_sandboxed');
-  assert.equal(queued.length, 1);
+  assert.equal((await confirm()).body.error.code, 'already_sandboxed');
+});
+
+test('switch starts a worker and returns the public operation after it is claimed', async t => {
+  let input, root;
+  const { confirm, detail, ids, seed, calls } = switchHarness(t, {
+    componentOperations: async () => ({
+      ...operations,
+      begin(dir, name, request) {
+        root = dir;
+        input = request;
+        return operations.begin(dir, name, request);
+      },
+    }),
+    launchSwitchWorker: async (name, opId) => { operations.claim(root, name, opId); },
+    sendToOrigin: () => assert.fail('Switch queued an instruction in Origin'),
+  });
+  assert.equal((await detail()).body.operation, null);
+  const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'] });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.body.ok, true);
+  assert.equal(input.kind, 'switch');
+  assert.equal(input.initiator, 'dashboard');
+  assert.equal(input.phase, 'pending');
+  assert.deepEqual(input.request, { approval: 'approved-digest', decline: ['domain:*'] });
+  assert.equal(accepted.body.operation.opId, input.opId);
+  assert.equal(accepted.body.operation.phase, 'preparing');
+  assert.equal(Object.hasOwn(accepted.body.operation, 'request'), false);
+  assert.equal((await detail()).body.operation.opId, input.opId);
+  const conflict = await confirm();
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.error.code, 'operation_in_progress');
+  assert.equal(calls.reload.length, 0);
+  seed();
+  const sandboxed = await detail();
+  assert.equal(sandboxed.body.switch, null);
+  assert.equal(sandboxed.body.operation.opId, input.opId);
+});
+
+test('switch expires an unclaimed operation when startup fails or times out', async t => {
+  for (const shouldThrow of [true, false]) {
+    const { confirm, detail } = switchHarness(t, {
+      switchClaimTimeoutMs: 15,
+      launchSwitchWorker: async () => {
+        if (shouldThrow) throw new Error('Launch failed');
+      },
+    });
+    const failed = await confirm();
+    assert.equal(failed.status, 502);
+    assert.equal(failed.body.error.code, 'switch_start_failed');
+    assert.equal((await detail()).body.operation.failure, 'SWITCH_START_FAILED');
+  }
+});
+
+test('switch accepts a claim even if the launcher subsequently reports an error', async t => {
+  let root;
+  const { confirm } = switchHarness(t, {
+    componentOperations: async () => ({
+      ...operations,
+      begin(dir, name, input) {
+        root = dir;
+        return operations.begin(dir, name, input);
+      },
+    }),
+    launchSwitchWorker: async (name, opId) => {
+      operations.claim(root, name, opId);
+      throw new Error('Launcher failed after starting the worker');
+    },
+  });
+  const result = await confirm();
+  assert.equal(result.status, 202);
+  assert.equal(result.body.operation.phase, 'preparing');
 });

@@ -373,6 +373,7 @@ test('fleet proxies the sandbox control plane only for local administrators, wri
     ['GET', '/api/sandbox/network-errors'],
     ['PUT', '/api/sandbox/components/pages'],
     ['POST', '/api/sandbox/components/pages/restart'],
+    ['POST', '/api/sandbox/components/pages/switch'],
     ['POST', '/api/sandbox/reload'],
     ['POST', '/api/sandbox/gateway/restart'],
     ['POST', '/api/sandbox/denied/d1/grant'],
@@ -401,7 +402,7 @@ test('fleet proxies the sandbox control plane only for local administrators, wri
     assert.equal(sameSite.status, 200, `same-origin ${method} ${endpoint}`);
     assert.deepEqual(forwarded.splice(0), [[method, remoteOrigin + endpoint, 'Bearer upstream-token']]);
   }
-  // A sandbox write outside the five routes stays closed through the Fleet, even for an admin.
+  // A sandbox write outside the allowlist stays closed through the Fleet, even for an admin.
   for (const [method, endpoint] of [['DELETE', '/api/sandbox/components/pages'], ['PUT', '/api/sandbox/denied'],
     ['POST', '/api/sandbox/components/pages/stop']]) {
     const res = await send(method, endpoint, { kind: 'api', scope: 'admin' });

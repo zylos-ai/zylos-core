@@ -101,7 +101,7 @@ function isAllowedProxyWrite(method, suffix) {
     method === 'POST' && suffix === '/api/groups/naming-prompt' ||
     method === 'POST' && (suffix === '/api/components/updates/check' || /^\/api\/components\/[^/]+\/(?:upgrade|uninstall)$/.test(suffix)) ||
     method === 'PUT' && /^\/api\/sandbox\/components\/[^/]+$/.test(suffix) ||
-    method === 'POST' && (/^\/api\/sandbox\/components\/[^/]+\/restart$/.test(suffix) || suffix === '/api/sandbox/reload' ||
+    method === 'POST' && (/^\/api\/sandbox\/components\/[^/]+\/(?:restart|switch)$/.test(suffix) || suffix === '/api/sandbox/reload' ||
       suffix === '/api/sandbox/gateway/restart' || /^\/api\/sandbox\/denied\/[^/]+\/grant$/.test(suffix)) ||
     method === 'POST' && suffix === '/api/settings/timezone/actions/restart-services' || method === 'PATCH' && /^\/api\/conversations\/[^/]+$/.test(suffix) ||
     method === 'PUT' && (suffix === '/api/conversations/pins' || /^\/api\/conversations\/[^/]+\/read$/.test(suffix)) ||
