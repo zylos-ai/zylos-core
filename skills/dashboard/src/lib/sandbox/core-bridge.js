@@ -25,8 +25,23 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   }
 
   async function updateSandboxProfile(name, profile) {
-    const core = await import(pathToFileURL(module('profile-control.js')).href);
-    return core.updateSandboxProfile(zylosDir, name, profile);
+    const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', `
+      import { pathToFileURL } from 'node:url';
+      const [file, root, name, profile] = process.argv.slice(1);
+      try {
+        const { updateSandboxProfile } = await import(pathToFileURL(file).href);
+        const result = await updateSandboxProfile(root, name, JSON.parse(profile));
+        process.stdout.write(JSON.stringify(result));
+      } catch (error) {
+        process.stdout.write(JSON.stringify({ error: { code: error.code, message: error.message } }));
+      }
+    `, module('profile-control.js'), zylosDir, name, JSON.stringify(profile)],
+    { timeout: 90000, maxBuffer: 256 * 1024, env: { ...process.env, ZYLOS_DIR: zylosDir } });
+    const result = JSON.parse(String(stdout));
+    if (typeof result.error === 'object' && result.error !== null) {
+      throw Object.assign(new Error(result.error.message), { code: result.error.code });
+    }
+    return result;
   }
 
   async function probe() {
