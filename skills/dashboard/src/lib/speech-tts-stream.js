@@ -23,6 +23,10 @@ function wav(buffer) {
     const type = buffer.toString('ascii', offset, offset + 4);
     const length = buffer.readUInt32LE(offset + 4);
     const start = offset + 8;
+    if (type === 'data' && length === 0xffffffff) {
+      pcm = buffer.subarray(start);
+      break;
+    }
     if (start + length > buffer.length) throw new SpeechError('provider_error', 'Truncated WAV');
     if (type === 'fmt ' && length >= 16) {
       if (buffer.readUInt16LE(start) !== 1 || buffer.readUInt16LE(start + 14) !== 16) throw new SpeechError('provider_error', 'Expected 16-bit PCM');

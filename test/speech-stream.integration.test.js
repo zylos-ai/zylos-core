@@ -18,7 +18,7 @@ import { hasPermission } from '../skills/dashboard/src/lib/api-key-scope.js';
 const prefix = '/api/capabilities/v1';
 const start = { type: 'start', format: { encoding: 'pcm_s16le', rate: 16000, channels: 1 } };
 
-async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, beforeTranscribe, nativeTts = false } = {}) {
+async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, beforeTranscribe, nativeTts = false, wavLength } = {}) {
   for (const variable of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[variable] && process.env[variable] !== os.userInfo().homedir &&
       !process.env[variable].startsWith(os.userInfo().homedir + path.sep));
@@ -80,6 +80,10 @@ async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, be
         return;
       }
       const data = pcmToWav(Buffer.from([1, 0, 2, 0]));
+      if (wavLength !== undefined) {
+        data.writeUInt32LE(wavLength, 4);
+        data.writeUInt32LE(wavLength, 40);
+      }
       if (mismatch && calls.length === 2) data.writeUInt32LE(8000, 24);
       res.writeHead(200, { 'Content-Type': 'audio/wav' });
       res.end(data);
@@ -211,6 +215,30 @@ test('batch TTS streams matching PCM sentences and reports later format errors',
       mismatch ? ['First.'] : ['First.', ' Second.']);
     assert.equal(events.at(-1).type, mismatch ? 'error' : 'done');
     if (mismatch) assert.equal(events.at(-1).code, 'provider_error');
+  }
+});
+
+test('batch TTS reads unknown-length WAV data to EOF and rejects other overruns', { timeout: 15000 }, async t => {
+  for (const wavLength of [0xfffffffe, 0xffffffff]) {
+    const f = await fixture(t, { wavLength });
+    const response = await f.post('/tts/synthesize', { headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'First. Second.', stream: true }) });
+    assert.equal(response.status, 200);
+    const events = (await response.text()).split('\n\n').filter(block => block.includes('event:')).map(block => ({
+      type: block.match(/^event: (.+)$/m)[1], ...JSON.parse(block.match(/^data: (.+)$/m)[1]),
+    }));
+    if (wavLength === 0xfffffffe) {
+      assert.equal(events.at(-1).type, 'error');
+      assert.equal(events.at(-1).code, 'provider_error');
+      continue;
+    }
+    assert.deepEqual(events.map(event => event.type), ['start', 'audio', 'segment_end', 'audio', 'segment_end', 'done']);
+    assert.deepEqual(events.filter(event => event.type === 'audio').map(event => ({
+      seg: event.seg, pcm: [...Buffer.from(event.data, 'base64')],
+    })), [
+      { seg: 0, pcm: [1, 0, 2, 0] },
+      { seg: 1, pcm: [1, 0, 2, 0] },
+    ]);
   }
 });
 
