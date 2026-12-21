@@ -45,7 +45,7 @@ export function filterSkills(items = [], query = '') {
 export const purgeConfirmed = (name, typed) => typeof typed === 'string' && typed.trim() === name;
 
 export function createComponentsPage({ root, t = key => key, request, markdown = null, document = root.ownerDocument,
-  now = () => Date.now(), sandbox = () => false, machine = () => 'local', storage }) {
+  now = () => Date.now(), sandbox = () => false }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
   let active = false, generation = 0, view = 'components', componentTab = 'owned', skillTab = 'core', query = '';
@@ -585,7 +585,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     renderSide();
   }
 
-  const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog, now, machine, storage,
+  const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog,
     rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); },
     unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); } });
 

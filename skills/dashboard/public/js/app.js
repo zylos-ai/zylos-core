@@ -3585,8 +3585,7 @@ startTimers();
 startup.startupStep = 'pages';
 componentsPage = createComponentsPage({ root: document.querySelector('#wb-components'), t, markdown: renderMarkdown,
   request: (path, init) => draftFetch(api(agentPath(path)), init),
-  sandbox: () => (!state.remoteAgent && !REMOTE_AGENT ? 'local' : remoteIsReadOnly() ? false : 'remote'),
-  machine: () => state.remoteAgent ?? REMOTE_AGENT ?? 'local' });
+  sandbox: () => (!state.remoteAgent && !REMOTE_AGENT ? 'local' : remoteIsReadOnly() ? false : 'remote') });
 usagePage = createUsagePage({ root: document.querySelector('#wb-usage'), t,
   identity: () => observerTargetKey(), detail: () => document.documentElement.dataset.detail ?? 'plain',
   read: async path => { const response = await draftFetch(api(agentPath(path))); if (!response.ok) throw Error('read_failed'); return response.json(); },
