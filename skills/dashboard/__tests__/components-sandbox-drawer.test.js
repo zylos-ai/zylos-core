@@ -740,7 +740,7 @@ test('a failed switch says whether the component is back on the host, why in pla
   assert.equal(opLine(stuck).dataset.switchOp, 'failedStuck');
 });
 
-test('a failed switch line reads as one paragraph in both locales: a space between English sentences, none after 。', async () => {
+test('a failed switch line reads as one paragraph in both locales: a space between English sentences, none after 。, and the time set apart', async () => {
   const finishedAt = '2026-12-21T07:03:00.000Z';
   const lines = {};
   for (const lang of ['en', 'zh']) {
@@ -748,11 +748,12 @@ test('a failed switch line reads as one paragraph in both locales: a space betwe
     const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
     const f = drawer(switchDetail({ operation: operation('failed', { rollback: 'succeeded', failure: 'npm_install_failed', finishedAt }) }), { t });
     await f.ui.openComponent('openmax');
-    lines[lang] = { text: opLine(f).textContent, head: t('wb.cs.sbx.op.failed', { name: 'openmax' }), why: t('wb.cs.sbx.op.why.npm_install_failed') };
+    lines[lang] = { text: opLine(f).textContent, head: t('wb.cs.sbx.op.failed', { name: 'openmax' }),
+      why: t('wb.cs.sbx.op.why.npm_install_failed'), at: t('wb.cs.sbx.op.at', { time: formatZoned(finishedAt) }) };
   }
-  assert.ok(lines.zh.text.startsWith(lines.zh.head + lines.zh.why), lines.zh.text);
-  assert.doesNotMatch(lines.zh.text, /。 /);
-  assert.ok(lines.en.text.startsWith(`${lines.en.head} ${lines.en.why}`), lines.en.text);
+  // No space between Chinese sentences; the finish time stands apart in both locales.
+  assert.equal(lines.zh.text, `${lines.zh.head}${lines.zh.why} ${lines.zh.at}`);
+  assert.equal(lines.en.text, `${lines.en.head} ${lines.en.why} ${lines.en.at}`);
 });
 
 test('the profile Save and Undo buttons sit together after the hint, so a long hint wraps them as one group', async () => {

@@ -511,10 +511,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (SWITCH_FAILURES.includes(view.failure)) parts.push(t(`wb.cs.sbx.op.why.${view.failure}`));
     else if (SWITCH_REASONS.includes(view.failure)) parts.push(switchReasonText(view.failure));
     else if (view.failure && view.failure !== 'sandbox_switch_failed') parts.push(t('wb.cs.sbx.op.code', { code: view.failure }));
-    const time = view.at ? formatZoned(view.at) : '';
-    if (time) parts.push(t('wb.cs.sbx.op.at', { time }));
     // A Chinese sentence ends in full-width punctuation that already carries its own space; English needs one.
-    const text = parts.reduce((joined, part) => (/[。！？）]$/.test(joined) ? joined + part : `${joined} ${part}`));
+    let text = parts.reduce((joined, part) => (/[。！？）]$/.test(joined) ? joined + part : `${joined} ${part}`));
+    // The finish time is not a sentence: it always stands apart, so 「。」 is not followed directly by 「·」.
+    const time = view.at ? formatZoned(view.at) : '';
+    if (time) text += ` ${t('wb.cs.sbx.op.at', { time })}`;
     const line = status(text, failed ? 'cs-status cs-error' : 'cs-status cs-sbx-notice');
     line.dataset.switchOp = view.key;
     if (view.active) line.setAttribute('aria-busy', 'true');
