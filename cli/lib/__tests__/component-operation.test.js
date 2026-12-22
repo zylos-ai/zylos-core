@@ -46,11 +46,29 @@ test('the private record is read and replaced under component admission', t => {
     if (destination === file) { writes += 1; assertHeld(); }
     return originalRename(source, destination);
   });
-  begin(root, name, input);
+  const record = begin(root, name, input);
   assert.equal(reads, 1);
   assert.equal(writes, 1);
+  assert.deepEqual(JSON.parse(originalRead(file, 'utf8')), record);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+});
+
+test('a failed record rename preserves the original record and removes the temporary file', t => {
+  const { root, file } = fixture(t);
+  begin(root, name, input);
+  const before = fs.readFileSync(file, 'utf8');
+  const renameError = Object.assign(new Error('Record rename failed'), { code: 'EACCES' });
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (destination === file) throw renameError;
+    return rename(source, destination);
+  });
+
+  assert.throws(() => claim(root, name, input.opId), error => error === renameError);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
 });
 
 test('Core upgrade admission refuses a new operation and preserves the previous record', t => {
