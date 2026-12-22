@@ -23,8 +23,16 @@ function write(root, name, record) {
   ensurePrivateDirectory(path.dirname(file));
   const temporary = file + '.' + randomUUID() + '.tmp';
   fs.writeFileSync(temporary, JSON.stringify(record) + '\n', { mode: 0o600, flag: 'wx', flush: true });
-  try { fs.renameSync(temporary, file); }
-  finally { fs.rmSync(temporary, { force: true }); }
+  try {
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporary);
+    } catch {
+      // Cleanup is best effort so the original rename error reaches the caller.
+    }
+    throw error;
+  }
   return record;
 }
 
