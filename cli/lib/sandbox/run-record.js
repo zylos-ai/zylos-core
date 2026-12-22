@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { validateSandboxName } from './profile.js';
+import { validateSandboxName } from './profile-storage.js';
 
 export const socketNames = ['egress.sock', 'dashboard.sock', 'host.sock'];
 export const ingressSocketName = 'ingress.sock';

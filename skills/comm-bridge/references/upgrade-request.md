@@ -55,6 +55,7 @@ Exit status 1 means the request failed or was refused.
 | `INVALID_ARGS` | The caller passed arguments. |
 | `AUTO_UPGRADE_DISABLED` | Automatic upgrades are disabled for this component. |
 | `UPGRADE_IN_PROGRESS` | Another upgrade is active for this component. Avoid immediate retries. |
+| `core_upgrade_in_progress` | Core is being upgraded. Wait for the upgrade to finish before requesting another component upgrade. |
 | `COMPONENT_IDENTITY_REQUIRED` | The host process lacks a component identity. |
 | `COMPONENT_IDENTITY_INVALID` | Core could not validate the installed host component. |
 | `INVALID_SANDBOX_PROFILE` | The profile is invalid or unreadable. |

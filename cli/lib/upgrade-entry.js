@@ -11,6 +11,8 @@ import { probeCoreDbVersions, checkCoreDbSnapshotDestination, preflightCoreDbUpg
 import { beginUpgrade, saveProtectedCode, prepareProtectedInstall, markInstallationIntent, timeUpgradeStep, recovery, maintenance, maintenanceFor } from './upgrade-protection.js';
 import { saveOriginalPackage } from './upgrade-package.js';
 import { recoveryNext, runningUpgradeNotice } from './upgrade-discovery.js';
+import { validIdentifier } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { readRecord, recordIsActive } from './sandbox/component-operation.js';
 
 // Keep local presentation context out of the legacy JSON result protocol.
 const humanResults = new WeakMap();
@@ -131,6 +133,39 @@ async function finalizeTarget(ctx) {
     {maintenance:maintenanceFor(ctx), zylosDir:ctx.zylosDir});
 }
 
+function sandboxEntries(root, directory) {
+  try { return fs.readdirSync(path.join(root, 'sandbox', directory), { withFileTypes: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function activeComponentOperations(root) {
+  const components = new Map();
+  for (const entry of sandboxEntries(root, 'upgrades')) {
+    if (!entry.isFile() || entry.name.endsWith('.prev-profile.json')) continue;
+    const extension = path.extname(entry.name);
+    if (extension !== '.json' && extension !== '.restart') continue;
+    const name = entry.name.slice(0, -extension.length);
+    if (validIdentifier(name)) components.set(name, name);
+  }
+  for (const entry of sandboxEntries(root, 'operations')) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const name = entry.name.slice(0, -'.json'.length);
+    if (!validIdentifier(name)) continue;
+    let record;
+    try {
+      record = readRecord(root, name);
+    } catch {
+      components.set(name, name + ' (record unreadable)');
+      continue;
+    }
+    if (recordIsActive(record)) components.set(name, name);
+  }
+  return [...components.values()].sort();
+}
+
 export async function runUpgradeEntry(input, deps = {}) {
   let ctx;
   let running;
@@ -151,6 +186,11 @@ export async function runUpgradeEntry(input, deps = {}) {
     ctx = (deps.inspect ?? inspectUpgradeSource)(input, deps);
     ctx.protectedNpmCli = (deps.resolveNpm ?? resolveUpgradeNpmCli)();
     (deps.validateNpmPrefix ?? validateUpgradeNpmPrefix)(ctx);
+    const activeComponents = (deps.activeComponentOperations ?? activeComponentOperations)(input.zylosDir);
+    if (activeComponents.length) {
+      const code = 'COMPONENT_OPERATION_IN_PROGRESS';
+      throw Object.assign(new Error(`Component operations are in progress (${code}): ${activeComponents.join(', ')}.`), { code });
+    }
     (deps.begin ?? beginUpgrade)(ctx, {zylosDir:ctx.zylosDir, skillsDir:ctx.skillsDir});
     (deps.savePackage ?? saveOriginalPackage)(ctx);
     (deps.saveCode ?? saveProtectedCode)(ctx);

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { assertNoCoreUpgrade } from '../upgrade-admission.js';
 import { assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission } from './admission.js';
-import { readComponentProfile, validateSandboxName } from './profile.js';
+import { readComponentProfile, validateSandboxName } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
 
 const finished = new Set(['switched', 'restart_pending', 'failed']);
@@ -44,19 +45,27 @@ function matchesOperation(file, opId) {
   }
 }
 
+function pendingExpired({ phase, startedAt }) {
+  return phase === 'pending' && Date.now() - Date.parse(startedAt) > pendingLifetimeMs;
+}
+
+export function recordIsActive(record) {
+  return !!record && !finished.has(record.phase) && !pendingExpired(record) && upgradeOwnerIsLive(record);
+}
+
 export function read(root, name) {
   const record = readRecord(root, name);
   if (!record) return null;
   const { bootId, ownerPid, ownerPidStartTime, request, ...operation } = record;
-  const { opId, phase, rollback, startedAt } = operation;
+  const { opId, phase, rollback } = operation;
   let status;
   if (finished.has(phase)) {
     const rollbackFailed = phase === 'failed' && rollback === 'failed';
     if (!rollbackFailed && enabled(root, name) !== (phase !== 'failed')) return null;
     status = phase;
-  } else if (phase === 'pending' && Date.now() - Date.parse(startedAt) > pendingLifetimeMs) {
+  } else if (pendingExpired(record)) {
     status = 'interrupted';
-  } else if (upgradeOwnerIsLive(record)) {
+  } else if (recordIsActive(record)) {
     status = 'running';
   } else {
     const transaction = upgradeTransactionPath(root, name);
@@ -72,6 +81,7 @@ export function operationIsInProgress(operation) {
 
 export function begin(root, name, { kind, opId, initiator, phase, request }, check = () => {}) {
   return withComponentAdmission(root, name, () => {
+    assertNoCoreUpgrade(root);
     assertComponentAdmission(root, name);
     check();
     const now = new Date().toISOString();

@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { inspectUpgradeSource, runUpgradeEntry, installUpgradeTarget } from '../upgrade-entry.js';
+import { readBootId, readProcStat } from '../sandbox/run-record.js';
 
 function fixture(t, version = '0.9.3') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-target-entry-')));
@@ -116,6 +117,104 @@ test('entry refuses ambiguous prior transactions without inspecting, installing,
   assert.deepEqual(f.calls, []);
 });
 
+function writeSandboxEntry(input, directory, filename, data = {}) {
+  const dir = path.join(input.zylosDir, 'sandbox', directory);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), JSON.stringify(data));
+}
+
+function liveOperationOwner() {
+  return {
+    bootId: readBootId(),
+    ownerPid: process.pid,
+    ownerPidStartTime: readProcStat(process.pid).startTime,
+  };
+}
+
+test('entry refuses recent pending and running switches before opening a transaction', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const owner = { ...liveOperationOwner(), startedAt: new Date().toISOString() };
+  writeSandboxEntry(input, 'operations', 'demo-pending.json', { ...owner, phase: 'pending' });
+  writeSandboxEntry(input, 'operations', 'demo-running.json', { ...owner, phase: 'installing' });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.match(result.error, /demo-pending/);
+  assert.match(result.error, /demo-running/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.rollback.performed, false);
+});
+
+for (const suffix of ['json', 'restart']) {
+  test(`entry refuses a component with a retained ${suffix} upgrade file`, async t => {
+    const input = fixture(t), f = pipeline(input);
+    writeSandboxEntry(input, 'upgrades', `demo-component.${suffix}`);
+    const result = await runUpgradeEntry(input, f.deps);
+    assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+    assert.match(result.error, /demo-component/);
+    assert.deepEqual(f.calls, []);
+    assert.equal(result.rollback.performed, false);
+  });
+}
+
+test('entry ignores interrupted operations and previous-profile snapshots', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'interrupted.json', { phase: 'preparing', bootId: 'previous-boot' });
+  writeSandboxEntry(input, 'upgrades', 'demo.prev-profile.json');
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry reaches begin when finished operations still have a live owner', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const owner = liveOperationOwner();
+  for (const phase of ['switched', 'restart_pending', 'failed']) {
+    writeSandboxEntry(input, 'operations', `demo-${phase}.json`, { ...owner, phase });
+  }
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true, result.error);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry reaches begin when an expired pending operation still has a live owner', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'expired.json', {
+    ...liveOperationOwner(), phase: 'pending', startedAt: new Date(0).toISOString(),
+  });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true, result.error);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry reaches begin when an ended operation has an invalid profile', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const name = 'finished';
+  writeSandboxEntry(input, 'operations', name + '.json', { phase: 'failed' });
+  const profiles = path.join(input.zylosDir, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(profiles, name + '.json'), '{', { mode: 0o600 });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry refuses to upgrade when a component operation record is unreadable', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'broken-record.json');
+  fs.writeFileSync(path.join(input.zylosDir, 'sandbox/operations/broken-record.json'), '{');
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.match(result.error, /broken-record.*record unreadable/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.rollback.performed, false);
+});
+
 test('downloaded executable redacts paths from its main-block failure', t => {
   const privatePath=path.join(fixture(t).zylosDir,'private-handoff.json');
   const child=spawnSync(process.execPath,[path.resolve('cli/lib/upgrade-entry.js')],{input:privatePath,encoding:'utf8'});
@@ -146,7 +245,7 @@ test('target packing precedes installation intent and rejects unsafe npm archive
 test('downloaded executable rejects unsupported source without target node_modules', t => {
   const input = fixture(t, '0.9.2');
   const source = path.resolve('.');
-  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts']) {
+  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.join(source, relative), path.join(input.tempDir, relative), {recursive:true,
       filter:file => !file.split(path.sep).includes('__tests__') && !file.split(path.sep).includes('node_modules')});
   }

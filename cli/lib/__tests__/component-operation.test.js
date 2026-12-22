@@ -53,6 +53,20 @@ test('the private record is read and replaced under component admission', t => {
   assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
 });
 
+test('Core upgrade admission refuses a new operation and preserves the previous record', t => {
+  const { root, file } = fixture(t);
+  begin(root, name, input);
+  expire(root, name, input.opId);
+  const before = fs.readFileSync(file, 'utf8');
+  const marker = path.join(root, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  assert.throws(() => begin(root, name, { ...input, opId: 'switch-new' }), {
+    code: 'core_upgrade_in_progress', status: 409,
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
 test('claim and expiry accept only the pending operation with the matching ID', async t => {
   const { root } = fixture(t);
   begin(root, name, input);
