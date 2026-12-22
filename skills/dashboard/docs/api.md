@@ -1450,15 +1450,29 @@ capability. Host components may request these automatic permissions in
 
 ### GET /api/capabilities/v1
 
-Requires either speech permission. Returns one entry per allowed capability
-with its default provider metadata; unavailable capabilities are reported
-individually. Available entries contain `stream`: STT has `native`, `interim`
-and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
+Requires either speech permission. Returns one entry per allowed capability.
+The fields on each capability describe its default provider. The
+`providers` array lists the installed providers registered for that
+capability in registry order. Each item follows the same metadata rules
+and adds a boolean `default`. The array is empty when the capability has
+no registered providers.
+
+Available STT entries have `native`, `interim`, and `endpointing` in
+`stream`. Available TTS entries have `native` in `stream`. Core emulates
+streaming on batch providers.
 
 ```json
 {
-  "stt": {"available":false,"reason":"provider_not_configured"},
-  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}}
+  "stt": {"available":false,"reason":"provider_not_configured","providers":[]},
+  "tts": {
+    "available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],
+    "voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false},
+    "providers":[
+      {"available":true,"provider":"local-speech","default":true,"batch":true,"output_formats":["wav"],
+        "voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}},
+      {"available":false,"provider":"cloud-speech","default":false,"reason":"provider_unreachable"}
+    ]
+  }
 }
 ```
 
@@ -1467,15 +1481,18 @@ and tri-state `timestamps`. The input formats include
 `audio/pcm;rate=16000`. Available TTS entries carry `output_formats`,
 `voices`, `max_chars`, and tri-state `instructions`. Tri-state fields
 default to `"unknown"`. A registered provider whose info is unreadable returns
-`available:false`, `provider`, and reason `provider_unreachable`.
-Info is cached for 60 seconds.
+`available:false`, `provider`, and reason `provider_unreachable` in its own
+entry. Discovery reads provider info in parallel with a 5-second timeout
+per read and caches successful info for 60 seconds.
 
 ### POST /api/capabilities/v1/stt/transcribe
 
 Requires `stt.use`. Send raw audio with its MIME type in `Content-Type`.
-Accepted formats are reported by discovery. PCM is mono signed little-endian
-16-bit audio at 16000 Hz; Core wraps it as WAV. Optional query fields are
-`language`, `model`, boolean `timestamps`, and JSON `provider_options`.
+Discovery reports the accepted formats. Core wraps mono signed little-endian
+16-bit PCM at 16000 Hz as WAV. Optional query fields are `provider` (a
+component name), `language`, `model`, boolean `timestamps`, and JSON
+`provider_options`. For example, append `?provider=local-speech` to select
+that provider.
 The upload limit is `DASHBOARD_MAX_UPLOAD_MB` (default 20 MiB).
 
 Example result
@@ -1491,17 +1508,24 @@ The result may include `language`, `duration_ms` and `segments`.
 Requires `tts.use`. Request JSON example
 
 ```json
-{"text":"Hello","format":"wav","stream":false}
+{"text":"Hello","format":"wav","stream":false,"provider":"local-speech"}
 ```
 
 Text must contain at least one non-whitespace character and is limited to 4096
 characters and the provider limit. Optional parameters
-are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
+are `provider` (a component name), `voice`, `language`, `speed`,
+`instructions`, and `provider_options`. Both batch and streaming TTS
+accept `provider` in the JSON body.
 Format defaults to WAV. The result is raw audio with the provider's audio
 Content-Type. With `stream:true`, the response is SSE with base64 PCM audio.
 
-For both batch routes, `provider_options` is an object keyed by provider name.
-Core forwards only the selected provider's object, unwrapped. Caller
+Across batch and streaming requests, omitting `provider` selects the
+default. An explicit value must be a non-empty string. Core selects from the
+installed providers registered for the requested capability. The speech
+permission for that capability covers all of its registered providers.
+
+`provider_options` is an object keyed by provider name. Core uses `provider`
+for routing and forwards only the selected provider's options object, unwrapped. Caller
 credentials are never forwarded. Batch calls time out after 120 seconds.
 Responses with a selected provider carry `X-Zylos-Provider`. STT returns
 warnings in the JSON body and batch TTS in the optional ASCII JSON
@@ -1527,6 +1551,11 @@ Speech errors use the Dashboard error envelope with a code, message and
 recoverable flag. Permission failures use the existing insufficient-scope
 error format.
 
+An empty `provider` or a value of the wrong type returns `invalid_request`.
+A name outside the capability's installed registry returns
+`provider_not_configured` with the requested name in the message.
+Unreachable providers, timeouts, and provider errors return the applicable
+error for the selected provider. The request ends with that error.
 
 ### POST /api/capabilities/v1/stt/stream-ticket
 
@@ -1545,11 +1574,14 @@ Send a JSON start event. Wait for `ready` before sending audio, `commit` or
 (maximum 64 KiB per message).
 
 ```json
-{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client"}
+{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client","provider":"local-speech"}
 ```
 
-Optional start fields are language, interim, endpointing (client or auto),
-and provider_options. Send `{"type":"commit"}` to end a segment and
+Optional start fields are `provider`, `language`, `interim`, `endpointing`
+(`client` or `auto`), and `provider_options`. The same selection and error
+rules apply. Invalid or unregistered selections produce an `error` event
+with `recoverable:false` and close the session. The `ready.provider` field
+names the provider in use. Send `{"type":"commit"}` to end a segment and
 `{"type":"end"}` to finish the session.
 
 | Event | Fields |
@@ -1572,6 +1604,7 @@ Waiting for a batch call uses its own 120-second timeout.
 ### Streaming TTS events
 
 For `stream:true` the synthesis response uses these SSE events.
+The `start.provider` field names the provider in use.
 
 | Event | Fields |
 |---|---|

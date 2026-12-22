@@ -786,15 +786,16 @@ test('full-access memory writes forward exactly 2 MiB + 64 KiB and reject one by
   assert.deepEqual(forwarded, [body]);
 });
 
-test('speech grants forward audio and JSON above the ordinary body limit with provider headers', { timeout: 10000 }, async t => {
+test('speech grants forward audio and JSON above the ordinary body limit with provider selection and headers', { timeout: 10000 }, async t => {
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
   await save({ ...profile, dashboardApi: [{ action: 'stt.use' }, { action: 'tts.use' }] });
   const forwarded = [];
   const upstream = http.createServer(async (req, res) => {
-    let length = 0;
-    for await (const chunk of req) length += chunk.length;
-    forwarded.push({ length, type: req.headers['content-type'] });
-    res.writeHead(200, { 'X-Zylos-Provider': 'a', 'X-Zylos-Warnings': '[]' });
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    forwarded.push({ url: req.url, body, type: req.headers['content-type'] });
+    res.writeHead(200, { 'X-Zylos-Provider': 'b', 'X-Zylos-Warnings': '[]' });
     res.end('audio');
   });
   upstream.listen(path.join(root, 'sandbox/dashboard-internal.sock'));
@@ -808,16 +809,19 @@ test('speech grants forward audio and JSON above the ordinary body limit with pr
   running();
   const post = (suffix, type, chunks) => unixHttp(path.join(sockets, 'dashboard.sock'), '/api/capabilities/v1/' + suffix,
     { method: 'POST', headers: { 'Content-Type': type }, chunks });
-  const stt = await post('stt/transcribe', 'audio/webm;codecs=opus', [Buffer.alloc(8192)]);
+  const audio = Buffer.alloc(8192);
+  const body = Buffer.from('{"text":"hello","provider":"b"}'.padEnd(65536));
+  const stt = await post('stt/transcribe?provider=b', 'audio/webm;codecs=opus', [audio]);
   assert.equal(stt.status, 200);
-  assert.equal(stt.headers['x-zylos-provider'], 'a');
-  const tts = await post('tts/synthesize', 'application/json', [Buffer.alloc(65536)]);
+  assert.equal(stt.headers['x-zylos-provider'], 'b');
+  const tts = await post('tts/synthesize', 'application/json', [body]);
   assert.equal(tts.status, 200);
+  assert.equal(tts.headers['x-zylos-provider'], 'b');
   assert.equal(tts.headers['x-zylos-warnings'], '[]');
   assert.equal((await post('tts/synthesize', 'application/json', [Buffer.alloc(65537)])).status, 413);
   assert.deepEqual(forwarded, [
-    { length: 8192, type: 'audio/webm;codecs=opus' },
-    { length: 65536, type: 'application/json' },
+    { url: '/api/capabilities/v1/stt/transcribe?provider=b', body: audio, type: 'audio/webm;codecs=opus' },
+    { url: '/api/capabilities/v1/tts/synthesize', body, type: 'application/json' },
   ]);
 });
 

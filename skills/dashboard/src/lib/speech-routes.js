@@ -27,6 +27,20 @@ export function validateOptions(value) {
 export function selectedOptions(options, component) {
   return options && Object.hasOwn(options, component) ? options[component] : undefined;
 }
+export function validateProvider(provider) {
+  if (provider !== undefined && (typeof provider !== 'string' || provider.length === 0)) {
+    throw new SpeechError('invalid_request', 'provider must be a non-empty string');
+  }
+}
+export function selectProvider(entries, provider) {
+  if (provider === undefined) {
+    if (entries[0]) return entries[0];
+    throw new SpeechError('provider_not_configured');
+  }
+  const entry = entries.find(entry => entry.component === provider);
+  if (!entry) throw new SpeechError('provider_not_configured', 'Provider is not configured: ' + provider);
+  return entry;
+}
 export function warnings(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some(w => !object(w) || typeof w.code !== 'string' ||
@@ -54,22 +68,27 @@ export function sttStreamInfo(info) {
     endpointing: native ? info.endpointing ?? 'client' : 'client' };
 }
 
+async function describeProvider(entry, cap) {
+  const provider = entry.component;
+  try {
+    const info = (await providerInfo(entry))[cap];
+    const fields = cap === 'stt'
+      ? { input_formats: [...new Set([...info.input_formats, PCM])], languages: info.languages,
+        max_seconds: info.max_seconds, timestamps: triState(info.timestamps), stream: sttStreamInfo(info) }
+      : { output_formats: info.output_formats, voices: info.voices, max_chars: info.max_chars,
+        instructions: triState(info.instructions), stream: { native: info.stream_output === true } };
+    return { available: true, provider, batch: true, ...fields };
+  } catch {
+    return { available: false, provider, reason: 'provider_unreachable' };
+  }
+}
+
 async function discover(entries, scope) {
   const pairs = await Promise.all(['stt', 'tts'].filter(cap => hasPermission(scope, cap + '.use')).map(async cap => {
-    const entry = entries[cap][0];
-    if (!entry) return [cap, { available: false, reason: 'provider_not_configured' }];
-    const provider = entry.component;
-    try {
-      const info = (await providerInfo(entry))[cap];
-      const fields = cap === 'stt'
-        ? { input_formats: [...new Set([...info.input_formats, PCM])], languages: info.languages,
-          max_seconds: info.max_seconds, timestamps: triState(info.timestamps), stream: sttStreamInfo(info) }
-        : { output_formats: info.output_formats, voices: info.voices, max_chars: info.max_chars,
-          instructions: triState(info.instructions), stream: { native: info.stream_output === true } };
-      return [cap, { available: true, provider, batch: true, ...fields }];
-    } catch {
-      return [cap, { available: false, provider, reason: 'provider_unreachable' }];
-    }
+    const descriptions = await Promise.all(entries[cap].map(entry => describeProvider(entry, cap)));
+    const defaultProvider = descriptions[0] ?? { available: false, reason: 'provider_not_configured' };
+    const providers = descriptions.map((description, index) => ({ ...description, default: index === 0 }));
+    return [cap, { ...defaultProvider, providers }];
   }));
   return Object.fromEntries(pairs);
 }
@@ -127,14 +146,15 @@ export async function callProvider(entry, pathname, options, read) {
   }
 }
 
-function choose(entries, cap, res) {
-  const entry = entries[cap][0];
-  if (!entry) throw new SpeechError('provider_not_configured');
+function choose(entries, provider, res) {
+  const entry = selectProvider(entries, provider);
   res.setHeader('X-Zylos-Provider', entry.component);
   return entry;
 }
 
 async function transcribe(req, res, url, entries, root) {
+  const provider = url.searchParams.get('provider') ?? undefined;
+  validateProvider(provider);
   const fields = {};
   for (const field of ['language', 'model', 'timestamps']) {
     const value = url.searchParams.get(field);
@@ -149,7 +169,7 @@ async function transcribe(req, res, url, entries, root) {
   const [mime, ...parameters] = String(req.headers['content-type'] || '').toLowerCase().split(';').map(value => value.trim());
   let format = mime;
   let body = await readAudio(req, readUploadLimit(root));
-  const entry = choose(entries, 'stt', res);
+  const entry = choose(entries.stt, provider, res);
   const info = (await providerInfo(entry)).stt;
   if (format === 'audio/pcm') {
     const rates = parameters.filter(value => /^rate\s*=/.test(value));
@@ -178,6 +198,7 @@ async function transcribe(req, res, url, entries, root) {
 
 function validateTts(body) {
   if (!object(body) || typeof body.text !== 'string' || !body.text.trim()) throw new SpeechError('invalid_request');
+  validateProvider(body.provider);
   if ([...body.text].length > 4096) throw new SpeechError('input_too_long');
   for (const field of ['voice', 'language', 'format', 'instructions']) {
     if (body[field] !== undefined && typeof body[field] !== 'string') throw new SpeechError('invalid_request', 'Invalid ' + field);
@@ -192,7 +213,7 @@ async function synthesize(req, res, entries) {
   try { body = await readJsonBody(req, 64 * 1024); }
   catch (error) { throw new SpeechError(error.status === 413 ? 'input_too_long' : 'invalid_request'); }
   validateTts(body);
-  const entry = choose(entries, 'tts', res);
+  const entry = choose(entries.tts, body.provider, res);
   const info = (await providerInfo(entry)).tts;
   const { text, voice, language, speed, instructions, format = 'wav' } = body;
   if ((!body.stream || info.stream_output === true) && [...text].length > info.max_chars) throw new SpeechError('input_too_long');
