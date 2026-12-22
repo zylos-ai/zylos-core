@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -315,6 +318,39 @@ test('successful hook and probe hold admissions until ready, then launch the per
   });
   assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'reconcile', 'start']);
   assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('upgrade runner receives the service role for the probe and helper roles for hooks', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
+  f.deps.probe = async (_root, _txn, _id, run) => {
+    assert.deepEqual(await run.closed, { code: 0, signal: null });
+  };
+  f.deps.reconcile = () => ({ success: true, action: 'removed' });
+
+  const runnerArgs = [];
+  const spawn = t.mock.method(childProcess, 'spawn', (file, args) => {
+    assert.equal(file, process.execPath);
+    assert.equal(path.basename(args[0]), 'runner.js');
+    const options = JSON.parse(args[1]);
+    runnerArgs.push({ script: options.args[0], role: options.role });
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('exit', 0, null));
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  assert.deepEqual(runnerArgs, [
+    { script: '/zylos/component/before.js', role: 'helper' },
+    { script: '/zylos/component/hook.js', role: 'helper' },
+    { script: '/zylos/component/service.js', role: 'service' },
+  ]);
 });
 
 test('probe grace starts only after the ready-fd record transitions to running', async () => {
