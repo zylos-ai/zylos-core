@@ -87,11 +87,12 @@ export function renderConversationContent({
   if (sent) plain.replaceWith(renderSentAnnotations({ document, sent, t, onLocate, resources }));
   const createMarkdown = document.defaultView?.markdownit;
   if (typeof createMarkdown === 'function') {
+    // Chat lines such as `[Bob]: ok` are text, not link reference definitions, which markdown-it would remove.
     const markdown = createMarkdown({
       html: false,
       linkify: true,
       breaks: true
-    }).use(cjkFriendly);
+    }).use(cjkFriendly).disable('reference');
     endLinksAtCjkPunctuation(markdown);
     addCodeCopy(markdown, t);
     // Images are not part of this renderer's capability. Keep their descriptions as text.
