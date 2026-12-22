@@ -147,7 +147,7 @@ test('init Dashboard summary gives a recovery command only when route setup fail
   assert.equal(failed.started, 1);
   assert.equal(failed.startedWith, failed.original);
   assert.match(failed.summary.find(line => line.includes('zylos init')) ?? '',
-    /public Dashboard entry could not be configured.*fixture rejected Caddyfile.*zylos init/);
+    /public Dashboard entry could not be configured.*fixture rejected Caddyfile\. Run "zylos init"/);
 
   const done = dashboardRouteFixture(t);
   assert.doesNotMatch(done.summary.join('\n'), /public Dashboard entry could not be configured/);

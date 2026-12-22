@@ -40,7 +40,8 @@ export function printDashboardInfo(access, log = console.log) {
     if (address.localOnly) log('    Local access only through this port; no public route is configured.');
   } catch (error) { log(`    ${warn(error.message)}`); }
   if (access.routeFailed) {
-    log(`    ${warn(`The public Dashboard entry could not be configured: ${access.routeFailed} Run "zylos init" again to retry.`)}`);
+    const reason = String(access.routeFailed).replace(/\.$/, '');
+    log(`    ${warn(`The public Dashboard entry could not be configured: ${reason}. Run "zylos init" again to retry.`)}`);
   }
   printDashboardPassword(access, log);
   log('');
