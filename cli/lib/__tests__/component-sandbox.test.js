@@ -106,7 +106,7 @@ test('component claims are previewed without granting requested Dashboard or con
 
 test('profile preview and host grants do not probe sandbox support', t => {
   const root = fixture(t);
-  fs.writeFileSync(path.join(root, 'SKILL.md'), '---\nname: sample\nsandbox:\n  confinement: sandbox\n---\n');
+  fs.writeFileSync(path.join(root, 'SKILL.md'), '---\nname: sample\nlifecycle:\n  service:\n    entry: service.js\nsandbox:\n---\n');
   const probeModule = new URL('../sandbox/probe.js', import.meta.url).href;
   const profileModule = new URL('../sandbox/profile.js', import.meta.url).href;
   const hostModule = new URL('../sandbox/host-component.js', import.meta.url).href;
@@ -121,7 +121,7 @@ test('profile preview and host grants do not probe sandbox support', t => {
     const { hostComponentGrants } = await import(${JSON.stringify(hostModule)});
     const root = process.env.ZYLOS_DIR;
     const preview = previewComponentProfile(root, 'sample', root);
-    assert.equal(preview.manifest.confinement, 'sandbox');
+    assert.deepEqual(preview.manifest, { service: true, sandboxSection: true, systemPackages: null });
     assert.equal(preview.profile.enabled, false);
     assert.deepEqual(hostComponentGrants({ name: 'sample', skillDir: root, profile: null }, { root }),
       { dashboardApi: [{ action: 'instance.read' }], autoUpgrade: false });

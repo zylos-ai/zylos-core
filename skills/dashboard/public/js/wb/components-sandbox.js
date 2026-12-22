@@ -26,7 +26,7 @@ export function reloadFailure(body) {
 }
 
 // Why a Host component cannot be switched to Sandbox, as Core reports it in the detail's `switch.reason`.
-const SWITCH_REASONS = ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+const SWITCH_REASONS = ['NOT_A_SERVICE', 'NO_SANDBOX_SECTION', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
   'PROVIDER_HOST_REQUIRED'];
 export const SWITCH_POLL_MS = 5000;
 const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };

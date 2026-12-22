@@ -116,7 +116,7 @@ else process.exit(1);
     ROUTING_CORE_TARBALL: coreTarball, ROUTING_CORE_VERSION: coreTargetVersion,
     ROUTING_SKILL: path.join(packageRoot, 'SKILL.md'), ROUTING_PROFILE: profilePath,
   };
-  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [initialized ? path.join(candidateRoot, 'cli/zylos.js') : cli, ...args], {
+  const run = (args, extraEnv = {}) => spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, initialized ? path.join(candidateRoot, 'cli/zylos.js') : cli, ...args], {
     cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 30000,
   });
   const readLog = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];

@@ -870,7 +870,7 @@ test('an ineligible component cannot be switched and the drawer says why in both
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    for (const reason of ['CONFINEMENT_NOT_DECLARED', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+    for (const reason of ['NOT_A_SERVICE', 'NO_SANDBOX_SECTION', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
       'PROVIDER_HOST_REQUIRED']) {
       const f = drawer(switchDetail({ switch: { eligible: false, reason, items: [] } }), { t });
       await f.ui.openComponent('openmax');

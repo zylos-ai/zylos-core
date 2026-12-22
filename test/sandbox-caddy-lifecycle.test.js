@@ -40,7 +40,7 @@ test('installing a sandbox component does not publish a route without a grant', 
   const original = site();
   fs.writeFileSync(caddyfile, original);
   const cli = new URL('../cli/zylos.js', import.meta.url);
-  const result = spawnSync(process.execPath, [cli.pathname, 'add', source, '--yes', '--json'], {
+  const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, cli.pathname, 'add', source, '--yes', '--json'], {
     env, encoding: 'utf8', timeout: 10000,
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);

@@ -81,7 +81,7 @@ function poisonNetwork(root) {
 }
 
 function runCli({ cwd, zylosDir, args, env = {} }) {
-  return spawnSync(process.execPath, [CLI, ...args], {
+  return spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, ...args], {
     cwd,
     env: { ...process.env, ZYLOS_DIR: zylosDir, ...env },
     encoding: 'utf8',

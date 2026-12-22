@@ -262,15 +262,19 @@ export function launchProjection(profile) {
 
 const SYSTEM_PACKAGES_FIELD = 'system_packages';
 
-export function declaredInstallation(sandbox) {
-  const confinement = sandbox?.confinement === 'sandbox' ? 'sandbox' : 'host';
+export function declaredInstallation(frontmatter) {
+  const declaredService = frontmatter?.lifecycle?.service;
+  const service = isPlain(declaredService) && typeof declaredService.entry === 'string' &&
+    declaredService.entry.trim().length > 0 && (declaredService.type === undefined || declaredService.type === 'pm2');
+  const sandboxSection = Object.hasOwn(frontmatter ?? {}, 'sandbox');
+  const sandbox = frontmatter?.sandbox;
   const packagesDeclared = isPlain(sandbox) && Object.hasOwn(sandbox, SYSTEM_PACKAGES_FIELD);
   const packages = packagesDeclared ? sandbox[SYSTEM_PACKAGES_FIELD] : null;
   const packageNames = manager => Array.isArray(packages?.[manager])
     ? packages[manager].filter(isText)
     : [];
   const systemPackages = packagesDeclared ? { apt: packageNames('apt'), pip: packageNames('pip') } : null;
-  return { confinement, systemPackages };
+  return { service, sandboxSection, systemPackages };
 }
 
 /**

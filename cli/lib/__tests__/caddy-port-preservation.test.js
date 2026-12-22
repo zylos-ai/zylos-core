@@ -122,7 +122,7 @@ test('install and uninstall reject malformed markers before changing component f
   fs.mkdirSync(source);
   fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: example\nversion: 1.0.0\n---\n');
   const cli = new URL('../../zylos.js', import.meta.url);
-  const run = args => spawnSync(process.execPath, [cli.pathname, ...args], {
+  const run = args => spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, cli.pathname, ...args], {
     env: { ...process.env, ZYLOS_DIR: home }, encoding: 'utf8', timeout: 10000,
   });
 

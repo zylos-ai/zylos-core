@@ -19,7 +19,7 @@ const service = 'zylos-demo';
 const domain = 'domain:api.example.com';
 const provider = 'provides:\n  protocol: 1\n  target: 127.0.0.1:4600\n  capabilities: [stt]\n';
 
-function fixture(t, { sandbox = '  confinement: sandbox\n', provides = '', apps = [service], running = true } = {}) {
+function fixture(t, { sandbox = 'sandbox:\n  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n', lifecycle = 'lifecycle:\n  service:\n    entry: main.js\n', provides = '', apps = [service], running = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zy-switch-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const live = path.join(root, '.claude/skills', name);
@@ -33,9 +33,7 @@ function fixture(t, { sandbox = '  confinement: sandbox\n', provides = '', apps 
   fs.chmodSync(live, 0o755);
   fs.writeFileSync(path.join(live, 'SKILL.md'), [
     '---\nname: demo\nversion: 1.0.0\n', provides,
-    'lifecycle:\n  service:\n    entry: main.js\nsandbox:\n',
-    sandbox,
-    '  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n---\n',
+    lifecycle, sandbox, '---\n',
   ].join(''));
   fs.writeFileSync(path.join(live, 'main.js'), '', { mode: 0o751 });
   fs.symlinkSync('main.js', path.join(live, 'entry.js'));
@@ -96,8 +94,9 @@ function fixture(t, { sandbox = '  confinement: sandbox\n', provides = '', apps 
 
 test('ineligible Host installations cannot be previewed or approved through the CLI', async t => {
   for (const [input, reason] of [
-    [{ sandbox: '' }, 'CONFINEMENT_NOT_DECLARED'],
-    [{ sandbox: '  confinement: sandbox\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
+    [{ lifecycle: '' }, 'NOT_A_SERVICE'],
+    [{ sandbox: '' }, 'NO_SANDBOX_SECTION'],
+    [{ sandbox: 'sandbox:\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
     [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
     [{ provides: provider }, 'PROVIDER_HOST_REQUIRED'],
   ]) {

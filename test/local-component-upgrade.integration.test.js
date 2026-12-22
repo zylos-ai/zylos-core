@@ -39,7 +39,7 @@ function fixture(t) {
   }
 
   function run(args, expectedStatus = 0, extraEnv = {}) {
-    const result = spawnSync(process.execPath, [cli, ...args], {
+    const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, cli, ...args], {
       cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 12000, killSignal: 'SIGKILL',
     });
     assert.equal(result.error, undefined, result.error?.message);
