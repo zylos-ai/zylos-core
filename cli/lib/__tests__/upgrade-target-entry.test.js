@@ -123,10 +123,17 @@ function writeSandboxEntry(input, directory, filename, data = {}) {
   fs.writeFileSync(path.join(dir, filename), JSON.stringify(data));
 }
 
+function liveOperationOwner() {
+  return {
+    bootId: readBootId(),
+    ownerPid: process.pid,
+    ownerPidStartTime: readProcStat(process.pid).startTime,
+  };
+}
+
 test('entry refuses recent pending and running switches before opening a transaction', async t => {
   const input = fixture(t), f = pipeline(input);
-  const owner = { bootId: readBootId(), ownerPid: process.pid, ownerPidStartTime: readProcStat(process.pid).startTime,
-    startedAt: new Date().toISOString() };
+  const owner = { ...liveOperationOwner(), startedAt: new Date().toISOString() };
   writeSandboxEntry(input, 'operations', 'demo-pending.json', { ...owner, phase: 'pending' });
   writeSandboxEntry(input, 'operations', 'demo-running.json', { ...owner, phase: 'installing' });
 
@@ -150,15 +157,36 @@ for (const suffix of ['json', 'restart']) {
   });
 }
 
-test('entry ignores ended or interrupted operations and previous-profile snapshots', async t => {
+test('entry ignores interrupted operations and previous-profile snapshots', async t => {
   const input = fixture(t), f = pipeline(input);
-  writeSandboxEntry(input, 'operations', 'finished.json', { phase: 'failed' });
   writeSandboxEntry(input, 'operations', 'interrupted.json', { phase: 'preparing', bootId: 'previous-boot' });
-  writeSandboxEntry(input, 'operations', 'expired.json', { phase: 'pending', startedAt: new Date(0).toISOString() });
   writeSandboxEntry(input, 'upgrades', 'demo.prev-profile.json');
 
   const result = await runUpgradeEntry(input, f.deps);
   assert.equal(result.success, true);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry reaches begin when finished operations still have a live owner', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const owner = liveOperationOwner();
+  for (const phase of ['switched', 'restart_pending', 'failed']) {
+    writeSandboxEntry(input, 'operations', `demo-${phase}.json`, { ...owner, phase });
+  }
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true, result.error);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry reaches begin when an expired pending operation still has a live owner', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'expired.json', {
+    ...liveOperationOwner(), phase: 'pending', startedAt: new Date(0).toISOString(),
+  });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true, result.error);
   assert.equal(f.calls[0], 'begin');
 });
 
