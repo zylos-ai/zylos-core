@@ -40,20 +40,30 @@ const continuing = f => {
   };
 };
 
+// The row reads its in-flight label from the state each DELETE is sent under.
+const inFlight = (f, send, seen) => (path, options) => {
+  if (options?.method) { const { state, interrupt } = f.controller.status(item); seen.push({ state, interrupt }); }
+  return send(path, options);
+};
+
 test('interrupt ticked once is sent with the first request and every continuation', async () => {
+  const seen = [];
   const f = fixture({ confirm: async (...args) => { f.confirmations.push(args); return { checked: true }; },
     request: (...args) => send(...args) });
-  const send = continuing(f);
+  const send = inFlight(f, continuing(f), seen);
   for (let i = 0; i < 3; i++) await f.controller.remove(item);
   assert.deepEqual(f.confirmations.map(args => args[1].checkbox), [{ label: JSON.stringify({ key: 'chat.delete.interrupt' }) }]);
   assert.deepEqual(deletes(f.calls), Array(3).fill({ confirmed: true, operationId: 'operation-one', cutoffId: 4, interrupt: true }));
+  assert.deepEqual(seen, Array(3).fill({ state: 'deleting', interrupt: true }));
   assert.deepEqual(f.removed, ['g:ABC']);
 });
 
 test('a deletion confirmed without interrupt never sends it, continuations included', async () => {
+  const seen = [];
   const f = fixture({ confirm: async () => ({ checked: false }), request: (...args) => send(...args) });
-  const send = continuing(f);
+  const send = inFlight(f, continuing(f), seen);
   for (let i = 0; i < 3; i++) await f.controller.remove(item);
   assert.deepEqual(deletes(f.calls), Array(3).fill({ confirmed: true, operationId: 'operation-one', cutoffId: 4 }));
+  assert.deepEqual(seen, Array(3).fill({ state: 'deleting', interrupt: false }));
   assert.deepEqual(f.removed, ['g:ABC']);
 });
