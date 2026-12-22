@@ -427,6 +427,26 @@ test('the CLI reports a competing operation without replacing its record', async
   assert.deepEqual(readRecord(f.root, name), existing);
 });
 
+test('the CLI returns exit code 1 when a Core upgrade blocks a switch', async t => {
+  const f = fixture(t);
+  const marker = path.join(f.root, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  const log = t.mock.method(console, 'log', () => {});
+  const previous = process.exitCode;
+  try {
+    await sandboxCommand(['enable', name, '--approve', f.preview().approvalDigest], {
+      root: f.root, executeSwitch: (_root, _name, approval) => f.execute(approval),
+    });
+    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, 'core_upgrade_in_progress');
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.exitCode = previous;
+    log.mock.restore();
+  }
+  assert.equal(readRecord(f.root, name), null);
+});
+
 test('an early worker rejection records its own failure and an expired worker does nothing', async t => {
   const f = fixture(t);
   const input = {

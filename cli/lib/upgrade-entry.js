@@ -131,6 +131,33 @@ async function finalizeTarget(ctx) {
     {maintenance:maintenanceFor(ctx), zylosDir:ctx.zylosDir});
 }
 
+function sandboxEntries(root, directory) {
+  try { return fs.readdirSync(path.join(root, 'sandbox', directory), { withFileTypes: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function activeComponentOperations(root) {
+  const components = new Set();
+  for (const entry of sandboxEntries(root, 'upgrades')) {
+    if (!entry.isFile() || entry.name.endsWith('.prev-profile.json')) continue;
+    const transaction = /^([a-z0-9][a-z0-9._-]{0,95})\.(?:json|restart)$/.exec(entry.name);
+    if (transaction) components.add(transaction[1]);
+  }
+  const records = sandboxEntries(root, 'operations')
+    .filter(entry => entry.isFile() && /^[a-z0-9][a-z0-9._-]{0,95}\.json$/.test(entry.name));
+  if (records.length) {
+    const { read, operationIsInProgress } = await import('./sandbox/component-operation.js');
+    for (const entry of records) {
+      const name = entry.name.slice(0, -'.json'.length);
+      if (!components.has(name) && operationIsInProgress(read(root, name))) components.add(name);
+    }
+  }
+  return [...components].sort();
+}
+
 export async function runUpgradeEntry(input, deps = {}) {
   let ctx;
   let running;
@@ -151,6 +178,11 @@ export async function runUpgradeEntry(input, deps = {}) {
     ctx = (deps.inspect ?? inspectUpgradeSource)(input, deps);
     ctx.protectedNpmCli = (deps.resolveNpm ?? resolveUpgradeNpmCli)();
     (deps.validateNpmPrefix ?? validateUpgradeNpmPrefix)(ctx);
+    const activeComponents = await (deps.activeComponentOperations ?? activeComponentOperations)(input.zylosDir);
+    if (activeComponents.length) {
+      const code = 'COMPONENT_OPERATION_IN_PROGRESS';
+      throw Object.assign(new Error(`Component operations are in progress (${code}): ${activeComponents.join(', ')}.`), { code });
+    }
     (deps.begin ?? beginUpgrade)(ctx, {zylosDir:ctx.zylosDir, skillsDir:ctx.skillsDir});
     (deps.savePackage ?? saveOriginalPackage)(ctx);
     (deps.saveCode ?? saveProtectedCode)(ctx);

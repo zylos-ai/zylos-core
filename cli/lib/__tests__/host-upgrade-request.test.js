@@ -127,6 +127,20 @@ test('a host upgrade with an existing lock is rejected before starting a worker'
   }), { code: 'UPGRADE_IN_PROGRESS' });
 });
 
+test('an active Core upgrade blocks a host request before worker launch', async t => {
+  const { root, writeProfile } = await fixture(t);
+  await writeProfile({ autoUpgrade: true });
+  const marker = path.join(root, '.zylos/upgrade/active.json');
+  await fs.mkdir(path.dirname(marker));
+  await fs.writeFile(marker, '{}');
+
+  await assert.rejects(requestHostUpgrade('example', {
+    root,
+    checkLock: () => ({ locked: false }),
+    launch: () => assert.fail('Core upgrade should block the worker launch'),
+  }), { status: 409, code: 'core_upgrade_in_progress' });
+});
+
 test('a sandbox upgrade transaction blocks a host request before worker launch', async t => {
   const { root, writeProfile } = await fixture(t);
   await writeProfile({ autoUpgrade: true });

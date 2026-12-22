@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { inspectUpgradeSource, runUpgradeEntry, installUpgradeTarget } from '../upgrade-entry.js';
+import { readBootId, readProcStat } from '../sandbox/run-record.js';
 
 function fixture(t, version = '0.9.3') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-target-entry-')));
@@ -114,6 +115,51 @@ test('entry refuses ambiguous prior transactions without inspecting, installing,
   assert.equal(result.recovery_required,true);
   assert.deepEqual(result.persisted,[]);
   assert.deepEqual(f.calls, []);
+});
+
+function writeSandboxEntry(input, directory, filename, data = {}) {
+  const dir = path.join(input.zylosDir, 'sandbox', directory);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, filename), JSON.stringify(data));
+}
+
+test('entry refuses recent pending and running switches before opening a transaction', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const owner = { bootId: readBootId(), ownerPid: process.pid, ownerPidStartTime: readProcStat(process.pid).startTime,
+    startedAt: new Date().toISOString() };
+  writeSandboxEntry(input, 'operations', 'demo-pending.json', { ...owner, phase: 'pending' });
+  writeSandboxEntry(input, 'operations', 'demo-running.json', { ...owner, phase: 'installing' });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.match(result.error, /demo-pending/);
+  assert.match(result.error, /demo-running/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.rollback.performed, false);
+});
+
+for (const suffix of ['json', 'restart']) {
+  test(`entry refuses a component with a retained ${suffix} upgrade file`, async t => {
+    const input = fixture(t), f = pipeline(input);
+    writeSandboxEntry(input, 'upgrades', `demo-component.${suffix}`);
+    const result = await runUpgradeEntry(input, f.deps);
+    assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+    assert.match(result.error, /demo-component/);
+    assert.deepEqual(f.calls, []);
+    assert.equal(result.rollback.performed, false);
+  });
+}
+
+test('entry ignores ended or interrupted operations and previous-profile snapshots', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'finished.json', { phase: 'failed' });
+  writeSandboxEntry(input, 'operations', 'interrupted.json', { phase: 'preparing', bootId: 'previous-boot' });
+  writeSandboxEntry(input, 'operations', 'expired.json', { phase: 'pending', startedAt: new Date(0).toISOString() });
+  writeSandboxEntry(input, 'upgrades', 'demo.prev-profile.json');
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true);
+  assert.equal(f.calls[0], 'begin');
 });
 
 test('downloaded executable redacts paths from its main-block failure', t => {

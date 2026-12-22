@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { validateSandboxName } from './profile.js';
+import { validateSandboxName } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
 import { operationIsInProgress, read as readComponentOperation } from './component-operation.js';
 

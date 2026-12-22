@@ -1,7 +1,15 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { assertSupportedUpgradeVersion } from '../../skills/comm-bridge/scripts/upgrade-admission.js';
 
 export { assertSupportedUpgradeVersion, assertSupportedUpgradeVersion as assertSupportedUpgradeSource, MINIMUM_UPGRADE_VERSION, UPGRADE_BRIDGE_COMMAND } from '../../skills/comm-bridge/scripts/upgrade-admission.js';
+
+export function assertNoCoreUpgrade(root) {
+  const marker = path.join(root, '.zylos', 'upgrade', 'active.json');
+  if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
+    throw Object.assign(new Error('Core upgrade is in progress.'), { code: 'core_upgrade_in_progress', status: 409 });
+  }
+}
 
 export function upgradeFailureCode(error) {
   return typeof error?.code === 'string' && error.code.length > 0 ? error.code : 'UPGRADE_FAILED';

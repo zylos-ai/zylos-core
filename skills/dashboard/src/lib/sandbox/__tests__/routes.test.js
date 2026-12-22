@@ -839,7 +839,7 @@ function switchHarness(t, lifecycle = {}) {
   const requested = [{ id: 'domain:api.example.com' }, { id: 'domain:*' }];
   const ids = requested.map(item => item.id);
   const endpoint = '/api/sandbox/components/pages';
-  const { serve, seed, calls } = harness(t, { lifecycle: {
+  const { serve, seed, calls, zylosDir } = harness(t, { lifecycle: {
     previewSwitch: async (name, declines = []) => {
       if (name === 'telegram') return { eligible: false, reason: 'HOST_SERVICES_MISMATCH', items: [] };
       if (declines.some(id => !ids.includes(id))) {
@@ -851,7 +851,7 @@ function switchHarness(t, lifecycle = {}) {
     ...lifecycle,
   } });
   const confirm = (input = { items: ids }, base = endpoint) => serve(request('POST', base + '/switch', owner, input));
-  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids };
+  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids, zylosDir };
 }
 
 test('switch validates the complete permission set before reserving an operation', async t => {
@@ -959,6 +959,20 @@ test('switch starts a worker and returns the public operation after it is claime
   const sandboxed = await detail();
   assert.equal(sandboxed.body.switch, null);
   assert.equal(sandboxed.body.operation.opId, acceptedOpId);
+});
+
+test('switch reports an active Core upgrade as a conflict without starting the worker', async t => {
+  const { confirm, zylosDir } = switchHarness(t, {
+    launchSwitchWorker: () => assert.fail('Core upgrade should block the switch worker'),
+  });
+  const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+
+  const response = await confirm();
+  assert.equal(response.status, 409);
+  assert.equal(response.body.error.code, 'core_upgrade_in_progress');
+  assert.equal(operations.readRecord(zylosDir, 'pages'), null);
 });
 
 test('switch expires an unclaimed operation when startup fails or times out', async t => {

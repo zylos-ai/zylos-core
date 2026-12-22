@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { assertNoCoreUpgrade } from '../upgrade-admission.js';
 import { assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission } from './admission.js';
-import { readComponentProfile, validateSandboxName } from './profile.js';
+import { readComponentProfile, validateSandboxName } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
 
 const finished = new Set(['switched', 'restart_pending', 'failed']);
@@ -72,6 +73,7 @@ export function operationIsInProgress(operation) {
 
 export function begin(root, name, { kind, opId, initiator, phase, request }, check = () => {}) {
   return withComponentAdmission(root, name, () => {
+    assertNoCoreUpgrade(root);
     assertComponentAdmission(root, name);
     check();
     const now = new Date().toISOString();

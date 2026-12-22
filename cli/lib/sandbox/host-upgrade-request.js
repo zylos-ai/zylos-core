@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { ZYLOS_DIR } from '../config.js';
 import { isLocked } from '../lock.js';
+import { assertNoCoreUpgrade } from '../upgrade-admission.js';
 import { rpcError } from './gateway-http.js';
 import { hostComponentGrants, resolveHostComponent } from './host-component.js';
 import { assertComponentAdmission } from './admission.js';
@@ -23,6 +24,7 @@ export function authorizeHostUpgrade(value, root = ZYLOS_DIR) {
 
 export async function requestHostUpgrade(value, { root = ZYLOS_DIR, launch = spawn, checkLock = isLocked } = {}) {
   const name = authorizeHostUpgrade(value, root);
+  assertNoCoreUpgrade(root);
   if (checkLock(name).locked) throw rpcError(409, 'UPGRADE_IN_PROGRESS');
   const opId = 'upgrade-' + randomUUID();
   const child = launch(process.execPath, [worker, name, opId], {
