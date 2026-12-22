@@ -69,8 +69,8 @@ export async function bindIngressSocket(directory) {
   }
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, stagingDomains, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, stagingDomains, opId, hook, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, stagingDomains, opId, hook, role, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, stagingDomains, opId, hook, role, command, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
@@ -172,10 +172,11 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
   return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
 }
 
-export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, role = staging || hook ? 'helper' : 'service', command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
+  if (role !== 'service' && role !== 'helper') throw new Error('Invalid sandbox run role');
   let record, child, closed;
   let admissionAttempted = false;
   let completed = false;
@@ -228,11 +229,11 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
         const codeDirectory = staging ? undefined : sandboxComponentCodeDirectory(root, name, stagedCode);
         const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, codeDirectory });
         const env = projectedEnvironment(root, profile, { staging, hook });
-        const routes = !staging && !hook && profile.publicWeb?.enabled
+        const routes = role === 'service' && !staging && !hook && profile.publicWeb?.enabled
           ? parseSkillMd(codeDirectory)?.frontmatter?.http_routes : undefined;
         const { port } = selectPublicWebRoutes(name, Array.isArray(routes) ? routes : [], profile);
         const admitted = {
-          id, state: 'admitted', kind: 'component', target: 'component:' + name,
+          id, state: 'admitted', kind: 'component', target: 'component:' + name, role,
           bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
           childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
           socketDir, profileHash: staging ? stagingProfileHash(root, staging, undefined, stagingDomains) : hashComponentProfile(profile),

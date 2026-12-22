@@ -287,7 +287,8 @@ test('an interruption after sending and before acknowledging can replay the noti
 test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
   const f = fixture(t);
   Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
-  f.deps.spawnRun = (root, txn, id, script) => {
+  f.deps.spawnRun = (root, txn, id, script, role) => {
+    assert.equal(role, txn.phase === 'probing' ? 'service' : undefined);
     assert.equal(txn.runId, id);
     f.events.push(txn.phase);
     assert.throws(() => assertComponentAdmission(f.root, f.name), { code: 'UPGRADE_IN_PROGRESS' });

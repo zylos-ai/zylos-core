@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +13,12 @@ import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
 import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
 import { allows, deniedGrant } from '../sandbox/policy.js';
-import { classifySandboxExit, projectedEnvironment, spawnComponentSandbox, waitForSandboxChild } from '../sandbox/runner.js';
+import { classifySandboxExit, componentHookProcess, projectedEnvironment, spawnComponentSandbox, waitForSandboxChild } from '../sandbox/runner.js';
 import { UPGRADE_BLOCKED_EXIT } from '../sandbox/admission.js';
+import { componentSandboxCommand } from '../sandbox/component-command.js';
+import { startSandboxGateway } from '../sandbox/host-gateway.js';
+import { gatewayRequest } from '../sandbox/gateway-client.js';
+import { listen } from '../sandbox/gateway-http.js';
 import { findService } from '../sandbox/upgrade-transaction.js';
 
 function fixture(t) {
@@ -331,6 +336,22 @@ test('admitted records are atomic and an existing ID cannot be reused', async t 
   assert.throws(() => writeSandboxRun(root, { ...run, state: 'running' }));
 });
 
+test('run records accept legacy and recognized roles and reject malformed roles', async t => {
+  const root = fixture(t);
+  const run = runFixture(root);
+  const file = path.join(root, 'sandbox/run', run.id + '.json');
+  for (const record of [run, { ...run, role: 'service' }, { ...run, role: 'helper' }]) {
+    writeSandboxRun(root, record);
+    assert.deepEqual(await readSandboxRun(root, run.id), record);
+  }
+  for (const role of ['x', 1, null]) {
+    const record = { ...run, role };
+    assert.throws(() => writeSandboxRun(root, record), /Invalid sandbox run role/);
+    fs.writeFileSync(file, JSON.stringify(record));
+    await assert.rejects(readSandboxRun(root, run.id), /Invalid sandbox run role/);
+  }
+});
+
 test('only startup boundary changes affect profileHash', t => {
   const root = fixture(t);
   const { profile } = previewComponentProfile(root, 'sample', root);
@@ -430,9 +451,22 @@ test('the detached runner serializes only supported options', async t => {
   await exited;
 });
 
-test('a running PM2 service exits through both runners and releases its record', { skip: process.platform !== 'linux' }, async t => {
+test('the detached runner serializes an explicit role', async t => {
   const root = fixture(t);
-  const component = path.join(root, 'registered/sample');
+  const child = spawnComponentSandbox({ root, name: 'sample', role: 'helper', command: 'unused' }, { stdio: 'ignore' });
+  const exited = waitForSandboxChild(child);
+  assert.equal(JSON.parse(child.spawnargs[2]).role, 'helper');
+  await exited;
+});
+
+test('component commands keep the host fallback when no sandbox is selected', t => {
+  const root = fixture(t);
+  assert.equal(componentSandboxCommand(root, 'sample', root, 'send.js'), null);
+});
+
+test('runner roles control public ingress and preserve PM2 compatibility', { skip: process.platform !== 'linux' }, async t => {
+  const root = fixture(t);
+  const component = path.join(root, '.claude/skills/sample');
   const profiles = path.join(root, 'sandbox/profiles/components');
   fs.mkdirSync(component, { recursive: true });
   fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
@@ -440,21 +474,31 @@ test('a running PM2 service exits through both runners and releases its record',
   fs.mkdirSync(path.join(root, '.zylos'));
   fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ sample: { skillDir: component } }));
   fs.writeFileSync(path.join(component, 'SKILL.md'),
-    '---\nname: sample\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
+    '---\nname: sample\nlifecycle:\n  service:\n    entry: service.js\nhttp_routes:\n  - path: /sample/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
   const { profile } = previewComponentProfile(root, 'sample', component);
   const publicWeb = { enabled: true, routes: ['/sample'] };
   fs.writeFileSync(path.join(profiles, 'sample.json'), JSON.stringify({ ...profile, enabled: true, publicWeb }), { mode: 0o600 });
 
+  fs.mkdirSync(path.join(root, '.zylos/staging/sample-test'), { recursive: true, mode: 0o700 });
+  const application = loadSamplePm2Service(root);
+  const [nodeFlag, runner, pm2Json] = application.args;
+  const pm2Options = JSON.parse(pm2Json);
+  const legacyOptions = { ...pm2Options };
+  delete legacyOptions.role;
   const fakeBwrap = path.join(root, 'bwrap.mjs');
   fs.writeFileSync(fakeBwrap, `
     import fs from 'node:fs';
     import assert from 'node:assert/strict';
+    const socketDir = process.argv[process.argv.indexOf('/zylos/sock') - 1];
     const mountedAt = process.argv.indexOf('/zylos/component');
-    assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
+    if (mountedAt !== -1) assert.equal(process.argv[mountedAt - 1], ${JSON.stringify(component)});
     const ingress = process.argv.indexOf('ZYLOS_INGRESS_PORT');
-    assert.notEqual(ingress, -1);
-    assert.equal(process.argv[ingress + 1], '18081');
-    assert.equal(fs.fstatSync(8).isSocket(), true);
+    const hasIngressFd = ingress !== -1 && fs.fstatSync(8).isSocket();
+    fs.writeFileSync(socketDir + '.child.json', JSON.stringify({
+      port: ingress === -1 ? null : process.argv[ingress + 1],
+      socket: fs.existsSync(socketDir + '/ingress.sock'),
+      hasIngressFd,
+    }));
     const end = process.argv.indexOf('--');
     assert.deepEqual(process.argv.slice(end - 8, end), [
       '--ro-bind-data', '5', '/zylos/environment.json', '--ro-bind-data', '7', '/zylos/.env',
@@ -479,7 +523,7 @@ test('a running PM2 service exits through both runners and releases its record',
       import net from 'node:net';
       import path from 'node:path';
       import { once } from 'node:events';
-      import { prepareSandboxSocketDir, socketNames } from ${JSON.stringify(new URL('../sandbox/run-record.js', import.meta.url).href)};
+      import { prepareSandboxSocketDir, readSandboxRun, socketNames } from ${JSON.stringify(new URL('../sandbox/run-record.js', import.meta.url).href)};
       const servers = [];
       export async function sandboxGatewayRequest(root, action, id) {
         if (action === 'unregister') {
@@ -487,6 +531,7 @@ test('a running PM2 service exits through both runners and releases its record',
           return;
         }
         const dir = prepareSandboxSocketDir(root, id);
+        fs.writeFileSync(dir + '.admitted.json', JSON.stringify(await readSandboxRun(root, id)));
         for (const name of socketNames) {
           const socket = path.join(dir, name);
           const server = net.createServer().listen(socket);
@@ -523,20 +568,107 @@ test('a running PM2 service exits through both runners and releases its record',
     };
     syncBuiltinESMExports();
   `);
-  const runner = new URL('../sandbox/runner.js', import.meta.url);
-  const id = 'pm2-sample';
-  const result = spawnSync(process.execPath, [runner.pathname,
-    JSON.stringify({ root, id, name: 'sample', command: 'unused' }),
-  ], {
-    encoding: 'utf8', timeout: 5000,
-    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') },
+  const commandOptions = (script, options) =>
+    JSON.parse(componentSandboxCommand(root, 'sample', component, script, [], options).args[1]);
+  const hook = componentHookProcess(root, { component: 'sample', directory: component, entry: 'hook.js' });
+  const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') };
+  const launch = (id, options, leadingArgs = []) => spawnSync(process.execPath,
+    [...leadingArgs, runner, JSON.stringify({ ...options, id })], { encoding: 'utf8', timeout: 5000, env });
+  const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
+
+  function launchAndReadAdmission(id, options, leadingArgs) {
+    const result = launch(id, options, leadingArgs);
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stderr, 'Component sample exited with status 2\n');
+    const dir = path.join(root, 'sandbox/sockets', id);
+    return readJson(dir + '.admitted.json');
+  }
+
+  async function checkRun(record, role) {
+    assert.equal(record.role, role);
+    assert.deepEqual(readJson(record.socketDir + '.child.json'), {
+      port: role === 'service' ? '18081' : null,
+      socket: role === 'service',
+      hasIngressFd: role === 'service',
+    });
+    if (role === 'service') assert.deepEqual(record.publicWebRoutes, ['/sample']);
+    else assert.equal(Object.hasOwn(record, 'publicWebRoutes'), false);
+    await assert.rejects(readSandboxRun(root, record.id), { code: 'ENOENT' });
+  }
+
+  let serviceRecord, helperRecord;
+  await t.test('generated PM2 service binds and records public ingress', async () => {
+    assert.equal(pm2Options.role, 'service');
+    serviceRecord = launchAndReadAdmission('pm2-sample', pm2Options, [nodeFlag]);
+    await checkRun(serviceRecord, 'service');
   });
-  assert.ifError(result.error);
-  assert.equal(result.status, 2, result.stderr);
-  assert.equal(result.stderr, 'Component sample exited with status 2\n');
-  await assert.rejects(readSandboxRun(root, id), { code: 'ENOENT' });
+  await t.test('legacy PM2 service without a role binds public ingress', async () => {
+    await checkRun(launchAndReadAdmission('legacy-sample', legacyOptions), 'service');
+  });
+  await t.test('default component command has no routes, ingress socket or ingress environment', async () => {
+    helperRecord = launchAndReadAdmission('helper-sample', commandOptions('send.js'));
+    await checkRun(helperRecord, 'helper');
+  });
+  await t.test('hook and staging runs infer helper', async () => {
+    assert.equal(hook.sandboxed, true);
+    await checkRun(launchAndReadAdmission('hook-sample', JSON.parse(hook.args[1])), 'helper');
+    await checkRun(launchAndReadAdmission('stage-sample', { ...legacyOptions, staging: 'sample-test' }), 'helper');
+  });
+  await t.test('upgrade probe command binds ingress and lifecycle commands are helpers', async () => {
+    await checkRun(launchAndReadAdmission('probe-sample', commandOptions('service.js', { role: 'service' })), 'service');
+    await checkRun(launchAndReadAdmission('pre-sample', commandOptions('before.js')), 'helper');
+    await checkRun(launchAndReadAdmission('post-sample', commandOptions('after.js')), 'helper');
+  });
+  await t.test('runner rejects invalid role before it creates a record', () => {
+    const result = launch('invalid-sample', { ...legacyOptions, role: 'admin' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Invalid sandbox run role/);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'sandbox/run')), []);
+    assert.equal(fs.existsSync(path.join(root, 'sandbox/sockets/invalid-sample')), false);
+  });
+  await t.test('public gateway keeps serving from the service after registering a helper', async t => {
+    assert.ok(serviceRecord && helperRecord, 'Both runner admissions must be captured');
+    const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+    t.after(() => gateway.close());
+    for (const record of [serviceRecord, helperRecord]) {
+      prepareSandboxSocketDir(root, record.id);
+      writeSandboxRun(root, record);
+      assert.equal((await gatewayRequest(root, 'POST', '/admin/register', { id: record.id })).status, 200);
+      writeSandboxRun(root, {
+        ...record, state: 'running', childPid: 2, childPidStartTime: '1', innerPid: 3, innerPidStartTime: '1',
+      });
+    }
+    const upstream = http.createServer((_req, res) => res.end('sample service'));
+    await listen(upstream, path.join(serviceRecord.socketDir, 'ingress.sock'));
+    t.after(() => upstream.close());
+    const response = await new Promise((resolve, reject) => {
+      http.get({
+        socketPath: path.join(root, 'sandbox/web/sample.sock'), path: '/',
+        headers: { 'x-zylos-public-route': '/sample' }, agent: false,
+      }, async res => {
+        try {
+          res.setEncoding('utf8');
+          let body = '';
+          for await (const chunk of res) body += chunk;
+          resolve({ status: res.statusCode, body });
+        } catch (error) { reject(error); }
+      }).on('error', reject);
+    });
+    assert.deepEqual(response, { status: 200, body: 'sample service' });
+  });
 });
+
+function loadSamplePm2Service(root) {
+  const result = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `
+    const config = require('./templates/pm2/ecosystem.config.cjs');
+    console.log(JSON.stringify(config.apps.find(app => app.name === 'zylos-sample')));
+  `], { cwd: new URL('../../../', import.meta.url), env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
 
 test('PM2 builds a Core runner service for an assigned component without evaluating its ecosystem', async t => {
   const root = fixture(t);
@@ -549,14 +681,7 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nlifecycle:\n  service:\n    entry: service.js\n---\n');
   fs.writeFileSync(path.join(component, 'ecosystem.config.cjs'),
     "module.exports = { apps: [{ name: 'zylos-sample', script: 'legacy.js' }] };");
-  const load = () => {
-    const result = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `
-      const config = require('./templates/pm2/ecosystem.config.cjs');
-      console.log(JSON.stringify(config.apps.find(app => app.name === 'zylos-sample')));
-    `], { cwd: new URL('../../../', import.meta.url), env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
+  const load = () => loadSamplePm2Service(root);
   const host = load();
   assert.equal(host.script, 'legacy.js');
   assert.equal(host.env.ZYLOS_COMPONENT, 'sample');
@@ -569,7 +694,7 @@ test('PM2 builds a Core runner service for an assigned component without evaluat
   assert.match(assigned.args[1], /sandbox\/runner\.js$/);
   assert.equal(Object.hasOwn(assigned.env, 'ZYLOS_COMPONENT'), false);
   assert.deepEqual(JSON.parse(assigned.args[2]), {
-    root, name: 'sample', command: '/zylos/runtime/bin/node', args: ['--disable-sigusr1', '/zylos/component/service.js'],
+    root, name: 'sample', role: 'service', command: '/zylos/runtime/bin/node', args: ['--disable-sigusr1', '/zylos/component/service.js'],
   });
   fs.writeFileSync(file, '{"enabled":false}');
   assert.match(load().args[1], /sandbox\/runner\.js$/);
