@@ -16,7 +16,9 @@ const readScene = () => JSON.parse(fs.readFileSync(file('scene.json'), 'utf8'));
 const record = (event, fields = {}) => fs.appendFileSync(file('events.jsonl'), JSON.stringify({ phase, event, ...fields }) + '\n');
 function barrier(name) {
   if (phase !== 'crash' || name !== boundary) return;
-  fs.writeFileSync(file('barrier.json'), JSON.stringify({ name, pid: process.pid }));
+  // Write then rename: the parent reads barrier.json as soon as it exists.
+  fs.writeFileSync(file('barrier.json.tmp'), JSON.stringify({ name, pid: process.pid }));
+  fs.renameSync(file('barrier.json.tmp'), file('barrier.json'));
   // A synchronous test barrier freezes the exact observed production boundary.
   // Parent SIGKILLs this process; no graceful cleanup or finally block runs.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);

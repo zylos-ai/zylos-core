@@ -154,14 +154,22 @@ export function applyDashboardRegistration({ zylosDir, transactionDir }) {
   } catch (error) { return { state: 'failed', error: { code: 'registration_failed', message: error.message } }; }
 }
 
-export function applyDashboardRoute({ zylosDir }) {
+export function applyDashboardRoute({ zylosDir, reload = true }) {
   try {
     const { port } = settings(zylosDir);
     // A fresh process binds the existing Caddy helper to the requested instance.
     const moduleUrl = pathToFileURL(path.join(packageRoot, 'cli/lib/caddy.js')).href;
-    const script = `const {applyCaddyRoutes}=await import(process.argv[1]); process.stdout.write(JSON.stringify(applyCaddyRoutes('dashboard',JSON.parse(process.argv[2]))));`;
+    const script = `
+      const [moduleUrl, routes, reload] = process.argv.slice(1);
+      const { applyCaddyRoutes, validateAndDeploy } = await import(moduleUrl);
+      const deps = reload === 'false' ? {
+        validateAndDeploy: (next, previous) => validateAndDeploy(next, previous, { reload: () => {} }),
+      } : {};
+      process.stdout.write(JSON.stringify(applyCaddyRoutes('dashboard', JSON.parse(routes), deps)));
+    `;
     const routes = [{ path: '/dashboard/*', type: 'reverse_proxy', target: `127.0.0.1:${port}`, strip_prefix: '/dashboard' }];
-    const result = JSON.parse(run(process.execPath, ['--input-type=module','-e',script,moduleUrl,JSON.stringify(routes)], zylosDir));
+    const result = JSON.parse(run(process.execPath,
+      ['--input-type=module', '-e', script, moduleUrl, JSON.stringify(routes), String(reload)], zylosDir));
     if (!result.success && result.error === 'caddy_not_available') return { state: 'skipped' };
     return result.success ? { state: 'done' } : { state: 'failed', error: { code: 'route_failed', message: result.error || result.action } };
   } catch (error) { return { state: 'failed', error: { code: 'route_failed', message: error.message } }; }

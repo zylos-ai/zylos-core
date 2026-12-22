@@ -25,6 +25,8 @@ export function createConversationDeletion({ request, confirm, t = key => key,
     try {
       let operationId = previous?.operationId;
       let cutoffId = previous?.cutoffId;
+      // Chosen once in the confirmation; every request of this operation repeats it.
+      let interrupt = previous?.operationId ? previous.interrupt === true : false;
       if (!operationId) {
         const preview = await request(`${path}/${item.id?.startsWith('d:') ? 'deletion' : 'deletion-preview'}`);
         if (!valid()) return;
@@ -36,18 +38,22 @@ export function createConversationDeletion({ request, confirm, t = key => key,
           t('chat.delete.confirm', { messages: preview.messages ?? 0, attachments: preview.attachments ?? 0,
             messagesLabel: countLabel(t, 'chat.delete.messages', preview.messages ?? 0),
             attachmentsLabel: countLabel(t, 'chat.delete.attachments', preview.attachments ?? 0) });
-        if (!(await confirm(message, { ok: t('chat.delete.button'), danger: true })) || !valid()) {
+        const answer = await confirm(message, { ok: t('chat.delete.button'), danger: true,
+          ...(draft ? {} : { checkbox: { label: t('chat.delete.interrupt') } }) });
+        if (!answer || !valid()) {
           update({ busy: false }); return;
         }
+        interrupt = !draft && answer?.checked === true;
         operationId = preview.operationId;
         ({ cutoffId } = preview);
       }
       if (typeof operationId !== 'string' || !operationId) throw { code: 'invalid_deletion_preview' };
-      update({ operationId, cutoffId, busy: true, state: 'deleting' });
-      const result = await request(path, { method: 'DELETE', body: { confirmed: true, operationId, cutoffId } });
+      update({ operationId, cutoffId, interrupt, busy: true, state: 'deleting' });
+      const result = await request(path, { method: 'DELETE',
+        body: { confirmed: true, operationId, cutoffId, ...(interrupt ? { interrupt: true } : {}) } });
       if (!valid()) return;
       if (result.pending === true) {
-        update({ busy: false, state: 'pending', operationId: result.operationId ?? operationId, cutoffId });
+        update({ busy: false, state: 'pending', operationId: result.operationId ?? operationId, cutoffId, interrupt });
       } else if (result.ok === false) throw { payload: result };
       else {
         operations.delete(id);
@@ -71,6 +77,7 @@ export function createConversationDeletion({ request, confirm, t = key => key,
       }
       update({ busy: false, state: payload?.pending ? 'pending' : 'error',
         cutoffId: operations.get(id)?.cutoffId ?? previous?.cutoffId,
+        interrupt: operations.get(id)?.interrupt ?? previous?.interrupt,
         operationId: payload?.operationId ?? operations.get(id)?.operationId ?? previous?.operationId });
     } finally {
       const record = operations.get(id);
