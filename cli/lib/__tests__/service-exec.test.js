@@ -75,13 +75,17 @@ test('service execution selects only its verified permanent service and streams 
   assert.equal(io.output().toString(), 'input');
 });
 
-test('service execution checks identity and waits only for a running service', async t => {
+test('service execution checks identity and waits only for a running service', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
-  add('stale');
-  const options = command(root, 'fixture', []);
+  await listener(t, add('stale'), root);
+  const marker = path.join(root, 'ran');
+  const options = command(root, '/bin/sh', ['-c', ': > ran']);
   const legacy = () => assert.fail('unverified service reached legacy execution');
   for (const status of ['exited', 'unverifiable']) {
-    assert.equal(await runServiceExec(options, { verify: async () => ({ status }), stopped: async () => true, legacy }), EXEC_UNAVAILABLE);
+    assert.equal(await runServiceExec(options, {
+      ...streams(), verify: async () => ({ status }), stopped: async () => true, legacy,
+    }), EXEC_UNAVAILABLE);
+    assert.equal(fs.existsSync(marker), false);
   }
   let elapsed = 0;
   const wait = async ms => { elapsed += ms; };
@@ -95,7 +99,7 @@ test('service execution checks identity and waits only for a running service', a
     verify: async record => ({ status: record.id === 'fresh' ? 'live' : 'exited' }),
     stopped: async () => false, now: () => elapsed,
     wait: async ms => { await wait(ms); if (elapsed === 600) add('fresh', { startedAt: '2026-01-02' }); },
-    legacy: options => { assert.equal(options.command, 'fixture'); return 3; },
+    legacy: received => { assert.equal(received.command, options.command); return 3; },
   }), 3);
   assert.equal(elapsed, 600);
 });
@@ -110,24 +114,31 @@ async function request(t, socketPath, body) {
 
 test('execution listener rejects extra fields and unavailable or symlinked shares', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
-  const socket = add('service');
-  const link = path.join(root, 'linked');
-  fs.symlinkSync(root, link);
-  await listener(t, socket, link);
-  for (const fields of [{ env: {} }, { path: root }, { workdir: root }, { workdir: 'share' }]) {
-    const client = await request(t, socket, { argv: ['fixture'], ...fields });
+  const share = path.join(root, 'share');
+  fs.mkdirSync(share);
+  const socket = add('with-share');
+  await listener(t, socket, share);
+  const argv = ['/bin/sh', '-c', ': > ran; : > "$1"', 'fixture', path.join(root, 'ran')];
+
+  async function assertRejected(socketPath, fields) {
+    const client = await request(t, socketPath, { argv, workdir: 'share', ...fields });
     try {
       const { value } = await readFrames(client).next();
       assert.equal(value.type, frame.rejected);
+      assert.equal(fs.existsSync(path.join(root, 'ran')), false);
+      assert.equal(fs.existsSync(path.join(share, 'ran')), false);
     } finally { client.destroy(); }
   }
+
+  for (const fields of [{ env: {} }, { path: root }, { workdir: root }]) await assertRejected(socket, fields);
+  const link = path.join(root, 'linked');
+  fs.symlinkSync(share, link);
+  const linked = add('with-link');
+  await listener(t, linked, link);
+  await assertRejected(linked, {});
   const disabled = add('without-share');
   await listener(t, disabled);
-  const client = await request(t, disabled, { argv: ['/bin/true'], workdir: 'share' });
-  try {
-    const { value } = await readFrames(client).next();
-    assert.equal(value.type, frame.rejected);
-  } finally { client.destroy(); }
+  await assertRejected(disabled, {});
 });
 
 test('service bridge treats transport loss after a submitted request as uncertain', { timeout: 5000 }, async t => {
@@ -172,6 +183,46 @@ test('stopping service drains active commands and rejects new requests', { timeo
 test('service command keeps the existing Host fallback', t => {
   const { root } = fixture(t);
   assert.equal(componentServiceCommand(root, 'sample', root, 'send.js'), null);
+});
+
+test('a draining service is replaced on restart and refused immediately on stop', { timeout: 5000 }, async t => {
+  const { root, add } = fixture(t);
+  const oldShare = path.join(root, 'old-share');
+  const newShare = path.join(root, 'new-share');
+  for (const share of [oldShare, newShare]) fs.mkdirSync(share);
+  const socket = add('old');
+  const server = await listener(t, socket, oldShare);
+  const active = await request(t, socket, { argv: ['/bin/cat'], workdir: 'share' });
+  const messages = readFrames(active);
+  assert.equal((await messages.next()).value.type, frame.started);
+  const draining = server.stop();
+  const options = command(root, '/bin/sh', ['-c', ': > ran; pwd']);
+  let elapsed = 0;
+  const now = () => elapsed;
+  const wait = async ms => { elapsed += ms; };
+  const errors = t.mock.method(console, 'error', () => {});
+  assert.equal(await runServiceExec(options, {
+    ...streams(), verify: live, stopped: async () => true, now, wait,
+  }), EXEC_UNAVAILABLE);
+  assert.equal(elapsed, 0);
+  assert.match(errors.mock.calls.at(-1)?.arguments[0] ?? '', /service is not running/i);
+  errors.mock.restore();
+
+  const io = streams();
+  assert.equal(await runServiceExec(options, {
+    ...io, verify: live, stopped: async () => false, now,
+    wait: async ms => {
+      await wait(ms);
+      if (elapsed === 200) await listener(t, add('new', { startedAt: '2026-01-02' }), newShare);
+    },
+  }), 0);
+  assert.equal(elapsed, 200);
+  assert.equal(io.output().toString(), newShare + '\n');
+  assert.equal(fs.existsSync(path.join(newShare, 'ran')), true);
+  assert.equal(fs.existsSync(path.join(oldShare, 'ran')), false);
+  await writeFrame(active, frame.eof);
+  assert.equal((await messages.next()).value.type, frame.exit);
+  await draining;
 });
 
 function trackBackground(t, root) {
