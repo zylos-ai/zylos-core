@@ -11,6 +11,7 @@ export function validSupervisorRequest(request) {
   switch (request.type) {
     case 'delete_group': return validGroup(request.sessionGroup) && nonempty(request.actor) && request.actor.length <= 512
       && Number.isSafeInteger(request.cutoffId) && request.cutoffId >= 0
+      && (!Object.hasOwn(request, 'interrupt') || typeof request.interrupt === 'boolean')
       && (!Object.hasOwn(request, 'operationId') || validRequestId(request.operationId))
       && (!Object.hasOwn(request, 'preview') || object(request.preview) &&
         Object.keys(request.preview).every(key => ['messages','attachments','files'].includes(key)) &&
@@ -35,8 +36,8 @@ export function validSupervisorRequest(request) {
 /** One queue is shared with lifecycle mutations; external waits must stay outside it. */
 export class SupervisorAdmission {
   constructor({ store = new RestartRequestStore(), db, readMode, listRuns, readRun,
-    requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, diagnostic = () => {}, now = Date.now } = {}) {
-    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, diagnostic, now });
+    requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts = new Map(), diagnostic = () => {}, now = Date.now } = {}) {
+    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts, diagnostic, now });
     this.open = false; this.tail = Promise.resolve();
   }
   serialize(operation) {
@@ -127,6 +128,9 @@ export class SupervisorAdmission {
       return [row];
     });
     if (remaining.length !== rows.length || remaining.some((row, index) => row !== rows[index])) this.store.write(remaining);
+    if (request.interrupt === true) {
+      this.deletionInterrupts.set(deletion.operationId, { sessionGroup: deletion.sessionGroup, runId: deletion.runId ?? deletion.operationId });
+    }
     return { ok: true, result: active ? 'already_accepted' : 'accepted', operationId: deletion.operationId, runId: deletion.runId };
   }
   async manual(request, rows) {

@@ -86,6 +86,16 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
         requestId, group, seconds(), JSON.stringify(result));
       return result;
     }),
+    cancelDeletionQueued: (group, { operationId }) => write(c => {
+      const deletion = get(c, 'SELECT status,cutoff_id FROM group_deletion_audit WHERE operation_id=? AND session_group=?', operationId, group);
+      if (deletion?.status === 'done') return;
+      const fence = get(c, "SELECT 1 FROM drain_fences WHERE session_group=? AND reason='delete' AND operation_id=?", group, operationId);
+      if (deletion?.status !== 'started' || !fence) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Deletion ownership does not match');
+      const cancelled = all(c, `UPDATE conversations SET status='cancelled'
+        WHERE session_group=? AND direction='in' AND status='pending' AND id<=?
+        RETURNING id`, group, deletion.cutoff_id);
+      for (const row of cancelled) enqueueReceipt(c, row.id, 'queue_cancelled');
+    }),
     getQueueCancellationReplay: (group, requestId) => snapshot(c => {
       knownGroup(c, group);
       return replay(c, group, requestId);
