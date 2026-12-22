@@ -19,7 +19,7 @@ import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
 import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
-import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
+import { execBindName, execSocketName, ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
 
 const runner = fileURLToPath(import.meta.url);
 
@@ -53,15 +53,19 @@ function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export async function bindIngressSocket(directory) {
-  const temporary = path.join(directory, ingressBindName);
+export function bindIngressSocket(directory) {
+  return bindRunSocket(directory, ingressBindName, ingressSocketName);
+}
+
+async function bindRunSocket(directory, bindName, socketName) {
+  const temporary = path.join(directory, bindName);
   const listener = createServer(socket => socket.destroy());
   listener.listen(temporary);
   try {
     await once(listener, 'listening');
     fs.chmodSync(temporary, 0o600);
     // libuv unlinks the original bind path when the parent closes its handle.
-    fs.renameSync(temporary, path.join(directory, ingressSocketName));
+    fs.renameSync(temporary, path.join(directory, socketName));
     return { fd: listener._handle.fd, close: () => listener.close() };
   } catch (error) {
     listener.close();
@@ -181,11 +185,16 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
   let admissionAttempted = false;
   let completed = false;
   let startupCancelled = false;
-  let parentWatch;
+  let parentWatch, stopTimer, stopPipe;
   const stop = new AbortController();
   const stopRunner = () => {
+    if (stop.signal.aborted) return;
     stop.abort(new Error('Sandbox runner stopped'));
-    child?.kill('SIGKILL');
+    if (stopPipe) {
+      stopPipe.end('S');
+      stopTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+      stopTimer.unref();
+    } else child?.kill('SIGKILL');
   };
   const stopped = once(stop.signal, 'abort').then(() => { throw stop.signal.reason; });
   stopped.catch(() => {});
@@ -259,9 +268,12 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     }
 
     const ready = await readyPipe(socketDir);
-    let ingress;
+    let ingress, listener;
     try {
       if (port) ingress = await bindIngressSocket(socketDir);
+      if (role === 'service' && opId === undefined && !staging && !hook) {
+        listener = await bindRunSocket(socketDir, execBindName, execSocketName);
+      }
       stop.signal.throwIfAborted();
       child = spawn(support.executable, [
         ...namespaceArgs, ...mounts, '--info-fd', '3',
@@ -271,13 +283,15 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
         '--remount-ro', '/',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe',
-        ...(ingress ? [ingress.fd] : [])] });
+        ...(listener ? [ingress?.fd ?? 'ignore', listener.fd, 'pipe'] : ingress ? [ingress.fd] : [])] });
       closed = waitForSandboxChild(child);
+      child.stdio[10]?.on('error', () => {});
     } catch (error) {
       ready.stream.destroy();
       throw error;
     } finally {
       ingress?.close();
+      listener?.close();
       fs.closeSync(ready.writer);
     }
     const timeout = AbortSignal.timeout(startupTimeout);
@@ -315,6 +329,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
       record.state = 'running';
       writeSandboxRun(root, record);
       await feed(child.stdio[6], 'A');
+      stopPipe = child.stdio[10];
     } finally {
       ready.stream.destroy();
     }
@@ -347,6 +362,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
       catch (error) { console.error('Could not release sandbox gateway admission:', error.message); }
     }
     clearInterval(parentWatch);
+    clearTimeout(stopTimer);
     process.off('SIGTERM', stopRunner);
     process.off('SIGINT', stopRunner);
   }

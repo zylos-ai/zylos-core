@@ -1471,6 +1471,15 @@ test('recovery retains uncertain records and active upgrades and removes verifie
     running('dead'), running('bound'), { ...running('upgrade'), target: 'component:protected' },
   ];
   for (const row of records) writeSandboxRun(root, row, { create: true });
+  for (const file of ['exec.sock', '.ex.sock']) {
+    const socket = createServer();
+    const socketPath = path.join(root, 'sandbox/sockets/dead', file);
+    await listen(socket, socketPath + '-temporary');
+    // Closing a Unix listener unlinks its original pathname.
+    const { rename } = await import('node:fs/promises');
+    await rename(socketPath + '-temporary', socketPath);
+    await new Promise(resolve => socket.close(resolve));
+  }
   const recovered = [];
   await recoverSandboxRuns({
     root,

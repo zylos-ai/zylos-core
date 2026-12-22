@@ -37,6 +37,9 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--setenv', 'PATH', '/zylos/runtime/bin:/usr/bin:/bin',
     '--setenv', 'ZYLOS_DIR', '/zylos',
   ];
+  for (const file of ['exec-entry.mjs', 'exec-protocol.mjs']) {
+    args.push('--ro-bind', fileURLToPath(new URL(file, import.meta.url)), '/zylos/' + file);
+  }
   if (staging) {
     const target = componentStagingPath(root, profile.name, staging);
     const candidate = localDirectory(root, path.relative(root, target));
