@@ -2449,7 +2449,8 @@ export function mountConversationPage({
       row.remove.setAttribute('title', t(deletionLabel));
       text(row.short, t(deletionLabel === 'chat.delete.retry' ? 'chat.delete.retry' : 'chat.delete.short'));
       row.notice.hidden = !shownState;
-      text(row.notice, shownState ? t(deletionState.errorKey ?? 'chat.delete.' + shownState) : '');
+      text(row.notice, shownState ? t(deletionState.errorKey ?? (shownState === 'deleting' && deletionState.interrupt === true
+        ? 'chat.delete.interrupting' : 'chat.delete.' + shownState)) : '');
       const itemChannel = channelOf(item);
       row.channel.hidden = s.tab === 'mine' || !itemChannel;
       text(row.channel, channelLabel(itemChannel));
