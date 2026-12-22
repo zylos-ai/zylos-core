@@ -40,6 +40,7 @@ mock.module(probe, { namedExports: {
   probeSandboxSupport: () => ({ ok: false, code: 'BWRAP_NOT_FOUND' }),
 } });
 
+const { componentShareDirectory } = await import('../sandbox/share.js');
 const { addComponent } = await import('../../commands/add.js');
 const { upgradeComponent, uninstallComponent } = await import('../../commands/component.js');
 const { desiredClaudeHooks, syncHooks } = await import('../runtime/claude/hooks.js');
@@ -165,7 +166,10 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   approveComponentHook(root, declaration, describeComponentHook(declaration).digest, 'all');
   const approvalsDir = path.join(root, 'sandbox', 'hook-approvals');
   assert.equal(fs.readdirSync(approvalsDir).length, 1);
-  await uninstallComponent([name, '--json', '--yes'], { syncRuntimeHooks });
+  const sharedFile = path.join(componentShareDirectory(root, name), 'retain.txt');
+  fs.writeFileSync(sharedFile, 'keep');
+  await uninstallComponent([name, '--json', '--yes', '--purge'], { syncRuntimeHooks });
+  assert.equal(fs.readFileSync(sharedFile, 'utf8'), 'keep');
   const removed = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(removed.success, true);
   assert.equal(removed.sessionShardsSync.success, true);

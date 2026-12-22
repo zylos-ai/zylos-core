@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { componentShareDirectory } from '../sandbox/share.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
@@ -22,7 +23,9 @@ import { listen } from '../sandbox/gateway-http.js';
 import { findService } from '../sandbox/upgrade-transaction.js';
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
+  // Sandbox instance roots cannot live under the sandbox's /dev mount.
+  const temp = fs.realpathSync(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temp.startsWith('/dev/') ? '/tmp' : temp, 'sandbox-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -273,6 +276,80 @@ test('only temporary component homes get a notice for services and hooks', t => 
     const target = persistent.lastIndexOf(home);
     assert.deepEqual(persistent.slice(target - 2, target), ['--bind', path.join(root, 'components/sample/sandbox-home')]);
     assert.ok(!persistent.includes(notice));
+  }
+});
+
+test('services and hooks mount the private component share after temporary filesystems', t => {
+  const root = fs.realpathSync(fixture(t));
+  for (const dir of ['.claude/skills/sample', 'components/sample', '.zylos/staging/sample-test']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const socket = path.join(root, 'sock');
+  const share = path.join(root, 'workspace/share/sample');
+  const staged = componentMountArgs(root, { name: 'sample' }, socket, { staging: 'sample-test' });
+  assert.ok(!staged.includes(share));
+  assert.equal(fs.existsSync(share), false);
+
+  profile.mount.extraReadOnly = [];
+  const extra = fs.realpathSync('/etc/hosts');
+  profile.mount.extraReadOnly = [extra];
+  for (const hook of [false, true]) {
+    const args = componentMountArgs(root, profile, socket, { hook });
+    const bind = args.indexOf(share) - 1;
+    assert.deepEqual(args.slice(bind, bind + 3), ['--bind', share, share]);
+    assert.equal(args.filter(arg => arg === share).length, 2);
+    assert.ok(bind > args.indexOf('/tmp'));
+    assert.ok(bind > args.lastIndexOf('/home/component'));
+    assert.ok(bind + 2 < args.indexOf(extra));
+  }
+  for (const dir of [path.dirname(share), share]) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  fs.chmodSync(share, 0o750);
+  assert.equal(componentShareDirectory(root, 'sample'), share);
+  assert.equal(fs.statSync(share).mode & 0o777, 0o750);
+});
+
+test('component shares reject invalid names, symlinks and non-directories', t => {
+  const root = fs.realpathSync(fixture(t));
+  const workspace = path.join(root, 'workspace');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(workspace);
+  fs.mkdirSync(outside);
+  const parent = path.join(workspace, 'share');
+  const target = path.join(parent, 'sample');
+  assert.throws(() => componentShareDirectory(root, '../outside'), { code: 'INVALID_SANDBOX_PROFILE' });
+  fs.symlinkSync(outside, parent);
+  assert.throws(() => componentShareDirectory(root, 'sample'), error => error.message.includes(parent));
+  assert.deepEqual(fs.readdirSync(outside), []);
+  fs.unlinkSync(parent);
+  fs.mkdirSync(parent);
+  fs.symlinkSync(outside, target);
+  assert.throws(() => componentShareDirectory(root, 'sample'), error => error.message.includes(target));
+  assert.deepEqual(fs.readdirSync(outside), []);
+  fs.unlinkSync(target);
+  fs.writeFileSync(target, '');
+  assert.throws(() => componentShareDirectory(root, 'sample'), error => error.message.includes(target));
+
+  const linkedRoot = fs.realpathSync(fixture(t));
+  fs.symlinkSync(outside, path.join(linkedRoot, 'workspace'));
+  const linkedShare = path.join(outside, 'share/sample');
+  assert.equal(componentShareDirectory(linkedRoot, 'sample'), linkedShare);
+  assert.ok(fs.lstatSync(linkedShare).isDirectory());
+});
+
+test('extra mounts cannot equal, contain or descend from a component share', t => {
+  const root = fs.realpathSync(fixture(t));
+  for (const dir of ['.claude/skills/sample', 'components/sample']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+  const share = componentShareDirectory(root, 'sample');
+  const child = path.join(share, 'child');
+  fs.mkdirSync(child);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    for (const mount of [share, path.dirname(share), child]) {
+      profile.mount[field] = [mount];
+      assert.throws(() => componentMountArgs(root, profile, path.join(root, 'sock')), /overlaps the component share directory/);
+    }
+    profile.mount[field] = [];
   }
 });
 

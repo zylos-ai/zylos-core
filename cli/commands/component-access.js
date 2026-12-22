@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ZYLOS_DIR } from '../lib/config.js';
+import { componentExec, componentExecUsage } from '../lib/component-exec.js';
 import { loadComponents } from '../lib/components.js';
 import { hostComponentGrants } from '../lib/sandbox/host-component.js';
 import { readComponentProfile, validateSandboxName } from '../lib/sandbox/profile.js';
@@ -8,7 +9,8 @@ import { updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import { canonicalGrants, dashboardApiAction, DASHBOARD_API_ACTIONS } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { lastUsed } from '../../skills/dashboard/src/lib/host-audit.js';
 
-const usage = `Usage: zylos component access <name> show
+const usage = `Usage: ${componentExecUsage}
+       zylos component access <name> show
        zylos component access <name> grant <permission>... [--own-channel] [--yes]
        zylos component access <name> grant --all --yes
        zylos component access <name> revoke <permission>... | --all
@@ -68,6 +70,10 @@ export async function componentAccess(root, name, verb, args, options) {
 }
 
 export async function componentCommand(args) {
+  if (args[0] === 'exec') {
+    process.exitCode = await componentExec(ZYLOS_DIR, args.slice(1));
+    return;
+  }
   if (!args.length || args.includes('--help') || args.includes('-h')) return console.log(usage);
   const [command, name, verb, ...rest] = args;
   if (command !== 'access' || !name || !verb) throw new Error(usage);
