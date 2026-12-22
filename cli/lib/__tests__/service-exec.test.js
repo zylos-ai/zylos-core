@@ -141,6 +141,40 @@ test('execution listener rejects extra fields and unavailable or symlinked share
   await assertRejected(disabled, {});
 });
 
+test('share execution requires the original linked directory and resumes after service restart', { timeout: 5000 }, async t => {
+  const { root, add } = fixture(t);
+  const share = path.join(root, 'share');
+  fs.mkdirSync(share);
+  const socket = add('original');
+  await listener(t, socket, share);
+  const options = command(root, '/bin/sh', ['-c', ': > ran']);
+  const fd = fs.openSync(share, 'r');
+  t.after(() => fs.closeSync(fd));
+  fs.rmdirSync(share);
+  fs.mkdirSync(share);
+  const marker = path.join(share, 'ran');
+
+  const diagnostics = t.mock.method(console, 'error', () => {});
+  assert.equal(await runServiceExec(options, { ...streams(), verify: live }), EXEC_UNAVAILABLE);
+  assert.match(diagnostics.mock.calls[0].arguments[0], /Restart the component service/);
+  assert.equal(fs.existsSync(marker), false);
+
+  const lstat = fs.lstatSync;
+  const stat = t.mock.method(fs, 'lstatSync', (file, args) =>
+    file === share ? fs.fstatSync(fd, args) : lstat(file, args));
+  try {
+    assert.equal(await runServiceExec(options, { ...streams(), verify: live }), EXEC_UNAVAILABLE);
+    assert.match(diagnostics.mock.calls[1].arguments[0], /Restart the component service/);
+    assert.equal(fs.existsSync(marker), false);
+  } finally {
+    stat.mock.restore();
+  }
+
+  await listener(t, add('restarted', { startedAt: '2026-01-02' }), share);
+  assert.equal(await runServiceExec(options, { ...streams(), verify: live }), 0);
+  assert.ok(fs.statSync(marker).isFile());
+});
+
 test('service bridge treats transport loss after a submitted request as uncertain', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
   const socket = add('service');

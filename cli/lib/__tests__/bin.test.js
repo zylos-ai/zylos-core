@@ -8,7 +8,7 @@ import os from 'node:os';
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-bin-test-'));
 process.env.ZYLOS_DIR = tmpRoot;
 
-const { linkBins, unlinkBins } = await import('../bin.js');
+const { linkBins, makeBinExecutable, unlinkBins } = await import('../bin.js');
 const { BIN_DIR } = await import('../config.js');
 
 describe('linkBins', () => {
@@ -31,6 +31,8 @@ describe('linkBins', () => {
   });
 
   it('creates symlink for valid bin entry', () => {
+    const target = path.join(skillDir, 'src', 'cli.js');
+    fs.chmodSync(target, 0o700);
     const result = linkBins(skillDir, { 'test-cmd': 'src/cli.js' });
 
     assert.ok(result);
@@ -39,7 +41,15 @@ describe('linkBins', () => {
 
     // Verify symlink exists and points to correct target
     const linkTarget = fs.readlinkSync(path.join(BIN_DIR, 'test-cmd'));
-    assert.equal(linkTarget, path.join(skillDir, 'src', 'cli.js'));
+    assert.equal(linkTarget, target);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+  });
+
+  it('preserves existing permissions when exec prepares an owner-executable bin', () => {
+    const target = path.join(skillDir, 'src', 'cli.js');
+    fs.chmodSync(target, 0o700);
+    makeBinExecutable(target);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o700);
   });
 
 });

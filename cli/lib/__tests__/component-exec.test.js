@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { frame, readFrames, writeFrame } from '../sandbox/exec-protocol.mjs';
+import { execSocketName, prepareSandboxSocketDir, readBootId, readProcStat, writeSandboxRun } from '../sandbox/run-record.js';
+import { UPGRADE_BLOCKED_EXIT, upgradeTransactionPath } from '../sandbox/admission.js';
 
 const cli = new URL('../../zylos.js', import.meta.url).pathname;
 
@@ -22,7 +26,12 @@ function fixture(t, { sandbox = false, bins = {} } = {}) {
     fs.writeFileSync(path.join(profiles, 'sample.json'),
       JSON.stringify({ ...defaultProfile('sample'), enabled: true }), { mode: 0o600 });
   }
-  return { share: path.join(root, 'workspace/share/sample'), env: { ...process.env, ZYLOS_DIR: root } };
+  return {
+    root,
+    share: path.join(root, 'workspace/share/sample'),
+    skillDir: path.join(root, '.claude/skills/sample'),
+    env: { ...process.env, ZYLOS_DIR: root },
+  };
 }
 
 function run(f, args, input) {
@@ -72,11 +81,11 @@ test('Host exec resolves the selected component bin and distinguishes spawn fail
   assert.match(denied.stderr, /^zylos-exec: /);
 });
 
-test('exec rejects missing components, malformed arguments and sandbox mode before launch', t => {
+test('exec rejects missing components and malformed arguments before launch', t => {
   const f = fixture(t, { sandbox: true });
   for (const args of [
     ['missing', '--', process.execPath], ['sample', process.execPath],
-    ['sample', '--'], ['sample', '--', process.execPath, '-e', 'console.log("ran")'],
+    ['sample', '--'],
   ]) {
     const result = run(f, args);
     assert.equal(result.status, 125, result.stderr);
@@ -84,6 +93,149 @@ test('exec rejects missing components, malformed arguments and sandbox mode befo
     assert.match(result.stderr, /^zylos-exec: /);
   }
   assert.equal(fs.existsSync(f.share), false);
+});
+
+function declareBin(f, target) {
+  fs.mkdirSync(f.skillDir, { recursive: true });
+  fs.writeFileSync(path.join(f.skillDir, 'SKILL.md'), '---\nbin:\n  demo-cli: ' + JSON.stringify(target) + '\n---\n');
+}
+
+async function executionSocket(t, f, respond) {
+  const runner = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  const runnerClosed = once(runner, 'close');
+  t.after(async () => {
+    runner.kill('SIGKILL');
+    await runnerClosed;
+  });
+  await once(runner, 'spawn');
+  const proc = readProcStat(runner.pid);
+  const observer = readProcStat(process.pid);
+  const id = 'test-service';
+  const socketDir = prepareSandboxSocketDir(f.root, id);
+  writeSandboxRun(f.root, {
+    id, kind: 'component', role: 'service', target: 'component:sample', state: 'running',
+    bootId: readBootId(),
+    pgid: runner.pid, runnerPid: runner.pid, runnerPidStartTime: proc.startTime,
+    childPid: process.pid, childPidStartTime: observer.startTime,
+    innerPid: process.pid, innerPidStartTime: observer.startTime,
+    socketDir, profileHash: 'a'.repeat(64), startedAt: new Date().toISOString(), lastError: null,
+  });
+  const socketPath = path.join(socketDir, execSocketName);
+  const connections = new Set();
+  const server = net.createServer(connection => {
+    connections.add(connection);
+    connection.on('error', () => connection.destroy());
+    connection.once('close', () => connections.delete(connection));
+    respond(connection).catch(error => connection.destroy(error));
+  });
+  t.after(() => {
+    server.close();
+    for (const connection of connections) connection.destroy();
+  });
+  server.listen(socketPath);
+  await once(server, 'listening');
+  fs.chmodSync(socketPath, 0o600);
+}
+
+async function runSandbox(t, f, ...args) {
+  const child = spawn(process.execPath, [cli, 'component', 'exec', 'sample', '--', ...args], {
+    env: f.env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, killSignal: 'SIGKILL',
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await closed;
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+  child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  const [code, signal] = await closed;
+  assert.equal(signal, null, stderr);
+  return { code, stdout, stderr };
+}
+
+test('Sandbox exec resolves the declared bin, adds owner execute permission and uses the share', { timeout: 8000 }, async t => {
+  const f = fixture(t, { sandbox: true });
+  const target = path.join(f.skillDir, 'bin/run.js');
+  declareBin(f, 'bin/run.js');
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, '#!/usr/bin/env node\n', { mode: 0o600 });
+  const requests = [];
+  await executionSocket(t, f, async socket => {
+    const { value } = await readFrames(socket).next();
+    requests.push(JSON.parse(value.data));
+    await writeFrame(socket, frame.started);
+    await writeFrame(socket, frame.stdout, Buffer.from('command output\n'));
+    await writeFrame(socket, frame.stderr, Buffer.from('command stderr\n'));
+    await writeFrame(socket, frame.exit, { code: 0, signal: null });
+  });
+
+  assert.equal(fs.existsSync(f.share), false);
+  const args = ['a b', '--literal'];
+  assert.deepEqual(await runSandbox(t, f, 'demo-cli', ...args), {
+    code: 0, stdout: 'command output\n', stderr: 'command stderr\n',
+  });
+  assert.deepEqual(requests, [{ argv: ['/zylos/component/bin/run.js', ...args], workdir: 'share' }]);
+  assert.equal(fs.statSync(target).mode & 0o777, 0o755);
+  assert.ok(fs.statSync(f.share).isDirectory());
+});
+
+test('Sandbox exec rejects invalid declared targets before changing permissions or sending a request', { timeout: 8000 }, async t => {
+  const f = fixture(t, { sandbox: true });
+  const outside = path.join(path.dirname(f.skillDir), 'outside.js');
+  declareBin(f, '../outside.js');
+  fs.writeFileSync(outside, '', { mode: 0o600 });
+  fs.symlinkSync(outside, path.join(f.skillDir, 'link'));
+  let connections = 0;
+  await executionSocket(t, f, async socket => { connections += 1; socket.destroy(); });
+
+  for (const target of ['../outside.js', outside, 'link', '.']) {
+    declareBin(f, target);
+    const result = await runSandbox(t, f, 'demo-cli');
+    assert.equal(result.code, 125, result.stderr);
+    assert.equal(fs.statSync(outside).mode & 0o777, 0o600);
+  }
+  assert.equal(connections, 0);
+});
+
+test('Sandbox exec leaves PATH lookup to the service and prints the share hint for command failure only', { timeout: 8000 }, async t => {
+  const f = fixture(t, { sandbox: true });
+  const requests = [];
+  await executionSocket(t, f, async socket => {
+    const { value } = await readFrames(socket).next();
+    const request = JSON.parse(value.data);
+    requests.push(request);
+    if (requests.length === 3) {
+      await writeFrame(socket, frame.rejected, { message: 'Fixture refused the request' });
+      return;
+    }
+    await writeFrame(socket, frame.started);
+    await writeFrame(socket, frame.stderr, Buffer.from('command stderr\n'));
+    await writeFrame(socket, frame.exit, { code: requests.length === 1 ? 3 : 69, signal: null });
+  });
+
+  const failed = await runSandbox(t, f, 'sh', '-c', 'exit 3');
+  assert.equal(failed.code, 3);
+  const [childError, hint] = failed.stderr.trimEnd().split('\n');
+  assert.equal(childError, 'command stderr');
+  assert.ok(hint.startsWith('zylos-exec: ') && hint.includes(f.share));
+  const reservedStatus = await runSandbox(t, f, 'sh');
+  assert.equal(reservedStatus.code, 69);
+  assert.equal(reservedStatus.stderr, 'command stderr\n');
+  const refused = await runSandbox(t, f, 'sh');
+  assert.equal(refused.code, 69);
+  assert.match(refused.stderr, /Fixture refused/);
+  assert.ok(!refused.stderr.includes(f.share));
+  assert.deepEqual(requests[0], { argv: ['sh', '-c', 'exit 3'], workdir: 'share' });
+
+  const transaction = upgradeTransactionPath(f.root, 'sample');
+  fs.mkdirSync(path.dirname(transaction), { mode: 0o700 });
+  fs.writeFileSync(transaction, '{}', { mode: 0o600 });
+  const blocked = await runSandbox(t, f, 'sh');
+  assert.equal(blocked.code, UPGRADE_BLOCKED_EXIT, blocked.stderr);
+  assert.ok(!blocked.stderr.includes(f.share));
+  assert.equal(requests.length, 3);
 });
 
 test('Host exec requires the command separator before creating the share or spawning', t => {
