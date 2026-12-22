@@ -28,6 +28,12 @@ export function componentSandboxCommand(root, name, skillDir, script, args = [],
   };
 }
 
+export function componentServiceCommand(root, name, skillDir, script, args = []) {
+  const command = componentSandboxCommand(root, name, skillDir, script, args);
+  if (!command) return null;
+  return { ...command, args: [fileURLToPath(new URL('./service-exec.js', import.meta.url)), command.args[1]] };
+}
+
 export function componentNodeCommand(root, name, skillDir, script, args = []) {
   return componentSandboxCommand(root, name, skillDir, script, args) ??
     { file: process.execPath, args: [script, ...args] };

@@ -23,7 +23,8 @@ const pathsModule = path.join(path.dirname(resolveCoreConfigModule()), 'session-
 const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).href);
 
 const { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
-const { componentSandboxCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
+const { componentServiceCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
+const { EXEC_UNAVAILABLE } = await loadCoreModule('sandbox/service-exec.js');
 const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
 
 const upgradeBlocked = () => sendError(UPGRADE_IN_PROGRESS, 'Component upgrade in progress. Message not sent (UPGRADE_IN_PROGRESS)');
@@ -225,7 +226,7 @@ export function deliverExternal(target, recorded, delivered, { api, env = proces
     const args = stdinDelivery ? [script] : [script, ...(endpoint === null ? [] : [endpoint]), delivered];
     let sandbox;
     try {
-      sandbox = componentSandboxCommand(root, channel, path.dirname(path.dirname(script)), script, args.slice(1));
+      sandbox = componentServiceCommand(root, channel, path.dirname(path.dirname(script)), script, args.slice(1));
       child = spawnSender(process.execPath, sandbox?.args ?? args, {
         detached: !!sandbox, env, stdio: stdinDelivery ? ['pipe', 'inherit', 'inherit'] : 'inherit',
       });
@@ -252,6 +253,7 @@ export function deliverExternal(target, recorded, delivered, { api, env = proces
       cleanup();
       if (settled) return;
       if (sandbox && code === UPGRADE_BLOCKED_EXIT) { fail('spawn_failed', upgradeBlocked()); return; }
+      if (sandbox && code === EXEC_UNAVAILABLE) { spawnFailed({ code: EXEC_UNAVAILABLE }); return; }
       if (sandbox && signal === 'SIGKILL') {
         fail('send_failed', Object.assign(sendError('SEND_FAILED',
           'Delivery unconfirmed. The component sender was interrupted.'), { exitCode: 1 }));

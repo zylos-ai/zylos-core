@@ -26,7 +26,8 @@ if (child) {
     child.stdout.destroy();
     child.stderr.destroy();
   };
-  timer = setTimeout(() => stop('timed out after 5 s'), 5000);
+  const seconds = sandbox.length ? 15 : 5;
+  timer = setTimeout(() => stop('timed out after ' + seconds + ' s'), seconds * 1000);
   child.stdin.on('error', () => {});
   child.stdin.end();
   child.stdout.on('data', chunk => {
