@@ -1,582 +1,582 @@
-# 组件沙箱设计说明
+# Component Sandbox Design
 
-zylos-core#2036 ｜ 设计已定，待实现 ｜ 中文稿，合并前转英文 ｜ 「现状」指 main 当前代码；第 4 章挂载部分按 main 5589f913d 核对
+zylos-core#2036 | Design final, pending implementation | Chinese draft, to be converted to English before merge | "Current state" refers to the current code on main; the mount parts of Chapter 4 were checked against main 5589f913d
 
-> **一句话**：作者在 SKILL.md 申请权限，用户安装时逐项批准，Core 在沙箱外按批准结果（profile）放行，其余一律拒绝。
+> **In one sentence**: The author requests permissions in SKILL.md, the user approves them one by one at install time, and Core, from outside the sandbox, allows only what was approved (the profile) and denies everything else.
 
-> **agent 只需记两条**：运行组件命令一律加 `zylos component exec <组件> --`；交给组件的文件放进 `~/zylos/workspace/share/<组件>/`，命令里只写文件名，产出也在这里。两条对 Host 模式和 Sandbox 模式一样。
+> **The agent only needs to remember two rules**: always run component commands with `zylos component exec <component> --`; put files meant for a component in `~/zylos/workspace/share/<component>/`, refer to them by filename only in the command, and find outputs there too. Both rules are the same in Host mode and Sandbox mode.
 
-> **参照**：Flatpak（清单 + bubblewrap）、Chrome 扩展（升级只确认新增权限）、Claude Code / Codex（断网 + 主机代理按域名放行）。
+> **References**: Flatpak (manifest + bubblewrap), Chrome extensions (upgrades only confirm newly added permissions), Claude Code / Codex (no network + host proxy that allows by domain).
 
-**读法**：第 1 章讲为什么做、防什么；第 2 章是设计思想，后面每个决定都能追到这里；第 3 章讲模块；第 4 章讲文件和挂载，是 agent 和组件之间唯一的数据通道，写得最细；第 5 章按组件类型说明怎么落地；第 6、7 章是安全边界和已知风险。
+**How to read this**: Chapter 1 covers why we are doing this and what it defends against; Chapter 2 is the design philosophy, and every later decision traces back to it; Chapter 3 covers the modules; Chapter 4 covers files and mounts, the only data channel between the agent and a component, and is the most detailed; Chapter 5 explains how each component type is handled; Chapters 6 and 7 are the security boundary and known risks.
 
-## 1 背景与目标
+## 1 Background and Goals
 
-### 1.1 组件的三种运行形态
+### 1.1 The three forms a component runs in
 
-- **服务型**：有常驻进程、由 Core 用 PM2 启动和管理，如收发消息的通信组件。
-- **Skill 型**：没有常驻进程，由 agent 按 SKILL.md 直接运行其脚本或命令。
-- **纯文档型**：只有 SKILL.md、不带代码，由 agent 读完照做。
+- **Service type**: has a long-running process, started and managed by Core through PM2, such as the messaging components that send and receive messages.
+- **Skill type**: has no long-running process; the agent runs its scripts or commands directly, following SKILL.md.
+- **Docs-only type**: only a SKILL.md, no code; the agent reads it and does the work itself.
 
 ![](component-sandbox/fig01.svg)
 
-*图 1　按「代码由谁启动」分类，与 SKILL.md 按用途分的 `type` 字段无关。归类依据 34 个组件仓库。*
+*Figure 1. Classified by "who starts the code"; unrelated to the `type` field in SKILL.md, which classifies by purpose. Classification based on 34 component repositories.*
 
-### 1.2 现状
+### 1.2 Current state
 
-三种形态的代码都以用户身份运行，能访问用户能访问的一切：`.env` 里的全部密钥、记忆、聊天记录、其他组件的数据和登录状态、内网和本机端口。
+Code in all three forms runs as the user and can access everything the user can: every secret in `.env`, memory, chat history, other components' data and login state, the internal network, and local ports.
 
 ![](component-sandbox/fig02.svg)
 
-*图 2　同一个 lark 组件，左为现状，右为沙箱后：密钥、记忆、workspace（`share/lark/` 除外）、其他组件不挂载；内网和本机被网关拒绝；全局 npm 只读。*
+*Figure 2. The same lark component, current state on the left, with the sandbox on the right: secrets, memory, workspace (except `share/lark/`), and other components are not mounted; the internal network and the local machine are refused by the gateway; global npm is read-only.*
 
-Core 已有 bubblewrap + 网关的沙箱，但没有组件在用，缺三样：
+Core already has a bubblewrap + gateway sandbox, but no component uses it. Three things are missing:
 
-1. **申请的权限不生效**：安装时写入空的默认 profile，申请项只在预览里展示。
-2. **agent 调不到沙箱组件的命令**：沙箱安装跳过 `bin` 链接，也没有执行入口。lark、feishu 因此进不了沙箱（lark#140、feishu#64）。
-3. **组件无法声明支持沙箱**：要手动加 `--sandbox`，用户看不到这个选项。
+1. **Requested permissions have no effect**: install writes an empty default profile; requested items are only shown in the preview.
+2. **The agent cannot call a sandboxed component's commands**: sandbox install skips `bin` links, and there is no exec entry point. This is why lark and feishu cannot move into the sandbox (lark#140, feishu#64).
+3. **A component cannot declare that it supports the sandbox**: `--sandbox` has to be added by hand, and users never see this option.
 
-运行环境：自建 Linux 主机需装 bwrap 并允许非特权用户命名空间；部分托管容器环境禁止在 user namespace 内挂载且未装 bwrap，沙箱跑不起来（见 7.4）。
+Runtime environment: self-hosted Linux hosts need bwrap installed and unprivileged user namespaces allowed; some hosted container environments forbid mounting inside a user namespace and do not have bwrap installed, so the sandbox cannot run there (see 7.4).
 
-### 1.3 要防的情况
+### 1.3 Threats to defend against
 
-| 情况 | 例子 | 现状后果 | 沙箱后 |
+| Threat | Example | Consequence today | With the sandbox |
 |---|---|---|---|
-| 依赖被投毒 | lark 的某个 npm 依赖在安装脚本里读 `~/zylos/.env`，发到外部地址 | 全部密钥泄露 | 安装沙箱里没有 `.env`；外部地址不在清单，网关拒绝 |
-| 组件有漏洞 | webhook 处理代码被构造的请求注入命令 | 以用户身份执行任意命令 | 命令只在 lark 沙箱内执行，读不到用户数据和其他组件 |
-| 组件出错 | 脚本误删目录、`npm -g` 覆盖全局包 | 运行环境被破坏 | 只能写自己的目录 |
-| agent 被诱导 | 聊天消息诱导 agent 用 lark-cli 访问某个网址 | 无限制 | 上限是 lark 的 profile；清单外域名被拦 |
+| Poisoned dependency | One of lark's npm dependencies reads `~/zylos/.env` in its install script and sends it to an external address | All secrets leak | The install sandbox has no `.env`; the external address is not in the manifest, so the gateway refuses it |
+| Vulnerable component | Webhook handler code is hit by command injection via a crafted request | Arbitrary commands run as the user | Commands run only inside the lark sandbox and cannot read user data or other components |
+| Buggy component | A script deletes a directory by mistake, or `npm -g` overwrites global packages | The runtime environment is damaged | It can only write its own directories |
+| Agent is manipulated | A chat message tricks the agent into using lark-cli to access some URL | No limit | Capped at lark's profile; domains not in the manifest are blocked |
 
-### 1.4 目标和边界
+### 1.4 Goals and boundaries
 
-组件沙箱保证**第三方组件代码**的运行安全：组件出问题，影响只留在它自己的沙箱里。
+The component sandbox protects against **third-party component code**: if a component misbehaves, the damage stays inside its own sandbox.
 
-| 保护什么 | 不让组件做什么 | 怎么做到 |
+| What is protected | What a component must not do | How |
 |---|---|---|
-| 运行环境 | 改系统文件、覆盖全局 npm 包 | 系统目录只读；可写的只有自己的数据目录、HOME、共享目录和私有 /tmp（第 4 章） |
-| Zylos Core | 改 Core 的代码和配置，直接读写调度、通信数据库，越权调 Dashboard 接口 | Core 目录不挂入，只挂 C4 客户端等只读入口；收发消息经主机网关、只限本组件；Dashboard 接口按清单逐项放行 |
-| 其他组件 | 读写别的组件的代码、数据、登录状态 | 每个沙箱只挂自己的目录 |
-| 数据 | 读 `.env` 密钥、记忆、聊天记录、workspace 文件，并外发 | 只给批准的变量；workspace 只挂 `share/<组件>/`；网络只到批准的域名 |
-| 内网和本机 | 访问内网服务、本机端口、云元数据地址 | 沙箱没有自己的网络，只能经代理到网关；网关在主机解析域名，只连公网地址 |
+| Runtime environment | Modify system files, overwrite global npm packages | System directories are read-only; the only writable locations are its own data directory, HOME, the shared directory, and a private /tmp (Chapter 4) |
+| Zylos Core | Modify Core's code and config, read or write the scheduler and comms databases directly, call Dashboard APIs beyond its rights | Core directories are not mounted; only read-only entry points such as the C4 client are mounted; sending and receiving messages goes through the host gateway and is limited to this component; Dashboard APIs are allowed item by item per the manifest |
+| Other components | Read or write another component's code, data, or login state | Each sandbox mounts only its own directories |
+| Data | Read `.env` secrets, memory, chat history, or workspace files, and send them out | Only approved variables are passed in; of the workspace only `share/<component>/` is mounted; network access only to approved domains |
+| Internal network and local machine | Access internal services, local ports, or cloud metadata addresses | The sandbox has no network of its own and can only reach the gateway through the proxy; the gateway resolves domains on the host and connects only to public addresses |
 
-由此带来两点：**授权透明**，组件能做什么写在清单里，用户安装时逐项确认；**agent 经组件的能力有上限**，agent 被诱导用组件做事，最多做到该组件被批准的范围。
+This brings two things: **transparent authorization**, meaning what a component can do is written in its manifest and the user confirms each item at install time; and **a cap on what the agent can do through a component**, meaning if the agent is tricked into using a component, it can do at most what that component was approved for.
 
-**组件沙箱和 agent 沙箱**是两层，可以叠加：
+**The component sandbox and the agent sandbox** are two separate layers and can be stacked:
 
-|  | 组件沙箱（本方案） | agent 沙箱（Claude Code / Codex 自带） |
+|  | Component sandbox (this design) | Agent sandbox (built into Claude Code / Codex) |
 |---|---|---|
-| 管谁 | 组件代码：服务进程、组件命令、安装脚本 | agent 自己执行的所有命令 |
-| 粒度 | 每个组件一份权限 | 每个会话或工作目录一份配置 |
-| 权限来源 | 作者申请，用户批准 | 用户或管理员配置 |
-| 防什么 | 不可信的第三方组件代码 | agent 误操作、被提示注入 |
-| Zylos 现状 | v1 做服务型组件 | agent 会话未启用；托管容器环境里跑不起来 |
+| What it governs | Component code: service processes, component commands, install scripts | Every command the agent itself runs |
+| Granularity | One set of permissions per component | One config per session or working directory |
+| Source of permissions | Requested by the author, approved by the user | Configured by the user or an administrator |
+| Defends against | Untrusted third-party component code | Agent mistakes, prompt injection |
+| Zylos status | v1 covers service-type components | Not enabled for agent sessions; cannot run in hosted container environments |
 
-Skill 型组件的脚本由 agent 直接运行，落在 agent 这一层，组件沙箱管不住（5.2）。
+Skill-type components' scripts are run directly by the agent, so they fall into the agent layer and the component sandbox cannot contain them (5.2).
 
-**v1 不覆盖**：批准范围内的滥用；Host 模式组件；Skill 型组件；CPU / 内存耗尽（只有超时）；agent 自己的行为。完整列表见第 6 章，后续做法见第 7 章。
+**Not covered in v1**: abuse within the approved scope; Host mode components; Skill-type components; CPU / memory exhaustion (timeouts only); the agent's own behavior. See Chapter 6 for the full list and Chapter 7 for follow-up approaches.
 
-## 2 设计思想
+## 2 Design Philosophy
 
-| 思想 | 做法 | 原因 |
+| Principle | Approach | Reason |
 |---|---|---|
-| ① 默认拒绝 | 沙箱初始无网络、无用户文件、无密钥；清单每一项开放一个具体能力 | 没写进清单的能力不存在，不靠组件自觉 |
-| ② 申请与授权分开 | 作者写清单（申请），用户批准后生成 profile（授权）；执行点只读 profile | 作者能改清单，改不了授权；用户可以只批一部分，也可以事后加 |
-| ③ 执行点在沙箱外 | 运行器、网关、执行桥都在主机上；沙箱内无法读写 profile | 被检查的一方不能修改检查规则 |
-| ④ 权限跟着组件走 | agent 调组件命令时，命令进该组件的沙箱，用该组件的 profile | agent 自身权限很大，组件代码不能借 agent 的身份执行。agent 经组件能做的事 = 用户批给组件的 |
-| ⑤ 网络按域名、在主机判定 | 沙箱无路由无 DNS，请求经代理到网关；网关查域名、在主机解析、只连公网地址 | 作者和用户只认识域名；在主机解析可防止允许的域名指向内网 |
-| ⑥ 进程临时、状态持久 | 沙箱可随时销毁重建；代码、依赖、数据、HOME 都在主机目录 | 重启、升级、临时沙箱用完即删，都不丢登录和数据 |
-| ⑦ 复杂度留在 Core | agent 的规则只有两条（见开头），两种模式写法相同；挂载、路径换算、校验都由 Core 做 | agent 可能是 Claude Code 或 Codex，规则越少越不容易错；组件文档里的命令不用改 |
+| ① Deny by default | The sandbox starts with no network, no user files, and no secrets; each manifest item opens one specific capability | A capability not written in the manifest does not exist; we do not rely on the component behaving |
+| ② Separate request from authorization | The author writes the manifest (request); after user approval a profile is generated (authorization); enforcement points read only the profile | The author can change the manifest but not the authorization; the user can approve only part of it, and can add more later |
+| ③ Enforcement points are outside the sandbox | The runner, gateway, and exec bridge all run on the host; nothing inside the sandbox can read or write the profile | The party being checked cannot change the rules it is checked against |
+| ④ Permissions follow the component | When the agent calls a component command, the command enters that component's sandbox and uses that component's profile | The agent itself has broad permissions; component code must not run under the agent's identity. What the agent can do through a component = what the user granted the component |
+| ⑤ Network by domain, decided on the host | The sandbox has no routes and no DNS; requests go through the proxy to the gateway; the gateway checks the domain, resolves it on the host, and connects only to public addresses | Authors and users only know domain names; resolving on the host prevents an allowed domain from pointing into the internal network |
+| ⑥ Processes are ephemeral, state is persistent | A sandbox can be destroyed and rebuilt at any time; code, dependencies, data, and HOME all live in host directories | Restarts, upgrades, and deleting temporary sandboxes after use never lose logins or data |
+| ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes; mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands in component docs do not need to change |
 
 ![](component-sandbox/fig05.svg)
 
-*图 3　对应思想 ②③。作者改清单只会产生新的申请；三个执行点都在主机上，只读 profile。*
+*Figure 3. Corresponds to principles ② and ③. An author changing the manifest only produces a new request; all three enforcement points are on the host and only read the profile.*
 
-**共同前提**：Host 模式除工作目录外不做额外处理（exec 切到共享目录，见 7.10）；写了 `sandbox` 权限段的服务型组件在支持沙箱的环境里默认装进沙箱，已装的组件不自动迁移；agent 和组件是同一个系统账号，没有 root；方案不能依赖某一种 agent。
+**Shared assumptions**: Host mode does no extra handling apart from the working directory (exec switches to the shared directory, see 7.10); service-type components that include a `sandbox` permission section are installed into the sandbox by default in environments that support it, and already-installed components are not migrated automatically; the agent and components run under the same system account, without root; the design must not depend on any particular agent.
 
-## 3 架构与模块
+## 3 Architecture and Modules
 
-### 3.1 整体架构
+### 3.1 Overall architecture
 
 ![](component-sandbox/fig06.svg)
 
-*图 4　沙箱和外界只有三条通道：agent 的命令经执行桥（新增）；出站请求、Dashboard 接口和公网回调经网关；启动和挂载由运行器负责。三者都在主机上，都只读 profile。*
+*Figure 4. The sandbox has only three channels to the outside: the agent's commands go through the exec bridge (new); outbound requests, Dashboard APIs, and public callbacks go through the gateway; startup and mounts are handled by the runner. All three are on the host and only read the profile.*
 
-| 模块 | 现状 | 职责 |
+| Module | Status | Responsibility |
 |---|---|---|
-| 安装器 | 改 | 读清单、出确认卡片、在临时沙箱装依赖、写 profile（3.4） |
-| profile | 改 | 写入安装时勾选的项；升级只加新增项，已批准的不收回（3.4） |
-| 运行器 | 改 | 拉起 bwrap、生成挂载（第 4 章）、登记、收尾；停服务时等待进行中的命令（3.5） |
-| 网关 | 小改 | 按域名放行、主机解析 DNS、只连公网地址、记录拦截；入站附件路径换算（3.6、4.4） |
-| 执行桥 | 新增 | 两种模式的组件命令入口（Sandbox 模式下 `send.js` 也经它）：选沙箱、设工作目录、返回输出（3.7） |
-| Caddy | 不改 | 只转发登记的入站路径，经网关送入服务沙箱 |
+| Installer | Changed | Reads the manifest, shows the confirmation card, installs dependencies in a temporary sandbox, writes the profile (3.4) |
+| profile | Changed | Records the items checked at install time; upgrades only add new items and never revoke approved ones (3.4) |
+| Runner | Changed | Launches bwrap, generates mounts (Chapter 4), registers, cleans up; waits for in-flight commands when stopping a service (3.5) |
+| Gateway | Minor change | Allows by domain, resolves DNS on the host, connects only to public addresses, logs blocked requests; translates inbound attachment paths (3.6, 4.4) |
+| Exec bridge | New | Entry point for component commands in both modes (in Sandbox mode `send.js` also goes through it): picks the sandbox, sets the working directory, returns output (3.7) |
+| Caddy | Unchanged | Forwards only registered inbound paths, delivered into the service sandbox through the gateway |
 
-三个对象：
+Three objects:
 
-| 对象 | 产出者 | 说明 |
+| Object | Produced by | Notes |
 |---|---|---|
-| 权限清单 | 组件作者 | SKILL.md 的 `sandbox:` 段，只是申请（3.3） |
-| profile | Core 生成，用户批准 | `~/zylos/sandbox/profiles/components/<组件>.json`，执行点唯一依据 |
-| 沙箱实例 | 运行器 | 按 profile 拉起的 bwrap 进程树（bwrap：基于 Linux 命名空间的隔离工具，Flatpak 同用）。服务型组件常驻一个服务沙箱；安装依赖和 hook 用临时沙箱 |
+| Permission manifest | Component author | The `sandbox:` section of SKILL.md; only a request (3.3) |
+| profile | Generated by Core, approved by the user | `~/zylos/sandbox/profiles/components/<component>.json`; the only input enforcement points use |
+| Sandbox instance | Runner | A bwrap process tree launched according to the profile (bwrap: an isolation tool based on Linux namespaces, also used by Flatpak). A service-type component has one long-running service sandbox; dependency installs and hooks use temporary sandboxes |
 
-### 3.2 隔离方式
+### 3.2 Isolation
 
-每个沙箱是一棵 bwrap 进程树：独立的用户、进程、网络、IPC、UTS 命名空间，父进程退出时一起退出；根目录只读，只有第 4 章列出的目录可写。网络命名空间里只有回环网卡，没有外部路由和 DNS，出网只能经网关（3.6）。
+Each sandbox is a bwrap process tree: separate user, PID, network, IPC, and UTS namespaces, exiting together when the parent process exits; the root directory is read-only, and only the directories listed in Chapter 4 are writable. The network namespace has only a loopback interface, with no external routes and no DNS; the only way out is through the gateway (3.6).
 
-### 3.3 权限清单
+### 3.3 Permission manifest
 
 ```
-# lark 的 SKILL.md（节选）
+# lark's SKILL.md (excerpt)
 bin:
-  lark-cli: node_modules/@larksuite/cli/scripts/run.js   # 随组件安装，不用 npm -g
-sandbox:                         # 有这一段（空的也算）的服务型组件默认装进沙箱
+  lark-cli: node_modules/@larksuite/cli/scripts/run.js   # installed with the component, not via npm -g
+sandbox:                         # service-type components with this section (even empty) install into the sandbox by default
   env: [LARK_APP_ID, LARK_APP_SECRET]
   domains:
     - open.larksuite.com
-    - "*.larksuite.com"          # 待实测补全
+    - "*.larksuite.com"          # to be completed after testing
   dashboard_api:
     - { action: groups.read, scope: own_channel }
   public_web:
     routes: [/lark/webhook]
 ```
 
-| 字段 | 含义 | 执行点 | Host 模式 |
+| Field | Meaning | Enforcement point | Host mode |
 |---|---|---|---|
-| env | 传入沙箱的 `.env` 变量，其余不可见 | 运行器 | 不限制 |
-| domains | 出站域名，支持 `*.example.com`；单独的 `*` 在卡片上醒目提示 | 网关 | 不限制 |
-| dashboard_api | 可调用的 Dashboard 接口；按频道的接口限本组件频道。敏感项和高敏感项需二次确认，`terminal.control` 不开放 | 网关 | 生效 |
-| public_web.routes | 入站路径，如 `/lark/webhook`；只转发登记路径 | 网关 + Caddy | 沿用现状 |
+| env | `.env` variables passed into the sandbox; all others are invisible | Runner | Not restricted |
+| domains | Outbound domains; `*.example.com` is supported; a bare `*` is highlighted on the card | Gateway | Not restricted |
+| dashboard_api | Dashboard APIs that may be called; per-channel APIs are limited to this component's channel. Sensitive and highly sensitive items need a second confirmation; `terminal.control` is never granted | Gateway | Enforced |
+| public_web.routes | Inbound paths, such as `/lark/webhook`; only registered paths are forwarded | Gateway + Caddy | Same as today |
 
-lark-cli 的 npm 包在 postinstall 里从 `github.com`、`objects.githubusercontent.com`、`registry.npmmirror.com` 下载原生二进制；临时沙箱装依赖时现在只放行 npm 源（`host-gateway.js`）。做法二选一，在 lark 组件 PR 里定（待定）：清单声明这些下载域名、安装时放行；或组件发版时把二进制打进发布包。
+The lark-cli npm package downloads native binaries from `github.com`, `objects.githubusercontent.com`, and `registry.npmmirror.com` in its postinstall; today the temporary sandbox only allows the npm registry when installing dependencies (`host-gateway.js`). One of two approaches will be chosen in the lark component PR (pending): declare these download domains in the manifest and allow them at install time; or bundle the binaries into the release package when the component is published.
 
-- **默认安装方式**：不设声明字段，三条都满足就默认装进沙箱，缺一条就装主机：环境支持沙箱；组件是服务型（SKILL.md 有 `lifecycle.service`）；SKILL.md 有 `sandbox` 段，空的也算。声明了系统软件的也装主机。`zylos add` 不带参数按默认方式装；`--host` 强制主机，`--sandbox` 强制沙箱（不合格时报错），两者不能同时给；默认是沙箱时带 `--yes` 即同意默认勾选的权限。Dashboard 主机切沙箱用同一个判断。
-- **HOME 不设字段**：沙箱组件的 HOME 默认持久（同 Flatpak `~/.var/app/<id>`），用户可在 Dashboard 关闭（4.2）。
-- **只有用户能设**：额外挂载目录（4.6）、跨渠道发消息、自动升级。在 Dashboard 设置，不进卡片。
-- **作者要改的**：CLI 写入 `package.json` 依赖，不再 `npm -g`；安装脚本不交互。组件文档里的命令不改。
+- **Default install mode**: no declaration field. If all three conditions hold, the component installs into the sandbox by default; if any one is missing, it installs on the host: the environment supports the sandbox; the component is service-type (SKILL.md has `lifecycle.service`); SKILL.md has a `sandbox` section, even an empty one. Components that declare system software also install on the host. `zylos add` with no flags uses the default mode; `--host` forces host, `--sandbox` forces sandbox (with an error if the component is not eligible), and the two cannot be given together; when the default is sandbox, `--yes` means accepting the permissions checked by default. The Dashboard host-to-sandbox switch uses the same check.
+- **No field for HOME**: a sandboxed component's HOME is persistent by default (like Flatpak's `~/.var/app/<id>`); the user can turn this off in the Dashboard (4.2).
+- **Only the user can set**: extra mounted directories (4.6), cross-channel messaging, auto-upgrade. These are set in the Dashboard, not on the card.
+- **What authors need to change**: put the CLI in `package.json` dependencies instead of `npm -g`; make install scripts non-interactive. Commands in component docs do not change.
 
-### 3.4 安装、升级和 profile
+### 3.4 Install, upgrade, and profile
 
 ![](component-sandbox/fig08.svg)
 
-*图 5　①–③ 不执行组件代码；④ 是唯一在沙箱里执行组件代码的步骤，只能连 npm 源和 ③ 刚批准的域名。*
+*Figure 5. Steps ①–③ do not run component code; ④ is the only step that runs component code inside a sandbox, and it can only connect to the npm registry and the domains just approved in ③.*
 
-清单和 profile 分开存，参照 macOS：entitlements 是开发者声明，TCC 数据库记录用户授权。用户可以只批准部分申请，也可以放行清单外的域名。安装器只写入清单里申请、主人勾选的项（`--decline` 只认清单里的项）；清单外的项只能由用户自己添加。已经批准的项，升级时一律保留。
+The manifest and the profile are stored separately, following macOS: entitlements are the developer's declaration, and the TCC database records the user's authorization. The user can approve only part of the request, and can also allow domains outside the manifest. The installer writes only items that the manifest requests and the owner checked (`--decline` only accepts items in the manifest); items outside the manifest can only be added by the user. Items that have been approved are always kept on upgrade.
 
 ![](component-sandbox/fig09.svg)
 
-*图 6　升级时权限项的去向。只有新增项需要用户确认；已经批准的一律保留。*
+*Figure 6. What happens to permission items on upgrade. Only new items need user confirmation; anything already approved is always kept.*
 
-| 时机 | 操作方 | 行为 |
+| When | Who | Behavior |
 |---|---|---|
-| 安装 | 安装器 | 写入勾选子集（现状：写入空 profile） |
-| 升级 | 安装器 + 用户 | 新增项询问；已有的项（清单申请过的、用户自己加的）一律保留，新版不再申请的也不收回，主人可以在 Dashboard 上自己删。确认前旧版继续运行，自动升级同样暂停 |
-| 日常 | 用户（Dashboard） | 调整权限、放行被拦域名、加挂载目录 |
-| 主机切沙箱 | 安装器 + 用户 | 同安装卡片；沙箱内重装依赖，失败回退主机；切换后重新登录。Dashboard 上「放进沙箱」保留逐项勾选对话框，确认后走同一流程 |
+| Install | Installer | Writes the checked subset (current state: writes an empty profile) |
+| Upgrade | Installer + user | Asks about new items; existing items (requested by the manifest or added by the user) are always kept, including those the new version no longer requests; the owner can remove them in the Dashboard. Until confirmed, the old version keeps running; auto-upgrade pauses the same way |
+| Day to day | User (Dashboard) | Adjust permissions, allow blocked domains, add mounted directories |
+| Host to sandbox | Installer + user | Same card as install; dependencies are reinstalled inside the sandbox, falling back to host on failure; log in again after switching. "Move into sandbox" in the Dashboard keeps the per-item checkbox dialog and, once confirmed, goes through the same flow |
 
-### 3.5 运行器和生命周期
+### 3.5 Runner and lifecycle
 
-每个沙箱由一个运行器进程（`runner.js`）启动、登记和收尾，没有独立的管理进程。服务沙箱由 PM2 启动运行器，崩溃自动重启；临时沙箱由安装器按需启动。
+Each sandbox is started, registered, and cleaned up by one runner process (`runner.js`); there is no separate manager process. For a service sandbox, PM2 starts the runner and restarts it automatically on crash; temporary sandboxes are started by the installer on demand.
 
 ![](component-sandbox/fig10.svg)
 
-*图 7　本次改动：pm2 stop / restart 时先等正在跑的命令，最多 5 秒（现状：直接强杀）。*
+*Figure 7. This change: on pm2 stop / restart, first wait for running commands, up to 5 seconds (current state: killed immediately).*
 
-| 情况 | 处理 |
+| Situation | Handling |
 |---|---|
-| 升级 | 阻止新运行 → 等进行中的沙箱最多 5 秒 → 强杀 → 5 秒内确认不了停止则升级失败 |
-| 崩溃清理 | 网关启动时扫描运行记录：进程还在就重新登记，否则删除 socket 目录和记录 |
-| 停服务（本次改动） | 先等进行中的命令 ≤5 秒；服务沙箱增加 `exec.sock` 入口（来自 #2043） |
+| Upgrade | Block new runs → wait up to 5 seconds for in-flight sandboxes → force kill → if stopping cannot be confirmed within 5 seconds, the upgrade fails |
+| Crash cleanup | When the gateway starts it scans run records: if the process still exists, re-register it; otherwise delete the socket directory and the record |
+| Stopping the service (this change) | First wait ≤5 seconds for in-flight commands; the service sandbox gets an `exec.sock` entry point (from #2043) |
 
-### 3.6 网关
+### 3.6 Gateway
 
-沙箱里的 HTTP 请求经代理变量到 `127.0.0.1:18080`，Dashboard 请求到 `:18765`，由沙箱内的 `entry.mjs` 经 unix socket 转给主机网关。绕过代理的连接出不了网。
+HTTP requests in the sandbox go via the proxy variables to `127.0.0.1:18080`, and Dashboard requests to `:18765`; `entry.mjs` inside the sandbox forwards them over a unix socket to the host gateway. Connections that bypass the proxy cannot reach the network.
 
 ![](component-sandbox/fig11.svg)
 
-*图 8　对应思想 ⑤。两项检查都在主机上：第二项防止允许的域名解析到内网。Dashboard 接口另按 dashboard_api 逐项放行。*
+*Figure 8. Corresponds to principle ⑤. Both checks happen on the host: the second one prevents an allowed domain from resolving to the internal network. Dashboard APIs are additionally allowed item by item per dashboard_api.*
 
-结构同 Anthropic sandbox-runtime 和 Codex 的受管代理。被拦的请求记日志，用户可在 Dashboard 放行（写入 profile，网关重载生效）；内网、本机地址只记录，不可放行。前置：#2065（网关不识别 `HTTPS_PROXY`）。网关的另一项职责是入站附件路径换算，见 4.4。
+The structure is the same as Anthropic's sandbox-runtime and Codex's managed proxy. Blocked requests are logged, and the user can allow them in the Dashboard (written to the profile, effective after the gateway reloads); internal and local addresses are only logged and can never be allowed. Prerequisite: #2065 (the gateway does not recognize `HTTPS_PROXY`). The gateway's other responsibility is inbound attachment path translation, see 4.4.
 
-### 3.7 执行桥
+### 3.7 Exec bridge
 
-两种模式同一个入口，agent 一律加 exec，不看安装方式：Host 模式在主机上直接执行；Sandbox 模式进该组件的服务沙箱执行。两种模式下 exec 都以共享目录为工作目录（4.3）。对 Host 模式这是一处行为变化：命令不再在 agent 的当前目录执行（7.10）。
+One entry point for both modes; the agent always adds exec, regardless of install mode: Host mode runs the command directly on the host; Sandbox mode runs it inside that component's service sandbox. In both modes exec uses the shared directory as the working directory (4.3). For Host mode this is a behavior change: commands no longer run in the agent's current directory (7.10).
 
 ```
-# 无文件
+# No files
 zylos component exec lark -- lark-cli calendar list --today
 
-# 上传：文件先放进 share/lark/，命令里只写文件名
+# Upload: put the file in share/lark/ first, then refer to it by filename only
 cp ~/zylos/workspace/report.pdf ~/zylos/workspace/share/lark/
 zylos component exec lark -- lark-cli drive +upload --file report.pdf
 
-# 下载：产出写在 share/lark/memo.pdf
+# Download: the output is written to share/lark/memo.pdf
 zylos component exec lark -- lark-cli drive +download --file-token <token> --output memo.pdf
 ```
 
 ![](component-sandbox/fig12.svg)
 
-*图 9　命令只进运行中的服务沙箱，不另起沙箱；安装依赖和 hook 用临时沙箱。*
+*Figure 9. Commands only enter the running service sandbox; no new sandbox is started. Dependency installs and hooks use temporary sandboxes.*
 
-| 场景 | 执行位置 | 说明 |
+| Scenario | Where it runs | Notes |
 |---|---|---|
-| agent 调组件命令、C4 发消息（`send.js`） | 服务沙箱 | 共用登录状态、长连接和权限，无启动开销 |
-| 安装依赖、生命周期 hook | 临时沙箱 | 服务尚未存在或正在替换 |
-| 服务重启中 / 已停止 | 不新建沙箱 | 等待就绪（≤10 秒）/ 报错；没有 `--fresh` |
-| 多条命令同时执行 | 服务沙箱 | 不设上限、不排队；资源上限见 #2077 |
+| Agent calls a component command, C4 sends a message (`send.js`) | Service sandbox | Shares login state, long-lived connections, and permissions; no startup cost |
+| Installing dependencies, lifecycle hooks | Temporary sandbox | The service does not exist yet or is being replaced |
+| Service restarting / stopped | No new sandbox is created | Wait until ready (≤10 seconds) / error; there is no `--fresh` |
+| Several commands at once | Service sandbox | No limit, no queue; for resource limits see #2077 |
 
-- **不做**：不识别参数里的路径，不拷入拷出，不改写命令。
-- **输出**：命令的输出和退出码原样返回，按数据处理，不作为指令。Core 自己的提示单独一行写到 stderr，前缀 `zylos-exec:`。Sandbox 模式下命令失败（退出码非 0）时，固定附一行提示「文件要放在 `share/<组件>/`」；Core 不解析命令输出、不判断失败原因。
-- **依赖 #2043**：`exec.sock`（0600，禁止跨组件）来自 #2043 v3；在共享目录启动命令需 #2043 v3 相应调整。
+- **Not done**: paths in arguments are not recognized, nothing is copied in or out, commands are not rewritten.
+- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command fails (non-zero exit code), one fixed hint line is appended: "Files must be placed in `share/<component>/`"; Core does not parse command output or judge why it failed.
+- **Depends on #2043**: `exec.sock` (0600, no cross-component access) comes from #2043 v3; starting commands in the shared directory needs a corresponding change in #2043 v3.
 
-## 4 文件和挂载
+## 4 Files and Mounts
 
-沙箱是一个从空开始搭的文件系统：除了运行器明确挂进去的目录，什么都没有。所以「组件能碰到什么」完全由挂载表决定，「agent 和组件怎么交换文件」也只能经过挂载表里的某个目录。本章把这张表和它背后的考虑讲清楚。
+The sandbox is a filesystem built up from nothing: apart from the directories the runner explicitly mounts, there is nothing in it. So "what a component can touch" is decided entirely by the mount table, and "how the agent and a component exchange files" can only go through some directory in that table. This chapter lays out the table and the reasoning behind it.
 
-### 4.1 设计原则
+### 4.1 Design principles
 
-1. **白名单**：每个挂载写清来源、沙箱内路径、只读还是可写、为什么要、谁会写。没写的不挂。
-2. **代码只读，状态可写**：组件改不了自己的代码（防止被入侵后持久化）；可写的只有自己的状态目录。
-3. **布局与主机一致**：沙箱里 `ZYLOS_DIR=/zylos`，组件自己的代码和数据出现在和主机相同的相对位置，组件代码不用改。
-4. **交换目录同路径**：agent 和组件交换文件的目录在主机和沙箱里是同一个绝对路径，所以两种模式下命令一字不差。
-5. **只挂本组件的**：别的组件、Core 的数据、workspace 的其他部分一律不挂。
+1. **Allowlist**: each mount states its source, path inside the sandbox, read-only or writable, why it is needed, and who writes to it. Anything not listed is not mounted.
+2. **Code read-only, state writable**: a component cannot modify its own code (preventing persistence after compromise); only its own state directories are writable.
+3. **Same layout as the host**: inside the sandbox `ZYLOS_DIR=/zylos`, and the component's own code and data appear at the same relative locations as on the host, so component code does not need to change.
+4. **Exchange directory at the same path**: the directory the agent and a component use to exchange files has the same absolute path on the host and in the sandbox, so commands are word-for-word identical in both modes.
+5. **Mount only this component's own**: other components, Core's data, and the rest of the workspace are never mounted.
 
-### 4.2 沙箱里看得到什么（服务沙箱）
+### 4.2 What the sandbox can see (service sandbox)
 
 ![](component-sandbox/fig14.svg)
 
-*图 10　对应思想 ⑥。沙箱销毁时只丢进程和 /tmp；代码、依赖、数据、HOME、共享目录都留在主机目录。*
+*Figure 10. Corresponds to principle ⑥. When a sandbox is destroyed only processes and /tmp are lost; code, dependencies, data, HOME, and the shared directory all remain in host directories.*
 
-| 沙箱内路径 | 主机来源 | 方式 | 为什么 | 谁写 |
+| Path in sandbox | Host source | Mode | Why | Who writes |
 |---|---|---|---|---|
-| `/usr` `/lib` `/lib64` `/bin` `/sbin` `/etc/ssl/certs` | 同路径 | 只读 | 运行系统程序和 TLS | — |
-| `/proc` `/dev` | bwrap 新建 | — | 本沙箱的进程信息和基本设备 | — |
-| `/zylos/runtime/bin/node` | Core 使用的 Node | 只读 | 组件和入口脚本用同一个 Node | — |
-| `/zylos/entry.mjs`（hook 沙箱另有 `/zylos/hook-entry.mjs`） | Core 的入口脚本 | 只读 | 在沙箱里启动服务和命令 | — |
-| `/zylos/component` | `~/zylos/.claude/skills/<组件>/` | 只读 | 组件代码和依赖。另建软链接 `/zylos/.claude/skills/<组件>` 指向它 | 只有安装器（在沙箱外） |
-| `/zylos/data` | `~/zylos/components/<组件>/` | 可写 | 组件的配置、数据库、日志、`media/`。另建软链接 `/zylos/components/<组件>` 指向它 | 组件 |
-| `/home/component` | `~/zylos/components/<组件>/sandbox-home/` | 可写 | CLI 的登录 token、配置、缓存。默认持久；用户关闭后改为内存盘，沙箱退出即丢 | 组件 |
-| `~/zylos/workspace/share/<组件>/`（主机原路径） | 同路径 | 可写 | agent 和组件交换文件（4.3）；exec 的工作目录 | agent 和组件 |
-| `/tmp` | 内存盘 | 可写 | 私有临时文件，沙箱退出即丢；服务沙箱的 /tmp 跟服务同生命周期 | 组件 |
-| `/zylos/.claude/skills/comm-bridge/scripts/*` | Core 内置的 C4 客户端 | 只读 | `c4-send` 等命令在沙箱里换成客户端，经网关收发，只能以本组件身份 | — |
-| `/zylos/sock` | 本沙箱的 socket 目录 | 只读 | 连网关和执行桥（`exec.sock`）的 unix socket | Core |
-| `/zylos/.env`、`/zylos/environment.json` | 运行器按 profile 生成 | 只读 | 只含批准的变量，不是主机的 `.env` | Core |
+| `/usr` `/lib` `/lib64` `/bin` `/sbin` `/etc/ssl/certs` | Same path | Read-only | Run system programs and TLS | — |
+| `/proc` `/dev` | Created by bwrap | — | Process info for this sandbox and basic devices | — |
+| `/zylos/runtime/bin/node` | The Node used by Core | Read-only | Components and the entry script use the same Node | — |
+| `/zylos/entry.mjs` (hook sandboxes also get `/zylos/hook-entry.mjs`) | Core's entry script | Read-only | Starts the service and commands inside the sandbox | — |
+| `/zylos/component` | `~/zylos/.claude/skills/<component>/` | Read-only | Component code and dependencies. A symlink `/zylos/.claude/skills/<component>` also points to it | Only the installer (outside the sandbox) |
+| `/zylos/data` | `~/zylos/components/<component>/` | Writable | The component's config, databases, logs, `media/`. A symlink `/zylos/components/<component>` also points to it | Component |
+| `/home/component` | `~/zylos/components/<component>/sandbox-home/` | Writable | CLI login tokens, config, cache. Persistent by default; if the user turns that off, it becomes a memory-backed disk that is lost when the sandbox exits | Component |
+| `~/zylos/workspace/share/<component>/` (original host path) | Same path | Writable | File exchange between the agent and the component (4.3); exec's working directory | Agent and component |
+| `/tmp` | Memory-backed disk | Writable | Private temporary files, lost when the sandbox exits; a service sandbox's /tmp has the same lifetime as the service | Component |
+| `/zylos/.claude/skills/comm-bridge/scripts/*` | Core's built-in C4 client | Read-only | Commands such as `c4-send` are replaced by the client inside the sandbox, sending and receiving through the gateway, only as this component | — |
+| `/zylos/sock` | This sandbox's socket directory | Read-only | Unix sockets for reaching the gateway and the exec bridge (`exec.sock`) | Core |
+| `/zylos/.env`, `/zylos/environment.json` | Generated by the runner from the profile | Read-only | Contains only approved variables; not the host's `.env` | Core |
 
-环境变量：`env` 所列变量、代理变量、`PATH`、`HOME=/home/component`、`ZYLOS_DIR=/zylos`、`ZYLOS_COMPONENT`、`ZYLOS_SKILL_DIR`、`ZYLOS_DATA_DIR`。安装脚本和 hook 不获得任何 `.env` 变量。
+Environment variables: the variables listed in `env`, the proxy variables, `PATH`, `HOME=/home/component`, `ZYLOS_DIR=/zylos`, `ZYLOS_COMPONENT`, `ZYLOS_SKILL_DIR`, `ZYLOS_DATA_DIR`. Install scripts and hooks get no `.env` variables at all.
 
-**为什么布局与主机一致**：组件代码普遍用 `$ZYLOS_DIR/components/<组件>/…`、`$ZYLOS_DIR/.claude/skills/<组件>/…` 拼路径。沙箱里把 `ZYLOS_DIR` 设成 `/zylos`，再用两个软链接把这两个路径指到代码和数据目录，组件不用为沙箱改路径。
+**Why the layout matches the host**: component code commonly builds paths as `$ZYLOS_DIR/components/<component>/…` and `$ZYLOS_DIR/.claude/skills/<component>/…`. Inside the sandbox `ZYLOS_DIR` is set to `/zylos`, and two symlinks point these two paths at the code and data directories, so components do not need to change paths for the sandbox.
 
-**HOME 放在数据目录下**：这样登录状态随组件走，卸载时一起清理；代价是数据目录里多一个 `sandbox-home/`，组件也能在 `/zylos/data/sandbox-home` 看到它（同一份数据，不扩大权限）。现状代码默认是内存盘，需 `persistentHome` 才持久，实现时改为默认持久。
+**HOME lives under the data directory**: this way login state travels with the component and is cleaned up together on uninstall; the cost is one extra `sandbox-home/` in the data directory, which the component can also see at `/zylos/data/sandbox-home` (same data, no extra permission). Current code defaults to a memory-backed disk and needs `persistentHome` to persist; the implementation will change the default to persistent.
 
-### 4.3 共享目录：agent 和组件交换文件
+### 4.3 Shared directory: file exchange between the agent and a component
 
 ![](component-sandbox/fig13.svg)
 
-*图 11　主机和沙箱同一路径，exec 以它为工作目录。命令和结果位置两种模式一样。*
+*Figure 11. Same path on the host and in the sandbox; exec uses it as the working directory. The command and the location of results are the same in both modes.*
 
-**怎么挂**：每个组件一个 `~/zylos/workspace/share/<组件>/`，由 Core 创建。Sandbox 模式按主机原路径可写挂入该组件的沙箱，只挂本组件的那一个。这是目录挂载，agent 之后放进去的文件，常驻的服务沙箱里立刻看得到，不用重启服务。
+**How it is mounted**: each component gets one `~/zylos/workspace/share/<component>/`, created by Core. In Sandbox mode it is mounted writable at its original host path into that component's sandbox, and only that component's own directory is mounted. This is a directory mount, so files the agent puts there later are visible immediately in the long-running service sandbox, without restarting the service.
 
-**为什么同路径**：同一条命令在两种模式下都能跑。exec 在两种模式下都把工作目录设到这个目录，agent 命令里只写文件名，相对路径在主机和沙箱里指向同一个文件。lark-cli 发图片和文件、`--output` 只接受当前目录下的相对路径，正好吻合。
+**Why the same path**: the same command runs in both modes. In both modes exec sets the working directory to this directory, and the agent's command refers to files by filename only, so relative paths point to the same file on the host and in the sandbox. lark-cli only accepts relative paths under the current directory for sending images and files and for `--output`, which fits exactly.
 
-**为什么是这个方案**（备选见 8.1）：
+**Why this approach** (alternatives in 8.1):
 
-| 备选 | 不选的原因 |
+| Alternative | Why not |
 |---|---|
-| 挂整个 workspace | 组件能读写全部工作文件 |
-| 识别参数里的路径，自动拷入拷出 | 要猜哪个参数是文件；每个 CLI 的参数格式不同，猜错就静默出错 |
-| 分 `in/`、`out/` 两个目录，Core 把产出拷出来 | agent 要记更多规则，两种模式写法不同 |
+| Mount the whole workspace | The component could read and write all working files |
+| Recognize paths in arguments and copy in/out automatically | Requires guessing which argument is a file; every CLI has a different argument format, and a wrong guess fails silently |
+| Separate `in/` and `out/` directories, with Core copying outputs out | More rules for the agent to remember, and commands differ between the two modes |
 
-**谁能挂**：这个挂载由 Core 在生成沙箱参数时加上（`mounts.js`），不经组件 profile 的额外挂载，组件不能申请。用户在 Dashboard 加的额外挂载不能与它重叠。
+**Who can mount it**: Core adds this mount when it generates the sandbox arguments (`mounts.js`); it does not go through the extra mounts in the component profile, and components cannot request it. Extra mounts the user adds in the Dashboard cannot overlap it.
 
-**agent 侧规则**：文件放进 `share/<组件>/`，命令里只写文件名；产出也在这里。下载用不重名的文件名，或加 `--overwrite`（lark-cli 默认拒绝覆盖已有文件）。用完可删，v1 不加自动清理。
+**Agent-side rule**: put files in `share/<component>/` and refer to them by filename only in the command; outputs are there too. For downloads, use a filename that does not already exist, or add `--overwrite` (lark-cli refuses to overwrite existing files by default). Files can be deleted after use; v1 adds no automatic cleanup.
 
-**代价**：组件对这个目录可写，能在里面放软链接；放进去的文件，常驻的服务沙箱一直读得到。见 7.1、7.8。
+**Cost**: the component can write to this directory, so it can place symlinks in it; files put there remain readable by the long-running service sandbox. See 7.1 and 7.8.
 
-### 4.4 四条文件流
+### 4.4 Four file flows
 
-| 方向 | 怎么走 | 谁做检查 |
+| Direction | How | Who checks |
 |---|---|---|
-| agent → 组件（如上传） | agent 把文件放进 `share/<组件>/`，命令里写文件名 | agent 写入时不跟随已有的软链接，v1 不强制（7.1） |
-| 组件 → agent（如下载） | 组件把产出写在工作目录（即 `share/<组件>/`），agent 按同一路径读 | agent 读取时不跟随软链接，v1 不强制（7.1） |
-| 外部用户 → agent（入站附件） | 组件把收到的文件存到自己的 `media/`，消息末尾附件行写的是沙箱内路径；网关在 `/c4/receive` 把它换成主机路径 | 网关（见下） |
-| agent → 外部用户（出站附件） | agent `c4-send --attach <主机路径>`；Core 在主机上校验后拷到 `components/<组件>/.c4-outbound/<id>/`，把沙箱内路径交给组件的 `send.js`；发完删除，残留 1 小时后清理 | Core（现有 `c4-outbound-media.js`） |
+| Agent → component (e.g. upload) | The agent puts the file in `share/<component>/` and gives the filename in the command | The agent should not follow existing symlinks when writing; not enforced in v1 (7.1) |
+| Component → agent (e.g. download) | The component writes the output in the working directory (i.e. `share/<component>/`), and the agent reads it at the same path | The agent should not follow symlinks when reading; not enforced in v1 (7.1) |
+| External user → agent (inbound attachment) | The component saves received files to its own `media/`, and the attachment line at the end of the message contains the path inside the sandbox; the gateway translates it to the host path at `/c4/receive` | Gateway (see below) |
+| Agent → external user (outbound attachment) | The agent runs `c4-send --attach <host path>`; Core validates it on the host, copies it to `components/<component>/.c4-outbound/<id>/`, and passes the in-sandbox path to the component's `send.js`; deleted after sending, leftovers cleaned up after 1 hour | Core (existing `c4-outbound-media.js`) |
 
-**入站附件换算**（v1 新增）：不处理的话，agent 拿到的是 `/zylos/data/media/…` 这样的沙箱路径，在主机上读不到。
+**Inbound attachment translation** (new in v1): without it, the agent receives a sandbox path such as `/zylos/data/media/…`, which cannot be read on the host.
 
-- 只换该组件自己的两种前缀：`/zylos/components/<组件>/` 和 `/zylos/data/`。
-- 只认该组件 `media/` 下的普通文件：在主机上 lstat + realpath，不跟随软链接，不接受硬链接；真实路径不在 `media/` 下就不换。
-- 只换末尾附件行（`---- file:` / `---- image:`，支持 XML 转义），不动用户正文。
+- Only this component's own two prefixes are translated: `/zylos/components/<component>/` and `/zylos/data/`.
+- Only regular files under this component's `media/` are accepted: lstat + realpath on the host, no following symlinks, no hard links; if the real path is not under `media/`, it is not translated.
+- Only the trailing attachment lines (`---- file:` / `---- image:`, with XML escaping supported) are translated; the user's message body is untouched.
 
-**出站附件**已经按「组件可写的目录不可信」实现：源文件只能在 workspace、`/tmp` 和各组件的 `media/` 下，按真实路径校验，拒绝密钥类文件名和硬链接；暂存目录的创建、写入、删除都通过目录描述符进行，不跟随软链接（`O_NOFOLLOW`、`O_EXCL`）。v1 唯一的变化是 `send.js` 改为经执行桥进服务沙箱。
+**Outbound attachments** are already implemented on the basis that "directories a component can write are untrusted": source files can only be under the workspace, `/tmp`, and each component's `media/`, validated by real path, rejecting secret-like filenames and hard links; creating, writing, and deleting the staging directory are all done through directory descriptors without following symlinks (`O_NOFOLLOW`, `O_EXCL`). The only v1 change is that `send.js` now goes through the exec bridge into the service sandbox.
 
-### 4.5 不挂载的
+### 4.5 Not mounted
 
-主机的 `.env`（只给批准的变量）、记忆、C4 数据库、调度和 Dashboard 的数据、workspace 中 `share/<组件>/` 以外的部分、其他组件的代码和数据、`~/.ssh` 等用户目录、Docker 和 PM2 的 socket。
+The host's `.env` (only approved variables are passed), memory, the C4 database, scheduler and Dashboard data, any part of the workspace other than `share/<component>/`, other components' code and data, user directories such as `~/.ssh`, and the Docker and PM2 sockets.
 
-### 4.6 其他挂载情形
+### 4.6 Other mount cases
 
-- **安装依赖**：临时沙箱只挂暂存目录（`~/zylos/.zylos/staging/…`，可写，作为工作目录），HOME 和 npm 缓存放在 /tmp，npm 只连 Core 提供的源；不挂数据目录、HOME、共享目录，不给 `.env` 变量。装完整体改名为代码目录。
-- **生命周期 hook**：临时沙箱，挂载同服务沙箱，不给 `.env` 变量。
-- **用户加的额外目录**（Dashboard，组件不能申请）：按主机原路径挂入，只接受规范路径；可写挂载不能与组件代码、Core 包目录、`ZYLOS_DIR` 重叠；永远不能挂 Core 的控制目录（通信、调度、Dashboard、沙箱、socket 等）、`~/.pm2`、`docker.sock`、`/run/user/<uid>`。
+- **Installing dependencies**: the temporary sandbox mounts only the staging directory (`~/zylos/.zylos/staging/…`, writable, used as the working directory); HOME and the npm cache live in /tmp; npm connects only to the registry Core provides; the data directory, HOME, and shared directory are not mounted, and no `.env` variables are given. After install the whole directory is renamed to become the code directory.
+- **Lifecycle hooks**: temporary sandbox, same mounts as the service sandbox, no `.env` variables.
+- **Extra directories added by the user** (Dashboard; components cannot request them): mounted at the original host path; only canonical paths are accepted; writable mounts cannot overlap the component's code, Core's package directory, or `ZYLOS_DIR`; Core's control directories (comms, scheduler, Dashboard, sandbox, sockets, etc.), `~/.pm2`, `docker.sock`, and `/run/user/<uid>` can never be mounted.
 
-### 4.7 未验证
+### 4.7 Not yet verified
 
-- bwrap 按主机原路径可写挂载 workspace 下的子目录（与 `/zylos` 下的挂载并存）。
-- exec 在服务沙箱里按共享目录设工作目录；stdin 转发。
+- bwrap mounting a subdirectory under the workspace writable at its original host path (alongside the mounts under `/zylos`).
+- exec setting the working directory to the shared directory inside the service sandbox; stdin forwarding.
 
-实现前在支持沙箱的测试环境实测。
+To be tested in a sandbox-capable test environment before implementation.
 
-## 5 按组件类型落地
+## 5 Handling by Component Type
 
-### 5.1 服务型：v1 支持
+### 5.1 Service type: supported in v1
 
 ![](component-sandbox/fig03.svg)
 
-*图 12　左右是同样四条路径。右侧新增执行桥；蓝色虚线是信任边界。*
+*Figure 12. The same four paths on the left and right. The right side adds the exec bridge; the blue dashed line is the trust boundary.*
 
-各模块在服务型组件上的工作：作者在 SKILL.md 写 `sandbox` 权限段（3.3）；安装时逐项确认、临时沙箱装依赖（3.4）；agent 命令和 `send.js` 经执行桥进服务沙箱（3.7）；文件经共享目录（4.3）；入站附件由网关换算路径（4.4）；组件管理技能写明「运行组件命令一律加 exec」。
+What each module does for service-type components: the author writes a `sandbox` permission section in SKILL.md (3.3); install confirms each item and installs dependencies in a temporary sandbox (3.4); agent commands and `send.js` go through the exec bridge into the service sandbox (3.7); files go through the shared directory (4.3); the gateway translates inbound attachment paths (4.4); the component-management skill states "always add exec when running component commands".
 
-**以 lark 为例**：
+**lark as an example**:
 
 ![](component-sandbox/fig07.svg)
 
-*图 13　蓝框是用户做决定的三处：安装、被拦、升级。日常使用中用户不感知沙箱。*
+*Figure 13. Blue boxes are the three places where the user makes a decision: install, blocked, upgrade. In day-to-day use the user does not notice the sandbox.*
 
-安装卡片默认沙箱，各项默认勾选，取消的项不写入 profile：
+The install card defaults to sandbox with every item checked by default; unchecked items are not written to the profile:
 
-> 安装 lark 2.4.0　安装方式：◉ 沙箱（推荐）○ 主机
+> Install lark 2.4.0　Install mode: ◉ Sandbox (recommended) ○ Host
 >
-> ☑ 访问 open.larksuite.com、\*.larksuite.com<br>
-> ☑ 读取环境变量 LARK_APP_ID、LARK_APP_SECRET<br>
-> ☑ 通过 Dashboard 读取自己频道的会话分组（敏感，需再次确认）<br>
-> ☑ 接收外部请求：&lt;我们的域名&gt;/lark/webhook
+> ☑ Access open.larksuite.com, \*.larksuite.com<br>
+> ☑ Read environment variables LARK_APP_ID, LARK_APP_SECRET<br>
+> ☑ Read session groups of its own channel through the Dashboard (sensitive, requires a second confirmation)<br>
+> ☑ Receive external requests: &lt;our domain&gt;/lark/webhook
 >
-> 批准后，agent 通过 lark 也能使用这些权限。
+> Once approved, the agent can also use these permissions through lark.
 
-| 场景 | 用户侧 | 系统侧 |
+| Scenario | User side | System side |
 |---|---|---|
-| 登录 | 收到授权链接，浏览器授权后回复 | 登录命令返回链接后退出，授权后再执行一次完成登录；token 存于持久 HOME |
-| 日常使用 | 直接提问，如「今天的日程」 | agent 经 exec 调 lark-cli |
-| 运行时被拦 | 「lark 请求访问 open.feishu.cn，是否放行？」 | 网关拒绝并记录；同意后写入 profile |
-| 升级 | 只确认新增权限 | 确认前旧版继续运行；已批准的不收回 |
+| Login | Receives an authorization link, authorizes in the browser, then replies | The login command returns the link and exits; after authorization it runs once more to complete login; the token is stored in the persistent HOME |
+| Day-to-day use | Just asks, e.g. "today's schedule" | The agent calls lark-cli via exec |
+| Blocked at runtime | "lark is requesting access to open.feishu.cn. Allow?" | The gateway refuses and logs it; after consent it is written to the profile |
+| Upgrade | Confirms only new permissions | The old version keeps running until confirmed; approved items are not revoked |
 
-**存在的问题**：
+**Known problems**:
 
-- **漏加 exec**：Sandbox 安装时不建主机上的命令链接，主机上没有同名命令时报错；已有同名全局命令时（如以 Host 模式装的 feishu 带的 `lark-cli`）会在主机上运行。脚本路径型命令（如 `node …/kb.js`）直接在主机上运行。都不报警。v1 靠技能约束，后续见 7.2。
-- **服务不在时命令不可用**：服务停止时报错，重启中等待 ≤10 秒；长命令遇重启或升级，等 5 秒后中断。
-- **例外**：browser（要装系统软件）、recall（要写 Claude 设置文件）v1 留在主机。
+- **Forgetting exec**: Sandbox install does not create command links on the host, so if the host has no command of that name it errors; if a global command of the same name exists (such as the `lark-cli` that comes with feishu installed in Host mode), it runs on the host. Script-path commands (such as `node …/kb.js`) run directly on the host. None of these raise an alert. v1 relies on the skill's instructions; see 7.2 for follow-up.
+- **Commands are unavailable when the service is not running**: if the service is stopped, it errors; while restarting, it waits ≤10 seconds; a long-running command hit by a restart or upgrade is interrupted after waiting 5 seconds.
+- **Exceptions**: browser (needs system software installed) and recall (needs to write Claude settings files) stay on the host in v1.
 
-### 5.2 Skill 型：v1 不支持
+### 5.2 Skill type: not supported in v1
 
-|  | Host 模式（现状） | Sandbox 模式（想要的效果） |
+|  | Host mode (current state) | Sandbox mode (desired effect) |
 |---|---|---|
-| 身份 | 脚本以 agent 的身份在主机上运行 | 在该组件的沙箱里运行，权限 = profile |
-| 文件 | 能读写 agent 能碰到的一切 | 只看得到自己的代码、数据目录和共享目录 |
-| 网络 | 不受限 | 只能访问批准的域名 |
+| Identity | Scripts run on the host as the agent | Run in that component's sandbox, permissions = profile |
+| Files | Can read and write everything the agent can reach | Sees only its own code, data directory, and shared directory |
+| Network | Unrestricted | Can only access approved domains |
 
-v1 只提供 Host 模式，agent 命令同样经 exec，在主机上直接执行。不做 Sandbox 模式的原因：agent 的执行路径上没有 Zylos 的接管点，agent 直接运行脚本时 Core 无从介入。
+v1 provides only Host mode; agent commands also go through exec and run directly on the host. Why Sandbox mode is not done: there is no Zylos interception point on the agent's execution path, so when the agent runs a script directly, Core has no way to step in.
 
 ![](component-sandbox/fig04.svg)
 
-*图 14　红线：没走统一入口，直接在主机上运行。①②③ 是可选接管点。*
+*Figure 14. Red line: bypasses the unified entry point and runs directly on the host. ①②③ are optional interception points.*
 
-调研过的 Claude Code、Codex、Cursor、OpenClaw、Hermes 都不按 skill 隔离，而是把 agent 的整个执行环境放进沙箱；按组件隔离的只有 [Docker MCP Toolkit](https://docs.docker.com/ai/mcp-catalog-and-toolkit/toolkit/)、[ToolHive](https://docs.stacklok.com/toolhive/guides-cli/custom-permissions) 这类每个工具一个容器的做法。以后支持的做法见 7.3。
+Of the products we surveyed, Claude Code, Codex, Cursor, OpenClaw, and Hermes do not isolate per skill; instead they put the agent's entire execution environment in a sandbox. Only approaches with one container per tool, such as [Docker MCP Toolkit](https://docs.docker.com/ai/mcp-catalog-and-toolkit/toolkit/) and [ToolHive](https://docs.stacklok.com/toolhive/guides-cli/custom-permissions), isolate per component. For how this could be supported later, see 7.3.
 
-### 5.3 纯文档型
+### 5.3 Docs-only type
 
-不带代码，不涉及沙箱。
+No code, so the sandbox does not apply.
 
-### 5.4 v1 范围和落地
+### 5.4 v1 scope and delivery
 
-**v1 不含**：Skill 型的 Sandbox 模式；托管容器环境；Core 安装系统软件（browser、pptx 留在主机）；CPU / 内存上限（#2077）；浏览器访问内网和本机；Host 模式组件自动迁移。
+**Not in v1**: Sandbox mode for Skill type; hosted container environments; Core installing system software (browser and pptx stay on the host); CPU / memory limits (#2077); browser access to the internal network and the local machine; automatic migration of Host mode components.
 
-**Core**：
+**Core**:
 
-1. 清单：按「环境支持 + 服务型 + 有 `sandbox` 段」定默认安装方式，不设声明字段；预留系统软件字段；HOME 默认持久
-2. 安装：逐项确认，勾选子集写入 profile；`*` 单独提示
-3. 网络：安装依赖按清单放行；放行被拦域名的命令
-4. 升级：只问新增项，已批准的不收回；Host 模式组件也列出新增权限
-5. 主机切沙箱：按同一规则校验、确认、重装依赖、失败回退
-6. 执行桥：`zylos component exec`（两种模式）、共享目录挂载和工作目录、停服务等待（依赖 #2043）
-7. 入站附件路径换算（4.4）
-8. `zylos list` 显示每个组件的安装方式，供人查看；agent 不依赖它
+1. Manifest: default install mode decided by "environment supports it + service type + has a `sandbox` section", with no declaration field; reserve a field for system software; HOME persistent by default
+2. Install: confirm each item, write the checked subset to the profile; a bare `*` gets a separate warning
+3. Network: allow manifest domains when installing dependencies; a command to allow blocked domains
+4. Upgrade: ask only about new items, never revoke approved ones; also list new permissions for Host mode components
+5. Host to sandbox: validate by the same rules, confirm, reinstall dependencies, fall back on failure
+6. Exec bridge: `zylos component exec` (both modes), the shared directory mount and working directory, waiting when stopping a service (depends on #2043)
+7. Inbound attachment path translation (4.4)
+8. `zylos list` shows each component's install mode, for people to check; the agent does not depend on it
 
-**发版门槛**：新规则下，凡是写了 `sandbox` 段的服务型组件，发版后在支持沙箱的环境里都会默认装进沙箱，所以发版前都要能在沙箱里跑起来，不加例外。目前有 telegram、lark、feishu、openmax。
+**Release gate**: under the new rules, every service-type component that has a `sandbox` section will be installed into the sandbox by default in sandbox-capable environments once released, so every one of them must run in the sandbox before release, with no exceptions. Currently these are telegram, lark, feishu, and openmax.
 
-**组件**：lark、feishu、wecom 把 CLI 改为依赖、写清单、安装不交互（lark 与 feishu 登录状态分开，需分别登录）；pages 补下载域名；recall（要写 Claude 设置文件）、browser、pptx（声明系统软件）v1 留在主机，主机上域名不受限制，所以 recall 不用补域名；imagegen、notion 等 Skill 型组件不改；其他不改。
+**Components**: lark, feishu, and wecom change their CLI to a dependency, write a manifest, and make install non-interactive (lark and feishu keep separate login state and need separate logins); pages adds its download domains; recall (needs to write Claude settings files), browser, and pptx (declare system software) stay on the host in v1, where domains are not restricted, so recall does not need to add domains; Skill-type components such as imagegen and notion do not change; everything else does not change.
 
 ![](component-sandbox/fig15.svg)
 
-*图 15　Core 各部分和 #2043 都在同一个开发分支上完成，一起合入主干、一次发版；已写 `sandbox` 段的服务型组件发版前都要能在沙箱里跑起来。*
+*Figure 15. All Core parts and #2043 are completed on the same development branch, merged into main together, and released once; service-type components that already have a `sandbox` section must all run in the sandbox before release.*
 
-**待实测**（在组件 PR 中验证）：lark-cli 能否只返回登录链接；lark 长连接域名；wecom 扫码登录；临时沙箱启动耗时。
+**To be tested** (verified in the component PRs): whether lark-cli can return only the login link; lark's long-lived connection domains; wecom QR-code login; temporary sandbox startup time.
 
-## 6 安全边界
+## 6 Security Boundary
 
-**保证**（Sandbox 模式组件）：
+**Guarantees** (Sandbox mode components):
 
-- 访问不到用户文件、密钥、记忆、聊天数据库和其他组件
-- 只能连批准的域名；内网、本机、云元数据地址不可达
-- 改不了自身代码，装不了全局软件
-- agent 经组件的能力不超过其 profile
+- Cannot access user files, secrets, memory, the chat database, or other components
+- Can only connect to approved domains; the internal network, the local machine, and cloud metadata addresses are unreachable
+- Cannot modify its own code or install global software
+- What the agent can do through a component does not exceed that component's profile
 
-**不覆盖**：
+**Not covered**:
 
-- 已批准权限的滥用，如经允许的域名外发数据（7.7）
-- Host 模式组件（只有 Dashboard 授权生效，卡片注明）、Skill 型组件（7.3）
-- agent 没经 exec 直接运行组件代码（7.2）
-- 组件在可写目录里放软链接，agent 跟随后读写到主机文件（7.1）
-- 内核或 bwrap 漏洞（隔离级别同 Flatpak）；沙箱内新建命名空间（7.6）
-- 资源耗尽（7.5）
-- 命令输出里的提示注入（由 agent 按数据处理）
+- Abuse of approved permissions, such as sending data out through an allowed domain (7.7)
+- Host mode components (only Dashboard authorization is enforced, noted on the card), Skill-type components (7.3)
+- The agent running component code directly without exec (7.2)
+- A component placing symlinks in a writable directory, which the agent follows and reads or writes host files through (7.1)
+- Kernel or bwrap vulnerabilities (isolation level same as Flatpak); creating new namespaces inside the sandbox (7.6)
+- Resource exhaustion (7.5)
+- Prompt injection in command output (the agent treats it as data)
 
-**通用规则**：沙箱组件写出的文件（共享目录、数据目录、HOME）一律按不可信处理。Core 读写这些位置时不跟随软链接、不接受硬链接（出站附件、入站换算都按此实现）；agent 读写 v1 不强制，是已知风险（7.1）。
+**General rule**: files written by a sandboxed component (shared directory, data directory, HOME) are always treated as untrusted. When Core reads or writes these locations it does not follow symlinks and does not accept hard links (outbound attachments and inbound translation are both implemented this way); for the agent's reads and writes this is not enforced in v1 and is a known risk (7.1).
 
-## 7 已知风险和后续方案
+## 7 Known Risks and Follow-up Approaches
 
-每项给出：问题、影响、可选做法和代价、建议。v1 的处理都已确定；「建议」是后续方向，未定。
+Each item gives: the problem, the impact, possible approaches and their costs, and a recommendation. The v1 handling of each is decided; "Recommendation" is a future direction and not decided.
 
-### 7.1 组件在可写目录里放软链接
+### 7.1 A component places symlinks in a writable directory
 
-**问题**：组件对共享目录、数据目录（含 `media/`）、HOME 可写，可以在里面建一个指向主机文件的软链接。软链接在沙箱里指不到主机文件（沙箱里没有那个路径），但 agent 在主机上读写同一个路径时会跟随它。
+**Problem**: a component can write to the shared directory, the data directory (including `media/`), and HOME, so it can create a symlink in them pointing to a host file. Inside the sandbox the symlink cannot reach the host file (that path does not exist in the sandbox), but when the agent reads or writes the same path on the host, it follows the link.
 
-**影响**：
+**Impact**:
 
-- **读**：组件放 `share/lark/memo.pdf → ~/zylos/memory/…`，agent 读「下载结果」时读到的是主机文件，内容进入 agent 上下文。要外发还需第二步；C4 外发附件按真实路径校验，指向 workspace 以外（如 memory）的挡得住；指向 workspace 内其他文件（如 `workspace/proj/…`）的，真实路径仍在允许范围内，挡不住（`c4-outbound-media.js` 的 `mediaSourceRoots`）。
-- **写**（更严重）：组件放 `share/lark/report.pdf → ~/.bashrc`，agent 执行 `cp report.pdf ~/zylos/workspace/share/lark/` 时 `cp` 会顺着目标软链接写，覆盖主机文件。
-- **硬链接**不构成同类问题：组件只能为它看得到的文件建硬链接，看不到主机文件（推理，未实测）。
+- **Read**: the component places `share/lark/memo.pdf → ~/zylos/memory/…`; when the agent reads the "download result" it actually reads the host file, and the content enters the agent's context. Sending it out needs a second step; C4 outbound attachments are validated by real path, so links pointing outside the workspace (such as memory) are blocked; links pointing to other files inside the workspace (such as `workspace/proj/…`) still have a real path inside the allowed range and are not blocked (`mediaSourceRoots` in `c4-outbound-media.js`).
+- **Write** (more serious): the component places `share/lark/report.pdf → ~/.bashrc`; when the agent runs `cp report.pdf ~/zylos/workspace/share/lark/`, `cp` writes through the destination symlink and overwrites the host file.
+- **Hard links** do not cause the same problem: a component can only create hard links to files it can see, and it cannot see host files (reasoning, not tested).
 
-**可选做法**：
+**Possible approaches**:
 
-| 做法 | 怎么做 | 挡得住 | 代价 |
+| Approach | How | What it blocks | Cost |
 |---|---|---|---|
-| a. Core 扫描 | 每条 exec 前后，Core 扫描共享目录，删除软链接和硬链接 | 组件的误操作；命令执行期间放的链接 | 便宜。常驻服务可以在扫描之后再放，挡不住有意的攻击 |
-| b. Core 代读代写 | agent 不直接碰共享目录，改由 Core 提供放入 / 取出（独立命令，或做进 exec 的参数），Core 用 `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)`、`O_NOFOLLOW \| O_EXCL` 读写 | 读和写两个方向，可靠 | agent 规则从「放进目录」变成「用命令放入 / 取出」；两种模式写法仍可一致 |
-| c. 分 `in/` `out/`，Core 拷出 | 组件只读 `in/`，产出写 `out/`，Core 安全拷出到主机目录 | 读和写两个方向 | agent 规则更多，曾评估后放弃（4.3） |
-| d. 独立系统账号 + 内核软链接保护 | 组件和执行桥归独立账号；共享目录设为粘滞位、全员可写；Linux 的 `fs.protected_symlinks` 不让用户跟随这类目录里别的用户建的软链接（读和写都算跟随）；可再开 `fs.protected_regular`、`fs.protected_fifos`，不让 agent 以 O_CREAT 打开组件预先放的普通文件或 FIFO | 由内核挡住，agent 不用改规则 | 要做硬边界（7.2），每次开机由 root 以该账号拉起执行桥；未验证 |
+| a. Core scans | Before and after each exec, Core scans the shared directory and deletes symlinks and hard links | Component mistakes; links placed while the command runs | Cheap. A long-running service can place a link after the scan, so it does not stop a deliberate attack |
+| b. Core reads and writes on the agent's behalf | The agent does not touch the shared directory directly; Core provides put / get instead (a separate command, or exec arguments), and reads and writes with `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)`, `O_NOFOLLOW \| O_EXCL` | Both read and write directions, reliably | The agent's rule changes from "put it in the directory" to "use a command to put / get"; commands can still be the same in both modes |
+| c. Separate `in/` and `out/`, Core copies out | The component can only read `in/` and writes outputs to `out/`; Core safely copies them out to a host directory | Both read and write directions | More rules for the agent; evaluated before and dropped (4.3) |
+| d. Separate system account + kernel symlink protection | The component and the exec bridge belong to a separate account; the shared directory is sticky and world-writable; Linux's `fs.protected_symlinks` prevents users from following symlinks created by other users in such directories (both reading and writing count as following); `fs.protected_regular` and `fs.protected_fifos` can also be enabled so the agent cannot open, with O_CREAT, regular files or FIFOs the component placed in advance | Blocked by the kernel; no rule change for the agent | Requires the hard boundary (7.2), with root launching the exec bridge under that account at every boot; not verified |
 
-**v1**：已知风险，不处理（已定）。
+**v1**: known risk, not handled (decided).
 
-**建议**：防误操作可以先做 a；防恶意组件要 b 或 d。d 和 7.2 的硬边界是同一项工程，建议一起做；在那之前若要提前收紧，做 b。
+**Recommendation**: to guard against mistakes, a can be done first; to guard against malicious components, b or d is needed. d and the hard boundary in 7.2 are the same piece of work and should be done together; if things need tightening before then, do b.
 
-### 7.2 agent 没经 exec 直接运行组件
+### 7.2 The agent runs a component directly without exec
 
-**问题**：agent 和组件是同一个系统账号，agent 读得到组件代码，可以不加 exec 直接在主机上运行（漏加，或被诱导）。
+**Problem**: the agent and components run under the same system account, so the agent can read component code and run it directly on the host without exec (by forgetting, or by being manipulated).
 
-**可选做法**：
+**Possible approaches**:
 
-| 做法 | 挡得住 | 代价 |
+| Approach | What it blocks | Cost |
 |---|---|---|
-| 技能规则（v1） | 大部分正常情况 | 靠 agent 自觉；漏加时不报警 |
-| 执行前钩子：识别运行沙箱组件代码的命令，改写成 exec 或拒绝。Core 已接 Claude Code 和 Codex 的执行前钩子 | 漏加和一般诱导 | 按模式匹配，`bash -c`、拷到别处再运行等可以绕过 |
-| 独立系统账号：组件代码和执行桥归另一个账号，agent 账号读不到 | 有意绕过 | 执行桥常驻、开机由 root 拉起；沙箱组件的安装、升级、卸载、服务启动都移到该进程；要平台环境配合 |
+| Skill rules (v1) | Most normal cases | Relies on the agent following them; no alert when exec is forgotten |
+| Pre-execution hook: detect commands that run sandboxed component code and rewrite them to exec or reject them. Core already hooks into Claude Code's and Codex's pre-execution hooks | Forgotten exec and ordinary manipulation | Pattern matching, so it can be bypassed with `bash -c`, copying the code elsewhere and running it, etc. |
+| Separate system account: component code and the exec bridge belong to another account that the agent's account cannot read | Deliberate bypass | The exec bridge is long-running and started by root at boot; install, upgrade, uninstall, and service startup for sandboxed components all move into that process; needs support from the platform environment |
 
-**建议**：下一步做执行前钩子；硬边界和托管容器问题一起做。
+**Recommendation**: do the pre-execution hook next; do the hard boundary together with the hosted container problem.
 
-### 7.3 Skill 型组件不在沙箱里
+### 7.3 Skill-type components are not sandboxed
 
-**做法**：exec 改为每条命令进一个临时沙箱，权限按 profile，HOME 持久，文件经共享目录；执行桥把参数里本组件目录的主机路径换成沙箱内路径，组件文档不用改；配合 7.2 的执行前钩子拦截没走 exec 的命令。
+**Approach**: exec changes to run each command in a temporary sandbox, with permissions from the profile, a persistent HOME, and files via the shared directory; the exec bridge rewrites host paths of this component's directory in arguments to in-sandbox paths, so component docs do not need to change; combined with the pre-execution hook from 7.2 to catch commands that skip exec.
 
-**代价**：每条命令有沙箱启动开销（未实测）；没有钩子时只防得住守规矩的 agent。
+**Cost**: every command pays a sandbox startup cost (not measured); without the hook, it only protects against agents that follow the rules.
 
-### 7.4 托管容器环境跑不起 bwrap
+### 7.4 Hosted container environments cannot run bwrap
 
-**问题**：部分托管容器禁止在 user namespace 内挂载，也没装 bwrap，内核也没有 Landlock 可替代。
+**Problem**: some hosted containers forbid mounting inside a user namespace and do not have bwrap installed, and the kernel has no Landlock to use instead.
 
-**做法**：平台预装 bwrap 并允许非特权用户命名空间内挂载。做不到时只能 Host 模式安装，卡片注明原因。
+**Approach**: the platform pre-installs bwrap and allows mounting inside unprivileged user namespaces. Where that is not possible, only Host mode install is available, and the card states why.
 
-### 7.5 资源耗尽
+### 7.5 Resource exhaustion
 
-v1 只有超时。后续用 cgroup 限 CPU、内存、进程数（#2077）。
+v1 has timeouts only. Later, cgroups will limit CPU, memory, and process count (#2077).
 
-### 7.6 沙箱内新建命名空间和挂载
+### 7.6 Creating namespaces and mounts inside the sandbox
 
-Claude Code 和 Codex 用 seccomp 禁止沙箱内新建命名空间和挂载，本方案暂无。后续加 seccomp 过滤。
+Claude Code and Codex use seccomp to block creating namespaces and mounts inside the sandbox; this design does not yet. A seccomp filter will be added later.
 
-### 7.7 批准范围内的滥用
+### 7.7 Abuse within the approved scope
 
-组件可以经允许的域名外发它拿到的数据。缓解：清单域名尽量窄，单独的 `*` 在卡片上醒目提示；网关记录出站请求供审计。无法从根上解决。
+A component can send out data it obtains through an allowed domain. Mitigations: keep manifest domains as narrow as possible, and highlight a bare `*` on the card; the gateway logs outbound requests for auditing. This cannot be solved at the root.
 
-### 7.8 共享目录的文件一直对组件可读
+### 7.8 Files in the shared directory stay readable by the component
 
-**问题**：放进 `share/<组件>/` 的文件，常驻的服务沙箱一直读得到；文件也会占磁盘。
+**Problem**: files placed in `share/<component>/` remain readable by the long-running service sandbox; they also take up disk space.
 
-**可选做法**：技能里写「用完可删」（v1，已定）；exec 结束后 Core 删除本次放入的文件（Core 要知道哪些是本次的）；按时间自动清理（如 24 小时）。
+**Possible approaches**: the skill says "files can be deleted after use" (v1, decided); Core deletes the files put in for a given exec when it finishes (Core would need to know which files belong to that run); automatic time-based cleanup (e.g. 24 hours).
 
-### 7.9 入站附件换算后被替换
+### 7.9 Inbound attachment replaced after translation
 
-网关检查 `media/` 文件、换成主机路径之后，到 agent 读取之前，组件可以把文件换成软链接。属于 7.1 同类问题，做法相同；另一个做法是网关换算时把文件拷到组件看不到的主机目录（多一份磁盘占用）。
+After the gateway checks the `media/` file and translates it to a host path, and before the agent reads it, the component can replace the file with a symlink. This is the same kind of problem as 7.1 with the same approaches; another approach is for the gateway to copy the file, at translation time, to a host directory the component cannot see (at the cost of extra disk space).
 
-### 7.10 Host 模式的工作目录变了
+### 7.10 The working directory changes in Host mode
 
-**问题**：以前 Host 模式下，agent 直接运行组件命令，命令在 agent 当时所在的目录执行（会话通常从 `ZYLOS_DIR` 启动，agent 可以中途切换目录）。现在 exec 一律切到 `share/<组件>/`。命令里写了相对路径、或默认处理当前目录的命令，在 Host 模式下行为会变；不涉及本地文件的命令（查日程、发消息）不受影响。组件的常驻服务由 pm2 设定目录，也不受影响。
+**Problem**: previously in Host mode, the agent ran component commands directly, and they ran in whatever directory the agent was in at the time (sessions usually start in `ZYLOS_DIR`, and the agent can change directory along the way). Now exec always switches to `share/<component>/`. Commands that use relative paths, or that act on the current directory by default, will behave differently in Host mode; commands that do not involve local files (checking the calendar, sending messages) are not affected. A component's long-running service has its directory set by pm2 and is not affected either.
 
-**已定**：两种模式都切到 `share/<组件>/`（做法 a）。agent 只记一条规则：交给组件的文件放进 `share/<组件>/`，命令里只写文件名。
+**Decided**: both modes switch to `share/<component>/` (approach a). The agent remembers just one rule: put files meant for a component in `share/<component>/`, and refer to them by filename only in the command.
 
-能否改用绝对路径取决于具体命令，不是通用办法：
+Whether absolute paths can be used instead depends on the specific command; it is not a general solution:
 
-- lark-cli 不接受：`--file`、`--output` 必须是当前目录内的相对路径，绝对路径和跳出当前目录的 `../` 都在发请求前被拒绝（1.0.81 实测）。所以 lark 不管哪种模式，文件都要放进 `share/lark/`。
-- 接受绝对路径的命令（如 doccraft 的打包脚本），Host 模式下可以写 `"$ZYLOS_DIR/…"`，由 agent 的 shell 展开成主机路径再交给 exec。Sandbox 模式下不行：沙箱里 `ZYLOS_DIR=/zylos`，也看不到共享目录以外的 workspace。agent 会话里是否都有 `ZYLOS_DIR` 待实测。
+- lark-cli does not accept them: `--file` and `--output` must be relative paths inside the current directory; absolute paths and `../` that escapes the current directory are both rejected before any request is sent (tested on 1.0.81). So for lark, in either mode, files must go in `share/lark/`.
+- For commands that accept absolute paths (such as doccraft's packaging script), Host mode can use `"$ZYLOS_DIR/…"`, which the agent's shell expands to a host path before handing it to exec. This does not work in Sandbox mode: inside the sandbox `ZYLOS_DIR=/zylos`, and the workspace outside the shared directory is not visible. Whether `ZYLOS_DIR` is always set in agent sessions is to be tested.
 
-**现有组件核查**（36 个组件的 main 分支，只搜代码和技能文档，未逐条运行）：没有只能在调用目录执行、无法改用路径的命令。受影响但按上述规则可用的：
+**Survey of existing components** (main branches of 36 components; only code and skill docs were searched, nothing was run command by command): there is no command that can only run in the calling directory and cannot be switched to using paths. Affected but usable under the rules above:
 
-| 组件 | 影响 | 跟进 |
+| Component | Impact | Follow-up |
 |---|---|---|
-| multica | `--*-file` 和附件上传要求文件在当前目录下（除非加 `--allow-external-file`） | 文件放进共享目录即可 |
-| lark-group-digest | 技能让把图片下载到 `./digest-images/`，通知示例在当前目录读写 | 技能里「当前目录」改成共享目录 |
-| doccraft | 打包脚本的 `<page.html>`、`--root` 写相对路径会找不到 | 技能里写绝对路径 |
-| recall | `inspect` 默认按当前目录推出会话记录位置，找不到时回退到最近活跃的记录 | 一般结果不变；CLI 没有指定记录位置的参数，要精确指定需组件加参数 |
+| multica | `--*-file` and attachment uploads require the file to be under the current directory (unless `--allow-external-file` is added) | Putting the file in the shared directory is enough |
+| lark-group-digest | The skill says to download images to `./digest-images/`, and the notification example reads and writes in the current directory | Change "current directory" in the skill to the shared directory |
+| doccraft | The packaging script's `<page.html>` and `--root` are not found when given as relative paths | Use absolute paths in the skill |
+| recall | `inspect` derives the session log location from the current directory by default, and falls back to the most recently active log if it finds none | Results are usually unchanged; the CLI has no argument to specify the log location, so pinning it exactly needs the component to add one |
 
-**考虑过的做法**：
+**Approaches considered**:
 
-| 做法 | 不选的原因 |
+| Approach | Why not |
 |---|---|
-| b. 组件在清单里声明不切目录 | 多一个字段，声明了的组件两种模式写法不一致；以后发现只认调用目录的命令时再加 |
-| c. Host 模式保留调用目录 | 两种模式写法不一致，agent 要按安装方式区分 |
-| d. 两种模式都切到 `ZYLOS_DIR` | 沙箱里要另挂共享目录到 `/zylos/workspace/share/<组件>/`；默认写到当前目录的产出在 Host 模式下散落在 `ZYLOS_DIR` 根目录，在 Sandbox 模式下落在沙箱内、agent 拿不到 |
+| b. Components declare "do not switch directory" in the manifest | One more field, and components that declare it are written differently in the two modes; add it later if a command that only works in the calling directory turns up |
+| c. Keep the calling directory in Host mode | Commands differ between the two modes, and the agent would need to distinguish by install mode |
+| d. Switch to `ZYLOS_DIR` in both modes | The sandbox would need the shared directory mounted separately at `/zylos/workspace/share/<component>/`; outputs written to the current directory by default would be scattered in the `ZYLOS_DIR` root in Host mode, and would land inside the sandbox in Sandbox mode where the agent cannot get them |
 
-## 8 取舍与对标
+## 8 Trade-offs and Comparison
 
-### 8.1 取舍
+### 8.1 Trade-offs
 
-| 选择 | 备选 | 依据和代价 |
+| Choice | Alternatives | Rationale and cost |
 |---|---|---|
-| 命令进服务沙箱 | 每条命令新建沙箱 | 新建要检测、登记、等就绪，且用不上服务的长连接。代价：服务重启中断进行中的命令；服务停止时命令不可用 |
-| 不限制命令 | 命令白名单 | 白名单维护成本高且易绕过；边界在 profile |
-| 按域名放行 | 按 IP / 端口，或全开全关 | 作者只知道域名，IP 会变；全开全关太粗 |
-| 按组件的共享目录，同路径 | 按次拷入拷出；识别参数里的路径；挂整个 workspace | agent 只记一条规则，两种模式写法一致；整个 workspace 会暴露全部工作文件。代价见 7.1、7.8 |
-| bwrap | gVisor、Firecracker、容器 | 托管环境是容器，无 KVM、无 Docker；bwrap 不需要 root。需宿主允许非特权用户命名空间内挂载 |
-| 服务型 + 写了 `sandbox` 段 + 环境支持时默认沙箱，否则 Host；已装的不自动迁移 | 作者另写一个声明字段；一律默认沙箱；自动迁移 | 写权限段本身就是作者的申请，不多一个字段；非服务型和没写权限段的照旧 Host；已装的由主人在 Dashboard 上切换。代价：已写权限段但还没适配沙箱的组件，发版前必须适配 |
+| Commands enter the service sandbox | A new sandbox per command | Creating one requires detection, registration, and waiting until ready, and cannot use the service's long-lived connections. Cost: a service restart interrupts in-flight commands; commands are unavailable while the service is stopped |
+| No restriction on commands | Command allowlist | An allowlist is costly to maintain and easy to bypass; the boundary is the profile |
+| Allow by domain | By IP / port, or all-or-nothing | Authors only know domain names, and IPs change; all-or-nothing is too coarse |
+| Per-component shared directory at the same path | Copy in/out per run; recognize paths in arguments; mount the whole workspace | The agent remembers just one rule, and commands are the same in both modes; the whole workspace would expose all working files. Cost: see 7.1, 7.8 |
+| bwrap | gVisor, Firecracker, containers | Hosted environments are containers, with no KVM and no Docker; bwrap does not need root. Requires the host to allow mounting inside unprivileged user namespaces |
+| Sandbox by default for service type + `sandbox` section + supporting environment, otherwise Host; already-installed components are not migrated automatically | A separate declaration field written by the author; sandbox by default for everything; automatic migration | Writing the permission section is itself the author's request, so no extra field is needed; non-service components and those without a permission section stay on Host as before; already-installed components are switched by the owner in the Dashboard. Cost: components that already have a permission section but are not yet adapted to the sandbox must be adapted before release |
 
-### 8.2 对标
+### 8.2 Comparison
 
-|  | 声明位置 | 批准 | 升级新增权限 | 网络 | 文件 | 隔离 |
+|  | Where declared | Approval | New permissions on upgrade | Network | Files | Isolation |
 |---|---|---|---|---|---|---|
-| Flatpak | finish-args | Flathub 审核 + 安装列出 | 命令行询问；GNOME 软件中心挂起更新 | 开 / 关 | document portal | bwrap + seccomp |
-| Snap | snapcraft.yaml plugs | 商店审核；敏感接口手动 connect | 可自动连接的静默连接，其余关闭 | network 接口开 / 关 | home 等接口 | AppArmor + seccomp |
-| Chrome 扩展 | manifest.json | 商店审核 + 安装弹窗 | 停用直到用户同意 | 按站点 | — | 浏览器内检查 |
-| Deno | 参数 / deno.json | 运行者；首次使用提示 | — | 主机 / 端口白名单 | --allow-read/write | 运行时检查 |
-| Claude Code | 设置文件 | 用户；新域名提示 | — | 断网 + 宿主代理按域名 | 当前目录可写 | bwrap + seccomp；文档称非安全边界 |
-| Codex CLI | config.toml | 审批策略 | — | 默认断网；可选受管代理（unix socket） | 工作区可写，.git 只读 | bwrap + seccomp |
-| 本方案 | SKILL.md `sandbox:` | 用户安装时逐项确认 | 只问新增，确认前旧版运行 | 断网 + 网关按域名，拦截可放行 | 按组件共享目录 | bwrap + 网关 |
+| Flatpak | finish-args | Flathub review + listed at install | Asked on the command line; GNOME Software holds the update | On / off | document portal | bwrap + seccomp |
+| Snap | snapcraft.yaml plugs | Store review; sensitive interfaces are connected manually | Auto-connectable ones connect silently, others stay off | network interface on / off | home and other interfaces | AppArmor + seccomp |
+| Chrome extensions | manifest.json | Store review + install prompt | Disabled until the user agrees | Per site | — | In-browser checks |
+| Deno | Flags / deno.json | The person running it; prompt on first use | — | Host / port allowlist | --allow-read/write | Runtime checks |
+| Claude Code | Settings file | User; prompt for new domains | — | No network + host proxy by domain | Current directory writable | bwrap + seccomp; docs say it is not a security boundary |
+| Codex CLI | config.toml | Approval policy | — | No network by default; optional managed proxy (unix socket) | Workspace writable, .git read-only | bwrap + seccomp |
+| This design | SKILL.md `sandbox:` | User confirms each item at install | Asks only about new items; old version runs until confirmed | No network + gateway by domain; blocked requests can be allowed | Per-component shared directory | bwrap + gateway |
 
-来源：[Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) · [Snap](https://snapcraft.io/docs/explanation/interfaces/all-about-interfaces/) · [Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings) · [Deno](https://docs.deno.com/runtime/fundamentals/security/) · [Claude Code](https://code.claude.com/docs/en/sandboxing) · [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) · [Codex](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md)
+Sources: [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) · [Snap](https://snapcraft.io/docs/explanation/interfaces/all-about-interfaces/) · [Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings) · [Deno](https://docs.deno.com/runtime/fundamentals/security/) · [Claude Code](https://code.claude.com/docs/en/sandboxing) · [sandbox-runtime](https://github.com/anthropic-experimental/sandbox-runtime) · [Codex](https://github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md)
 
-## 附：已定决策
+## Appendix: Decisions Made
 
-| 事项 | 决定 | 见 |
+| Item | Decision | See |
 |---|---|---|
-| 默认安装方式 | 环境支持 + 服务型（`lifecycle.service`）+ SKILL.md 有 `sandbox` 段（空的也算）→ 沙箱，否则主机；`zylos add` 不带参数也按此；`--host` / `--sandbox` 强制；默认沙箱时 `--yes` 同意默认权限 | 3.3 |
-| 声明字段 | 不设；写了 `sandbox` 段就是申请 | 3.3 |
-| 已装组件 | 升级后满足条件也不自动换方式；Dashboard 切换按钮变为可用，由主人切换 | 3.4 |
-| 命令入口 | 两种模式都用 `zylos component exec`，agent 一律加；Host 模式直接执行；组件文档不改 | 3.7 |
-| 命令执行位置 | 进服务沙箱；服务重启 / 停止时等待 / 报错，不新建沙箱，无 `--fresh`；同时执行的命令不设上限、不排队 | 3.7 |
-| 停服务 | 等进行中的命令 ≤5 秒后结束 | 3.5 |
-| 文件交换 | 每组件一个 `share/<组件>/`，同路径，exec 以它为工作目录；不识别参数、不拷贝；v1 不加清理 | 4.3 |
-| Host 模式工作目录 | 和 Sandbox 模式一样切到 `share/<组件>/`，文件放进共享目录；不加「不切目录」字段 | 7.10 |
-| 入站附件 | v1 修：网关换算路径，只认本组件 `media/` 下的普通文件 | 4.4 |
-| HOME | 默认持久，无 `persistent_home` 字段 | 4.2 |
-| 权限清单 | 每组件一份；安装逐项确认，升级只问新增，已批准的（含用户自己加的）一律保留；单独的 `*` 醒目提示 | 3.4 |
-| 支持范围 | 只有服务型组件能进沙箱，Core 按 `lifecycle.service` 判断；Skill 型只有 Host 模式；托管容器以后解决 | 3.3、5.4 |
-| 发版门槛 | 已写 `sandbox` 段的服务型组件（telegram、lark、feishu、openmax）发版前都要能在沙箱里跑起来，不加例外 | 5.4 |
-| 发版 | Core 各部分和 #2043 在同一个开发分支上完成，一起合入主干、一次发版 | 5.4 |
-| Dashboard「放进沙箱」 | 保留逐项勾选对话框，确认后走主机切沙箱同一流程 | 3.4 |
-| 软链接 | v1 已知风险，不扫描、不处理 | 7.1 |
+| Default install mode | Environment supports it + service type (`lifecycle.service`) + SKILL.md has a `sandbox` section (even empty) → sandbox, otherwise host; `zylos add` with no flags follows this too; `--host` / `--sandbox` force a mode; when the default is sandbox, `--yes` accepts the default permissions | 3.3 |
+| Declaration field | None; writing a `sandbox` section is the request | 3.3 |
+| Already-installed components | Not switched automatically even if they meet the conditions after upgrade; the Dashboard switch button becomes available and the owner switches | 3.4 |
+| Command entry point | Both modes use `zylos component exec`, and the agent always adds it; Host mode runs directly; component docs do not change | 3.7 |
+| Where commands run | In the service sandbox; while the service is restarting / stopped, wait / error, no new sandbox, no `--fresh`; no limit and no queue for concurrent commands | 3.7 |
+| Stopping the service | Wait ≤5 seconds for in-flight commands, then stop | 3.5 |
+| File exchange | One `share/<component>/` per component, same path, used by exec as the working directory; arguments are not inspected, nothing is copied; no cleanup in v1 | 4.3 |
+| Host mode working directory | Switches to `share/<component>/` like Sandbox mode, files go in the shared directory; no "do not switch directory" field | 7.10 |
+| Inbound attachments | Fixed in v1: the gateway translates the path, accepting only regular files under this component's `media/` | 4.4 |
+| HOME | Persistent by default; no `persistent_home` field | 4.2 |
+| Permission manifest | One per component; each item confirmed at install, only new items asked on upgrade, everything approved (including items the user added) always kept; a bare `*` is highlighted | 3.4 |
+| Supported scope | Only service-type components can be sandboxed, determined by Core from `lifecycle.service`; Skill type has Host mode only; hosted containers to be addressed later | 3.3, 5.4 |
+| Release gate | Service-type components that already have a `sandbox` section (telegram, lark, feishu, openmax) must all run in the sandbox before release, with no exceptions | 5.4 |
+| Release | All Core parts and #2043 are completed on the same development branch, merged into main together, and released once | 5.4 |
+| Dashboard "Move into sandbox" | Keeps the per-item checkbox dialog; once confirmed, uses the same flow as host-to-sandbox | 3.4 |
+| Symlinks | Known risk in v1; no scanning, no handling | 7.1 |

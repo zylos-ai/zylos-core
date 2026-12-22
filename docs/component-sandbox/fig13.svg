@@ -1,24 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-label="共享目录：agent 把文件放进 share/lark/，exec 以它为工作目录；Host 模式在主机上执行，Sandbox 模式把同一目录按原路径可写挂进沙箱" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-label="Shared directory: the agent puts files in share/lark/ and exec uses it as the working directory; Host mode runs on the host, and Sandbox mode mounts the same directory writable at its original path into the sandbox" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
 <defs><marker id="g10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
-<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">带文件的命令：共享目录</text>
-<text x="20" y="52" font-size="13" fill="#57606A">两种模式同一条命令、同一个目录；不识别参数、不拷贝</text>
-<g font-size="12" fill="#57606A"><text x="20" y="88">主机</text><text x="620" y="88">Sandbox 模式：lark 沙箱</text></g>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Commands with files: the shared directory</text>
+<text x="20" y="52" font-size="13" fill="#57606A">Same command and same directory in both modes; arguments are not inspected, nothing is copied</text>
+<g font-size="12" fill="#57606A"><text x="20" y="88">Host</text><text x="620" y="88">Sandbox mode: lark sandbox</text></g>
 <g font-size="12">
 <rect x="20" y="100" width="220" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
 <text x="36" y="124" font-size="14" font-weight="700">agent</text><text x="36" y="144" font-family="monospace" fill="#57606A">exec lark -- lark-cli …</text><text x="36" y="158" font-family="monospace" fill="#57606A">--file report.pdf</text>
 <rect x="320" y="100" width="200" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="336" y="124" font-size="14" font-weight="700">执行桥</text><text x="336" y="144" fill="#57606A">工作目录 = share/lark/</text>
+<text x="336" y="124" font-size="14" font-weight="700">Exec bridge</text><text x="336" y="144" fill="#57606A">Working dir = share/lark/</text>
 <rect x="320" y="196" width="200" height="48" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="336" y="218" font-size="14" font-weight="700">Host 模式</text><text x="336" y="236" fill="#57606A">主机上直接执行</text>
+<text x="336" y="218" font-size="14" font-weight="700">Host mode</text><text x="336" y="236" fill="#57606A">Runs directly on the host</text>
 <rect x="20" y="268" width="500" height="76" rx="6" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4"/>
 <text x="36" y="292" font-family="monospace" font-size="13" font-weight="700">~/zylos/workspace/share/lark/</text>
-<text x="36" y="314" font-family="monospace" fill="#57606A">report.pdf（agent 放入）  memo.pdf（命令产出）</text>
-<text x="36" y="334" fill="#57606A">每组件一个；Core 生成，profile 不能申请</text>
+<text x="36" y="314" font-family="monospace" fill="#57606A">report.pdf (put in by agent)  memo.pdf (command output)</text>
+<text x="36" y="334" fill="#57606A">One per component; created by Core, cannot be requested in a profile</text>
 <rect x="600" y="96" width="340" height="256" rx="10" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.6" stroke-dasharray="7 4"/>
 <rect x="620" y="108" width="300" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="636" y="132" font-size="14" font-weight="700">lark-cli drive +upload</text><text x="636" y="152" fill="#57606A">权限 = lark profile</text>
+<text x="636" y="132" font-size="14" font-weight="700">lark-cli drive +upload</text><text x="636" y="152" fill="#57606A">Permissions = lark profile</text>
 <rect x="620" y="268" width="300" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="636" y="292" font-family="monospace" font-size="13">~/zylos/workspace/share/lark/</text><text x="636" y="312" fill="#57606A">同一路径，可写</text>
+<text x="636" y="292" font-family="monospace" font-size="13">~/zylos/workspace/share/lark/</text><text x="636" y="312" fill="#57606A">Same path, writable</text>
 </g>
 <g stroke="#1F2328" stroke-width="1.5" fill="none">
 <path d="M240,132 L318,132" marker-end="url(#g10)"/>
@@ -29,11 +29,11 @@
 <path d="M420,244 L420,266" marker-end="url(#g10)"/>
 </g>
 <g font-size="12">
-<rect x="254" y="116" width="50" height="16" fill="#fff"/><text x="258" y="128">命令</text>
+<rect x="250" y="116" width="66" height="16" fill="#fff"/><text x="254" y="128">command</text>
 <text x="530" y="124">Sandbox</text>
 <text x="428" y="184">Host</text>
-<text x="530" y="288">按原路径挂载</text>
-<text x="778" y="220">工作目录，读写文件</text>
-<text x="428" y="260">读写文件</text>
+<text x="530" y="274"><tspan x="530">mounted at</tspan><tspan x="530" dy="14">same path</tspan></text>
+<text x="778" y="214"><tspan x="778">working dir,</tspan><tspan x="778" dy="15">reads/writes files</tspan></text>
+<text x="428" y="260">reads/writes files</text>
 </g>
 </svg>

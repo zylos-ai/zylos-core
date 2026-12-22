@@ -1,18 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 610" role="img" aria-label="整体架构：沙箱与外界只有三条通道，命令经执行桥，启动和挂载由运行器负责，网络和 Dashboard 接口经网关；三者都在主机上，只读 profile" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 610" role="img" aria-label="Overall architecture: the sandbox has only three channels to the outside; commands go through the exec bridge, startup and mounts are handled by the runner, and network and Dashboard APIs go through the gateway; all three are on the host and only read the profile" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
 <defs>
 <marker id="g3k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
 <marker id="g3n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8250DF"/></marker>
 <marker id="g3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1A7F37"/></marker>
 <marker id="g3r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker>
 </defs>
-<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">整体架构</text>
-<text x="20" y="52" font-size="13" fill="#57606A">沙箱和外界只有三条通道，入口都在主机上的 Core，按同一份 profile 放行</text>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Overall architecture</text>
+<text x="20" y="52" font-size="13" fill="#57606A">The sandbox has only three channels to the outside; every entry point is in Core on the host and allows by the same profile</text>
 
 <!-- column headers -->
 <g font-size="12" fill="#57606A">
-<text x="24" y="92">调用方 / 外部</text>
-<text x="296" y="92">Core 执行点（主机）</text>
-<text x="640" y="92">沙箱（bwrap 隔离）</text>
+<text x="24" y="92">Callers / external</text>
+<text x="296" y="92">Core enforcement points (host)</text>
+<text x="640" y="92">Sandbox (bwrap isolation)</text>
 </g>
 
 <!-- left column -->
@@ -20,60 +20,60 @@
 <rect x="20" y="104" width="180" height="44" rx="6" fill="#fff" stroke="#8C959F"/>
 <text x="36" y="131" font-weight="700">agent</text><text x="92" y="131" font-size="12" fill="#57606A">Claude / Codex</text>
 <rect x="20" y="164" width="180" height="44" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="36" y="191" font-weight="700">C4</text><text x="72" y="191" font-size="12" fill="#57606A">发消息</text>
+<text x="36" y="191" font-weight="700">C4</text><text x="72" y="191" font-size="12" fill="#57606A">sends messages</text>
 <rect x="20" y="244" width="180" height="44" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="36" y="271" font-weight="700">PM2 / 安装器</text>
+<text x="36" y="271" font-weight="700">PM2 / Installer</text>
 <rect x="20" y="336" width="180" height="32" rx="6" fill="#DAFBE1" stroke="#1A7F37"/>
-<text x="36" y="357">批准的域名</text>
+<text x="36" y="357">Approved domains</text>
 <rect x="20" y="376" width="180" height="32" rx="6" fill="#DAFBE1" stroke="#1A7F37"/>
-<text x="36" y="397">Dashboard 接口</text><text x="140" y="397" font-size="12" fill="#57606A">逐项</text>
+<text x="36" y="397">Dashboard APIs</text><text x="140" y="397" font-size="12" fill="#57606A">per item</text>
 <rect x="20" y="416" width="180" height="32" rx="6" fill="#FFEBE9" stroke="#CF222E"/>
-<text x="36" y="437">其他域名、内网、本机</text>
+<text x="36" y="429" font-size="12"><tspan x="36">Other domains,</tspan><tspan x="36" dy="14">intranet, localhost</tspan></text>
 <rect x="20" y="456" width="180" height="32" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="36" y="477">公网回调</text><text x="104" y="477" font-size="12" fill="#57606A">经 Caddy</text>
+<text x="36" y="477">Public callbacks</text><text x="141" y="477" font-size="12" fill="#57606A">via Caddy</text>
 </g>
 
 <!-- Core column -->
 <rect x="280" y="100" width="280" height="488" rx="10" fill="#F6F8FA" stroke="#D0D7DE"/>
 <g font-size="13" fill="#1F2328">
 <rect x="300" y="112" width="240" height="88" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
-<text x="316" y="140" font-size="14" font-weight="700">执行桥</text><text x="372" y="140" font-size="12" fill="#2F6FEB">新增</text>
-<text x="316" y="162" font-size="12" fill="#57606A">选沙箱、设工作目录</text>
-<text x="316" y="182" font-size="12" fill="#57606A">返回输出和退出码</text>
+<text x="316" y="140" font-size="14" font-weight="700">Exec bridge</text><text x="410" y="140" font-size="12" fill="#2F6FEB">New</text>
+<text x="316" y="162" font-size="12" fill="#57606A">Picks sandbox, sets working dir</text>
+<text x="316" y="182" font-size="12" fill="#57606A">Returns output and exit code</text>
 <rect x="300" y="236" width="240" height="60" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
-<text x="316" y="262" font-size="14" font-weight="700">运行器</text>
-<text x="316" y="282" font-size="12" fill="#57606A">起 bwrap、登记、收尾</text>
+<text x="316" y="262" font-size="14" font-weight="700">Runner</text>
+<text x="316" y="282" font-size="12" fill="#57606A">Starts bwrap, registers, cleans up</text>
 <rect x="300" y="332" width="240" height="156" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.4"/>
-<text x="316" y="360" font-size="14" font-weight="700">网关</text>
-<text x="316" y="382" font-size="12" fill="#57606A">查域名 → 主机解析 DNS</text>
-<text x="316" y="402" font-size="12" fill="#57606A">→ 只连公网地址</text>
-<text x="316" y="422" font-size="12" fill="#57606A">Dashboard 接口按 dashboard_api</text>
-<text x="316" y="442" font-size="12" fill="#57606A">拦截写日志</text>
+<text x="316" y="360" font-size="14" font-weight="700">Gateway</text>
+<text x="316" y="382" font-size="12" fill="#57606A">Check domain → resolve DNS on host</text>
+<text x="316" y="402" font-size="12" fill="#57606A">→ connect only to public addresses</text>
+<text x="316" y="422" font-size="12" fill="#57606A">Dashboard APIs per dashboard_api</text>
+<text x="316" y="442" font-size="12" fill="#57606A">Blocked requests are logged</text>
 <rect x="300" y="520" width="240" height="52" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
 <text x="316" y="543" font-size="14" font-weight="700">profile</text>
-<text x="316" y="562" font-size="12" fill="#57606A">用户批准的权限，每组件一份</text>
+<text x="316" y="562" font-size="12" fill="#57606A">Approved permissions per component</text>
 </g>
 <g stroke="#2F6FEB" stroke-width="1.2">
 <line x1="500" y1="202" x2="500" y2="234"/><line x1="500" y1="298" x2="500" y2="330"/><line x1="500" y1="490" x2="500" y2="518"/>
 </g>
-<text x="508" y="508" font-size="12" fill="#2F6FEB">读</text>
+<text x="508" y="508" font-size="12" fill="#2F6FEB">reads</text>
 
 <!-- sandbox -->
 <rect x="620" y="100" width="320" height="400" rx="10" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.6" stroke-dasharray="7 4"/>
 <g font-size="13" fill="#1F2328">
 <rect x="640" y="112" width="280" height="88" rx="6" fill="#fff" stroke="#8C959F"/>
 <text x="656" y="140" font-size="14" font-weight="700">entry.mjs</text>
-<text x="656" y="162" font-size="12" fill="#57606A">exec.sock 收命令</text>
-<text x="656" y="182" font-size="12" fill="#57606A">:18080 / :18765 代理转发</text>
+<text x="656" y="162" font-size="12" fill="#57606A">Receives commands on exec.sock</text>
+<text x="656" y="182" font-size="12" fill="#57606A">:18080 / :18765 proxy forwarding</text>
 <rect x="640" y="244" width="280" height="44" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="656" y="271" font-size="12" fill="#57606A">挂载的主机目录：代码、数据、HOME</text>
+<text x="656" y="271" font-size="12" fill="#57606A">Mounted host dirs: code, data, HOME</text>
 <rect x="640" y="332" width="280" height="156" rx="6" fill="#fff" stroke="#8C959F"/>
-<text x="656" y="360" font-size="14" font-weight="700">组件进程</text>
-<text x="656" y="382" font-size="12" fill="#57606A">服务进程常驻（PM2 拉起）</text>
-<text x="656" y="402" font-size="12" fill="#57606A">安装依赖、hook：临时沙箱</text>
-<text x="656" y="432" font-size="12" fill="#57606A">只看得到：代码（只读）、</text>
-<text x="656" y="452" font-size="12" fill="#57606A">数据和 HOME（可写）、批准的变量</text>
-<text x="656" y="472" font-size="12" fill="#57606A">无路由、无 DNS</text>
+<text x="656" y="360" font-size="14" font-weight="700">Component processes</text>
+<text x="656" y="382" font-size="12" fill="#57606A">Long-running service (started by PM2)</text>
+<text x="656" y="402" font-size="12" fill="#57606A">Dependency installs, hooks: temp sandbox</text>
+<text x="656" y="432" font-size="12" fill="#57606A">Can only see: code (read-only), data</text>
+<text x="656" y="452" font-size="12" fill="#57606A">and HOME (writable), approved variables</text>
+<text x="656" y="472" font-size="12" fill="#57606A">No routes, no DNS</text>
 </g>
 
 <!-- commands -->
@@ -88,30 +88,30 @@
 <text x="208" y="119">exec</text>
 <text x="208" y="179">send.js</text>
 <text x="550" y="149">exec.sock</text>
-<text x="208" y="259">启动</text>
-<text x="550" y="259">挂载、变量</text>
+<text x="208" y="259">starts</text>
+<text x="548" y="259">mounts, env</text>
 </g>
 <!-- network -->
 <path d="M638,372 L542,372" stroke="#8250DF" stroke-width="1.5" fill="none" marker-end="url(#g3n)"/>
-<text x="550" y="365" font-size="12" fill="#8250DF">出站请求</text>
+<text x="550" y="365" font-size="12" fill="#8250DF">outbound</text>
 <path d="M298,352 L202,352" stroke="#1A7F37" stroke-width="1.5" fill="none" marker-end="url(#g3g)"/>
-<text x="212" y="346" font-size="12" fill="#1A7F37">放行</text>
+<text x="212" y="346" font-size="12" fill="#1A7F37">allow</text>
 <path d="M298,392 L202,392" stroke="#1A7F37" stroke-width="1.5" fill="none" marker-end="url(#g3g)"/>
 <text x="212" y="386" font-size="12" fill="#1A7F37">dashboard_api</text>
 <path d="M298,432 L202,432" stroke="#CF222E" stroke-width="1.5" fill="none" marker-end="url(#g3r)"/>
-<text x="212" y="426" font-size="12" fill="#CF222E">拒绝</text>
+<text x="212" y="426" font-size="12" fill="#CF222E">deny</text>
 <path d="M200,472 L298,472" stroke="#8250DF" stroke-width="1.5" fill="none" marker-end="url(#g3n)"/>
-<text x="208" y="466" font-size="12" fill="#8250DF">登记路径</text>
+<text x="204" y="466" font-size="11" fill="#8250DF">registered paths</text>
 <path d="M540,472 L638,472" stroke="#8250DF" stroke-width="1.5" fill="none" marker-end="url(#g3n)"/>
 <text x="550" y="466" font-size="12" fill="#8250DF">ingress</text>
 
 <!-- legend -->
 <g font-size="12" fill="#57606A">
-<line x1="620" y1="526" x2="648" y2="526" stroke="#1F2328" stroke-width="1.5"/><text x="656" y="530">命令和控制</text>
-<line x1="760" y1="526" x2="788" y2="526" stroke="#8250DF" stroke-width="1.5"/><text x="796" y="530">网络流量</text>
-<line x1="620" y1="550" x2="648" y2="550" stroke="#1A7F37" stroke-width="1.5"/><text x="656" y="554">放行</text>
-<line x1="700" y1="550" x2="728" y2="550" stroke="#CF222E" stroke-width="1.5"/><text x="736" y="554">拒绝</text>
-<line x1="780" y1="550" x2="808" y2="550" stroke="#2F6FEB" stroke-width="1.2"/><text x="816" y="554">读 profile</text>
-<rect x="620" y="566" width="28" height="14" rx="3" fill="#F5F8FF" stroke="#2F6FEB" stroke-dasharray="4 2"/><text x="656" y="577">信任边界（bwrap 隔离）</text>
+<line x1="620" y1="526" x2="648" y2="526" stroke="#1F2328" stroke-width="1.5"/><text x="656" y="530">Commands &amp; control</text>
+<line x1="780" y1="526" x2="808" y2="526" stroke="#8250DF" stroke-width="1.5"/><text x="816" y="530">Network traffic</text>
+<line x1="620" y1="550" x2="648" y2="550" stroke="#1A7F37" stroke-width="1.5"/><text x="656" y="554">Allow</text>
+<line x1="700" y1="550" x2="728" y2="550" stroke="#CF222E" stroke-width="1.5"/><text x="736" y="554">Deny</text>
+<line x1="780" y1="550" x2="808" y2="550" stroke="#2F6FEB" stroke-width="1.2"/><text x="816" y="554">Reads profile</text>
+<rect x="620" y="566" width="28" height="14" rx="3" fill="#F5F8FF" stroke="#2F6FEB" stroke-dasharray="4 2"/><text x="656" y="577">Trust boundary (bwrap isolation)</text>
 </g>
 </svg>

@@ -1,39 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="作者写清单只是申请；用户逐项确认后生成 profile；三个执行点都在主机上，只读 profile" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="The author's manifest is only a request; the profile is generated after the user confirms each item; all three enforcement points are on the host and only read the profile" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
 <defs><marker id="g2k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
 <marker id="g2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2F6FEB"/></marker></defs>
-<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">申请、授权、执行分开</text>
-<text x="20" y="52" font-size="13" fill="#57606A">作者只能申请；授权来自用户；执行点在沙箱外，只认 profile</text>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Request, authorization, and enforcement are separate</text>
+<text x="20" y="52" font-size="13" fill="#57606A">Authors can only request; authorization comes from the user; enforcement points are outside the sandbox and trust only the profile</text>
 
-<g font-size="12" fill="#57606A"><text x="20" y="92">作者</text><text x="300" y="92">用户批准后由 Core 写入</text><text x="600" y="92">执行点（主机）</text></g>
+<g font-size="12" fill="#57606A"><text x="20" y="92">Author</text><text x="300" y="92">Written by Core after user approval</text><text x="600" y="92">Enforcement points (host)</text></g>
 
 <rect x="20" y="104" width="200" height="88" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="36" y="132" font-size="14" font-weight="700">权限清单</text>
-<text x="36" y="154" font-size="12" fill="#57606A">SKILL.md 的 sandbox: 段</text>
-<text x="36" y="174" font-size="12" fill="#57606A">只是申请，不给任何权限</text>
+<text x="36" y="132" font-size="14" font-weight="700">Permission manifest</text>
+<text x="36" y="154" font-size="12" fill="#57606A">SKILL.md sandbox: section</text>
+<text x="36" y="174" font-size="12" fill="#57606A">Request only; grants nothing</text>
 
 <path d="M220,148 L298,148" stroke="#1F2328" stroke-width="1.5" fill="none" marker-end="url(#g2k)"/>
-<rect x="226" y="124" width="68" height="18" fill="#fff"/><text x="260" y="138" text-anchor="middle" font-size="12">逐项确认</text>
+<rect x="226" y="110" width="68" height="34" fill="#fff"/><text x="260" y="123" text-anchor="middle" font-size="12"><tspan x="260">Confirm</tspan><tspan x="260" dy="15">each item</tspan></text>
 
 <rect x="300" y="104" width="220" height="88" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
 <text x="316" y="132" font-size="14" font-weight="700">profile</text>
-<text x="316" y="154" font-size="12" fill="#57606A">批准的子集 + 用户后加的</text>
-<text x="316" y="174" font-size="12" fill="#57606A">每组件一份，唯一依据</text>
+<text x="316" y="154" font-size="12" fill="#57606A">Approved subset + user additions</text>
+<text x="316" y="174" font-size="12" fill="#57606A">One per component; sole basis</text>
 
 <rect x="580" y="96" width="360" height="192" rx="10" fill="#F6F8FA" stroke="#D0D7DE"/>
 <g font-size="12">
 <rect x="600" y="108" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="616" y="137" font-size="14" font-weight="700">运行器</text><text x="690" y="137" fill="#57606A">管文件挂载、环境变量</text>
+<text x="616" y="137" font-size="14" font-weight="700">Runner</text><text x="710" y="137" fill="#57606A">File mounts, environment variables</text>
 <rect x="600" y="168" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="616" y="197" font-size="14" font-weight="700">网关</text><text x="690" y="197" fill="#57606A">管域名、Dashboard 接口</text>
+<text x="616" y="197" font-size="14" font-weight="700">Gateway</text><text x="710" y="197" fill="#57606A">Domains, Dashboard APIs</text>
 <rect x="600" y="228" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="616" y="257" font-size="14" font-weight="700">执行桥</text><text x="690" y="257" fill="#57606A">管命令入口、文件进出</text>
+<text x="616" y="257" font-size="14" font-weight="700">Exec bridge</text><text x="710" y="257" fill="#57606A">Command entry, files in and out</text>
 </g>
 <g stroke="#2F6FEB" stroke-width="1.5" fill="none">
 <path d="M520,148 L560,148 L560,132 L598,132" marker-end="url(#g2b)"/>
 <path d="M560,148 L560,192 L598,192" marker-end="url(#g2b)"/>
 <path d="M560,192 L560,252 L598,252" marker-end="url(#g2b)"/>
 </g>
-<text x="530" y="140" font-size="12" fill="#2F6FEB">只读</text>
-<text x="20" y="232" font-size="12" fill="#57606A">作者改清单 → 只能产生新的申请，</text>
-<text x="20" y="252" font-size="12" fill="#57606A">要等用户在升级时确认才进 profile</text>
+<text x="526" y="140" font-size="12" fill="#2F6FEB">reads</text>
+<text x="20" y="232" font-size="12" fill="#57606A">Author changes the manifest → it can only create a new request,</text>
+<text x="20" y="252" font-size="12" fill="#57606A">which enters the profile only after the user confirms it on upgrade</text>
 </svg>
