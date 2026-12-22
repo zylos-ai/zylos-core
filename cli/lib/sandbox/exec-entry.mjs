@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { frame, readFrames, sendFrames, writeChunk, writeFrame } from './exec-protocol.mjs';
 
+const disconnectGraceMs = 2000;
+
 function parseRequest(message, share) {
   if (message?.type !== frame.request) throw new Error('Expected an execution request');
   const request = JSON.parse(message.data);
@@ -48,12 +50,16 @@ export async function startExecListener(address, env, share) {
     socket.on('error', () => socket.destroy());
     socket.once('close', () => connections.delete(socket));
     const messages = readFrames(socket);
-    let child;
+    let child, childExit, forceKill;
     let exited = false;
-    const disconnect = () => {
-      if (exited || !child?.pid) return;
-      try { process.kill(-child.pid, 'SIGTERM'); }
+    const signalGroup = signal => {
+      try { process.kill(-child.pid, signal); }
       catch (error) { if (error.code !== 'ESRCH') console.error('Sandbox exec:', error.message); }
+    };
+    const disconnect = () => {
+      if (exited || !child?.pid || forceKill) return;
+      signalGroup('SIGTERM');
+      forceKill = setTimeout(() => signalGroup('SIGKILL'), disconnectGraceMs);
     };
     socket.once('end', disconnect);
     socket.once('close', disconnect);
@@ -70,7 +76,14 @@ export async function startExecListener(address, env, share) {
       child.stdin.on('error', () => {});
       const closed = once(child, 'close');
       closed.catch(() => {});
-      child.once('exit', () => { exited = true; child.stdin.destroy(); });
+      childExit = once(child, 'exit');
+      childExit.catch(() => {});
+      child.once('exit', () => {
+        exited = true;
+        clearTimeout(forceKill);
+        signalGroup('SIGKILL');
+        child.stdin.destroy();
+      });
       await once(child, 'spawn');
       await writeFrame(socket, frame.started);
       const input = readInput(messages, child.stdin).catch(() => socket.destroy());
@@ -88,7 +101,10 @@ export async function startExecListener(address, env, share) {
     const job = execute().catch(async error => {
       if (!child?.pid && !socket.destroyed) {
         await writeFrame(socket, frame.rejected, { message: error.message }).catch(() => {});
-      } else disconnect();
+      } else {
+        disconnect();
+        await childExit?.catch(() => {});
+      }
     }).finally(() => {
       active.delete(job);
       socket.end();

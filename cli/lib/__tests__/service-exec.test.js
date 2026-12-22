@@ -9,11 +9,12 @@ import test from 'node:test';
 import { componentServiceCommand } from '../sandbox/component-command.js';
 import { startExecListener } from '../sandbox/exec-entry.mjs';
 import { frame, readFrames, writeFrame } from '../sandbox/exec-protocol.mjs';
-import { execSocketName, prepareSandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
+import { execSocketName, prepareSandboxSocketDir, readProcStat, writeSandboxRun } from '../sandbox/run-record.js';
 import { EXEC_UNAVAILABLE, runServiceExec } from '../sandbox/service-exec.js';
 
-function fixture(t) {
+function fixture(t, { background = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zx-'));
+  const checkBackground = background ? trackBackground(t, root) : undefined;
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const add = (id, extras = {}) => {
     const socketDir = prepareSandboxSocketDir(root, id);
@@ -27,7 +28,7 @@ function fixture(t) {
     writeSandboxRun(root, record);
     return path.join(socketDir, execSocketName);
   };
-  return { root, add };
+  return { root, add, checkBackground };
 }
 
 async function listener(t, socketPath, share) {
@@ -50,7 +51,7 @@ function streams(input = Buffer.alloc(0)) {
 const live = async () => ({ status: 'live' });
 const command = (root, program, args) => ({ root, name: 'sample', command: program, args, workdir: 'share' });
 
-test('service execution selects only its verified permanent service and streams explicit EOF', async t => {
+test('service execution selects only its verified permanent service and streams explicit EOF', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
   const selected = add('selected', { role: 'service', profileHash: 'b'.repeat(64) });
   add('helper', { role: 'helper', startedAt: '2026-01-02' });
@@ -99,21 +100,22 @@ test('service execution checks identity and waits only for a running service', a
   assert.equal(elapsed, 600);
 });
 
-async function request(socketPath, body) {
+async function request(t, socketPath, body) {
   const client = net.createConnection(socketPath);
+  t.after(() => client.destroy());
   await once(client, 'connect');
   await writeFrame(client, frame.request, body);
   return client;
 }
 
-test('execution listener rejects extra fields and unavailable or symlinked shares', async t => {
+test('execution listener rejects extra fields and unavailable or symlinked shares', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
   const socket = add('service');
   const link = path.join(root, 'linked');
   fs.symlinkSync(root, link);
   await listener(t, socket, link);
   for (const fields of [{ env: {} }, { path: root }, { workdir: root }, { workdir: 'share' }]) {
-    const client = await request(socket, { argv: ['fixture'], ...fields });
+    const client = await request(t, socket, { argv: ['fixture'], ...fields });
     try {
       const { value } = await readFrames(client).next();
       assert.equal(value.type, frame.rejected);
@@ -121,14 +123,14 @@ test('execution listener rejects extra fields and unavailable or symlinked share
   }
   const disabled = add('without-share');
   await listener(t, disabled);
-  const client = await request(disabled, { argv: ['/bin/true'], workdir: 'share' });
+  const client = await request(t, disabled, { argv: ['/bin/true'], workdir: 'share' });
   try {
     const { value } = await readFrames(client).next();
     assert.equal(value.type, frame.rejected);
   } finally { client.destroy(); }
 });
 
-test('service bridge treats transport loss after a submitted request as uncertain', async t => {
+test('service bridge treats transport loss after a submitted request as uncertain', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
   const socket = add('service');
   const server = net.createServer(async connection => {
@@ -138,26 +140,25 @@ test('service bridge treats transport loss after a submitted request as uncertai
       break;
     }
   });
+  t.after(() => server.close());
   server.listen(socket);
   await once(server, 'listening');
   fs.chmodSync(socket, 0o600);
-  t.after(() => server.close());
   const unknown = () => 99;
   assert.equal(await runServiceExec(command(root, 'fixture', []), { verify: live, unknown }), 99);
 });
 
-test('stopping service drains active commands and rejects new requests', async t => {
+test('stopping service drains active commands and rejects new requests', { timeout: 5000 }, async t => {
   const { root, add } = fixture(t);
   const socket = add('service');
   const server = await listener(t, socket, root);
-  const active = await request(socket, { argv: ['cat'], workdir: 'share' });
-  t.after(() => active.destroy());
+  const active = await request(t, socket, { argv: ['cat'], workdir: 'share' });
   const messages = readFrames(active);
   assert.equal((await messages.next()).value.type, frame.started);
   let drained = false;
   const stopped = server.stop().then(() => { drained = true; });
 
-  const next = await request(socket, { argv: ['cat'], workdir: 'share' });
+  const next = await request(t, socket, { argv: ['cat'], workdir: 'share' });
   try {
     assert.equal((await readFrames(next).next()).value.type, frame.stopping);
   } finally { next.destroy(); }
@@ -173,15 +174,58 @@ test('service command keeps the existing Host fallback', t => {
   assert.equal(componentServiceCommand(root, 'sample', root, 'send.js'), null);
 });
 
+function trackBackground(t, root) {
+  const marker = path.join(root, 'bg');
+  function backgroundPid() {
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    return pid;
+  }
+  t.after(() => {
+    if (!fs.existsSync(marker)) return;
+    try { process.kill(backgroundPid(), 'SIGKILL'); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  });
+  return async () => {
+    const pid = backgroundPid();
+    for (let i = 0; i < 150; i++) {
+      try {
+        process.kill(pid, 0);
+        // A container's PID 1 may leave terminated orphans as zombies.
+        if (readProcStat(pid).state === 'Z') return;
+      } catch (error) {
+        if (error.code === 'ESRCH' || error.code === 'ENOENT') return;
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('Background process is still running');
+  };
+}
+
+test('command exit ends background processes holding its output open', { timeout: 5000 }, async t => {
+  const { root, add, checkBackground } = fixture(t, { background: true });
+  await listener(t, add('service'), root);
+  const io = streams();
+  const options = command(root, '/bin/sh', ['-c', 'sleep 30 & echo $! > bg; echo done']);
+  assert.equal(await runServiceExec(options, { ...io, verify: live }), 0);
+  assert.equal(io.output().toString(), 'done\n');
+  await checkBackground();
+});
+
 test('disconnect terminates the command process group before stdin reaches EOF', { timeout: 5000 }, async t => {
-  const { root, add } = fixture(t);
+  const { root, add, checkBackground } = fixture(t, { background: true });
   const socket = add('service');
   await listener(t, socket, root);
-  const client = await request(socket, {
-    argv: ['/bin/sh', '-c', 'trap "echo terminated > stopped; exit" TERM; echo ready; read input; echo completed > stopped'],
+  const client = await request(t, socket, {
+    argv: ['/bin/sh', '-c', [
+      'trap "echo terminated > stopped" TERM',
+      '(trap "" TERM; echo ready; exec sleep 30) & echo $! > bg',
+      'read input && echo completed > stopped',
+      'wait',
+    ].join('; ')],
     workdir: 'share',
   });
-  t.after(() => client.destroy());
   const frames = readFrames(client);
   assert.equal((await frames.next()).value.type, frame.started);
   const { type, data } = (await frames.next()).value;
@@ -193,4 +237,5 @@ test('disconnect terminates the command process group before stdin reaches EOF',
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.equal(fs.readFileSync(marker, 'utf8'), 'terminated\n');
+  await checkBackground();
 });

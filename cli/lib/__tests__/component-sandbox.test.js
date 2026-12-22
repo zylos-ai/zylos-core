@@ -289,6 +289,7 @@ test('services and hooks mount the private component share after temporary files
   const share = path.join(root, 'workspace/share/sample');
   const staged = componentMountArgs(root, { name: 'sample' }, socket, { staging: 'sample-test' });
   assert.ok(!staged.includes(share));
+  assert.ok(!staged.includes('ZYLOS_EXEC_CWD'));
   assert.equal(fs.existsSync(share), false);
 
   profile.mount.extraReadOnly = [];
@@ -297,11 +298,11 @@ test('services and hooks mount the private component share after temporary files
   for (const hook of [false, true]) {
     const args = componentMountArgs(root, profile, socket, { hook });
     const bind = args.indexOf(share) - 1;
-    assert.deepEqual(args.slice(bind, bind + 3), ['--bind', share, share]);
-    assert.equal(args.filter(arg => arg === share).length, 2);
+    assert.deepEqual(args.slice(bind, bind + 6), ['--bind', share, share, '--setenv', 'ZYLOS_EXEC_CWD', share]);
+    assert.equal(args.filter(arg => arg === share).length, 3);
     assert.ok(bind > args.indexOf('/tmp'));
     assert.ok(bind > args.lastIndexOf('/home/component'));
-    assert.ok(bind + 2 < args.indexOf(extra));
+    assert.ok(bind + 5 < args.indexOf(extra));
   }
   for (const dir of [path.dirname(share), share]) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
   fs.chmodSync(share, 0o750);
