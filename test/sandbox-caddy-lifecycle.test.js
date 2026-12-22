@@ -25,9 +25,8 @@ function sandboxCaddyFixture(t) {
   fs.writeFileSync(profileFile, JSON.stringify(profile), { mode: 0o600 });
   fs.writeFileSync(path.join(source, 'SKILL.md'),
     '---\nname: example\nversion: 1.0.0\nhttp_routes:\n  - path: /example/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n');
-  for (const executable of ['caddy', 'pm2']) {
-    fs.writeFileSync(path.join(root, 'bin', executable), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-  }
+  fs.writeFileSync(path.join(root, 'bin/caddy'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(root, 'bin/pm2'), '#!/bin/sh\nif [ "$1" = jlist ]; then echo "[]"; fi\n', { mode: 0o700 });
   // Core excludes the instance bin directory when searching PATH for helpers.
   fs.writeFileSync(path.join(root, '.zylos/config.json'),
     JSON.stringify({ tool_path_pm2: path.join(root, 'bin/pm2') }), { mode: 0o600 });

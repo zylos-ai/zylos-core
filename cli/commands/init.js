@@ -13,7 +13,7 @@ import { finalizeWebConsoleRemoval } from '../lib/web-console-finalize.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { deployUpgradeBootstrap } from '../lib/upgrade-protection.js';
 import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
-import { githubUrl } from '../lib/upstreams.js';
+import { githubUrl, isUpstreamConfigFile } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
 import { readZone1970Table } from '../lib/zone1970.js';
@@ -512,11 +512,23 @@ function ensureBinInPath() {
  * Detect the current installation state.
  * @returns {'fresh'|'incomplete'|'complete'}
  */
-function detectInstallState() {
+export function detectInstallState() {
   if (!fs.existsSync(ZYLOS_DIR)) return 'fresh';
 
   const markers = [CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE];
   const existing = markers.filter((m) => fs.existsSync(m));
+  const configMarker = existing.indexOf(CONFIG_DIR);
+  if (configMarker !== -1) {
+    // Preparing a remote upstream profile can create this directory before init.
+    try {
+      const entries = fs.readdirSync(CONFIG_DIR, { withFileTypes: true });
+      if (entries.length > 0 && entries.every(entry => entry.isFile() && isUpstreamConfigFile(entry.name))) {
+        existing.splice(configMarker, 1);
+      }
+    } catch {
+      // Preserve the existing marker when its contents cannot be inspected.
+    }
+  }
 
   if (existing.length === 0) return 'fresh';
   if (existing.length === markers.length) return 'complete';
@@ -915,9 +927,14 @@ export async function startCoreServices(dashboardAccess = null) {
     console.log(`  ${warn(`Dashboard configuration failed: ${err.message}`)}`);
   }
   initializeDatabases();
-  const dashboardRoute = dashboardAccess?.noCaddy ? { state: 'skipped' } : applyDashboardRoute({ zylosDir: ZYLOS_DIR });
+  // PM2 starts Caddy below, after the validated route has been written.
+  const dashboardRoute = dashboardAccess?.noCaddy ? { state: 'skipped' } : applyDashboardRoute({ zylosDir: ZYLOS_DIR, reload: false });
   if (dashboardAccess) dashboardAccess.routed = dashboardRoute.state === 'done';
-  if (dashboardRoute.state === 'failed') console.log(`  ${warn('Dashboard route requires attention: ' + (dashboardRoute.error?.message || 'route setup failed'))}`);
+  if (dashboardRoute.state === 'failed') {
+    const reason = dashboardRoute.error?.message || 'route setup failed';
+    if (dashboardAccess) dashboardAccess.routeFailed = reason;
+    console.log(`  ${warn('Dashboard route requires attention: ' + reason)}`);
+  }
 
   const ecosystemPath = path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');
   if (!fs.existsSync(ecosystemPath)) {

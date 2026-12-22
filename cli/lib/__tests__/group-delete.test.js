@@ -8,6 +8,7 @@ import * as schema from '../../../skills/comm-bridge/scripts/c4-schema.js';
 import { guardDatabase } from '../../../skills/comm-bridge/scripts/sqlite-schema.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { createGroupDeletion } from '../group-delete.js';
+import { runGroupDeletionCli } from '../group-delete-cli.js';
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-delete-'));
@@ -15,7 +16,7 @@ function fixture(t, options = {}) {
   const home = path.join(root, 'home'), instance = path.join(home, 'zylos');
   fs.mkdirSync(instance, { recursive: true });
   const db = new Database(':memory:'); guardDatabase(db, schema);
-  const store = createStore(db, { readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
+  const store = createStore(db, { validateComponent: name => name === 'telegram', readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
   t.after(() => db.close());
   db.prepare("INSERT INTO channel_namespaces(namespace,component_name) VALUES('dashboard','dashboard')").run();
   let ready = options.ready ?? true, usageReady = options.usageReady ?? true, cleanups = 0;
@@ -25,9 +26,11 @@ function fixture(t, options = {}) {
     finalizeTranscripts() { if (!usageReady) throw Object.assign(new Error('waiting'), { code: 'group_delete_usage_pending' }); },
     cleanup({ removeGroupSources, onFilePhase }) { cleanups++; onFilePhase?.(); removeGroupSources?.(); return { attachments: 2, files: 0 }; }, close() {},
   };
+  const requests = [];
   const service = createGroupDeletion({ zylosDir: instance, homeDir: home, database: db, store,
     participant: options.noDashboard ? undefined : participant, waitMs: 100,
     requestStop: async request => {
+      requests.push(request);
       const audit = store.beginGroupDeletion(request.sessionGroup, { operationId: request.operationId, actor: request.actor, runId: 'run-one', preview: request.preview, cutoffId: request.cutoffId });
       if (ready) store.recordRunEnd(request.sessionGroup, { runId: audit.runId, reason: 'delete' });
       return { kind: 'accepted', sent: true, reply: { ok: true } };
@@ -46,7 +49,7 @@ function fixture(t, options = {}) {
       .run(id, group, direction, 'telegram', 'fixture', `body-${id}`, status);
     db.prepare('INSERT INTO group_heads(session_group,head_id) VALUES(?,?) ON CONFLICT(session_group) DO UPDATE SET head_id=excluded.head_id').run(group, id);
   };
-  return { root, home, instance, db, store, service, rawDelete, participant, insert,
+  return { root, home, instance, db, store, service, rawDelete, participant, insert, requests,
     ready: value => { ready = value; }, usageReady: value => { usageReady = value; }, cleanups: () => cleanups };
 }
 
@@ -84,6 +87,69 @@ test('deletion keeps pending input and its head while removing only the owned co
   assert.equal(again.pending, false); assert.equal(f.db.prepare('SELECT 1 FROM conversations WHERE id=5').get() !== undefined, true);
   assert.equal(again.retainedMessages, 1); assert.equal(again.groupDataRetained, true);
   assert.equal(f.cleanups(), 1);
+});
+
+for (const interrupt of [false, true]) {
+  test(`deletion with interrupt=${interrupt} applies the confirmed queue boundary on retries`, async t => {
+    const f = fixture(t, { usageReady: false });
+    const group = 'telegram:one';
+    const sender = 'telegram:sender';
+    f.insert(1, sender, 'in', 'delivered');
+    const { inRow: before } = f.store.insertInternalMessage(sender, group, 'queued before preview');
+    const preview = await f.service.preview(group);
+    const { inRow: after } = f.store.insertInternalMessage(sender, group, 'queued after preview');
+    assert.equal(preview.cutoffId, before.id);
+    const flags = interrupt ? { interrupt: true } : {};
+    const status = id => f.db.prepare('SELECT status FROM conversations WHERE id=?').get(id)?.status;
+    const receipts = () => f.db.prepare("SELECT * FROM conversations WHERE delivery_action='failure_receipt'").all();
+
+    const first = await f.rawDelete(group, { ...preview, confirmed: true, actor: 'owner', ...flags });
+    assert.equal(first.reason, 'usage_pending');
+    assert.equal(status(before.id), interrupt ? 'cancelled' : 'pending');
+    assert.equal(status(after.id), 'pending');
+    assert.equal(receipts().length, Number(interrupt));
+    if (interrupt) {
+      assert.equal(receipts()[0].session_group, sender);
+      assert.equal(receipts()[0].endpoint_id, group);
+      assert.match(receipts()[0].content, /cancelled|取消/);
+    }
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM queue_cancel_cutoffs').get().n, 0);
+
+    f.usageReady(true);
+    const result = await f.rawDelete(group, { operationId: preview.operationId, confirmed: true, actor: 'owner', ...flags });
+    assert.equal(result.pending, false);
+    assert.equal(result.retainedMessages, interrupt ? 1 : 2);
+    assert.equal(status(before.id), interrupt ? undefined : 'pending');
+    assert.equal(status(after.id), 'pending');
+    assert.equal(receipts().length, Number(interrupt));
+    assert.equal(f.requests.length, 2);
+    for (const request of f.requests) {
+      assert.equal(request.cutoffId, before.id);
+      assert.equal(request.interrupt, interrupt ? true : undefined);
+    }
+  });
+}
+
+test('CLI carries interrupt through initial confirmation and retry', async () => {
+  const options = [];
+  const service = {
+    async preview() { return { ok: true, operationId: 'operation', cutoffId: 10 }; },
+    async delete(_target, confirmation) {
+      options.push(confirmation);
+      return { ok: true, pending: true, operationId: 'operation', reason: 'draining' };
+    },
+    close() {},
+  };
+  const output = [];
+  const io = { stdout: { write: text => output.push(text) }, stderr: { write: assert.fail } };
+  const args = ['--group', 'telegram:one', '--yes', '--interrupt', '--actor', 'owner'];
+  assert.equal(await runGroupDeletionCli(args, { io, create: () => service }), 0);
+  assert.equal(await runGroupDeletionCli([...args, '--operation-id', 'operation'], { io, create: () => service }), 0);
+  assert.deepEqual(options.map(({ operationId, cutoffId, interrupt }) => ({ operationId, cutoffId, interrupt })), [
+    { operationId: 'operation', cutoffId: 10, interrupt: true },
+    { operationId: 'operation', cutoffId: undefined, interrupt: true },
+  ]);
+  for (const text of output) assert.match(text, /retry with --operation-id operation --interrupt/);
 });
 
 test('a failure after unlink rolls back Core rows and a stateless retry finishes without counting twice', async t => {

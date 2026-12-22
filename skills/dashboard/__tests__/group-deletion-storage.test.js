@@ -59,10 +59,10 @@ async function confirmation(service, target, operationId) {
   const { cutoffId } = await service.preview(target);
   return { confirmed: true, actor: 'owner', operationId, cutoffId };
 }
-function stoppedService(t, f, onStage = () => {}) {
+function stoppedService(t, f, { onStage, now, sleep } = {}) {
   const coreStore = createStore(f.c4Db, { readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
   const service = createGroupDeletion({ zylosDir: f.zylos, homeDir: f.home, database: f.c4Db,
-    store: coreStore, participant: f.participant, waitMs: 1000, onStage,
+    store: coreStore, participant: f.participant, waitMs: 1000, onStage, now, sleep,
     requestStop: async request => {
       const audit = coreStore.beginGroupDeletion(request.sessionGroup, request);
       coreStore.recordRunEnd(request.sessionGroup, { runId: audit.operationId, reason: 'delete' });
@@ -72,6 +72,56 @@ function stoppedService(t, f, onStage = () => {}) {
   t.after(() => service.close());
   return { service, coreStore };
 }
+
+for (const status of ['missing', 'active']) {
+  test(`deleting a stopped group settles an absent ${status} transcript`, async t => {
+    const f = fixture(t), group = `dashboard:no-turn-${status}`;
+    f.register(`no-turn-${status}`);
+    f.message(group);
+    const file = f.transcript(group, `session-${status}`);
+    fs.unlinkSync(file);
+    f.store.updateUsageTranscript(file, { byte_offset: 0, status, now: new Date().toISOString() });
+    let settled;
+    const fixedNow = Date.now();
+    const { service } = stoppedService(t, f, {
+      now: () => fixedNow,
+      sleep: () => assert.fail('The stop fixture should record the runtime exit before polling'),
+      onStage: stage => {
+        if (stage === 'usage_imported') settled = f.store.getUsageTranscript(file);
+      },
+    });
+    const result = await service.delete(group, await confirmation(service, group, `delete-${status}`));
+    assert.equal(result.pending, false, `Deletion reason: ${result.reason ?? 'none'}. Result: ${JSON.stringify(result)}`);
+    assert.equal(settled.status, 'finished');
+    assert.equal(settled.byte_offset, 0);
+    assert.equal(f.store.getUsageTranscript(file).status, 'finished');
+  });
+}
+
+test('an absent transcript remains pending before the runtime exits', t => {
+  const f = fixture(t), group = 'dashboard:running-no-turn';
+  const file = f.transcript(group, 'running-session');
+  fs.unlinkSync(file);
+  const before = f.store.getUsageTranscript(file);
+  assert.throws(() => f.participant.finalizeTranscripts({ sessionGroup: group, processExited: false }),
+    { code: 'group_delete_usage_pending' });
+  assert.deepEqual(f.store.getUsageTranscript(file), before);
+});
+
+test('a non-ENOENT transcript stat error remains pending after the runtime exits', t => {
+  const f = fixture(t), group = 'dashboard:stat-denied';
+  const file = f.transcript(group, 'denied-session');
+  fs.unlinkSync(file);
+  const before = f.store.getUsageTranscript(file);
+  const statSync = fs.statSync;
+  t.mock.method(fs, 'statSync', (candidate, ...args) => {
+    if (candidate === file) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return statSync(candidate, ...args);
+  });
+  assert.throws(() => f.participant.finalizeTranscripts({ sessionGroup: group, processExited: true }),
+    { code: 'group_delete_usage_pending' });
+  assert.deepEqual(f.store.getUsageTranscript(file), before);
+});
 
 test('deleting a bound group preserves a same-local-id registration owned by another namespace', t => {
   const f = fixture(t), group = 'dashboard:same-local';
@@ -125,7 +175,8 @@ test('a confirmed cutoff preserves later messages and ambiguous group data while
   const link = (id, message) => f.store.db.prepare('INSERT INTO chat_attachment_messages(attachment_id,c4_id) VALUES (?,?)').run(id, message);
   for (const id of ['old-only', 'shared', 'foreign-linked']) link(id, old[0]);
   link('foreign-linked', other);
-  const { service, coreStore } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service, coreStore } = stoppedService(t, f, { now: () => fixedNow });
   const options = await confirmation(service, group, 'bounded-storage-delete');
   assert.equal(options.cutoffId, old[2]);
   const later = f.message(group, 'delivered', buildAnnotatedContent('later message', [
@@ -259,7 +310,8 @@ test('a draft can be deleted without a Dashboard binding, but still requires an 
   t.after(() => missingDatabase.close());
   await assert.rejects(missingDatabase.preview(target), { code: 'GROUP_DELETE_CORE_UNAVAILABLE', status: 503 });
 
-  const { service } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service } = stoppedService(t, f, { now: () => fixedNow });
   const preview = await service.preview(target);
   assert.equal(preview.draft, true);
   assert.equal(preview.namespace, null);
@@ -295,8 +347,9 @@ test('a newly queued attachment is preserved and never counted as deleted from a
   attachments.linkRow(f.c4Db.prepare('SELECT * FROM conversations WHERE id=?').get(before));
   const coreStore = createStore(f.c4Db, { readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
   let queued;
+  const fixedNow = Date.now();
   const service = createGroupDeletion({ zylosDir: f.zylos, homeDir: f.home, database: f.c4Db,
-    store: coreStore, participant: f.participant, waitMs: 1000,
+    store: coreStore, participant: f.participant, waitMs: 1000, now: () => fixedNow,
     requestStop: async request => {
       const audit = coreStore.beginGroupDeletion(group, request);
       coreStore.recordRunEnd(group, { runId: audit.operationId, reason: 'delete' });
@@ -346,7 +399,8 @@ test('deleting a Claude task output link never removes its unmapped external tar
   const temporary = path.join(f.tmpdir, 'claude-123/project', sid);
   const link = path.join(temporary, 'tasks/external.output');
   fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(outside, link);
-  const { service } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service } = stoppedService(t, f, { now: () => fixedNow });
   let preview;
   await assert.doesNotReject(async () => { preview = await service.preview(group); });
   assert.equal(preview.files, 2, 'The target is not included through the link');

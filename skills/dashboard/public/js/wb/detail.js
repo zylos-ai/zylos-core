@@ -59,9 +59,15 @@ export function groupActionText(value, t = key => key) {
 
 const actionIcons = { interrupt: 'stop', 'chop-chop': 'nudge', restart: 'restart' };
 
-/** In-page confirmation in the dashboard's own style; resolves true only on the explicit action. */
-export function confirmDialog(document, { title, body, ok, cancel, danger = true }) {
-  if (!document.body) return Promise.resolve(Boolean(globalThis.confirm?.(body)));
+/**
+ * In-page confirmation in the dashboard's own style; resolves true only on the explicit action.
+ * With `checkbox: { label }` it shows one unticked option and resolves `{ checked }` on the action, false otherwise.
+ */
+export function confirmDialog(document, { title, body, ok, cancel, danger = true, checkbox }) {
+  if (!document.body) {
+    const confirmed = Boolean(globalThis.confirm?.(body));
+    return Promise.resolve(checkbox && confirmed ? { checked: false } : confirmed);
+  }
   return new Promise(resolve => {
     const backdrop = element(document, 'div', undefined, 'wb-modal-bg');
     const dialog = element(document, 'div', undefined, 'wb-modal wb-confirm-dialog');
@@ -69,10 +75,19 @@ export function confirmDialog(document, { title, body, ok, cancel, danger = true
     const no = element(document, 'button', cancel, 'wb-btn'), yes = element(document, 'button', ok, danger ? 'wb-btn wb-btn-danger' : 'wb-btn wb-btn-primary');
     no.type = yes.type = 'button';
     const actions = element(document, 'div', undefined, 'wb-modal-acts'); actions.append(no, yes);
-    dialog.append(element(document, 'h3', title), element(document, 'p', body), actions);
+    let box = null;
+    dialog.append(element(document, 'h3', title), element(document, 'p', body));
+    if (checkbox) {
+      const option = element(document, 'label', undefined, 'wb-confirm-option');
+      box = element(document, 'input'); box.type = 'checkbox'; box.checked = false;
+      option.append(box, element(document, 'span', checkbox.label));
+      dialog.append(option);
+    }
+    dialog.append(actions);
     backdrop.append(dialog);
     const previous = document.activeElement;
-    const finish = value => {
+    const finish = confirmed => {
+      const value = confirmed && checkbox ? { checked: box.checked === true } : confirmed;
       document.removeEventListener('keydown', keydown, true);
       backdrop.remove(); previous?.focus?.(); resolve(value);
     };

@@ -11,13 +11,14 @@ const invalid = (code, statusCode = 400) => Object.assign(new Error(code), { cod
 /** The child owns Core's C4 writer; this Dashboard process keeps its read-only connection. */
 export function createGroupDeletionBridge({ zylosDir, loadCoreModule = defaultLoadCoreModule,
   execute = promisify(execFile), env = process.env } = {}) {
-  return async (target, { preview = false, actor, operationId, cutoffId } = {}) => {
+  return async (target, { preview = false, actor, operationId, cutoffId, interrupt = false } = {}) => {
     const { groupDeletionCliPath } = await loadCoreModule('group-delete.js');
     const childEnv = { ...env, ZYLOS_DIR: zylosDir };
     delete childEnv.ZYLOS_SESSION_GROUP;
     const args = [groupDeletionCliPath,
       ...(target.draftLocalId ? ['--draft-local-id', target.draftLocalId] : ['--group', target.sessionGroup]),
       preview ? '--preview' : '--yes', '--json', '--actor', actor,
+      ...(interrupt ? ['--interrupt'] : []),
       ...(operationId ? ['--operation-id', operationId] : []),
       ...(cutoffId !== undefined ? ['--cutoff-id', String(cutoffId)] : [])];
     let stdout;
@@ -84,13 +85,15 @@ export function createGroupDeletionRoutes({ auth, config, conversations,
       const context = auth.resolveAuthContext(req);
       const body = preview ? null : await readJsonBody(req, 4096);
       if (!preview && (!body || body.confirmed !== true || Array.isArray(body) ||
-        Object.keys(body).some(key => !['confirmed', 'operationId', 'cutoffId'].includes(key)) ||
+        Object.keys(body).some(key => !['confirmed', 'operationId', 'cutoffId', 'interrupt'].includes(key)) ||
         (typeof body.operationId !== 'string' || !body.operationId || body.operationId.length > 128) ||
-        !Number.isSafeInteger(body.cutoffId) || body.cutoffId < 0)) {
+        !Number.isSafeInteger(body.cutoffId) || body.cutoffId < 0 ||
+        (Object.hasOwn(body, 'interrupt') && typeof body.interrupt !== 'boolean'))) {
         throw invalid('deletion_confirmation_required');
       }
       const result = await core(target, { preview, actor: `dashboard:${context.principalId}`,
-        ...(body?.operationId ? { operationId: body.operationId, cutoffId: body.cutoffId } : {}) });
+        ...(body?.operationId ? { operationId: body.operationId, cutoffId: body.cutoffId } : {}),
+        ...(body?.interrupt === true ? { interrupt: true } : {}) });
       const code = result.error?.code ?? result.error;
       const denied = ['ORIGIN_DELETE_FORBIDDEN', 'origin_forbidden'].includes(code);
       const conflict = ['TRANSITION_OPEN', 'transition_open',
