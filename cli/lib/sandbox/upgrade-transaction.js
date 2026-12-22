@@ -202,9 +202,9 @@ async function startService(root, service, name) {
   await pm2(root, ['save']);
 }
 
-function spawnUpgradeRun(root, txn, id, script) {
+function spawnUpgradeRun(root, txn, id, script, role) {
   const code = txn.phase === 'pre_upgrade' ? txn.stagingDir : txn.liveDir;
-  const command = componentSandboxCommand(root, txn.name, code, script, [], { opId: txn.opId, id });
+  const command = componentSandboxCommand(root, txn.name, code, script, [], { opId: txn.opId, id, role });
   if (!command) throw new Error('Component sandbox is unavailable during upgrade');
   const child = spawn(command.file, command.args, { detached: true, cwd: root, stdio: 'inherit' });
   const closed = new Promise(resolve => {
@@ -490,7 +490,7 @@ export async function commitComponentUpgrade(root, name, {
       if (serviceScript) {
         const id = randomUUID();
         advance(root, paths, txn, deps, 'probing', id);
-        await deps.probe(root, txn, id, deps.spawnRun(root, txn, id, serviceScript));
+        await deps.probe(root, txn, id, deps.spawnRun(root, txn, id, serviceScript, 'service'));
         // The temporary wrapper has verified readiness. Quiesce it before
         // allowing the permanent service to acquire resources.
         advance(root, paths, txn, deps, 'switching');

@@ -11,7 +11,7 @@ export function componentSandboxSelected(root, name) {
   }
 }
 
-export function componentSandboxCommand(root, name, skillDir, script, args = [], { opId, id } = {}) {
+export function componentSandboxCommand(root, name, skillDir, script, args = [], { opId, id, role = 'helper' } = {}) {
   // The authorized coordinator's wrapper checks ownership under the lock.
   if (opId === undefined) assertTransactionAdmission(root, name);
   if (opId === undefined && !componentSandboxSelected(root, name)) return null;
@@ -22,7 +22,7 @@ export function componentSandboxCommand(root, name, skillDir, script, args = [],
   return {
     file: process.execPath,
     args: [fileURLToPath(new URL('./runner.js', import.meta.url)), JSON.stringify({
-      root, name, opId, id, command: '/zylos/runtime/bin/node',
+      root, name, opId, id, role, command: '/zylos/runtime/bin/node',
       args: ['/zylos/component/' + relative, ...args],
     })],
   };

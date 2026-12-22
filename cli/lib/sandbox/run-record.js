@@ -66,6 +66,9 @@ function validateRecord(root, id, record) {
     throw new Error('Invalid sandbox run record for ' + id);
   }
   validateSandboxName(record.target.slice('component:'.length));
+  if (record.role !== undefined && record.role !== 'service' && record.role !== 'helper') {
+    throw new Error('Invalid sandbox run role for ' + id);
+  }
   if (record.opId !== undefined) validateSandboxName(record.opId);
   if (record.publicWebRoutes !== undefined &&
       (record.staging || !Array.isArray(record.publicWebRoutes) ||

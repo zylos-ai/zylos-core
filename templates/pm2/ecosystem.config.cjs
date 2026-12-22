@@ -213,7 +213,7 @@ function loadComponentServices() {
             script: process.execPath,
             interpreter: 'none',
             args: ['--disable-sigusr1', path.join(ZYLOS_PACKAGE_ROOT, 'cli/lib/sandbox/runner.js'), JSON.stringify({
-              root: ZYLOS_DIR, name, command: '/zylos/runtime/bin/node',
+              root: ZYLOS_DIR, name, role: 'service', command: '/zylos/runtime/bin/node',
               args: ['--disable-sigusr1', '/zylos/component/' + relativeEntry],
             })],
             cwd: ZYLOS_DIR,
