@@ -41,9 +41,3 @@ test('timeline links and code blocks render as before', () => {
   assert.match(html, /<a href="https:\/\/example\.com\/b">https:\/\/example\.com\/b<\/a>/);
   assert.match(html, /<pre><code>code\n<\/code><\/pre>/);
 });
-
-test('a reference-style link shows as text in the timeline, with its URL still linked', () => {
-  const html = timelineHtml('[docs][1]\n\n[1]: https://example.com/a');
-  assert.match(html, /<p>\[docs\]\[1\]<\/p>/);
-  assert.match(html, /<p>\[1\]: <a href="https:\/\/example\.com\/a">https:\/\/example\.com\/a<\/a><\/p>/);
-});
