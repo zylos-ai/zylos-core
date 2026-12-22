@@ -19,6 +19,11 @@ fresh installs, public route reloads and Dashboard message rendering.
   Upgrading leaves an already failed installation directory as it is. Start
   with a fresh installation directory, or remove the `.zylos/`, `skills/`
   and `components.json` created by the failed run before rerunning `zylos init`.
+- **Dashboard route after a fresh install of 1.0.0–1.2.0 (#2187, #2195).**
+  Upgrading does not add the missing public Dashboard route. If
+  `/dashboard/` returns 404 through the public port, run `zylos init` once
+  more. It adds the route and restarts the Core services, including Caddy,
+  without rotating the Dashboard password or changing other configuration.
 - **Caddy route updates (#2178).** When Caddy is online, automated route
   updates use `caddy reload` to reload gracefully in the same process.
   If the reload fails, Core restores the previous Caddyfile and reports an
