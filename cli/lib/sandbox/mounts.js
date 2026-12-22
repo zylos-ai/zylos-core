@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overlaps, validateMountPath } from './profile.js';
+import { componentShareDirectory } from './share.js';
 import { systemMountArgs } from './probe.js';
 import { componentStagingPath, stagingRegistry } from './staging.js';
 import { componentSkillDirectory, loadComponents } from '../components.js';
@@ -88,10 +89,18 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     args.push('--tmpfs', '/home/component',
       '--ro-bind', fileURLToPath(new URL('./README-TEMPORARY', import.meta.url)), '/home/component/README-TEMPORARY');
   }
+  const share = componentShareDirectory(root, profile.name);
+  if (['/zylos', '/proc', '/dev', '/sys', '/home/component'].some(file => overlaps(file, share))) {
+    throw new Error('Component share overlaps a sandbox runtime path: ' + share);
+  }
+  args.push('--bind', share, share);
   for (const [flag, mounts] of [
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],
   ]) {
     for (const mount of mounts) {
+      if (overlaps(mount, share)) {
+        throw new Error('Extra mount overlaps the component share directory: ' + mount);
+      }
       validateMountPath(mount, { root, writable: flag === '--bind' });
       const canonical = fs.realpathSync(mount);
       if (canonical !== mount) throw new Error('Sandbox mount must be canonical: ' + mount);
