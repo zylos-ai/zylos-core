@@ -86,6 +86,15 @@ test('exec rejects missing components, malformed arguments and sandbox mode befo
   assert.equal(fs.existsSync(f.share), false);
 });
 
+test('Host exec requires the command separator before creating the share or spawning', t => {
+  const f = fixture(t);
+  const result = run(f, ['sample', process.execPath, '-e', 'console.log("ran")']);
+  assert.equal(result.status, 125, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /^zylos-exec: Usage: zylos component exec/);
+  assert.equal(fs.existsSync(f.share), false);
+});
+
 test('Host exec forwards SIGTERM and waits for the child to exit', { timeout: 5000 }, async t => {
   const f = fixture(t);
   const child = spawn(process.execPath, [cli, 'component', 'exec', 'sample', '--', process.execPath, '-e', `
