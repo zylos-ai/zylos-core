@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 const initUrl = new URL('../../commands/init.js', import.meta.url).href;
+const dashboardAccessUrl = new URL('../dashboard-access.js', import.meta.url).href;
 const toolsUrl = new URL('../../../skills/comm-bridge/scripts/tool-paths.js', import.meta.url).href;
 const runtimeSetupUrl = new URL('../runtime-setup.js', import.meta.url).href;
 function fixture(t) {
@@ -93,6 +94,67 @@ exec /bin/cp "${pm2Fixture}" "${path.join(bin, 'pm2')}"
   `, { PM2_HOME: path.join(context.home, 'pm2-home') });
   assert.equal(result.started, 1);
   assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), ['delete', 'start', 'save', 'jlist']);
+});
+
+function dashboardRouteFixture(t, { noCaddy = false, validationFails = false } = {}) {
+  const context = fixture(t);
+  const caddyfile = path.join(context.root, 'http/Caddyfile');
+  const startedWith = path.join(context.home, 'caddyfile-at-start');
+  const original = 'http://localhost:3800 {\n}\n';
+  for (const dir of ['.claude/skills', 'http', 'bin', 'pm2']) {
+    fs.mkdirSync(path.join(context.root, dir), { recursive: true });
+  }
+  fs.writeFileSync(caddyfile, original);
+  fs.writeFileSync(path.join(context.root, 'pm2/ecosystem.config.cjs'),
+    'module.exports = { apps: [{ name: "caddy" }] };\n');
+  fs.writeFileSync(path.join(context.root, 'bin/caddy'), `#!/bin/sh
+[ "$1" = validate ] || exit 1
+${validationFails ? 'echo "fixture rejected Caddyfile" >&2\nexit 1' : 'exit 0'}
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(context.home, 'empty-bin/pm2'), `#!/bin/sh
+case "$1" in
+  reload) exit 1 ;;
+  start) /bin/cp "${caddyfile}" "${startedWith}" ;;
+  jlist) echo '[{"name":"caddy","pm2_env":{"status":"online"}}]' ;;
+esac
+`, { mode: 0o755 });
+  const result = run(context, `
+    import { startCoreServices } from ${JSON.stringify(initUrl)};
+    import { printDashboardInfo } from ${JSON.stringify(dashboardAccessUrl)};
+    const access = { zylosDir: ${JSON.stringify(context.root)}, noCaddy: ${noCaddy}, quiet: true };
+    const startup = [];
+    const summary = [];
+    const log = console.log;
+    console.log = message => startup.push(String(message));
+    let started;
+    try { started = await startCoreServices(access); }
+    finally { console.log = log; }
+    printDashboardInfo(access, message => summary.push(String(message)));
+    console.log(JSON.stringify({ started, startup, summary }));
+  `, { PM2_HOME: path.join(context.home, 'pm2-home') });
+  return { ...result, original, startedWith: fs.readFileSync(startedWith, 'utf8') };
+}
+
+test('init starts Caddy with the Dashboard route already on disk', t => {
+  const result = dashboardRouteFixture(t);
+  assert.equal(result.started, 1);
+  assert.match(result.startedWith, /# BEGIN zylos-component:dashboard/);
+  assert.doesNotMatch(result.startup.join('\n'), /Dashboard route requires attention/);
+});
+
+test('init Dashboard summary gives a recovery command only when route setup fails', t => {
+  const failed = dashboardRouteFixture(t, { validationFails: true });
+  assert.equal(failed.started, 1);
+  assert.equal(failed.startedWith, failed.original);
+  assert.match(failed.summary.find(line => line.includes('zylos init')) ?? '',
+    /public Dashboard entry could not be configured.*fixture rejected Caddyfile\. Run "zylos init"/);
+
+  const done = dashboardRouteFixture(t);
+  assert.doesNotMatch(done.summary.join('\n'), /public Dashboard entry could not be configured/);
+
+  const skipped = dashboardRouteFixture(t, { noCaddy: true });
+  assert.equal(skipped.startedWith, skipped.original);
+  assert.doesNotMatch(skipped.summary.join('\n'), /public Dashboard entry could not be configured/);
 });
 
 test('init recognizes configured tmux and PM2 outside PATH', t => {
