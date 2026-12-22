@@ -55,8 +55,8 @@ export async function keyStillListed(readPage, name) {
  *   decides nothing about which request an action makes or what its answer shows.
  */
 export function wireSettingsConfirmations({ document, t, runner, keyPage, remoteTarget = () => null, setBusy = () => {}, writable, onGroup, engineVersion, recheck, checkRuntimeAuth, operation, onInstance }) {
-  const confirm = (body, { title = t('wb.settings.confirmTitle'), ok = t('btn.confirm'), danger = true } = {}) =>
-    confirmDialog(document, { title, body, ok, cancel: t('btn.cancel'), danger });
+  const confirm = (body, { title = t('wb.settings.confirmTitle'), ok = t('btn.confirm'), danger = true, checkbox } = {}) =>
+    confirmDialog(document, { title, body, ok, cancel: t('btn.cancel'), danger, checkbox });
   // Changes to another machine (defaults, keys, hosting) name it and keep the page locked while asking.
   async function confirmChange(text, options) {
     const target = remoteTarget();
