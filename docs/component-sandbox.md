@@ -146,7 +146,7 @@ sandbox:                         # service-type components with this section (ev
 | dashboard_api | Dashboard APIs that may be called; per-channel APIs are limited to this component's channel. Sensitive and highly sensitive items need a second confirmation; `terminal.control` is never granted | Gateway | Enforced |
 | public_web.routes | Inbound paths, such as `/lark/webhook`; only registered paths are forwarded | Gateway + Caddy | Same as today |
 
-The lark-cli npm package downloads native binaries from `github.com`, `objects.githubusercontent.com`, and `registry.npmmirror.com` in its postinstall; today the temporary sandbox only allows the npm registry when installing dependencies (`host-gateway.js`). One of two approaches will be chosen in the lark component PR (pending): declare these download domains in the manifest and allow them at install time; or bundle the binaries into the release package when the component is published.
+The lark-cli npm package downloads native binaries from `github.com`, `objects.githubusercontent.com`, and `registry.npmmirror.com` in its postinstall; the temporary sandbox that installs dependencies allows only the npm registry Core provides and the domains approved in the profile (`host-gateway.js`). One of two approaches will be chosen in the lark component PR: declare these download domains in the manifest and allow them at install time; or bundle the binaries into the release package when the component is published.
 
 - **Default install mode**: no declaration field. If all three conditions hold, the component installs into the sandbox by default; if any one is missing, it installs on the host: the environment supports the sandbox; the component is service-type (SKILL.md has `lifecycle.service`); SKILL.md has a `sandbox` section, even an empty one. Components that declare system software also install on the host. `zylos add` with no flags uses the default mode; `--host` forces host, `--sandbox` forces sandbox (with an error if the component is not eligible), and the two cannot be given together; when the default is sandbox, `--yes` means accepting the permissions checked by default. The Dashboard host-to-sandbox switch uses the same check.
 - **No field for HOME**: a sandboxed component's HOME is persistent by default (like Flatpak's `~/.var/app/<id>`); the user can turn this off in the Dashboard (4.2).
@@ -157,7 +157,7 @@ The lark-cli npm package downloads native binaries from `github.com`, `objects.g
 
 ![](component-sandbox/fig08.svg)
 
-*Figure 5. Steps ①–③ do not run component code; ④ is the only step before the service starts that runs component code, inside a temporary sandbox, and it can only connect to the npm registry and the domains just approved in ③.*
+*Figure 5. Steps ①–③ do not run component code; ④ installs dependencies inside a temporary sandbox that can only connect to the npm registry and the domains just approved in ③.*
 
 The manifest and the profile are stored separately, following macOS: entitlements are the developer's declaration, and the TCC database records the user's authorization. The user can approve only part of the request, and can also allow domains outside the manifest. The installer writes only items that the manifest requests and the owner checked (`--decline` only accepts items in the manifest); items outside the manifest can only be added by the user. Items that have been approved are always kept on upgrade.
 
@@ -224,9 +224,9 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | Several commands at once | Service sandbox | No limit, no queue; for resource limits see #2077 |
 
 - **Not done**: paths in arguments are not recognized, nothing is copied in or out, commands are not rewritten.
-- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added when the command is killed by a signal, or when exec itself refused or could not start the command (exit codes 69 and 75). Core does not parse command output or judge why it failed.
+- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added for exit codes 69 and 75, which exec uses when it refuses or cannot start a command (a command that itself exits with 69 or 75 gets no hint either), or when the exec process on the host is itself ended by a signal. A command killed by a signal inside the sandbox reports 128 + the signal number and does get the hint. Core does not parse command output or judge why it failed.
 - **Component commands in Sandbox mode**: if the command name is listed under `bin` in SKILL.md, exec maps it to that file inside the sandbox (`/zylos/component/<path>`) and runs it directly through its first line (shebang); exec makes the file executable first if needed. Other command names are looked up on the sandbox `PATH`.
-- **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043), and runs each command in the shared directory.
+- **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043), Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
 
 ## 4 Files and Mounts
 
@@ -289,7 +289,7 @@ Environment variables: the variables listed in `env`, the proxy variables, `PATH
 
 **Agent-side rule**: put files in `share/<component>/` and refer to them by filename only in the command; outputs are there too. For downloads, use a filename that does not already exist, or add `--overwrite` (lark-cli refuses to overwrite existing files by default). Files can be deleted after use; v1 adds no automatic cleanup.
 
-**If the directory is replaced**: a running service sandbox keeps the directory it was started with. If the agent or the user deletes and recreates `share/<component>/` while the service is running, the sandbox still sees the old, deleted directory. Exec detects this, refuses to run the command (exit code 69), and asks to restart the component service; after the restart, commands run in the new directory.
+**If the directory is replaced**: the service sandbox mounts this directory when it starts, and its exec listener records the directory's identity (device and inode) at that point. Before each exec command, the listener checks the directory again. If it is missing or not a directory, has a different device or inode (for example, the agent or the user deleted and recreated `share/<component>/`), or has been deleted (zero links), exec refuses to run the command (exit code 69) and asks to restart the component service. After the restart, commands run in the current directory.
 
 **Cost**: the component can write to this directory, so it can place symlinks in it; files put there remain readable by the long-running service sandbox. See 7.1 and 7.8.
 
@@ -316,14 +316,18 @@ The host's `.env` (only approved variables are passed), memory, the C4 database,
 
 ### 4.6 Other mount cases
 
-- **Installing dependencies**: the temporary sandbox mounts only the staging directory (`~/zylos/.zylos/staging/…`, writable, used as the working directory); HOME and the npm cache live in /tmp; npm connects only to the registry Core provides; the data directory, HOME, and shared directory are not mounted, and no `.env` variables are given. After install the whole directory is renamed to become the code directory.
+- **Installing dependencies**: the temporary sandbox mounts only the staging directory (`~/zylos/.zylos/staging/…`, writable, used as the working directory); HOME and the npm cache live in /tmp; npm connects only to the registry Core provides and the domains approved in the profile; the data directory, HOME, and shared directory are not mounted, and no `.env` variables are given. After install the whole directory is renamed to become the code directory.
 - **Lifecycle hooks**: temporary sandbox, same mounts as the service sandbox, no `.env` variables.
 - **Extra directories added by the user** (Dashboard; components cannot request them): mounted at the original host path; only canonical paths are accepted; writable mounts cannot overlap the component's code, Core's package directory, or `ZYLOS_DIR`; Core's control directories (comms, scheduler, Dashboard, sandbox, sockets, etc.), `~/.pm2`, `docker.sock`, and `/run/user/<uid>` can never be mounted.
 
-### 4.7 Not yet verified
+### 4.7 Verification
+
+These were open questions before implementation, and both have since been checked in real bwrap sandboxes:
 
 - bwrap mounting a subdirectory under the workspace writable at its original host path (alongside the mounts under `/zylos`).
 - exec setting the working directory to the shared directory inside the service sandbox; stdin forwarding.
+
+Acceptance testing of the whole feature branch is still to be done before it merges into main.
 
 To be tested in a sandbox-capable test environment before implementation.
 
