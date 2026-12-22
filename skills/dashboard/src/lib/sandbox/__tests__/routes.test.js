@@ -9,6 +9,7 @@ import { AuthGate } from '../../auth.js';
 import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
 import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
+import { createCoreSandbox } from '../core-bridge.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
 import { assertComponentAdmission, withComponentAdmission } from '../../../../../../cli/lib/sandbox/admission.js';
@@ -67,7 +68,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   });
   t.after(() => clearInterval(gate._cleanupTimer));
 
-  const calls = { reload: [], restarts: [], gatewayRestarts: 0, probes: 0, validated: 0 };
+  const calls = { reload: [], restarts: [], updates: [], gatewayRestarts: 0, probes: 0, validated: 0 };
   const gateway = createGatewayClient({
     socketPath: sandboxPaths(zylosDir).adminSocket,
     request: async (socketPath, { path: route, body }) => {
@@ -89,11 +90,16 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     gatewayNeeded: async () => true,
     ensureGateway: async () => {},
     stopGatewayIfIdle: async () => {},
+    async updateSandboxProfile(name, profile) {
+      calls.updates.push(name);
+      seed(profile);
+      return { status: 200, ok: true, profile };
+    },
     ...lifecycle,
     liveRun: () => false,
   });
-  const serve = async req => {
-    const res = response(), url = new URL(req.url, 'http://dash.test');
+  const serve = async (req, res = response()) => {
+    const url = new URL(req.url, 'http://dash.test');
     if (!(await gate.handle(req, res, url))) assert.equal(await handler(req, res, url), true, req.url);
     return res;
   };
@@ -109,7 +115,8 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     fs.mkdirSync(path.join(zylosDir, 'sandbox'), { recursive: true });
     fs.writeFileSync(path.join(zylosDir, 'sandbox', 'denied.json'), JSON.stringify({ schemaVersion: 1, entries }));
   };
-  const work = () => calls.reload.length + calls.restarts.length + calls.gatewayRestarts + calls.probes + calls.validated;
+  const work = () => calls.reload.length + calls.restarts.length + calls.updates.length +
+    calls.gatewayRestarts + calls.probes + calls.validated;
   return { serve, calls, zylosDir, profileFile, readSaved, writeDenied, work, seed };
 }
 
@@ -233,6 +240,66 @@ test('a disabled save can skip the idle gateway and a later restart tolerates re
   assert.deepEqual(events, ['restart', 'stop']);
 });
 
+test('unassignment finishes after a disconnect and a queued restart waits for it', { timeout: 3000 }, async t => {
+  const events = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { serve, seed, readSaved, calls } = harness(t, { assigned: true, events, lifecycle: {
+    async updateSandboxProfile(name, profile) {
+      assert.equal(name, 'pages');
+      assert.equal(profile.enabled, false);
+      seed(profile);
+      started.resolve();
+      await finish.promise;
+      events.push('core restart complete');
+      return { status: 200, ok: true, profile };
+    },
+    async profileSaved(name) { events.push('saved ' + name); },
+  } });
+  const res = response();
+  const pathname = '/api/sandbox/components/pages';
+  const saving = serve(request('PUT', pathname, owner), res);
+  try {
+    await started.promise;
+    res.destroyed = true;
+    res.end = () => {};
+    const restarting = serve(request('POST', pathname + '/restart', owner));
+    const during = await serve(request('GET', pathname, owner));
+    assert.equal(during.body.profile.enabled, false);
+    assert.deepEqual(events, []);
+    finish.resolve();
+    await saving;
+    assert.equal((await restarting).status, 200);
+    assert.equal(readSaved('pages').enabled, false);
+    assert.deepEqual(events, ['core restart complete', 'saved pages', 'restart']);
+    assert.deepEqual(calls.reload, []);
+  } finally {
+    finish.resolve();
+  }
+});
+
+test('unassignment preserves Core admission errors across the subprocess and HTTP boundaries', async t => {
+  const { serve, zylosDir, readSaved } = harness(t, {
+    assigned: true,
+    lifecycle: {
+      updateSandboxProfile(name, profile) {
+        const core = createCoreSandbox({
+          zylosDir,
+          coreDirectory: () => path.join(zylosDir, 'core'),
+          execute: async () => ({ stdout: JSON.stringify({
+            error: { code: 'UPGRADE_IN_PROGRESS', message: 'Upgrade in progress' },
+          }) }),
+        });
+        return core.updateSandboxProfile(name, profile);
+      },
+    },
+  });
+  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.equal(readSaved('pages').enabled, true);
+});
+
 test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
   const events = [];
   let needed = false;
@@ -269,7 +336,7 @@ test('an admin API key reaches every sandbox route, writes included, without any
   assert.equal(saved.status, 200);
   assert.equal(readSaved('pages').enabled, true);
   for (const [method, pathname] of ROUTES) {
-    const res = await serve(request(method, pathname, bearer('admin')));
+    const res = await serve(request(method, pathname, bearer('admin'), method === 'PUT' ? enabled() : undefined));
     assert.ok(![401, 403].includes(res.status), `${method} ${pathname} answered ${res.status}`);
   }
   assert.deepEqual(readSaved('pages').network.allowDomains, ['api.example.com']);
@@ -678,7 +745,11 @@ test('a host component reports the grants it holds without its profile, and savi
   assert.equal(await detail(), null);
   assert.deepEqual(saved, ['pages', 'pages']);
 
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  const unassigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  assert.equal(unassigned.status, 200);
+  assert.deepEqual(fixture.calls.updates, ['pages']);
+  assert.equal(fixture.readSaved('pages').enabled, false);
+  assert.deepEqual(saved, ['pages', 'pages', 'pages']);
   failing = true;
   assert.equal(await detail(), null);
 });

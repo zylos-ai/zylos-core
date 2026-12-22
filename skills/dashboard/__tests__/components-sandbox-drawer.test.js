@@ -36,7 +36,12 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
     document, t,
     call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), readAnswer(await detailAnswer())) :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
-    put: async (target, body) => { puts.push({ target, body }); return saveAnswer(body); },
+    put: async (target, body) => {
+      puts.push({ target, body });
+      const answer = saveAnswer(body);
+      if (answer.ok && answer.body.profile) detail = { ...detail, ...answer.body };
+      return answer;
+    },
     post: async (target, body) => { posts.push({ target, body }); return postAnswer(target, body); },
     modal({ build }) {
       assert.ok(allowDialogs, 'no dialog expected');
@@ -70,6 +75,48 @@ const hostDetail = (overrides = {}) => ({
   hostDefaults: [{ action: 'groups.counts' }, { action: 'usage.read' }],
   paths: { root: '/home/owner/zylos', home: '/home/owner' },
   ...overrides,
+});
+
+test('a disconnected unassignment rereads the running state and leaves restart to the owner', async () => {
+  const profile = { ...defaultProfile('openmax'), enabled: true };
+  let actual = hostDetail({ profile, isolation: { state: 'sandboxed' } });
+  const { ui, nodes, dialogs, posts } = drawer(actual, {
+    allowDialogs: true,
+    detailAnswer: () => actual,
+    saveAnswer: body => {
+      actual = hostDetail({ profile: body, isolation: { state: 'pending_restart' } });
+      return { ok: false, status: 0, body: {} };
+    },
+  });
+  await ui.openComponent('openmax');
+  nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign').dispatch('click');
+  dialogs.at(-1).ok.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, []);
+  assert.equal(nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign'), undefined);
+  const restart = nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.restart');
+  assert.ok(restart && !restart.disabled);
+  restart.dispatch('click');
+  await tick();
+  assert.deepEqual(posts, [{ target: '/api/sandbox/components/openmax/restart', body: {} }]);
+});
+
+test('successful unassignment only requests a restart while the component is pending restart', async () => {
+  const profile = { ...defaultProfile('openmax'), enabled: true };
+  for (const state of ['unisolated', 'pending_restart']) {
+    const { ui, nodes, dialogs, posts } = drawer(hostDetail({ profile, isolation: { state: 'sandboxed' } }), {
+      allowDialogs: true,
+      saveAnswer: body => ({
+        ok: true, status: 200, body: { profile: body, isolation: { state } },
+      }),
+    });
+    await ui.openComponent('openmax');
+    nodes().find(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.action.unassign').dispatch('click');
+    dialogs.at(-1).ok.dispatch('click');
+    await tick();
+    assert.deepEqual(posts, state === 'pending_restart' ?
+      [{ target: '/api/sandbox/components/openmax/restart', body: {} }] : [], state);
+  }
 });
 
 test('RPC denial review shows the applicable restriction and gates automatic upgrades on acknowledgement', async () => {

@@ -581,11 +581,14 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   // Save a profile and report what happened: in force now, waiting for a restart, or not confirmed by the gateway.
   async function saveProfile(profile) {
-    const name = current.name, at = epoch;
+    const view = current, name = view.name;
+    const endpoint = `/api/sandbox/components/${encoded(name)}`;
     current.busy = true; renderSide();
-    const answer = await put(`/api/sandbox/components/${encoded(name)}`,
+    const answer = await put(endpoint,
       { ...profile, dashboardApi: canonicalGrants(profile.dashboardApi) });
-    if (at !== epoch || current?.name !== name) return answer;
+    if (current !== view) return { ...answer, stale: true };
+    const detail = await call(endpoint);
+    if (current !== view) return { ...answer, stale: true };
     current.busy = false;
     current.publicWebError = answer.body?.error?.field === 'publicWeb.routes' ? errorText(answer.body) : null;
     current.proxyWarning = answer.body?.proxyWarning ?? (profile.enabled ? current.proxyWarning : null);
@@ -598,6 +601,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       current.failure = failure;
       current.notice = failure ? null : answer.body.effect === 'restart_required' ? 'savedRestart' : 'savedNow';
     } else current.notice = current.publicWebError ? null : { error: errorText(answer.body) };
+    if (detail.ok) {
+      current.detail = detail.body;
+      if (answer.ok || failure || answer.status === 0 || answer.status >= 500) {
+        current.draft = structuredClone(savedOrDefault());
+      }
+    }
     renderSide(); loadStates();
     return { ...answer, failure };
   }
@@ -728,10 +737,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       content.replaceChildren(node('p', t('wb.cs.sbx.unassign.lead', { name }), 'cs-dlg-lead'), keep,
         node('p', t('wb.cs.sbx.unassign.denied'), 'cs-dlg-lead'));
       ok.addEventListener('click', async () => {
+        const changingAssignment = current.detail.profile?.enabled === true;
         ok.disabled = true; ok.setAttribute('aria-busy', 'true');
         const profile = structuredClone(current.detail.profile);
         profile.enabled = false;
         const saved = await saveProfile(profile);
+        if (saved.stale) return;
         ok.removeAttribute('aria-busy');
         if (!saved.ok) {
           result.hidden = false; result.className = 'cs-dlg-result cs-error';
@@ -740,7 +751,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
           return;
         }
         closeDialog();
-        await restartComponent();
+        if (changingAssignment && saved.body?.isolation?.state === 'pending_restart') await restartComponent();
         loadDenied();
       });
     } });

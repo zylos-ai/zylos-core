@@ -98,7 +98,7 @@ function fail(res, status, code, extra = {}) {
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, previewSwitch, componentOperations,
   launchSwitchWorker, switchClaimTimeoutMs = 10_000, profileSaved = async () => {}, hostGrants = async () => null,
-  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, controlTarget = async () => null,
+  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, updateSandboxProfile, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -106,7 +106,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     return parseSkillMd;
   }
 
-  // One profile write at a time, so a grant and a save cannot overwrite each other.
+  // A restart waits until the current profile write and its side effects finish.
   let writing = Promise.resolve();
   const serialize = task => {
     const run = writing.then(task, task);
@@ -199,32 +199,45 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
   }
 
   async function saveAndReload(res, name, before, profile, extra = {}) {
+    const changes = profileChanges(before ?? defaultProfile(name), profile);
+    const unassigning = before?.enabled === true && !profile.enabled;
+    let reloaded;
+    let caddy;
     try {
-      await withAdmission(name, () => {
-        if (profile.enabled && !readProfile(zylosDir, name)?.enabled) {
-          throw Object.assign(new Error(FAILURES.sandbox_switch_required), { code: 'sandbox_switch_required' });
+      if (unassigning) {
+        try {
+          const result = await updateSandboxProfile(name, profile);
+          profile = result.profile;
+          caddy = result.caddy;
+          reloaded = { ok: result.ok, reason: result.reason, gateway: { status: result.status, error: result.error } };
+        } finally {
+          await notifyProfileSaved(name);
         }
-        writeProfile(zylosDir, profile);
-      });
+      } else {
+        await withAdmission(name, () => {
+          if (profile.enabled && !readProfile(zylosDir, name)?.enabled) {
+            throw Object.assign(new Error(FAILURES.sandbox_switch_required), { code: 'sandbox_switch_required' });
+          }
+          writeProfile(zylosDir, profile);
+        });
+        await notifyProfileSaved(name);
+        reloaded = await reloadGateway(`component:${name}`, profile.enabled);
+        if (changes.boundary.includes('publicWeb')) {
+          try { caddy = await reconcilePublicRoutes(name); }
+          catch (error) { caddy = { success: false, error: error.message }; }
+        }
+      }
     }
     catch (error) {
       if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }
-    // The host component entry has no gateway to reload: it rereads the grants and closes what they no longer cover.
-    await profileSaved(name).catch(error => log(`[sandbox] host grants not reapplied for ${name}: ${error.message}`));
-    const changes = profileChanges(before ?? defaultProfile(name), profile);
-    const effect = changes.boundary.length ? 'restart_required' : 'immediate';
-    const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
-    let caddy;
-    if (changes.boundary.includes('enabled') || changes.boundary.includes('publicWeb')) {
-      try { caddy = await reconcilePublicRoutes(name); }
-      catch (error) { caddy = { success: false, error: error.message }; }
-      if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
-    }
+    if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
+    const state = isolation(name, profile);
+    const effect = changes.boundary.length && (!unassigning || state.state !== 'unisolated') ? 'restart_required' : 'immediate';
     const warning = profile.enabled && !before?.enabled ? await readProxyWarning() : null;
-    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...(warning && { proxyWarning: warning }),
+    const payload = { profile, changes, effect, isolation: state, ...(warning && { proxyWarning: warning }),
       hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
@@ -233,6 +246,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     }
     sendJson(res, 503, { ...payload, error: { code: 'GATEWAY_RELOAD_FAILED', message: RELOAD_MESSAGE[reloaded.reason],
       reason: reloaded.reason, saved: true, ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
+  }
+
+  function notifyProfileSaved(name) {
+    return profileSaved(name).catch(error => log(`[sandbox] host grants not reapplied for ${name}: ${error.message}`));
   }
 
   async function currentNoticeHost(entry, name) {
@@ -511,33 +528,35 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       return true;
     }
 
-    // restart
-    try { await withAdmission(name); }
-    catch (error) {
-      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) throw error;
-      fail(res, 409, error.code);
+    return serialize(async () => {
+      // restart
+      try { await withAdmission(name); }
+      catch (error) {
+        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) throw error;
+        fail(res, 409, error.code);
+        return true;
+      }
+      const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
+      if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
+        sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
+        return true;
+      }
+      try {
+        await withAdmission(name);
+        await restartService(service);
+      }
+      catch (error) {
+        if (['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) { fail(res, 409, error.code); return true; }
+        log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
+      const saved = savedProfile(res, name);
+      if (!saved) return true;
+      if (!saved.profile?.enabled) {
+        try { await stopGatewayIfIdle(); }
+        catch { log('[sandbox] could not reclaim the idle sandbox gateway'); }
+      }
+      sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
       return true;
-    }
-    const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
-    if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
-      sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
-      return true;
-    }
-    try {
-      await withAdmission(name);
-      await restartService(service);
-    }
-    catch (error) {
-      if (['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) { fail(res, 409, error.code); return true; }
-      log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
-    const saved = savedProfile(res, name);
-    if (!saved) return true;
-    if (!saved.profile?.enabled) {
-      try { await stopGatewayIfIdle(); }
-      catch { log('[sandbox] could not reclaim the idle sandbox gateway'); }
-    }
-    sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
-    return true;
+    });
   };
 }
 import { lastUsed } from '../host-audit.js';

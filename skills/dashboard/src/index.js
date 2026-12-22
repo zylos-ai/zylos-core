@@ -450,6 +450,7 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
     .launchComponentOperationWorker(config.zylosDir, name, opId, signal),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes, proxyWarning: sandboxCore.proxyWarning,
+  updateSandboxProfile: sandboxCore.updateSandboxProfile,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),
