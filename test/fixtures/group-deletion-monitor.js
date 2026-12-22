@@ -16,5 +16,9 @@ await main({ start: () => startSupervisor({ scenes,
 
   machineTasks: { tick: async () => {}, stop: async () => {} },
   legacyStatus: { tick: async () => {}, close() {} },
-  async afterRound() { fs.writeFileSync(path.join(root, 'monitor-round.json'), JSON.stringify({ pid: process.pid, rounds: ++rounds })); },
+  async afterRound() {
+    const file = path.join(root, 'monitor-round.json');
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ pid: process.pid, rounds: ++rounds }));
+    fs.renameSync(file + '.tmp', file);
+  },
 }) });
