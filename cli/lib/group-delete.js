@@ -160,10 +160,11 @@ export function createGroupDeletion({
     }
   }
 
-  async function deleteConversation(value, { confirmed = false, actor, operationId, cutoffId } = {}) {
+  async function deleteConversation(value, { confirmed = false, actor, operationId, cutoffId, interrupt = false } = {}) {
     const deadlineAt = now() + waitMs;
     const target = targetOf(value);
     if (confirmed !== true) throw error('CONFIRMATION_REQUIRED', 'Confirm the irreversible deletion before continuing');
+    if (typeof interrupt !== 'boolean') throw error('INVALID_ARGUMENT', 'Invalid deletion interrupt option');
     if (typeof actor !== 'string' || !actor || actor.length > 512) throw error('INVALID_ARGUMENT', 'A deletion actor is required');
     if (operationId !== undefined && (typeof operationId !== 'string' || !operationId || operationId.length > 512)) throw error('INVALID_ARGUMENT', 'Invalid deletion operation');
     await open();
@@ -205,7 +206,7 @@ export function createGroupDeletion({
       files: (extra.files ?? 0) + paths(group, initialRows, keptBefore.length > 0).reduce((n, [base, file]) => n + countFiles(base, file), 0) };
     const admissionNow = now();
     const result = await requestStop({ version: 1, type: 'delete_group', requestId,
-      operationId: requestId, sessionGroup: group, actor, preview: initial, cutoffId },
+      operationId: requestId, sessionGroup: group, actor, preview: initial, cutoffId, ...(interrupt ? { interrupt: true } : {}) },
     { socketPath: path.join(zylosDir, 'activity-monitor', 'am.sock'),
       deadlineAt: Math.max(admissionNow + 1000, Math.min(deadlineAt, admissionNow + 10000)) });
     if (result.kind === 'rejected') throw error(result.reply?.reason ?? result.reply?.code ?? 'GROUP_DELETE_REJECTED', 'Core rejected deletion admission');
@@ -225,6 +226,7 @@ export function createGroupDeletion({
       await sleep(Math.min(pollMs, Math.max(1, deadlineAt - now())));
     } while (true);
     await onStage('stopped', active);
+    if (interrupt) store.cancelDeletionQueued(group, { operationId: active.operationId });
     try { await participant.finalizeTranscripts({ ...resolved, cutoffId: active.cutoffId, hasRetainedMessages: retained(group, active.cutoffId).length > 0, processExited: true, deadlineAt, now }); }
     catch (cause) {
       if (cause.code === 'group_delete_usage_pending' || cause.code === 'GROUP_DELETE_USAGE_PENDING') {

@@ -10,7 +10,7 @@ export async function runGroupDeletionCli(args, { io = process, create = createG
       const flag = args[i];
       if (flags.has(flag)) throw new Error('Duplicate option');
       flags.add(flag);
-      if (['--yes', '--preview', '--json'].includes(flag)) { options[flag.slice(2)] = true; continue; }
+      if (['--yes', '--preview', '--json', '--interrupt'].includes(flag)) { options[flag.slice(2)] = true; continue; }
       if (!['--group', '--draft-local-id', '--operation-id', '--actor', '--cutoff-id'].includes(flag) || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('Invalid deletion option');
       options[flag.slice(2)] = args[++i];
     }
@@ -27,7 +27,7 @@ export async function runGroupDeletionCli(args, { io = process, create = createG
   try {
     const target = options.group ? { sessionGroup: options.group } : { draftLocalId: options['draft-local-id'] };
     let confirmation = { confirmed: true, actor: options.actor ?? `cli:${os.userInfo().username}`, operationId: options['operation-id'],
-      cutoffId: options.cutoffId };
+      cutoffId: options.cutoffId, ...(options.interrupt ? { interrupt: true } : {}) };
     if (options.yes && !options['operation-id'] && options.cutoffId === undefined) {
       const preview = await service.preview(target);
       if (preview.ok === false) throw Object.assign(new Error(preview.error?.message ?? 'Preview failed'), { code: preview.error?.code ?? 'GROUP_DELETE_FAILED' });
@@ -38,7 +38,7 @@ export async function runGroupDeletionCli(args, { io = process, create = createG
     else if (!result.ok) io.stderr.write(`Error [${result.error.code}]: ${result.error.message}\n`);
     else if (!options.yes) io.stdout.write(`Conversation: ${options.group ?? options['draft-local-id']}\nMessages: ${result.messages}; attachments: ${result.attachments}; files: ${result.files}.\nDeletion is irreversible. Only messages through this preview cutoff and data proven to belong to them are removed; later messages, uncertain data, main memory, usage and backups remain.\nConfirm with --yes --operation-id ${result.operationId} --cutoff-id ${result.cutoffId}.\n`);
     else {
-      io.stdout.write(result.pending ? `Deletion pending (${result.reason ?? 'retry'}); retry with --operation-id ${result.operationId}.\n` : `Deleted conversation. ${JSON.stringify(result.counts)}${result.countsEstimated ? ' Counts are estimates after an interrupted cleanup.' : ''}\n`);
+      io.stdout.write(result.pending ? `Deletion pending (${result.reason ?? 'retry'}); retry with --operation-id ${result.operationId}${options.interrupt ? ' --interrupt' : ''}.\n` : `Deleted conversation. ${JSON.stringify(result.counts)}${result.countsEstimated ? ' Counts are estimates after an interrupted cleanup.' : ''}\n`);
       if (!result.pending && result.retainedMessages > 0 && result.groupDataRetained) {
         io.stdout.write(`${result.retainedMessages} messages remain; conversation memory and group data have been retained.\n`);
       }

@@ -70,6 +70,7 @@ export function submit(request, { deadlineAt, replyMaxMs = 10000, connectRetryEv
   connect = options => net.createConnection(options), now = (() => { const wall = Date.now(); const mono = performance.now(); return () => wall + performance.now() - mono; })(),
 } = {}) {
   if (!object(request) || !oneOf(request.type, ['start_attempt', 'restart_all', 'request_release', 'defer_reclaim', 'manual_restart', 'mode_switch', 'delete_group', 'start_group'])) throw new TypeError('Unsupported supervisor request');
+  if (request.type === 'delete_group' && Object.hasOwn(request, 'interrupt') && typeof request.interrupt !== 'boolean') throw new TypeError('Invalid deletion interrupt option');
   if (!Number.isFinite(replyMaxMs) || replyMaxMs <= 0 || (deadlineAt !== undefined && !integer(deadlineAt))
       || (connectRetryEveryMs !== undefined && (!Number.isFinite(connectRetryEveryMs) || connectRetryEveryMs <= 0))) throw new TypeError('Invalid supervisor deadline');
   const deadline = deadlineAt ?? now() + replyMaxMs;
