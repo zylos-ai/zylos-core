@@ -475,7 +475,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
     process.exit(1);
   }
 
-  await installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult, { syncRuntimeHooks });
+  await installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult, { syncRuntimeHooks, fileFlagError });
 }
 
 async function installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOutput, branch, downloadResult, options) {
@@ -488,7 +488,7 @@ async function installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOut
     }
   } catch (err) {
     cleanup(skillDir);
-    fileFlagError(err.code || 'INVALID_PROVIDES', err.message);
+    options.fileFlagError(err.code || 'INVALID_PROVIDES', err.message);
     return;
   }
 
@@ -641,7 +641,7 @@ async function addStagedComponent(resolved, {
       removeComponentStaging(ZYLOS_DIR, name, staged.staging);
       staged = undefined;
       await installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired,
-        { syncRuntimeHooks, stagedHost: true });
+        { syncRuntimeHooks, stagedHost: true, fileFlagError });
       return;
     }
 

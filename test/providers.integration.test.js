@@ -123,7 +123,7 @@ test('sandbox add and enable reject provider without changing registry or profil
   const before = fs.readFileSync(f.registry, 'utf8');
   const enabled = f.run('sandbox', 'enable', 'a');
   assert.notEqual(enabled.status, 0);
-  assert.match(enabled.stderr, /Install without --sandbox/);
+  assert.equal(JSON.parse(enabled.stdout).error, 'PROVIDER_HOST_REQUIRED');
   assert.equal(fs.readFileSync(f.registry, 'utf8'), before);
   assert.equal(fs.existsSync(profile), false);
 });
