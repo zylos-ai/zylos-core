@@ -248,7 +248,8 @@ export function createSupervisor(deps) {
   router=new MessageRouter({healthCoordinator:health,resolveTargetRuntime:deps.resolveTargetRuntime,getModeTransition:db.getModeTransition,
     cacheDirectory:path.join(deps.zylosDir,'activity-monitor','message-router-probe-cache'),
     checkAuth,requestProbe:runtime=>observer.requestProbe(runtime),log,now});
-  admission=new SupervisorAdmission({db,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
+  const deletionInterrupts = new Map();
+  admission=new SupervisorAdmission({db,deletionInterrupts,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
     requestRelease:async scene=>lifecycle.requestRelease(scene,{configuration:{...await (deps.readReclaimConfiguration ?? readConfiguration)(),mode:(await readMode()).mode},scenes:[scene]}),
     deferReclaim:async request=>lifecycle.deferReclaim(request,{configuration:await (deps.readReclaimConfiguration ?? readConfiguration)()}),
     startGroup:async request=>{
@@ -260,7 +261,7 @@ export function createSupervisor(deps) {
     modeSwitch:request=>modeSwitch.handle(request),startAttempt:request=>health.registerStartAttempt(request),diagnostic,now});
   const exits=new SupervisorExits({scenes:{observeGroup:group=>scenes.observeGroup(group),stop:stopScene},db,serialize:operation=>admission.serialize(operation),diagnostic,reportError,env:deps.env});
   const endings=new SupervisorRunEndings({db,readIdentity:group=>scenes.readIdentity(group),isObservable:()=>!scenes.guard?.episodes.has(scenes.socketKey),env:deps.env,alert:deps.alert,diagnostic,reportError,now});
-  lifecycle=new SupervisorLifecycle({db,observeGroup:group=>scenes.observeGroup(group),stop:stopScene,prepareReferenceReorg,prompts,
+  lifecycle=new SupervisorLifecycle({db,deletionInterrupts,observeGroup:group=>scenes.observeGroup(group),stop:stopScene,prepareReferenceReorg,prompts,
     requests:admission.store,alert:deps.alert,bindTarget:scene=>scenes.bindTarget(scene),diagnostic,reportError,
     readCurrentSession:async group=>{try{return await endings.currentSession(group);}catch{return null;}},
     intentionalStop:(group,runId)=>exits.forget(group,runId)},{now});
@@ -297,7 +298,7 @@ export function createSupervisor(deps) {
     lifecycleSerial:operation=>admission.serialize(operation),checkManualFences:context=>lifecycle.checkManualFences(context),...lifecycleMethods,observe:context=>{roundContext=context;return listScenes();},
     observeExits:current=>exits.advance(current),
     updateCapacity:context=>deps.updateCapacity?.(context),
-    reconcileRunEndings:context=>endings.advance(context),
+    reconcileRunEndings:async context=>{await lifecycle.pruneDeletionInterrupts(); return endings.advance(context);},
     reconciliationReadFailed:error=>endings.reportReadFailure(error),
     afterRound:()=>deps.afterRound?.({health,lifecycle,admission,context:roundContext}),
     preparePublication: typeof scenes.readIdentities === 'function' ? async context=>{
