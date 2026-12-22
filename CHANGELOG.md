@@ -5,6 +5,14 @@ All notable changes to zylos-core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Stop a session group (#2189).** `zylos group stop` waits for the selected run
+  to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
+  can submit the same stop request through its group actions API.
+
 ## [1.2.0] - 2026-12-21
 
 This minor release adds speech providers and Dashboard dictation and read-aloud,

@@ -1736,11 +1736,11 @@ export function createServer() {
       return;
     }
 
-    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start))$/);
+    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start|stop))$/);
     if (detailWrite && req.method === (detailWrite[2] === 'config' ? 'PUT' : 'POST')) {
       try {
         const key = workbenchGroupKey(detailWrite[1]);
-        const body = await readJsonBody(req, 4096, { allowEmpty: detailWrite[3] === 'start' });
+        const body = await readJsonBody(req, 4096, { allowEmpty: ['start', 'stop'].includes(detailWrite[3]) });
         const result = detailWrite[2] === 'config'
           ? await groupConfig.submit(key, body)
           : await groupAction(key, detailWrite[3], body);

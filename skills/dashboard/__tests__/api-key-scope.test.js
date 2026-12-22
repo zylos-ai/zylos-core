@@ -153,6 +153,17 @@ test('group start uses the group control scope and requires the API session in t
   assert.deepEqual(await send('POST', path), { status: 'pass' });
 });
 
+test('group stop uses the group control scope and requires the API session in the Authorization header', async t => {
+  const { key, send, headers } = gateWithKey(t, 'groups.settings');
+  const path = '/api/groups/dashboard%3Anew/actions/stop';
+  assert.deepEqual(await send('POST', path, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 403, required: 'groups.control' });
+  key.scope = 'groups.control';
+  const token = headers.authorization.slice('Bearer '.length);
+  assert.deepEqual(await send('POST', `${path}?token=${token}`, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 'pass' });
+});
+
 test('a scope change applies to an existing token at its next request and to long-lived access at its next check', async t => {
   const { gate, key, send, headers } = gateWithKey(t, 'groups.read,terminal.control');
   const terminal = gate.resolveAuthContext({ headers });

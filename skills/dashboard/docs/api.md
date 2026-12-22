@@ -701,6 +701,31 @@ Validation can return 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `RUNTIME_
 
 Example request to `POST /api/groups/dashboard%3Aad70f0ad-7ff4-4171-b4cb-b5b4bddf9e2d/actions/start` with body `{"runtime":"codex"}`.
 
+### POST /api/groups/:id/actions/stop
+
+**Access** requires admin or an API key with `groups.control` in the
+Authorization header. Pass an encoded non-Origin group ID in multi-session
+mode. The optional JSON body accepts the single field `interrupt` (boolean,
+default false). For example, send `{"interrupt":true}` to
+`POST /api/groups/dashboard%3Aexample/actions/stop`.
+
+The endpoint submits the stop request and returns without waiting for the
+process to exit. A submitted request includes `requestId`. Successful
+responses use HTTP 200. Failed responses include `error.code` and
+`error.message`.
+
+| Response | Meaning |
+| --- | --- |
+| `submission:"accepted"`, `result:"accepted"` or `"already_accepted"` | A stop is pending for the returned `runId`. |
+| `submission:"accepted"`, `result:"not_running"` | The group had no current run. |
+| `submission:"rejected"` | The supervisor refused the request. See `error.code` for the reason. |
+| `submission:"unknown"`, `unknown:true` | The request may still take effect. |
+| `submission:"not_submitted"` | Submission failed. Read the `error` field. |
+
+HTTP 400 returns `SESSION_GROUP_INVALID` for an invalid ID or Origin and
+`INVALID_ARGUMENT` for invalid options. HTTP 409 returns `not_multi` in
+single-session mode. Missing group control permission returns HTTP 403.
+
 ### GET /api/groups/:id/restarts/:requestId
 
 **Access:** Read. **Parameters:** encoded group ID and UUID-shaped restart request ID.
