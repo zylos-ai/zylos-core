@@ -885,7 +885,7 @@ test('Dashboard refuses switching a Host provider before reserving an operation'
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(path.join(directory, 'SKILL.md'), [
     '---', 'name: pages', 'provides:', '  protocol: 1', '  target: 127.0.0.1:4600', '  capabilities: [stt]',
-    'sandbox:', '  confinement: sandbox', '---', '',
+    'lifecycle:', '  service:', '    entry: main.js', 'sandbox:', '---', '',
   ].join('\n'));
   const result = await serve(request('POST', '/api/sandbox/components/pages/switch', owner, { items: [] }));
   assert.equal(result.status, 409);

@@ -30,7 +30,7 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
   const profile = validateComponentProfile(defaultProfile(name), { root });
   const sandbox = skill?.frontmatter?.sandbox;
   const { dashboardApi: requested, ...requests } = requestedGrants(sandbox, name);
-  const manifest = declaredInstallation(sandbox);
+  const manifest = declaredInstallation(skill?.frontmatter);
   const dashboardApi = [
     { ...instanceRead, selected: true, requested: false },
     ...requested.map(grant => ({ ...grant, selected: false, requested: true })),
@@ -40,7 +40,8 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
 
 export function sandboxInstallEligibility(manifest, { probeSupport = true } = {}) {
   let reason = null;
-  if (manifest.confinement !== 'sandbox') reason = 'CONFINEMENT_NOT_DECLARED';
+  if (!manifest.service) reason = 'NOT_A_SERVICE';
+  else if (!manifest.sandboxSection) reason = 'NO_SANDBOX_SECTION';
   else if (manifest.systemPackages !== null) reason = 'SYSTEM_PACKAGES_DECLARED';
   else if (probeSupport) {
     const support = probeSandboxSupport();

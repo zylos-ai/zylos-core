@@ -8,13 +8,15 @@ When user asks to install a component:
 
 ### Step 1. Preview the component and ask for approval
 
-Start with a Host preview.
+Start with a Host preview. It also reports the default installation mode.
 
-```bash
-zylos add <component> --check --json
-```
+    zylos add <component> --host --check --json
 
-If the manifest declares sandbox confinement without system packages, also preview the sandbox install with `--sandbox`. Use the CLI's eligibility result to decide whether to offer the sandbox. Recommend the sandbox when available.
+If `defaultMode` is `sandbox`, also preview the sandbox install:
+
+    zylos add <component> --sandbox --check --json
+
+Offer the sandbox as the default choice and Host as the alternative. If `defaultMode` is `host`, offer Host only. The `install.reason` field gives the reason the sandbox is unavailable.
 
 Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Show a third-party warning when `isThirdParty` is true. When `deliveredVia` is present, show its file path and the checksum status (**Verified** or **NOT VERIFIED**). Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
 
@@ -24,14 +26,14 @@ Use the component, source flags, and installation mode from the confirmed card t
 
 ### Step 2. Install the approved selection
 
-If the user unchecks any item, repeat the preview with one `--decline <id>` per unchecked item. Use the new `approvalDigest`. Pass the same mode and decline arguments when installing. For example, for a sandbox install with one domain declined:
+If the user unchecks any item, repeat the preview with one `--decline <id>` per unchecked item. Use the new `approvalDigest`. Pass the same explicit mode (`--sandbox` or `--host`) and decline arguments when installing. For example, for a sandbox install with one domain declined:
 
 ```bash
 zylos add <component> --sandbox --check --json --decline domain:b.com
 zylos add <component> --sandbox --json --approve <approvalDigest> --decline domain:b.com
 ```
 
-Omit `--sandbox` for Host mode. With all selectable items approved, use the digest from the original preview and omit `--decline`. If approval no longer matches the preview, repeat Step 1 to get approval for the new preview.
+Use `--host` for Host mode. For example, `zylos add <component> --host --json --approve <approvalDigest>`. With all selectable items approved, use the digest from the original preview and omit `--decline`. If approval no longer matches the preview, repeat Step 1 to get approval for the new preview.
 
 The CLI handles: download, npm install, manifest generation, component registration.
 The JSON output includes `skill` field with hooks, config schema, and service info.

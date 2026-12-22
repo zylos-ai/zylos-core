@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readConfigStrict } from '../config-store.js';
 import { sha256File } from '../checksum.js';
@@ -140,6 +140,23 @@ export async function prepareComponentStaging({ root, name, opId, source, host =
     return { directory, staging, skill, artifactSha256, sourceTreeSha256, downloadResult, directoryMode };
   } catch (error) {
     removeComponentStaging(root, name, staging);
+    throw error;
+  }
+}
+
+export function promoteStagedComponentToSandbox(root, name, staged) {
+  const staging = name + '-' + randomUUID();
+  const directory = componentStagingPath(root, name, staging);
+  let moved = false;
+  try {
+    fs.renameSync(staged.directory, directory);
+    moved = true;
+    fs.rmdirSync(componentStagingPath(root, name, staged.staging));
+    const skill = readStagedSkill(directory);
+    assertStagedSourceHash(directory, staged.sourceTreeSha256);
+    return { ...staged, directory, staging, skill };
+  } catch (error) {
+    if (moved) removeComponentStaging(root, name, staging);
     throw error;
   }
 }
