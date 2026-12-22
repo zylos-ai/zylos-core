@@ -14,13 +14,23 @@ fresh installs, public route reloads and Dashboard message rendering.
 ### Upgrade notes
 
 - Run `zylos upgrade --self`. In Docker, run it inside the container.
-- **Manual Caddyfile edits (#2178).** Validate the file and use `caddy reload`
-  to apply changes to a running Caddy. Core uses a graceful reload for
-  automated public route updates, including rollback after a failed reload.
+- **Recovery after a failed first init (#2214).** Versions 1.0.0 through 1.2.0
+  are affected only when the first `zylos init` uses an HTTPS upstream profile.
+  Upgrading leaves an already failed installation directory as it is. Start
+  with a fresh installation directory, or remove the `.zylos/`, `skills/`
+  and `components.json` created by the failed run before rerunning `zylos init`.
+- **Caddy route updates (#2178).** When Caddy is online, automated route
+  updates use `caddy reload` to reload gracefully in the same process.
+  If the reload fails, Core restores the previous Caddyfile and reports an
+  error without restarting Caddy through PM2. If Caddy is offline, Core
+  still uses PM2 to start it. After manual Caddyfile edits, validate the file
+  and use `caddy reload` to apply it to a running Caddy.
 - **Conversation deletion clients (#2193).** To interrupt a running session,
   send `interrupt: true` with the confirmed deletion and repeat it on every
   retry. The CLI accepts `zylos group delete --interrupt`. The default
   deletion still waits for the current turn to finish.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
 
 ### Added
 
@@ -33,6 +43,11 @@ fresh installs, public route reloads and Dashboard message rendering.
   cancels pending messages through the confirmed cutoff. Messages arriving
   after that cutoff are kept.
 
+### Changed
+
+- **Public route updates (#2178).** Automated route changes reload a running
+  Caddy in place without restarting its process.
+
 ### Fixed
 
 - **Fresh init with a remote upstream profile (#2207, #2214).** A downloaded
@@ -40,8 +55,6 @@ fresh installs, public route reloads and Dashboard message rendering.
   creates the runtime instructions and applies the fresh-install session mode.
 - **Dashboard route on fresh init (#2195).** Init writes the Dashboard Caddy
   route before starting services so Caddy can serve it on the first start.
-- **Public route updates (#2178).** Automated route changes reload a running
-  Caddy in place without restarting its process.
 - **Dashboard Markdown (#2212).** Chat lines and quoted replies that look like
   Markdown link reference definitions remain visible. Memory pages keep such
   lines visible too, and component changelogs still resolve reference links.
