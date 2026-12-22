@@ -79,14 +79,14 @@ function renderOpenMaxQuotes(block, locale) {
   const items = [];
   const entries = /^<quote(?: n="(\d+)")? source-kind="[^"\n]*"[^>\n]*>\n([\s\S]*?)^<\/quote>$/gm;
   for (const [, number, fields] of block.matchAll(entries)) {
-    const position = number ?? items.length + 1;
-    const label = english ? `Quote ${position}` : `引用 ${position}`;
+    const label = english ? 'Quote' : '引用';
+    const title = number === undefined ? label : `${label} ${number}`;
     const excerpt = quoteField(fields, 'excerpt');
     const recalled = quoteField(fields, 'recalled');
     const note = quoteField(fields, 'note');
     const original = excerpt ? excerpt.split('\n').map(line => '> ' + line).join('\n') : recalled;
     const attribution = note ? `${english ? 'Note: ' : '批注：'}${note}` : '';
-    const heading = [`**${label}**`, original].filter(Boolean).join('\n');
+    const heading = [`**${title}**`, original].filter(Boolean).join('\n');
     items.push([heading, attribution].filter(Boolean).join('\n\n'));
   }
   const omitted = /^<quote omitted="([1-9]\d*)"\/>$/.exec(block.split('\n').at(-1))?.[1];

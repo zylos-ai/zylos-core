@@ -21,12 +21,19 @@ test('OpenMax quote blocks render as localized timeline entries and compact prev
   assert.match(timeline('mentionOnly', 'zh'), /\*\*引用 1\*\*\n> Plan the login flow\n\n批注：Add SMS\?/);
   assert.equal(preview('text'), 'Please review');
   assert.equal(timeline('text'), 'Please review\n\n' + firstQuote);
+  const mentionWithText = fixtures.text.replace('Please review', '@Agent Please review');
+  assert.equal(previewMessageText(mentionWithText, { channel: 'openmax', locale: 'en' }), '@Agent Please review');
   assert.equal(preview('variants'), 'Check these');
   assert.equal(timeline('variants'), [
     'Check these', '**Quote 1**\n已撤回\n\nNote: What was it?',
     '**Quote 2**\n\nNote: Note without an excerpt',
     '**Quote 3**\n> First <line> & details\n>   second line\n> \n> last line…',
   ].join('\n\n'));
+  const mixedNumbering = fixtures.mentionOnly.replace('<quote n="1"', '<quote').replace('<quote n="2"', '<quote n="1"');
+  assert.deepEqual(extractExternalInboundDisplay(mixedNumbering, { channel: 'openmax', locale: 'en' })
+    .match(/^\*\*Quote.*\*\*$/gm), ['**Quote**', '**Quote 1**', '**Quote 3**', '**Quote 4**']);
+  assert.deepEqual(extractExternalInboundDisplay(mixedNumbering, { channel: 'openmax', locale: 'zh' })
+    .match(/^\*\*引用.*\*\*$/gm), ['**引用**', '**引用 1**', '**引用 3**', '**引用 4**']);
   assert.equal(preview('omitted'), '@Agent · 2 quotes');
   assert.equal(timeline('omitted'), '@Agent\n\n' + firstQuote + '\n\n1 more quote not shown');
   assert.match(timeline('omitted', 'zh'), /\n\n另有 1 条引用未显示$/);
