@@ -1,6 +1,6 @@
 # Component Sandbox Design
 
-zylos-core#2036 | Design final, pending implementation | Chinese draft, to be converted to English before merge | "Current state" refers to the current code on main; the mount parts of Chapter 4 were checked against main 5589f913d
+zylos-core#2036 | Design final; implemented on the `feat/2036-component-sandbox` branch | "Current state" describes Core before this work; the mount parts of Chapter 4 were checked against main 5589f913d
 
 > **In one sentence**: The author requests permissions in SKILL.md, the user approves them one by one at install time, and Core, from outside the sandbox, allows only what was approved (the profile) and denies everything else.
 
@@ -8,7 +8,7 @@ zylos-core#2036 | Design final, pending implementation | Chinese draft, to be co
 
 > **References**: Flatpak (manifest + bubblewrap), Chrome extensions (upgrades only confirm newly added permissions), Claude Code / Codex (no network + host proxy that allows by domain).
 
-**How to read this**: Chapter 1 covers why we are doing this and what it defends against; Chapter 2 is the design philosophy, and every later decision traces back to it; Chapter 3 covers the modules; Chapter 4 covers files and mounts, the only data channel between the agent and a component, and is the most detailed; Chapter 5 explains how each component type is handled; Chapters 6 and 7 are the security boundary and known risks.
+**How to read this**: Chapter 1 covers why we are doing this and what it defends against; Chapter 2 is the design philosophy, and every later decision traces back to it; Chapter 3 covers the modules; Chapter 4 covers files and mounts, the only data channel between the agent and a component, and is the most detailed; Chapter 5 explains how each component type is handled; Chapters 6 and 7 are the security boundary and known risks; Chapter 8 covers trade-offs and a comparison with similar systems; the appendix lists the decisions made.
 
 ## 1 Background and Goals
 
@@ -157,7 +157,7 @@ The lark-cli npm package downloads native binaries from `github.com`, `objects.g
 
 ![](component-sandbox/fig08.svg)
 
-*Figure 5. Steps ①–③ do not run component code; ④ is the only step that runs component code inside a sandbox, and it can only connect to the npm registry and the domains just approved in ③.*
+*Figure 5. Steps ①–③ do not run component code; ④ is the only step before the service starts that runs component code, inside a temporary sandbox, and it can only connect to the npm registry and the domains just approved in ③.*
 
 The manifest and the profile are stored separately, following macOS: entitlements are the developer's declaration, and the TCC database records the user's authorization. The user can approve only part of the request, and can also allow domains outside the manifest. The installer writes only items that the manifest requests and the owner checked (`--decline` only accepts items in the manifest); items outside the manifest can only be added by the user. Items that have been approved are always kept on upgrade.
 
@@ -224,8 +224,9 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | Several commands at once | Service sandbox | No limit, no queue; for resource limits see #2077 |
 
 - **Not done**: paths in arguments are not recognized, nothing is copied in or out, commands are not rewritten.
-- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command fails (non-zero exit code), one fixed hint line is appended: "Files must be placed in `share/<component>/`"; Core does not parse command output or judge why it failed.
-- **Depends on #2043**: `exec.sock` (0600, no cross-component access) comes from #2043 v3; starting commands in the shared directory needs a corresponding change in #2043 v3.
+- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added when the command is killed by a signal, or when exec itself refused or could not start the command (exit codes 69 and 75). Core does not parse command output or judge why it failed.
+- **Component commands in Sandbox mode**: if the command name is listed under `bin` in SKILL.md, exec maps it to that file inside the sandbox (`/zylos/component/<path>`) and runs it directly through its first line (shebang); exec makes the file executable first if needed. Other command names are looked up on the sandbox `PATH`.
+- **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043), and runs each command in the shared directory.
 
 ## 4 Files and Mounts
 
@@ -287,6 +288,8 @@ Environment variables: the variables listed in `env`, the proxy variables, `PATH
 **Who can mount it**: Core adds this mount when it generates the sandbox arguments (`mounts.js`); it does not go through the extra mounts in the component profile, and components cannot request it. Extra mounts the user adds in the Dashboard cannot overlap it.
 
 **Agent-side rule**: put files in `share/<component>/` and refer to them by filename only in the command; outputs are there too. For downloads, use a filename that does not already exist, or add `--overwrite` (lark-cli refuses to overwrite existing files by default). Files can be deleted after use; v1 adds no automatic cleanup.
+
+**If the directory is replaced**: a running service sandbox keeps the directory it was started with. If the agent or the user deletes and recreates `share/<component>/` while the service is running, the sandbox still sees the old, deleted directory. Exec detects this, refuses to run the command (exit code 69), and asks to restart the component service; after the restart, commands run in the new directory.
 
 **Cost**: the component can write to this directory, so it can place symlinks in it; files put there remain readable by the long-running service sandbox. See 7.1 and 7.8.
 

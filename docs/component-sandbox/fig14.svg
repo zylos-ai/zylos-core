@@ -16,7 +16,7 @@
 <rect x="620" y="240" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="263"><tspan font-family="monospace">/home/component</tspan>　HOME</text>
 <rect x="620" y="284" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="307"><tspan font-family="monospace">/tmp</tspan>　Cleared when the sandbox ends</text>
 <rect x="20" y="328" width="360" height="36" rx="6" fill="#fff" stroke="#8C959F"/><text x="34" y="351" font-family="monospace">~/zylos/workspace/share/&lt;component&gt;/</text>
-<rect x="620" y="328" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="351"><tspan font-family="monospace">Same path</tspan>　Shared directory (4.6)</text>
+<rect x="620" y="328" width="300" height="36" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/><text x="634" y="351"><tspan font-family="monospace">Same path</tspan>　Shared directory (4.3)</text>
 </g>
 <g stroke="#1F2328" stroke-width="1.5" fill="none">
 <path d="M380,126 L618,126" marker-end="url(#g11)"/><path d="M380,170 L618,170" marker-end="url(#g11)"/><path d="M380,214 L618,214" marker-end="url(#g11)"/><path d="M380,258 L618,258" marker-end="url(#g11)"/><path d="M380,302 L618,302" marker-end="url(#g11)"/><path d="M380,346 L618,346" marker-end="url(#g11)"/>
