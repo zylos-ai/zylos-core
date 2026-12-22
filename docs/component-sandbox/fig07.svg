@@ -1,27 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 230" role="img" aria-label="lark 从发布到升级的五个阶段，用户只在安装、被拦和升级三处做决定" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 230" role="img" aria-label="The five stages of lark from publishing to upgrade; the user decides only at three points: install, blocked, and upgrade" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
 <defs><marker id="g4k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
-<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">lark 的五个阶段</text>
-<text x="20" y="52" font-size="13" fill="#57606A">用户只在三处做决定（蓝框）；日常使用中用户不感知沙箱；agent 运行组件命令一律加 exec</text>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">The five stages of lark</text>
+<text x="20" y="50" font-size="13" fill="#57606A">The user decides in only three places (blue boxes); in day-to-day use the user does not notice the sandbox;</text><text x="20" y="67" font-size="13" fill="#57606A">the agent always adds exec when running component commands</text>
 <g font-size="12">
 <rect x="20" y="80" width="160" height="112" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="36" y="106" font-size="14" font-weight="700">① 发布</text><text x="36" y="128" fill="#57606A">作者</text>
-<text x="36" y="152">写 sandbox: 权限段</text><text x="36" y="172">服务型即默认沙箱</text>
+<text x="36" y="106" font-size="14" font-weight="700">① Publish</text><text x="36" y="128" fill="#57606A">Author</text>
+<text x="36" y="150">Writes sandbox:</text><text x="36" y="166">section; service type</text><text x="36" y="182">→ sandbox by default</text>
 
 <rect x="208" y="80" width="160" height="112" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
-<text x="224" y="106" font-size="14" font-weight="700">② 安装</text><text x="224" y="128" fill="#57606A">用户</text>
-<text x="224" y="152">逐项勾选权限</text><text x="224" y="172">Core 写入 profile</text>
+<text x="224" y="106" font-size="14" font-weight="700">② Install</text><text x="224" y="128" fill="#57606A">User</text>
+<text x="224" y="150">Checks permissions</text><text x="224" y="166">item by item;</text><text x="224" y="182">Core writes profile</text>
 
 <rect x="396" y="80" width="160" height="112" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
-<text x="412" y="106" font-size="14" font-weight="700">③ 日常使用</text><text x="412" y="128" fill="#57606A">agent</text>
-<text x="412" y="152">component exec</text><text x="412" y="172">命令进 lark 沙箱</text>
+<text x="412" y="106" font-size="14" font-weight="700">③ Daily use</text><text x="412" y="128" fill="#57606A">agent</text>
+<text x="412" y="150">component exec;</text><text x="412" y="166">command runs in</text><text x="412" y="182">the lark sandbox</text>
 
 <rect x="584" y="80" width="160" height="112" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
-<text x="600" y="106" font-size="14" font-weight="700">④ 被拦</text><text x="600" y="128" fill="#57606A">用户</text>
-<text x="600" y="152">网关拦下新域名</text><text x="600" y="172">用户决定是否放行</text>
+<text x="600" y="106" font-size="14" font-weight="700">④ Blocked</text><text x="600" y="128" fill="#57606A">User</text>
+<text x="600" y="150">Gateway blocks a</text><text x="600" y="166">new domain; user</text><text x="600" y="182">decides to allow it</text>
 
 <rect x="772" y="80" width="168" height="112" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
-<text x="788" y="106" font-size="14" font-weight="700">⑤ 升级</text><text x="788" y="128" fill="#57606A">用户</text>
-<text x="788" y="152">只确认新增权限</text><text x="788" y="172">已批准的不收回</text>
+<text x="788" y="106" font-size="14" font-weight="700">⑤ Upgrade</text><text x="788" y="128" fill="#57606A">User</text>
+<text x="788" y="150">Confirms only new</text><text x="788" y="166">permissions; approved</text><text x="788" y="182">ones not revoked</text>
 </g>
 <g stroke="#1F2328" stroke-width="1.5" fill="none">
 <path d="M180,136 L206,136" marker-end="url(#g4k)"/><path d="M368,136 L394,136" marker-end="url(#g4k)"/><path d="M556,136 L582,136" marker-end="url(#g4k)"/><path d="M744,136 L770,136" marker-end="url(#g4k)"/>
