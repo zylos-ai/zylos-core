@@ -1,5 +1,13 @@
 import { Sanitizer } from '../sanitizer.js';
 
+// An English alternative lives with its sanitized snapshot preview until the request picks a language.
+const englishPreviews = new WeakMap();
+
+export function localizedGroupPreview(preview, locale) {
+  return locale === 'en' && englishPreviews.has(preview)
+    ? { ...preview, text: englishPreviews.get(preview) } : preview;
+}
+
 export function c4Meta(item) {
   return item ? { componentName: item.componentName, sessionGroupName: item.sessionGroupName,
     lastActivityAt: item.lastActivityAt ?? null } : null;
@@ -12,14 +20,16 @@ export function c4Meta(item) {
 // channel). The task id is not sent. The stored message itself is read per group, on request (`safeRaw`).
 export function safePreview(item, sanitizer = new Sanitizer(''), taskNames = new Map()) {
   if (!item?.preview) return null;
-  const { message, messageSource, ...preview } = item.preview;
+  const { message, messageEn, messageSource, ...preview } = item.preview;
   const safe = value => value == null ? null : sanitizer.safeSummary(redactQuerySecrets(value));
   let text = message === undefined ? preview.text : message, source = null;
   if (messageSource?.kind === 'scheduled_task') {
     source = { kind: 'scheduled_task' };
     text = taskNames.get(messageSource.taskId) ?? text;
   } else if (messageSource?.kind === 'header') source = { kind: 'channel' };
-  return { ...preview, text: safe(text), ...(source ? { source } : {}) };
+  const result = { ...preview, text: safe(text), ...(source ? { source } : {}) };
+  if (messageEn !== undefined) englishPreviews.set(result, safe(messageEn));
+  return result;
 }
 
 /**

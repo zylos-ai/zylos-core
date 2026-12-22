@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { fixture } from '../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import { conversationPreview } from '../src/lib/chat/history.js';
+import { safePreview } from '../src/lib/workbench/group-merge.js';
+import { createGroupsApi } from '../src/lib/workbench/groups-api.js';
+
+const { mentionOnly, literal } = JSON.parse(readFileSync(new URL(
+  '../../comm-bridge/scripts/__tests__/fixtures/openmax-quotes.json', import.meta.url), 'utf8'));
+
+test('OpenMax chat previews use the requested language and retain literal quote tags', () => {
+  const options = { channel: 'openmax', direction: 'in', external: true };
+  assert.equal(conversationPreview(mentionOnly, { ...options, locale: 'en' }), '@Agent · 4 quotes');
+  assert.equal(conversationPreview(mentionOnly, options), '@Agent · 4 条引用');
+  assert.equal(conversationPreview(literal, options), '<quotes count="1">\n</quotes>');
+});
+
+test('one C4 snapshot serves both locales in group list and detail previews', async t => {
+  const { store } = fixture(t);
+  store.insertConversation('in', 'openmax', 'example', mentionOnly, { groupName: 'example' });
+  const [group] = store.queries.listGroups({ localizedPreviews: true });
+  const snapshot = { readAt: Date.now(), listKnown: true, rows: [{
+    sessionGroup: group.sessionGroup, presence: 'running', live: { status: { valid: true, state: 'idle' } },
+    preview: safePreview(group),
+  }] };
+  const api = createGroupsApi({ workbench: { getSnapshot: async () => snapshot } });
+  for (const [locale, expected] of [['en', '@Agent · 4 quotes'], ['zh', '@Agent · 4 条引用']]) {
+    const list = await api.list(new URLSearchParams(), { locale });
+    const detail = await api.detail(group.sessionGroup, new URLSearchParams(), { locale });
+    assert.equal(list.items[0].currentAction.message, expected);
+    assert.equal(detail.currentAction.message, expected);
+    assert.equal(detail.preview.text, expected);
+    assert.equal(Object.hasOwn(detail.preview, 'messageEn'), false);
+  }
+});

@@ -47,6 +47,57 @@ const LEADING_TAGS = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?/;
 // Core's own channels that store what a person typed as is (Dashboard chat, web console): a message there that
 // starts with "[" is the person's words, not another source's header.
 const DIRECT_CHANNELS = new Set(['dashboard', 'web-console']);
+const OPENMAX_HEADER = /^\[OPENMAX (?:DM|GROUP(?::[^\]\n]*)?)\](?:[ \t]*\(org: [^\n]*\))?\r?$/;
+// The producer puts a single agent-facing line before the entries.
+const OPENMAX_QUOTES = /\n<quotes count="([1-9]\d*)">\n[^\n]*\n([\s\S]*?)\n<\/quotes>\s*$/;
+const MENTIONS_ONLY = /^(?:@[^@\s]+\s*)+$/u;
+
+const quoteCountLabel = (count, locale) => locale === 'en'
+  ? `${count} ${count === '1' ? 'quote' : 'quotes'}` : `${count} 条引用`;
+
+function isOpenMax(content, channel) {
+  return (channel === undefined || channel === 'openmax') && OPENMAX_HEADER.test(content.split('\n', 1)[0]);
+}
+
+function openMaxPreview(body, locale) {
+  const quotes = OPENMAX_QUOTES.exec(body);
+  if (!quotes) {
+    // Older previews kept channel entities. Decode only the literal quote tag here.
+    return body.replace(/&lt;\/?quotes(?: count="\d+")?&gt;/g, unwrapChannelXml);
+  }
+  const words = body.slice(0, quotes.index);
+  const text = unwrapChannelXml(words);
+  const trimmed = text.trim();
+  return !trimmed || MENTIONS_ONLY.test(trimmed)
+    ? [trimmed, quoteCountLabel(quotes[1], locale)].filter(Boolean).join(' · ') : text;
+}
+
+function quoteField(body, tag) {
+  const value = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)?.[1];
+  // The bridge inserts two spaces after each line break, in addition to any sender indentation.
+  return value === undefined ? '' : unwrapChannelXml(value.replace(/\n {2}/g, '\n'));
+}
+
+function renderOpenMaxQuotes(block, locale) {
+  const english = locale === 'en';
+  const items = [];
+  const entries = /^<quote(?: n="(\d+)")? source-kind="[^"\n]*"[^>\n]*>\n([\s\S]*?)^<\/quote>$/gm;
+  for (const [, number, fields] of block.matchAll(entries)) {
+    const position = number ?? items.length + 1;
+    const label = english ? `Quote ${position}` : `引用 ${position}`;
+    const excerpt = quoteField(fields, 'excerpt');
+    const recalled = quoteField(fields, 'recalled');
+    const note = quoteField(fields, 'note');
+    const original = excerpt ? excerpt.split('\n').map(line => '> ' + line).join('\n') : recalled;
+    const attribution = note ? `${english ? 'Note: ' : '批注：'}${note}` : '';
+    const heading = [`**${label}**`, original].filter(Boolean).join('\n');
+    items.push([heading, attribution].filter(Boolean).join('\n\n'));
+  }
+  const omitted = /^<quote omitted="([1-9]\d*)"\/>$/.exec(block.split('\n').at(-1))?.[1];
+  if (omitted) items.push(english
+    ? `${omitted} more ${omitted === '1' ? 'quote' : 'quotes'} not shown` : `另有 ${omitted} 条引用未显示`);
+  return items.join('\n\n');
+}
 // Identifiers a reader cannot use: UUIDs, "task-…" ids with a digit, and runs of 16 or more hex digits.
 // Any letter case; spelled out so the label below can stay case-sensitive.
 const ID = String.raw`(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[Tt][Aa][Ss][Kk]-(?=[A-Za-z0-9-]*[0-9])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|[0-9a-fA-F]{16,})`;
@@ -78,7 +129,7 @@ const withoutIds = text => text.replace(LABELLED_ID, '').replace(ID_GROUP, '').r
  * `source` says where text that is not a person's own words came from: `{kind: 'scheduled_task', taskId}` or
  * `{kind: 'header'}` (a header core does not know; a reader names the channel). It is absent otherwise.
  */
-export function previewMessage(content, { limit = 80, channel, preserveFormatting = false, includeMediaNotices = false } = {}) {
+export function previewMessage(content, { limit = 80, channel, locale = 'zh', preserveFormatting = false, includeMediaNotices = false } = {}) {
   if (typeof content !== 'string') return { text: null };
   const parsed = parseC4Content(content);
   let text, source, media = [];
@@ -97,7 +148,11 @@ export function previewMessage(content, { limit = 80, channel, preserveFormattin
       if (!block && media.length) body = body.replace(MEDIA_NOTICE, '');
     }
     const task = block ? null : SCHEDULED_TASK.exec(body);
-    if (block) text = block[1].replace(SENDER, '');
+    if (block) {
+      text = block[1].replace(SENDER, '');
+      // Split before decoding so tags typed by the sender stay part of the body.
+      if (isOpenMax(parsed.text, channel)) text = openMaxPreview(text, locale);
+    }
     else if (task) {
       source = { kind: 'scheduled_task', taskId: task[1] };
       text = withoutIds(firstLine(body.slice(task[0].length).replace(SCHEDULER_DONE, '').replace(REPLY_ROUTE, '')));
@@ -136,7 +191,7 @@ const unwrapChannelXml = text => text.replaceAll('&lt;', '<').replaceAll('&gt;',
 const CHANNEL_FENCE = /^ {0,3}(\x60{3,}|~{3,})(.*)$/;
 
 /** Extract Markdown for a wrapped external inbound message in the Dashboard timeline. */
-export function extractExternalInboundDisplay(content) {
+export function extractExternalInboundDisplay(content, { channel, locale = 'zh' } = {}) {
   if (typeof content !== 'string') return null;
   const header = content.split(/\r?\n/, 1)[0];
   const inlineSender = HEADER_SENDER.exec(header);
@@ -144,7 +199,7 @@ export function extractExternalInboundDisplay(content) {
   const payload = inlineSender ? content.slice(inlineSender[0].length) : content.slice(header.length).replace(/^\r?\n/, '');
   const currentBlock = new RegExp(CURRENT_MESSAGE.source, 'my');
   const contextBlock = new RegExp(CONTEXT_BLOCK.source, 'my');
-  let body = null, quote = '', fence = '';
+  let body = null, quote = '', openMaxQuotes = '', fence = '';
   const media = [];
   for (let offset = 0; offset < payload.length;) {
     const newline = payload.indexOf('\n', offset);
@@ -165,7 +220,10 @@ export function extractExternalInboundDisplay(content) {
       if (current || context) {
         if (current && body === null) {
           const raw = current[1].trimStart();
-          body = unwrapChannelXml(inlineSender ? raw : raw.replace(SENDER, '')).trim();
+          const words = inlineSender ? raw : raw.replace(SENDER, '');
+          const quotes = isOpenMax(header, channel) ? OPENMAX_QUOTES.exec(words) : null;
+          body = unwrapChannelXml(quotes ? words.slice(0, quotes.index) : words).trim();
+          if (quotes) openMaxQuotes = renderOpenMaxQuotes(quotes[2], locale);
         } else if (context?.[1] === 'replying-to' && body === null && !quote) {
           const quoted = unwrapChannelXml(context[0].slice('<replying-to>'.length, -'</replying-to>'.length))
             .split(/\r?\n/).filter(text => !text.trim().match(MEDIA_NOTICE)).join('\n').trim();
@@ -184,7 +242,7 @@ export function extractExternalInboundDisplay(content) {
     }
     offset = nextLine;
   }
-  return body === null ? null : [quote, body, ...media].filter(Boolean).join('\n\n') || null;
+  return body === null ? null : [quote, body, openMaxQuotes, ...media].filter(Boolean).join('\n\n') || null;
 }
 
 /** The text of {@link previewMessage}. */

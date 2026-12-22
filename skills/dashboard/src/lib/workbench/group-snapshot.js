@@ -126,7 +126,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [],
         error: { code: error.code ?? 'READ_FAILED', message: 'Session mode status could not be read' } };
     }
-    const [c4, q] = await Promise.all([core.groups(), core.groupQueues()]);
+    const [c4, q] = await Promise.all([core.groups({ localizedPreviews: true }), core.groupQueues()]);
     // Counts and the offline page include the complete catalog, including groups
     // older than the activity window. The public APIs select their own rows.
     if (c4.ok && Array.isArray(c4.data)) c4.data = { groups: c4.data, hasOlder: false };
