@@ -198,6 +198,22 @@ test('Core enforces mount restrictions for both access modes and canonical paths
   }
 });
 
+test('a profile can use a mount when PM2_HOME is unset', t => {
+  const root = fixture(t);
+  const previous = process.env.PM2_HOME;
+  delete process.env.PM2_HOME;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PM2_HOME;
+    else process.env.PM2_HOME = previous;
+  });
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const mount = path.join(root, 'data');
+  fs.mkdirSync(mount);
+  profile.mount.extraReadOnly = [mount];
+  const checked = validateComponentProfile(profile, { root });
+  assert.deepEqual(checked.mount.extraReadOnly, [mount]);
+});
+
 test('a saved profile with a protected mount blocks startup and remains on disk', async t => {
   const root = fixture(t);
   const { profile } = previewComponentProfile(root, 'sample', root);

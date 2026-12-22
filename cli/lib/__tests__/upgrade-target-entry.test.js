@@ -162,6 +162,31 @@ test('entry ignores ended or interrupted operations and previous-profile snapsho
   assert.equal(f.calls[0], 'begin');
 });
 
+test('entry reaches begin when an ended operation has an invalid profile', async t => {
+  const input = fixture(t), f = pipeline(input);
+  const name = 'finished';
+  writeSandboxEntry(input, 'operations', name + '.json', { phase: 'failed' });
+  const profiles = path.join(input.zylosDir, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(profiles, name + '.json'), '{', { mode: 0o600 });
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.success, true);
+  assert.equal(f.calls[0], 'begin');
+});
+
+test('entry refuses to upgrade when a component operation record is unreadable', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'operations', 'broken-record.json');
+  fs.writeFileSync(path.join(input.zylosDir, 'sandbox/operations/broken-record.json'), '{');
+
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.match(result.error, /broken-record.*record unreadable/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(result.rollback.performed, false);
+});
+
 test('downloaded executable redacts paths from its main-block failure', t => {
   const privatePath=path.join(fixture(t).zylosDir,'private-handoff.json');
   const child=spawnSync(process.execPath,[path.resolve('cli/lib/upgrade-entry.js')],{input:privatePath,encoding:'utf8'});
@@ -192,7 +217,7 @@ test('target packing precedes installation intent and rejects unsafe npm archive
 test('downloaded executable rejects unsupported source without target node_modules', t => {
   const input = fixture(t, '0.9.2');
   const source = path.resolve('.');
-  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts']) {
+  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.join(source, relative), path.join(input.tempDir, relative), {recursive:true,
       filter:file => !file.split(path.sep).includes('__tests__') && !file.split(path.sep).includes('node_modules')});
   }

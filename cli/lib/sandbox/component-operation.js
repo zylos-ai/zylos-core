@@ -45,19 +45,27 @@ function matchesOperation(file, opId) {
   }
 }
 
+function pendingExpired({ phase, startedAt }) {
+  return phase === 'pending' && Date.now() - Date.parse(startedAt) > pendingLifetimeMs;
+}
+
+export function recordIsActive(record) {
+  return !!record && !finished.has(record.phase) && !pendingExpired(record) && upgradeOwnerIsLive(record);
+}
+
 export function read(root, name) {
   const record = readRecord(root, name);
   if (!record) return null;
   const { bootId, ownerPid, ownerPidStartTime, request, ...operation } = record;
-  const { opId, phase, rollback, startedAt } = operation;
+  const { opId, phase, rollback } = operation;
   let status;
   if (finished.has(phase)) {
     const rollbackFailed = phase === 'failed' && rollback === 'failed';
     if (!rollbackFailed && enabled(root, name) !== (phase !== 'failed')) return null;
     status = phase;
-  } else if (phase === 'pending' && Date.now() - Date.parse(startedAt) > pendingLifetimeMs) {
+  } else if (pendingExpired(record)) {
     status = 'interrupted';
-  } else if (upgradeOwnerIsLive(record)) {
+  } else if (recordIsActive(record)) {
     status = 'running';
   } else {
     const transaction = upgradeTransactionPath(root, name);

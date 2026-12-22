@@ -26,19 +26,13 @@ test('a downloaded Core upgrade checks live component records before installing 
     phase: 'preparing', bootId: readBootId(), ownerPid: process.pid, ownerPidStartTime: readProcStat(process.pid).startTime,
   }));
 
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { runUpgradeEntry } from './cli/lib/upgrade-entry.js';
-    import fs from 'node:fs';
-    const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const result = await runUpgradeEntry(input, {
-      maintenance: { discover: () => ({ candidates: [], diagnostics: [], marker: null }) },
-      inspect: () => ({ zylosDir: input.zylosDir }),
-      resolveNpm: () => process.execPath,
-      validateNpmPrefix() {},
-      begin() { throw new Error('Upgrade transaction must not begin'); },
-    });
-    console.log(JSON.stringify(result));
-  `], { cwd: input.tempDir, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000 });
+  const fixture = 'test/fixtures/upgrade-component-admission.mjs';
+  const driver = path.join(input.tempDir, fixture);
+  fs.mkdirSync(path.dirname(driver), { recursive: true });
+  fs.copyFileSync(path.resolve(fixture), driver);
+  const child = spawnSync(process.execPath, [driver], {
+    cwd: input.tempDir, input: JSON.stringify(input), encoding: 'utf8', timeout: 10_000,
+  });
   assert.equal(child.status, 0, child.stderr);
   const result = JSON.parse(child.stdout);
   assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
