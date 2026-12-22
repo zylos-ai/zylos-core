@@ -37,6 +37,9 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
     '--setenv', 'PATH', '/zylos/runtime/bin:/usr/bin:/bin',
     '--setenv', 'ZYLOS_DIR', '/zylos',
   ];
+  for (const file of ['exec-entry.mjs', 'exec-protocol.mjs']) {
+    args.push('--ro-bind', fileURLToPath(new URL(file, import.meta.url)), '/zylos/' + file);
+  }
   if (staging) {
     const target = componentStagingPath(root, profile.name, staging);
     const candidate = localDirectory(root, path.relative(root, target));
@@ -90,7 +93,7 @@ export function componentMountArgs(root, profile, socketDir, { staging, hook, st
   if (['/zylos', '/proc', '/dev', '/sys', '/home/component'].some(file => overlaps(file, share))) {
     throw new Error('Component share overlaps a sandbox runtime path: ' + share);
   }
-  args.push('--bind', share, share);
+  args.push('--bind', share, share, '--setenv', 'ZYLOS_EXEC_CWD', share);
   for (const [flag, mounts] of [
     ['--ro-bind', profile.mount.extraReadOnly], ['--bind', profile.mount.extraReadWrite],
   ]) {

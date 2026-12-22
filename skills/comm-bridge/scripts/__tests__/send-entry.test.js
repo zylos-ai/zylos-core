@@ -116,3 +116,22 @@ test('a launched sender killed during drain keeps delivery unconfirmed', async t
   assert.deepEqual(db.prepare('SELECT status,delivery_action FROM conversations').get(),
     { status: 'failed', delivery_action: 'send_failed' });
 });
+
+test('a service bridge refusal records the send as never started', async t => {
+  const { api, db, root, dir } = setup(t);
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  const { profile } = previewComponentProfile(root, 'demo', path.join(dir, 'demo'));
+  fs.writeFileSync(path.join(profiles, 'demo.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const spawnSender = (_file, args) => {
+    assert.equal(path.basename(args[0]), 'service-exec.js');
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('close', 69, null));
+    return child;
+  };
+  await assert.rejects(sendExternal(request, 'body', { api, skillsDir: dir, spawnSender }), {
+    code: 'COMPONENT_SPAWN_FAILED', message: /not sent/,
+  });
+  assert.deepEqual(db.prepare('SELECT status,delivery_action FROM conversations').get(),
+    { status: 'failed', delivery_action: 'spawn_failed' });
+});

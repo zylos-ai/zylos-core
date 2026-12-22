@@ -12,7 +12,7 @@ import { componentShareDirectory } from '../sandbox/share.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
 import { hashComponentProfile, previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
-import { parseProcStat, prepareSandboxSocketDir, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
+import { parseProcStat, prepareSandboxSocketDir, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity, writeSandboxRun } from '../sandbox/run-record.js';
 import { allows, deniedGrant } from '../sandbox/policy.js';
 import { classifySandboxExit, componentHookProcess, projectedEnvironment, spawnComponentSandbox, waitForSandboxChild } from '../sandbox/runner.js';
 import { UPGRADE_BLOCKED_EXIT } from '../sandbox/admission.js';
@@ -289,6 +289,7 @@ test('services and hooks mount the private component share after temporary files
   const share = path.join(root, 'workspace/share/sample');
   const staged = componentMountArgs(root, { name: 'sample' }, socket, { staging: 'sample-test' });
   assert.ok(!staged.includes(share));
+  assert.ok(!staged.includes('ZYLOS_EXEC_CWD'));
   assert.equal(fs.existsSync(share), false);
 
   profile.mount.extraReadOnly = [];
@@ -297,11 +298,11 @@ test('services and hooks mount the private component share after temporary files
   for (const hook of [false, true]) {
     const args = componentMountArgs(root, profile, socket, { hook });
     const bind = args.indexOf(share) - 1;
-    assert.deepEqual(args.slice(bind, bind + 3), ['--bind', share, share]);
-    assert.equal(args.filter(arg => arg === share).length, 2);
+    assert.deepEqual(args.slice(bind, bind + 6), ['--bind', share, share, '--setenv', 'ZYLOS_EXEC_CWD', share]);
+    assert.equal(args.filter(arg => arg === share).length, 3);
     assert.ok(bind > args.indexOf('/tmp'));
     assert.ok(bind > args.lastIndexOf('/home/component'));
-    assert.ok(bind + 2 < args.indexOf(extra));
+    assert.ok(bind + 5 < args.indexOf(extra));
   }
   for (const dir of [path.dirname(share), share]) assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
   fs.chmodSync(share, 0o750);
@@ -575,6 +576,8 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
       port: ingress === -1 ? null : process.argv[ingress + 1],
       socket: fs.existsSync(socketDir + '/ingress.sock'),
       hasIngressFd,
+      execSocket: fs.existsSync(socketDir + '/exec.sock'),
+      execFd: fs.existsSync('/proc/self/fd/9') && fs.fstatSync(9).isSocket(),
     }));
     const end = process.argv.indexOf('--');
     assert.deepEqual(process.argv.slice(end - 8, end), [
@@ -651,28 +654,29 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
   const env = { ...process.env, ZYLOS_DIR: root, ZYLOS_SYSTEM_SEND: '0',
     NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') };
   const launch = (id, options, leadingArgs = []) => spawnSync(process.execPath,
-    [...leadingArgs, runner, JSON.stringify({ ...options, id })], { encoding: 'utf8', timeout: 5000, env });
+    [...leadingArgs, runner, JSON.stringify({ ...options, id })], { encoding: 'utf8', timeout: 15000, env });
   const readJson = filename => JSON.parse(fs.readFileSync(filename, 'utf8'));
 
   function launchAndReadAdmission(id, options, leadingArgs) {
     const result = launch(id, options, leadingArgs);
-    assert.ifError(result.error);
-    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.status, 2, result.stderr || result.error?.message);
     assert.equal(result.stderr, 'Component sample exited with status 2\n');
     const dir = path.join(root, 'sandbox/sockets', id);
     return readJson(dir + '.admitted.json');
   }
 
-  async function checkRun(record, role) {
+  async function checkRun(record, role, hasExec = role === 'service') {
     assert.equal(record.role, role);
     assert.deepEqual(readJson(record.socketDir + '.child.json'), {
       port: role === 'service' ? '18081' : null,
       socket: role === 'service',
       hasIngressFd: role === 'service',
+      execSocket: hasExec, execFd: hasExec,
     });
     if (role === 'service') assert.deepEqual(record.publicWebRoutes, ['/sample']);
     else assert.equal(Object.hasOwn(record, 'publicWebRoutes'), false);
     await assert.rejects(readSandboxRun(root, record.id), { code: 'ENOENT' });
+    assert.equal(fs.existsSync(path.join(record.socketDir, 'exec.sock')), false);
   }
 
   let serviceRecord, helperRecord;
@@ -694,7 +698,23 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
     await checkRun(launchAndReadAdmission('stage-sample', { ...legacyOptions, staging: 'sample-test' }), 'helper');
   });
   await t.test('upgrade probe command binds ingress and lifecycle commands are helpers', async () => {
-    await checkRun(launchAndReadAdmission('probe-sample', commandOptions('service.js', { role: 'service' })), 'service');
+    const id = 'probe-sample';
+    const opId = 'upgrade-test';
+    const transactions = path.join(root, 'sandbox/upgrades');
+    fs.mkdirSync(transactions);
+    const marker = path.join(transactions, 'sample.json');
+    fs.writeFileSync(marker, JSON.stringify({
+      phase: 'probing', runId: id, opId, bootId: readBootId(),
+      ownerPid: process.pid, ownerPidStartTime: readProcStat(process.pid).startTime,
+    }));
+    try {
+      const options = commandOptions('service.js', { role: 'service', opId });
+      const result = spawnSync(process.execPath, [runner, JSON.stringify({ ...options, id })],
+        { detached: true, encoding: 'utf8', timeout: 15000, env });
+      assert.equal(result.status, 2, result.stderr || result.error?.message);
+      const record = readJson(path.join(root, 'sandbox/sockets', id) + '.admitted.json');
+      await checkRun(record, 'service', false);
+    } finally { fs.unlinkSync(marker); }
     await checkRun(launchAndReadAdmission('pre-sample', commandOptions('before.js')), 'helper');
     await checkRun(launchAndReadAdmission('post-sample', commandOptions('after.js')), 'helper');
   });

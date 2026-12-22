@@ -6,7 +6,9 @@ import { validateSandboxName } from './profile-storage.js';
 export const socketNames = ['egress.sock', 'dashboard.sock', 'host.sock'];
 export const ingressSocketName = 'ingress.sock';
 export const ingressBindName = '.in.sock';
-export const runSocketNames = [...socketNames, ingressSocketName, ingressBindName];
+export const execSocketName = 'exec.sock';
+export const execBindName = '.ex.sock';
+export const runSocketNames = [...socketNames, ingressSocketName, ingressBindName, execSocketName, execBindName];
 
 export function sandboxSocketDir(root, id) {
   return path.join(root, 'sandbox/sockets', validateSandboxName(id));
