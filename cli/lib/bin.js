@@ -23,6 +23,18 @@ function localFile(dir, file) {
   return null;
 }
 
+export function validBinEntry(name, script) {
+  return validName(name) && typeof script === 'string' && !path.isAbsolute(script);
+}
+
+export function resolveBinTarget(skillDir, script) {
+  return localFile(skillDir, path.join(skillDir, script));
+}
+
+export function makeBinExecutable(target, { normalizeMode = false } = {}) {
+  if (normalizeMode || !(fs.statSync(target).mode & 0o100)) fs.chmodSync(target, 0o755);
+}
+
 export function binWarnings(components) {
   const warnings = [];
   for (const [component, info] of Object.entries(components)) {
@@ -53,11 +65,11 @@ export function linkBins(skillDir, binField) {
   const result = {};
 
   for (const [cmdName, scriptPath] of Object.entries(binField)) {
-    if (!validName(cmdName) || typeof scriptPath !== 'string' || path.isAbsolute(scriptPath)) {
+    if (!validBinEntry(cmdName, scriptPath)) {
       console.log('  Warning: invalid bin entry ' + JSON.stringify(cmdName));
       continue;
     }
-    const target = localFile(skillDir, path.join(skillDir, scriptPath));
+    const target = resolveBinTarget(skillDir, scriptPath);
     const link = path.join(BIN_DIR, cmdName);
 
     if (!target) {
@@ -67,7 +79,7 @@ export function linkBins(skillDir, binField) {
 
     // Make target executable
     try {
-      fs.chmodSync(target, 0o755);
+      makeBinExecutable(target, { normalizeMode: true });
     } catch (err) {
       console.log(`  Warning: could not chmod ${target}: ${err.message}`);
     }

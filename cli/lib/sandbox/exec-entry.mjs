@@ -6,7 +6,12 @@ import { frame, readFrames, sendFrames, writeChunk, writeFrame } from './exec-pr
 
 const disconnectGraceMs = 2000;
 
-function parseRequest(message, share) {
+function statShare(share) {
+  try { return share && fs.lstatSync(share, { bigint: true }); }
+  catch { return undefined; }
+}
+
+function parseRequest(message, share, originalShare) {
   if (message?.type !== frame.request) throw new Error('Expected an execution request');
   const request = JSON.parse(message.data);
   if (!request || Object.keys(request).some(key => key !== 'argv' && key !== 'workdir') ||
@@ -16,7 +21,12 @@ function parseRequest(message, share) {
   }
   const { argv, workdir = 'component' } = request;
   if (workdir === 'component') return { argv, cwd: '/zylos/component' };
-  if (workdir === 'share' && share && fs.lstatSync(share, { throwIfNoEntry: false })?.isDirectory()) {
+  if (workdir === 'share') {
+    const current = statShare(share);
+    if (!originalShare?.isDirectory() || !current?.isDirectory() || current.nlink === 0n ||
+        current.dev !== originalShare.dev || current.ino !== originalShare.ino) {
+      throw new Error('The shared directory was replaced or is unavailable. Restart the component service before retrying');
+    }
     return { argv, cwd: share };
   }
   throw new Error('Execution working directory is unavailable or invalid');
@@ -42,6 +52,7 @@ async function readInput(messages, stdin) {
 }
 
 export async function startExecListener(address, env, share) {
+  const originalShare = statShare(share);
   let stopping = false;
   const connections = new Set();
   const active = new Set();
@@ -70,7 +81,7 @@ export async function startExecListener(address, env, share) {
         await writeFrame(socket, frame.stopping);
         return;
       }
-      const { argv: [command, ...args], cwd } = parseRequest(value, share);
+      const { argv: [command, ...args], cwd } = parseRequest(value, share, originalShare);
       active.add(job);
       child = spawn(command, args, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.on('error', () => {});
