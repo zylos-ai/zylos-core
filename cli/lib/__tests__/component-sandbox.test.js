@@ -625,7 +625,7 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
     const result = launch('invalid-sample', { ...legacyOptions, role: 'admin' });
     assert.ifError(result.error);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /Invalid sandbox run role/);
+    assert.equal(result.stderr, 'Invalid sandbox run role\n');
     assert.deepEqual(fs.readdirSync(path.join(root, 'sandbox/run')), []);
     assert.equal(fs.existsSync(path.join(root, 'sandbox/sockets/invalid-sample')), false);
   });
