@@ -65,11 +65,13 @@ pm2 logs caddy
 ~/zylos/bin/caddy validate --config ~/zylos/http/Caddyfile --adapter caddyfile
 
 # Reload after manual Caddyfile edits
-pm2 reload caddy
+~/zylos/bin/caddy reload --config ~/zylos/http/Caddyfile --adapter caddyfile
 
 # Access logs
 tail -f ~/zylos/http/caddy-access.log
 ```
+
+Use `pm2 reload caddy` to start Caddy only when `pm2 status caddy` shows it is offline.
 
 ## Port Binding
 
