@@ -224,9 +224,9 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | Several commands at once | Service sandbox | No limit, no queue; for resource limits see #2077 |
 
 - **Not done**: paths in arguments are not recognized, nothing is copied in or out, commands are not rewritten.
-- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added for exit codes 69 and 75, which exec uses when it refuses or cannot start a command (a command that itself exits with 69 or 75 gets no hint either), or when the exec process on the host is itself ended by a signal. A command killed by a signal inside the sandbox reports 128 + the signal number and does get the hint. Core does not parse command output or judge why it failed.
+- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added for exit codes 69 and 75, which exec uses when it refuses or cannot start a command (a command that itself exits with 69 or 75 gets no hint either), or when the host-side service bridge child process (`service-exec.js`) that exec starts is itself ended by a signal. A command killed by a signal inside the sandbox reports 128 + the signal number and does get the hint. Core does not parse command output or judge why it failed.
 - **Component commands in Sandbox mode**: if the command name is listed under `bin` in SKILL.md, exec maps it to that file inside the sandbox (`/zylos/component/<path>`) and runs it directly through its first line (shebang); exec makes the file executable first if needed. Other command names are looked up on the sandbox `PATH`.
-- **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043), Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
+- **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043). Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
 
 ## 4 Files and Mounts
 
@@ -328,8 +328,6 @@ These were open questions before implementation, and both have since been checke
 - exec setting the working directory to the shared directory inside the service sandbox; stdin forwarding.
 
 Acceptance testing of the whole feature branch is still to be done before it merges into main.
-
-To be tested in a sandbox-capable test environment before implementation.
 
 ## 5 Handling by Component Type
 
