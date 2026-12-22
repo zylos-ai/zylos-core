@@ -23,7 +23,7 @@ async function listProfiles(entries) {
   if (lists.every(result => result.status === 'rejected')) throw new ProviderError('provider_unreachable');
 
   const seen = new Set();
-  return lists.flatMap((result, index) => {
+  const profiles = lists.flatMap((result, index) => {
     if (result.status === 'rejected') return [];
     const entry = entries[index];
     return result.value.map(({ name, vision, latency }) => {
@@ -35,12 +35,13 @@ async function listProfiles(entries) {
       return { entry, profile };
     });
   });
+  return { profiles, incomplete: lists.some(result => result.status === 'rejected') };
 }
 
 export async function discoverInfer(entries) {
   try {
-    const profiles = (await listProfiles(entries)).map(({ profile }) => profile);
-    return { available: true, profiles };
+    const { profiles } = await listProfiles(entries);
+    return { available: true, profiles: profiles.map(({ profile }) => profile) };
   } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
     return { available: false, reason: error.code };
@@ -109,9 +110,9 @@ export async function handleInferRoutes(req, res, url, { auth, root, limiter = u
     });
     const { fields, hasImages } = validate(body);
     const { providerEntries } = await loadCoreModule('provider-info.js');
-    const profiles = await listProfiles(providerEntries(root).infer);
+    const { profiles, incomplete } = await listProfiles(providerEntries(root).infer);
     const target = profiles.find(({ profile }) => profile.name === fields.profile && profile.available !== false);
-    if (!target) throw new ProviderError('profile_not_found');
+    if (!target) throw new ProviderError(incomplete ? 'provider_unreachable' : 'profile_not_found');
     if (hasImages && !target.profile.vision) invalid('image for this profile');
 
     if (disconnected.signal.aborted || res.destroyed) return true;

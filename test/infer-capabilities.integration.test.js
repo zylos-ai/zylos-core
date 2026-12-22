@@ -1,6 +1,8 @@
 // Run under a dedicated test user with isolated HOME, ZYLOS_DIR, PM2_HOME,
 // short TMPDIR and TZ=Asia/Singapore. Uses ephemeral loopback servers and a
 // fixture-owned provider registry. PM2, tmux and databases are not started.
+// Run for changes to infer-routes.js, capability-provider.js or inference metadata in provider-info.js.
+// Skip for changes unrelated to these inference routing and provider boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -43,10 +45,11 @@ async function fixture(t) {
   let forwarded;
   const installed = {};
   const entries = [];
-  async function register(component, respond, availableProfiles = profiles) {
+  async function register(component, respond, availableProfiles = profiles, infoStatus = 200) {
     const port = await listen(t, async (req, res) => {
       if (req.url === '/v1/info') {
         infoReads++;
+        res.writeHead(infoStatus);
         res.end(JSON.stringify({ protocol: 1, infer: { batch: true, profiles: availableProfiles } }));
         return;
       }
@@ -144,6 +147,20 @@ test('discovery projects permissions and reports unconfigured and conflicting pr
   await expectError(await f.infer({ profile: 'nope' }), 404, 'profile_not_found');
   await expectError(await f.infer({ profile: 'text', messages: images }), 400, 'invalid_request');
   assert.equal(f.calls(), 0);
+});
+
+test('an unresolved profile is retryable when provider metadata is incomplete', async t => {
+  const f = await fixture(t);
+  await f.register('primary', undefined, [profiles[1]]);
+  await f.register('secondary', undefined, [profiles[0]], 500);
+  const response = await f.infer({ profile: 'vision' });
+  assert.equal(response.status, 502);
+  const { error } = await response.json();
+  assert.equal(error.code, 'provider_unreachable');
+  assert.equal(error.recoverable, true);
+  assert.equal(f.infoReads(), 2);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
 test('vision requests use the first provider and return measured latency and parsed output', async t => {

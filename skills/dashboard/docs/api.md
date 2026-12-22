@@ -1603,7 +1603,9 @@ POST requests require the same origin.
 
 Profiles are ordered by provider registration. A repeated name is routed to
 the first provider listing it. Later entries include `"available":false`
-and `"reason":"name_conflict"`. With no provider installed, `infer` is
+and `"reason":"name_conflict"`. If the first provider is temporarily
+unreachable, the next reachable provider listing the same name handles the
+request. With no provider installed, `infer` is
 `{"available":false,"reason":"provider_not_configured"}`. If no registered
 provider's metadata can be read, the reason is `provider_unreachable`.
 
@@ -1615,7 +1617,9 @@ of typed blocks. A text block has `type: "text"` and a string `text`. An image
 block has `type: "image_base64"`, `media_type: "image/jpeg"` or
 `"image/png"`, and a base64 `data` string. Use images with vision profiles.
 The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
-60000 ms.
+60000 ms. This timeout covers the inference call itself. Provider metadata
+lookup precedes it and has a separate 5-second timeout. Successful metadata
+reads are cached for 60 seconds.
 
 ```json
 {"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
@@ -1630,9 +1634,12 @@ A successful response has HTTP 200 and this shape.
 Core measures `latency_ms` and adds `json` by parsing `text` when the request
 asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
 and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
-when handled by Dashboard. Permission failures return 403 `insufficient_scope`.
-A missing profile returns 404 `profile_not_found`, invalid JSON output returns
-502 `output_not_json`, and an expired inference returns 504 `provider_timeout`.
+when handled by Dashboard. Permission failures use the existing access-check
+error format. A missing profile returns 404 `profile_not_found` when all
+registered providers report their metadata successfully. If any metadata read
+fails and no matching profile is found, Core returns the retryable 502
+`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+and an expired inference returns 504 `provider_timeout`.
 Other provider errors follow the speech error mapping. A 429 `rate_limited`
 response includes `Retry-After`.
 
