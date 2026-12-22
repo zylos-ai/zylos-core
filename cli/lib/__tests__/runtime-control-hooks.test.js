@@ -95,7 +95,7 @@ test('init hook sync generates both runtime assets idempotently without restart'
   for (const group of settings.hooks.SessionStart) assert.ok(group.hooks.some(hook => /hook-activity\.js$/.test(hook.command)));
   const codexPath = path.join(root, '.codex', 'hooks.json');
   const before = [fs.readFileSync(settingsPath, 'utf8'), fs.readFileSync(codexPath, 'utf8')];
-  assert.match(before[1], /session-start-orchestrator\.js --shard c4-conversations/);
+  assert.match(before[1], /session-start-orchestrator\.js(?: --slot [A-Za-z0-9_-]+)? --shard c4-conversations"/);
   const repeated = await syncRuntimeHooks(options);
   assert.equal(repeated.changed, false);
   assert.deepEqual(repeated.claude, { added: 0, updated: 0, removed: 0 });
@@ -148,7 +148,7 @@ test('upgrade refreshes stale Codex hooks with unchanged TOML and dry-run preser
   assert.deepEqual(tomlPaths.map(file => fs.readFileSync(file, 'utf8')), beforeToml);
   const refreshed = fs.readFileSync(hooksPath, 'utf8');
   assert.doesNotMatch(refreshed, /--shard state/);
-  assert.match(refreshed, /--shard c4-conversations/);
+  assert.match(refreshed, /session-start-orchestrator\.js(?: --slot [A-Za-z0-9_-]+)? --shard c4-conversations"/);
   assert.match(refreshed, /\/user\/custom-hook.js/);
   assert.match(run(), /all up to date/);
   assert.equal(fs.readFileSync(hooksPath, 'utf8'), refreshed);

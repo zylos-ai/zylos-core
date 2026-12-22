@@ -201,6 +201,25 @@ test('an upgrade can accept or decline a newly requested public wildcard', async
   }
 });
 
+test('with proxy resolution on, a newly requested listed domain is marked and can be declined', async t => {
+  const before = 'sandbox:\n  domains: [example.org]\n';
+  const after = 'sandbox:\n  domains: [example.org, api.example.net, "*"]\n';
+  for (const decline of [[], ['domain:api.example.net']]) {
+    const { jobs, status, effects, saveProfile } = fixture(t, { before, after });
+    saveProfile({ network: { allowDomains: ['example.org'], proxyResolve: true } });
+    jobs.request(name, { automatic: true });
+    const { opId, approval } = await status('awaiting_approval');
+    assert.deepEqual(approval.items, [
+      { id: 'domain:api.example.net', kind: 'domain', value: 'api.example.net', proxyResolve: true },
+      { id: 'domain:*', kind: 'domain', value: '*' },
+    ]);
+    jobs.approve(name, opId, { decline: [...decline, 'domain:*'] });
+    await status('upgraded');
+    assert.deepEqual(effects.targetProfile.network,
+      { allowDomains: decline.length ? ['example.org'] : ['example.org', 'api.example.net'], proxyResolve: true });
+  }
+});
+
 const approvalPreview = {
   name, current: '1.0.0', latest: '1.0.1', opId: 'upgrade-operation',
   binding: { artifactSha256: 'a'.repeat(64) },
@@ -208,7 +227,7 @@ const approvalPreview = {
     reasons: ['permissions_added', 'declarations_changed', 'script_hooks'],
     items: [
       { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN' },
-      { id: 'domain:example.org', kind: 'domain', value: 'example.org' },
+      { id: 'domain:example.org', kind: 'domain', value: 'example.org', proxyResolve: true },
       { id: 'domain:*', kind: 'domain', value: '*' },
       { id: 'route:/channel', kind: 'route', value: '/channel' },
       { id: 'dashboard:messages.read@channel', kind: 'dashboard', value: { action: 'messages.read', scope: { channel: name } } },
@@ -238,6 +257,9 @@ test('a queued upgrade approval sends the agent a summary and skips the owner fa
   }
   assert.match(prompt, /messages\.read \(channel channel\)/);
   assert.match(prompt, /all public domains .*\[domain:\*\]/);
+  const line = id => prompt.split('\n').find(text => text.endsWith(`[${id}]`));
+  assert.match(line('domain:example.org'), /upstream proxy resolves and connects to this domain.*local or private/);
+  assert.doesNotMatch(line('domain:*'), /upstream proxy/);
   assert.match(prompt, /--decline <id> once for every permission/);
   assert.match(prompt, /Never infer consent/);
   assert.match(prompt, /Declaration changes and hooks.*cannot be declined individually/);
@@ -647,3 +669,18 @@ for (const [description, before, after, reasons] of [
     assert.equal(effects.installs, 0);
   });
 }
+
+test('sandbox upgrade rejects a new provider declaration before installation or profile mutation', async t => {
+  const f = fixture(t, { after: 'provides:\n  protocol: 1\n  target: localhost:3110\n  capabilities: [stt]\n' });
+  const profile = path.join(f.root, 'sandbox/profiles/components/channel.json');
+  const registry = path.join(f.root, '.zylos/providers.json');
+  const before = fs.readFileSync(profile, 'utf8');
+  f.jobs.request(name, { automatic: true });
+  const result = await f.status('failed');
+  assert.equal(result.failure, 'PROVIDER_HOST_REQUIRED');
+  assert.match(result.message, /Install without --sandbox/);
+  assert.equal(f.effects.installs, 0);
+  assert.equal(f.effects.commits, 0);
+  assert.equal(fs.readFileSync(profile, 'utf8'), before);
+  assert.equal(fs.existsSync(registry), false);
+});

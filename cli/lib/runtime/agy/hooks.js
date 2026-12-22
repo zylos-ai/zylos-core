@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AGY_SESSION_START_BUDGET_MS } from '../../../../skills/activity-monitor/scripts/agy-session-start-budget.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { writePrivateFile } from '../../private-file.js';
 import { runDirFromEnv } from '../../session-group-paths.js';
@@ -250,18 +251,47 @@ const mainSession = Object.freeze({
   },
 });
 
+// AGY's 48 KiB limit also counts the native system-message wrapper.
+const MAX_SYSTEM_MESSAGE_BYTES = 47 * 1024;
+const CLEAR_REMINDER = '\nMessages in RECENT CONVERSATIONS that you have already replied to are finished: do not reply to them again.\n';
+
+function splitSystemMessage(text) {
+  const bytes = Buffer.from(text);
+  const messages = [];
+  let start = 0;
+  while (bytes.length - start > MAX_SYSTEM_MESSAGE_BYTES) {
+    let end = start + MAX_SYSTEM_MESSAGE_BYTES;
+    const newline = bytes.subarray(start, end).lastIndexOf(0x0a);
+    if (newline !== -1) {
+      end = start + newline + 1;
+    } else {
+      // Back up to the first byte of any UTF-8 character crossing the boundary.
+      while ((bytes[end] & 0xc0) === 0x80) end--;
+    }
+    messages.push(bytes.toString('utf8', start, end));
+    start = end;
+  }
+  messages.push(bytes.toString('utf8', start));
+  return messages;
+}
+
 function output({ event, result }) {
   if (event === 'PreToolUse') return '{"decision":"allow"}';
   if (result?.kind !== 'rules' && result?.kind !== 'session') return '{}';
-  let text = result.text;
+  const sections = result.kind === 'session' ? result.sections : [result.text];
+  const messages = sections.flatMap(splitSystemMessage);
   if (result.kind === 'session' && result.source === 'clear') {
-    text += '\nMessages in RECENT CONVERSATIONS that you have already replied to are finished: do not reply to them again.\n';
+    const last = messages.at(-1) + CLEAR_REMINDER;
+    if (Buffer.byteLength(last) <= MAX_SYSTEM_MESSAGE_BYTES) messages[messages.length - 1] = last;
+    else messages.push(CLEAR_REMINDER);
   }
-  return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] });
+  return JSON.stringify({ injectSteps: messages.map(text => ({ systemMessage: { systemMessage: text } })) });
 }
 
+// The SessionStart budget comes from the same dependency-free module as the process deadline in agy-hooks.js.
 export const hooks = Object.freeze({
   sessionIdEnv: UNSUPPORTED,
+  sessionStartBudgetMs: AGY_SESSION_START_BUDGET_MS,
   sync: async options => syncAgyConfig(options),
   syncPolicy: 'opted-in',
   optedIn: ({ home }) => hasAgyZylosHooks(home),

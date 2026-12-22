@@ -12,6 +12,12 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
     now: () => clock, uuid: () => 'request-fixture', onInterrupt: record => interrupts.push(record),
     sleep: async ms => { sleeps.push(ms); clock += ms; },
     handleCoreAction: async (...args) => { origin.push(args); return { ok: true, messageKey: 'existing_core_reply' }; },
+    loadCancellationStore: async () => ({
+      observeCurrentInterruptTarget: async sessionGroup => ({
+        runId: 'current-run', sessionId: 'current-session', targetBinding: { sessionGroup }, busy: false,
+      }),
+      queueBoundInterrupt: () => ({ id: 1 }),
+    }),
     loadCoreModule: async name => {
       if (name === 'config.js') return { readSessionMode: () => ({ mode }), ZYLOS_DIR: coreRoot };
       if (name === 'session-nudge.js') return sessionNudge;
@@ -29,19 +35,25 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
 }
 const target = { runId: 'snapshot-run', sessionId: 'snapshot-session' };
 
-test('ordinary group adapter takes scope only from the path and preserves the confirmed private run', async () => {
+test('ordinary Origin interrupt delegates null and array bodies to the existing Core handler', async () => {
   const f = fixture();
-  const body = Object.freeze({ sessionGroup: 'telegram:foreign', runId: 'private-selected-run', sessionId: 'private-selected-session' });
-  await f.action('telegram:selected', 'interrupt', body);
-  const args = f.calls[0].argv;
-  assert.equal(args[args.indexOf('--group') + 1], 'telegram:selected');
-  assert.equal(args[args.indexOf('--target-run') + 1], 'private-selected-run');
-  assert.equal(args[args.indexOf('--expected-session') + 1], 'private-selected-session');
-  assert.equal(args.includes('telegram:foreign'), false);
-  assert.equal(f.origin.length, 0, 'ordinary controls never reach the Origin adapter');
+  for (const body of [null, []]) {
+    assert.equal((await f.action('origin', 'interrupt', body)).messageKey, 'existing_core_reply');
+    assert.deepEqual(f.origin.at(-1), ['interrupt', body, f.config]);
+    await assert.rejects(f.action('telegram:selected', 'interrupt', body), { code: 'INVALID_ARGUMENT', statusCode: 400 });
+  }
+});
+
+test('ordinary group interrupt binds the current run from the URL group', async () => {
+  const f = fixture();
+  const result = await f.action('telegram:selected', 'interrupt', {
+    sessionGroup: 'telegram:foreign', runId: 'private-selected-run', sessionId: 'private-selected-session',
+  });
+  assert.equal(result.controlId, 1);
+  assert.equal(f.origin.length, 0);
+  assert.equal(f.calls.length, 0);
   assert.deepEqual(f.interrupts.map(record => [record.sessionGroup, record.runId, record.sessionId]),
-    [['telegram:selected', 'private-selected-run', 'private-selected-session']]);
-  assert.equal(body.sessionGroup, 'telegram:foreign');
+    [['telegram:selected', 'current-run', 'current-session']]);
 });
 
 for (const reply of [

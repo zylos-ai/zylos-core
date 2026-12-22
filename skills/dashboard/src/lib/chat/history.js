@@ -185,7 +185,7 @@ function internalContent(row) {
 
 export function deliveryState(row) {
   if (row.direction === 'out') return row.status === 'delivered' ? 'stored' : 'pending_reconciliation';
-  if (['pending', 'running', 'delivered', 'switch_absorbed'].includes(row.status)) return row.status;
+  if (['pending', 'running', 'delivered', 'switch_absorbed', 'cancelled'].includes(row.status)) return row.status;
   if (row.status === 'failed') return ['auth_rejected', 'suppressed'].includes(row.delivery_action) ? row.delivery_action : 'failed';
   return 'pending_reconciliation';
 }
@@ -298,12 +298,6 @@ export class ChatHistory {
         let newest = null;
         const readMessage = row => (row.origin ? originLatest : row.channel === 'internal' ? internalLatest : latest)
           .get(row.session_group);
-        const unreadRange = row => {
-          const range = this._range(tab, row.id, multiMine);
-          return row.origin && multiMine
-            ? { ...range, where: `${range.where} AND ${originAddress}`, source: endpointIndex }
-            : this._messageRange(tab, row.id, range);
-        };
         const preview = (row, message) => conversationPreview(message?.channel === 'internal'
           ? internalContent(message) : previewContent(message), {
           external: tab === 'external' || (row.origin || multiMine) && message?.channel !== 'dashboard', locale,
@@ -312,7 +306,7 @@ export class ChatHistory {
 
         const append = (row, head) => {
           if (summary) {
-            summary.unread_conversations += Number(this.hasUnread(row.id, unreadRange(row)));
+            summary.unread_conversations += Number(this.hasUnread(row.id, this._range(tab, row.id, multiMine)));
             const at = isoTimestamp(head?.timestamp);
             if (at && (!newest || at > newest.at || at === newest.at && head.id > newest.id)) {
               newest = { row, id: head.id, at };
@@ -364,9 +358,10 @@ export class ChatHistory {
         const items = [...pinned, ...rows.slice(0, slots)].map(row => {
           if (row.draft) return { ...row, unreadCount: 0 };
           const message = readMessage(row);
-          const item = { ...row, previewDirection: message?.direction ?? null, preview: preview(row, message) };
+          const item = { ...row, previewDirection: message?.direction ?? null,
+            previewChannel: message?.channel ?? null, preview: preview(row, message) };
           if (tab === 'mine') {
-            item.unreadCount = this._unread(unreadRange(row), this.readPosition(row.id), UNREAD_COUNT_LIMIT);
+            item.unreadCount = this._unread(this._range(tab, row.id, multiMine), this.readPosition(row.id), UNREAD_COUNT_LIMIT);
             item.unread = item.unreadCount > 0;
           }
           return item;
@@ -482,16 +477,15 @@ export class ChatHistory {
   }
 
   _unread(range, readUpTo, limit) {
-    return this._query(`SELECT c.id FROM ${range.source ?? groupIndex}
+    return this._query(`SELECT c.id FROM ${range.origin ? endpointIndex : groupIndex}
       WHERE ${range.where} AND ${visibleIn(range, true)} AND c.id>@readUpTo
-        AND NOT (c.direction='in' AND c.channel='dashboard')
-        AND c.channel<>'internal'
+        AND c.direction='out' AND ${dashboardListAddress(range.origin)}
       ORDER BY c.id DESC LIMIT @limit`, {
       ...range.parameters, readUpTo, limit,
     }).length;
   }
 
-  hasUnread(id, range = this._messageRange('mine', id)) {
+  hasUnread(id, range = this._conversation('mine', id)) {
     return this._unread(range, this.readPosition(id), 1) > 0;
   }
 

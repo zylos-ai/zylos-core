@@ -59,7 +59,7 @@ export async function resolvePublicAddresses(domain, { v4 = resolve4, v6 = resol
   const answers = isIP(domain) ? [domain] : (await Promise.all([lookup(v4), lookup(v6)])).flat();
   if (!answers.length || answers.some(address => !isPublicAddress(address, interfaces))) {
     throw Object.assign(new Error('Destination does not resolve exclusively to public addresses'), {
-      code: answers.length ? 'NON_PUBLIC_ADDRESS' : 'DNS_RESOLUTION_FAILED',
+      code: answers.length ? 'NON_PUBLIC_ADDRESS' : 'ENODATA',
     });
   }
   return [...new Set(answers)];
@@ -83,7 +83,20 @@ export function dialPinnedAddress(address, port, { proxy, signal, connect = crea
       socket.once('connect', () => resolve(socket));
     });
   }
-  const authority = isIP(address) === 6 ? '[' + address + ']:' + port : address + ':' + port;
+  return proxyConnect(isIP(address) === 6 ? '[' + address + ']:' + port : address + ':' + port, proxy, signal);
+}
+
+/**
+ * Open a tunnel to a host name through the upstream proxy, which resolves the name. Only for a component whose owner
+ * turned on network.proxyResolve: the gateway does not see the address the proxy connects to.
+ */
+export function dialThroughProxy(domain, port, { proxy, signal } = {}) {
+  if (!proxy) return Promise.reject(new Error('Expected an upstream proxy'));
+  if (isIP(domain)) return Promise.reject(new Error('Expected a host name'));
+  return proxyConnect(domain + ':' + port, proxy, signal);
+}
+
+function proxyConnect(authority, proxy, signal) {
   const transport = proxy.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     const headers = { Host: authority };
@@ -106,7 +119,7 @@ export function dialPinnedAddress(address, port, { proxy, signal, connect = crea
       socket.on('error', reject);
       if (response.statusCode !== 200) {
         socket.destroy();
-        reject(new Error('Upstream proxy rejected IP CONNECT'));
+        reject(new Error('Upstream proxy rejected CONNECT'));
         return;
       }
       socket.pause();
@@ -142,6 +155,9 @@ export async function forwardPinnedHttp(req, res, target, upstream, signal, read
         headers: { ...forwardHeaders(req.headers), host: target.host, connection: 'close' },
       }, resolve);
       request.once('error', reject);
+      // A proxy tunnel arrives paused (see proxyConnect) and the HTTP client never resumes a paused socket. By the
+      // 'socket' event its data listener is attached, so nothing is lost.
+      request.once('socket', socket => socket.resume());
       req.once('error', error => request.destroy(error));
       req.pipe(request);
     });

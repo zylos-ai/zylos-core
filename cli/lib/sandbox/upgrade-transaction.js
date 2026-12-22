@@ -12,6 +12,7 @@ import {
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
+import { ecosystemStartEnvironment } from '../pm2.js';
 import { recordedSource } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { componentSandboxCommand } from './component-command.js';
@@ -102,11 +103,11 @@ function readTransaction(root, name, file) {
   return { txn, paths };
 }
 
-const pm2 = (root, ...args) => exec(toolPath('pm2'), args, {
-  timeout: 30_000, env: { ...process.env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
+const pm2 = (root, args, env = process.env) => exec(toolPath('pm2'), args, {
+  timeout: 30_000, env: { ...env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 
-export async function findService(root, service, name, runPm2 = pm2) {
+export async function findService(root, service, name, runPm2 = (root, ...args) => pm2(root, args)) {
   const { stdout } = await runPm2(root, 'jlist');
   const matches = JSON.parse(stdout).filter(row => row.name === service);
   if (!matches.length) return;
@@ -124,7 +125,7 @@ export async function findService(root, service, name, runPm2 = pm2) {
 }
 
 async function stopService(root, service, name) {
-  if (service && await findService(root, service, name)) await pm2(root, 'stop', service);
+  if (service && await findService(root, service, name)) await pm2(root, ['stop', service]);
 }
 
 async function waitForManagedService(root, service, name) {
@@ -163,10 +164,11 @@ async function waitForManagedService(root, service, name) {
 
 async function startService(root, service, name) {
   // Replace the process so PM2 cannot reuse a stale service entry or arguments.
-  if (await findService(root, service, name)) await pm2(root, 'delete', service);
-  await pm2(root, 'start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env');
+  if (await findService(root, service, name)) await pm2(root, ['delete', service]);
+  await pm2(root, ['start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
+    ecosystemStartEnvironment(process.env));
   await waitForManagedService(root, service, name);
-  await pm2(root, 'save');
+  await pm2(root, ['save']);
 }
 
 function spawnUpgradeRun(root, txn, id, script) {

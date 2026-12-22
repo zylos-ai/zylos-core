@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
+import { interruptSession, loadQueueCancellationStore, validateInterruptBody } from './workbench/stop-all.js';
 
 const { SUPPORTED_RUNTIMES, runtimeDisplayName, runtimeInstallPolicy } = await loadCoreModule('runtime/descriptors.js');
 const SWITCH_TIMEOUT_MS = 65_000;
@@ -36,7 +37,7 @@ async function control(content, target, zylosDir) {
   return { ...reply, controlId: reply.data?.id ?? null, submission: reply.ok ? 'submitted' : reply.unknown ? 'unknown' : 'rejected', rejectionCode: reply.error?.code ?? null, targetChanged: isTargetError(reply.error?.code), currentRunId: reply.error?.runId ?? null };
 }
 
-export async function handleCoreAction(action, body, config, { run = command, runtimeFor } = {}) {
+export async function handleCoreAction(action, body, config, { run = command, runtimeFor, loadCancellationStore = loadQueueCancellationStore, readMode } = {}) {
   if (action === 'upgrade-cc') {
     if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) {
       return { ok: false, error: { code: 'RUNTIME_UNSUPPORTED', message: 'Choose a supported runtime for the CLI upgrade.' },
@@ -52,21 +53,28 @@ export async function handleCoreAction(action, body, config, { run = command, ru
     }
     return result;
   }
-  const { readSessionMode } = await loadCoreModule('config.js');
+  const readSessionMode = readMode ?? (await loadCoreModule('config.js')).readSessionMode;
   const { mode, keyPresent } = readSessionMode();
   const sessionGroup = keyPresent ? 'origin' : null;
   if (body?.sessionGroup !== undefined && body.sessionGroup !== (mode === 'multi' ? 'origin' : null)) return { ok: false, error: 'TARGET_SCOPE_MISMATCH', messageKey: 'result.target_scope_mismatch', message: 'Refresh the Origin target before submitting.' };
   const target = Object.freeze({ sessionGroup, runId: body?.runId, sessionId: body?.sessionId || null });
-  if (['interrupt', 'chop-chop'].includes(action)) {
-    if (typeof target.runId !== 'string' || !target.runId) return { ok: false, error: 'TARGET_REQUIRED', messageKey: 'result.target_required', message: 'Refresh and confirm the current Origin run.' };
-    let result;
-    if (action === 'chop-chop') {
-      const { nudgeSession } = await loadCoreModule('session-nudge.js');
-      result = await nudgeSession({ enqueue: content => control(content, target, config.zylosDir) });
-    } else {
-      const first = { ...await control('[KEYSTROKE]Escape', target, config.zylosDir), control: 'escape' };
-      result = { ...first, steps: [first] };
+  if (action === 'interrupt') {
+    const input = body ?? {};
+    try {
+      validateInterruptBody(input);
+      const store = await loadCancellationStore(config.zylosDir);
+      return await interruptSession(store, 'origin', input, { targetGroup: sessionGroup });
+    } catch (error) {
+      if (error.statusCode === 400 || error.code === 'INVALID_ARGUMENT') {
+        return { ok: false, status: 400, error: { code: error.code, message: error.message } };
+      }
+      throw error;
     }
+  }
+  if (action === 'chop-chop') {
+    if (typeof target.runId !== 'string' || !target.runId) return { ok: false, error: 'TARGET_REQUIRED', messageKey: 'result.target_required', message: 'Refresh and confirm the current Origin run.' };
+    const { nudgeSession } = await loadCoreModule('session-nudge.js');
+    const result = await nudgeSession({ enqueue: content => control(content, target, config.zylosDir) });
     if (result.steps.length === 1) return { ...result, messageKey: result.ok ? 'result.interrupt_submitted' : result.unknown ? 'result.control_unknown' : 'result.control_rejected', messageParams: { code: result.rejectionCode || 'unknown' } };
     return { ...result, messageKey: result.ok ? 'result.controls_submitted' : result.targetChanged ? 'result.control_target_changed' : result.unknown ? 'result.control_unknown' : 'result.control_rejected', messageParams: { code: result.rejectionCode || 'unknown', runId: result.currentRunId || 'unknown' }, refreshState: result.targetChanged };
   }

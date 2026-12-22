@@ -1,3 +1,4 @@
+import { assertHostProvider, readProvides, registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 /**
@@ -462,6 +463,17 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
 
   if (!jsonOutput) console.log(`  ${success('Download complete.')}`);
 
+  try {
+    const declaration = readProvides(skillDir);
+    if (declaration && componentSandboxSelected(ZYLOS_DIR, resolved.name)) {
+      assertHostProvider({ provides: declaration });
+    }
+  } catch (err) {
+    cleanup(skillDir);
+    fileFlagError(err.code || 'INVALID_PROVIDES', err.message);
+    return;
+  }
+
   // 8. Commit the authoritative install baseline (manifest + originals)
   try {
     const manifest = generateManifest(skillDir);
@@ -492,6 +504,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     if (resolved.deliveredVia?.verified && resolved.deliveredVia.sha256 !== staged.artifactSha256) {
       throw new Error('The staged archive does not match the verified checksum');
     }
+    assertHostProvider(staged.skill.frontmatter);
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
     preview.profile.enabled = true;
     const targetProfileHash = hashUpgradeProfile(preview.profile);
@@ -676,7 +689,12 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
   components[resolved.name] = componentEntry;
-  saveComponents(components);
+  try {
+    registerProvider(resolved.name, readProvides(skillDir), () => saveComponents(components));
+  } catch (err) {
+    cleanup(skillDir);
+    throw err;
+  }
 
   // Step 4: Create bin symlinks
   const binResult = staged ? null : linkBins(skillDir, fm.bin);

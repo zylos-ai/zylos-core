@@ -7,6 +7,7 @@ const { openTmuxConnection } = await loadCoreModule('runtime/tmux-connection.js'
 const { groupRunDir } = await loadCoreModule('session-group-paths.js');
 const { buildKickPrompt } = await loadCoreModule('runtime/kick-prompt.js');
 const { resolveSessionTarget, revalidateSessionTarget } = await loadCoreModule('runtime/session-target.js');
+import { STOP_NOTICE_PRIORITY } from '../c4-store-control.js';
 import { PeriodicEnter } from '../periodic-enter.js';
 import { sanitizeMessage } from '../c4-utils.js';
 import { queueNotice } from './format.js';
@@ -21,6 +22,8 @@ const { findRuntime } = await loadCoreModule('runtime/index.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 
 const failure = adapterError;
+const STOP_NOTICE_PREFIX = '[System note] ';
+const STOP_NOTICE_DELAY_MS = 1000;
 const offline = state => state === 'offline' || state === 'stopped';
 export function getDeliveryDelay(bytes) {
   return Math.min(DELIVERY_DELAY_BASE + Math.floor(bytes / 1024) * DELIVERY_DELAY_PER_KB, DELIVERY_DELAY_MAX);
@@ -28,9 +31,9 @@ export function getDeliveryDelay(bytes) {
 export function getHeartbeatPhase(content) { return String(content || '').match(/\[phase=([a-z_-]+)\]/i)?.[1]?.toLowerCase() ?? 'unknown'; }
 export function isRecoveryHeartbeatPhase(phase) { return phase === 'recovery' || phase === 'post_restart'; }
 export function isBypassState(item) { return item.type === 'control' && item.bypass_state === 1; }
-export function isKeystrokeControl(item) { return item.type === 'control' && (item.content || '').startsWith('[KEYSTROKE]'); }
+export function isKeystrokeControl(item) { return item.type === 'control' && item.priority !== STOP_NOTICE_PRIORITY && (item.content || '').startsWith('[KEYSTROKE]'); }
 export function parseKeystrokeKey(content) { return (content || '').slice('[KEYSTROKE]'.length).trim(); }
-export function isExitLifecycleControl(item, runtime) { return item.type === 'control' && SUPPORTED_RUNTIMES.includes(runtime) && item.content === '/exit'; }
+export function isExitLifecycleControl(item, runtime) { return item.type === 'control' && item.priority !== STOP_NOTICE_PRIORITY && SUPPORTED_RUNTIMES.includes(runtime) && item.content === '/exit'; }
 export function shouldAutoAckHeartbeat({ item, agentState, procState, confirmedActive }) {
   return Boolean(item?.content?.includes('Heartbeat check') && !isRecoveryHeartbeatPhase(getHeartbeatPhase(item.content)) &&
     agentState?.healthy === true && !offline(agentState.state) && procState?.alive === true && confirmedActive);
@@ -166,6 +169,11 @@ export function createDelivery(deps, configuration = {}) {
     const single = deps.getSessionMode() === 'single';
     const group = single ? 'origin' : row.session_group;
     const binding=type==='control' && row.target_binding ? (typeof row.target_binding==='string'?JSON.parse(row.target_binding):row.target_binding) : null;
+    // New notices are ordinary inbound rows with this reserved priority.
+    const stopNotice = row.priority === STOP_NOTICE_PRIORITY;
+    const standaloneStopNotice = type === 'control' && stopNotice;
+    // Notices queued by beta.1 still carry require_idle.
+    const requiresIdle = row.require_idle === 1 && !standaloneStopNotice;
     const continuation=type==='control' && row.content==='Continue' && row.require_idle===1 && binding?.expectedRunId && binding?.expectedSessionId;
     const fields = { session_group: group, [type === 'control' ? 'control_id' : 'conversation_id']: row.id };
     const emit = (event, details = {}) => diagnostic(event, { ...fields, ...details });
@@ -261,29 +269,32 @@ export function createDelivery(deps, configuration = {}) {
       }
       return lastVerdict === 'disputed_empty';
     }
-    const idleWait = new AbortController();
-    async function waitForIdle(ms) {
+    const pacingWait = new AbortController();
+    async function waitForPacing(ms) {
       if (stopped || draining) return;
-      try { await sleep(ms, idleWait.signal); }
-      catch (error) { if (error.name !== 'AbortError' || !idleWait.signal.aborted) throw error; }
+      try { await sleep(ms, pacingWait.signal); }
+      catch (error) { if (error.name !== 'AbortError' || !pacingWait.signal.aborted) throw error; }
     }
     async function idleSettlement() {
       // Router stop already blocks the next message. Only this queue pacing
       // wait may be cancelled; paste, Enter and verification still drain.
       if (stopped || draining) return;
-      await waitForIdle(options.idleHoldMs);
+      await waitForPacing(options.idleHoldMs);
       const deadline = now() + options.idleWaitMs;
       for (;;) {
         if (stopped || draining) return;
         const current = await readState();
         if (current.state === 'idle' || offline(current.state) || now() >= deadline || stopped) return;
-        await waitForIdle(options.idlePollMs);
+        await waitForPacing(options.idlePollMs);
       }
     }
-    const controller = { cancel: () => { draining = true; idleWait.abort(); clearTimeout(timer); } };
+    const controller = { cancel: () => { draining = true; pacingWait.abort(); clearTimeout(timer); } };
     active.add(controller);
     try {
-      if (stopped) gateCode = 'delivery_stopped';
+      // The lane delivers Escape first. Give the runtime time to process the key
+      // before resolving the bound target and checking the input for the notice.
+      if (stopNotice) await waitForPacing(STOP_NOTICE_DELAY_MS);
+      if (stopped || draining) gateCode = 'delivery_stopped';
       else {
         connection = await open(options.tmux ?? {});
         target = await resolve({ sessionGroup: group, connection });
@@ -305,7 +316,7 @@ export function createDelivery(deps, configuration = {}) {
         const health = deps.readRuntimeHealth(target.runtime);
         const publicHealth = health.missing ? 'ok' : health.unreadable ? 'unavailable' : (health.publicHealth ?? health.health);
         const sessionHealthy = (state.health ?? 'ok') === 'ok';
-        const idleRequired = row.require_idle === 1 &&
+        const idleRequired = requiresIdle &&
           (state.state !== 'idle' || !(Number.isFinite(state.idle_seconds) && state.idle_seconds >= REQUIRE_IDLE_MIN_SECONDS));
         const deliveryBlocked = (!bypass && (offline(state.state) || !sessionHealthy || publicHealth !== 'ok')) || idleRequired;
         let verdict = !runtime.input.requireEmptyBeforePaste || isKeystrokeControl(item) ? 'empty' : await inputState();
@@ -331,7 +342,9 @@ export function createDelivery(deps, configuration = {}) {
             : gateCode === 'runtime_unavailable' ? `runtime_${publicHealth}` : gateCode;
         } else {
           finishWait(row, type, 'resumed', { ...fields });
-          const content = row.content || '';
+          const rawContent = row.content || '';
+          const content = standaloneStopNotice && !rawContent.startsWith('[')
+            ? STOP_NOTICE_PREFIX + rawContent : rawContent;
           if (bypass && shouldAutoAckHeartbeat({ item, agentState: { state: state.state, healthy: !offline(state.state) }, procState: state.proc,
             confirmedActive: state.active_tools > 0 && Number.isFinite(state.last_api_activity) && now() / 1000 - state.last_api_activity < 60 })) {
             result = 'ack';
@@ -342,12 +355,9 @@ export function createDelivery(deps, configuration = {}) {
           } else {
             if (type === 'control' && content.startsWith('/')) periodic.reset('slash_control');
             const notice = type === 'conversation' ? queueNotice(row, now()) : '';
-            const message = type === 'conversation'
-              ? deps.formatConversation(row, { pasteCharThreshold: runtime.input.pasteCharThreshold, notice })
-              : content.startsWith('/') || continuation ? content : `Meanwhile, ${content}`;
-            const sanitized = sanitizeMessage(message);
+            let sanitized;
             const clearSource = runtime.switch.clearFiresSessionStart === false
-              && type === 'control' && content === runtime.switch.command;
+              && type === 'control' && !standaloneStopNotice && content === runtime.switch.command;
             if (clearSource) {
               await revalidate(bound());
               const directory = groupRunDir(group ?? 'origin');
@@ -356,10 +366,20 @@ export function createDelivery(deps, configuration = {}) {
             }
             await io(async () => {
               if(continuation && deps.db.getControlById(row.id)?.status!=='running')throw failure('CONTROL_NOT_ACTIVE');
+              const message = type === 'conversation'
+                ? deps.formatConversation(row, { pasteCharThreshold: runtime.input.pasteCharThreshold,
+                  notice })
+                : content.startsWith('/') || continuation || standaloneStopNotice ? content : `Meanwhile, ${content}`;
+              sanitized = sanitizeMessage(message);
               pasteStarted = true;
               return deps.session.sendText({ ...bound(), runtime: target.runtime, text: sanitized, bracketedPaste: BRACKETED_PASTE_ENABLED });
             });
             pastedAt = now();
+            // Record successful text input even while Enter verification is still pending.
+            if (!stopNotice) {
+              try { deps.db.recordInputAfterEscape?.(group); }
+              catch (cause) { emit('escape_input_record_failed', { reason: cause.code ?? cause.message }); }
+            }
             try { Promise.resolve(deps.notifyDelivered({
               ...(type === 'conversation' ? { conversationId: row.id, channel: row.channel } : { controlId: row.id }),
               sessionGroup: group, runId: target.runId, runtime: target.runtime, pastedAt })).catch(() => {}); } catch {}
@@ -390,10 +410,10 @@ export function createDelivery(deps, configuration = {}) {
               if (!await verify()) throw failure('ENTER_UNVERIFIED');
             }
             schedulePeriodic();
-            result = type === 'conversation' ? 'delivered' : content.includes('---- ack via:') ? 'submitted' : 'ack';
+            result = type === 'conversation' ? 'delivered' : !standaloneStopNotice && content.includes('---- ack via:') ? 'submitted' : 'ack';
             typed = type === 'control' && !content.startsWith('/');
-            if (row.require_idle === 1) await idleSettlement();
-            else if (notice) await waitForIdle(options.idleHoldMs);
+            if (requiresIdle) await idleSettlement();
+            else if (notice) await waitForPacing(options.idleHoldMs);
           }
         }
         }

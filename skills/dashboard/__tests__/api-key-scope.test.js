@@ -47,7 +47,7 @@ test('stored preset names in mixed scopes confer no preset privileges', async t 
   key.scope = 'admin,conversations.write,groups.read';
   assert.deepEqual(await send('GET', '/api/instance'), { status: 403, required: 'instance.read' });
   assert.deepEqual(await send('GET', '/api/groups/counts'), { status: 'pass' });
-  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'admin' });
+  assert.deepEqual(await send('POST', '/api/conversations/example/send'), { status: 403, required: 'conversations.send' });
 });
 
 test('a custom key reaches only the routes its permissions name', async t => {
@@ -67,9 +67,13 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'schedules.read': ['GET', '/api/schedules/task-1/history'],
     'schedules.write': ['DELETE', '/api/schedules/task-1'],
     'conversations.read': ['GET', '/api/stream?chat=1'],
+    'conversations.send': ['POST', '/api/conversations/example/send'],
+    'conversations.mark_read': ['PUT', '/api/conversations/example/read'],
     'terminal.read': ['GET', '/api/observer/history/sessions'],
     'terminal.control': ['POST', '/api/observer/leases'],
     'fleet.read': ['GET', '/api/fleet'],
+    'stt.use': ['POST', '/api/capabilities/v1/stt/transcribe'],
+    'tts.use': ['POST', '/api/capabilities/v1/tts/synthesize'],
   };
   assert.deepEqual(Object.keys(routes).sort(), [...API_KEY_PERMISSIONS].sort());
   const { key, send } = gateWithKey(t, 'groups.read');
@@ -83,16 +87,22 @@ test('a custom key reaches only the routes its permissions name', async t => {
   // Even every permission at once opens nothing outside the table: key management, the remote switch, Fleet
   // registration, session hosts, deletion, the Fleet proxy and routes the table does not name.
   key.scope = API_KEY_PERMISSIONS.join(',');
-  for (const [method, route] of [['POST', '/api/conversations/example/send'],
-    ['PUT', '/api/conversations/example/read'], ['PATCH', '/api/conversations/example']]) {
-    assert.deepEqual(await send(method, route), { status: 403, required: 'admin' });
-  }
   for (const [method, path] of [['GET', '/api/keys'], ['PATCH', '/api/keys/reader'], ['PUT', '/api/settings/chat'],
     ['POST', '/api/fleet/agents'], ['GET', '/api/session-hosts'], ['GET', '/api/groups/g1/deletion-preview'],
     ['DELETE', '/api/groups/g1'], ['GET', '/api/conversations/drafts/d1/deletion'], ['GET', '/fleet/Remote/api/groups'],
     ['POST', '/api/instance/actions/unknown-future-action'], ['GET', '/api/schedules/task-1/runs'],
     ['POST', '/api/schedules/task-1/actions/run-now']]) {
     assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `${method} ${path}`);
+  }
+});
+
+test('speech discovery requires either speech permission and grants no other capability', async t => {
+  const { key, send } = gateWithKey(t, 'read');
+  assert.equal((await send('GET', '/api/capabilities/v1')).status, 403);
+  for (const scope of ['stt.use', 'tts.use']) {
+    key.scope = scope;
+    assert.equal((await send('GET', '/api/capabilities/v1')).status, 'pass');
+    assert.equal((await send('POST', '/api/capabilities/v1/' + (scope === 'stt.use' ? 'tts/synthesize' : 'stt/transcribe'))).status, 403);
   }
 });
 

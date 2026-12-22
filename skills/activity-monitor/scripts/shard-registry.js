@@ -1,3 +1,4 @@
+import { STARTUP_FIXED_BOUNDARIES } from './startup-clock.js';
 /**
  * Session-start shard registry: chain membership, order, emitters and output budgets.
  * Authoritative component contract, timing limits and lifecycle instructions:
@@ -36,19 +37,19 @@ export const CORE_SHARDS = Object.freeze([
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('identity', payload),
   },
   {
-    // Deployment/user-provided standing directives — reads
-    // ~/zylos/custom-hooks/session-start/*.md at every session start. Sits right
-    // after identity so custom directives frame everything downstream.
-    name: CORE_SHARD_NAMES.custom,
-    order: 2,
-    emit: async () =>
-      (await import('./emit-custom-inject.js')).emitCustomInject(),
-  },
-  {
     name: CORE_SHARD_NAMES.references,
-    order: 3,
+    order: 2,
     emit: async payload =>
       (await import('../../zylos-memory/scripts/session-start-inject.js')).emitMemoryPart('references', payload),
+  },
+  {
+    // Deployment/user-provided standing directives — reads
+    // ~/zylos/custom-hooks/session-start/*.md at every session start. Runs in the
+    // middle group after references.
+    name: CORE_SHARD_NAMES.custom,
+    order: 3,
+    emit: async () =>
+      (await import('./emit-custom-inject.js')).emitCustomInject(),
   },
   {
     // Passes the shard budget so the emitter packs whole messages
@@ -222,42 +223,55 @@ export function componentShardHook(declaration, root) {
   return declaration.hook ?? legacyComponentHook(declaration, root);
 }
 
-async function emitComponentShard(declaration, payload, root) {
+async function emitComponentShard(declaration, payload, root, options) {
   const hook = componentShardHook(declaration, root);
   if (!hook || !fs.existsSync(hook.directory)) return '';
   try {
     const { emitComponentHook } = await import('./component-session-start.js');
-    return await emitComponentHook(root, hook, payload);
+    return await emitComponentHook(root, hook, payload, options);
   } catch (error) {
+    if (error.code === 'HOOK_TIMEOUT') throw error;
     console.error(`[session-start] ${hook.component}: ${error.code ?? 'HOOK_EXEC_FAILED'} ${error.message}`);
     return '';
   }
 }
 
 /**
- * Build the injection chain: core shards followed by registered component
- * shards, each annotated with its 0-based chainIndex. The chain length N is
+ * Build the injection chain with fixed first and last pairs and registered
+ * component shards in the middle. The chain length N is
  * decided at runtime from this result — headers ([k/N]) and the start-prompt
  * chain-tail wait both derive from it, never from a hardcoded count.
  */
 export function buildChain({ zylosDir = defaultZylosDir() } = {}) {
   const { declarations, warnings } = loadComponentShardDeclarations({ zylosDir });
-  const chain = [
-    ...CORE_SHARDS.map(shard => ({ ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core' })),
+  const [identity, references, custom, conversations, onboarding] = CORE_SHARDS.map(shard => ({
+    ...shard, budget: { ...DEFAULT_SHARD_BUDGET }, source: 'core',
+  }));
+  const middle = [
+    custom,
     ...declarations.map(declaration => ({
       name: declaration.name,
       order: declaration.order,
       budget: declaration.budget,
       source: 'component',
-      emit: payload => emitComponentShard(declaration, payload, zylosDir),
+      emit: (payload, options) => emitComponentShard(declaration, payload, zylosDir, options),
     })),
     {
       name: CORE_SHARD_NAMES.hooks,
       budget: { ...DEFAULT_SHARD_BUDGET },
       source: 'component',
-      emit: async payload =>
-        (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload),
+      emit: async (payload, options) =>
+        (await import('./component-session-start.js')).emitRegisteredComponentHooks(zylosDir, payload, options),
     },
+  ];
+  const leading = [identity.name, references.name];
+  const beforeConversations = [...leading, ...middle.map(shard => shard.name)];
+  const chain = [
+    { ...identity, predecessors: [], fixedBoundaries: 0, fixed: true },
+    { ...references, predecessors: [identity.name], fixedBoundaries: 1, fixed: true },
+    ...middle.map(shard => ({ ...shard, predecessors: leading, fixedBoundaries: 2, fixed: false })),
+    { ...conversations, predecessors: beforeConversations, fixedBoundaries: STARTUP_FIXED_BOUNDARIES - 1, fixed: true },
+    { ...onboarding, predecessors: [...beforeConversations, conversations.name], fixedBoundaries: STARTUP_FIXED_BOUNDARIES, fixed: true },
   ].map((shard, index) => ({ ...shard, chainIndex: index }));
   return { chain, warnings };
 }
@@ -276,41 +290,4 @@ export function resolveShard(name, { zylosDir = defaultZylosDir() } = {}) {
   return { kind: 'content', shard, chain, warnings };
 }
 
-/**
- * Token estimate for budget enforcement, calibrated against Codex's
- * per-hook cap: ~4 chars/token for ASCII (11,000 chars measured as 2,750
- * tokens) and ~1.34 chars/token for common CJK (8,000 chars measured as
- * 5,970 tokens); 1.3 is used so the estimate errs high, never low —
- * an underestimate here means Codex elides the shard mid-body.
- */
-export function estimateTokens(text) {
-  let ascii = 0;
-  let other = 0;
-  for (const ch of String(text)) {
-    if (ch.codePointAt(0) <= 0x7f) ascii += 1;
-    else other += 1;
-  }
-  return Math.ceil(ascii / 4 + other / 1.3);
-}
-
-export function withinBudget(text, budget = DEFAULT_SHARD_BUDGET) {
-  return text.length <= budget.maxChars && estimateTokens(text) <= budget.maxTokens;
-}
-
-/**
- * Trim `text` from the tail until it satisfies both budget limits.
- */
-export function fitToBudget(text, budget = DEFAULT_SHARD_BUDGET) {
-  const original = String(text);
-  if (withinBudget(original, budget)) {
-    return { text: original, truncated: false, originalChars: original.length };
-  }
-  let keep = Math.min(original.length, Math.max(0, budget.maxChars));
-  let slice = original.slice(0, keep);
-  while (keep > 0 && estimateTokens(slice) > budget.maxTokens) {
-    const ratio = budget.maxTokens / estimateTokens(slice);
-    keep = Math.min(keep - 1, Math.floor(keep * ratio));
-    slice = original.slice(0, Math.max(0, keep));
-  }
-  return { text: slice, truncated: true, originalChars: original.length };
-}
+export { estimateTokens, withinBudget, fitToBudget } from './shard-budget.js';

@@ -63,6 +63,7 @@ export class SupervisorLifecycle {
     ackTimeoutMs = 300000, evictionAckTimeoutMs = EVICTION_CHECK_ACK_TIMEOUT_MS,
     upgradeAckTimeoutMs = UPGRADE_CHECK_ACK_TIMEOUT_MS } = {}) {
     this.d = deps;
+    this.deletionInterrupts = deps.deletionInterrupts ?? new Map();
     this.now = now;
     this.idleConfirmMs = idleConfirmMs;
     this.rotationCooldownMs = rotationCooldownMs;
@@ -210,6 +211,9 @@ export class SupervisorLifecycle {
       // The deleting caller owns the fence until storage cleanup and audit finish.
       // Failure must remain retryable without reopening the group.
       await this.d.db.recordRunEnd(fence.sessionGroup, { runId: fence.runId, reason: 'delete', clearFence: false });
+      for (const [operationId, marker] of this.deletionInterrupts) {
+        if (marker.sessionGroup === fence.sessionGroup && marker.runId === fence.runId) this.deletionInterrupts.delete(operationId);
+      }
       return;
     }
     try {
@@ -269,6 +273,13 @@ export class SupervisorLifecycle {
     this.stopped(fresh, context);
   }
 
+  async pruneDeletionInterrupts() {
+    for (const [operationId, marker] of this.deletionInterrupts) {
+      const active = await this.d.db.getActiveDeletion(marker.sessionGroup);
+      if (active?.operationId !== operationId) this.deletionInterrupts.delete(operationId);
+    }
+  }
+
   async advanceReclaim(fence, context) {
     // Older versions persisted these fences after a handoff, without hard-restart consent.
     if (fence.reason === 'model_config') {
@@ -282,6 +293,12 @@ export class SupervisorLifecycle {
     const preparedTtl = fence.reason === 'ttl' && this.ttlPreparation.get(group)?.runId === fence.runId;
     const currentFence = context.fences.find(item => item.sessionGroup === group);
     if (!currentFence || currentFence.runId !== fence.runId || currentFence.reason !== fence.reason) return 'changed';
+    let interrupt = false;
+    if (fence.reason === 'delete' && this.deletionInterrupts.size) {
+      const active = await this.reclaimRead(fence, () => this.d.db.getActiveDeletion(group));
+      const marker = this.deletionInterrupts.get(active?.operationId);
+      interrupt = marker?.sessionGroup === group && marker.runId === fence.runId;
+    }
     let scene = await this.reclaimRead(fence, () => this.scene(group, context));
     if (fence.reason === 'delete' && scene.present && scene.runId && scene.runId !== fence.runId) return 'changed';
     const switchingGroup = context.transition?.phase === 'gating' && group !== 'origin';
@@ -300,9 +317,8 @@ export class SupervisorLifecycle {
       if (typeof scene.processRunning !== 'boolean') return 'unknown_process';
       if (scene.processRunning !== false) {
         if (preparedTtl && this.activeSubagents(scene, context)) return 'waiting_idle';
-        const childBlocked = this.subagentReclaimBlocked(scene, fence.reason, context);
-        if (childBlocked ||
-            !this.idle(scene)) {
+        const childBlocked = !interrupt && this.subagentReclaimBlocked(scene, fence.reason, context);
+        if (!interrupt && (childBlocked || !this.idle(scene))) {
           if (fence.reason === 'delete') return 'waiting_idle';
           await this.clear(fence, context);
           if (fence.reason === 'ttl') this.ttlReset.set(group, { runId: fence.runId, at: this.now() });
@@ -324,7 +340,7 @@ export class SupervisorLifecycle {
       scene = await this.reclaimRead(fence, () => this.observe(group, context));
       if (scene.present && scene.runId === fence.runId) {
         if (typeof scene.processRunning !== 'boolean') return 'unknown_process';
-        if (scene.processRunning && this.subagentReclaimBlocked(scene, fence.reason, context)) {
+        if (!interrupt && scene.processRunning && this.subagentReclaimBlocked(scene, fence.reason, context)) {
           if (fence.reason === 'delete') return 'waiting_idle';
           if (preparedTtl && this.activeSubagents(scene, context)) return 'waiting_idle';
           await this.clear(fence, context);
@@ -490,6 +506,7 @@ export class SupervisorLifecycle {
   // and a full pool makes room through ordinary capacity eviction, so a start is accepted only when a
   // slot is free, already held by the group, or can be freed by evicting another group.
   async requestStart(request, context) {
+    if (request.model !== undefined || request.effort !== undefined) await this.d.db.loadModelValidation?.();
     const reject = reason => ({ ok: false, result: 'rejected', reason });
     const group = request.sessionGroup;
     if (modeOf(context) !== 'multi' || legacy(context)) return reject('not_multi');
@@ -516,9 +533,10 @@ export class SupervisorLifecycle {
           return reject('start_config_conflict');
         }
       }
-      const exemption = request.evictExempt === true
-        ? { evictExempt: (await this.d.db.markSlotEvictExempt(group, { runId: scene.runId })).marked }
-        : {};
+      const exemption = {
+        ...(request.evictExempt === true ? { evictExempt: (await this.d.db.markSlotEvictExempt(group, { runId: scene.runId })).marked } : {}),
+        ...(request.ttlExempt === true ? { ttlExempt: (await this.d.db.markSlotTtlExempt(group, { runId: scene.runId })).marked } : {}),
+      };
       return { ok: true, result: 'already_running', runId: scene.runId, ...exemption };
     }
     if (context.configuration.capacityUnavailable === true) return reject('capacity_unavailable');
@@ -530,7 +548,7 @@ export class SupervisorLifecycle {
       await this.event('group_start_requested', { session_group: group, request_id: request.requestId, result: 'no_capacity' });
       return { ok: true, result: 'no_capacity' };
     }
-    try { await this.d.db.markGroupStart(group, { requestId: request.requestId, config, evictExempt: request.evictExempt }); }
+    try { await this.d.db.markGroupStart(group, { requestId: request.requestId, config, evictExempt: request.evictExempt, ttlExempt: request.ttlExempt }); }
     catch (cause) {
       if (START_CONFIG_REJECTIONS.has(cause.code)) return reject(cause.code);
       throw cause;
@@ -626,6 +644,9 @@ export class SupervisorLifecycle {
       return;
     }
     if (now - last < ttl) return;
+    // A group started with --ttl-exempt keeps its slot through idle TTL for as long as the mark is on its
+    // occupancy row. Only this automatic reclaim is skipped: eviction, memory pressure and release still apply.
+    if (await this.ttlExempt(scene)) { this.ttlPreparation.delete(group); return; }
     if (preparation) {
       if (!await this.preparationControlsSettled(preparation)) return;
       if (this.activeSubagents(scene, context) || !this.idle(scene)) return;
@@ -637,6 +658,12 @@ export class SupervisorLifecycle {
     if (oldUnique(scene, context)) { await this.beginReclaim(scene, 'ttl', context); return; }
     const control = await this.enqueueReclaimCheck(scene, context);
     if (control) this.ttlPreparation.set(group, { controlIds: [control.id], runId: scene.runId, at: control.at });
+  }
+
+  async ttlExempt(scene) {
+    if (scene.sessionGroup === 'origin') return false;
+    return (await this.d.db.listSlotOccupancy()).some(row => row.sessionGroup === scene.sessionGroup
+      && row.runId === scene.runId && row.state === 'running' && row.ttlExempt === true);
   }
 
   async checkEviction(scenes, context) {

@@ -26,6 +26,9 @@ import { parseC4Content } from './chat-blocks.js';
 import { composeContent, contentBytes, displayRow, previewLine, readableText, shortStamp, storedContent, MAX_CONTENT_BYTES } from './chat-compose-text.js';
 import { createQuoteGesture } from './chat-quote-gesture.js';
 import { createAnnotationUi, quoteAuthor } from './chat-annotations.js';
+import { CAPABILITIES_PATH, speakableText, speechErrorKey, usableCapabilities } from './speech-client.js';
+import { createDictation } from './speech-dictation.js';
+import { createReadAloud } from './speech-playback.js';
 const laterThan = (left, right) => {
   const a = String(left),
     b = String(right);
@@ -531,6 +534,48 @@ export function mountConversationPage({
   composeNotice.setAttribute('role', 'status');
   composeNotice.hidden = true;
   let locateNotice = null;
+  // Speech: dictation into the input and read-aloud of agent replies, offered only when Core reports a provider.
+  // While dictating, the input holds committed + interim text in transparent ink (so it keeps its height) and a mirror
+  // laid over it draws the committed text normally and the interim text lighter; the draft stores only committed text.
+  let speech = { stt: null, tts: null }, speechLoad = 0, speechError = null, dictationKey = null;
+  let readAloudState = { key: null, state: 'idle' }, readError = null, mirrorValue = null;
+  const speechNotice = node('p', '', 'chat-notice conversation-speech-notice');
+  speechNotice.setAttribute('role', 'status');
+  speechNotice.hidden = true;
+  const mic = node('button', undefined, 'wb-icon-btn conversation-mic');
+  mic.type = 'button';
+  mic.dataset.action = 'dictate';
+  mic.hidden = true;
+  const mirror = node('div', undefined, 'conversation-dictation-mirror');
+  mirror.setAttribute('aria-hidden', 'true');
+  mirror.hidden = true;
+  const mirrorCommitted = node('span'), mirrorInterim = node('span', undefined, 'conversation-dictation-interim');
+  mirror.append(mirrorCommitted, mirrorInterim);
+  const dictation = createDictation({ view, fetch: fetcher, endpoint,
+    onText: (value, { done }) => dictated(value, done),
+    onState: () => { if (!destroyed && currentSnapshot) { renderSpeech(currentSnapshot); updateComposeInput(currentSnapshot); } },
+    onError: code => showSpeechError(code) });
+  const readAloud = createReadAloud({ view, fetch: fetcher, endpoint,
+    onState: (key, value) => {
+      readAloudState = value === 'idle' ? { key: null, state: 'idle' } : { key, state: value };
+      const record = messages.get(key);
+      if (record?.readButton) renderReadButton(record);
+    },
+    // Shown beside the message's own button: read-aloud also works where the composer (and its notice) is absent.
+    onError: (code, key) => showReadError(key, code) });
+  mic.addEventListener('click', () => {
+    if (destroyed) return;
+    if (dictation.state !== 'idle') {
+      dictation.stop();
+      return;
+    }
+    const s = currentSnapshot;
+    if (!speech.stt || !s?.canWrite || s.sending || s.pending) return;
+    speechError = null;
+    dictationKey = selectedKey;
+    void dictation.start(input.value);
+  });
+  input.addEventListener('scroll', () => { if (!mirror.hidden) mirror.scrollTop = input.scrollTop; });
   const annotations = createAnnotationUi({ document, t, root: page, composer, composeBox,
     narrow: () => (view?.innerWidth ?? 1280) <= 760, snapshot: () => state.snapshot(),
     author: id => { const row = state.snapshot().messages.find(item => String(item.id) === String(id)); return row ? { direction: row.direction, timestamp: String(row.timestamp ?? row.created_at ?? row.createdAt ?? '') } : null; },
@@ -538,8 +583,8 @@ export function mountConversationPage({
     onUpdate: (key, comment) => state.updateAnnotation(key, comment),
     onRemove: key => state.removeAnnotation(key),
     onLocate: id => locate(id) });
-  composeBox.append(attach, annotations.count, input, send, fileInput);
-  composer.append(receipt, trayLabel, tray, uploadNotice, composeNotice, quoteBar, mobileRetryHint, composeBox, hint);
+  composeBox.append(attach, annotations.count, input, mirror, mic, send, fileInput);
+  composer.append(receipt, trayLabel, tray, uploadNotice, composeNotice, speechNotice, quoteBar, mobileRetryHint, composeBox, hint);
   input.addEventListener('input', () => {
     state.setInput(input.value);
     const s = state.snapshot();
@@ -983,6 +1028,7 @@ export function mountConversationPage({
     input.style.height = `${Math.min(180, height)}px`;
     input.style.overflowY = input.value && input.scrollHeight > input.clientHeight ? 'auto' : 'hidden';
     input.scrollTop = atBottom ? input.scrollHeight : oldTop;
+    placeMirror();
   }
   async function requestSend() {
     const selected = selectedKey;
@@ -1070,7 +1116,7 @@ export function mountConversationPage({
   function updateUnread(s = currentSnapshot) {
     const count = s?.tab === 'mine' ? s.unreadCount || 0 : 0;
     const displayCount = count >= 100 ? '99+' : String(count);
-    const loadedUnread = count ? s.messages.filter(row => row.id > s.readUpTo && countsUnread(row)).length : 0;
+    const loadedUnread = count ? s.messages.filter(row => row.id > s.readUpTo && countsUnread(row, s.conversation)).length : 0;
     latest.hidden = !s?.historyLoaded || (atBottom() || latestStartShown(s)) && (!s.positionAtUnread || count <= loadedUnread);
     latest.label.hidden = !count;
     text(latest.label, displayCount);
@@ -1355,7 +1401,17 @@ export function mountConversationPage({
     const copyBubbleFeedback = node('span', undefined, 'conversation-copy-feedback conversation-copy-bubble-feedback');
     copyFeedback.setAttribute('role', 'status');
     copyBubbleFeedback.setAttribute('role', 'status');
-    meta.append(quoteButton, copyAction, copyFeedback);
+    // Read-aloud is for agent replies only; the page root shows it while a synthesis provider is available.
+    let readButton = null, readFeedback = null;
+    if (row.direction === 'out') {
+      readButton = node('button', undefined, 'conversation-read-button');
+      readButton.type = 'button';
+      readButton.dataset.action = 'readAloud';
+      readFeedback = node('span', '', 'conversation-read-feedback');
+      readFeedback.setAttribute('role', 'status');
+    }
+    // Before the quote control: the copy button overhangs the space after its zero-width slot.
+    meta.append(...(readButton ? [readButton, readFeedback] : []), quoteButton, copyAction, copyFeedback);
     const questions = [];
     const content = renderConversationContent({
       document,
@@ -1363,6 +1419,7 @@ export function mountConversationPage({
       t,
       showTechnicalDetails: technicalDetails() === true,
       chartTimeZone: () => instanceTimeZone,
+      chartScope: { ...draftScope(), conversationId: s.selectedId, messageId: row.id },
       attachmentContext: { conversationId: s.selectedId, endpoint, fetch: fetcher, external: externalRow(row, s), onLayout: preserveAttachmentLayout },
       // The owner's annotation messages of this conversation show their quotes, which open the originals.
       onLocate: isOwnChatMessage(row) && !externalRow(row, s) && !foreignRow(row, s) ? id => void locate(id) : null,
@@ -1436,14 +1493,126 @@ export function mountConversationPage({
       copyButton,
       copyFeedback,
       copyBubbleFeedback,
+      readButton,
+      readFeedback,
       time: timeNode,
       date,
       fold,
       live
     };
     copyButton.addEventListener('click', () => { void copyMessage(record); });
+    // Synchronous from the click: browsers let audio start only in response to a user gesture.
+    readButton?.addEventListener('click', () => {
+      if (destroyed || !speech.tts) return;
+      showReadError(null);
+      readAloud.toggle(String(record.row.id), speakableText(readableText(record.row, { t })));
+    });
     patchMessage(record, row, s);
     return record;
+  }
+  function renderReadButton(record) {
+    const button = record.readButton;
+    if (!button) return;
+    const value = readAloudState.key === String(record.row.id) ? readAloudState.state : 'idle';
+    const title = t(value === 'idle' ? 'chat.speech.read' : value === 'loading' ? 'chat.speech.readLoading' : 'chat.speech.readStop');
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    button.dataset.state = value;
+    const failed = readError?.key === String(record.row.id) ? readError.code : null;
+    text(record.readFeedback, failed ? t(speechErrorKey(failed)) : '');
+    const symbol = value === 'idle' ? 'volume' : value === 'loading' ? 'loader' : 'stop';
+    if (button.dataset.icon !== symbol) {
+      button.dataset.icon = symbol;
+      button.replaceChildren(icon(document, symbol));
+    }
+  }
+  /** Draws the microphone button, the dictating state of the input and the speech notice. */
+  function renderSpeech(s) {
+    const current = dictation.state, idle = current === 'idle';
+    mic.hidden = idle && !(speech.stt && s?.canWrite);
+    mic.disabled = idle ? !!(s?.sending || s?.pending) : current === 'finishing';
+    const title = t(idle ? 'chat.speech.start' : current === 'finishing' ? 'chat.speech.finishing' : 'chat.speech.stop');
+    mic.title = title;
+    mic.setAttribute('aria-label', title);
+    mic.dataset.state = current;
+    const symbol = idle ? 'mic' : current === 'listening' ? 'stop' : 'loader';
+    if (mic.dataset.icon !== symbol) {
+      mic.dataset.icon = symbol;
+      mic.replaceChildren(icon(document, symbol));
+    }
+    composeBox.classList.toggle('conversation-dictating', !idle);
+    input.readOnly = !idle || !!s?.pending;
+    // From the first moment of dictation the mirror shows the input's text (the existing draft), so nothing blanks
+    // out while the microphone and the connection start or a batch provider has not answered yet.
+    if (idle) showMirror(null);
+    else if (!mirrorValue) showMirror({ committed: input.value, interim: '' });
+    page.classList.toggle('conversation-speech-tts', !!speech.tts);
+    speechNotice.hidden = !speechError;
+    text(speechNotice, speechError ? t(speechErrorKey(speechError)) : '');
+  }
+  function showSpeechError(code) {
+    if (destroyed) return;
+    speechError = code;
+    if (currentSnapshot) renderSpeech(currentSnapshot);
+  }
+  /** One read-aloud error at a time, on the message it belongs to; `showReadError(null)` clears it. */
+  function showReadError(key, code) {
+    if (destroyed) return;
+    const previous = readError?.key;
+    readError = key ? { key: String(key), code } : null;
+    for (const id of new Set([previous, readError?.key])) {
+      const record = id ? messages.get(id) : null;
+      if (record?.readButton) renderReadButton(record);
+    }
+  }
+  /** Reads which speech capabilities the viewed instance offers; any failure leaves speech hidden. */
+  async function loadSpeech() {
+    const load = ++speechLoad;
+    let next = { stt: null, tts: null };
+    try { next = usableCapabilities(await request(CAPABILITIES_PATH)); } catch { /* speech stays hidden */ }
+    if (destroyed || load !== speechLoad) return;
+    speech = next;
+    if (!speech.tts) readAloud.stop();
+    redraw();
+  }
+  /** Dictated text arrives: the input shows committed + interim text, the draft keeps only the committed text. */
+  function dictated(value, done) {
+    if (destroyed) return;
+    const before = state.snapshot();
+    if (`${before.tab}:${before.selectedId ?? ''}` !== dictationKey) {
+      dictation.cancel();
+      return;
+    }
+    input.value = done ? value.committed : value.text;
+    state.setInput(value.committed);
+    const s = state.snapshot();
+    currentSnapshot = s;
+    const height = stream.clientHeight;
+    const pinned = stream.scrollHeight - stream.scrollTop - height <= 2;
+    updateComposeInput(s);
+    if (pinned && stream.clientHeight !== height && !holdScroll(true)) stream.scrollTop = stream.scrollHeight;
+    annotations.updatePreview(s);
+    showMirror(done ? null : value);
+  }
+  function showMirror(value) {
+    mirrorValue = value;
+    mirror.hidden = !value;
+    if (!value) return;
+    text(mirrorCommitted, value.committed);
+    text(mirrorInterim, value.interim);
+    placeMirror();
+  }
+  /** Lays the mirror exactly over the input, with the same box, type and scroll position (again after every fit). */
+  function placeMirror() {
+    if (mirror.hidden || !view) return;
+    const style = view.getComputedStyle(input);
+    for (const name of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'textAlign',
+      'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
+      'borderLeftWidth', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius', 'borderBottomLeftRadius',
+      'boxSizing', 'overflowWrap', 'wordBreak', 'overflowY']) mirror.style[name] = style[name];
+    Object.assign(mirror.style, { left: `${input.offsetLeft}px`, top: `${input.offsetTop}px`,
+      width: `${input.offsetWidth}px`, height: `${input.offsetHeight}px` });
+    mirror.scrollTop = input.scrollTop;
   }
   function renderCopyFeedback(record) {
     const { copyButton, copyResult, copyFromMenu } = record;
@@ -1523,7 +1692,7 @@ export function mountConversationPage({
   function showNewMessages() {
     const s = state.snapshot();
     const first = s.tab === 'mine' && s.unreadCount > 0
-      ? s.messages.find(row => row.id > s.readUpTo && countsUnread(row)) : null;
+      ? s.messages.find(row => row.id > s.readUpTo && countsUnread(row, s.conversation)) : null;
     const article = first && shownNode(first.id);
     if (!article?.isConnected) return void state.jumpToLatest();
     stream.scrollTop += article.getBoundingClientRect().top - stream.getBoundingClientRect().top - 12;
@@ -1634,6 +1803,7 @@ export function mountConversationPage({
     }
     record.row = row;
     renderCopyFeedback(record);
+    renderReadButton(record);
     const avatarSymbol = messageAvatar(row, s);
     if (record.avatarSymbol !== avatarSymbol) {
       record.avatar.replaceChildren(icon(document, avatarSymbol));
@@ -1648,7 +1818,7 @@ export function mountConversationPage({
     text(record.statusText, status);
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';
-    const statusSymbol = ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
+    const statusSymbol = delivery === 'cancelled' ? 'x' : ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
     if (record.statusIcon.dataset.icon !== statusSymbol) {
       record.statusIcon.replaceChildren(icon(document, statusSymbol));
       record.statusIcon.dataset.icon = statusSymbol;
@@ -2080,7 +2250,7 @@ export function mountConversationPage({
     text(composeNotice, composeMessages.join(' '));
     fitInput();
     // A quote alone is not a message: the text, an annotation or an attachment makes it sendable.
-    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge
+    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge || dictation.state !== 'idle'
       || !uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
   }
   function redraw() {
@@ -2125,6 +2295,8 @@ export function mountConversationPage({
       leaveTextSelection();
       annotations.hide();
       uploadTray.clear();
+      dictation.cancel();
+      readAloud.stop();
       input.value = '';
       renameInput.value = '';
       list.replaceChildren();
@@ -2152,6 +2324,9 @@ export function mountConversationPage({
       closeConversationMenu(false);
       closeRowMenu(false);
       selectedKey = key;
+      readAloud.stop();
+      speechError = null;
+      readError = null;
       cancelReadTimer();
       attemptedRead = 0;
       timelineRevision = null;
@@ -2274,7 +2449,8 @@ export function mountConversationPage({
       row.remove.setAttribute('title', t(deletionLabel));
       text(row.short, t(deletionLabel === 'chat.delete.retry' ? 'chat.delete.retry' : 'chat.delete.short'));
       row.notice.hidden = !shownState;
-      text(row.notice, shownState ? t(deletionState.errorKey ?? 'chat.delete.' + shownState) : '');
+      text(row.notice, shownState ? t(deletionState.errorKey ?? (shownState === 'deleting' && deletionState.interrupt === true
+        ? 'chat.delete.interrupting' : 'chat.delete.' + shownState)) : '');
       const itemChannel = channelOf(item);
       row.channel.hidden = s.tab === 'mine' || !itemChannel;
       text(row.channel, channelLabel(itemChannel));
@@ -2305,7 +2481,9 @@ export function mountConversationPage({
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
-        previewPrefix = t(s.tab === 'external' ? 'chat.external.previewReceived' : 'chat.page.previewYou');
+        // Older Fleet peers may omit the preview channel.
+        const own = s.tab === 'mine' && (item.previewChannel === 'dashboard' || item.previewChannel === undefined);
+        previewPrefix = t(own ? 'chat.page.previewYou' : 'chat.external.previewReceived');
       } else if (item.preview && item.previewDirection === 'out' && s.tab === 'external') {
         previewPrefix = t('chat.external.previewSent');
       }
@@ -2424,9 +2602,12 @@ export function mountConversationPage({
     composer.classList.toggle('conversation-composer-disabled', s.mode === 'single' && !origin);
     updateInputPlaceholder(s.mode);
     input.disabled = !s.canWrite || !!s.sending;
-    // While a send's outcome is open the draft is read-only: a retry sends exactly what was sent.
-    input.readOnly = !!s.pending;
-    if (input.value !== s.input) {
+    // Dictation belongs to the conversation it started in and needs a writable composer.
+    if (dictation.state !== 'idle' && (dictationKey !== key || !showComposer || !s.canWrite || s.sending)) dictation.cancel();
+    // While a send's outcome is open the draft is read-only: a retry sends exactly what was sent. Dictation owns the
+    // input's text until it ends (renderSpeech also makes the input read-only meanwhile).
+    renderSpeech(s);
+    if (dictation.state === 'idle' && input.value !== s.input) {
       input.value = s.input;
     }
     page.classList.toggle('conversation-quotable', quotable(s));
@@ -2543,6 +2724,7 @@ export function mountConversationPage({
       page.hidden = false;
       scheduleFit();
       presence.refresh();
+      void loadSpeech();
       await state.open(...args);
       await selectFirstDesktop();
     },
@@ -2579,6 +2761,8 @@ export function mountConversationPage({
       media.close({ focus: false });
       quickConfig?.update(null);
       annotations.hide();
+      dictation.cancel();
+      readAloud.stop();
       // Leaving the page folds long messages, runs and the activity steps again for the next visit.
       for (const record of messages.values()) { record.resource?.refold?.(); record.fold?.reset(); }
       openRuns.clear();
@@ -2616,6 +2800,8 @@ export function mountConversationPage({
       quoteGesture.destroy();
       swipe.destroy();
       annotations.destroy();
+      dictation.cancel();
+      readAloud.stop();
       if (settleTimer !== null) view?.clearTimeout(settleTimer);
       settleTimer = null;
       if (activityTimer !== null) view?.clearInterval(activityTimer);

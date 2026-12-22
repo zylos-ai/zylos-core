@@ -6,7 +6,7 @@ environment follows the component's sandbox profile.
 
 Keep startup context fast and local:
 
-1. **Core waits 5.5 seconds for each emitter.** This fixed limit includes loading
+1. **Core gives each emitter up to 5.5 seconds.** The slot cutoff can shorten that budget, which includes loading
    its module. A declaration has no time-budget field and cannot extend it.
 2. **A slow emitter affects the whole startup chain.** It can delay the first
    message, and later context or the startup prompt can pass it when their waits
@@ -17,9 +17,9 @@ Keep startup context fast and local:
    missing or stale, return an explicit instruction instead of waiting silently.
 
 This reference applies to Zylos Core 1.1.0 and later.
-Claude, Codex and Antigravity use the same five core shards: identity, custom,
-references, c4-conversations and onboarding, so the first component shard is
-position 6.
+The configured order starts with identity, references and custom. Declared
+component shards start at position 4, followed by component-hooks,
+c4-conversations and onboarding.
 A shard is startup context, not a place to perform network setup, authentication,
 package installation, or a large remote rules fetch.
 
@@ -160,25 +160,26 @@ shard change or synchronization succeeded.
 
 ## Understand the startup clock
 
-Each content shard first waits a bounded time for the shard before it, then
-gets its own 5.5-second emitter budget. By default the first component shard
-can wait up to 5 seconds before its own budget starts if its predecessor is
-absent.
-Timing details are in
+Onboarding computes the four fixed-position shards first, then the middle
+shards, and publishes all results together. A consumer whose result misses
+the common deadline emits `UNAVAILABLE`. Each hook waits for every shard in
+the earlier groups to exit. The groups are identity, references, the middle
+shards, c4-conversations and onboarding. Middle shards can finish in any order
+under Claude.
+
+A hook waits for its predecessors to exit, including after they have written
+their output. The gate deadline releases predecessors that have yet to
+register and lists them in the hook timing log. A hook still waiting on a
+registered predecessor at its own backstop exits without writing its
+section and lists the predecessor on stderr. If the same session ID and trigger source
+recur within the 10-second freshness window, a retained record for an exited
+predecessor can release its successor early, and the two shards can appear
+out of order.
+
+The startup prompt waits for the last shard's completion flag, then runs
+the READY publication step. Adding shards increases the computed deadlines,
+the hook timeouts and the router's READY window. The exact formulas are in
 [Component hooks](https://github.com/zylos-ai/zylos-core/blob/main/docs/component-hooks.md#session-start-timing).
-
-If the predecessor is not ready, the header reports the actual elapsed wait:
-
-```text
-predecessor "onboarding" not ready after 5000ms, continued
-```
-
-Core then continues without that predecessor. Waits are bounded, so a slow shard
-can be overtaken; do not rely on ordering after a timeout.
-
-The startup prompt waits a bounded time for the last shard, so a slow
-component can delay prompt dispatch or still be missing when the prompt
-proceeds.
 
 ## A timeout stops waiting, not the loader
 
@@ -191,12 +192,10 @@ session-start shard "role-experiment" timed out: role-experiment timed out after
 === END ROLE-EXPERIMENT UNAVAILABLE ===
 ```
 
-The timeout races a promise; it does not abort a request, cancel a timer, or kill
-a subprocess. Referenced work left behind can keep the hook process alive, with
-its completion flag (which later shards wait for) still absent. Synchronous blocking JavaScript can also
-delay the timeout callback. A synchronously blocking emitter is not interrupted
-by this timeout; its returned value can win the race after the nominal budget.
-This is a fixed await budget, not CPU preemption.
+The timeout aborts the signal supplied to the emitter. The component hook
+runner uses that signal to stop its subprocess group. Synchronous work in the
+producer can delay timeout callbacks. Consumer hooks have their own
+deadlines and can emit `UNAVAILABLE` while the producer is still blocked.
 
 ## Read a local cache
 

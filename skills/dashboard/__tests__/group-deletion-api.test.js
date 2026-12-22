@@ -70,6 +70,22 @@ test('deletion requires same origin and explicit confirmation bound to an operat
   assert.equal((await call(f.handler, path, { method: 'DELETE', body, headers: { authorization: `Bearer ${api}` } })).status, 200);
 });
 
+test('deletion accepts only booleans for interrupt and forwards only explicit opt-in', async t => {
+  const f = fixture(t), path = '/api/groups/dashboard%3Aexample';
+  const body = { confirmed: true, operationId: 'private-operation', ...boundary };
+  for (const interrupt of ['true', 1, null]) {
+    const rejected = await call(f.handler, path, { method: 'DELETE', body: { ...body, interrupt } });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.error.code, 'deletion_confirmation_required');
+  }
+  assert.equal(f.calls.length, 0);
+  for (const interrupt of [true, false]) {
+    const accepted = await call(f.handler, path, { method: 'DELETE', body: { ...body, interrupt } });
+    assert.equal(accepted.status, 200);
+    assert.equal(f.calls.at(-1).options.interrupt, interrupt ? true : undefined);
+  }
+});
+
 test('Origin and malformed group targets never reach Core', async t => {
   const f = fixture(t);
   assert.equal((await call(f.handler, '/api/groups/origin/deletion-preview')).status, 403);
@@ -94,6 +110,9 @@ test('Core bridge uses the shared child entry with a server actor and no caller 
   assert.equal(Object.hasOwn(seen[0][2].env, 'ZYLOS_SESSION_GROUP'), false);
   await bridge({ draftLocalId: 'draft' }, { actor: 'dashboard:owner', preview: true });
   assert.ok(seen[1][1].includes('--draft-local-id')); assert.ok(seen[1][1].includes('--preview'));
+  await bridge({ sessionGroup: 'dashboard:x' }, { actor: 'dashboard:owner', operationId: 'existing', ...boundary, interrupt: true });
+  assert.deepEqual(seen[2][1], ['/core/group-delete-cli.js', '--group', 'dashboard:x', '--yes', '--json',
+    '--actor', 'dashboard:owner', '--interrupt', '--operation-id', 'existing', '--cutoff-id', '4']);
 });
 
 test('unknown child outcomes are never turned into successful deletion', async () => {

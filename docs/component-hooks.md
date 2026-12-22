@@ -68,41 +68,79 @@ described under [Script execution](#script-execution).
 
 ## Session-start timing
 
-Claude, Codex and Antigravity share the same five core shards (identity,
-custom, references, c4-conversations and onboarding). The onboarding shard
-always occupies position 5, with an empty body unless
+Claude, Codex and Antigravity share the core startup shards. Identity and
+references come first. Custom directives, declared component shards and
+component-hooks come next, followed by c4-conversations and onboarding.
+The final onboarding shard has an empty body unless
 `.zylos/onboarding-pending` exists; its body comes from the packaged
 `templates/onboarding.md`, so no deployed instruction copy is needed.
 
 Claude runtime hooks can run in parallel and attach context in completion
 order. Codex attaches hook output in configuration order, with generated shard
-commands kept in chain order. Core also uses per-session completion flags on
-both runtimes to coordinate the shard chain. A flag is written when that
-shard's hook process exits, after its stdout has been written.
+commands kept in chain order. On both runtimes the last content hook computes
+all results sequentially, starting with identity, references, c4-conversations
+and onboarding. It publishes the batch to registered consumers and continues
+to serve late registrations while waiting for its predecessors. Each hook
+waits for every shard in the earlier groups to exit. The groups are identity,
+references, the middle shards, c4-conversations and onboarding. Middle
+shards can finish in any order. Each hook checks whether all its predecessors have
+exited. A hook waits for registered predecessors until they exit or its own
+backstop expires. If its backstop expires, the hook exits without writing
+its section. The gate deadline releases only predecessors that have yet to
+register.
 
-For content shard **k** (1-based position), the predecessor wait lasts at most
-`(k - 1) × T_LINK`, then the emitter is given its separate 5,500 ms wait budget.
-`T_LINK` defaults to 1,000 ms; `ZYLOS_SHARD_T_LINK_MS` changes the link wait
-only, not the emitter budget. Numeric `order` values and gaps do not add wait
-slots. The current chain has five Core content shards, so the first component
-is position 6 and can wait 5 seconds if its predecessor is absent.
+With `N` content shards, and `B` shards and `F` fixed boundaries before a given hook, the clock uses these
+deadlines from each hook's own start:
 
-The `start-prompt` step waits for the chain tail's completion flag, for at most
-`content shard count × T_LINK`, then runs the normal startup-prompt action even
-if the flag never appeared. Its wait is concurrent with the content hooks, not
-an extra wait that starts after every emitter has finished. With one component,
-that tail wait is up to 5 seconds. Compact triggers skip this startup-prompt
-step.
+| Deadline | Formula |
+|---|---|
+| Producer compute cutoff `C` | `(N − 1) × T_LINK + 5.5 s` |
+| Consumer result cutoff `E` | `max(C + N × 250 ms, 16 s)` |
+| Predecessor gate `G` | `E + B × 500 ms + F × 1 s` |
+| Start-prompt tail flag wait `W` | `G_(N−1) + 250 ms` |
 
-For example, after a missing-predecessor wait of about 4 seconds, an emitter
-that starts an 8-second timer can produce the timeout section around 9.5
-seconds but exit and write its flag only around 12 seconds. Its eventual return
-value is discarded. These are illustrative timings, not exact scheduling
-guarantees. The CLI's 17-second backstop is cleared when the awaited shard
-function returns; it is **not** a promise that leftover work may run safely
-until 17 seconds or that the process will exit then. Runtime hook deadlines are
-another outer limit, not a component-controlled extension of the emitter
-budget.
+Each emitter gets the smaller of 5.5 seconds and the remaining compute time.
+A consumer emits `UNAVAILABLE` if its result misses the result cutoff.
+`T_LINK` is fixed at 1,000 ms.
+A component's `order` determines its configured slot number and relative
+injection order in Codex. Claude can inject the middle shards in any order.
+Component authors must allow for other components' shards to arrive later.
+Gaps between `order` values add no slots.
+
+The tail records its completion flag on exit. The start-prompt hook waits
+for it up to `W` and then runs the normal startup-prompt action. Its wait
+runs concurrently with the content hooks. Compact triggers skip the
+startup-prompt step.
+
+The emitter budget starts when Core hands control to a shard. It includes host authorization, sandbox admission and its
+lock wait, process startup, and the hook. The hook process gets the smaller
+of its declared timeout and the remaining time minus 500 ms. That margin
+reserves time for process cleanup and reporting. Core skips process launch
+when that time is exhausted. If the outer deadline fires, Core signals the
+hook process group before reporting the shard timeout.
+
+Every shard hook process also has a backstop that ends it, measured from the
+process's own start. All backstops are derived from the chain length, so adding
+shards moves them together:
+
+| Hook process | Backstop |
+|---|---|
+| Content shard | `max(17 s, G + 1 s)` |
+| `start-prompt` | `max(17 s, W + 3 s + 1 s)` |
+| `fg` | 17 s |
+
+When the `start-prompt` backstop fires during a READY write, it waits up to
+2 more seconds for that write to finish. Claude and Codex hook timeouts use
+`backstop + 2 s + 1 s`, rounded up to whole seconds. Codex applies a
+25-second minimum. Antigravity runs the whole chain in one hook process
+with a 55-second budget.
+
+The router waits for the session to publish READY. It stops a launch that is
+not READY 30 seconds after the launch, unless the runtime has reached
+SessionStart by then. In that case it waits until the hooks' READY window, measured
+from that SessionStart, has ended, plus two router polls. The window is the
+`start-prompt` backstop plus the 2-second write grace, or 57 seconds on
+Antigravity. It is computed from the current chain at that moment.
 
 ## Attachment capability
 
@@ -133,6 +171,16 @@ and nothing is sent or recorded. Component documentation should
 tell agents to send files as comm-bridge describes and not show `--attach`
 itself, because an older Core would send the flag as text.
 
+## Structured content capability
+
+Set `c4_capabilities.content` to `envelope` to receive the original C4 envelope,
+or `markdown` to receive its Markdown projection. Omit the key to receive the
+envelope's plain-text fallback. Core checks the declaration for messages that
+start with the exact C4 marker and newline after BeforeSend. An unsupported
+value fails with `CHANNEL_CAPABILITY_INVALID` before recording or delivery.
+See [channel projection](c4-content-protocol.md#channels-without-envelope-support)
+for the delivery rules.
+
 ## Owner approval
 
 With sandboxing enabled, review the declaration and source, then pass the
@@ -160,16 +208,26 @@ hosting session. A sessionless send uses Origin in native single mode and
 the resolved destination group otherwise. A hook outside its approved
 scope has no effect.
 
-Static approval binds the declaration text and ID and survives unrelated
-package updates. Script approval also binds `sourceTreeSha256`, calculated
-over regular files and directories in the installed component source,
-excluding `node_modules`. Symlinks and special files in that tree make it
-ineligible for script approval. After a successful sandbox upgrade, Core
-renews approvals that matched the previous source and still have identical
-declarations. The upgrade itself requires owner approval when the new package
-declares script hooks. The upgrade result lists renewed hooks and hooks that
-need review. Out-of-band source edits invalidate existing sandbox approvals.
-An in-scope script with missing or stale approval is
+A version 2 approval stores `version`, `digest`, `declarationDigest`, and
+`scope`. Inspection and approval use the full digest. For a script, it
+includes a hash of the installed source tree excluding `node_modules`.
+Symlinks and special files make that tree ineligible for script approval.
+At runtime, Core checks the approved scope and declaration digest. Edits
+to source files alone do not invalidate a version 2 approval.
+
+The first in-scope run with a version 1 record verifies the full digest
+before replacing the file atomically with a version 2 record in the same
+scope. If a source edit changes the digest, Core leaves the v1 record intact
+and blocks execution until the owner approves the hook again. If replacement
+fails after a successful check, Core logs the failure and uses the verified
+approval for that invocation.
+
+After a successful sandbox upgrade, Core renews approvals that matched the
+previous source and have identical declarations. Both record versions are
+eligible for renewal, and renewals write version 2. The upgrade itself
+requires owner approval when the new package declares script hooks. The
+upgrade result lists renewed hooks and hooks whose full digest could not
+be renewed. An in-scope script with missing or stale runtime approval is
 refused. Startup logs the refusal and omits the shard text. BeforeSend
 refuses the send before storage. Uninstall clears hook approvals and
 legacy shard declarations.
@@ -179,7 +237,7 @@ With a disabled or missing sandbox profile, inspection returns
 checking the stored digest. With no approved scope, named shards cover all
 session groups and the individual `session_start` and `before_send` hooks
 use `own_channel`. An owner can record a scope through the approval command.
-If the sandbox is enabled later, the stored digest must match again.
+If the sandbox is enabled later, Core applies the approval checks above.
 
 ## Script execution
 
@@ -191,13 +249,16 @@ component source directory with only `PATH`, `HOME` and `ZYLOS_DIR` in
 its environment. The subprocess runs with the host user's permissions.
 Core refuses execution if an existing profile is invalid or unreadable.
 
-Both modes recheck the launch-time source digest in the child before
-importing the script. Core passes one JSON object on
+Both modes verify that the entry is a regular source file inside the component
+before importing the script. Core passes one JSON object on
 stdin without injecting session variables or projecting component `.env`
 values into the hook environment. Stdout is limited to 1 MiB, stderr is
 discarded, and Core kills the hook process group when the timeout or output
-limit is reached. Session-start hooks also share the component shard's
-five-second budget.
+limit is reached.
+
+SessionStart hooks share the [shard emitter deadline](#session-start-timing).
+The hook process has at most five seconds to run, with 500 ms reserved for
+cleanup and reporting within the default 5,500 ms emitter budget.
 
 SessionStart input has `version: 1`, `hook_event_name: "SessionStart"`,
 `hook_id`, Core-generated `request_id` and `invocation_id`, and `context`

@@ -81,6 +81,21 @@ test('upgrade after BeforeSend and outbound insert records a definitive refusal'
     { status: 'failed', delivery_action: 'spawn_failed' });
 });
 
+test('a sender spawn error removes process listeners before close', async t => {
+  const { api, dir } = setup(t);
+  const events = ['exit', 'SIGTERM', 'SIGINT', 'SIGHUP'];
+  const counts = () => events.map(event => process.listenerCount(event));
+  const before = counts();
+  const spawnSender = () => {
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' })));
+    return child;
+  };
+  await assert.rejects(sendExternal(request, 'body', { api, skillsDir: dir, spawnSender }),
+    { code: 'COMPONENT_SPAWN_FAILED' });
+  assert.deepEqual(counts(), before);
+});
+
 test('a launched sender killed during drain keeps delivery unconfirmed', async t => {
   const { api, db, root, dir } = setup(t);
   const profiles = path.join(root, 'sandbox/profiles/components');

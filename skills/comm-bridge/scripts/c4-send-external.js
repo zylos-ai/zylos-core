@@ -12,6 +12,7 @@ import { assertOutboundSession, isNativeSingle, originReplyAllowed, readConfigur
 import { readChannelHookMetadata, runBeforeSendHook } from './c4-channel-hooks.js';
 import { composeSessionGroup } from './c4-session-group.js';
 import { prepareOutboundMedia } from './c4-outbound-media.js';
+import { CONTENT_PREFIX, describeC4ContentRejection, parseC4Content } from './c4-content-schema.js';
 
 /** Dashboard has its own registered attachment envelope; plain MEDIA text stays text there. */
 export function parsesOutboundMedia(channel) {
@@ -23,6 +24,7 @@ const { runDirFromEnv, legacyRunDir } = await import(pathToFileURL(pathsModule).
 
 const { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
 const { componentSandboxCommand, componentSandboxSelected } = await loadCoreModule('sandbox/component-command.js');
+const { readChannelCapabilities } = await loadCoreModule('component-hook-declarations.js');
 
 const upgradeBlocked = () => sendError(UPGRADE_IN_PROGRESS, 'Component upgrade in progress. Message not sent (UPGRADE_IN_PROGRESS)');
 
@@ -141,25 +143,56 @@ export async function openExternalSend(request, { api, skillsDir, env = process.
   return { request, channel, endpoint, root, script, route, recordGroup, stdinDelivery, checkAdmission, applyHook };
 }
 
+/** Project a marked outbound message for a channel that accepts readable text. */
+function convertForChannel(content, tier) {
+  const parsed = parseC4Content(content, { submission: true });
+  if (parsed.kind === 'invalid') {
+    if (parsed.fallbackText) return parsed.fallbackText;
+    throw sendError('STRUCTURED_CONTENT_INVALID',
+      describeC4ContentRejection(content) + ' Nothing was sent or recorded.');
+  }
+  const envelope = parsed.envelope;
+  let body = envelope.fallbackText;
+  if (tier === 'markdown' && envelope.kind === 'message' && !envelope.interrupt) {
+    body = envelope.blocks
+      .map(block => block.type === 'markdown' ? block.data.text : block.fallbackText)
+      .filter(text => typeof text === 'string' && text.trim())
+      .join('\n\n') || body;
+  }
+  return body + parsed.suffix;
+}
+
 /**
  * `stageMedia` is set only by the host `c4-send.js` entry: it checks a
  * first-line `[MEDIA:]` attachment and copies it into a sandboxed target's
- * data directory. Other callers, including the sandbox gateway, pass content
- * through unchanged.
+ * data directory. Other callers, including the sandbox gateway, pass the
+ * delivery content through without attachment preparation. All callers apply
+ * the channel's structured content capability.
  */
 export async function sendExternal(request, message, { api, skillsDir, env = process.env,
-  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false, mediaTmpRoot } = {}) {
+  readSessionMode = readConfiguredSessionMode, runHook, spawnSender = spawn, stageMedia = false,
+  mediaTmpRoot, onConverted } = {}) {
   const target = await openExternalSend(request, { api, skillsDir, env, readSessionMode, runHook });
   const { root, channel, checkAdmission } = target;
   message = await target.applyHook(message);
   let delivered = message;
+  let convertedTier;
+  if (message.startsWith(CONTENT_PREFIX)) {
+    const { content: tier } = readChannelCapabilities(channel, skillsDir);
+    if (tier !== 'envelope') {
+      delivered = convertForChannel(message, tier ?? 'text');
+      convertedTier = tier;
+    }
+  }
   if (stageMedia && parsesOutboundMedia(channel)) {
-    delivered = await prepareOutboundMedia(message, {
+    delivered = await prepareOutboundMedia(delivered, {
       root, component: channel, stage: componentSandboxSelected(root, channel), tmpRoot: mediaTmpRoot,
     });
     checkAdmission();
   }
-  return deliverExternal(target, message, delivered, { api, env, spawnSender });
+  const record = await deliverExternal(target, message, delivered, { api, env, spawnSender });
+  if (convertedTier !== undefined) onConverted?.(channel, convertedTier);
+  return record;
 }
 
 /**
@@ -205,16 +238,18 @@ export function deliverExternal(target, recorded, delivered, { api, env = proces
     const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
     const stop = () => child.kill('SIGKILL');
     const forward = () => child.kill('SIGTERM');
-    if (sandbox) {
-      process.on('exit', stop);
-      for (const signal of signals) process.on(signal, forward);
-    }
-    child.once('error', spawnFailed);
+    const cleanup = () => {
+      process.off('exit', stop);
+      for (const signal of signals) process.off(signal, forward);
+    };
+    process.on('exit', stop);
+    for (const signal of signals) process.on(signal, forward);
+    child.once('error', error => {
+      cleanup();
+      spawnFailed(error);
+    });
     child.once('close', (code, signal) => {
-      if (sandbox) {
-        process.off('exit', stop);
-        for (const signal of signals) process.off(signal, forward);
-      }
+      cleanup();
       if (settled) return;
       if (sandbox && code === UPGRADE_BLOCKED_EXIT) { fail('spawn_failed', upgradeBlocked()); return; }
       if (sandbox && signal === 'SIGKILL') {

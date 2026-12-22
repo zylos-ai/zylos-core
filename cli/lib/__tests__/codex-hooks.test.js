@@ -9,6 +9,7 @@ import {
   codexHooksPath,
   codexTrustMarkerPath,
   coreSessionStartCommands,
+  coreSessionStartHooks,
   describeTrustFailure,
   ensureCodexHooksTrusted,
   hookKeyFor,
@@ -39,6 +40,78 @@ describe('Codex SessionStart boundary', () => {
     assert.ok(commands.length > 0);
     assert.equal(commands.some(command => command.includes('assembler.mjs')), false);
     assert.equal(commands.some(command => command.includes('.zylos/instructions')), false);
+  });
+});
+
+function declareShards(zylosDir, count) {
+  const dir = path.join(zylosDir, '.zylos', 'shards.d');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.join(zylosDir, '.claude', 'skills', 'demo'), { recursive: true });
+  for (let i = 0; i < count; i++) {
+    fs.writeFileSync(path.join(dir, `demo-${i}.json`), JSON.stringify({
+      name: `demo-${String(i).padStart(2, '0')}`, order: 10 + i, emitter: 'skills/demo/emit.js',
+    }));
+  }
+}
+
+describe('Codex SessionStart hook timeouts follow the chain', () => {
+  const timeouts = zylosDir => Object.fromEntries(coreSessionStartHooks(zylosDir)
+    .map(({ command, timeout }) => [command.split(' --shard ')[1], timeout]));
+
+  it('keeps the 25 s timeout floor on a short chain', () => {
+    const { zylosDir } = makeEnv();
+    const { 'start-prompt': startPrompt, ...otherHooks } = timeouts(zylosDir);
+    assert.equal(startPrompt, 30);
+    assert.equal(otherHooks.onboarding, 27);
+    assert.ok(Object.entries(otherHooks).every(([name, timeout]) => name === 'onboarding' || timeout === 25));
+  });
+
+  it('uses the ten-shard formula with the Codex timeout floor', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 4);
+    const { 'start-prompt': startPrompt, fg, ...content } = timeouts(zylosDir);
+    assert.equal(startPrompt, 33);
+    assert.equal(fg, 25);
+    assert.deepEqual(content, Object.fromEntries(Object.keys(content).map(name => [name, name === 'onboarding' ? 30 : name === 'c4-conversations' ? 28 : 25])));
+  });
+
+  it('generates fixed boundary slots and makes c4 depend on every middle shard', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 1);
+    const slots = coreSessionStartHooks(zylosDir).slice(0, -2).map(({ command }) => {
+      const [, encoded, name] = command.match(/ --slot ([^ ]+) --shard ([^ ]+)$/);
+      const { index, total, before, predecessors, fixedBoundaries } = JSON.parse(Buffer.from(encoded, 'base64url'));
+      assert.equal(before, undefined);
+      return [name, index, total, fixedBoundaries, predecessors];
+    });
+    assert.deepEqual(slots, [
+      ['identity', 0, 7, 0, []],
+      ['references', 1, 7, 1, ['identity']],
+      ['custom', 2, 7, 2, ['identity', 'references']],
+      ['demo-00', 3, 7, 2, ['identity', 'references']],
+      ['component-hooks', 4, 7, 2, ['identity', 'references']],
+      ['c4-conversations', 5, 7, 3, ['identity', 'references', 'custom', 'demo-00', 'component-hooks']],
+      ['onboarding', 6, 7, 4, ['identity', 'references', 'custom', 'demo-00', 'component-hooks', 'c4-conversations']],
+    ]);
+  });
+
+  it('raises the start-prompt and tail shard timeouts above their backstop + grace on a long chain', () => {
+    const { zylosDir } = makeEnv();
+    declareShards(zylosDir, 20);
+    const byName = timeouts(zylosDir);
+    const names = Object.keys(byName);
+    const chainLength = names.length - 2; // minus fg and start-prompt
+    assert.equal(chainLength, 26, `fixture chain: ${names.join(',')}`);
+    // N=26 gives C=30.5 s, E=37 s, tail G=53.5 s and W=53.75 s.
+    assert.equal(byName['start-prompt'], 61);
+    assert.equal(byName[names[chainLength - 1]], 58);
+    assert.equal(byName.fg, 25);
+    assert.equal(byName[names[0]], 41);
+    // The installed hooks file carries the same values.
+    installCoreCodexHook({ zylosDir });
+    const installed = JSON.parse(fs.readFileSync(codexHooksPath(zylosDir), 'utf8')).hooks.SessionStart
+      .flatMap(group => group.hooks).filter(hook => hook.command.includes(' --shard '));
+    assert.deepEqual(Object.fromEntries(installed.map(h => [h.command.split(' --shard ')[1], h.timeout])), byName);
   });
 });
 
@@ -102,10 +175,11 @@ describe('Codex core hook installer', () => {
     // one contiguous group in chain order.
     assert.deepEqual(
       coreGroup.hooks.map(h => h.command.match(/--shard (\S+)$/)?.[1]),
-      ['identity', 'custom', 'references', 'c4-conversations', 'onboarding', 'component-hooks', 'fg', 'start-prompt']
+      ['identity', 'references', 'custom', 'component-hooks', 'c4-conversations', 'onboarding', 'fg', 'start-prompt']
     );
     for (const hook of coreGroup.hooks) {
-      assert.equal(hook.timeout, 25);
+      const name = hook.command.split(' --shard ').at(-1);
+      assert.equal(hook.timeout, { 'start-prompt': 30, onboarding: 27 }[name] ?? 25);
       assert.equal(hook.async, undefined);
     }
     assert.ok(config.hooks.SessionStart.some(group =>

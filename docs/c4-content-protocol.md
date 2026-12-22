@@ -4,7 +4,7 @@ Version 1. This is a C4 transport adapter, not the full ChatWeave streaming/mess
 
 Host View and conditional-form extensions follow `zylos-internal-docs` main `74b653a`, `dashboard-chat-view-extension.md` v0.4. C4 remains version 1 and actions remain protocolVersion 0.1.
 
-`CATALOG_SOURCE.chatweaveCommit` records the current source. The `diagram@1` addition follows its `schemas/v0.1/content-block.schema.json` and Dart Core diagram validation rules. Frozen baseline fixtures remain at `03e69a4435ce2f4913ed28884509f3db64d6ebcf` to verify the existing component definitions.
+`CATALOG_SOURCE.chatweaveCommit` records the current source. The `diagram@1` addition follows its `schemas/v0.1/content-block.schema.json` and Dart Core diagram validation rules. Metric and diff validation is pinned to [ChatWeave e87443f](https://github.com/zz-howard/chatweave/tree/e87443f3d5cbf63f97a892de71b0dcb632a94c63). Frozen baseline fixtures remain at `03e69a4435ce2f4913ed28884509f3db64d6ebcf` to verify the existing component definitions.
 
 ## Framing and limits
 
@@ -102,11 +102,15 @@ Blocks keep ChatWeave's `{id,type,schemaVersion,data,fallbackText?,metadata?,sta
 | Text | `markdown`: `{text}` (max 32,768 code points and 32,768 UTF-8 bytes, subject to whole-content byte cap). |
 | Chart | `time_series`: `{xType,series,title?,xLabel?,yLabel?,yUnit?,format?,summary?}`, xType date/datetime/number/category, 1–6 series `{key,label,points,unit?}`, up to 500 `{x,y}` points; x string≤64 or number, y finite number/null. For xType date, x is a calendar day: a plain `YYYY-MM-DD` (recommended), or a date-time without an offset, keeps the day it writes; an instant (epoch milliseconds, or a date-time with `Z` or an offset) is shown on its calendar day in the agent instance time zone (`TZ` in that instance's `.env`), not the browser's zone. When the instance zone is unknown (`TZ` in `.env` empty, invalid or unreadable, or an older remote instance whose pages carry no `tz`), instants are read in UTC. A date that does not exist, or an instant outside the Date range, leaves that point out of the chart. Also existing `breakdown` (2–12 nonnegative parts) and `category_series` (1–24 points, finite number/null) keep their upstream schemas. No synthetic `chart` type. |
 | Single choice | `choice`: `{prompt,options,selection?,minSelect?,maxSelect?,allowFreeText?,action,state?}`, default selection single; options 2–10 `{id,label,description?}`; selected payload exactly one known option. |
+| Metric | `metric` v1: `{label,value,unit?,format?,previous?,delta?,assessment?,asOf?,description?}`. Value is a number, string of at most 64 characters, or null. Optional closed `previous` has the same value constraint and permits `label?` and `asOf?`. Temporal values use the shared date/date-time format. When a delta specifies direction, submission requires a positive value for up, negative for down, and zero for flat. |
+| Diff | `diff` v1: read-only `{path,oldPath?,change?,title?,summary?,hunks,omittedRows?}`. Paths are 1–500 characters, change is added/deleted/modified/renamed, and omittedRows is an integer ≥1. Each of 1–50 hunks contains nonnegative integer oldStart/newStart and 1–500 rows. Closed rows are context with text, add with new, delete with old, or replace with old and new. Each line is at most 2,000 characters with no CR or LF. Submission checks the aggregate limit of 500 rows. HTML is literal text. |
 | Diagram | `diagram`: `{steps,title?,direction?,groups?,summary?}`; 2–8 ordered steps `{nodes,id?,link?}`, each with 1–3 nodes `{label,detail?,icon?,highlight?}`. Node label 1–40 characters, detail ≤120; optional step ID uses the block-ID grammar. Direction defaults to vertical; horizontal with more than five steps is valid and renders vertically. Optional link `{arrow?,label?}` connects whole steps; arrow forward/both/none defaults to forward, label ≤40, omitted link is unlabelled forward, final link ignored. Up to 3 groups `{label,from,to}`, label 1–24; endpoints must name existing unique step IDs in wire order. Ranges are inclusive, may contain one step and must share no step. These ID/group semantics apply to stored history and submissions. Icons use only `^[a-z][a-z0-9-]{0,31}$`: unknown valid names are accepted with the icon omitted. |
 | Multiple choice | Same `choice`, `selection:'multiple'`; selected IDs unique, 1–10 overall and within saved minSelect/maxSelect (defaults 1/options.length). |
 | Confirmation | `confirmation`: `{title,severity,action,body?,details?,confirmLabel?,cancelLabel?,state?}`; severity normal/destructive. requiresConfirmation=true only on destructive confirmation. |
 | Image/file | Host `x-zylos.image` / `x-zylos.file`, schemaVersion 1: closed `{attachmentId,nameSnapshot}`. ID uses `[A-Za-z0-9_-]{1,128}`; filename is nonempty, at most 160 Unicode code points. No path, URL, bytes, MIME or size. |
 | Form | `form_intent`: `{fields,action,title?,purpose?,submitLabel?,state?}`; 1–12 fields. Field key `[a-z][a-z0-9_]{0,31}`, label, type and optional required/options/min/max/maxLength/unit/placeholder/help/defaultValue. Types text, multiline_text, number, integer, date, datetime, boolean, single_select, multi_select. Select fields need declared options; submitted values must meet saved fields, types, bounds and membership, with no unknown keys. |
+
+Dashboard renders `metric@1` and `diff@1`; a diff block is read only and carries no action. Historical reads skip the metric direction and aggregate diff row checks.
 
 Block data also retains upstream depth ≤6 (data root =1) and per-block 5,000 JSON-node limits.
 
@@ -281,6 +285,27 @@ When the Dashboard hook finds tagged content that `parseC4Content(content,{submi
 `findC4ContentError` returns `{code, path, message}` for the first failure in validation order, or null when `parseC4Content(content,{submission:true})` accepts the envelope (View metadata excluded). It always applies the send-time checks and runs the same code as that parser, so the two cannot disagree about acceptance. `path` is a JSON Pointer into the envelope, shown as `(root)` when empty (framing failures). `code` is the failing keyword of the embedded schema (for example `required`, `enum`, `const`, `type`, `pattern`, `maxLength`, `additionalProperties`, `anyOf`, `oneOf`, `not`; `finite` for a non-finite number), or a host rule: framing reasons (`marker`, `content_type`, `content_too_large`, `invalid_json`, `invalid_suffix`), `uniqueBlockId`, `interactiveBlock`, `derivedSummary` (with the derivation rule: fallbackText, then prompt/title/purpose, then envelope fallbackText; normalize whitespace; at most 500 characters), block limits `maxNodes`/`maxDepth`/`maxBytes`, the v2 form definition reasons from `evaluateFormState` (located by field position), and the send-time consistency checks: `uniqueOptionId` (`/blocks/<i>/data/options/<j>/id` or `/blocks/<i>/data/fields/<k>/options/<j>/id`), `minimum`/`selectionBounds` (`.../data/minSelect` or `.../data/maxSelect`), `duplicate_form_field` (`.../fields/<k>/key`), `optionsNotAllowed` (`.../fields/<k>/options`), `boundsNotAllowed` (`.../fields/<k>/min` or `/max`), `boundsOrder` (`.../fields/<k>/max`) and `invalidDefault` (`.../fields/<k>/defaultValue`). Envelope members such as a missing `questionSummary` or a wrong `interrupt.reason` get their own path (`/questionSummary [required]`, `/interrupt/reason [enum]`). For `required`, the path names the missing member. The hint never repeats submitted values or keys: paths contain only schema member names and array positions; an `additionalProperties` failure points at the containing object and lists the allowed property names; a value reached through an `additionalProperties` schema (form answer values) is reported at its parent object; `enum`, `const`, `pattern` and limit messages show only schema constants. It is a hint: `parseC4Content` still decides acceptance. Like every hook message it then passes through `normalizeHookMessage`; these lines stay under 500 code points. Oversized content is rejected earlier with its own size message. A bad View is rejected separately as `Invalid Dashboard view: ...`.
 
 Core maps a successful abort to `HOOK_ABORTED` and a missing or stale approval to `HOOK_APPROVAL_REQUIRED`. Invalid declarations and output produce `HOOK_INVALID_OUTPUT`. Spawn, nonzero exit, and signal failures produce `HOOK_EXEC_FAILED` regardless of stdout. `HOOK_TIMEOUT` takes priority. A successful continue or rewrite permits delivery with the original or replacement body. For a normal abort, stderr includes `HOOK_ABORTED <normalized message>` and the machine response includes the reason and message.
+
+## Channels without envelope support
+
+After BeforeSend, Core reads [the channel's content capability](component-hooks.md#structured-content-capability)
+for a message beginning with `[C4-JSON]` and a newline.
+
+- `envelope` delivers the original envelope.
+- `markdown` joins the Markdown blocks' text and the other blocks' fallback
+  text in order, separated by blank lines. It uses the whole envelope's
+  `fallbackText` for questions, answers, controls, and empty projections.
+- An omitted declaration delivers the whole envelope's `fallbackText`.
+
+For projection, Core validates the envelope with the submission parser.
+An invalid envelope with a usable whole-message fallback delivers that
+fallback. Otherwise Core returns `STRUCTURED_CONTENT_INVALID` before
+recording the message or starting the sender. A valid projection retains the
+recognized status suffix. Core delivers the projection through the caller's
+ordinary text path, including its existing attachment checks. The component
+parses the result the same way as other text it receives. The C4 audit row
+keeps the original envelope as accepted by BeforeSend. The `c4-send.js` CLI
+prints a hint on stderr after a successful projected send.
 
 ## Post-storage stdin delivery
 

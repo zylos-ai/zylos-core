@@ -32,6 +32,7 @@ export function routerFixture(t, { mode = 'multi', keyPresent = true, poolSize =
     deliverConversation: async (row, live) => { calls.push(['conversation', row.id]); db.markDelivered(row.id, { sessionId: live.sessionId }); },
     findLegacySessions: async () => [], advanceLegacy: async () => {}, diagnostic: (event, fields) => events.push({ event, ...fields }),
     alert: (event, fields) => calls.push(['alert', event, fields]), log: line => calls.push(['log', line]),
+    random: () => 0.5, // Zero retry jitter keeps existing backoff timings exact.
   };
   deps.readLiveIdentities = async groups => new Map(groups.map(group => [group, scene.get(group) ?? { present: false, ready: false, tmuxName: tmuxNameForGroup(group ?? 'origin') }]));
   const recover = db.recoverOrphanRunning;

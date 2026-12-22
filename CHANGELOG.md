@@ -5,7 +5,443 @@ All notable changes to zylos-core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-21
+
+This minor release adds speech providers and Dashboard dictation and read-aloud,
+scoped device pairing, structured metric and diff blocks, chart series filters,
+and explicit idle-TTL exemptions. It also improves session startup reliability
+and channel delivery.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **C4 database migration 8 → 9 (#2048).** C4 migrates `comm-bridge/c4.db` to
+  schema 9, adding `ttl_exempt` to `slot_occupancy` and `run_endings` with a
+  default of 0. To return to 1.1.4 after migration, restore the pre-upgrade C4
+  database together with the 1.1.4 installation. Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+- **Sandbox upstream proxy configuration (#2121).** The sandbox gateway reads
+  `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` for plain HTTP. Instances that
+  used `PROXY` must configure `HTTPS_PROXY` for CONNECT and `HTTP_PROXY` if
+  plain HTTP forwarding via a proxy is also needed. The gateway no longer
+  reads `PROXY`.
+- **SessionStart shard interval (#2143).** The `ZYLOS_SHARD_T_LINK_MS` environment
+  variable has been removed. Startup shards use a fixed 1,000 ms link interval.
+
+### Added
+
+- **Speech providers (#2157, #2161, #2167, #2173).** Host components can declare
+  and register speech-to-text and text-to-speech providers. Core exposes
+  capability discovery, batch transcription and synthesis, WebSocket STT and
+  streaming TTS, with batch emulation for providers without native streaming.
+  The respective `stt.use` and `tts.use` permissions govern access. Streaming
+  synthesis also accepts WAV data with an unknown declared length.
+- **Dashboard speech (#2172).** With a configured speech provider, the composer
+  supports microphone dictation with interim feedback and committed draft text.
+  Agent replies can be read aloud, one at a time.
+- **Dashboard device pairing (#2138).** Owners can approve or deny a device's
+  requested permissions from Settings > Account using its pairing code or link.
+  Approval can grant a subset of permissions. Scoped conversation write
+  permissions support authorized external clients.
+- **Metric and read-only diff blocks (#2158, #2159, #2169).** Structured C4
+  messages support validated metric tiles with previous values, changes and
+  optional assessments, and file diffs with inline or side-by-side rendering.
+  Narrow cards use inline diffs.
+- **Conversation chart filters (#2154).** Dashboard readers can select which
+  data series are visible.
+- **Idle TTL exemption for a started group (#2048).** `zylos group start --group
+  <group> --ttl-exempt` keeps the group's run from being reclaimed by idle TTL.
+  The mark follows the held slot across a qualifying restart and is dropped
+  when the slot is released, reclaimed, deleted or expires. Capacity eviction,
+  memory-pressure reclaim and voluntary release still apply. The exemption is
+  independent of `--evict-exempt`. Use `zylos group ttl-exempt clear --group
+  <group>` to clear it while the session keeps running.
+
+### Changed
+
+- **Antigravity models (#2152).** The catalog follows the Antigravity CLI 1.6.1
+  model IDs and labels, including Gemini Neon, Carbon, Helium, Hydrogen and
+  Claude 5.5. Dreaming and conversation naming default to Helium.
+- **Session launch concurrency (#2130).** Router admission limits concurrent
+  launches based on available CPU, including container CPU quotas, to reduce
+  contention during bursts of session starts.
+- **SessionStart context (#2126, #2143).** Startup context shards are computed
+  once per session and published in order, with bounded waits and fallback
+  handling for hooks that fail or time out.
+- **Structured channel delivery (#2170, #2171).** Core projects structured C4
+  envelopes according to the destination channel's declared content capability,
+  delivering fallback text when needed while retaining the original envelope
+  in C4. The content protocol and channel guidance document this behavior.
+- **C4 model validation (#2166).** Model validation loads on demand, reducing
+  startup work for C4 commands that do not need it.
+
+### Fixed
+
+- **Session startup (#2046).** Slow startup hooks get deadlines based on the
+  shard chain, and READY publication finishes even if a hook reaches its
+  deadline. The router wakes immediately on READY to deliver the first prompt
+  and waits for the startup hook's own window before relaunching a slow session.
+- **Retry contention (#2047).** Failed group starts now retry with up to 25%
+  jitter on their backoff. With the one-hour cap applied before jitter, the
+  longest delay is about 75 minutes.
+- **Stop notices (#2116, #2117).** Interrupt actions send notices to ready idle
+  sessions as well as busy ones. Notices are recorded as prioritized inbound
+  messages so a replacement session can receive them after startup. A pending
+  notice alone does not start a session.
+- **Claude hook timeouts (#2119).** Generated hook timeouts use seconds, as
+  required by Claude Code.
+- **Dashboard unread counts (#2124).** Mine badges, unread dividers and browser
+  title counts reflect replies to each conversation's own Dashboard address,
+  including Origin in either session mode.
+- **Dashboard Mine previews (#2128).** Preview sender attribution uses the
+  message's actual channel, including hosted conversations.
+- **Observer process identity (#2165).** Handle `ESRCH` when a process exits
+  during identity inspection.
+- **Runtime assembler (#2149).** Guard main-module detection when the runtime
+  assembler is imported rather than executed directly.
+
+### Internal
+
+- Improve test isolation and reliability for package crash, Dashboard SQLite,
+  socket and timezone fixtures, run-ending slot exemptions, and PM2 cleanup
+  (#2114, #2122, #2146, #2142, #2163).
+
+## [1.1.4] - 2026-12-18
+
+Patch release on top of 1.1.3. The interrupt action can stop a running conversation,
+send a stop notice, and cancel pending messages. This release includes the beta.1
+changes and fixes the stop notice that could stall queued input in Claude Code.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **C4 database migration 7 → 8.** C4 migrates `comm-bridge/c4.db` from schema 7 to 8.
+  It adds the `queue_cancel_cutoffs` and `queue_cancel_requests` tables and the
+  `control_queue.escape_input_followed` column. To return to 1.1.3 after migration,
+  restore the pre-upgrade C4 database with the 1.1.3 installation. Dashboard remains
+  at schema 33 and scheduler at schema 4. npm dependencies carry over from 1.1.3.
+- **Hook approval rollback (#2104).** On the first eligible hook run, Core
+  migrates a matching version 1 approval record to version 2. Core 1.1.3
+  reads only version 1 records, so after rolling back to 1.1.3, restore the
+  pre-upgrade hook approval records or have the owner approve the affected
+  hooks again. Until then, 1.1.3 treats the migrated hooks as unapproved.
+- **Interrupt run IDs (#2088, #2094).** The main and sandbox interrupt routes and
+  Origin bind Escape to the session Core currently observes, even if the supplied
+  `runId` is stale or omitted. Callers that relied on `TARGET_REQUIRED` should
+  check `interrupt.status`.
+- **Upstream proxy DNS for sandboxed components (#2103, #2105).** The owner can
+  manually enable **Let the upstream proxy resolve domains** in the component's
+  sandbox settings on the Dashboard Components page. It defaults to off and
+  requires a configured upstream proxy. It applies to domains named explicitly
+  in the component's allowlist, including named wildcard patterns. For those
+  names, the proxy resolves the destination and Core cannot verify the address
+  the proxy connects to. Use trusted domains.
+
+### Added
+
+- **Stop and cancel queued messages (#2088, #2094).** `actions/interrupt` accepts
+  `cancelQueued:true` with a UUID `requestId` and an optional one-line `notice`
+  of 1–500 characters. Core retains cancellation results for at least 24 hours
+  for idempotent retries. The response includes `cancel:{cutoffId,count,cancelled,replayed}`
+  and `interrupt:{status,reason,controlId}`. Cancelled entries identify external,
+  internal, or system messages. The caller handles sender notifications. The same
+  transaction expires pending failure-retry **Continue** controls in scope.
+  In single-session mode, an Origin request covers all groups. Dashboard chat
+  shows cancelled messages.
+- **Stop notices (#2088, #2094).** When a turn is running, Core queues one standalone
+  notice after Escape and binds it to that run and runtime session. The notice
+  expires if either changes. Notice delivery requires a running session. Core
+  prefixes custom notice text with `[System note]` when it starts without `[`.
+- **GPT-6.3 Astra in Dashboard (#2108, #2109).** The Codex model picker offers
+  reasoning effort from low through max, and usage estimates include standard
+  and Fast prices.
+
+### Changed
+
+- **Startup context order.** Identity and references lead, and scope
+  conversations and onboarding come last. Custom moves from `[2/N]` to
+  `[3/N]`. Claude no longer guarantees the relative order of component
+  shards.
+
+- **Escape deduplication (#2088, #2094).** Every interrupt requests Escape for the
+  current session. Repeated requests within five seconds reuse the same Escape
+  until Core pastes fresh input into that session.
+- **Component hook approvals (#2104).** At runtime, Core checks the approved
+  scope and the hook declaration digest for version 2 records. Source edits
+  alone leave the approval valid. Inspection and approval still use the full
+  digest, which includes the source tree for script hooks. Startup shards use
+  a shared deadline for their hooks.
+
+### Fixed
+
+- **Stop notices stalled queued input in Claude Code (#2100).** In beta.1 the next
+  queued message after a mid-turn stop could wait about 20 minutes. Core now
+  attempts to deliver the notice about one second after Escape, ahead of queued
+  input, even while the session reports busy. It checks the original target and
+  input readiness. Delivering the notice preserves Escape deduplication until
+  Core pastes fresh input.
+- **Dashboard listener preflight (#2085).** The upgrade check defaults to port
+  3470 when the Dashboard has no port configured.
+- **PM2 registration during lifecycle starts (#2087).** Core strips inherited
+  PM2 registration fields when starting managed services through lifecycle paths.
+- **Host channel sender cleanup (#2102).** C4 cleans up host channel senders on
+  termination.
+
+### Known limitations
+
+- The `cancelled` list can omit messages that were being delivered at the time of
+  the stop and were cancelled later.
+- Background agents or commands may continue after the main turn becomes idle.
+  Stop notices are sent only for an active turn.
+- Stop notice timing has not been verified against live Claude Code, Codex,
+  or Antigravity sessions. Live Codex Escape behavior also remains unverified.
+
+### Internal
+
+- The [Dashboard API reference](skills/dashboard/docs/api.md) documents interrupt
+  requests, stop notices, and cancellation results (#2094, #2100).
+- Added platform feature and bug issue forms (#2099) and tightened temporary
+  directory isolation for Core tests (#2107).
+
+## [1.1.4-beta.1] - 2026-12-17
+
+First beta of 1.1.4, on top of 1.1.3. The interrupt action can now stop a conversation: it presses Escape
+in the current session, tells a busy agent once that its current task was stopped, and can cancel
+the messages still waiting in that conversation's queue (#2088).
+
+### Upgrade notes
+- Run `zylos upgrade --self --version 1.1.4-beta.1` (or `zylos upgrade --self --beta`). In Docker,
+  run it inside the container.
+- **C4 database migration 7 → 8.** C4 migrates `comm-bridge/c4.db` from schema v7 to v8. It adds
+  two tables, `queue_cancel_cutoffs` and `queue_cancel_requests`, and the column
+  `control_queue.escape_input_followed`. To return to 1.1.3 after migration, restore the
+  pre-upgrade C4 database together with the 1.1.3 installation. Dashboard 33 and scheduler 4 are
+  unchanged. npm dependencies are the same as 1.1.3.
+- **Interrupt without a run ID now succeeds.** `POST /api/groups/:id/actions/interrupt` (main and
+  sandbox paths, and Origin) no longer returns `TARGET_REQUIRED` when `runId` is omitted. Core
+  binds Escape to the session it currently observes. A stale `runId` no longer causes a rejection.
+  Callers that relied on the old rejection should check `interrupt.status` instead.
+
+### Added
+- **Stop and cancel queued messages (#2088, #2094).** `actions/interrupt` accepts
+  `cancelQueued:true` with a UUID `requestId` (results kept at least 24 hours for idempotent
+  retries) and an optional one-line `notice` of 1–500 characters (`400 INVALID_NOTICE` otherwise).
+  The response adds `cancel:{cutoffId,count,cancelled,replayed}` and
+  `interrupt:{status,reason,controlId}`. Each `cancelled` item carries `type`: `external`,
+  `internal` or `system`. Core does not notify the people whose messages were cancelled; the caller
+  decides. The same transaction expires pending failure-retry `Continue` controls in scope. In
+  single-session mode the Origin request covers every group.
+- **Stop notice.** When a turn is running, Core queues one standalone notice after Escape, bound
+  to the same run and runtime session, and drops it if either changes before delivery. Idle or
+  absent sessions get no notice and are never started. Caller text not starting with `[` gets a
+  `[System note] ` prefix at delivery.
+- Dashboard chat delivery state shows cancelled messages.
+
+### Changed
+- **Escape.** Every interrupt sends Escape to the current session. Repeated requests within 5
+  seconds reuse the same Escape until Core has pasted new input into that session.
+
+### Known limitations
+- Messages being delivered at the moment of the stop that are cancelled later are not listed in
+  `cancelled`.
+- Background agents or commands may still run after the main turn is idle; no notice is sent then.
+- Escape behaviour has not yet been verified against a live Codex session.
+
+### Internal
+- Docs: the `actions/interrupt` section of the Dashboard API reference describes stop, queue
+  cancellation, the notice and the cancelled list (#2094).
+
+## [1.1.3] - 2026-12-17
+
+Patch release on top of 1.1.2. The Dashboard lists sandbox network errors next to denied
+requests, and the pre-upgrade check names a Dashboard process that holds the port without a PM2
+registration. Components started from the Dashboard no longer overwrite its PM2 registration,
+AGY replies recorded only in the transcript no longer trigger no-response reminders, and Codex
+sessions get two opt-in settings: inheriting Codex's own Apps settings, and launching without the
+permission bypass.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.2.
+- **Codex permission setting source (#2093).** `CODEX_BYPASS_PERMISSIONS` is now read from the
+  instance `.env` first, even when the value there is blank; the process environment is used only
+  when `.env` does not have the key. Before, the project config writer preferred the process
+  environment. If the two disagree, check them before upgrading. With
+  `CODEX_BYPASS_PERMISSIONS=false`, new native Codex sessions start without
+  `--dangerously-bypass-approvals-and-sandbox`, and approval and sandbox policy come from Codex's
+  own settings. On existing installations, sync project settings (`node
+  cli/lib/sync-settings-hooks.js` from the Core package directory), relaunch affected sessions and
+  verify the effective approval and sandbox settings, as the
+  [Codex runtime guide](docs/runtime/codex.md) describes. Running sessions keep their flags until
+  they are relaunched, and explicit operator settings and resumed threads can keep earlier
+  permissions.
+- **Untracked Dashboard listener (#2054).** On Linux, the pre-install check of the upgrade (it
+  runs on the 1.1.2 → 1.1.3 upgrade too) looks for a process that holds the configured Dashboard
+  port, runs the registered Dashboard script as a child of this instance's PM2 daemon, and is
+  missing from PM2's process list. When it can verify that process and its socket, the upgrade
+  stops before installing files and reports the PID with recovery steps, in this order: run
+  `pm2 stop zylos-dashboard`; verify and stop the old listener and any other untracked Dashboard
+  listener on the port, and confirm the port is free; run `pm2 delete zylos-dashboard` and start
+  it again from the ecosystem config; confirm that the PID PM2 lists owns the port; then retry.
+  Stopping only the reported PID can leave a replacement listener and block the upgrade again.
+  When the process cannot be identified, the existing check that managed services are stopped
+  still applies.
+
+### Added
+- **Sandbox network errors in Dashboard (#2080).** Under Denied requests, a read-only list shows
+  the DNS failures for allowed domains that the sandbox gateway records (#2059): component,
+  domain, resolver error code, count, and first and last seen in the instance time zone. Rows
+  have no grant action. The list uses `GET /api/sandbox/network-errors`, with the same owner and
+  admin access as denied requests; missing or unreadable diagnostics show an empty list.
+- **Codex Apps opt-in (#2090).** With `CODEX_APPS_MODE=inherit`, new Codex sessions no longer pass
+  `-c features.apps=false`, so Codex decides which apps are available. Unset, blank, `off` and
+  any other value keep apps off. The setting applies to all Codex session groups on the
+  instance; the memory dream worker always keeps Apps disabled. See the
+  [Codex runtime guide](docs/runtime/codex.md) for approval limits over IM.
+
+### Fixed
+- **PM2 registration overwritten during component start (#2053, #2058).** When the Dashboard,
+  running under PM2, started a component through the ecosystem config, the component inherited
+  the Dashboard's PM2 registration fields. Core now removes those fields before the start and
+  keeps deployment settings such as `PM2_HOME` and `TZ`, so the caller keeps its own PM2 ID, name
+  and PID.
+- **False no-response reminders on AGY (#2081, #2086).** Completed AGY transcript steps with
+  text, thinking or tool calls count as response evidence for the activity monitor, so a
+  text-only reply no longer triggers a no-response nudge. A later reply with text also clears the
+  Dashboard's no-response marker; the Dashboard records a sanitized summary of it. Transcript
+  writes do not move the activity or quiet-turn clocks.
+- **Codex permission opt-out ignored at launch (#2092, #2093).** Native Codex launches added
+  `--dangerously-bypass-approvals-and-sandbox` even with `CODEX_BYPASS_PERMISSIONS=false`. They
+  now omit it for an explicit lowercase `false`; unset, blank and other values keep the
+  unattended default.
+
+### Internal
+- Docs: new [Codex runtime guide](docs/runtime/codex.md), linked from both READMEs (#2090, #2093).
+- Tests: a Linux integration test drives a private PM2 daemon through the ecosystem restart path
+  in the default suite (#2058).
+
+## [1.1.2] - 2026-12-16
+
+Patch release on top of 1.1.1. Dreaming can now update all four identity sections, with owner
+approval required for Who I Am and Principles. The daily upgrade check goes through the configured
+GitHub upstream and reports failures and skipped components. AGY sessions measure usage against
+the physical context window, and sandbox DNS failures are recorded as network diagnostics instead
+of denials.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.1.
+- **AGY context rotation (#2070).** When a usage sample has a valid physical window and input
+  token count, AGY rotation percentages are measured against the physical model window. Saved
+  percentages keep their values, so the same percentage now means more tokens: for Gemini 4 Neon
+  a 35% threshold moves from about 179K to about 367K tokens. On AGY 1.5.30 and later, Core also
+  estimates the auto-compaction point from the sample, and a threshold past that point can warn
+  (for a Gemini 4 Neon sample, thresholds above about 48.8%).
+- **Custom Orchestrator threshold (#2073).** Custom Orchestrator configurations now use the
+  Orchestrator (Neon) preset's rotation threshold. Check the value in Settings if you use a
+  custom Orchestrator.
+- **Sandbox DNS history (#2059).** At startup the sandbox gateway tries to move old DNS-failure
+  rows from `denied.json` to the new `network-errors.json`, with error code `UNKNOWN` and their
+  counts and times kept. If the diagnostics file cannot be read or written, the old rows stay
+  and the move is tried again on the next start. Real denials stay where they are.
+
+### Added
+- **Sandbox network diagnostics (#2059).** `zylos sandbox network-errors` lists DNS failures for
+  allowed domains, with the resolver's error code. Showing them in the Dashboard is planned
+  separately.
+
+### Changed
+- **Identity sections in dreaming (#2057).** The identity template has four sections in a fixed
+  order: Who I Am, Principles, Communication Style, and Personality & Behavioral Traits. Dreaming
+  replaces or inserts one whole section at a time and keeps the rest of the file byte for byte,
+  including extra sections in existing files. Changes to Who I Am and Principles are sent to the
+  owner and written only after explicit approval, even in automatic mode.
+- **Daily upgrade check (#2074, #2078).** The daily and Dashboard-triggered checks look up release
+  tags through the configured GitHub upstream, using the GitHub API when none is configured. Tag
+  installs from other Git hosts are now checked too, with the usual reminder and auto-upgrade
+  rules. A successful lookup that finds no tags, or only prerelease tags, is recorded as no stable
+  version rather than a failure. The result file lists skipped components with a reason, and a
+  failed run reports how many checks succeeded, failed and were skipped.
+- **AGY context usage (#2070).** Usage is measured against the physical model window whenever the
+  sample has a valid window and input token count; samples without them keep AGY's own
+  percentage. The auto-compaction estimate needs AGY 1.5.30 or later and is capped at the
+  physical window.
+- **Shared Neon threshold in Settings (#2073).** Dashboard shows, loads and saves the shared
+  threshold for a custom Orchestrator and notes that it is shared with the Neon preset.
+
+### Fixed
+- **Personality updates during dreaming (#2055, #2057).** Personality candidates are written
+  instead of being skipped. Correction evidence stays pending until a verified write or an
+  explicit rejection.
+- **Sandbox DNS failures shown as denials (#2059).** A host DNS outage no longer fills the
+  Dashboard's denied requests with fixed, ungrantable entries for allowed domains. These requests
+  still get a 502, and a corrupt or unreadable diagnostics file does not stop the gateway.
+- **AGY startup context truncated (#2072).** Hook injection is split into system messages of at
+  most 47 KiB each, so long startup context and the one-time rules reinjection arrive complete.
+- **Session pool memory in containers (#2075).** With a cgroup memory limit, the session pool uses
+  the container's own memory use, so low host memory no longer shrinks the pool or triggers
+  session reclaim.
+
+### Internal
+- Docs: shorter `comm-bridge` and `dashboard` skill descriptions, and `create-skill` asks for
+  descriptions of about 400 bytes or less (#2079).
+
+## [1.1.1] - 2026-12-15
+
+Patch release on top of 1.1.0. Dashboard conversation naming now runs in lightweight runtime
+processes. Claude context rotation is measured against the full model window. Owners can grant
+more sandbox requests from a denial record, and the Dashboard shows a reload prompt on phones
+when startup fails.
+
+### Upgrade notes
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- No database migration: the schemas stay at Dashboard 33, C4 7 and scheduler 4. npm
+  dependencies are the same as 1.1.0.
+- **Claude context rotation (#2028).** The rotation percentage for Claude sessions is now input
+  tokens divided by the full model window. The 20% and 75% defaults are unchanged. If you set a
+  custom threshold, check it in Settings: Dashboard now warns when it is above the point where
+  Claude Code compacts on its own.
+
+### Added
+- **Hosted session notices by exact source group (#2024).** A component can be granted the right
+  to send notices on behalf of one existing hosted source group. The grant stops applying when
+  the source is detached or deleted.
+- **More grants from sandbox denial records (#2031).** Owners can grant own-channel control
+  notices and automatic upgrades from a denial record. An automatic-upgrade grant needs an
+  explicit acknowledgement. Other host RPC requests stay fixed, with a reason shown.
+- **Display names in the session hosting list (#2019).** `GET /api/session-hosts` returns display
+  names for the source, target and initiator, or `null` when none is saved.
+
+### Changed
+- **Dashboard conversation naming (#2027).** First-reply naming and batch naming run through each
+  runtime's adapter in a short-lived process, with the adapter's naming default model (Claude
+  `claude-sonnet-5-5`, Codex `gpt-6.1-terra`, Antigravity `Gemini 4 Hydrogen (Medium)`). Batch
+  naming covers up to 20 unnamed conversations active in the past three days and shows
+  completion counts. `skills/dashboard/scripts/conversation-name.js` is removed.
+- **Claude context rotation and usage display (#2028).** See the upgrade note above. Dashboard,
+  CLI, check-context and the status line label the unit; missing token data shows as unknown and
+  never triggers rotation.
+- **Dashboard sandbox denials (#2021).** Clearer outcome and reason text in English and Chinese,
+  collapsible details, and the grant dialog shows the component, action, scope and activation.
+
+### Fixed
+- **Component update badges (#2016).** The Dashboard no longer offers an update when the saved
+  target is equal to or older than the installed version.
+- **Sandbox npm staging and gateway 429s (#2034).** Staged npm installs open at most 4
+  connections, below the sandbox gateway limit of 8, for fresh installs and upgrades.
+- **Leftover legacy session shards (#2039).** After a component upgrade commits, Core removes
+  that component's legacy `shards.d` entries that the new `SKILL.md` replaces with
+  `session_start_shards`.
+- **Dashboard startup failures on phones (#2045).** When startup fails, the Dashboard shows a
+  localized alert with a Reload button instead of a blank page.
+
+### Internal
+- CI runs the default Node test suite on pull requests in four shards (#2032).
+- Test reliability and cost: wait for the detached host upgrade before fixture cleanup (#2037);
+  smaller Dashboard object API fixture (#2041).
+- Docs: version scope of the `c4:` unknown-key and shard reference notes (#2029).
 
 ## [1.1.0] - 2026-12-14
 

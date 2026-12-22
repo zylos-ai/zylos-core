@@ -1,7 +1,7 @@
 # References
 
 ## Configuration Sources
-- Environment: ~/zylos/.env (TZ, DOMAIN, PROXY, API keys)
+- Environment: ~/zylos/.env (TZ, DOMAIN, HTTPS_PROXY / HTTP_PROXY, API keys)
 - Installed components: ~/zylos/.zylos/components.json
 
 ## Active IDs

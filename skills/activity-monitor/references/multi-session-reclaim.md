@@ -45,8 +45,10 @@ to start the Zylos services, so Dashboard and activity-monitor both inherit it.
 Setting this variable only for an individual PM2 service is unsupported:
 Dashboard cannot detect another service's environment, so its displayed value
 and read-only state may otherwise differ from the effective reclaim setting.
-After changing the variable, restart both services from that environment, for
-example `pm2 restart zylos-dashboard activity-monitor --update-env`.
+After changing the variable, use a shell with the new value and without PM2
+registration variables. The default Zylos agent shell is free of those
+variables. Check that `env | grep -c '^pm_id='` prints `0`. From that shell, run
+`pm2 restart zylos-dashboard activity-monitor --update-env`.
 `zylos restart` alone is not enough: it restarts activity-monitor with the
 caller's environment but does not restart Dashboard.
 
@@ -103,6 +105,41 @@ The mark also ends when the group's slot is released (TTL reclaim, eviction, rel
 group deletion, or an expired held slot). TTL reclaim and memory-pressure
 reclaim still apply to exempt groups. When every running group is exempt,
 waiting groups stay queued with the usual capacity notice.
+
+A group started with `zylos group start --ttl-exempt` is skipped by idle TTL
+reclaim, so it stays warm however long it is idle. Use it for a session that
+must answer without a cold start, and mark only that session. Only automatic
+idle TTL is skipped. The mark does not exempt the group from capacity eviction;
+pass `--evict-exempt` as well for that. For an already-running group, the
+supervisor applies the mark to the current slot, and a true `ttlExempt` in the
+CLI output confirms it.
+
+The mark lives on the group's occupancy row, with the same lifetime as the
+eviction exemption:
+
+- **Kept** across restarts that relaunch the group into its held slot: a
+  container restart, a crash or an upgrade restart. The ended run's
+  slot is held for 120 seconds, and the continuation that takes it over keeps
+  the mark.
+- **Lost** when the slot is released or cleared: memory-pressure reclaim,
+  capacity eviction (unless also `--evict-exempt`), voluntary release,
+  `zylos group delete`, `zylos group ttl-exempt clear`, or a held slot that
+  expires before the group is relaunched. The next run of the group is then an
+  ordinary run.
+
+A caller that needs the group to stay resident should run
+`zylos group start --group <full-group-name> --ttl-exempt` again after a loss.
+On a group that is already running, the command only re-applies the mark; it
+does not restart the session.
+
+The trade-off: an exempt group keeps its slot while idle, so fewer slots remain
+for other groups. After a long idle period its prompt cache has expired, and
+its next message rewrites the cache for the whole context. In exchange, it
+answers without a cold start.
+
+Use `zylos group ttl-exempt clear --group <full-group-name>` to clear the mark
+while the session keeps running; the result and exit codes match
+`zylos group evict-exempt clear`.
 
 Capacity eviction (a waiting group needs a slot) and memory-pressure reclaim
 first send the same pre-reclaim check to the selected group, but with a

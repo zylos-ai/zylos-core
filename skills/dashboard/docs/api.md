@@ -26,7 +26,7 @@ Fleet views load the local module through `/fleet/:name/_assets/runtime-descript
 - **Read**: an authenticated browser session or an API session with `read` or `admin` scope. An API key must first be exchanged for an API session through the existing authentication API.
 - **Admin**: an authenticated administrator. API writes with the local password cookie also require a [same-origin request](#same-origin-writes). Read-scope API sessions cannot write or read conversation content, attachments or full terminal history.
 - **Local owner**: an administrator logged in with the local password cookie.
-- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, and writes to `/api/settings/chat`. Direct requests follow each route's own access rules.
+- **Local only**: answered only by the instance's own Dashboard, never through the Fleet proxy. A request to `/fleet/:name/...` for one of these routes returns 403 `local_endpoint_not_proxyable`. This covers `/api/fleet/agents` and everything under it, `/api/instance/name`, writes to `/api/settings/chat`, and the device pairing review routes. Direct requests follow each route's own access rules.
 
 ### Same-origin writes
 
@@ -57,13 +57,17 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
+| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments |
+| `conversations.mark_read` | `PUT /api/conversations/:id/read` |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
 | `fleet.read` | `GET /api/fleet` |
+| `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe`, `POST /api/capabilities/v1/stt/stream-ticket`, `WS /api/capabilities/v1/stt/stream` |
+| `tts.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/tts/synthesize` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
-New and edited scopes must be `read`, `admin`, or known permission names. Custom scopes are deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). When reading a stored custom scope, Dashboard ignores unknown permission names, including the retired `conversations.write`. A key with no recognized permission is listed as having no permissions and receives 401 `invalid_api_key` at token exchange. Conversation writes with a custom key return 403 `insufficient_scope` with `required: "admin"`. Browser administrators and admin keys continue to use the applicable chat access checks. Every request uses the key's current scope, including checks on open pushes, terminal leases and streams.
+New and edited scopes must be `read`, `admin`, or known permission names. Custom scopes are deduplicated, sorted and joined with commas (for example `groups.control,groups.read`). When reading a stored custom scope, Dashboard ignores unknown permission names, including the retired `conversations.write`. A key with no recognized permission is listed as having no permissions and receives 401 `invalid_api_key` at token exchange. Custom keys can send text or mark a conversation read with the corresponding permission. Other conversation writes return 403 `insufficient_scope` with `required: "admin"`. Components cannot receive either conversation write permission. Every request uses the key's current scope, including checks on open pushes, terminal leases and streams.
 
 Admin API sessions can list keys and create, rotate, change, revoke and permanently delete non-admin keys. Through Fleet, both the caller and the registered upstream session must have admin access. Creating an admin key, changing a key to or from `admin`, rotating, revoking or deleting an admin key, and changing the remote access switch (`PUT /api/settings/chat`) require a local password session (403 `local_cookie_required` for an admin API session). When an admin API session purges revoked keys, the purge skips revoked admin keys. The local password session can purge all revoked keys. The CLI writes the local database directly and retains full access.
 
@@ -102,8 +106,8 @@ Use the spelling below as returned: `session_mode` and `sessionMode` intentional
 | `POST /api/auth/token` | Public credential exchange | Bearer `zylos_ak_...` key returns `ok:true`, `token:string` (`zylos_st_...`), `expires_at:string` (ISO), `ttl_seconds:number` (86400), `scope:string` (`read`, `admin` or a custom permission list, see [API key scopes](#api-key-scopes)) |
 | `GET /api/instance` | Read | `agent.name:string`, `agent.avatar_version:string|null`, `default_runtime:string`, `session_mode:object` with `sessionMode:"single"\|"multi"\|"unreadable"`; see [instance fields](#get-apiinstance) for additional observations |
 | `GET /api/groups/origin` | Read | `presence:"running"\|"starting"\|"not_running"\|"unknown"`, `state.kind:"working"\|"idle"\|"starting"\|"stopping"\|"offline"\|"unknown"`, `flags:object`, `run:{runId:string\|null,sessionId:string\|null,createdAt:string\|null}\|null` |
-| `POST /api/groups/origin/actions/interrupt` | Admin | JSON `{runId:string,sessionId?:string\|null}`; result fields described below |
-| `POST /api/groups/origin/actions/chop-chop` | Admin | Same target body as interrupt; result fields described below |
+| `POST /api/groups/origin/actions/interrupt` | Admin | Targeted interrupt or [queue cancellation](#post-apigroupsidactionsinterrupt) |
+| `POST /api/groups/origin/actions/chop-chop` | Admin | JSON `{runId,sessionId?}` |
 | `POST /api/groups/origin/actions/restart` | Admin | JSON `{runId?:string,sessionId?:string\|null}`; result fields described below |
 | `GET /api/groups/counts` | Read | `readAt:string` (ISO), `listKnown:boolean`, `running:{total:number,states:object,flags:object}`, `offline:{total:number,waitingSlot:number,startFailed:number}`, `pool:{used:number\|null,capacity:number\|null}\|null` |
 | `GET /api/usage/summary` | Read | `tz:string`, `tzFallback:boolean`, `scope:"all_groups"`, `today:object`, `sevenDay:object`; period and runtime fields described below |
@@ -114,7 +118,7 @@ Exchange the API key once and **cache/reuse the 24-hour session token** as `Auth
 
 Origin detail exposes `presence:"running"|"starting"|"not_running"|"unknown"`, `state.kind:"working"|"idle"|"starting"|"stopping"|"offline"|"unknown"`, `flags:object`, and `run:{runId:string|null,sessionId:string|null,createdAt:string|null}|null`. Origin flags are optional independent entries, not booleans; an absent entry means that flag was not observed. The supported entries are `queued:{count:number,oldestAt:string|null,waitSeconds:number|null}`, `blocked:{reason:"auth_failed"|"rate_limited",runtime:string|null,recoveryAt:string|null}`, `waitingSlot:{position:number}`, `startFailed:{count:number,lastAt:string|null,reason:string|null}`, `unreadable:{reasons:string[]}` and `noResponse:{since:string|null}`. Counts use numeric entries for every running state (`working`, `idle`, `starting`, `stopping`, `unknown`) and every flag (`queued`, `blocked`, `waitingSlot`, `startFailed`, `unreadable`, `noResponse`).
 
-Controls target `origin` in both configured modes; instances without a `session_mode` key retain the empty legacy target. The page's optional `sessionGroup` value follows the public view: `origin` in multi, `null` in single, including native single. A mismatching value returns `TARGET_SCOPE_MISMATCH`. Before interrupt or chop-chop, read Origin and send its current `run.runId`; both actions require a nonempty `runId` in both modes. If `run` or `runId` is null, a target has not been established. Passing the observed `sessionId` additionally binds the session. Restart allows an omitted `runId` (including a stopped Origin); pass the observed identity when targeting a particular run. Refresh after a target rejection. For example: `POST /api/groups/origin/actions/interrupt` with `{"runId":"observed-run","sessionId":"observed-session"}`.
+Controls target `origin` in both configured modes; instances without a `session_mode` key retain the empty legacy target. The page's optional `sessionGroup` value follows the public view: `origin` in multi, `null` in single, including native single. A mismatching value returns `TARGET_SCOPE_MISMATCH`. Chop-chop requires the current `runId` and accepts an optional `sessionId` to pin the session. Interrupt resolves the current Origin session when requested. Restart allows an omitted `runId` (including a stopped Origin); pass the observed identity when targeting a particular run. Refresh after a target rejection. For example: `POST /api/groups/origin/actions/interrupt` with `{"runId":"observed-run","sessionId":"observed-session"}`.
 
 Action results expose `ok:boolean` and, **when applicable to that outcome**, `submission:string`, `requestId:string`, `controlId:number|null`, `currentRunId:string|null`, `rejectionCode:string|null`, and `error.code:string`. Interrupt/chop-chop use `submission:"submitted"|"rejected"|"unknown"`; restart uses `"accepted"|"rejected"|"not_submitted"|"unknown"`. Missing-target validation can return only the common error envelope. A stale run may return HTTP 409 `TARGET_MISMATCH` (controls) or `stale_target` (restart), retaining the current identity when available. `messageKey`, `messageParams` and `message` are UI text and **are not part of this compatibility list**, including `error.message`. Submission is not delivery or restart completion; do not blindly retry an unknown result.
 
@@ -248,6 +252,10 @@ When the runtime supports a custom session model, the response includes `session
 `dream` is `{model:string|null,effort:string|null,default_model:string,default_effort:string|null,efforts:string[]}` for this runtime's nightly dreaming calls: `model` and `effort` are the values saved for this runtime (`memory_dream_model` / `memory_dream_effort` in the instance configuration, also written by `zylos config set`), null meaning the runtime's default is used; `default_model` and `default_effort` are those defaults; `efforts` lists the effort values the runtime accepts. A runtime whose model name carries the effort (Antigravity) has `default_effort:null` and empty `efforts`.
 
 `notice_language` is `{language:string|null, options:Array<{code:string,label:string}>}`. It reports the same instance-wide setting for every runtime. A null value uses legacy notice wording. The options pair each supported code with its native name.
+
+`session_model.threshold_model` is an optional model ID in the standard runtime-options response and the instance defaults projection. When present, use it to look up the custom model's rotation threshold and maximum, and as the `model` in `set-threshold` requests. Antigravity uses `gemini-pro-orchestrator-neon` for both custom Orchestrator and the Neon preset.
+
+`session_model.threshold_model_display_name` is the optional display name for that preset from the runtime adapter's model catalog. The Dashboard uses it in the shared-threshold note and save confirmation. Requests still use the model ID.
 
 **Errors:** 400 `INVALID_RUNTIME`; common read errors.
 
@@ -623,17 +631,47 @@ Both methods allow the local admin or an API key with `groups.settings`. Fleet r
 
 ### POST /api/groups/:id/actions/interrupt
 
-**Access:** Admin. **Parameters:** encoded ID; JSON `{runId:string,sessionId?:string|null}` binding the request to observed identity. Non-Origin requires `runId`; Origin delegates to Core's session action handling.
+**Access:** Admin. **Parameters:** encoded ID and JSON object. Optional `runId` and `sessionId` accept nonblank strings. The Admin route also accepts `sessionId:null`. Core binds Escape to the currently observed session, regardless of busy state or supplied identifiers. Delivery requires the bound session to remain present. When the same run has a pending Escape a new request returns the existing `controlId`. A delivered Escape is also reused for five seconds, until Core has successfully pasted new input into that session. A stop notice leaves the Escape deduplication window in effect.
 
-Returns `ok:boolean`, `controlId:number|null`, `submission:string`, optional `rejectionCode:string|null`, `currentRunId:string|null`, `unknown?:boolean`, and `steps:object[]`. Core may add `data` or `error`. A submitted Escape is not a delivery acknowledgement.
+Returns `ok:boolean`, `controlId:number|null`, `submission:string`, optional `rejectionCode:string|null`, `currentRunId:string|null`, and `steps:object[]`. Core may add `data` or `error`. An absent session returns a rejection with `TARGET_NOT_RUNNING`. Escape is submitted asynchronously.
 
-**Errors:** 400 `SESSION_GROUP_INVALID`, `TARGET_REQUIRED`, `INVALID_ARGUMENT`; 409 `not_multi`, `TARGET_MISMATCH` for stale `runId`, or `STALE_TARGET` for stale `sessionId` with current `runId` (`error.code` and `rejectionCode` are `STALE_TARGET`, message `The target session has changed`, `currentRunId:null`); result `RESULT_UNKNOWN` or Core rejection codes; common write errors.
+**Errors:** 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `INVALID_NOTICE`. 409 `not_multi`. Core can also reject unavailable target observations.
 
-Example: `POST /api/groups/telegram%3Aexample/actions/interrupt` with `{"runId":"observed-run","sessionId":"observed-session"}`.
+Example: `POST /api/groups/telegram%3Aexample/actions/interrupt` with `{}`.
+
+Set `cancelQueued:true` and supply a UUID `requestId` to also cancel queued requests. Without `cancelQueued:true`, the inbound queue stays intact. Multi-session mode scopes cancellation to the path's group. In single-session mode, Origin cancels across its entire inbound queue and the resulting cutoff persists through mode switches.
+
+`notice` is optional and requires `cancelQueued:true`. Supply one rendered line of 1–500 Unicode characters after trimming. Invalid notices return HTTP 400 `INVALID_NOTICE` on both the main and sandbox paths. This includes a notice without `cancelQueued:true`, a non-string value, an invalid length, line breaks, angle brackets or control characters. A missing or invalid UUID returns HTTP 400 `INVALID_ARGUMENT`.
+
+For both ordinary interrupt and stop with queue cancellation, Core records one inbound stop notice for the target session group in the Escape transaction when the target's READY run and runtime session identity are confirmed. This applies to both busy and idle sessions. Core attempts delivery about one second after Escape, ahead of queued input, using the standard input readiness checks. The notice follows the ordinary inbound queue and appears in conversation history after delivery. When stop-all cancels an earlier notice and reuses its Escape, Core writes a replacement after the new cutoff. A caller notice beginning with `[` is delivered as supplied. Otherwise Core prepends `[System note] ` after validating the caller text. If no caller notice is supplied, Core uses the English default with the instance's local time and UTC offset.
+
+A starting session without a confirmed READY identity receives only the Escape submission. A stop requested while the target is absent queues no Escape or notice. If a session ends after a notice has been queued, ordinary inbound delivery may start a replacement session.
+
+```json
+{
+  "runId": "observed-run",
+  "cancelQueued": true,
+  "requestId": "22500b87-0009-4bbe-8323-ca225c899105"
+}
+```
+
+An honored queue cancellation returns HTTP 200 with `ok:true`, `cancel:{cutoffId,count,cancelled,replayed}` and `interrupt:{status,reason,controlId}`, alongside applicable ordinary interrupt fields. `cancelled` lists `{id,channel,endpoint,type}` for inbound rows cancelled in the transaction. The `type` is `external` for inbound channel messages, `internal` for messages from other Agent threads, and `system` for the `system`, `void`, `control` and `scheduler` channels. Callers decide whether and how to notify people using this list. In-flight messages may be cancelled later during requeue, delivery failure or orphan recovery. Those cancellations occur after the response list is recorded. An empty queue may return a zero cutoff and an empty list. For OpenMax rows, parse the `|msg:` segment of the stored endpoint by name. Treat a missing segment as unknown.
+
+| `interrupt.status` | `reason` | `controlId` |
+| --- | --- | --- |
+| `queued` | `null` | The queued Escape control ID |
+| `skipped` | `no_target` | `null` |
+| `rejected` | Core rejection code, including `TARGET_NOT_RUNNING` when a run ID was supplied but the session is absent. Includes `currentRunId` when known and `null` otherwise. | `null` |
+
+Only `cancel` indicates that the cancellation took effect. Escape delivery is asynchronous. Core retains results for at least 24 hours. A retry with the same request ID and group returns `replayed:true` and reuses the cutoff and receipt. A different request ID starts a new cancellation.
+
+Core takes the cutoff when it handles the request. Inbound messages that reach C4 after the user's click but before the stop request can be cancelled. Callers can compare returned IDs with their own click time. The same transaction expires pending failure-retry `Continue` controls in the cancellation scope. Input already pasted into the runtime, interrupting the current turn and stopping background work are best effort.
+
+Use `GET /api/instance` to check that the target Core release supports queue cancellation. On `INVALID_NOTICE`, retry the same stop request without `notice` to use the default text. With older Core, fall back to ordinary interrupt only on HTTP 400 (`INVALID_ARGUMENT` on the sandbox route or `TARGET_REQUIRED` when the main route received no run ID). A 2xx response without `cancel` may already have sent Escape.
 
 ### POST /api/groups/:id/actions/chop-chop
 
-**Access:** Admin. **Parameters:** same identity body as interrupt.
+**Access:** Admin. **Parameters:** JSON `{runId:string,sessionId?:string}` for the observed identity.
 
 Returns a Core nudge result envelope with `ok:boolean`, optional `steps:object[]`, `unknown:boolean`, `submission:string`; failures use `error:{code,message}` and non-2xx HTTP status. Steps describe submitted controls; a partial/unknown result is not safe to repeat blindly.
 
@@ -643,7 +681,7 @@ Example: `POST /api/groups/telegram%3Aexample/actions/chop-chop` with `{"runId":
 
 ### POST /api/groups/:id/actions/restart
 
-**Access:** Admin. **Parameters:** same identity body as interrupt. For a stopped Origin, an empty body requests a wake. A run-bound request for an absent target returns `already_stopped` without waking it.
+**Access:** Admin. **Parameters:** JSON `{runId:string,sessionId?:string}` for the observed identity. For a stopped Origin, an empty body requests a wake. A run-bound request for an absent target returns `already_stopped` without waking it.
 
 Returns the supervisor result with `ok:boolean`, `requestId?:string`, `submission:"accepted"|"rejected"|"unknown"|"not_submitted"`, optional `completion:string`, `unknown?:boolean`; failures use `error:{code,message}` and non-2xx HTTP status. Each group can have one pending manual restart. Requests for different groups are admitted independently. Origin uses the same public address and Core's Origin action implementation. Query the restart resource to establish progress.
 
@@ -685,7 +723,7 @@ Example: `GET /api/groups/telegram%3Aexample/deletion-preview`.
 
 ### DELETE /api/groups/:id
 
-**Access:** As the preview; a browser-cookie request must also be same origin. **Parameters:** encoded ID; JSON `{confirmed:true,operationId:string,cutoffId:integer}` from a fresh preview. Operation IDs are nonempty and at most 128 characters; cutoff is a nonnegative safe integer. Origin cannot be deleted.
+**Access:** As the preview; a browser-cookie request must also be same origin. **Parameters:** encoded ID; JSON `{confirmed:true,operationId:string,cutoffId:integer,interrupt?:boolean}` from a fresh preview. When `interrupt` is true, stop the running session without waiting for its turn to finish and cancel pending inbound messages through the confirmed cutoff. Include `interrupt:true` on every retry of an interrupted deletion. Operation IDs are nonempty and at most 128 characters; cutoff is a nonnegative safe integer. Origin cannot be deleted.
 
 HTTP 202 means deletion remains pending: draining returns `{ok:true,pending:true,operationId:string,reason:"draining"}`; waiting for usage finalization uses `reason:"usage_pending"`. These pending results contain neither `counts` nor `countsEstimated`. Retrying the same confirmed operation after it finishes returns HTTP 200 with `ok:true`, `pending:false`, `operationId:string`, `counts:object`, `countsEstimated:boolean`, `retainedMessages:number` and `groupDataRetained:boolean`. Counts and retained-target metadata appear only in the completed result.
 
@@ -821,14 +859,20 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 | `GET /api/sandbox/support` | Runs Core's support probe (up to 15 s): `{status:"supported",code:null,executable,repair:null,checkedAt}`, `{status:"unsupported",code,repair,exitCode,stderr,checkedAt}` (`code` is the probe code, for example `APPARMOR_BLOCKED` or `NODE_VERSION_UNSUPPORTED`; `repair` is Core's repair text). | 502 `probe_failed`. Example: `GET /api/sandbox/support`. |
 | `GET /api/sandbox/components` | Every registered component, sorted by name: `{items:[{name,enabled,state,lastError}]}`. `enabled` is the profile's value, false without a profile, or null when the profile cannot be read (`state` is then `unknown`). One request fills the isolation column of the component list. | 503 `components_unreadable`. Example: `GET /api/sandbox/components`. |
 | `GET /api/sandbox/components/:name` | `{name,profile,preview:{profile,requested},isolation,hostDefaults,paths:{root,home}}`. `profile` is the saved profile or null; `preview.profile` is the default profile for a first assignment (off, `dashboardApi:[{action:"instance.read"}]`, `messaging.outboundChannels:[<name>]`, nothing else). `preview.requested` is what the component's SKILL.md `sandbox:` block asks for, as `{env,domains,dashboardApi,publicWeb}`: `env` the valid variable names from `env`, `domains` the lowercased exact hosts, wildcard subdomains, and `*` (all public domains) from `domains`, `dashboardApi` the known tier-2 grants from `dashboard_api` (`scope: own_channel` becomes `{channel:<name>}`; `instance.read` and unknown actions are left out), and `publicWeb` the routes from `public_web.routes` (`/` or normalized absolute paths, deduplicated), read the same way Core reads them for upgrade requests. Nothing in `requested` is granted until the owner picks it. `hostDefaults` lists the Dashboard API grants the component holds on the [host component socket](#host-component-socket) whatever its profile says (the non-sensitive actions it requests), as `[{action,scope?}]`; it is null when the component is assigned to the sandbox or its grants cannot be read. The page shows them as on and not editable while the component runs on the host. `paths` lets the page warn about sensitive mounts. | 404 `unknown_component`; 503 `profile_unreadable`, `components_unreadable`. Example: `GET /api/sandbox/components/pages`. |
-| `PUT /api/sandbox/components/:name` | Body: the whole profile (up to 64 KiB). Validates and writes the profile. An enabled profile starts the gateway if needed and reloads it for `component:<name>`. A disabled profile reloads when the gateway is required or healthy. If neither holds, the save succeeds without a reload. Changes to sandbox assignment or public web grants also update the component's managed Caddy routes. New grants take effect after restart and successful revocations close active requests and WebSockets when the gateway reloads. Returns `{ok:true,profile,changes:{channel,boundary},effect,isolation,hostDefaults,caddy?}`. The optional `caddy` result includes `success` and can include `action`, `notice`, or `error`; `changes` lists the changed top-level fields, `effect` is `immediate` when only gateway rules changed and `restart_required` when the launch boundary changed. Unassigning is `enabled:false` here, then a restart. A component that has never been in the sandbox can be given an `enabled:false` profile here too, to grant it Dashboard API actions on the host; it also closes that component's host socket requests that lost their grants. | 400 `invalid_profile` (`field`, `reason`); a rejected public web route includes `field: "publicWeb.routes"`, `route` and `reason: "PUBLIC_WEB_ROUTE_CONFLICT"`. Also `invalid_request`; 404 `unknown_component`; 409 `UPGRADE_IN_PROGRESS`; 413 `payload_too_large`; 503 `profile_unreadable`, `GATEWAY_RELOAD_FAILED` (with the saved `profile`, `changes`, `effect`, `isolation`, `hostDefaults`). Example body: the profile from the detail response with `"enabled":true`. |
+| `PUT /api/sandbox/components/:name` | Body: the whole profile (up to 64 KiB). Validates and writes the profile. An enabled profile starts the gateway if needed and reloads it for `component:<name>`. A disabled profile reloads when the gateway is required or healthy. If neither holds, the save succeeds without a reload. Changes to sandbox assignment or public web grants also update the component's managed Caddy routes. New grants take effect after restart and successful revocations close active requests and WebSockets when the gateway reloads. Returns `{ok:true,profile,changes:{channel,boundary},effect,isolation,hostDefaults,caddy?,proxyWarning?}`. When enabling sandboxing, `proxyWarning` may contain an upstream proxy setup message. A saved profile with a failed gateway reload can also return this message. The optional `caddy` result includes `success` and can include `action`, `notice`, or `error`; `changes` lists the changed top-level fields, `effect` is `immediate` when only gateway rules changed and `restart_required` when the launch boundary changed. Unassigning is `enabled:false` here, then a restart. A component that has never been in the sandbox can be given an `enabled:false` profile here too, to grant it Dashboard API actions on the host; it also closes that component's host socket requests that lost their grants. | 400 `invalid_profile` (`field`, `reason`); a rejected public web route includes `field: "publicWeb.routes"`, `route` and `reason: "PUBLIC_WEB_ROUTE_CONFLICT"`. Also `invalid_request`; 404 `unknown_component`; 409 `UPGRADE_IN_PROGRESS`; 413 `payload_too_large`; 503 `profile_unreadable`, `GATEWAY_RELOAD_FAILED` (with the saved `profile`, `changes`, `effect`, `isolation`, `hostDefaults`). Example body: the profile from the detail response with `"enabled":true`. |
 | `POST /api/sandbox/components/:name/restart` | No body. Restarts the PM2 service named by SKILL.md `lifecycle.service.name`, by replacing its saved PM2 definition with the Core ecosystem entry for the current profile. After saving an assignment change, use this endpoint to apply the new launch boundary. After a successful restart with sandboxing disabled, Core checks whether it can retire the idle gateway. A cleanup failure is logged and the restart still returns success. Returns `{ok:true,service,isolation}`. | 404 `unknown_component`; 409 `no_service`, `UPGRADE_IN_PROGRESS`; 502 `restart_failed`. Example: `POST /api/sandbox/components/pages/restart`. |
 | `POST /api/sandbox/reload` | Optional JSON `{source}`, where `source` is `component:<registered name>`; an empty body reloads everything. Starts the gateway if required, then reloads it. If the gateway is idle and its socket is unavailable, returns `{ok:true}` without a reload. Used after a failed reload ("Apply again"). | 400 `invalid_request`; 409 `UPGRADE_IN_PROGRESS`; 503 `GATEWAY_RELOAD_FAILED`. Example body: `{"source":"component:pages"}`. |
 | `POST /api/sandbox/gateway/restart` | No body. Starts or restarts the gateway through Core and waits for its admin socket health check. This also works when the gateway has no PM2 registration. Returns `{ok:true,ready:true}`. | 502 `restart_failed`; 503 `gateway_not_ready`. Example: `POST /api/sandbox/gateway/restart`. |
 | `GET /api/sandbox/denied` | Returns the entries of `denied.json` in `{items,count}`, newest `lastSeen` first. Items have `{id,source,action,target,reasonCode,grantable,firstSeen,lastSeen,count}`. The current grant mapping determines `grantable` for `RPC_NOT_ALLOWED` entries, including older records. For grantable hosted notice records, `currentHost` is the current host's full group name or null if unavailable. The gateway does not store that field. Missing fields are null, `count` is at least 1, and entries without `id`, `source`, `action` or `target` are skipped. A missing file is an empty list. | 503 `denied_unreadable` (including a file that is not `schemaVersion:1`). Example: `GET /api/sandbox/denied`. |
 | `POST /api/sandbox/denied/:id/grant` | An automatic-upgrade grant requires the JSON body `{"acknowledged":true}`. All other grants need no body. Adds the rule from the table below to the component's profile, validates, writes and reloads as in `PUT`. Returns the `PUT` result plus `granted:{id,field,value}`. Grants and saves are serialized. | 400 `grant_unsupported`, `invalid_profile`, `invalid_request`, `auto_upgrade_ack_required`; 403 `not_grantable`; 404 `denied_entry_not_found`, `unknown_component`; 409 `no_profile`, `UPGRADE_IN_PROGRESS`, `hosted_target_unavailable`; 413 `payload_too_large`; 503 as in `PUT`. Example: `POST /api/sandbox/denied/d-7f3a/grant`. |
 
-**Public egress.** Set `network.allowDomains` to `["*"]` to allow connections to public destinations. The gateway still blocks loopback, private and other non-public addresses.
+`GET /api/sandbox/network-errors` uses the same owner session and admin key access as denied requests. It is a read-only [collection](list-api-standard.md). It accepts `limit` (1–100, default 50), `cursor` and `include=total`. Rows are ordered by descending `lastSeen`, then ascending `id`. Each row contains a string `id`, `component`, `domain` and `errorCode`, a positive integer `count`, and ISO 8601 timestamps `firstSeen` and `lastSeen`. The resolver error code is the value recorded by the gateway, including `UNKNOWN` when the gateway could not record the original code. Invalid queries return 400 `invalid_parameter` or `invalid_cursor`. A missing, unreadable or malformed diagnostics file returns an empty collection. Example response to `GET /api/sandbox/network-errors` with no diagnostics is `{"items":[],"nextCursor":null}`.
+
+**Public egress.** Set `network.allowDomains` to `["*"]` to allow connections to public destinations. The gateway still blocks loopback, private and other non-public addresses for names allowed only by `*`, including when proxy resolution below is on.
+
+**Upstream proxies.** The gateway selects one upstream per request kind per instance. CONNECT uses `HTTPS_PROXY` then `https_proxy`. Plain HTTP uses `HTTP_PROXY` then `http_proxy`. For each name, a non-empty value in the instance `.env` takes precedence over the process environment. When neither name for a request kind supplies an upstream, the gateway connects directly for that kind. The gateway warns about invalid values and skips them. The gateway ignores its own listener at `127.0.0.1:18080`. Component-specific variables such as `TELEGRAM_PROXY_URL` apply to host mode only.
+
+**Proxy resolution.** `network.proxyResolve` is an optional boolean that only the owner sets on this page; a component cannot ask for it in SKILL.md, and a missing field means off. The page writes it only while it is on. It applies when an upstream proxy is configured for the request kind, to host names matched by an `allowDomains` entry other than `*` (an exact name such as `api.example.com`, or a `*.example.com` pattern). For such a name the gateway does not look it up itself: it sends `CONNECT <host>:<port>` to the upstream proxy, which resolves and connects, on both the `CONNECT` and the plain HTTP path. This is for hosts whose own DNS is unavailable or poisoned while the proxy resolves correctly. A name allowed only by `*` is still resolved on this host and must be public, so `*` cannot reach host or private services through the proxy. The gateway cannot see the address the proxy connects to, so a listed name that resolves to a loopback or private address is reachable; the page states this next to the switch. Literal non-public IP addresses and `localhost` or `*.localhost` are still refused with `NON_PUBLIC_ADDRESS`, which cannot be granted. A proxy that refuses or fails is answered like a failed connection on the normal path (502 to `CONNECT`) and is not written to network errors, because the gateway made no DNS query. Turning the option off, or removing the entry that listed a name, closes the tunnels opened for that name. The option stays on across component upgrades, so a domain that an upgrade newly requests also goes to the proxy once the owner approves it; the upgrade approval marks such domains (`proxyResolve: true` on the approval item), and a declined domain is not added.
 
 **Grant mapping.** Shared by the server and the page (`deniedGrant` in `public/js/wb/sandbox-profile.js`). `:name` is the component in the entry's `source` (`component:<name>`).
 
@@ -882,7 +926,7 @@ The TCP listener (HTTP and WebSocket upgrades alike) deletes every `X-Zylos-Sand
 | `instance.read` | `GET /api/health`, `/api/instance`, `/api/instance/resources` | Health and resources as on TCP. `/api/instance` returns only `agent` (`name`, `color`, `avatar_version`), `tz`, `public_address`, `session_mode` (`{sessionMode}`), `default_runtime`, `defaults`, `versions`, `runtimeHealth`, `resources` and `services`; accounts, supervisor and restart state, the running operation and any field added later are left out. |
 | `instance.settings.request` | `POST /api/instance/settings/requests`, `GET /api/instance/settings/requests/:requestId` | Tier 2. Submit a setting change for owner approval and poll requests submitted by this component. See [Instance setting requests](#instance-setting-requests). |
 | `groups.counts` | `GET /api/groups/counts` | [Instance-wide aggregate counts](#get-apigroupscounts), including the slot pool when available. The response contains no group identifiers, names, channel labels or message text. Existing profiles need an explicit `groups.counts` grant. |
-| `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. JSON takes a current nonblank string `runId` and an optional nonblank string `sessionId`. Invalid JSON, extra keys and invalid fields return 400 `INVALID_ARGUMENT`; over 4096 bytes returns 413. The regular Dashboard command result includes `submission` and, when applicable, `unknown`. Single-session mode returns 409 `not_multi`. Example: `POST /api/groups/telegram%3Ateam/actions/interrupt` with `{"runId":"<current run ID>"}`. |
+| `groups.control` (channel) | `POST /api/groups/:id/actions/restart`, `/actions/chop-chop`, `/actions/interrupt` | Both the gateway and Dashboard require a group belonging to the component's own channel. Origin, foreign and unknown groups return 403 `CROSS_CHANNEL_FORBIDDEN`. Restart and chop-chop require a current nonblank `runId` and accept an optional nonblank `sessionId`. Interrupt accepts optional nonblank `runId` and `sessionId`, plus `cancelQueued`, `requestId` and `notice` as documented above. Invalid notices return 400 `INVALID_NOTICE`. Invalid JSON, extra keys and other invalid fields return 400 `INVALID_ARGUMENT`. Bodies over 4096 bytes return 413. Single-session mode returns 409 `not_multi`. |
 | `groups.counts` (single-session Origin) | `GET /api/groups/origin` (this literal path only), while `~/zylos/.zylos/config.json` is readable and explicitly sets `session_mode` to `"single"` | Origin's metrics view, needing no channel: `id` (`"origin"`), `presence`, `side`, `state` (`kind`, `since`, and `stale`, `sampledAt`, `lastState` when observed), `duration`, `mainAgent`, `contextPct`, `readAt`, `runtimeInfo` (`runtime`, `model`, `effort`, `runningVersion`, `installedVersion`, `update`, `pendingRestart`, and `modelMatches` when observed) and `effective` (`runtime`, `model`, `effort`, `runtimeOverridden`, `modelOverridden`), as in [group detail](#get-apigroupsid). In single-session mode Origin takes every channel's messages, so everything else is left out, including the display name, the message preview, current action, tools, queue, `flags` and `lastActivityAt` (their queued counts and times cover every channel), live and raw message fields, configuration, run identity and fields added later. Any nonempty `include` value is refused with `API_NOT_ALLOWED` (an empty `include=` is accepted); without `groups.counts` the gateway returns 403 `SANDBOX_PERMISSION_DENIED` and records a grantable denied entry that adds `groups.counts`. `sandbox-gateway` reads the mode the same way, on each such request, and maps this path to `groups.counts` only then. Origin's runs, events, backlog and usage, the group list and activity, and Origin control keep the rules of their rows. In multi-session mode, or when the file, the key or its value is missing, invalid or unreadable, this row does not exist and the `groups.read` row below answers: the gateway refuses Origin with `CROSS_CHANNEL_FORBIDDEN` (not grantable) before Dashboard is asked. The mode is read on each such request. Example: `GET /api/groups/origin`. |
 | `groups.read` (channel) | `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `:id/runs`, `:id/events`, `:id/backlog`, `:id/usage` | Only groups whose C4 catalog row names this channel's component. The list filters before paging, so `limit`, `nextCursor` and `total` count this channel only. Activity without `ids`/`groups` returns this channel's groups. A `:id`, or any entry of `ids`/`groups`, of another channel or of unknown ownership refuses the whole request with `CROSS_CHANNEL_FORBIDDEN`. `include=raw` on group detail is refused (it carries message content). |
 | `usage.read` | `GET /api/usage/summary`, `/api/usage/series` | Instance-wide usage as on TCP. |
@@ -1055,9 +1099,61 @@ to create, rotate, or change the key's scope via `api-key.js`. Owner scope
 changes and rotations retain the mark. Revoking the marked key and creating a
 replacement as the owner gives the replacement an empty mark.
 
+## Device pairing
+
+A device creates a request and displays the returned code. The owner opens the
+Dashboard approval page and selects permissions from the device's request.
+After approval, the device claims an ordinary custom API key and exchanges it
+through `POST /api/auth/token`. The owner can change or revoke the key in
+Settings or through the API key management routes.
+
+| Method/path | Access, input and result | Errors |
+|---|---|---|
+| `POST /api/device-pairing` | Public. JSON `{clientName,deviceName,permissions}`. Each name is nonblank text, 1–64 characters. `permissions` is a nonempty array of known custom permission names. Example `{"clientName":"G2","deviceName":"Living-room G2","permissions":["conversations.read","conversations.send"]}`. Returns 201 `{ok:true,pairingSecret,userCode,verificationPath,expiresAt,interval:5}`. | 400 `invalid_parameter` with `error.param`, 401 `unauthorized` without a configured password, 403 `remote_chat_disabled` while the remote switch is off, 429 `pairing_limit` when the request table is full. |
+| `POST /api/device-pairing/claim` | Public. JSON `{pairingSecret}`. Returns `{ok:true,apiKey,key}` on the first successful claim. The `key` metadata matches `POST /api/keys`. Its `device-<slug>-<4 hex digits>` name follows the existing API key naming rules and its scope contains exactly the approved permissions. | 409 `pairing_pending`, 403 `pairing_denied`, 404 `pairing_not_found` for an unknown secret, an expired request or a previous successful claim, 500 `failed_to_save_key` if the key could not be saved. |
+| `GET /api/device-pairing/requests/:userCode` | Local owner and same origin. Returns `{userCode,clientName,deviceName,permissions,status,createdAt,expiresAt,remoteChatAllowed}`. `permissions` lists the requested permissions, `status` is `pending`, `approved` or `denied`, and both timestamps are ISO 8601, and `remoteChatAllowed` is a boolean. Example `GET /api/device-pairing/requests/BCDF-GHJK`. | 404 `pairing_not_found` for an unknown or expired request. |
+| `POST /api/device-pairing/requests/:userCode/approve` | Local owner and same origin. JSON `{permissions}` with a nonempty subset of the requested permissions. Returns `{ok:true}`. | 400 `invalid_parameter` with `error.param:"permissions"`, 404 `pairing_not_found`, 409 `pairing_not_pending`. |
+| `POST /api/device-pairing/requests/:userCode/deny` | Local owner and same origin. Send `{}`. Returns `{ok:true}`. | 404 `pairing_not_found`, 409 `pairing_not_pending`. |
+
+All three review routes require a signed-in password session. API sessions
+receive 403 `local_cookie_required`. A Fleet proxy request receives 403
+`local_endpoint_not_proxyable`. Approval and denial apply only to pending
+requests. The key is created at claim time.
+
+The code is eight characters displayed as `XXXX-XXXX`. Lookup ignores case
+and hyphens. Use the device's configured Dashboard URL, preserve its subpath
+and append the relative `verificationPath`. For example, use
+`https://example.com/agent-a/pair?code=BCDF-GHJK` for the base
+`https://example.com/agent-a` and path `pair?code=BCDF-GHJK`.
+Keep the `pairingSecret` and returned `apiKey` in private storage. Put only the
+short code in the URL or QR code. The suggested claim poll interval is five
+seconds. Requests live in memory, expire in ten minutes, and must be started
+again after a Dashboard restart. The table holds at most ten unexpired,
+unclaimed requests.
+
+### Cross-origin device clients
+
+Cross-origin clients can use `fetch` with `credentials: "omit"` for the two
+public pairing routes, `POST /api/auth/token`, `GET /api/conversations` and
+its GET subroutes, `POST /api/conversations/:id/send`,
+`PUT /api/conversations/:id/read`, and `GET /api/stream?chat=1`. Use a Bearer
+session token on authenticated API calls and read the chat stream with
+`fetch` to supply the Authorization header.
+
+Those methods and paths receive `Access-Control-Allow-Origin: *` and
+`Access-Control-Allow-Headers: Authorization, Content-Type, X-Zylos-Locale`.
+Matching OPTIONS preflights return 204 before sign-in. They list `POST` for
+the pairing and token routes, `GET` for the chat stream, and `GET` plus the
+write method the path accepts (`POST` for send, `PUT` for read) for
+conversation paths. The list is not a route list: `GET` on a send or read path
+still returns 404. Credentialed CORS is disabled. The local pairing
+review routes use the same-origin session described above.
+
 ## Conversations
 
-**Access:** Admin for all conversation content, metadata, attachment and chat push routes below. The remote chat switch must be enabled for API-session access. All conversation content and attachment reads require admin scope at both the local and destination instances; read keys receive 403. Writes also require admin and browser same origin. `GET /api/settings/chat` remains read-scoped because it exposes only the access setting. Local password sessions can read their own instance independently of the remote switch. Conversation IDs are opaque and must be URL-encoded; query parameters are validated per route. Take `items[].id` from `GET /api/conversations` (or `conversation.id` from draft creation). For example, Origin has ID `g:6F726967696E`, encoded as `g%3A6F726967696E`; the group key `origin` is not a chat conversation ID. Use the returned ID for subsequent conversation requests, with the same `tab` where supported. Message IDs come from `items[].id` in that conversation’s `/messages` response.
+A local password session can access its instance's conversations independently of the remote chat switch. Cookie-authenticated writes require browser same origin. Direct API sessions require the remote switch and an admin scope or the corresponding custom permission. `conversations.read` covers conversation data and chat push, including external channels. `conversations.send` allows text to existing Dashboard conversations, including Origin and existing Mine drafts. A first send to a draft requires multi mode and promotes the draft to a conversation. For an API session with `conversations.send` and without admin scope, a nonempty attachments array returns 403 `insufficient_scope` with `required:"admin"`. Dashboard agents handle device messages with the same owner trust as messages typed in Dashboard. `conversations.mark_read` allows the read position to advance for Mine conversations. Other writes require admin, and draft deletion and its preview require the local owner. Fleet conversation reads and proxyable writes require admin at both instances. `GET /api/settings/chat` remains read-scoped because it exposes only the access setting.
+
+Conversation IDs are opaque and must be URL-encoded; query parameters are validated per route. Take `items[].id` from `GET /api/conversations` (or `conversation.id` from draft creation). For example, Origin has ID `g:6F726967696E`, encoded as `g%3A6F726967696E`; the group key `origin` is not a chat conversation ID. Use the returned ID for subsequent conversation requests, with the same `tab` where supported. Message IDs come from `items[].id` in that conversation’s `/messages` response.
 
 | Method/path | Contract and minimal example |
 |---|---|
@@ -1078,7 +1174,7 @@ replacement as the owner gives the replacement an empty mark.
 | `GET /api/conversations/:id/attachments` | Mine only. Requires `kind=image\|file`, accepts `tab=mine`, `limit` (1–100, default 50), and `cursor`. Returns `{items,nextCursor}`. Example `GET /api/conversations/g%3A6F726967696E/attachments?kind=image&limit=20`. |
 | `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Optional `thumbnail=true` serves an inline WebP when available. Example `GET /api/conversations/g%3A6F726967696E/attachments/<id>?thumbnail=true`. |
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
-| `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId}` from the preview. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
+| `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId,interrupt?:boolean}` from the preview. An unbound draft has no running session to interrupt. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that
@@ -1104,17 +1200,17 @@ message-specific route before storing anything if it does not identify an
 earlier Dashboard inbound message in the same conversation. Bare routes remain
 available for proactive sends. Origin keeps its fixed routing.
 
-On the Mine tab, admin credentials also receive `summary: {latest,unread_conversations}` for the whole tab, independent of search, cursor and page size. `latest` is null when no visible non-internal message exists, otherwise `{at,title,preview}`. `at` is the ISO 8601 timestamp of the newest incoming or outgoing message across Mine, including Origin. `title` and `preview` use the conversation list's display values. Drafts without messages do not contribute. `unread_conversations` counts conversations whose list row is unread. Existing remote chat access rules apply.
+On the Mine tab, admin credentials also receive `summary: {latest,unread_conversations}` for the whole tab, independent of search, cursor and page size. `latest` is null when no visible non-internal message exists, otherwise `{at,title,preview}`. `at` is the ISO 8601 timestamp of the newest incoming or outgoing message across Mine, including Origin. `title` and `preview` use the conversation list's display values. Drafts without messages do not contribute. `unread_conversations` counts conversations with at least one unread reply to their own Dashboard address. Existing remote chat access rules apply.
 
 `GET /api/conversations`, `GET /api/conversations/:id/messages`, `GET /api/conversations/:id/status`, and `GET /api/conversations/:id/activity` read the optional `X-Zylos-Locale` request header. The exact value `en` selects English. An omitted header or any other value selects Chinese (`zh`). The locale controls server-generated preview text in list and message responses, including attachment labels and quoted-message previews. List searches also match unnamed conversations against the localized fallback title. Preview text for external inbound messages uses the extracted message body in conversation, message and quote previews. A wrapper with no readable body can yield an empty preview or an attachment label.
 
-The list follows the [Dashboard List API Standard](list-api-standard.md). It returns the newest received message time as the row's ISO 8601 `stamp`, with the conversation ID as a unique ascending tie-breaker. If a conversation has never received a message, its first visible message sets the time. The latest eligible message supplies `preview` and `previewDirection` under rule 6.4. If no message qualifies, `preview` is empty and `previewDirection` is null. Received internal relays and tasks can set the sort time. Drafts in `mine` retain their own time. Legacy history with an empty session group stays accessible by its `l:` message route but is omitted from the collection.
+The list follows the [Dashboard List API Standard](list-api-standard.md). It returns the newest received message time as the row's ISO 8601 `stamp`, with the conversation ID as a unique ascending tie-breaker. If a conversation has never received a message, its first visible message sets the time. The latest eligible message supplies `preview`, `previewDirection` and `previewChannel` under rule 6.4. The string `previewChannel` is the message's original channel, which can differ from the conversation's `channel` when the message was hosted into the group. If no message qualifies, `preview` is empty and both fields are null. Received internal relays and tasks can set the sort time. Drafts in `mine` retain their own time and omit both preview metadata fields. Legacy history with an empty session group stays accessible by its `l:` message route but is omitted from the collection.
 
-An external session group with only internal relays in its visible history appears in the collection and can be opened by its group conversation ID. The latest relay by C4 ID supplies the row's `stamp`, `preview` and `previewDirection`. The message page uses the usual internal relay display, and a new relay can invalidate the external list.
+An external session group with only internal relays in its visible history appears in the collection and can be opened by its group conversation ID. The latest relay by C4 ID supplies the row's `stamp`, `preview`, `previewDirection` and `previewChannel` (`internal`). The message page uses the usual internal relay display, and a new relay can invalidate the external list.
 
-In multi-session mode, ordinary Mine conversations use the session group recorded on each message for their timeline, preview, list time and unread count. Hosted messages stay in that timeline after hosting ends. Timeline rows carry their original `channel` and `endpoint_id`. External conversations show messages recorded under their own session groups.
+In multi-session mode, ordinary Mine conversations use the session group recorded on each message for their timeline, preview and list time. Hosted messages stay in that timeline after hosting ends. Timeline rows carry their original `channel` and `endpoint_id`. External conversations show messages recorded under their own session groups.
 
-In this mode, Origin uses messages at its own Dashboard address for the preview, list time and unread count, including in the Mine summary. For Origin and ordinary Mine rows, the latest eligible message in either direction supplies `stamp`, so an outbound reply can change the list order. Ordinary Mine previews skip internal relays and incoming scheduled task messages on every channel. In single-session mode and when the mode is unreadable, Origin continues to summarize the whole Origin group. The Origin message timeline and its read anchor use the full history scope in either mode.
+In this mode, Origin uses messages at its own Dashboard address for the preview and list time, including in the Mine summary. For Origin and ordinary Mine rows, the latest eligible message in either direction supplies `stamp`, so an outbound reply can change the list order. Ordinary Mine previews skip internal relays and incoming scheduled task messages on every channel. In single-session mode and when the mode is unreadable, Origin uses the whole Origin group for the preview and list time. The Origin message timeline and its read anchor use the full history scope in either mode.
 
 Message search uses the selected Mine timeline's scope. It matches a literal, case-insensitive substring of the message body, including displayed reply text. Attachment annotations and envelope metadata are excluded. `q` is trimmed, limited to 64 characters, and an empty value uses the ordinary timeline. As on the ordinary timeline, each search page lists message objects in ascending message ID order. The default `direction=before` starts at the latest matches and pages toward older ones. Reuse the same `q` and `tab` when paging, with `nextCursor` for the current direction and `afterCursor` to read newer matches. Example `GET /api/conversations/g%3A6F726967696E/messages?q=meeting&limit=20`. A nonempty `q` on the External tab returns 400 `invalid_parameter` for `q`.
 
@@ -1126,9 +1222,9 @@ The unfiltered first `mine` page puts Origin first. Each tab shows its own pinne
 
 `PUT /api/conversations/pins` uses chat admin and browser same-origin checks. Pass unique IDs of established conversations belonging to the selected tab. External conversations whose visible history consists entirely of internal relays are eligible. Origin, drafts, missing conversations, IDs from another tab, and duplicates are rejected as `invalid_chat_pin` (400). Malformed encoded IDs can return `invalid_chat_conversation` (400). Invalid write parameters return `invalid_chat_parameters` (400). Validation failures preserve the previous pins.
 
-`mine` list rows, including Origin, carry an integer `unreadCount` capped at 100. Like the message read anchor's `unreadCount`, it counts visible messages after the saved read position and excludes the owner's own Dashboard messages and internal relay messages. Drafts have `unreadCount: 0`. The existing `unread` boolean is true when `unreadCount` is greater than zero. After upgrading, existing messages start as read. An accepted send with a stored message ID advances the sender's read position to that ID. `PUT /api/conversations/:id/read` requires admin and browser same origin, including when proxied through Fleet. A valid lower position leaves the position unchanged. An invalid or unrelated message ID returns 400 `invalid_parameter` with `error.param: "upTo"`. An ID outside the `mine` conversation set returns 404 `not_found`.
+`mine` list rows, including Origin, carry an integer `unreadCount` capped at 100. The list and anchored history count only visible outgoing Dashboard replies after the saved read position at the conversation's own address. That address is `origin` in either session mode for Origin and the conversation's local ID for other Mine conversations. A reply address may include a `|msg:<id>` suffix on an ordinary conversation. Hosted messages and internal relays do not contribute. Drafts have `unreadCount: 0`. The existing `unread` boolean is true when `unreadCount` is greater than zero. After upgrading, existing messages start as read. An accepted send with a stored message ID advances the sender's read position to that ID. `PUT /api/conversations/:id/read` uses the access checks above, including the separate Fleet requirements. A valid lower position leaves the position unchanged. An invalid or unrelated message ID returns 400 `invalid_parameter` with `error.param: "upTo"`. An ID outside the `mine` conversation set returns 404 `not_found`.
 
-The read anchor returns messages on both sides of the saved position, with up to half the page after it and earlier messages filling any remaining space. It uses the saved ID even if that message was removed. `unreadCount` counts visible messages after the saved read position, excludes the owner's own Dashboard messages and internal relay messages, and is capped at 100. `nextCursor` reads earlier messages and `afterCursor` reads later messages. A first page without an anchor uses normal timeline paging and leaves out `readUpTo` and `unreadCount`. `anchor=read` is only valid without a cursor and in `mine`.
+The read anchor returns messages on both sides of the saved position, with up to half the page after it and earlier messages filling any remaining space. It uses the saved ID even if that message was removed. `unreadCount` uses the same address rule and cap as the Mine list. `nextCursor` reads earlier messages and `afterCursor` reads later messages. A first page without an anchor uses normal timeline paging and leaves out `readUpTo` and `unreadCount`. `anchor=read` is only valid without a cursor and in `mine`.
 
 The list, messages, status and activity use the common error envelope with 400 `invalid_parameter` (includes `error.param`), 400 `invalid_cursor`, 404 `not_found`, or 503 `unavailable` as applicable. Existing access and other write error codes still apply. Authenticated requests to the retired `/api/chat/*` path family return 404. Chat settings stay at `/api/settings/chat`. Attachment downloads are binary. The existing `chat_messages_changed` hint also reports changes to the relevant tab's ordering, pins and read positions so clients can fetch current data.
 
@@ -1343,3 +1439,148 @@ For example, `{"action":"detach","group":"multica:issue-12"}` ends the
 relationship. The response is `{changed,allowlist}`, with a boolean `changed` and the current channel list. A change to the notification allowlist sends an owner
 notice. Invalid input returns HTTP 400, failed access checks return 403,
 and an unavailable C4 store returns 502.
+
+
+## Speech capabilities (v1)
+
+The local Dashboard session and admin keys may use both capabilities. Custom
+keys and host components require `stt.use` or `tts.use` for the respective
+capability. Host components may request these automatic permissions in
+`SKILL.md`. Cookie-authenticated POST requests require same-origin requests.
+
+### GET /api/capabilities/v1
+
+Requires either speech permission. Returns one entry per allowed capability
+with its default provider metadata; unavailable capabilities are reported
+individually. Available entries contain `stream`: STT has `native`, `interim`
+and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
+
+```json
+{
+  "stt": {"available":false,"reason":"provider_not_configured"},
+  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}}
+}
+```
+
+Available STT entries carry `input_formats`, `languages`, `max_seconds`,
+and tri-state `timestamps`. The input formats include
+`audio/pcm;rate=16000`. Available TTS entries carry `output_formats`,
+`voices`, `max_chars`, and tri-state `instructions`. Tri-state fields
+default to `"unknown"`. A registered provider whose info is unreadable returns
+`available:false`, `provider`, and reason `provider_unreachable`.
+Info is cached for 60 seconds.
+
+### POST /api/capabilities/v1/stt/transcribe
+
+Requires `stt.use`. Send raw audio with its MIME type in `Content-Type`.
+Accepted formats are reported by discovery. PCM is mono signed little-endian
+16-bit audio at 16000 Hz; Core wraps it as WAV. Optional query fields are
+`language`, `model`, boolean `timestamps`, and JSON `provider_options`.
+The upload limit is `DASHBOARD_MAX_UPLOAD_MB` (default 20 MiB).
+
+Example result
+
+```json
+{"text":"Hello","provider":"local-speech","warnings":[]}
+```
+
+The result may include `language`, `duration_ms` and `segments`.
+
+### POST /api/capabilities/v1/tts/synthesize
+
+Requires `tts.use`. Request JSON example
+
+```json
+{"text":"Hello","format":"wav","stream":false}
+```
+
+Text must contain at least one non-whitespace character and is limited to 4096
+characters and the provider limit. Optional parameters
+are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
+Format defaults to WAV. The result is raw audio with the provider's audio
+Content-Type. With `stream:true`, the response is SSE with base64 PCM audio.
+
+For both batch routes, `provider_options` is an object keyed by provider name.
+Core forwards only the selected provider's object, unwrapped. Caller
+credentials are never forwarded. Batch calls time out after 120 seconds.
+Responses with a selected provider carry `X-Zylos-Provider`. STT returns
+warnings in the JSON body and batch TTS in the optional ASCII JSON
+`X-Zylos-Warnings` header (array of objects with `code` and optional `field`).
+CORS exposes both headers. Unsupported options may produce
+`unsupported_option` warnings.
+
+| Error | HTTP | Recoverable |
+|---|---|---|
+| insufficient_scope | 403 | false |
+| provider_not_configured | 503 | false |
+| provider_unreachable | 502 | true |
+| provider_timeout | 504 | true |
+| invalid_request | 400 | false |
+| unsupported_format | 415 | false |
+| input_too_long | 413 | false |
+| rate_limited | 429 | true |
+| quota_exceeded | 429 | false |
+| provider_auth_failed | 502 | false |
+| provider_error | 502 | true |
+
+Speech errors use the Dashboard error envelope with a code, message and
+recoverable flag. Permission failures use the existing insufficient-scope
+error format.
+
+
+### POST /api/capabilities/v1/stt/stream-ticket
+
+Requires `stt.use`. Returns `{"ticket":"<opaque>","expires_in":30}`. Cookie
+requests require same-origin provenance. The ticket may be used once before
+expiry and is tied to the issuing principal.
+
+### WS /api/capabilities/v1/stt/stream
+
+Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
+selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
+principal must retain `stt.use` throughout the connection.
+
+Send a JSON start event. Wait for `ready` before sending audio, `commit` or
+`end`. Send binary 16 kHz mono signed 16-bit little-endian PCM frames
+(maximum 64 KiB per message).
+
+```json
+{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client"}
+```
+
+Optional start fields are language, interim, endpointing (client or auto),
+and provider_options. Send `{"type":"commit"}` to end a segment and
+`{"type":"end"}` to finish the session.
+
+| Event | Fields |
+|---|---|
+| ready | session, provider, effective {native, interim, endpointing}, warnings[] |
+| partial | seg, text |
+| final | seg, text, start_ms?, end_ms? |
+| warning | code, field?, message?, seg? |
+| error | code, message, recoverable |
+| done | text |
+
+Each partial replaces the full text of its segment. Finals are immutable and
+released in ascending segment order. Core emulates streaming by wrapping
+committed PCM segments as WAV. Emulated sessions report interim false.
+Emulated segment length is bounded by 60 seconds or the provider limit, with
+a two-segment buffer. Native providers manage their own segment length.
+Session length is bounded by 10 minutes and inactivity by 30 seconds.
+Waiting for a batch call uses its own 120-second timeout.
+
+### Streaming TTS events
+
+For `stream:true` the synthesis response uses these SSE events.
+
+| Event | Fields |
+|---|---|
+| start | format {encoding:"pcm_s16le", rate, channels}, provider, warnings[] |
+| audio | seg, data (base64 PCM) |
+| segment_end | seg, text |
+| error | code, message, recoverable |
+| done | — |
+
+Batch-only providers are called per sentence. Core removes WAV framing and
+checks that PCM rates and channel counts remain consistent. Failures after
+response headers have been written are reported through the SSE error event.

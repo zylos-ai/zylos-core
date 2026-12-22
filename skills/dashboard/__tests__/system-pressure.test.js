@@ -151,3 +151,24 @@ test('container memory alerts use only cgroup pressure and paging', async t => {
     assert.equal(messages.length, 0);
   }
 });
+
+test('Dashboard pairs root CPU usage with the root quota in a nested cgroup', () => {
+  let now = 0;
+  let usage = 0;
+  const files = {
+    '/proc/self/cgroup': '0::/tenant/worker',
+    '/sys/fs/cgroup/cpu.max': '800000 100000',
+    '/sys/fs/cgroup/tenant/worker/cpu.max': '100000 100000',
+  };
+  const collector = createCgroupCollector({ now: () => now, readFile(file) {
+    if (file === '/sys/fs/cgroup/cpu.stat') return `usage_usec ${usage}`;
+    if (!Object.hasOwn(files, file)) throw new Error('Missing fixture file');
+    return files[file];
+  } });
+  now = 1000;
+  usage = 4_000_000;
+  collector.sample();
+  const snapshot = collector.read();
+  assert.equal(snapshot.cpu_limit_cores, 8);
+  assert.equal(snapshot.cpu_pct, 50);
+});

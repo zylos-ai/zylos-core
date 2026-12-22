@@ -10,6 +10,7 @@ import { createPricingPanel } from './wb/settings-pricing.js';
 import { mountLanguageControl, mountThemeControl, renderLatency } from './wb/settings-ui.js';
 import { renderCreatedKey, renderRemoteAgents } from './wb/settings-access.js';
 import { createScopePicker } from './wb/api-key-scope-picker.js';
+import { createPairingCard, pairingCodeFromLocation } from './wb/device-pairing-card.js';
 import { restartFailures, runtimeNotFound } from './wb/settings-defaults.js';
 import { keyStillListed, wireSettingsConfirmations } from './wb/settings-wiring.js';
 import { coreVersion, renderBrandVersion, renderCoreUpdate, renderEngineVersion } from './wb/settings-version.js';
@@ -1109,7 +1110,7 @@ async function refreshState() {
   const data = await refreshDashboardState(state, fetchJson);
   // Time metadata corrects the visible clock immediately, even while pointer hover
   // postpones ordinary Fleet payload repaints. It can survive a newer SSE snapshot.
-  if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) renderFleet();
+  if (instanceZoneReady() && (!zoneWasReady || previousZone !== instanceZone())) { renderFleet(); pairingCard?.refreshTimes(); }
   if (!data) return;
   state.sourceUpdatedAt = data.updated_at || new Date().toISOString();
   settingsDefaults?.applyInstance(state.dashboardState);
@@ -1961,7 +1962,15 @@ function initTabs() {
     if (document.visibilityState === 'visible') { refreshAll().catch(() => {}); refreshUnreadTitle(); }
   });
   const initialTab = tabForPath(window.location.pathname);
-  activateTab(initialTab, false);
+  // A device's pairing link (…/pair?code=…) opens the pairing card in Settings with its code looked up.
+  const pairing = /\/pair\/?$/.test(window.location.pathname);
+  activateTab(initialTab, false, pairing ? 'account' : undefined);
+  if (pairing) {
+    const code = pairingCodeFromLocation(window.location);
+    window.history.replaceState(window.history.state, '', api('/settings'));
+    $('#settings-pair-card')?.scrollIntoView({ block: 'start' });
+    if (code) pairingCard?.open(code); else pairingCard?.focus();
+  }
 }
 
 function initObserverControls() {
@@ -2299,6 +2308,10 @@ function createFleetManageModal() {
       </div>
     </div>
     <div class="manage-panel" data-panel="keys" hidden>
+      <div class="wb-set-card" id="settings-pair-card">
+        ${head('smartphone', 'wb.settings.pair.title')}
+        <div id="device-pair-slot"></div>
+      </div>
       <div class="wb-set-card" id="settings-address-card">
         ${head('server', 'wb.settings.keys.address')}
         <div class="wb-set-inline api-key-copy-row"><span class="wb-mono wb-addr" id="api-base-url">${esc(dashboardBaseUrl())}</span>
@@ -2339,6 +2352,14 @@ function createFleetManageModal() {
   overlay.querySelector('#fleet-test').addEventListener('click', testFleetAgent);
   overlay.querySelector('#fleet-add-save').addEventListener('click', async () => { if (await saveFleetAgent()) addForm(false); });
   overlay.querySelector('#api-key-create').addEventListener('click', createApiKey);
+  // Pairing is decided on this machine only: its requests never go through another machine's fleet proxy.
+  pairingCard = createPairingCard(overlay.querySelector('#device-pair-slot'), {
+    t,
+    request: async (method, path, body) => {
+      const resp = await fetch(api(path), body === undefined ? { method, cache: 'no-store' } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { ok: resp.ok, data: await resp.json().catch(() => null) };
+    },
+  });
   // Read / admin / custom, with the custom permission checkboxes and the admin warning under the name row.
   apiKeyScopePicker = createScopePicker(document, { t, onChange: clearApiKeyScopeHint });
   apiKeyScopePicker.seg.id = 'api-key-scope';
@@ -2402,7 +2423,7 @@ function fleetFormValues() {
   };
 }
 
-let apiKeyScopePicker = null, apiKeyScopeHint = null;
+let apiKeyScopePicker = null, apiKeyScopeHint = null, pairingCard = null;
 
 /** A changed scope choice clears the 「至少勾选一项权限」 hint left by a refused create; any other message stays. */
 function clearApiKeyScopeHint() {
@@ -2476,6 +2497,7 @@ function renderSettingsMachine() {
   // Another machine's keys: only with its admin key, and only its read-only keys (no scope choice, no address).
   get('.manage-panel[data-panel="keys"]').hidden = remoteIsReadOnly();
   get('#settings-address-card').hidden = remote;
+  get('#settings-pair-card').hidden = remote;
   setLabel('#settings-keys-create-note', remote ? 'wb.settings.keys.createNoteRemote' : 'wb.settings.keys.createNote');
   // A key shown once, or a scope chosen, belongs to the machine it was made on.
   const keysMachine = remote ? name : '';

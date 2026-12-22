@@ -1,3 +1,4 @@
+import { assertHostProvider } from '../providers.js';
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -46,6 +47,10 @@ async function readJson(file, empty) {
 
 export function readDenied(root) {
   return readJson(path.join(root, 'sandbox/denied.json'), { schemaVersion: 1, entries: [] });
+}
+
+export function readNetworkErrors(root) {
+  return readJson(path.join(root, 'sandbox/network-errors.json'), { schemaVersion: 1, entries: [] });
 }
 
 export async function sandboxStatus(root) {
@@ -135,6 +140,15 @@ export async function updateSandboxProfile(root, name, changes, {
     }
     // Read-modify-write commands must derive their patch under the same admission lock as the save.
     if (typeof changes === 'function') changes = changes(existing ?? defaults);
+    if (changes.enabled === true) {
+      let installed = {};
+      try { installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (Object.hasOwn(installed, name)) {
+        const directory = componentSkillDirectory(root, name, installed[name]);
+        assertHostProvider(parseSkillMd(directory)?.frontmatter);
+      }
+    }
     const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name, checkPublicWeb: true });
     const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
     const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));

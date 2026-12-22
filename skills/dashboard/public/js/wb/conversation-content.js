@@ -43,6 +43,7 @@ export function renderConversationContent({
   attachmentContext = {},
   showTechnicalDetails = false,
   chartTimeZone = () => null,
+  chartScope = null,
   onLocate = null
 }) {
   const resources = [];
@@ -61,13 +62,15 @@ export function renderConversationContent({
     supportsBlock,
     external: attachmentContext.external === true,
     showTechnicalDetails,
+    stateScope: chartScope,
     layout: (root, view, blockNodes) => {
       applyChatView(document, root, view, blockNodes);
       root.classList.add('conversation-composed-content');
     },
     renderChart({ block, fallback }) {
       hasCharts = true;
-      const resource = conversationChartResource({ document, block, fallback, t, timeZone: chartTimeZone });
+      const resource = conversationChartResource({ document, block, fallback, t, timeZone: chartTimeZone,
+        seriesScope: { ...chartScope, blockId: block.id } });
       resources.push(resource);
       return resource.node;
     },

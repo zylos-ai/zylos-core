@@ -46,6 +46,18 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   fs.mkdirSync(path.join(root, '.zylos'));
   fs.writeFileSync(path.join(dashboard, 'config.json'), JSON.stringify({ auth: { enabled: true, password: 'fixture-password' }, observer: { enabled: false } }));
   fs.writeFileSync(path.join(root, '.env'), 'TZ=Asia/Singapore\n');
+  const c4Scripts = path.join(root, '.claude/skills/comm-bridge/scripts');
+  fs.mkdirSync(c4Scripts, { recursive: true });
+  fs.writeFileSync(path.join(c4Scripts, 'c4-db.js'), `
+    export async function observeCurrentInterruptTarget(sessionGroup) {
+      return { runId: 'current-run', sessionId: 'current-session', busy: false,
+        targetBinding: { sessionGroup, expectedRunId: 'current-run' } };
+    }
+    export function queueBoundInterrupt(_group, { targetBinding }) {
+      return { id: 9001, targetBinding };
+    }
+  `);
+
   let mode = 'single', supervisor = true, running = true, health = 'ok', source = 'record', stale = false, scenario = 'normal';
   let server, auth, store, controlCalls = 0, requests = 0;
   const timers = [], stores = new Set(), readers = new Set();
@@ -88,10 +100,12 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   t.mock.module('../src/lib/core-modules.js', { namedExports: { resolveCoreDirectory: () => `${root}/no-core`, loadCoreModule: async name => {
     if ([
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
-      'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js', 'runtime/agy/usage.js', 'dream-settings.js',
+      'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
+      'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js', 'dream-settings.js',
       'event-log.js', 'public-address.js', 'sandbox/profile.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
+    if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
     if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
     if (name === 'status-view.js') return { collectStatus: options => collectStatus({ ...options,
       configIssue: () => null, resolveRoot: () => root, requests: () => ({}), facts: () => ({ originNeed: null }),
@@ -274,16 +288,16 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
         else { assert.equal(typeof result.body.controlId, 'number'); assert.equal(result.body.rejectionCode, null); assert.equal(result.body.currentRunId, null); }
       }
     }
-    for (const action of ['interrupt', 'chop-chop']) {
-      const missing = await request(`/api/groups/origin/actions/${action}`, tokens.admin, {});
-      assert.equal(missing.status, 400); assert.equal(missing.body.ok, false); assert.equal(missing.body.error.code, 'TARGET_REQUIRED');
-    }
+    const missing = await request('/api/groups/origin/actions/chop-chop', tokens.admin, {});
+    assert.equal(missing.status, 400); assert.equal(missing.body.error.code, 'TARGET_REQUIRED');
+    const withNoHint = await request('/api/groups/origin/actions/interrupt', tokens.admin, {});
+    assert.equal(withNoHint.status, 200);
+    assert.equal(withNoHint.body.ok, true);
     stale = true;
-    const rejected = await request('/api/groups/origin/actions/interrupt', tokens.admin, { runId: 'old-run' });
-    assert.equal(rejected.status, 409); assert.equal(rejected.body.ok, false);
-    assert.equal(rejected.body.submission, 'rejected'); assert.equal(rejected.body.controlId, null);
-    assert.equal(rejected.body.error.code, 'TARGET_MISMATCH'); assert.equal(rejected.body.rejectionCode, 'TARGET_MISMATCH');
-    assert.equal(rejected.body.currentRunId, 'current-run');
+    const withStaleHint = await request('/api/groups/origin/actions/interrupt', tokens.admin, { runId: 'old-run' });
+    assert.equal(withStaleHint.status, 200);
+    assert.equal(withStaleHint.body.controlId, withNoHint.body.controlId);
+    assert.equal(withStaleHint.body.data.targetBinding.expectedRunId, 'current-run');
     const restartRejected = await request('/api/groups/origin/actions/restart', tokens.admin, { runId: 'old-run' });
     assert.equal(restartRejected.status, 409); assert.equal(restartRejected.body.ok, false);
     assert.equal(restartRejected.body.submission, 'rejected');
@@ -335,7 +349,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
   assert.equal(before.status, 403); assert.equal(before.body.error.code, 'insufficient_scope'); assert.equal(before.body.required, 'groups.control');
   const changed = await send('PATCH', '/api/keys/fixture-custom', tokens.admin, { scope: 'groups.read,groups.control' });
   assert.equal(changed.status, 200); assert.equal(changed.body.key.scope, 'groups.control,groups.read');
-  assert.equal((await interrupt()).body.error.code, 'TARGET_REQUIRED', 'the existing token follows the new scope');
+  assert.equal((await interrupt()).body.ok, true, 'the existing token follows the new scope');
   for (const [method, route, body] of [['POST', '/api/keys', { name: 'fixture-escalate', scope: 'admin' }],
     ['PATCH', '/api/keys/fixture-custom', { scope: 'admin' }], ['PATCH', '/api/keys/fixture-admin', { scope: 'read' }],
     ['POST', '/api/keys/fixture-admin/rotate', {}], ['PUT', '/api/settings/chat', { chat_allow_remote: true }]]) {

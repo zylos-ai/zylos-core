@@ -138,7 +138,10 @@ export async function identity(pid, snapshot = null) {
       const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       entry.start = `${(await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()}:${fields[19]}`;
-    } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') return null;
+      throw error;
+    }
   }
   return entry;
 }

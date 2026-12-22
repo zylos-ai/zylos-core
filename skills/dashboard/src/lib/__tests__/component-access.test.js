@@ -45,7 +45,7 @@ test('dashboard routes default closed and full grants stay permission-specific',
       assert.equal(full(own), null, url);
       assert.equal(!!full(schedules), permission === 'schedules.read', url);
       const allowed = dashboardRequestDecision(method, url, 'example', { grants: all }).grant;
-      const available = permission !== 'terminal.control' && !!(handler || !['instance.read', 'usage.read'].includes(permission));
+      const available = DASHBOARD_PERMISSIONS[permission] !== false && !!(handler || !['instance.read', 'usage.read'].includes(permission));
       assert.equal(!!allowed, available, method + ' ' + url);
       if (!handler && available) assert.ok(full(all), url);
     }
@@ -56,6 +56,19 @@ test('dashboard routes default closed and full grants stay permission-specific',
     'POST /api/skills/x/upgrade', 'DELETE /api/components/x', 'POST /api/conversations/x/messages']) {
     const [method, url] = route.split(' ');
     assert.equal(dashboardRequestDecision(method, url, 'example', { grants: all }).grant, undefined, route);
+  }
+});
+
+test('speech capability discovery requires a speech grant from components', () => {
+  const url = '/api/capabilities/v1';
+  const groups = [{ action: 'groups.read', scope: { channel: '*' } }];
+  assert.equal(fullComponentGrant('GET', url, groups), null);
+  assert.equal(dashboardRequestDecision('GET', url, 'example', { grants: groups }).grant, undefined);
+
+  for (const action of ['stt.use', 'tts.use']) {
+    const grant = { action };
+    assert.deepEqual(fullComponentGrant('GET', url, [grant]), grant);
+    assert.equal(dashboardRequestDecision('GET', url, 'example', { grants: [grant] }).grant?.key, action);
   }
 });
 

@@ -4,6 +4,7 @@ import { routerFixture } from '../../../skills/comm-bridge/scripts/__tests__/hel
 import { SupervisorLifecycle } from '../../../skills/activity-monitor/scripts/supervisor-lifecycle.js';
 import { validateReply } from '../am-sock-client.js';
 import { runGroupStartCli } from '../group-start-cli.js';
+import { runGroupTtlExemptCli } from '../group-ttl-exempt-cli.js';
 
 // Integration boundary: real CLI wait loop, supervisor start admission, Router activation and
 // Store occupancy. Run for `zylos group start` changes; skip unrelated adapters and UI. The
@@ -45,7 +46,7 @@ test('group start reports started only once the new run is ready, and marks runn
   const slot = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:warm');
   assert.equal(notReadyPolls, 2);
   assert.equal(code, 0);
-  assert.deepEqual(f.io.stdout.lines, [{ result: 'started', sessionGroup: 'test:warm', runId: slot.runId, evictExempt: true }]);
+  assert.deepEqual(f.io.stdout.lines, [{ result: 'started', sessionGroup: 'test:warm', runId: slot.runId, evictExempt: true, ttlExempt: false }]);
   assert.equal(slot.evictExempt, true);
   assert.equal(f.requests[0].type, 'start_group');
   assert.deepEqual(f.db.listOverridesForGroups(['test:warm']), { runtime: [], model: [] });
@@ -54,7 +55,7 @@ test('group start reports started only once the new run is ready, and marks runn
   const live = f.put('test:live');
   const again = await runGroupStartCli(['--group', 'test:live', '--evict-exempt'], { io: f.io, submit: f.submit, db: f.db, now: f.now });
   assert.equal(again, 3);
-  assert.deepEqual(f.io.stdout.lines[1], { result: 'already_running', sessionGroup: 'test:live', runId: live.runId, evictExempt: true });
+  assert.deepEqual(f.io.stdout.lines[1], { result: 'already_running', sessionGroup: 'test:live', runId: live.runId, evictExempt: true, ttlExempt: false });
   assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live').evictExempt, true);
 });
 
@@ -87,4 +88,33 @@ test('configured group start launches with the saved configuration before the fi
   });
   assert.equal(code, 0);
   assert.deepEqual(f.scene.get(sessionGroup)?.launchConfig, { ...selected, mode: 'override' });
+});
+
+test('group start with --ttl-exempt marks the started run and an already-running slot, independently of --evict-exempt', async t => {
+  const f = await fixture(t);
+  f.deps.session.launch = async input => { f.put(input.sessionGroup, { runId: input.runId }); };
+  const sleep = async ms => { f.advance(ms); await f.rounds(1); };
+  const code = await runGroupStartCli(['--group', 'test:call', '--ttl-exempt'], { io: f.io, submit: f.submit, db: f.db, now: f.now, sleep });
+  const slot = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:call');
+  assert.equal(code, 0);
+  assert.equal(f.requests[0].ttlExempt, true); assert.equal(f.requests[0].evictExempt, false);
+  assert.deepEqual(f.io.stdout.lines, [{ result: 'started', sessionGroup: 'test:call', runId: slot.runId, evictExempt: false, ttlExempt: true }]);
+  assert.deepEqual([slot.evictExempt, slot.ttlExempt], [false, true]);
+
+  const live = f.put('test:live');
+  assert.equal(await runGroupStartCli(['--group', 'test:live'], { io: f.io, submit: f.submit, db: f.db, now: f.now }), 3);
+  assert.equal(f.io.stdout.lines[1].ttlExempt, false);
+  assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live').ttlExempt, false);
+  assert.equal(await runGroupStartCli(['--group', 'test:live', '--ttl-exempt'], { io: f.io, submit: f.submit, db: f.db, now: f.now }), 3);
+  assert.deepEqual(f.io.stdout.lines[2], { result: 'already_running', sessionGroup: 'test:live', runId: live.runId, evictExempt: false, ttlExempt: true });
+  const marked = f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live');
+  assert.deepEqual([marked.evictExempt, marked.ttlExempt], [false, true]);
+
+  // Clearing the mark keeps the run and its slot.
+  const io = { stdout: { lines: [], write(text) { this.lines.push(JSON.parse(text)); } } };
+  assert.equal(await runGroupTtlExemptCli(['clear', '--group', 'test:live'], { io, db: f.db }), 0);
+  assert.deepEqual(io.stdout.lines[0], { result: 'cleared', sessionGroup: 'test:live', runId: live.runId, ttlExempt: false });
+  assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live').ttlExempt, false);
+  assert.equal(await runGroupTtlExemptCli(['clear', '--group', 'test:absent'], { io, db: f.db }), 6);
+  assert.deepEqual(io.stdout.lines[1], { result: 'not_running', sessionGroup: 'test:absent' });
 });

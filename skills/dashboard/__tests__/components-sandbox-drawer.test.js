@@ -17,6 +17,7 @@ registerHooks({
   },
 });
 const { createSandboxUi } = await import('../public/js/wb/components-sandbox.js');
+const { formatZoned } = await import('../public/js/wb/instance-zone.js');
 
 // The sandbox section of the component drawer, rendered into the fixture DOM with stubbed Dashboard answers.
 function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deniedItems = [] } = {}) {
@@ -105,6 +106,145 @@ test('RPC denial review shows the applicable restriction and gates automatic upg
   ]);
 });
 
+const networkEndpoint = '/api/sandbox/network-errors';
+const networkEntry = {
+  id: 'dns-1', component: 'openmax', domain: 'api.example.com', errorCode: 'ETIMEOUT', count: 42,
+  firstSeen: '2026-12-15T14:10:28.000Z', lastSeen: '2026-12-15T14:11:39.000Z',
+};
+const networkPage = (items, nextCursor = null) => ({ ok: true, status: 200, body: { items, nextCursor } });
+
+function networkSection(...responses) {
+  const document = createDocument();
+  const section = document.createElement('section');
+  section.querySelector = selector => section.querySelectorAll(selector)[0] ?? null;
+  const requests = [];
+  const denied = { id: 'denied', source: 'component:openmax', action: 'network.connect', target: 'restricted.example.com',
+    reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true };
+  const ui = createSandboxUi({
+    document, t: key => key,
+    call: async target => {
+      if (target === '/api/sandbox/denied') return networkPage([denied]);
+      requests.push(target);
+      assert.ok(responses.length, `Unexpected request: ${target}`);
+      return responses.shift();
+    },
+    rerender() {
+      section.hidden = !ui.hasNetworkErrorsView();
+      if (!section.hidden) ui.renderNetworkErrors(section);
+    },
+  });
+  return { ui, document, section, requests,
+    rows: () => allNodes(section).filter(node => node.dataset.networkError),
+    more: () => section.querySelector('.cs-network-more') };
+}
+
+test('a DNS error shows all six fields and only the section refresh control', async () => {
+  const { ui, section, rows, requests } = networkSection(networkPage([networkEntry]));
+  await ui.loadNetworkErrors();
+  assert.deepEqual(requests, [networkEndpoint]);
+  assert.equal(section.hidden, false);
+  assert.equal(rows().length, 1);
+  const nodes = allNodes(rows()[0]);
+  assert.deepEqual(nodes.filter(node => node.tagName === 'SPAN').map(node => node.textContent),
+    [networkEntry.component, networkEntry.domain]);
+  assert.deepEqual(nodes.filter(node => node.tagName === 'DD').map(node => node.textContent),
+    [networkEntry.errorCode, String(networkEntry.count), formatZoned(networkEntry.firstSeen), formatZoned(networkEntry.lastSeen)]);
+  assert.deepEqual(allNodes(section).filter(node => node.tagName === 'BUTTON').map(node => node.textContent),
+    ['wb.cs.sbx.denied.refresh']);
+  assert.equal(nodes.some(node => node.tagName === 'A'), false);
+});
+
+test('an empty network collection shows the empty state without a failure', async () => {
+  const { ui, section, rows } = networkSection(networkPage([]));
+  await ui.loadNetworkErrors();
+  assert.equal(section.hidden, false);
+  assert.match(section.textContent, /wb\.cs\.sbx\.network\.empty/);
+  assert.equal(section.querySelector('.cs-error'), null);
+  assert.deepEqual(rows(), []);
+});
+
+test('network errors hide the section for 404 and 403 without losing denied requests', async () => {
+  for (const status of [404, 403]) {
+    const { ui, document, section } = networkSection({ ok: false, status, body: null });
+    await ui.loadNetworkErrors();
+    assert.equal(ui.hasNetworkErrorsView(), false, String(status));
+    assert.equal(section.hidden, true, String(status));
+    await ui.loadDenied();
+    const denied = document.createElement('section');
+    ui.renderDenied(denied);
+    const row = allNodes(denied).find(node => node.dataset.denied === 'denied');
+    assert.ok(allNodes(row).some(node => node.tagName === 'BUTTON' && node.textContent === 'wb.cs.sbx.denied.review'));
+  }
+});
+
+test('a failed network request shows the error state and leaves the section visible', async () => {
+  const { ui, section, rows } = networkSection({ ok: false, status: 500, body: null });
+  await ui.loadNetworkErrors();
+  assert.equal(section.hidden, false);
+  assert.equal(section.querySelector('.cs-error')?.textContent, 'wb.cs.sbx.network.failed');
+  assert.doesNotMatch(section.textContent, /wb\.cs\.sbx\.network\.empty/);
+  assert.deepEqual(rows(), []);
+});
+
+test('loading more network errors appends new IDs and replaces rows with overlapping IDs', async () => {
+  const secondEntry = { ...networkEntry, id: 'dns-2', domain: 'updates.example.com' };
+  const { ui, rows, more, requests } = networkSection(networkPage([networkEntry], 'next/page'),
+    networkPage([{ ...networkEntry, count: 43 }, secondEntry]));
+  await ui.loadNetworkErrors();
+  more().dispatch('click');
+  await tick();
+  assert.deepEqual(requests, [networkEndpoint, networkEndpoint + '?cursor=next%2Fpage']);
+  assert.deepEqual(rows().map(node => node.dataset.networkError), [networkEntry.id, secondEntry.id]);
+  assert.ok(allNodes(rows()[0]).some(node => node.tagName === 'DD' && node.textContent === '43'));
+  assert.equal(more(), null);
+});
+
+test('an invalid network cursor replaces the old rows with the first page', async () => {
+  const freshEntry = { ...networkEntry, id: 'dns-fresh', domain: 'fresh.example.com' };
+  const { ui, section, rows, more, requests } = networkSection(
+    networkPage([networkEntry], 'expired'), { ok: false, status: 400, body: { error: { code: 'invalid_cursor' } } },
+    networkPage([freshEntry], 'fresh-cursor'), networkPage([]));
+  await ui.loadNetworkErrors();
+  more().dispatch('click');
+  await tick();
+  assert.deepEqual(requests, [networkEndpoint, networkEndpoint + '?cursor=expired', networkEndpoint]);
+  assert.deepEqual(rows().map(node => node.dataset.networkError), [freshEntry.id]);
+  assert.equal(section.querySelector('.cs-error'), null);
+  more().dispatch('click');
+  await tick();
+  assert.equal(requests.at(-1), networkEndpoint + '?cursor=fresh-cursor');
+});
+
+test('switching machines clears network rows and ignores a late page or cursor recovery', async () => {
+  const fresh = { ...networkEntry, id: 'dns-new-machine' };
+  const stale = { ...networkEntry, id: 'dns-old-machine' };
+  const invalid = { ok: false, status: 400, body: { error: { code: 'invalid_cursor' } } };
+  for (const duringRecovery of [false, true]) {
+    const pending = Promise.withResolvers();
+    const oldResponses = duringRecovery ? [invalid, pending.promise] : [pending.promise];
+    const { ui, section, rows, requests } = networkSection(
+      networkPage([networkEntry], 'old-cursor'), ...oldResponses, networkPage([fresh]));
+    const ids = () => rows().map(row => row.dataset.networkError);
+    await ui.loadNetworkErrors();
+    assert.deepEqual(ids(), [networkEntry.id]);
+    const oldLoad = ui.loadNetworkErrors('old-cursor');
+    await tick();
+    const expectedRequests = [networkEndpoint, networkEndpoint + '?cursor=old-cursor'];
+    if (duringRecovery) expectedRequests.push(networkEndpoint);
+    assert.deepEqual(requests, expectedRequests);
+
+    ui.reset();
+    ui.renderNetworkErrors(section);
+    assert.deepEqual(ids(), [], 'the previous machine rows clear immediately');
+    await ui.loadNetworkErrors();
+    assert.deepEqual(ids(), [fresh.id], 'the new machine loads while the previous response is pending');
+    pending.resolve(networkPage([stale]));
+    await oldLoad;
+    assert.deepEqual(ids(), [fresh.id], 'the previous response cannot change the new machine rows');
+    assert.deepEqual(requests, [...expectedRequests, networkEndpoint]);
+  }
+});
+
 test('both locales explain every grant and every all-channel scope', () => {
   const missing = [];
   for (const lang of ['en', 'zh']) {
@@ -144,6 +284,48 @@ test('assigning a component grants all public domains only when selected', async
       assert.deepEqual(puts[0].body.network.allowDomains, selected ? ['*'] : []);
     }
   }
+});
+
+test('the proxy resolution switch is written only while on and states its risk without a dialog', async () => {
+  const sandboxed = network => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true, network },
+    hostDefaults: null, isolation: { state: 'sandboxed', lastError: null, run: null } });
+  const saved = body => ({ ok: true, status: 200, body: { ok: true, profile: body, changes: { channel: ['network'], boundary: [] },
+    effect: 'immediate', isolation: { state: 'sandboxed', lastError: null, run: null } } });
+  const open = async (network, options) => {
+    const fixture = drawer(sandboxed(network), { saveAnswer: saved, ...options });
+    await fixture.ui.openComponent('openmax');
+    await tick();
+    const row = () => fixture.nodes().find(node => node.tagName === 'LABEL' && node.textContent === 'wb.cs.sbx.field.proxyResolve');
+    const save = () => fixture.nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save');
+    const flip = async checked => {
+      const box = fixture.checkbox(row());
+      box.checked = checked;
+      box.dispatch('change');
+      await tick();
+    };
+    return { ...fixture, row, save, flip };
+  };
+
+  // Explicit domains: no dialog; the risk is stated next to the switch, and turning it off removes the field.
+  const explicit = await open({ allowDomains: ['api.telegram.org'] });
+  assert.equal(explicit.checkbox(explicit.row()).checked, false);
+  assert.match(explicit.text(), /wb\.cs\.sbx\.proxyResolve\.risk/);
+  await explicit.flip(true);
+  explicit.save().dispatch('click');
+  await tick();
+  assert.deepEqual(explicit.puts[0].body.network, { allowDomains: ['api.telegram.org'], proxyResolve: true });
+  await explicit.flip(false);
+  explicit.save().dispatch('click');
+  await tick();
+  assert.deepEqual(explicit.puts[1].body.network, { allowDomains: ['api.telegram.org'] });
+
+  // "*" never qualifies a name for the proxy, so turning the switch on next to it needs no extra dialog.
+  const wildcard = await open({ allowDomains: ['*', 'api.telegram.org'] }, { allowDialogs: true });
+  await wildcard.flip(true);
+  assert.equal(wildcard.dialogs.length, 0);
+  wildcard.save().dispatch('click');
+  await tick();
+  assert.deepEqual(wildcard.puts[0].body.network, { allowDomains: ['*', 'api.telegram.org'], proxyResolve: true });
 });
 
 test('the host setting request explains which actions the component can take', async () => {
@@ -294,7 +476,7 @@ test('presets ask once, leave the draft alone on cancel and omit highly sensitiv
   const read = ['instance.read', 'instance.accounts', 'groups.counts', 'groups.read', 'usage.read',
     'memory.list', 'schedules.read', 'fleet.read'];
   const extra = ['instance.ops', 'instance.settings', 'instance.settings.request', 'groups.control', 'groups.settings',
-    'memory.read', 'conversations.read', 'terminal.read'];
+    'memory.read', 'conversations.read', 'terminal.read', 'stt.use', 'tts.use'];
   for (const id of ['readOnly', 'all']) {
     const f = await editable();
     assert.equal(f.apiRow('terminal.control'), undefined);

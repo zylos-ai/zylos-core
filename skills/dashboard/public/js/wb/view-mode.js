@@ -67,7 +67,7 @@ export function observeTheme(stored, apply, matchMedia = globalThis.matchMedia) 
 
 export function tabForPath(path) {
   if (path.endsWith('/usage') || path.endsWith('/trends')) return 'trends';
-  if (path.endsWith('/settings')) return 'settings';
+  if (path.endsWith('/settings') || /\/pair\/?$/.test(path)) return 'settings';
   if (path.endsWith('/memory')) return 'memory';
   if (path.endsWith('/observer')) return 'observer';
   if (path.endsWith('/chat')) return 'chat';

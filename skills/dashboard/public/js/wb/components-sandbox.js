@@ -49,6 +49,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   let support = null, supportLoading = false, supportError = false;
   let states = new Map();
   let denied = null, deniedError = null;
+  let networkErrors = null, networkLoading = false, networkUnavailable = false, networkFailed = false;
   let current = null; // { name, detail, error, draft, failure, notice, busy }
   // Bumped by reset(), so an answer from the machine viewed before a switch is dropped.
   let epoch = 0;
@@ -141,6 +142,75 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
   }
   const deniedCount = () => (denied ? denied.items?.length ?? 0 : null);
   const deniedTime = value => value == null ? '—' : formatZoned(value) || '—';
+
+  async function loadNetworkErrors(cursor = null) {
+    if (networkLoading) return;
+    const at = epoch;
+    networkLoading = true;
+    networkFailed = false;
+    rerender();
+    const url = '/api/sandbox/network-errors';
+    let answer = await call(cursor ? `${url}?cursor=${encoded(cursor)}` : url);
+    if (at !== epoch) return;
+    if (cursor && answer.body?.error?.code === 'invalid_cursor') {
+      cursor = null;
+      answer = await call(url);
+      if (at !== epoch) return;
+    }
+    networkLoading = false;
+    networkUnavailable = absent(answer);
+    networkFailed = !answer.ok && !networkUnavailable;
+    if (answer.ok) {
+      const items = answer.body?.items ?? [];
+      const merged = new Map((cursor ? networkErrors.items : []).map(item => [item.id, item]));
+      for (const item of items) merged.set(item.id, item);
+      networkErrors = { items: [...merged.values()], nextCursor: answer.body?.nextCursor ?? null };
+    }
+    rerender();
+  }
+
+  function renderNetworkErrors(section) {
+    const prefix = 'wb.cs.sbx.network';
+    const header = node('div', undefined, 'cs-sec-h');
+    const refresh = button(undefined, 'wb-btn cs-check-btn');
+    refresh.append(icon(document, 'restart', 'xs'), node('span', t('wb.cs.sbx.denied.refresh')));
+    refresh.disabled = networkLoading;
+    refresh.addEventListener('click', () => loadNetworkErrors());
+    header.append(node('div'), node('span', undefined, 'wb-grow'), refresh);
+    header.firstChild.append(node('h2', t(`${prefix}.title`)), node('p', t(`${prefix}.description`), 'cs-sum'));
+    const parts = [header];
+    if (networkFailed) parts.push(status(t(`${prefix}.failed`), 'cs-status cs-error'));
+    if (networkErrors) {
+      const list = node('div', undefined, 'cs-list cs-scroll');
+      if (!networkErrors.items.length) list.append(node('p', t(`${prefix}.empty`), 'cs-empty'));
+      for (const entry of networkErrors.items) {
+        const row = node('div', undefined, 'cs-denied-row');
+        row.dataset.networkError = entry.id;
+        const main = node('div', undefined, 'cs-denied-main');
+        const top = node('div', undefined, 'cs-denied-top');
+        top.append(node('span', entry.component, 'wb-tag'), node('span', entry.domain, 'cs-denied-act wb-mono'));
+        main.append(top, detailList(prefix, [
+          ['code', entry.errorCode, 'wb-mono'],
+          ['count', entry.count],
+          ['firstSeen', deniedTime(entry.firstSeen)],
+          ['lastSeen', deniedTime(entry.lastSeen)],
+        ]));
+        row.append(main);
+        list.append(row);
+      }
+      parts.push(list);
+      if (networkErrors.nextCursor) {
+        const more = button(t(`${prefix}.more`), 'wb-btn cs-check-btn cs-network-more');
+        more.disabled = networkLoading;
+        more.addEventListener('click', async () => {
+          await loadNetworkErrors(networkErrors.nextCursor);
+          section.querySelector('.cs-network-more')?.focus();
+        });
+        parts.push(more);
+      }
+    } else if (networkLoading) parts.push(status(t('wb.cs.loading')));
+    section.replaceChildren(...parts);
+  }
 
   function actionText({ action, reasonCode }) {
     const notice = action === 'c4.control' && ['CROSS_CHANNEL_FORBIDDEN', 'RPC_NOT_ALLOWED'].includes(reasonCode);
@@ -353,8 +423,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   async function openComponent(name, { keepNotice = false } = {}) {
     const notice = keepNotice && current?.name === name ? current.notice : null;
+    const proxyWarning = keepNotice && current?.name === name ? current.proxyWarning : null;
     const failure = current?.name === name ? current.failure : null;
-    current = { name, detail: null, error: null, draft: null, failure, notice, busy: false };
+    current = { name, detail: null, error: null, draft: null, failure, notice, proxyWarning, busy: false };
     renderSide();
     const at = epoch;
     const answer = await call(`/api/sandbox/components/${encoded(name)}`);
@@ -431,6 +502,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (at !== epoch || current?.name !== name) return answer;
     current.busy = false;
     current.publicWebError = answer.body?.error?.field === 'publicWeb.routes' ? errorText(answer.body) : null;
+    current.proxyWarning = answer.body?.proxyWarning ?? (profile.enabled ? current.proxyWarning : null);
     current.publicWebNotice = answer.body?.caddy?.error ?? answer.body?.caddy?.notice;
     const failure = reloadFailure(answer.body);
     if (answer.ok || failure) {
@@ -769,6 +841,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     }));
     channel.append(channelHead,
       stringList(draft, ['network', 'allowDomains'], { label: t('wb.cs.sbx.field.domains'), placeholder: 'api.example.com', valid: validDomain }),
+      proxyResolveToggle(draft),
       apiTiers(draft),
       messaging, control,
       toggle(t('wb.cs.sbx.field.autoUpgrade'), draft.autoUpgrade === true, value => { draft.autoUpgrade = value; renderSide(); },
@@ -786,6 +859,17 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ...(current.publicWebError || current.publicWebNotice ? [status(current.publicWebError || current.publicWebNotice, 'cs-sbx-note cs-error')] : []),
       chipList({ label: t('wb.cs.sbx.field.hooks'), values: draft.hooks.approved, readOnly: true, valid: () => false }));
     return [channel, boundary];
+  }
+
+  // Optional profile field: written only while on, so a profile with it off stays readable by an older Core.
+  function proxyResolveToggle(draft) {
+    const note = node('div', undefined, 'cs-sbx-note cs-sbx-proxy');
+    note.append(node('p', t('wb.cs.sbx.proxyResolve.rule')), node('p', t('wb.cs.sbx.proxyResolve.risk'), 'cs-sbx-risk'));
+    return toggle(t('wb.cs.sbx.field.proxyResolve'), draft.network.proxyResolve === true, checked => {
+      if (checked) draft.network.proxyResolve = true;
+      else delete draft.network.proxyResolve;
+      renderSide();
+    }, note);
   }
 
   function autoUpgradeNote() {
@@ -812,6 +896,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       err.append(node('b', t('wb.cs.sbx.lastError')), node('pre', detail.isolation.lastError, 'cs-sbx-cmd'));
       section.append(err);
     }
+    if (current.proxyWarning) section.append(status(current.proxyWarning, 'cs-status cs-warn'));
     if (current.notice) {
       const text = typeof current.notice === 'object' ? current.notice.error : t(`wb.cs.sbx.notice.${current.notice}`);
       section.append(status(text, typeof current.notice === 'object' ? 'cs-status cs-error' : 'cs-status cs-sbx-notice'));
@@ -851,10 +936,12 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
 
   return {
     loadSupport, supportBar, loadStates, isolationCell, isolationPill, loadDenied, deniedCount, renderDenied,
+    loadNetworkErrors, renderNetworkErrors, hasNetworkErrorsView: () => !networkUnavailable,
     openComponent, closeComponent, drawerSection, drawerBanner,
     reset() {
       epoch += 1;
       support = null; supportLoading = false; supportError = false; states = new Map(); denied = null; deniedError = null; current = null;
+      networkErrors = null; networkLoading = false; networkUnavailable = false; networkFailed = false;
     },
   };
 }

@@ -1,0 +1,76 @@
+name: Platform feature request
+description: A platform integration needs a new or changed capability in Zylos Core.
+title: "[platform] "
+labels: ["platform", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public. Do not paste credentials, tokens, internal hostnames or addresses, or customer data.
+
+        Being scheduled into a milestone sets timing and priority only. A new mechanism or a change to a command, field or schema still needs an approved design before coding starts.
+  - type: input
+    id: platform-component
+    attributes:
+      label: Platform component and version
+      description: The platform service or client that needs this, and its version.
+      placeholder: "e.g. bridge service 2.41.0"
+    validations:
+      required: true
+  - type: input
+    id: core-version
+    attributes:
+      label: Zylos Core version
+      description: Output of `zylos --version` where you hit the gap.
+      placeholder: "e.g. 1.1.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Test / staging
+        - Production
+        - Both
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: Who needs this, in what situation, and what they cannot do today.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What Zylos Core should do once this is in place.
+    validations:
+      required: true
+  - type: textarea
+    id: interfaces
+    attributes:
+      label: Interfaces involved
+      description: Commands, flags, fields, events or schemas the platform will call or read. Include the exact names you expect, if known.
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact and urgency
+      options:
+        - Blocking a platform release
+        - Needed soon, a workaround exists
+        - Nice to have
+    validations:
+      required: true
+  - type: input
+    id: needed-by
+    attributes:
+      label: Needed by
+      description: The platform version or date you need it for, and whether a pre-release (beta) would be enough.
+      placeholder: "e.g. platform 2.43, 2027-01-10; a beta is fine for testing"
+    validations:
+      required: false

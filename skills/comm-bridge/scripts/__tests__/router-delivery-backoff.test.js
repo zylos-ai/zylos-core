@@ -176,3 +176,36 @@ test('router restart drops the delay for pending rows and still counts orphan ru
   assert.deepEqual(ledger(f.message.id), { status: 'delivered', retry_count: 0 });
   assert.deepEqual(ledger(orphan.id), { status: 'delivered', retry_count: 1 });
 });
+
+test('with the default router configuration, two groups whose launches fail together retry at jittered times', async t => {
+  const f = routerFixture(t, { poolSize: 2 });
+  f.put('origin');
+  f.add('a');
+  f.add('b');
+  const launch = f.deps.session.launch;
+  const launches = [];
+  f.deps.session.launch = async input => {
+    if (input.sessionGroup !== 'a' && input.sessionGroup !== 'b') return launch(input);
+    launches.push(input.sessionGroup);
+    throw Object.assign(Error('injected launch failure'), { code: 'START_FAILED' });
+  };
+  // The first failure draws r = 0 (-25 %), the second r ≈ 1 (+25 %).
+  const draws = [0, 0.999999];
+  f.deps.random = () => draws.shift() ?? 0.5;
+  const after = async ms => { f.advance(ms); await f.rounds(3); };
+  await f.create().initialize();
+  await f.rounds(3);
+  assert.deepEqual([...launches].sort(), ['a', 'b'], 'both groups fail their first launch in the same round');
+  const [early, late] = launches;
+  const count = group => launches.filter(g => g === group).length;
+
+  await after(44999);
+  assert.deepEqual([count(early), count(late)], [1, 1]);
+  await after(1);
+  assert.equal(count(early), 2, 'the r = 0 group may retry after 45 s (60 s - 25 %)');
+  assert.equal(count(late), 1);
+  await after(74999 - 45000);
+  assert.equal(count(late), 1, 'the r ≈ 1 group must not retry before 75 s (60 s + 25 %)');
+  await after(1);
+  assert.equal(count(late), 2);
+});

@@ -106,7 +106,9 @@ A received message is a stored message with `direction = 'in'` on a visible chan
 
 6.3 A conversation that has never received a message is ordered by the time of its first message.
 
-6.4 The time shown on a row is its sort time. The preview shows the latest message that the conversation's message page shows, skipping internal relays and scheduled tasks stored as inbound Dashboard messages whose content starts with `[Scheduled Task: `. If no message qualifies, the preview is empty. A received message the message page does not show (such as an Origin scheduled task recorded under `system`) still sets the sort time but is not the preview. Skipped inbound messages also count toward sort time under 6.2. The row says who sent that message; whether the page displays it depends on the space available.
+6.4 The time shown on a row is its sort time. The preview shows the latest eligible message in the conversation's list scope. Mine and ordinary External previews skip internal relays and inbound Dashboard messages whose content starts with `[Scheduled Task: `. In multi-session mode, ordinary Mine conversations also skip inbound hosted messages with that marker. Multi-session Origin previews come from its own Dashboard address. An External group with only internal relays uses its latest relay. If no message qualifies, the preview is empty. Skipped messages can still set the sort time under 6.2.
+
+A nonempty preview on the Mine tab adds “You:” for an inbound Dashboard message and “Received:” for eligible inbound messages from other channels. When an older peer omits `previewChannel`, Mine adds “You:” to inbound previews for compatibility. Outbound Mine previews show the message text alone. On the External tab, incoming previews use “Received:” and outgoing previews use “Sent:”.
 
 For an external conversation whose visible history consists entirely of internal relays, the latest relay by C4 ID supplies both the sort time and the preview, in either direction.
 

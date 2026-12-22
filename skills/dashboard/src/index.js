@@ -110,10 +110,15 @@ import { sandboxPaths } from './lib/sandbox/files.js';
 import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
   sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
-import { SANDBOX_GROUP_CONTROL_LIMIT } from '../public/js/wb/sandbox-profile.js';
+import { readSandboxControlBody } from './lib/workbench/stop-all.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
 import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedule-read.js';
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
+import { createDevicePairingRoutes } from './lib/device-pairing.js';
+import { handleDashboardCors } from './lib/dashboard-cors.js';
+import { handleSpeechRoutes } from './lib/speech-routes.js';
+import { createSpeechTickets } from './lib/speech-tickets.js';
+import { createSttStream } from './lib/speech-stt-stream.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
@@ -439,7 +444,7 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
-  reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes,
+  reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes, proxyWarning: sandboxCore.proxyWarning,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),
@@ -1019,17 +1024,7 @@ function sandboxInternalHandlers() {
     groupControl: read(async ({ req, res, params, context }) => {
       const [encoded, action] = params;
       const key = await ownGroup(encoded, context.channel);
-      const invalid = () => Object.assign(new Error('Expected a runId and an optional sessionId'),
-        { code: 'INVALID_ARGUMENT', statusCode: 400 });
-      const body = await readJsonBody(req, SANDBOX_GROUP_CONTROL_LIMIT).catch(error => {
-        throw error.status === 400 ? invalid() : error;
-      });
-      if (!body || typeof body !== 'object' || Array.isArray(body) ||
-          Object.keys(body).some(field => field !== 'runId' && field !== 'sessionId') ||
-          typeof body.runId !== 'string' || !body.runId.trim() ||
-          (Object.hasOwn(body, 'sessionId') && (typeof body.sessionId !== 'string' || !body.sessionId.trim()))) {
-        throw invalid();
-      }
+      const body = await readSandboxControlBody(req, action);
       const result = await groupAction(key, action, body);
       sendCommandJson(res, 200, result);
       if (result.ok) scheduleFleetStateBroadcast();
@@ -1487,10 +1482,13 @@ async function handleMemoryApi(req, res, pathname, url) {
 }
 
 export function createServer() {
+  const speechTickets = createSpeechTickets(auth);
+  const speechStream = createSttStream({ auth, root: config.zylosDir, tickets: speechTickets });
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
   ensureOriginConversation(store.db);
   const sessionHostRoutes = createSessionHostRoutes({ auth, displayNames });
   const apiKeyRoutes = createApiKeyRoutes({ auth, store });
+  const devicePairingRoutes = createDevicePairingRoutes({ auth, config, store });
   const groupDeletionRoutes = createGroupDeletionRoutes({ auth, config, conversations });
   const attachments = new ChatAttachments({ store, c4Reader, zylosDir: config.zylosDir });
   const sender = new ChatSender({ conversations, c4Reader, zylosDir: config.zylosDir, attachments });
@@ -1587,6 +1585,9 @@ export function createServer() {
       return;
     }
 
+    if (handleDashboardCors(req, res, url)) return;
+    if (await devicePairingRoutes(req, res, url)) return;
+
     if (await auth.handle(req, res, url)) {
       return;
     }
@@ -1621,6 +1622,8 @@ export function createServer() {
       observerService.closeRemoteAccess();
       publishCoreStateChange();
     } })) return;
+    if (speechTickets.handle(req, res, url)) return;
+    if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (pathname.startsWith('/api/conversations/')) {
@@ -1848,7 +1851,7 @@ export function createServer() {
       return;
     }
 
-    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat'].includes(pathname)) {
+    if (['/', '/index.html', '/trends', '/memory', '/observer', '/schedule', '/usage', '/components', '/settings', '/chat', '/pair'].includes(pathname)) {
       renderIndex(req, res);
       return;
     }
@@ -1917,6 +1920,8 @@ export function createServer() {
     return namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
   };
   server.on('close', () => {
+    speechTickets.clear();
+    speechStream.close();
     void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {
@@ -1929,6 +1934,10 @@ export function createServer() {
     try { url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); } catch {
       socket.on('error', () => socket.destroy());
       rejectObserverUpgrade(socket, 400, 'invalid_request');
+      return;
+    }
+    if (url.pathname === '/api/capabilities/v1/stt/stream') {
+      speechStream.upgrade(req, socket, head);
       return;
     }
     if (url.pathname.startsWith('/fleet/')) {

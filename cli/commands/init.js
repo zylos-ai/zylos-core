@@ -915,9 +915,14 @@ export async function startCoreServices(dashboardAccess = null) {
     console.log(`  ${warn(`Dashboard configuration failed: ${err.message}`)}`);
   }
   initializeDatabases();
-  const dashboardRoute = dashboardAccess?.noCaddy ? { state: 'skipped' } : applyDashboardRoute({ zylosDir: ZYLOS_DIR });
+  // PM2 starts Caddy below, after the validated route has been written.
+  const dashboardRoute = dashboardAccess?.noCaddy ? { state: 'skipped' } : applyDashboardRoute({ zylosDir: ZYLOS_DIR, reload: false });
   if (dashboardAccess) dashboardAccess.routed = dashboardRoute.state === 'done';
-  if (dashboardRoute.state === 'failed') console.log(`  ${warn('Dashboard route requires attention: ' + (dashboardRoute.error?.message || 'route setup failed'))}`);
+  if (dashboardRoute.state === 'failed') {
+    const reason = dashboardRoute.error?.message || 'route setup failed';
+    if (dashboardAccess) dashboardAccess.routeFailed = reason;
+    console.log(`  ${warn('Dashboard route requires attention: ' + reason)}`);
+  }
 
   const ecosystemPath = path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');
   if (!fs.existsSync(ecosystemPath)) {

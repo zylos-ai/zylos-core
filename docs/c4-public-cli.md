@@ -28,8 +28,12 @@ received a message. Use `--runtime <runtime>` to select the runtime. Supply
 for the group's effective runtime. Without configuration flags, the command uses
 the existing launch configuration. `--timeout <seconds>` controls how long the
 command waits for readiness. `--evict-exempt` marks the resulting run exempt
-from capacity eviction when the slot is acquired. The accepted request can still
-start an exempt run after the CLI wait times out.
+from capacity eviction when the slot is acquired. `--ttl-exempt` marks it exempt
+from idle TTL reclaim in the same way. The two marks are independent; pass both
+to get both. When the `--ttl-exempt` mark is kept or lost, how to re-apply
+it and its cost are described in
+[multi-session reclaim](../skills/activity-monitor/references/multi-session-reclaim.md). The accepted request can still start an exempt run after the CLI
+wait times out.
 
 ## External sends and session handoffs
 

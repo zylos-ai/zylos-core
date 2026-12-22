@@ -109,3 +109,20 @@ for(const [label,owner,layout] of [['c4',c4,'c4-v0.9.0-v1.sql'],['scheduler',sch
  const explicit=new Database(file);assert.equal(migrateDatabase(explicit,owner,{strict:false}).version,owner.SUPPORTED_SCHEMA_VERSION);
  assert.equal(registeredGuardDatabase(explicit,owner).version,owner.SUPPORTED_SCHEMA_VERSION);explicit.close();
 });
+
+test('C4 history migration preserves an Escape and an operator column', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(history('c4-v0.9.0-v1.sql'));
+    db.exec("ALTER TABLE control_queue ADD COLUMN operator_note TEXT");
+    const id = db.prepare(`INSERT INTO control_queue(raw_content,content,status,created_at,updated_at,operator_note)
+      VALUES('[KEYSTROKE]Escape','[KEYSTROKE]Escape','done',10,10,'fixture')`).run().lastInsertRowid;
+    assert.equal(migrateDatabase(db, c4, { strict: false }).version, c4.SUPPORTED_SCHEMA_VERSION);
+    assert.deepEqual(db.prepare('SELECT escape_input_followed,operator_note FROM control_queue WHERE id=?').get(id),
+      { escape_input_followed: 0, operator_note: 'fixture' });
+    assert.deepEqual(db.pragma('table_info(queue_cancel_cutoffs)').map(column => column.name),
+      ['session_group', 'cutoff_id', 'global_cutoff_id']);
+  } finally {
+    db.close();
+  }
+});

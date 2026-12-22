@@ -24,6 +24,7 @@ const ROUTES = [
   ['PUT', '/api/sandbox/components/pages'], ['POST', '/api/sandbox/components/pages/restart'],
   ['POST', '/api/sandbox/reload'], ['POST', '/api/sandbox/gateway/restart'], ['GET', '/api/sandbox/denied'],
   ['POST', '/api/sandbox/denied/d1/grant'],
+  ['GET', '/api/sandbox/network-errors'],
 ];
 
 function request(method, pathname, headers, body) {
@@ -102,6 +103,95 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
 }
 
 const enabled = (changes = {}) => ({ ...defaultProfile('pages'), enabled: true, ...changes });
+
+const dnsEntry = {
+  id: '1111111111111111', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+  reasonCode: 'DNS_RESOLUTION_FAILED', errorCode: 'ETIMEOUT',
+  firstSeen: '2026-12-15T14:10:00.000Z', lastSeen: '2026-12-15T14:11:00.000Z', count: 3,
+};
+
+test('network errors preserve the gateway fields and page by last seen and ID', async t => {
+  const { serve, zylosDir } = harness(t);
+  const endpoint = '/api/sandbox/network-errors';
+  const load = suffix => serve(request('GET', endpoint + suffix, owner));
+  const dir = path.join(zylosDir, 'sandbox');
+  fs.mkdirSync(dir);
+  const entry = dnsEntry;
+  const second = { ...entry, id: '2222222222222222', errorCode: 'UNKNOWN' };
+  const latest = { ...entry, id: '3333333333333333', lastSeen: '2026-12-15T14:12:00.000Z' };
+  fs.writeFileSync(path.join(dir, 'network-errors.json'), JSON.stringify({
+    schemaVersion: 1, entries: [second, latest, entry], migrationId: 'ignored',
+  }));
+  const first = await load('?limit=1&include=total');
+  assert.equal(first.status, 200);
+  const expected = { id: entry.id, component: 'pages', domain: entry.target, errorCode: entry.errorCode,
+    count: entry.count, firstSeen: entry.firstSeen, lastSeen: entry.lastSeen };
+  assert.deepEqual(first.body.items, [{ ...expected, id: latest.id, lastSeen: latest.lastSeen }]);
+  assert.equal(first.body.total, 3);
+  assert.equal(typeof first.body.nextCursor, 'string');
+  const next = await load('?limit=2&cursor=' + encodeURIComponent(first.body.nextCursor));
+  assert.equal(next.status, 200);
+  assert.deepEqual(next.body, {
+    items: [expected, { ...expected, id: second.id, errorCode: second.errorCode }],
+    nextCursor: null,
+  });
+  const invalid = await load('?cursor=invalid');
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, 'invalid_cursor');
+  assert.equal((await load('?limit=101')).body.error.param, 'limit');
+  assert.equal((await serve(request('POST', endpoint, owner))).status, 405);
+  assert.equal((await serve(request('POST', `${endpoint}/${entry.id}/grant`, owner))).status, 404);
+});
+
+test('one invalid network diagnostic invalidates the collection', async t => {
+  const { serve, zylosDir } = harness(t);
+  const file = sandboxPaths(zylosDir).networkErrors;
+  fs.mkdirSync(path.dirname(file));
+  const valid = { ...dnsEntry, id: '2222222222222222' };
+  const invalidFields = [
+    ['source', 'pages'], ['source', 'component:invalid/name'], ['source', 123],
+    ['action', 'network.listen'],
+    ['id', 'bad-id'], ['id', 1234567890123456], ['id', valid.id],
+    ['errorCode', 'invalid code'], ['errorCode', 3],
+    ['count', 0], ['count', 1.5], ['count', Number.MAX_SAFE_INTEGER + 1],
+    ['firstSeen', 'invalid date'], ['firstSeen', ['2026-12-15']],
+    ['lastSeen', 'invalid date'], ['lastSeen', ['2026-12-15']],
+    ['target', ''], ['target', 123],
+  ];
+  const cases = [
+    ...invalidFields.map(([field, value]) => [
+      `${field}=${JSON.stringify(value)}`,
+      { schemaVersion: 1, entries: [valid, { ...dnsEntry, [field]: value }] },
+    ]),
+    ['unknown schema version', { schemaVersion: 2, entries: [valid] }],
+    ['entries is not an array', { schemaVersion: 1, entries: { 0: valid } }],
+  ];
+  for (const [label, payload] of cases) {
+    fs.writeFileSync(file, JSON.stringify(payload));
+    const result = await serve(request('GET', '/api/sandbox/network-errors', bearer('admin')));
+    assert.equal(result.status, 200, label);
+    assert.deepEqual(result.body, { items: [], nextCursor: null }, label);
+  }
+});
+
+test('network errors return an empty collection for missing, unreadable or malformed files', async t => {
+  const { serve, zylosDir } = harness(t);
+  const file = path.join(zylosDir, 'sandbox', 'network-errors.json');
+  const expectEmpty = async () => {
+    const result = await serve(request('GET', '/api/sandbox/network-errors', bearer('admin')));
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { items: [], nextCursor: null });
+  };
+  await expectEmpty();
+  fs.mkdirSync(path.dirname(file));
+  for (const contents of ['{', '{"schemaVersion":2,"entries":[]}', '{"schemaVersion":1,"entries":[{}]}']) {
+    fs.writeFileSync(file, contents);
+    await expectEmpty();
+  }
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  await expectEmpty();
+});
 
 test('an enabled save or grant starts the idle gateway before applying the profile', async t => {
   const events = [];

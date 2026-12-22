@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { requestRelease } from '../supervisor-request.js';
+import { assertIsolatedTestHome } from '../../../../cli/lib/test-home-guard.js';
 
 test('release request binds only inherited group and run, with no target override', async () => {
   for (const env of [{}, { ZYLOS_SESSION_GROUP: 'origin' }, { ZYLOS_RUN_ID: 'r' },
@@ -28,6 +29,7 @@ test('release CLI sends inherited identity to the real socket and reports accept
   const { spawn } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const script = fileURLToPath(new URL('../supervisor-request.js', import.meta.url));
+  assertIsolatedTestHome();
   const directory = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'release-cli-'));
   fs.mkdirSync(path.join(directory, 'activity-monitor'));
   const socketPath = path.join(directory, 'activity-monitor', 'am.sock');

@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { dashboardRouteGrant } from './dashboard-policy.js';
 import { validateComponentProfile, validateSandboxName } from './profile.js';
-import { deniedGrant as dashboardDeniedGrant } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { deniedGrant as dashboardDeniedGrant, domainRuleMatches } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export function componentProfilePath(root, name) {
   return path.join(root, 'sandbox/profiles/components', validateSandboxName(name) + '.json');
@@ -60,11 +60,7 @@ export function allows(profile, grant) {
     case 'publicWeb':
       return profile.publicWeb?.enabled === true && profile.publicWeb.routes.includes(key);
     case 'network':
-      return profile.network.allowDomains.some(value => {
-        const rule = value.toLowerCase();
-        if (rule === '*') return true;
-        return rule.startsWith('*.') ? key.endsWith(rule.slice(1)) : key === rule;
-      });
+      return profile.network.allowDomains.some(value => domainRuleMatches(value, key));
     case 'dashboardGrants':
       return true;
     case 'dashboardApi':

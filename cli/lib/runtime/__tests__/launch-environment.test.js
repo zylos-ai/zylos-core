@@ -5,12 +5,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { launchEnvironment, writeSessionLaunchScript } from '../session-command.js';
+import { getRuntime } from '../index.js';
+import { resolveCodexBypassPermissions } from '../codex/hooks.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-env-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
+
+test('Codex Apps opt-in follows the launch environment and honors local overrides', async t => {
+  const root = fixture(t);
+  const { launch } = await getRuntime('codex');
+  const processEnv = { HOME: root, PATH: '/bin' };
+  const disablesApps = () => {
+    const env = launchEnvironment(root, processEnv, { runtimeEnv: launch.env });
+    return launch.buildArgs({ runtime: 'codex', mode: 'default' }, { root, env }).includes('features.apps=false');
+  };
+  assert.equal(disablesApps(), true);
+  fs.writeFileSync(path.join(root, '.env'), 'CODEX_APPS_MODE=inherit\n');
+  assert.equal(disablesApps(), false);
+  fs.unlinkSync(path.join(root, '.env'));
+  processEnv.CODEX_APPS_MODE = 'inherit';
+  assert.equal(disablesApps(), false);
+  for (const value of ['off', '', 'invalid']) {
+    fs.writeFileSync(path.join(root, '.env'), `CODEX_APPS_MODE=${value}\n`);
+    assert.equal(disablesApps(), true);
+  }
+});
 
 for (const socketDirectory of [undefined, '', '/tmp/private tmux sockets']) {
   test(`clean launch environment inherits a ${socketDirectory === undefined ? 'missing' : socketDirectory === '' ? 'blank' : 'configured'} tmux directory`, t => {
@@ -23,6 +45,38 @@ for (const socketDirectory of [undefined, '', '/tmp/private tmux sockets']) {
     assert.equal(Object.hasOwn(env, 'TMUX'), false);
     assert.equal(Object.hasOwn(env, 'TMUX_PANE'), false);
     assert.equal(env.ZYLOS_DIR, root);
+  });
+}
+
+for (const mode of ['default', 'override']) {
+  test(`Codex ${mode} launch respects the project permission opt-out`, async t => {
+    const root = fixture(t);
+    const { launch } = await getRuntime('codex');
+    const config = { runtime: 'codex', mode, ...(mode === 'override' ? { model: 'fixture', effort: 'high' } : {}) };
+    const flag = '--dangerously-bypass-approvals-and-sandbox';
+    const expected = launch.buildArgs(config, { root, bypassPermissions: true });
+    assert.equal(expected.includes(flag), true);
+    const key = 'CODEX_BYPASS_PERMISSIONS';
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    for (const [file, inherited, bypass] of [
+      [undefined, undefined, true], ['', undefined, true], ['invalid', undefined, true],
+      ['true', undefined, true], ['false', undefined, false], [undefined, 'false', false],
+      ['true', 'false', true], ['false', 'true', false], ['false', '', false],
+      ['', 'false', true], ['invalid', 'false', true], ['FALSE', 'false', true],
+    ]) {
+      if (inherited === undefined) delete process.env[key];
+      else process.env[key] = inherited;
+      fs.writeFileSync(path.join(root, '.env'), file === undefined ? '' : `export ${key}="${file}" # fixture\n`);
+      const label = `file=${file} inherited=${inherited}`;
+      assert.equal(resolveCodexBypassPermissions(root), bypass, label);
+      const env = launchEnvironment(root, process.env, { runtimeEnv: launch.env });
+      const args = launch.buildArgs(config, { root, env });
+      assert.deepEqual(args, bypass ? expected : expected.filter(arg => arg !== flag), label);
+    }
   });
 }
 

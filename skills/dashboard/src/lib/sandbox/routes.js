@@ -1,11 +1,12 @@
 import os from 'node:os';
 import { readJsonBody, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
+import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
   ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, profileChanges, requestedGrants, validIdentifier, validateProfile,
 } from '../../../public/js/wb/sandbox-profile.js';
-import { readDenied, readProfile, readRuns, writeProfile } from './files.js';
+import { readDenied, readNetworkErrors, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
 
 // The component sandbox control plane. The owner's password session and admin API keys may use it (an admin key
@@ -23,6 +24,7 @@ const ROUTES = [
   ['POST', /^\/api\/sandbox\/reload$/, 'reload'],
   ['POST', /^\/api\/sandbox\/gateway\/restart$/, 'gateway-restart'],
   ['GET', /^\/api\/sandbox\/denied$/, 'denied'],
+  ['GET', /^\/api\/sandbox\/network-errors$/, 'network-errors'],
   ['POST', new RegExp(`^/api/sandbox/denied/(${NAME})/grant$`), 'grant'],
 ];
 
@@ -83,7 +85,7 @@ function fail(res, status, code, extra = {}) {
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
   gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
-  reconcilePublicRoutes = async () => undefined, controlTarget = async () => null,
+  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -193,7 +195,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       catch (error) { caddy = { success: false, error: error.message }; }
       if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
     }
-    const payload = { profile, changes, effect, isolation: isolation(name, profile),
+    const warning = profile.enabled && !before?.enabled
+      ? await proxyWarning().catch(() => { log('[sandbox] could not check upstream proxy settings'); return null; })
+      : null;
+    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...(warning && { proxyWarning: warning }),
       hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
@@ -266,6 +271,26 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     if (!route) { sendJson(res, pathMatched ? 405 : 404, { error: pathMatched ? 'method_not_allowed' : 'not_found' }); return true; }
 
     if (route === 'support') { await support(res); return true; }
+
+    if (route === 'network-errors') {
+      let query;
+      try { query = parseListQuery(route, url.searchParams, { include: ['total'] }); }
+      catch (error) { sendJson(res, error.statusCode, listErrorBody(error)); return true; }
+
+      const rows = (await readNetworkErrors(zylosDir)).map(item => ({ item, time: Date.parse(item.lastSeen) }));
+      const compare = (left, right) => right.time - left.time || left.item.id.localeCompare(right.item.id);
+      rows.sort(compare);
+      const [time, id] = query.after ?? [];
+      const remaining = query.after === null ? rows : rows.filter(row => compare(row, { time, item: { id } }) > 0);
+      const page = remaining.slice(0, query.limit);
+      const last = page.at(-1);
+      sendJson(res, 200, {
+        items: page.map(({ item }) => item),
+        nextCursor: remaining.length > query.limit ? query.nextCursor([last.time, last.item.id]) : null,
+        ...(query.include.has('total') ? { total: rows.length } : {}),
+      });
+      return true;
+    }
 
     if (route === 'denied') {
       let entries;

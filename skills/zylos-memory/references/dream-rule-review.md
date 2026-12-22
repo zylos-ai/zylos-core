@@ -1,6 +1,7 @@
 # Review memory dreaming candidates with approval
 
-Follow [the shared candidate checks](dream-review-checks.md) for both rule and personality candidates before contacting the owner.
+Follow [the shared candidate checks](dream-review-checks.md) for rule and
+identity candidates before contacting the owner.
 
 ## Ask the owner
 
@@ -28,10 +29,9 @@ the owner's answers. Share only what the owner needs to decide.
   the exact destination file, and what choice you predict the owner will make.
   Ask the owner to approve or decline it.
 
-- For personality candidates you recommend applying, include the proposed
-  Personality & Behavioral Traits section text, the behaviors it addresses,
-  and the results of the three checks. Ask the owner to approve or decline
-  the proposed section.
+- For identity changes you recommend applying, show each target section,
+  its full proposed body, the evidence, and why the current wording needs
+  revision. Ask the owner to approve or decline each section separately.
 
 - For each global rule cleanup row you recommend applying, show the exact
   current wording, proposed edit (or removal), reason and evidence, destination,
@@ -41,7 +41,7 @@ the owner's answers. Share only what the owner needs to decide.
 
 Wait for explicit approval from the verified owner, resolve unclear decisions
 with them, and apply only the approved wording using the shared instructions.
-If the personality proposal changes materially after approval, send the updated
+If the identity proposal changes materially after approval, send the updated
 text for approval before applying it. Once all candidates are resolved, tell the
 owner what was written and how many were skipped.
 

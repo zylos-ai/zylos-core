@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Zylos observability dashboard and Dashboard conversation channel. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms or other structured content to a Dashboard conversation, or when sending an image or file attachment there. Also covers the dashboard service itself - agent state, costs, tools, communication, scheduler and PM2 health (full features on Claude runtime; PM2, system health, communication and scheduler monitoring on all runtimes).
+description: Zylos Dashboard conversation channel and observability service. Use when replying to a Dashboard conversation (the reply-via route names the dashboard channel), when sending charts, choice cards, forms, other structured content or attachments there, or when checking the dashboard service itself (agent state, costs, tools, communication, scheduler, PM2 and system health).
 type: communication
 
 c4:
@@ -8,6 +8,7 @@ c4:
 
 c4_capabilities:
   attachments: true
+  content: envelope
 
 lifecycle:
   npm: true
@@ -36,6 +37,10 @@ http_routes:
 # Zylos Dashboard
 
 Observability dashboard for a local Zylos agent, with a Dashboard conversation channel.
+
+The dashboard service shows agent state, costs, tools, communication, scheduler and
+PM2 health. Full features need the Claude runtime; PM2, system health, communication
+and scheduler monitoring work on all runtimes.
 
 HTTP consumers: see the [Dashboard API reference](docs/api.md) for health, instance, session-group, usage, components and skills, and push endpoints.
 
@@ -67,6 +72,10 @@ again. A successful send confirms the stored row and channel handoff, not that a
 person read it. If a send reports that the message is already stored, do not
 resend it. Delivery, question registration and recovery details:
 [docs/conversation-channel.md](docs/conversation-channel.md#delivery-and-question-registration).
+
+Use `[C4-JSON]` for Dashboard replies. Core converts envelopes sent to channels
+without envelope support to Markdown or plain text. Send an ordinary message
+directly to those channels. Markdown is fine where the channel renders it.
 
 ### Which session group a conversation belongs to
 
@@ -162,8 +171,9 @@ error as `<path> [<code>] <message>`, where path is a JSON Pointer such as
 or `{ok:false,error:{code,path,message}}`. Fix that location and validate again.
 Attachment IDs and reply routing are checked only when sending.
 
-Write each envelope and block `fallbackText` as the real message in plain
-words; channels without a renderer show only that text. A stored C4 message is
+Write each envelope and block `fallbackText` as the actual message in plain
+words. Dashboard shows it when it cannot render a block. Previews and history
+also use it. A stored C4 message is
 never updated in place: a block sent with `status: "pending"` stays pending, so
 send the complete block in a later message. Omit `action.expiresAt`; the host
 neither displays nor enforces it, and a late answer to an open question is
@@ -174,6 +184,26 @@ still accepted.
 For an ordered flow of two to eight steps, use `diagram@1`; run
 `components.js describe diagram@1` for its fields and supported icons and
 `components.js example diagram@1` for a complete message.
+
+#### Metrics and diffs
+
+For one headline number, use `metric@1`: the current value, optionally the
+earlier value in `previous` (same unit) and the change in `delta`. The arrow
+direction must match the sign of `delta.value` (`up` positive, `down` negative,
+`flat` zero), or the send is rejected. Arrows and numbers stay neutral; color
+appears only when you set `assessment`, so say explicitly whether a change is
+good or bad.
+
+To show a code or text change, use `diff@1` with one file per block (send three
+blocks for three files). Each block holds at most 50 hunks and 500 rows in
+total, and each row at most 2,000 characters with no line breaks. Rows are
+`context`, `add`, `delete` or `replace` (old and new on one row); align them
+yourself. Cut anything beyond the limit and put the count in `omittedRows`. The
+block is read only and has no actions: to ask the user to approve a change,
+send a separate `confirmation` that names the version and summarizes the
+change. Run `components.js describe metric@1` or `components.js describe diff@1`
+for the fields, and `components.js example metric@1` or
+`components.js example diff@1` for a complete message.
 
 #### Arranging blocks with `metadata.view`
 

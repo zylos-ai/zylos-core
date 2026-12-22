@@ -1,0 +1,94 @@
+name: Platform bug report
+description: A platform integration hit a bug in Zylos Core.
+title: "[platform] "
+labels: ["platform", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public. Do not paste credentials, tokens, internal hostnames or addresses, or customer data. Redact logs before pasting them.
+  - type: input
+    id: platform-component
+    attributes:
+      label: Platform component and version
+      description: The platform service or client that hit the bug, and its version.
+      placeholder: "e.g. bridge service 2.41.0"
+    validations:
+      required: true
+  - type: input
+    id: core-version
+    attributes:
+      label: Zylos Core version
+      description: Output of `zylos --version` on the instance where you reproduced the bug.
+      placeholder: "e.g. 1.1.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: latest-repro
+    attributes:
+      label: Reproduced on the latest release?
+      description: Bugs are only taken for the latest Zylos Core release (a pre-release counts). If you reported it on the then-latest release and the related code has not changed since, choose "No" and say so under "What happened".
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Test / staging
+        - Production
+        - Both
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The symptom as the platform or its users see it.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Redacted excerpts only. This field is rendered as code.
+      render: shell
+    validations:
+      required: false
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact and urgency
+      options:
+        - Production is broken, no workaround
+        - Production is affected, a workaround exists
+        - Test environment only
+    validations:
+      required: true
+  - type: input
+    id: needed-by
+    attributes:
+      label: Needed by
+      description: The platform version or date you need the fix for, and whether a pre-release (beta) would be enough.
+      placeholder: "e.g. before platform 2.43 ships on 2027-01-10; a beta is fine for testing"
+    validations:
+      required: false

@@ -1,15 +1,17 @@
 import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
+import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { allows, deniedGrant, loadPolicy } from './policy.js';
 import { openDeniedStore } from './denied-store.js';
-import { dialPinnedAddress, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
+import { dialPinnedAddress, dialThroughProxy, forwardPinnedHttp, isPublicAddress, parseAuthority, parseHttpTarget, resolvePublicAddresses } from './egress.js';
 import { ingressSocketName, readSandboxRun, sandboxSocketDir, verifySandboxRunIdentity } from './run-record.js';
 import { publicWebSocket } from '../caddy.js';
 import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
+import { proxyResolves } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
 import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
@@ -38,9 +40,12 @@ function streamGrants(profile, grant) {
 }
 
 const unsupported = () => { throw rpcError(501, 'SANDBOX_RPC_UNAVAILABLE'); };
+const isLegacyDns = row => row.action === 'network.connect' && row.reasonCode === 'DNS_RESOLUTION_FAILED';
 
 export async function startSandboxGateway({
-  root, proxy, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  root, proxies = {}, verify = verifySandboxRunIdentity, resolve = resolvePublicAddresses, dial = dialPinnedAddress,
+  dialProxy = dialThroughProxy,
+  readNetworkErrors, writeNetworkErrors,
   dashboard = unsupported, hostRoutes, runHostChild, ownsGroup, upgradeAdmin,
   limits = { runs: 128, sockets: 1024, perComponent: 256, rpc: DEFAULT_GATEWAY_RPC_LIMIT },
   singleSession = () => explicitSingleSession(root),
@@ -65,7 +70,41 @@ export async function startSandboxGateway({
     };
   }
   const host = guardHostRpc({ routes: hostRoutes, run: runHostChild });
+  const reportNetworkWriteFailure = () => console.error('Could not persist sandbox network errors');
+  const networkErrors = await openDeniedStore(path.join(directory, 'network-errors.json'), {
+    read: readNetworkErrors,
+    write: writeNetworkErrors,
+    reportFailure: reportNetworkWriteFailure,
+    onReadFailure: () => console.error('[sandbox] Could not read network-errors.json. Disk writes are disabled until restart.'),
+    onInvalidContent: () => console.error('[sandbox] Invalid network-errors.json. Starting with empty network diagnostics.'),
+  });
   const denied = await openDeniedStore(path.join(directory, 'denied.json'));
+
+  async function migrateDnsHistory() {
+    if (!networkErrors.writable) return;
+    const legacyDns = denied.entries().filter(isLegacyDns);
+    if (legacyDns.length) {
+      // Persist the import and its receipt before pruning the original rows.
+      const migrationId = createHash('sha256').update(JSON.stringify(legacyDns)).digest('hex');
+      if (networkErrors.migrationId !== migrationId) {
+        for (const row of legacyDns) {
+          networkErrors.record(row.source.slice('component:'.length), {
+            action: row.action, target: row.target, reasonCode: row.reasonCode, errorCode: 'UNKNOWN',
+          }, row);
+        }
+        try {
+          await networkErrors.flush({ migrationId });
+        } catch {
+          reportNetworkWriteFailure();
+          return;
+        }
+      }
+      await denied.prune(isLegacyDns);
+    }
+    if (networkErrors.migrationId) await networkErrors.flush({ migrationId: null }).catch(reportNetworkWriteFailure);
+  }
+  await migrateDnsHistory();
+  const loggedDns = new Set();
   let sockets = 0;
   let adminSockets = 0;
   let tail = Promise.resolve();
@@ -103,7 +142,7 @@ export async function startSandboxGateway({
   function assertCurrent(run, socket, grant, version) {
     const state = current(run);
     if (stopping || socket.destroyed || runs.get(run.record.id) !== run || state.suspended ||
-        !allows(state.profile, grant)) {
+        !allows(state.profile, grant) || (run.operations.get(socket)?.proxied && !proxyResolves(state.profile, grant.key))) {
       throw rpcError(403, 'SANDBOX_POLICY_CHANGED');
     }
     if (state.version !== version) {
@@ -119,7 +158,7 @@ export async function startSandboxGateway({
     socket.once('close', () => run.operations.delete(socket));
   }
 
-  async function openEgress(run, socket, { domain, port }, signal) {
+  async function openEgress(run, socket, { domain, port }, signal, proxy) {
     const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
@@ -130,19 +169,43 @@ export async function startSandboxGateway({
       const grant = { source: 'network', key: domain };
       track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
-      if (isIP(domain) && !isPublicAddress(domain)) {
-        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, reasonCode: 'NON_PUBLIC_ADDRESS' });
+      // RFC 6761 reserves .localhost for loopback; refuse it before any resolver, ours or the proxy's, sees it.
+      if ((isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost')) {
+        if (!run.staging && current(run).profile?.enabled) {
+          denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'NON_PUBLIC_ADDRESS' });
+        }
         throw rpcError(403, 'NON_PUBLIC_ADDRESS');
       }
       const version = await admitOperation(run, socket, grant, rejection);
       const check = () => assertCurrent(run, socket, grant, version);
+      if (proxy && !isIP(domain) && proxyResolves(check().profile, domain)) {
+        // The owner chose to let the upstream proxy resolve this listed name; see proxyResolves.
+        run.operations.get(socket).proxied = true;
+        signal.throwIfAborted();
+        upstream = await dialProxy(domain, port, { proxy, signal });
+        check();
+        return { upstream, check };
+      }
       check();
       let addresses;
       try { addresses = await resolve(domain); }
       catch (error) {
-        const reasonCode = error.code === 'NON_PUBLIC_ADDRESS' ? error.code : 'DNS_RESOLUTION_FAILED';
-        if (!run.staging && current(run).profile?.enabled) denied.record(run.component, { ...rejection, grantable: false, reasonCode });
-        throw rpcError(reasonCode === 'NON_PUBLIC_ADDRESS' ? 403 : 502, reasonCode);
+        const code = error?.code;
+        const recordFailure = !run.staging && current(run).profile?.enabled;
+        if (code === 'NON_PUBLIC_ADDRESS') {
+          if (recordFailure) denied.record(run.component, { ...rejection, grantable: false, reasonCode: code });
+          throw rpcError(403, code);
+        }
+        const reasonCode = 'DNS_RESOLUTION_FAILED';
+        if (recordFailure) {
+          const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'UNKNOWN';
+          const id = networkErrors.record(run.component, { ...rejection, reasonCode, errorCode });
+          if (!loggedDns.has(id)) {
+            loggedDns.add(id);
+            console.error(`[sandbox] DNS resolution failed: component=${run.component} domain=${domain} code=${errorCode}`);
+          }
+        }
+        throw rpcError(502, reasonCode);
       }
       check();
       signal.throwIfAborted();
@@ -163,7 +226,7 @@ export async function startSandboxGateway({
     const controller = new AbortController();
     socket.once('close', () => controller.abort());
     try {
-      const { upstream } = await openEgress(run, socket, parseAuthority(request.url), controller.signal);
+      const { upstream } = await openEgress(run, socket, parseAuthority(request.url), controller.signal, proxies.connect);
       tunnel(socket, upstream, head, 'HTTP/1.1 200 Connection Established\r\n\r\n');
     } catch (error) {
       respond(socket, error.status === 403 ? '403 Forbidden' : error.status === 429 ? '429 Too Many Requests' : '502 Bad Gateway');
@@ -176,7 +239,7 @@ export async function startSandboxGateway({
     let target;
     try { target = parseHttpTarget(req.url); }
     catch { throw rpcError(400, 'INVALID_HTTP_PROXY_TARGET'); }
-    const { upstream, check } = await openEgress(run, req.socket, target, controller.signal);
+    const { upstream, check } = await openEgress(run, req.socket, target, controller.signal, proxies.http);
     await forwardPinnedHttp(req, res, target, upstream, controller.signal, () => {
       check();
       req.socket.gatewayReady();
@@ -396,8 +459,9 @@ export async function startSandboxGateway({
     profiles.set(component, state);
     for (const run of runs.values()) {
       if (run.staging || run.component !== component) continue;
-      for (const [socket, { grant, dependencies, streaming }] of run.operations) {
-        if (!allows(profile, grant) || (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
+      for (const [socket, { grant, dependencies, streaming, proxied }] of run.operations) {
+        if (!allows(profile, grant) || (proxied && !proxyResolves(profile, grant.key)) ||
+            (streaming && dependencies.some(dependency => !allows(profile, dependency)))) socket.destroy();
       }
     }
     return state;
@@ -453,6 +517,7 @@ export async function startSandboxGateway({
     }
     try {
       await denied.prune(row => {
+        if (isLegacyDns(row)) return false;
         const result = applied.get(row.source.slice('component:'.length));
         if (!result || result.failure) return false;
         return !result.state.profile?.enabled || allows(result.state.profile, deniedGrant(row));
@@ -550,7 +615,7 @@ export async function startSandboxGateway({
       await tail;
       await Promise.all([...runs.keys()].map(dropRun));
       await Promise.all([...publicListeners.keys()].map(closePublicListener));
-      await denied.close();
+      await Promise.all([denied.close(), networkErrors.close({ pending: true }).catch(reportNetworkWriteFailure)]);
     },
   };
 }

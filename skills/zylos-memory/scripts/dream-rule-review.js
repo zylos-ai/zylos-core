@@ -115,7 +115,9 @@ export function ruleReviewMaterial({ root, candidates, extracted, conversations,
     };
   });
   const target = parseServerAlertTarget(alertTarget);
-  const requiresApproval = !skipOwnerApproval || cleanupCandidates.some(row => row.category !== 'shorten');
+  // The reviewer assigns correction evidence to a section after checking identity.md.
+  const requiresApproval = !skipOwnerApproval || personalityCandidates.length > 0 ||
+    cleanupCandidates.some(row => row.category !== 'shorten');
   return {
     ...(requiresApproval ? { askOwnerVia: target?.default ? DEFAULT_ALERT_DESTINATION : target } : {}),
     ...(skipOwnerApproval ? { notifyOwnerVia: !target || target.default ? DEFAULT_ALERT_DESTINATION : target } : {}),

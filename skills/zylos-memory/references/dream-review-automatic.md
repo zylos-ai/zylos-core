@@ -1,8 +1,16 @@
 # Review and apply memory dreaming candidates
 
 Follow [the shared candidate checks](dream-review-checks.md) for rules and
-personality. Apply the candidates that pass and verify the writes using those
-instructions. The configured automatic review authorizes these checked changes.
+identity. The configured automatic review authorizes checked rule changes and
+checked changes to Communication Style and Personality & Behavioral Traits.
+Apply and verify those changes using the shared instructions.
+
+For each proposed Who I Am or Principles change, use the
+[`askOwnerVia` workflow](dream-rule-review.md#ask-the-owner) to get explicit
+owner approval for the exact section and replacement body before writing.
+If legacy material lacks `askOwnerVia`, contact the verified owner privately
+via `notifyOwnerVia`, or use Dashboard Origin if that destination cannot be
+used privately. Leave the correction evidence pending while awaiting an answer.
 
 Use [the global rule cleanup checks](dream-rule-review.md#check-and-apply-global-rule-cleanup)
 for any cleanup rows. Apply verified shortenings under the automatic setting.

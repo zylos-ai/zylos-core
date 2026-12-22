@@ -102,16 +102,29 @@ test('c4_capabilities is read from the top-level frontmatter and checked only fo
   const declare = text => fs.writeFileSync(path.join(f.skillsDir, 'demo', 'SKILL.md'), `---\n${text}\n---\n`);
   const read = () => readChannelCapabilities('demo', f.skillsDir);
   declare('name: demo');
-  assert.deepEqual(read(), { attachments: false });
+  assert.deepEqual(read(), { attachments: false, content: null });
   declare('c4:\n  delivery: stdin\nc4_capabilities:\n  attachments: true\n  later_feature: 3');
-  assert.deepEqual(read(), { attachments: true });
+  assert.deepEqual(read(), { attachments: true, content: null });
   declare('c4_capabilities:\n  attachments: false');
-  assert.deepEqual(read(), { attachments: false });
+  assert.deepEqual(read(), { attachments: false, content: null });
   for (const text of ['c4_capabilities: true', 'c4_capabilities: null', 'c4_capabilities: [attachments]',
     'c4:\n  delivery: stdin\nc4_capabilities:\n  attachments: "yes"', 'c4_capabilities:\n  attachments: true',
     'c4: {}\nc4_capabilities:\n  attachments: true']) {
     declare(text);
     assert.throws(read, { code: 'CHANNEL_CAPABILITY_INVALID' }, text);
+  }
+});
+
+test('content capability accepts the declared delivery tiers and rejects other values', t => {
+  const f = setup(t);
+  const manifest = path.join(f.skillsDir, 'demo', 'SKILL.md');
+  for (const content of ['envelope', 'markdown']) {
+    fs.writeFileSync(manifest, `---\nc4_capabilities:\n  content: ${content}\n---\n`);
+    assert.deepEqual(readChannelCapabilities('demo', f.skillsDir), { attachments: false, content });
+  }
+  for (const value of ['html', 'null', 'true']) {
+    fs.writeFileSync(manifest, `---\nc4_capabilities:\n  content: ${value}\n---\n`);
+    assert.throws(() => readChannelCapabilities('demo', f.skillsDir), { code: 'CHANNEL_CAPABILITY_INVALID' });
   }
 });
 

@@ -23,9 +23,15 @@ function decodeApiKeyName(encodedName) {
   }
 }
 
-function isUniqueConstraintError(err) {
+export function isUniqueConstraintError(err) {
   return err?.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
     /UNIQUE constraint failed: api_keys\.name/.test(String(err?.message || ''));
+}
+
+export function createApiKey(store, name, scope) {
+  const key = generateApiKey();
+  store.insertApiKey({ name, keyHash: hashApiKey(key), scope });
+  return { apiKey: key, key: apiKeyPayload(store.getApiKeyByName(name)) };
 }
 
 export function createApiKeyRoutes({ auth, store }) {
@@ -69,15 +75,9 @@ export function createApiKeyRoutes({ auth, store }) {
       sendJson(res, 403, { error: 'local_cookie_required' });
       return;
     }
-    const key = generateApiKey();
     try {
-      store.insertApiKey({ name, keyHash: hashApiKey(key), scope });
-      const created = store.getApiKeyByName(name);
-      sendJson(res, 200, {
-        ok: true,
-        key: apiKeyPayload(created),
-        plaintext_key: key,
-      });
+      const { apiKey, key } = createApiKey(store, name, scope);
+      sendJson(res, 200, { ok: true, key, plaintext_key: apiKey });
     } catch (err) {
       if (isUniqueConstraintError(err)) {
         sendJson(res, 409, { error: 'name_taken' });

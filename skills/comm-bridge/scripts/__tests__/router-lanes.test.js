@@ -36,3 +36,83 @@ test('recovery control before startup prompt before triggering conversation; cle
   assert.equal(f.row(later.id).session_id, 'clear-id');
   assert.equal(f.calls.findIndex(x => x[0] === 'control' && x[1] === prompt2.id) < f.calls.findIndex(x => x[0] === 'conversation' && x[1] === later.id), true);
 });
+
+test('stop notice comes after Escape and before other queued input', async t => {
+  const f = routerFixture(t);
+  f.put('origin');
+  const live = f.put('a');
+  f.add('a');
+  const normal = f.db.insertControl('older control', { sessionGroup: 'a', priority: 0, appendAckSuffix: false });
+  const stopped = f.db.cancelQueued('a', { requestId: 'stop', notice: 'Stop your earlier work', sendNotice: true,
+    targetBinding: { expectedRunId: live.runId, tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } } });
+  const note = f.sqlite.prepare('SELECT id FROM conversations WHERE content=?').get('[System note] Stop your earlier work');
+  const fresh = f.add('a');
+  const deliver = f.deps.deliverControl;
+  f.deps.deliverControl = async (row, target) => {
+    await deliver(row, target);
+    return { delivered: true };
+  };
+  const router = f.create();
+  await router.initialize();
+  await f.rounds(5);
+  assert.deepEqual(f.calls.filter(([kind]) => ['control', 'conversation'].includes(kind)), [
+    ['control', stopped.interrupt.controlId], ['control', normal.id], ['conversation', note.id], ['conversation', fresh.id],
+  ]);
+});
+
+test('unconfigured single Origin dispatches only stop controls to a live session', async t => {
+  const f = routerFixture(t, { mode: 'single', keyPresent: false });
+  const binding = { expectedRunId: 'run-origin', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const ordinary = f.db.insertControl('ordinary Origin control', { sessionGroup: 'origin', priority: 0, appendAckSuffix: false });
+  const supervisor = f.db.insertControl('[KEYSTROKE]Escape', {
+    targetBinding: binding, priority: 0, bypassState: true, appendAckSuffix: false,
+  });
+  assert.equal(supervisor.session_group, null);
+
+  const idleStop = f.db.queueBoundInterrupt('origin', { targetBinding: binding, deduplicate: true });
+  assert.equal(idleStop.id, supervisor.id);
+  assert.equal(f.db.getNextPendingControl(undefined, { sessionGroups: ['origin'], stopOnly: true }).id, supervisor.id);
+  const note = f.db.insertControl('Legacy stop notice', {
+    sessionGroup: 'origin', targetBinding: binding, priority: -1, appendAckSuffix: false,
+  });
+  const pending = f.add('origin');
+
+  const router = f.create();
+  await router.initialize();
+  await f.rounds(3);
+  assert.equal(f.calls.some(([kind]) => kind === 'launch' || kind === 'control'), false);
+  f.put('origin');
+  await f.rounds(4);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'control'), [['control', supervisor.id], ['control', note.id]]);
+  assert.equal(f.db.getControlById(ordinary.id).status, 'pending');
+  assert.equal(f.row(pending.id).status, 'pending');
+
+  const next = f.db.queueBoundInterrupt('origin', {
+    targetBinding: { ...binding, expectedRunId: 'replacement' }, deduplicate: true,
+  });
+  assert.equal(f.db.getControlById(next.id).session_group, null);
+});
+
+test('an Origin drain fence blocks picking and claiming an ungrouped Escape', t => {
+  const f = routerFixture(t, { mode: 'single', keyPresent: false });
+  const binding = { expectedRunId: 'run-origin', tmuxTarget: { serverGeneration: 'server', sessionId: '$1', paneId: '%1' } };
+  const { id } = f.db.queueBoundInterrupt('origin', { targetBinding: binding, deduplicate: true });
+  const filter = { sessionGroups: ['origin'], stopOnly: true };
+  assert.equal(f.db.getNextPendingControl(undefined, filter).id, id);
+  f.db.setDrainFence('origin', { reason: 'manual_restart', runId: binding.expectedRunId });
+  assert.equal(f.db.getNextPendingControl(undefined, filter), null);
+  assert.equal(f.db.claimControl(id), false);
+  f.db.clearDrainFence('origin', { expectedReason: 'manual_restart', expectedRunId: binding.expectedRunId });
+  assert.equal(f.db.claimControl(id), true);
+});
+
+test('a single-session lane can deliver inbound with no keyPresent field on its state', async t => {
+  const f = routerFixture(t, { mode: 'single' });
+  f.put('origin');
+  const inbound = f.add('telegram');
+  const router = f.create();
+  await router.initialize();
+  delete router.state.keyPresent;
+  await f.rounds(3);
+  assert.equal(f.row(inbound.id).status, 'delivered');
+});

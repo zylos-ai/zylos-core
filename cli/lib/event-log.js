@@ -47,6 +47,31 @@ function* reverseLines(fd, size, chunkSize=64*1024) {
  if(!trailing && remainder.length)yield remainder.toString('utf8');
 }
 
+/**
+ * Time of the launch SessionStart of `runId`: the earliest `session_start` row
+ * for that run with no `agent_id` (a subagent start is not the launch, and a
+ * later compact or clear start has a later ts). Scans backwards and stops at
+ * rows older than `notBefore` (the launch time), so it reads only this run's
+ * tail. Null when the run has not reached SessionStart or the file is absent.
+ * If rotation hides the launch row, the router uses readyTimeoutMs (30 s by default).
+ */
+export function findLaunchSessionStart(file,{runId,notBefore=0}={}) {
+ if(typeof runId!=='string' || !runId)return null;
+ let fd;
+ try{fd=fs.openSync(file,'r');}catch{return null;}
+ try{
+  let found=null;
+  for(const line of reverseLines(fd,fs.fstatSync(fd).size)){
+   const row=parseLine(line,()=>{});
+   if(!row || !Number.isSafeInteger(row.ts))continue;
+   if(row.ts<notBefore)break;
+   if(row.event==='session_start' && row.run_id===runId && !row.agent_id)found=row.ts;
+  }
+  return found;
+ }catch{return null;}
+ finally{fs.closeSync(fd);}
+}
+
 /** Retain the old fd across rotations and consume every surviving intermediate file. */
 export class EventLogReader {
  constructor(file,{warn=()=>{}}={}){this.file=file;this.warn=warn;this.fd=null;this.offset=0;this.identity=null;this.lastStamp=-1;this.previous=[];}

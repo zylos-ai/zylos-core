@@ -261,9 +261,12 @@ export class SessionActivity {
     // An unfinished EOF record is not evidence of continued AI work. Keep its
     // bounded carry for the next append without indefinitely fencing recovery.
     this.transcriptPending=this.transcriptOffset<stat.size;
-    // Timestamp-only touches are not activity; count only newly read bytes.
-    if(this.transcriptOffset>readOffset)this.lastActivityAt=Math.max(this.lastActivityAt,stat.mtimeMs);
-    return stat.mtimeMs;
+    // Some transcripts only supply response evidence. Keep their writes out
+    // of the activity clock used by statusline freshness and quiet-turn timing.
+    if(!this.busy.transcript.responseOnly && this.transcriptOffset>readOffset)
+      this.lastActivityAt=Math.max(this.lastActivityAt,stat.mtimeMs);
+    // Legacy status also uses mtime as activity evidence.
+    return this.busy.transcript.responseOnly ? null : stat.mtimeMs;
   }
   statuslineBusy(now) {
     // The runtime publishes statusLine only on changes, with no heartbeat. A run/session

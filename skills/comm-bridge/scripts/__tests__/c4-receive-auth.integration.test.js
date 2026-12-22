@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -21,7 +22,7 @@ const receiver = fileURLToPath(new URL('../c4-receive.js', import.meta.url));
 // No live tmux, PM2, network or credential is used. execFile has a timeout and
 // output cap; teardown destroys owned sockets and closes the server/database.
 async function fixture(t, { health = 'auth_failed', useSocket = true } = {}) {
-  const root = await fs.mkdtemp('/tmp/c4-auth-');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'c4-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   for (const directory of ['home', 'tmp', 'pm2', 'tmux', '.zylos', 'activity-monitor',
     '.claude/skills/telegram/scripts', '.claude/skills/system/scripts']) {

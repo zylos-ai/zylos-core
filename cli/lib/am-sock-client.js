@@ -51,7 +51,7 @@ export function validateReply(request, reply) {
       return reply.ok ? reply.result === 'accepted'
         : reply.result === 'rejected' && oneOf(reply.reason, ['no_preparation', 'run_changed', 'reclaim_started', 'preparation_expired', 'restart_pending', 'requests_unreadable']);
     case 'start_group':
-      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) && (!Object.hasOwn(reply, 'evictExempt') || typeof reply.evictExempt === 'boolean') : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
+      return reply.ok ? (reply.result === 'already_running' ? nonempty(reply.runId) && ['evictExempt', 'ttlExempt'].every(key => !Object.hasOwn(reply, key) || typeof reply[key] === 'boolean') : oneOf(reply.result, ['accepted', 'no_capacity']) && absent(reply, ['runId']))
         : reply.result === 'rejected' && oneOf(reply.reason, startReasons);
     case 'manual_restart':
       return reply.ok ? oneOf(reply.result, ['accepted', 'already_accepted', 'already_stopped'])
@@ -70,6 +70,7 @@ export function submit(request, { deadlineAt, replyMaxMs = 10000, connectRetryEv
   connect = options => net.createConnection(options), now = (() => { const wall = Date.now(); const mono = performance.now(); return () => wall + performance.now() - mono; })(),
 } = {}) {
   if (!object(request) || !oneOf(request.type, ['start_attempt', 'restart_all', 'request_release', 'defer_reclaim', 'manual_restart', 'mode_switch', 'delete_group', 'start_group'])) throw new TypeError('Unsupported supervisor request');
+  if (request.type === 'delete_group' && Object.hasOwn(request, 'interrupt') && typeof request.interrupt !== 'boolean') throw new TypeError('Invalid deletion interrupt option');
   if (!Number.isFinite(replyMaxMs) || replyMaxMs <= 0 || (deadlineAt !== undefined && !integer(deadlineAt))
       || (connectRetryEveryMs !== undefined && (!Number.isFinite(connectRetryEveryMs) || connectRetryEveryMs <= 0))) throw new TypeError('Invalid supervisor deadline');
   const deadline = deadlineAt ?? now() + replyMaxMs;

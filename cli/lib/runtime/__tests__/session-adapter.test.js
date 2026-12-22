@@ -69,10 +69,12 @@ for (const bypassPermissions of [true, false]) {
         { root: '/isolated root', bypassPermissions });
       assert.equal(codexArgs.some(arg => arg.startsWith('--disallowedTools')), false);
     });
-    test(`Codex disables interactive tools with bypassPermissions=${bypassPermissions} and ${mode} model`, async () => {
+    test(`Codex disables interactive tools by default with bypassPermissions=${bypassPermissions} and ${mode} model`, async () => {
       const settings = ['tools.experimental_request_user_input.enabled=false', 'features.goals=false', 'features.apps=false'];
       const config = { runtime: 'codex', mode, ...(mode === 'override' ? { model: 'model name', effort: 'high' } : {}) };
-      const args = (await getRuntime('codex')).launch.buildArgs(config, { root: '/isolated root', bypassPermissions });
+      const { launch } = await getRuntime('codex');
+      const options = { root: '/isolated root', bypassPermissions, help: ' --no-daemon ' };
+      const args = launch.buildArgs(config, options);
       for (const setting of settings) {
         assert.equal(args.filter(arg => arg === setting).length, 1);
         const index = args.indexOf(setting);
@@ -81,6 +83,13 @@ for (const bypassPermissions of [true, false]) {
       }
       assert.match(args.at(-1), /System startup trigger/);
       assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), bypassPermissions);
+      const withAppsMode = value => launch.buildArgs(config, { ...options, env: { CODEX_APPS_MODE: value } });
+      for (const value of ['off', '', 'true', 'INHERIT', 'invalid']) {
+        assert.deepEqual(withAppsMode(value), args);
+      }
+      const expected = [...args];
+      expected.splice(args.indexOf('features.apps=false') - 1, 2);
+      assert.deepEqual(withAppsMode('inherit'), expected);
       for (const runtime of ['claude', 'agy']) {
         if (runtime === 'agy' && mode === 'override') continue;
         const otherArgs = (await getRuntime(runtime)).launch.buildArgs({ ...config, runtime }, { root: '/isolated root', bypassPermissions });

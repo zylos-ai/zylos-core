@@ -2,8 +2,6 @@
 /**
  * C4 Communication Bridge - Database Module
  * Provides database operations for message logging and checkpoint management.
- * Awaits the runtime factory at module scope. Runtime implementations must not
- * reach this module through static imports.
  */
 
 import { replyEndpoint } from './dashboard-endpoint.js';
@@ -31,11 +29,26 @@ import { pathToFileURL } from 'node:url';
 import { observeCoreTarget } from './c4-runtime-observer.js';
 import { assertTestDatabasePath } from './c4-database-path.js';
 const coreConfig = await loadCoreConfig();
-const runtimeCommand = await import(pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'runtime/session-command.js')).href);
-const { SUPPORTED_RUNTIMES, getRuntime } = await import(
-  pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'runtime/index.js')).href
-);
-const RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
+let modelValidation;
+let modelValidationPromise;
+let modelValidationError;
+
+// Model-setting entry points await this before invoking the synchronous store.
+export async function loadModelValidation() {
+  modelValidationPromise ??= (async () => {
+    const runtimeDir = path.join(path.dirname(resolveCoreConfigModule()), 'runtime');
+    const runtimeCommand = await import(pathToFileURL(path.join(runtimeDir, 'session-command.js')).href);
+    const { SUPPORTED_RUNTIMES, getRuntime } = await import(pathToFileURL(path.join(runtimeDir, 'index.js')).href);
+    const runtimes = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
+    modelValidation = { runtimeCommand, runtimes };
+    modelValidationError = undefined;
+  })().catch(error => {
+    modelValidationError = error;
+    modelValidationPromise = undefined;
+  });
+  await modelValidationPromise;
+}
+
 export { composeSessionGroup, parseSessionGroup } from './c4-session-group.js';
 
 const store = createStore(getDb, {
@@ -45,8 +58,14 @@ const store = createStore(getDb, {
   readSessionMode: coreConfig.readSessionMode,
   resolveTarget: observeCoreTarget,
   validateModel: (runtime, pair) => {
+    if (!modelValidation) {
+      const error = new Error('Runtime adapter validation is not loaded', { cause: modelValidationError });
+      error.code = 'MODEL_CONFIG_INVALID';
+      throw error;
+    }
+    const { runtimeCommand, runtimes } = modelValidation;
+    const implementation = runtimes.get(runtime);
     try {
-      const implementation = RUNTIMES.get(runtime);
       if (!implementation) throw runtimeCommand.adapterError('RUNTIME_UNSUPPORTED');
       if (typeof implementation.launch.validateOverride === 'function') {
         return implementation.launch.validateOverride(pair);
@@ -55,7 +74,7 @@ const store = createStore(getDb, {
       const help = runtimeCommand.runtimeHelp(command);
       return runtimeCommand.validateLaunchConfig(implementation, { runtime, mode: 'override', ...pair }, help);
     } catch (cause) {
-      const error = new Error(typeof RUNTIMES.get(runtime)?.launch.validateOverride === 'function'
+      const error = new Error(typeof implementation?.launch.validateOverride === 'function'
         ? cause.message : 'Runtime rejected model/effort configuration');
       error.code = 'MODEL_CONFIG_INVALID'; error.cause = cause;
       throw error;
@@ -447,9 +466,12 @@ export const getSessionHostAllowlist = (...args) => store.getSessionHostAllowlis
 export const listSessionHosts = (...args) => store.listSessionHosts(...args);
 export const setSessionHostAllowlist = (...args) => store.setSessionHostAllowlist(...args);
 export const insertInternalMessage = (...args) => store.insertInternalMessage(...args);
+export const observeCurrentInterruptTarget = (...args) => store.observeCurrentInterruptTarget(...args);
 export const buildTargetBinding = async (...args) => await store.buildTargetBinding(...args);
 export const getOriginNeed = (...args) => store.getOriginNeed(...args);
 export const getNextPending = (...args) => store.getNextPending(...args);
+export const cancelQueued = (...args) => store.cancelQueued(...args);
+export const getQueueCancellationReplay = (...args) => store.getQueueCancellationReplay(...args);
 export const claimConversation = (...args) => store.claimConversation(...args);
 export const requeueConversation = (...args) => store.requeueConversation(...args);
 export const markDelivered = (...args) => store.markDelivered(...args);
@@ -497,6 +519,8 @@ export const adoptSlot = (...args) => store.adoptSlot(...args);
 export const listSlotOccupancy = (...args) => store.listSlotOccupancy(...args);
 export const markSlotEvictExempt = (...args) => store.markSlotEvictExempt(...args);
 export const clearSlotEvictExempt = (...args) => store.clearSlotEvictExempt(...args);
+export const markSlotTtlExempt = (...args) => store.markSlotTtlExempt(...args);
+export const clearSlotTtlExempt = (...args) => store.clearSlotTtlExempt(...args);
 export const pruneSlots = (...args) => store.pruneSlots(...args);
 export const recordRunEnd = (...args) => store.recordRunEnd(...args);
 export const listRunEndings = (...args) => store.listRunEndings(...args);
@@ -505,6 +529,8 @@ export const prepareGroupStart = (...args) => store.prepareGroupStart(...args);
 export const markGroupStart = (...args) => store.markGroupStart(...args);
 export const clearContinuation = (...args) => store.clearContinuation(...args);
 export const clearContinuationsExceptOrigin = (...args) => store.clearContinuationsExceptOrigin(...args);
+export const recordInputAfterEscape = (...args) => store.recordInputAfterEscape(...args);
+export const queueBoundInterrupt = (...args) => store.queueBoundInterrupt(...args);
 export const insertControl = (...args) => store.insertControl(...args);
 export const getNextPendingControl = (...args) => store.getNextPendingControl(...args);
 export const claimControl = (...args) => store.claimControl(...args);

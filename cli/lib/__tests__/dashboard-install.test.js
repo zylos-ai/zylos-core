@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { copyDashboardDb, applyDashboardRegistration, migrateTakeoverDashboardDb } from '../dashboard-install.js';
+import { applyDashboardRoute, copyDashboardDb, applyDashboardRegistration, migrateTakeoverDashboardDb } from '../dashboard-install.js';
 import Database from '../../../skills/comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../../../skills/dashboard/src/lib/store.js';
 import { TARGET_SCHEMA_VERSION } from '../../../skills/dashboard/src/lib/schema.js';
@@ -33,6 +33,35 @@ function fixture(t) {
  t.after(()=>{for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}fs.rmSync(dir,{recursive:true,force:true});});
  return {dir,data,code,bin};
 }
+test('Dashboard route deployment reloads by default and validates when reload is disabled', t => {
+  const { dir, bin } = fixture(t);
+  const caddyfile = path.join(dir, 'http/Caddyfile');
+  const original = fs.readFileSync(caddyfile, 'utf8');
+  const validationLog = path.join(dir, 'validated-caddyfile');
+  fs.mkdirSync(path.join(dir, '.zylos'));
+  fs.writeFileSync(path.join(dir, '.zylos/config.json'),
+    JSON.stringify({ tool_path_pm2: path.join(bin, 'pm2') }));
+  fs.writeFileSync(path.join(bin, 'caddy'), `#!${process.execPath}
+import fs from 'node:fs';
+if (process.argv[2] !== 'validate' || process.argv[3] !== '--config') process.exit(1);
+fs.writeFileSync(${JSON.stringify(validationLog)}, fs.readFileSync(process.argv[4]));
+`);
+  const pm2Calls = () => fs.readFileSync(path.join(dir, 'pm2-calls'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+
+  assert.deepEqual(applyDashboardRoute({ zylosDir: dir }), { state: 'done' });
+  const defaultCalls = pm2Calls();
+  assert.deepEqual(defaultCalls.filter(([command]) => command !== 'jlist'), [['reload', 'caddy']]);
+  fs.writeFileSync(caddyfile, original);
+  fs.writeFileSync(validationLog, '');
+
+  assert.deepEqual(applyDashboardRoute({ zylosDir: dir, reload: false }), { state: 'done' });
+  const deployed = fs.readFileSync(caddyfile, 'utf8');
+  assert.match(deployed, /# BEGIN zylos-component:dashboard/);
+  assert.equal(fs.readFileSync(validationLog, 'utf8'), deployed);
+  assert.deepEqual(pm2Calls(), defaultCalls);
+});
+
 // First takeover: a legacy standalone Dashboard database is migrated here, before
 // the service starts, with the cutoff copy as rollback material.
 function legacyDashboard(data, {failAt}={}) {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { readCgroupCpuQuota } from './cgroup-cpu.js';
 
 const GiB = 1024 ** 3;
 const configCaches = new WeakMap();
@@ -89,7 +90,7 @@ function cgroupMemory(io, self, onlyLimit) {
     if (directory === root) break;
   }
   if (group === null) return hostMemory(io, onlyLimit);
-  const info = meminfo(io, onlyLimit);
+  const info = meminfo(io, true);
   const memory = { source: v2 ? 'cgroup2' : 'cgroup1', limitBytes: Math.min(minimum, info.total) };
   if (onlyLimit) return checked(memory, true);
   const usage = numeric(read(io, path.posix.join(group, v2 ? 'memory.current' : 'memory.usage_in_bytes')));
@@ -97,8 +98,6 @@ function cgroupMemory(io, self, onlyLimit) {
   const active = field(stat, v2 ? 'active_file' : 'total_active_file');
   const inactive = field(stat, v2 ? 'inactive_file' : 'total_inactive_file');
   memory.usedBytes = usage - active - inactive;
-  checked(memory, false);
-  memory.usedBytes = Math.max(memory.usedBytes, memory.limitBytes - info.available);
   if (v2) {
     try { memory.oomKills = field(read(io, path.posix.join(group, 'memory.events')), 'oom_kill'); }
     catch { /* The optional event counter does not determine memory usage. */ }
@@ -176,6 +175,20 @@ function readCachedJson(io, file, caches) {
     return value;
   } catch { cache.delete(file); return null; }
 }
+/** Resolve the fixed launch limit once for each Router instance. */
+export function resolveSessionLaunchConcurrency(options = {}) {
+  const env = options.env ?? process.env;
+  const explicit = positiveInteger(env.ZYLOS_SESSION_LAUNCH_CONCURRENCY);
+  if (explicit !== null) return explicit;
+  const config = Object.hasOwn(options, 'config') ? options.config
+    : readCachedJson(options.fs ?? fs, options.configFile ?? path.join(root(env), '.zylos', 'config.json'), configCaches);
+  const configured = positiveInteger(config?.session_launch_concurrency);
+  if (configured !== null) return configured;
+  const { limitCores } = readCgroupCpuQuota(options);
+  const available = (options.availableParallelism ?? os.availableParallelism)();
+  return Math.max(1, Math.floor(Math.min(limitCores ?? available, available)));
+}
+
 /** Environment overrides the single persisted fixed-capacity setting. */
 export function resolveSessionPoolBaseline(options = {}) {
   const env = options.env ?? process.env;

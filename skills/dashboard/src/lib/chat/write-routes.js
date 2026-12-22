@@ -79,6 +79,10 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       draft: record.namespace === null && record.state !== 'active',
     });
     if (match[2]) {
+      if (req._authContext.scope !== 'admin' && Array.isArray(body.attachments) && body.attachments.length) {
+        sendJson(res, 403, { error: 'insufficient_scope', required: 'admin' });
+        return true;
+      }
       const receipt = await sender.send(id, body, { authorize, principal: attachmentPrincipal(req._authContext) });
       if (receipt.stored === true && receipt.messageId) {
         try { history?.markRead(receipt.conversationId, receipt.messageId); }

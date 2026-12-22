@@ -1,14 +1,26 @@
-import './helpers/pm2-path.js';
-import { shellTool, toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
-const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ZYLOS_DIR } from '../config.js';
-import { registerService } from '../service.js';
-import { step8_startService } from '../upgrade.js';
+import { assertIsolatedTestHome } from '../test-home-guard.js';
+
+assertIsolatedTestHome();
+const previousZylosDir = process.env.ZYLOS_DIR;
+const ZYLOS_DIR = fs.mkdtempSync(path.join(process.env.HOME, 'host-component-start-'));
+process.env.ZYLOS_DIR = ZYLOS_DIR;
+after(() => {
+  if (previousZylosDir === undefined) delete process.env.ZYLOS_DIR;
+  else process.env.ZYLOS_DIR = previousZylosDir;
+  fs.rmSync(ZYLOS_DIR, { recursive: true, force: true });
+});
+
+// Load the mock PM2 before Core can cache its tool paths.
+await import('./helpers/pm2-path.js');
+const { shellTool, toolPath } = await import('../../../skills/comm-bridge/scripts/tool-paths.js');
+const pm2Command = shellTool('pm2');
+const { registerService } = await import('../service.js');
+const { step8_startService } = await import('../upgrade.js');
 
 const template = fileURLToPath(new URL('../../../templates/pm2/ecosystem.config.cjs', import.meta.url));
 const coreEcosystem = path.join(ZYLOS_DIR, 'pm2', 'ecosystem.config.cjs');

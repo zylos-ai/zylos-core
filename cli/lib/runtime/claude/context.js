@@ -6,6 +6,8 @@ import { UNSUPPORTED } from '../contract.js';
 // Models measured to run at a 1M window on Claude Code (claude -p --output-format json, 2026-11-28).
 // Other names count as 1M only with the `[1m]` suffix.
 const ONE_MILLION_MODELS = new Set(['fable', 'opus', 'sonnet', 'haiku',
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
   'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
 
 export function modelWindowUsage(value) {
