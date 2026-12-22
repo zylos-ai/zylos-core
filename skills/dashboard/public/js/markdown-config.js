@@ -69,10 +69,12 @@ export function installCodeCopy(document, t, copy) {
 
 // Memory content is semi-trusted (agent-written): html:false keeps raw HTML escaped,
 // and every link opens in a new tab without access to this page.
-export function createMarkdownRenderer(markdownit, label) {
+// `referenceLinks: false` keeps a line such as `[Bob]: ok` as text instead of removing it as a link reference
+// definition (memory notes); changelogs keep their `[1.2.0]: https://…` reference links.
+export function createMarkdownRenderer(markdownit, label, { referenceLinks = true } = {}) {
   if (typeof markdownit !== 'function') return null;
-  // A line such as `[Bob]: ok` stays text instead of being removed as a link reference definition.
-  const md = markdownit({ html: false, linkify: true }).use(cjkFriendly).disable('reference');
+  const md = markdownit({ html: false, linkify: true }).use(cjkFriendly);
+  if (!referenceLinks) md.disable('reference');
   if (label) addCodeCopy(md, label);
   // Only links with a scheme (https://, ftp:// …) become links. Bare file names such as identity.md or
   // notes.md would otherwise turn into links to a .md domain; www. addresses without a scheme stay text too.

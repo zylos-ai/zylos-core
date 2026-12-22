@@ -632,10 +632,16 @@ function preferredMemoryPath(rows) {
 // Feather chevrons-down-up / chevrons-up-down for the fold-all toggle.
 
 let markdownRenderer = null;
+let memoryMarkdownRenderer = null;
 
 function renderMarkdown(text) {
   markdownRenderer ??= createMarkdownRenderer(window.markdownit, t);
   return markdownHtml(markdownRenderer, text, esc);
+}
+
+function renderMemoryMarkdown(text) {
+  memoryMarkdownRenderer ??= createMarkdownRenderer(window.markdownit, t, { referenceLinks: false });
+  return markdownHtml(memoryMarkdownRenderer, text, esc);
 }
 
 function isCompleteMemoryFile(value) {
@@ -782,7 +788,7 @@ function renderMemoryContent() {
   } else if (state.memory.mode === 'raw' || !file.markdown) {
     content.innerHTML = `<pre class="memory-raw"><code>${esc(file.text)}</code></pre>`;
   } else {
-    content.innerHTML = `<article class="memory-markdown">${renderMarkdown(file.text)}</article>`;
+    content.innerHTML = `<article class="memory-markdown">${renderMemoryMarkdown(file.text)}</article>`;
   }
 }
 
