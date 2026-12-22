@@ -34,6 +34,12 @@ mock.module('node:child_process', {
   },
 });
 
+const probe = new URL('../sandbox/probe.js', import.meta.url).href;
+mock.module(probe, { namedExports: {
+  ...await import(probe),
+  probeSandboxSupport: () => ({ ok: false, code: 'BWRAP_NOT_FOUND' }),
+} });
+
 const { addComponent } = await import('../../commands/add.js');
 const { upgradeComponent, uninstallComponent } = await import('../../commands/component.js');
 const { desiredClaudeHooks, syncHooks } = await import('../runtime/claude/hooks.js');

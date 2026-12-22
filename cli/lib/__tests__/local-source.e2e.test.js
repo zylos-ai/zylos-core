@@ -35,7 +35,7 @@ function writeSkill(dir, { name, version = null }) {
 }
 
 function runAdd({ cwd, zylosDir, target, env = {} }) {
-  const result = spawnSync(process.execPath, [CLI, 'add', target, '--json'], {
+  const result = spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, 'add', target, '--json'], {
     cwd,
     env: { ...process.env, ZYLOS_DIR: zylosDir, ...env },
     encoding: 'utf8',
@@ -46,7 +46,7 @@ function runAdd({ cwd, zylosDir, target, env = {} }) {
 }
 
 function runCli({ cwd, zylosDir, args, env = {} }) {
-  return spawnSync(process.execPath, [CLI, ...args], {
+  return spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, ...args], {
     cwd,
     env: { ...process.env, ZYLOS_DIR: zylosDir, ...env },
     encoding: 'utf8',

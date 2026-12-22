@@ -301,6 +301,16 @@ for (const support of [true, false]) {
   });
 }
 
+test('non-interactive Host install with only --json stages and installs immediately', t => {
+  const { run, zylos, acquisitions } = runComponentAdd(t, '', { ok: true }, { mode: null, npm: false });
+  const result = output(run());
+  assert.equal(result.success, true);
+  assert.equal(result.approvalRequired, undefined);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(zylos, '.zylos/components.json')))['preview-test']);
+  assert.equal(acquisitions(), 1);
+  assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+});
+
 test('sandbox install binds the reduced permission profile to its approval digest', t => {
   const { run, zylos, installedDependencies } = runComponentAdd(t, permissionDeclaration);
   const full = output(run('--check'));
@@ -453,7 +463,7 @@ test('failed staged host npm install restores the retained profile byte for byte
   assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
 });
 
-test('host add without flags installs directly when stdin is not a TTY', t => {
+test('explicit Host add installs directly when stdin is not a TTY', t => {
   const { run, zylos, acquisitions } =
     runComponentAdd(t, permissionDeclaration, undefined, { host: true, json: false, service: '' });
   const result = run();

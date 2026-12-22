@@ -31,7 +31,7 @@ function makeFixture(name, frontmatter) {
 }
 
 function runAddJson({ root, zylosDir, target }) {
-  const result = spawnSync(process.execPath, [CLI, 'add', target, '--json'], {
+  const result = spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, 'add', target, '--json'], {
     cwd: root,
     env: { ...process.env, ZYLOS_DIR: zylosDir },
     encoding: 'utf8',

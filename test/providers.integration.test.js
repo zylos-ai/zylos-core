@@ -12,6 +12,8 @@ import { startSandboxGateway } from '../cli/lib/sandbox/host-gateway.js';
 import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const cli = new URL('../cli/zylos.js', import.meta.url).pathname;
+const sandboxProbe = new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url);
+const supportedProbe = new URL('?supported', sandboxProbe);
 const provides = 'provides:\n  protocol: 1\n  target: localhost:3110\n  capabilities: [stt, tts]\n';
 
 function fixture(t) {
@@ -40,7 +42,9 @@ function fixture(t) {
       (name === 'a' ? 'lifecycle:\n  service:\n    name: custom-a\n' : '') + declaration + '---\n');
     return directory;
   };
-  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
+  const run = (...args) => spawnSync(process.execPath, [
+    '--import', (args.includes('--sandbox') ? supportedProbe : sandboxProbe).href, cli, ...args,
+  ], {
     cwd: root, env, encoding: 'utf8', timeout: 15000,
   });
   const ok = (...args) => {
@@ -106,7 +110,9 @@ test('invalid install and upgrade leave registration unchanged', t => {
 
 test('sandbox add and enable reject provider without changing registry or profile', t => {
   const f = fixture(t);
-  const a = f.write('a', provides);
+  const a = f.write('a', provides + 'sandbox:\n');
+  const skill = path.join(a, 'SKILL.md');
+  fs.writeFileSync(skill, fs.readFileSync(skill, 'utf8').replace('    name: custom-a\n', '    name: custom-a\n    entry: service.js\n'));
   const result = f.run('add', a, '--sandbox', '--json');
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /Install without --sandbox/);
@@ -146,11 +152,11 @@ for (const [description, profileContent] of [
 
 test('ordinary components successfully complete approved sandbox add', async t => {
   const f = fixture(t);
-  const source = f.write('ordinary', '');
+  const source = f.write('ordinary', 'lifecycle:\n  service:\n    entry: service.js\nsandbox:\n');
   const preview = JSON.parse(f.ok('add', source, '--sandbox', '--json'));
   const gateway = await startSandboxGateway({ root: f.instance });
   try {
-    const result = await promisify(execFile)(process.execPath, [cli, 'add', source, '--sandbox',
+    const result = await promisify(execFile)(process.execPath, ['--import', supportedProbe.href, cli, 'add', source, '--sandbox',
       '--approve-sandbox', preview.approvalDigest, '--json'], {
       cwd: f.root, env: f.env, timeout: 15000,
     });
