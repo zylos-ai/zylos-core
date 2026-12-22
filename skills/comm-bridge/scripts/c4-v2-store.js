@@ -256,7 +256,7 @@ export function createStore(database, dependencies = {}) {
       function previewOf(preview, text, projection) {
         const { text: message, source } = previewMessage(preview.content, { channel: preview.channel });
         // Dashboard's shared snapshot serves readers in both languages.
-        const messageEn = localizedPreviews && preview.channel === 'openmax'
+        const messageEn = localizedPreviews
           ? previewMessage(preview.content, { channel: preview.channel, locale: 'en' }).text : message;
         // On request, a message that is not a person's own words also carries its stored start, for a technical view.
         return { timestamp: millis(preview.timestamp), channel: preview.channel, endpoint: preview.endpoint_id, text, message,

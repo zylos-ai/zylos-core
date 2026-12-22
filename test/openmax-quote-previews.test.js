@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fixture } from '../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-import { conversationPreview } from '../src/lib/chat/history.js';
-import { safePreview } from '../src/lib/workbench/group-merge.js';
-import { createGroupsApi } from '../src/lib/workbench/groups-api.js';
+import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import { conversationPreview } from '../skills/dashboard/src/lib/chat/history.js';
+import { safePreview } from '../skills/dashboard/src/lib/workbench/group-merge.js';
+import { createGroupsApi } from '../skills/dashboard/src/lib/workbench/groups-api.js';
 
 const { mentionOnly, literal } = JSON.parse(readFileSync(new URL(
-  '../../comm-bridge/scripts/__tests__/fixtures/openmax-quotes.json', import.meta.url), 'utf8'));
+  '../skills/comm-bridge/scripts/__tests__/fixtures/openmax-quotes.json', import.meta.url), 'utf8'));
 
 test('OpenMax chat previews use the requested language and retain literal quote tags', () => {
   const options = { channel: 'openmax', direction: 'in', external: true };

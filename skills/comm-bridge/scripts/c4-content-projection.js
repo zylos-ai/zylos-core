@@ -48,8 +48,8 @@ const LEADING_TAGS = /^(?:\[[^\]\n]{1,80}\]\s*)+(?:\([^)\n]{0,80}\)\s*)?/;
 // starts with "[" is the person's words, not another source's header.
 const DIRECT_CHANNELS = new Set(['dashboard', 'web-console']);
 const OPENMAX_HEADER = /^\[OPENMAX (?:DM|GROUP(?::[^\]\n]*)?)\](?:[ \t]*\(org: [^\n]*\))?\r?$/;
-// The producer puts a single agent-facing line before the entries.
-const OPENMAX_QUOTES = /\n<quotes count="([1-9]\d*)">\n[^\n]*\n([\s\S]*?)\n<\/quotes>\s*$/;
+// Some envelopes include an agent-facing line before the first entry.
+const OPENMAX_QUOTES = /\n<quotes count="([1-9]\d*)">\n(?:(?!<quote[\s>/])[^\n]*\n)?([\s\S]*?)\n<\/quotes>\s*$/;
 const MENTIONS_ONLY = /^(?:@[^@\s]+\s*)+$/u;
 
 const quoteCountLabel = (count, locale) => locale === 'en'
@@ -61,12 +61,8 @@ function isOpenMax(content, channel) {
 
 function openMaxPreview(body, locale) {
   const quotes = OPENMAX_QUOTES.exec(body);
-  if (!quotes) {
-    // Older previews kept channel entities. Decode only the literal quote tag here.
-    return body.replace(/&lt;\/?quotes(?: count="\d+")?&gt;/g, unwrapChannelXml);
-  }
-  const words = body.slice(0, quotes.index);
-  const text = unwrapChannelXml(words);
+  const text = unwrapChannelXml(quotes ? body.slice(0, quotes.index) : body);
+  if (!quotes) return text;
   const trimmed = text.trim();
   return !trimmed || MENTIONS_ONLY.test(trimmed)
     ? [trimmed, quoteCountLabel(quotes[1], locale)].filter(Boolean).join(' · ') : text;
