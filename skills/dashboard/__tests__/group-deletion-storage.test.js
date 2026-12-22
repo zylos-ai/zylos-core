@@ -175,7 +175,8 @@ test('a confirmed cutoff preserves later messages and ambiguous group data while
   const link = (id, message) => f.store.db.prepare('INSERT INTO chat_attachment_messages(attachment_id,c4_id) VALUES (?,?)').run(id, message);
   for (const id of ['old-only', 'shared', 'foreign-linked']) link(id, old[0]);
   link('foreign-linked', other);
-  const { service, coreStore } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service, coreStore } = stoppedService(t, f, { now: () => fixedNow });
   const options = await confirmation(service, group, 'bounded-storage-delete');
   assert.equal(options.cutoffId, old[2]);
   const later = f.message(group, 'delivered', buildAnnotatedContent('later message', [
@@ -309,7 +310,8 @@ test('a draft can be deleted without a Dashboard binding, but still requires an 
   t.after(() => missingDatabase.close());
   await assert.rejects(missingDatabase.preview(target), { code: 'GROUP_DELETE_CORE_UNAVAILABLE', status: 503 });
 
-  const { service } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service } = stoppedService(t, f, { now: () => fixedNow });
   const preview = await service.preview(target);
   assert.equal(preview.draft, true);
   assert.equal(preview.namespace, null);
@@ -345,8 +347,9 @@ test('a newly queued attachment is preserved and never counted as deleted from a
   attachments.linkRow(f.c4Db.prepare('SELECT * FROM conversations WHERE id=?').get(before));
   const coreStore = createStore(f.c4Db, { readConfig: () => ({ state: 'ok', config: { session_mode: 'multi' } }) });
   let queued;
+  const fixedNow = Date.now();
   const service = createGroupDeletion({ zylosDir: f.zylos, homeDir: f.home, database: f.c4Db,
-    store: coreStore, participant: f.participant, waitMs: 1000,
+    store: coreStore, participant: f.participant, waitMs: 1000, now: () => fixedNow,
     requestStop: async request => {
       const audit = coreStore.beginGroupDeletion(group, request);
       coreStore.recordRunEnd(group, { runId: audit.operationId, reason: 'delete' });
@@ -396,7 +399,8 @@ test('deleting a Claude task output link never removes its unmapped external tar
   const temporary = path.join(f.tmpdir, 'claude-123/project', sid);
   const link = path.join(temporary, 'tasks/external.output');
   fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(outside, link);
-  const { service } = stoppedService(t, f);
+  const fixedNow = Date.now();
+  const { service } = stoppedService(t, f, { now: () => fixedNow });
   let preview;
   await assert.doesNotReject(async () => { preview = await service.preview(group); });
   assert.equal(preview.files, 2, 'The target is not included through the link');
