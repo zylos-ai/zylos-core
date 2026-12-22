@@ -163,6 +163,15 @@ test('an unresolved profile is retryable when provider metadata is incomplete', 
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
+// Run when inference profile metadata validation or error mapping changes.
+test('inference rejects provider metadata with a non-boolean vision flag', async t => {
+  const f = await fixture(t);
+  await f.register('primary', undefined, [{ ...profiles[0], vision: 'yes' }]);
+  await expectError(await f.infer({ profile: 'vision', messages: images }), 502, 'provider_unreachable');
+  assert.equal(f.calls(), 0);
+  assert.deepEqual(f.leaseCounts(), [0, 0]);
+});
+
 test('vision requests use the first provider and return measured latency and parsed output', async t => {
   const f = await fixture(t);
   await f.register('primary');
@@ -192,6 +201,19 @@ test('unknown provider errors and malformed JSON output use the documented codes
   await expectError(await f.infer({ profile: 'vision' }), 502, 'provider_error');
   await expectError(await f.infer({ profile: 'text', response_format: 'json' }), 502, 'output_not_json');
   assert.deepEqual(f.leaseCounts(), [2, 2]);
+});
+
+// Run when the shared provider transport validates or maps upstream errors.
+test('inference normalizes a provider error when its HTTP status disagrees with its code', async t => {
+  const f = await fixture(t);
+  await f.register('primary', res => {
+    res.writeHead(500).end(JSON.stringify({
+      error: { code: 'rate_limited', message: 'Too many requests', recoverable: true },
+    }));
+  });
+  await expectError(await f.infer({ profile: 'vision' }), 502, 'provider_error');
+  assert.equal(f.calls(), 1);
+  assert.deepEqual(f.leaseCounts(), [1, 1]);
 });
 
 test('timeouts and client disconnects close upstream inference and release the lease', { timeout: 10_000 }, async t => {
