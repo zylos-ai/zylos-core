@@ -19,31 +19,38 @@ selection; and `zylos group stop` can stop a session group.
 
 - Run `zylos upgrade --self --version 1.2.2-beta.2` (or
   `zylos upgrade --self --beta`). In Docker, run it inside the container.
-- **Dashboard database migration 33 → 34 (#2229).** On first start Dashboard
-  adds the `runtime_event_hourly` and `usage_series_revision` tables and an
-  index on `runtime_events(event_type, event_seq)`, then backfills hourly
-  tool-use and rotation counts from the retained runtime events in the same
-  transaction. A Dashboard older than this release refuses a schema 34
+- **Dashboard database migration 33 → 34 (#2229).** During the Core upgrade,
+  before Dashboard starts, the migration adds the `runtime_event_hourly` and
+  `usage_series_revision` tables and an index on
+  `runtime_events(event_type, event_seq)`, then backfills hourly tool-use and
+  rotation counts from the retained runtime events in the same transaction.
+  Dashboard itself only checks the schema and refuses an unmigrated database. A Dashboard older than this release refuses a schema 34
   database: to return to 1.2.2-beta.1, restore the pre-upgrade Dashboard
   database together with that installation. C4 schema 9 and scheduler schema 4
   are unchanged. npm dependencies are unchanged.
-- **Model catalog refresh (#2192).** The supervisor downloads
-  `https://zylos.ai/models.json` once a day at 01:00 in the instance time zone.
-  A failed refresh is recorded and the last valid copy stays in use; without a
-  cache Core uses the catalog bundled with this release.
+- **Model catalog refresh (#2192).** The supervisor checks
+  `https://zylos.ai/models.json` daily from 01:00 in the instance time zone and
+  catches up later the same day if 01:00 was missed. A failed refresh is
+  recorded and not retried that day. Core uses the cached catalog only when it
+  passes validation and its revision is higher than the bundled snapshot;
+  otherwise it uses the catalog bundled with this release.
 - **Saved model prices (#2192).** Existing saved price tables are not
-  migrated. Until Settings → Model pricing is saved again, built-in rows of an
-  earlier saved table keep their saved prices; the next save drops every row
-  equal to its built-in price.
+  migrated. The next save of Settings → Model pricing omits only rows that are
+  identical to the current built-in price, including the long-context tariff and
+  Fast multiplier. A saved row whose built-in price has changed since stays as
+  an override; use its restore button and save to make it follow built-in
+  prices again.
 - **Antigravity dream settings (#2246).** A saved combined dream model ID such
   as `gemini-helium-medium` is read as model plus effort when the catalog knows
   both. Custom IDs stay as typed.
 
 ### Added
 
-- **Stop a session group (#2189).** `zylos group stop` waits for the selected run
-  to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
-  can submit the same stop request through its group actions API.
+- **Stop a session group (#2189).** In multi-session mode, `zylos group stop`
+  stops the current run of a non-Origin group and reports success only after
+  that run has exited and freed its slot; pending messages can start a new run
+  afterwards. Use `--interrupt` to stop during a turn. Dashboard can submit the
+  same stop request asynchronously through its group actions API.
 - Bundled model catalog. Dashboard model choices and prices, Antigravity model
   rows and Claude and Antigravity context windows come from one catalog; effort
   is resolved per model, and new selections are checked for deprecated models
@@ -56,9 +63,13 @@ selection; and `zylos group stop` can stop a session group.
 - Speech requests can name a provider for batch STT, batch and streaming TTS
   and STT WebSocket sessions; discovery lists the available providers per
   capability. The first installed provider stays the default. (#2219)
-- Dashboard shows a warning when a running session uses a different model than
-  its saved override, and when the catalog no longer offers a saved model or
-  effort. The runtime options API adds a read-only live check. (#2235)
+- Dashboard warns when a running session's adapter observes a different model
+  or effort than its saved explicit override, while that override still matches
+  the launch configuration. An override changed during the run still shows as
+  pending restart. (#2235)
+- The group configuration editor checks a saved model and effort against the
+  live catalog and warns when the catalog no longer offers them, keeping the
+  saved selection. The runtime options API adds this read-only check. (#2235)
 - Dashboard records model usage from dreaming and group naming calls and
   attributes it to Other. (#2257)
 
@@ -72,8 +83,9 @@ selection; and `zylos group stop` can stop a session group.
 - Saving Settings → Model pricing stores only rows that differ from the
   built-in prices, so the rest follow catalog and Core updates. A changed
   built-in row gets a restore button. (#2192)
-- Antigravity dream settings store model and effort separately, and the dream
-  card's effort list follows the selected model. (#2246)
+- Antigravity dream settings store model and effort separately, like the main
+  session settings. The dream card offers Retry when the model catalog fails to
+  load. (#2246)
 - Development only: `dev-llm` test images with pinned Claude Code and Codex
   CLIs. Nothing changes for installed instances. (#2265)
 
