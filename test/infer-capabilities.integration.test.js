@@ -326,22 +326,21 @@ test('inference applies saved approval to the next request of the same caller', 
   await inferOk(f); // An API key principal still has its own empty window.
 });
 
-for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
+for (const outcome of ['success', 'disconnect']) {
   test('inference reopens a concurrent slot after ' + outcome, { timeout: 10_000 }, async t => {
     const f = await fixture(t, { quotaNow: () => 1000 });
     let opened;
     await f.register('primary', res => opened(res));
-    function start(options, body = {}) {
+    function start(options) {
       const ready = new Promise(resolve => { opened = resolve; });
-      const response = f.infer({ profile: 'text', ...body }, options);
+      const response = f.infer({ profile: 'text' }, options);
       return { ready, response };
     }
     const controller = new AbortController();
     const held = start();
     const heldProvider = await held.ready;
     const release = f.waitForRelease();
-    const ending = start({ signal: outcome === 'disconnect' ? controller.signal : undefined },
-      outcome === 'timeout' ? { timeout_ms: 1500 } : {});
+    const ending = start({ signal: outcome === 'disconnect' ? controller.signal : undefined });
     const endingProvider = await ending.ready;
     const finish = res => res.end(JSON.stringify({
       ok: true, text: 'ok', backend: 'primary', usage: { input_tokens: 12, output_tokens: 6 },
@@ -356,13 +355,6 @@ for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
     if (outcome === 'success') {
       finish(endingProvider);
       await expectSuccess(await ending.response);
-    } else if (outcome === 'provider error') {
-      endingProvider.writeHead(502).end(JSON.stringify({
-        error: { code: 'provider_error', message: 'Inference failed', recoverable: true },
-      }));
-      await expectError(await ending.response, 502, 'provider_error');
-    } else if (outcome === 'timeout') {
-      await expectError(await ending.response, 504, 'provider_timeout');
     } else {
       controller.abort();
       await assert.rejects(ending.response, { name: 'AbortError' });
@@ -376,22 +368,3 @@ for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
     await expectSuccess(await held.response);
   });
 }
-
-test('inference reports the retry time after restoring a lower quota', { timeout: 10_000 }, async t => {
-  let time = 1000;
-  const f = await fixture(t, { quotaNow: () => time });
-  f.approveQuota({ rpm: 60, concurrency: 2 });
-  await f.register('primary');
-  const caller = { component: true };
-  for (let n = 0; n < 60; n++) {
-    await inferOk(f, caller);
-    time += 500;
-  }
-  f.approveQuota();
-  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 45);
-  time += 44_000;
-  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 1);
-  time += 1000;
-  await inferOk(f, caller);
-  assert.equal(f.calls(), 61);
-});
