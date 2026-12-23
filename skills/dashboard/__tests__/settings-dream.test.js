@@ -68,7 +68,7 @@ function card(runtime, saved, options, extra = {}) {
   const api = renderDream(root, { document, t, runtimeOptions: () => options, ...extra,
     instance: { default_runtime: runtime, defaults: { [runtime]: { dream: saved } } } });
   const model = () => byId(root, 'settings-dream-model'), effort = () => byId(root, 'settings-dream-effort');
-  const effortShown = () => !allNodes(root).find(node => node.contains?.(effort()) && node.tagName === 'label').hidden;
+  const effortShown = () => !allNodes(root).find(node => node.contains?.(effort()) && node.tagName === 'LABEL').hidden;
   return { root, api, model, effort, effortShown, save: () => byId(root, 'settings-dream-save') };
 }
 
@@ -89,7 +89,7 @@ test('a catalog that cannot load is shown on the dream card, with a retry that r
   renderDefaults(root, { document, read, metadata: { agy: { ...pending } },
     instance: { default_runtime: 'agy', defaults: { agy: { dream: agyDream() } } } });
   const note = () => byId(root, 'settings-dream-catalog'), retry = () => byId(root, 'settings-dream-catalog-retry');
-  const rowShown = () => !allNodes(root).find(node => node.tagName === 'div' && node.children.includes(note())).hidden;
+  const rowShown = () => !allNodes(root).find(node => node.tagName === 'DIV' && node.children.includes(note())).hidden;
   assert.equal(note().textContent, 'wb.catalog.loading');
   assert.equal(retry().hidden, true, 'no retry while the first read is under way');
   attempts[0].reject(new Error('offline'));
