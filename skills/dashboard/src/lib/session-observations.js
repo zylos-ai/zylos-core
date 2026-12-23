@@ -65,7 +65,17 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     return value;
   }
   async function get({ fresh = false, maxAgeMs } = {}) {
-    if (!fresh && maxAgeMs !== undefined && cache && now() - cache.sampledAt <= maxAgeMs) return cache;
+    if (!fresh && maxAgeMs !== undefined && cache && now() - cache.sampledAt <= maxAgeMs) {
+      // Observation bytes may be reused, but a session mode change invalidates
+      // the set of sessions the sample represents.
+      const { readSessionMode } = await loadCoreModule('config.js');
+      if (cache) {
+        try {
+          if (readSessionMode().mode === cache.sessionMode) return cache;
+        } catch { /* A refresh will report unreadable configuration. */ }
+        cache = null;
+      }
+    }
     if (pending) {
       if (!fresh) return pending;
       await pending;

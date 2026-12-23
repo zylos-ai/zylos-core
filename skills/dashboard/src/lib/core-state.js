@@ -72,8 +72,6 @@ export class CoreState {
     this.watched = false; this.started = false;
   }
   async refresh({ fresh = false, maxAgeMs } = {}) {
-    const cached = maxAgeMs === undefined ? null : this.sessionObservations.peek();
-    if (!fresh && cached && cached === this.lastBatch && Date.now() - cached.sampledAt <= maxAgeMs) return this.snapshot;
     if (this.pending) {
       if (!fresh) return this.pending;
       await this.pending;
@@ -85,6 +83,7 @@ export class CoreState {
   async _read({ fresh = false, maxAgeMs } = {}) {
     try {
       const batch = await this.sessionObservations.get({ fresh, maxAgeMs });
+      if (maxAgeMs !== undefined && batch === this.lastBatch) return this.snapshot;
       const { mode, sessionMode, group, observations, reader } = batch;
       this.lastSessionMode = mode;
       this.lastSessionGroup = group;

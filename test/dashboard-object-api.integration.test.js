@@ -1073,7 +1073,8 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     } finally { writeMode('multi'); }
   });
   await t.test('mode status read failure retains mode but reports transition uncertainty', async () => {
-    modeStatusReadable = false; clock += 3000;
+    modeStatusReadable = false;
+    clock += 5001; // Expire the instance observation before checking transition evidence.
     const value = (await request('/api/instance')).session_mode;
     assert.equal(value.sessionMode, 'multi'); assert.equal(value.supervisor, 'unknown'); assert.equal(value.globalGate, null);
     assert.equal(value.error.code, 'FIXTURE_UNREADABLE');

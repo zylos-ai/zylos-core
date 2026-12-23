@@ -49,3 +49,18 @@ test('instance response assembles current operations per request with reused obs
   assert.equal((await read()).operation_in_progress, null);
   assert.deepEqual(batches, Array(3).fill({ maxAgeMs: 5000 }));
 });
+
+test('a mode change or unreadable configuration invalidates a young instance sample', async () => {
+  let mode = 'multi', reads = 0;
+  const provider = createSessionObservations({ now: () => 0, loadCoreModule: async name => name === 'config.js'
+    ? { readSessionMode: () => { if (!mode) throw new Error('unreadable mode'); return { mode }; } }
+    : { readSessionStates: async () => { reads++; return new Map(); } } });
+  assert.equal((await provider.get({ maxAgeMs: 5000 })).mode, 'multi');
+  mode = 'single';
+  assert.equal((await provider.get({ maxAgeMs: 5000 })).mode, 'single');
+  assert.equal(reads, 2);
+  mode = null;
+  await assert.rejects(provider.get({ maxAgeMs: 5000 }), /unreadable mode/);
+  assert.equal(provider.peek(), null);
+  assert.equal(reads, 2);
+});
