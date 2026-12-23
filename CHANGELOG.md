@@ -56,7 +56,7 @@ selection; and `zylos group stop` can stop a session group.
   is resolved per model, and new selections are checked for deprecated models
   and minimum runtime versions. Saved group overrides and manual model IDs are
   kept. (#2192)
-- Daily model catalog refresh with fallback to the last valid copy. (#2192)
+- Daily model catalog refresh with a validated cache and bundled fallback. (#2192)
 - Inference capability for sandboxed components: the `infer.use` grant,
   profile discovery and one-shot inference through registered providers, with
   Core-enforced request size and deadline. (#2223)
@@ -84,8 +84,8 @@ selection; and `zylos group stop` can stop a session group.
   built-in prices, so the rest follow catalog and Core updates. A changed
   built-in row gets a restore button. (#2192)
 - Antigravity dream settings store model and effort separately, like the main
-  session settings. The dream card offers Retry when the model catalog fails to
-  load. (#2246)
+  session settings. The Antigravity dream card offers Retry when the model
+  catalog fails to load. (#2246)
 - Development only: `dev-llm` test images with pinned Claude Code and Codex
   CLIs. Nothing changes for installed instances. (#2265)
 
