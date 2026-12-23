@@ -59,7 +59,13 @@ selection; and `zylos group stop` can stop a session group.
 - Daily model catalog refresh with a validated cache and bundled fallback. (#2192)
 - Inference capability for sandboxed components: the `infer.use` grant,
   profile discovery and one-shot inference through registered providers, with
-  Core-enforced request size and deadline. (#2223)
+  Core-enforced request size, deadline and quota. Each caller gets 30 requests
+  per rolling minute and 2 concurrent requests by default; API keys always use
+  the default. A component can ask for more with `quota: { rpm, concurrency }`
+  on its `infer.use` entry in SKILL.md (RPM 1–600, concurrency 1–8); it applies
+  after the owner runs `zylos component access <name> grant infer.use --rpm <n>
+  --concurrency <n>`. Install, upgrade and `zylos component access <name> show`
+  report a request above the current quota. (#2223)
 - Speech requests can name a provider for batch STT, batch and streaming TTS
   and STT WebSocket sessions; discovery lists the available providers per
   capability. The first installed provider stays the default. (#2219)
