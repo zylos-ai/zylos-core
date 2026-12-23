@@ -59,9 +59,9 @@ test('ordinary JSON data is not interpreted as a command result', () => {
 
 test('upgrade guard codes map to conflict and unavailable', () => {
   for (const [code, status] of [['UPGRADE_IN_PROGRESS', 409], ['UPGRADE_STATE_UNREADABLE', 503]]) {
-    const result = jsonResponse(200, { ok: false, error: { code, message: 'fixture', persisted: [] } }, { command: true });
+    const details = code === 'UPGRADE_IN_PROGRESS' ? { phase: 'restart', waiting: 2 } : {};
+    const result = jsonResponse(200, { ok: false, error: { code, message: 'fixture', persisted: [], ...details } }, { command: true });
     assert.equal(result.status, status);
-    assert.equal(result.body.error.code, code);
-    assert.deepEqual(result.body.error.persisted, []);
+    assert.deepEqual(result.body.error, { code, message: 'fixture', persisted: [], ...details });
   }
 });

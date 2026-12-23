@@ -92,7 +92,8 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
         return { ok: false, requestId, submission: sent ? 'unknown' : 'not_submitted', unknown: Boolean(sent), error: kind };
       } catch (error) {
         return { ok: false, submission: 'not_submitted',
-          error: { code: error.code ?? (action === 'start' ? 'GROUP_START_FAILED' : 'GROUP_STOP_FAILED'), message: error.message, ...(error.persisted !== undefined && { persisted: error.persisted }) } };
+          error: { code: error.code ?? (action === 'start' ? 'GROUP_START_FAILED' : 'GROUP_STOP_FAILED'), message: error.message, ...(error.persisted !== undefined && { persisted: error.persisted }),
+            ...(error.phase !== undefined && { phase: error.phase }), ...(error.waiting !== undefined && { waiting: error.waiting }) } };
       }
     }
     if (typeof body.runId !== 'string' || !body.runId) throw invalid('TARGET_REQUIRED', 'Refresh and confirm the current group run');

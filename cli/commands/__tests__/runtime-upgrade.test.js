@@ -15,7 +15,7 @@ const codexGroups = {
 function fixture({
   sessions = codexGroups, after = sessions, sessionMode = 'multi', listError,
   outcome = { outcome: 'updated' }, restartResult = () => ({ status: 'accepted' }),
-  upgradeCli, runFile,
+  upgradeCli, runFile, guard,
 } = {}) {
   const calls = [], requests = [], sampled = [];
   let snapshot = sessions;
@@ -51,6 +51,7 @@ function fixture({
       return restartResult(request);
     },
     runFile,
+    guard,
   };
   return { calls, requests, sampled, run: (flags = [], target = 'codex') =>
     executeRuntimeUpgrade(target, flags, dependencies) };
@@ -200,4 +201,15 @@ test('runtime CLI update reports partial restart rejection after upgrading', asy
   assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
   assert.match(result.error.message, /CLI was updated/);
   assert.deepEqual(f.calls, ['observe', 'upgrade', 'observe', 'restart', 'restart']);
+});
+
+test('runtime CLI update checks upgrade state again just before invoking the installer', async () => {
+  let checks = 0;
+  const f = fixture({ guard() {
+    if (++checks === 2) throw Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS', phase: 'install' });
+  } });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.equal(result.error.phase, 'install');
+  assert.deepEqual(f.calls, ['observe']);
 });

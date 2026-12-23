@@ -1,4 +1,4 @@
-import { assertNoUpgrade } from '../lib/upgrade-block.js';
+import { assertNoUpgrade, upgradeErrorDetails } from '../lib/upgrade-block.js';
 import { findRuntime } from '../lib/runtime/index.js';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 
@@ -87,7 +87,7 @@ export async function groupCommand(args, { run, io = process, runtimeFor = findR
     if (request) {
       try { assertNoUpgrade(); }
       catch (error) {
-        const failure = { code: error.code, message: error.message, persisted: [] };
+        const failure = { code: error.code, message: error.message, persisted: [], ...upgradeErrorDetails(error) };
         if (flags.includes('--json')) io.stdout.write(`${JSON.stringify({ ok: false, error: failure })}\n`);
         else io.stderr.write(`Error [${failure.code}]: ${failure.message}\n`);
         process.exitCode = 1;

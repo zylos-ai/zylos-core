@@ -42,7 +42,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     overrideHelpFlags: 'optional',
     checkAutonomous: 'optional',
     preAccept: 'optional',
-    modelConfig: 'optional',
+    modelConfig: 'optional', // A config.json-backed adapter can declare its zylosConfigKey.
     validateOverride: 'optional',
   }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({

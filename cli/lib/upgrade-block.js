@@ -35,7 +35,15 @@ export function assertNoUpgrade(options) {
   const message = state.phase === 'install'
     ? 'Core upgrade is installing. Retry after it finishes.'
     : `Core upgrade is waiting for ${state.waiting} session(s) to restart. Retry after it finishes.`;
-  throw Object.assign(new Error(message), { code: 'UPGRADE_IN_PROGRESS', persisted: [] });
+  throw Object.assign(new Error(message), { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: state.phase,
+    ...(state.waiting !== undefined && { waiting: state.waiting }), });
+}
+
+export function upgradeErrorDetails({ phase, waiting }) {
+  return {
+    ...(phase !== undefined && { phase }),
+    ...(waiting !== undefined && { waiting }),
+  };
 }
 
 export function restartRejectedByUpgrade(result) {

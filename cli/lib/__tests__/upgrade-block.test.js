@@ -104,3 +104,60 @@ test('generic config set and existing init runtime selection reject upgrade stat
     assert.equal(fs.readFileSync(file, 'utf8'), original);
   }
 });
+
+test('group runtime set checks before looking up or installing the runtime', async t => {
+  const { groupCommand } = await import('../../commands/group.js');
+  const marker = path.join(process.env.ZYLOS_DIR, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  const previousExitCode = process.exitCode;
+  t.after(() => { fs.unlinkSync(marker); process.exitCode = previousExitCode; });
+  let result;
+  const code = await groupCommand(['runtime', 'set', '--group', 'chat:a', '--runtime', 'codex', '--json'], {
+    runtimeFor: () => assert.fail('runtime lookup must not be called'),
+    run: () => assert.fail('handler must not be called'),
+    io: { stdout: { write: text => { result = JSON.parse(text); } } },
+  });
+  assert.equal(code, 1);
+  assert.equal(result.error.phase, 'install');
+  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+});
+
+test('group config checks again after observation and before the store write', async () => {
+  const { createConfigHandler, configFailure } = await import('../../../skills/comm-bridge/scripts/c4-config-handler.js');
+  let checks = 0;
+  const handle = createConfigHandler({
+    store: { setSessionRuntimeConfig: () => assert.fail('configuration write must not run') },
+    readSessionMode: () => 'multi',
+    observeRunning: () => ({ hasProcess: false }),
+    restart: () => assert.fail('restart must not run'),
+    guard() {
+      if (++checks === 2) throw Object.assign(new Error('upgrade started'), {
+        code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'restart', waiting: 2,
+      });
+    },
+  });
+  const result = await handle('runtime', { action: 'set', sessionGroup: 'chat:a', runtime: 'codex' }).catch(error => configFailure(error));
+  assert.deepEqual(result.error, { code: 'UPGRADE_IN_PROGRESS', message: 'upgrade started', persisted: [], phase: 'restart', waiting: 2 });
+});
+
+test('init rechecks after preflight and guards the shared baseline write', async () => {
+  const { initCommand, persistInitRuntime } = await import('../../commands/init.js');
+  const file = path.join(process.env.ZYLOS_DIR, '.zylos/config.json');
+  const original = JSON.stringify({ runtime: 'claude' });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, original);
+  let checks = 0;
+  const blocked = Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS' });
+  await assert.rejects(initCommand(['--runtime', 'codex', '--yes'], {
+    guard() { if (++checks === 2) throw blocked; },
+  }), { code: 'UPGRADE_IN_PROGRESS' });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.throws(() => persistInitRuntime('claude', 'codex', {
+    guard() { throw blocked; },
+    write: () => assert.fail('baseline write must not run'),
+  }), { code: 'UPGRADE_IN_PROGRESS' });
+  const writes = [];
+  persistInitRuntime(undefined, 'codex', { guard: () => assert.fail('fresh install must be allowed'), write: update => writes.push(update) });
+  assert.deepEqual(writes, [{ set: { runtime: 'codex' } }]);
+});
