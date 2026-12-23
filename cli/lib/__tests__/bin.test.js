@@ -108,6 +108,13 @@ describe('shared Host command names', () => {
     const created = [];
     assert.throws(() => linkBins(second, { command: 'cli' }, { exclusive: true, created }), { code: 'bin_conflict' });
     assert.equal(fs.readlinkSync(bin.command), path.join(first, 'cli'));
+    const unregistered = { owner: { skillDir: first }, restored: { skillDir: second, bin } };
+    assert.throws(() => linkBins(second, { command: 'cli' }, {
+      exclusive: true, created, components: unregistered,
+    }), { code: 'bin_conflict' });
+    assert.equal(fs.readlinkSync(bin.command), path.join(first, 'cli'));
+    assert.equal(binWarnings(unregistered).length, 1);
+
     const components = { owner: { skillDir: first, bin } };
     assert.deepEqual(linkBins(second, { command: 'cli' }, { exclusive: true, created, components }), bin);
     assert.deepEqual(created, []);
