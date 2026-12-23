@@ -458,7 +458,17 @@ async function requestAgentJson(path, options = {}) {
   if (!r.ok) {
     let payload = {};
     try { payload = await r.json(); } catch { /* ignore non-json errors */ }
-    const err = new Error(payload.error?.message || `${path} ${r.status}`);
+    const code = payload.error?.code;
+    let message = payload.error?.message || `${path} ${r.status}`;
+    if (code === 'UPGRADE_STATE_UNREADABLE') message = t('result.upgrade_state_unreadable');
+    if (code === 'UPGRADE_IN_PROGRESS') {
+      if (payload.error.persisted?.length) message = t('result.upgrade_saved');
+      else {
+        const waiting = message.match(/waiting for (\d+) session/);
+        message = waiting ? t('result.upgrade_waiting', { count: waiting[1] }) : t('result.upgrade_installing');
+      }
+    }
+    const err = new Error(message);
     err.status = r.status;
     err.code = payload.error?.code || null;
     err.current = payload.current || null;

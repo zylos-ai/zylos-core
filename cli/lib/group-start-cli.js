@@ -47,7 +47,6 @@ export async function runGroupStartCli(args, { io = process, submit, db, now = D
   const { sessionGroup, evictExempt, ttlExempt, timeoutSeconds } = options;
   const deadlineAt = now() + timeoutSeconds * 1000;
   submit ??= (await import('./am-sock-client.js')).submit;
-  db ??= await import('../../skills/comm-bridge/scripts/c4-db.js');
   try {
     const response = await submitGroupStart(options, { submit, deadlineAt });
     if (response.kind !== 'accepted') {
@@ -59,6 +58,7 @@ export async function runGroupStartCli(args, { io = process, submit, db, now = D
     if (result === 'already_running') return write({ result, sessionGroup, runId, evictExempt: evictExempt && response.reply.evictExempt === true,
       ttlExempt: ttlExempt && response.reply.ttlExempt === true });
     if (result === 'no_capacity') return write({ result, sessionGroup });
+    db ??= await import('../../skills/comm-bridge/scripts/c4-db.js');
     const readyRun = await waitForGroupStart(db, sessionGroup, { deadlineAt, now, sleep });
     if (readyRun) return write({ result: 'started', sessionGroup, runId: readyRun.runId, evictExempt: evictExempt && readyRun.evictExempt === true,
       ttlExempt: ttlExempt && readyRun.ttlExempt === true });

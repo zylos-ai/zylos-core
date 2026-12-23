@@ -178,3 +178,5 @@ may restart as soon as the switch is saved. The new runtime sends its own
 ready message. Keep the transition notice focused on the switch and readiness.
 For example, "Switching now. The new session will announce when it's ready."
 Do NOT mention `zylos attach` (that is for terminal users only).
+
+If the command returns `UPGRADE_IN_PROGRESS`, tell the user to wait for the Core upgrade to finish before switching. If the command reports that configuration was saved, restart the affected sessions after the upgrade finishes. Do not repeatedly retry while the upgrade remains in progress.

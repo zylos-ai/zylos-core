@@ -283,3 +283,18 @@ test('real writer preserves concurrent keys and returns the lock-time baseline',
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('runtime switch reports upgrade rejection after saving without rolling back', async () => {
+  const f = fixture({
+    observe: async () => ({ groups: ['chat:a', 'chat:b'].map(sessionGroup => ({
+      sessionGroup, runId: sessionGroup, inherits: true, status: 'restart_needed',
+    })), groupsComplete: true, observationErrors: [] }),
+    restart: ({ sessionGroup }) => sessionGroup === 'chat:a' ? { status: 'accepted' }
+      : { status: 'not_restarted', reason: 'restart_all_pending' },
+  });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.match(result.error.message, /Configuration was saved/);
+  assert.deepEqual(result.error.persisted, ['runtime']);
+  assert.equal(f.calls.filter(call => call === 'write').length, 1);
+});

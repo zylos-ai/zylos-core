@@ -32,6 +32,7 @@ import path from 'node:path';
 import { parse as parseDotEnv } from 'dotenv';
 import { createRequire } from 'node:module';
 import { execSync, execFileSync, spawnSync, spawn } from 'node:child_process';
+import { assertNoUpgrade } from '../lib/upgrade-block.js';
 import { ZYLOS_DIR, SKILLS_DIR, CONFIG_DIR, COMPONENTS_DIR, LOCKS_DIR, COMPONENTS_FILE, BIN_DIR, HTTP_DIR, CADDYFILE, CADDY_BIN, getZylosConfig, readZylosConfigOrThrow, readSessionMode, updateZylosConfigLocked } from '../lib/config.js';
 import { installationModes } from '../lib/installation-modes.js';
 import { writeEnvFile } from '../lib/env.js';
@@ -1773,6 +1774,8 @@ export async function initCommand(args, { upgrade = upgradeInitDatabases, withUp
 
   // Read configuration before any write, then reload it if the upgrade changes it.
   let existingConfig = readZylosConfigOrThrow();
+  const requestedRuntime = opts.runtime || process.env.ZYLOS_RUNTIME;
+  if (existingConfig.runtime && requestedRuntime && existingConfig.runtime !== requestedRuntime) assertNoUpgrade();
   if (detectInstallState() === 'complete' && !fs.existsSync(path.join(CONFIG_DIR, 'upgrade', 'active.json'))) {
     const { getCurrentVersion, pendingDatabaseMigrations } = await import('../lib/self-upgrade.js');
     let pending = [];
@@ -1811,6 +1814,8 @@ async function runInit(args, opts, existingConfig) {
 
   // Validate options
   const configuredRuntime = opts.runtime || existingConfig.runtime;
+  const switchingRuntime = Boolean(existingConfig.runtime && existingConfig.runtime !== configuredRuntime);
+  if (switchingRuntime) assertNoUpgrade();
   const validationErr = validateInitInput({ ...opts, runtime: configuredRuntime });
   if (validationErr) {
     console.error(`${error(`Error: ${validationErr}`)}`);
@@ -1945,6 +1950,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Prepare the required CLIs and authenticate the selected runtime.
+  if (switchingRuntime) assertNoUpgrade();
   const preparedRuntimes = [...new Set([...alwaysInstalledIds(), selectedRuntime])];
   const preparation = await prepareInitRuntimeClis({ runtimes: preparedRuntimes });
   if (preparation.failed.length) exitCode = 1;
@@ -2022,6 +2028,7 @@ async function runInit(args, opts, existingConfig) {
 
     // Persist the selected runtime baseline.
     if (!existingRuntime || existingRuntime !== selectedRuntime) {
+      if (existingRuntime) assertNoUpgrade();
       updateZylosConfigLocked({ set: { runtime: selectedRuntime } });
     }
 
@@ -2079,6 +2086,7 @@ async function runInit(args, opts, existingConfig) {
 
   // Persist runtime selection after successful install (guard: only on change)
   if (!existingRuntime || existingRuntime !== selectedRuntime) {
+    if (existingRuntime) assertNoUpgrade();
     updateZylosConfigLocked({ set: { runtime: selectedRuntime } });
   }
 

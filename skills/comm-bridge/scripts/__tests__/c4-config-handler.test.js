@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { requestConfigRestart } from '../../../../cli/lib/config-restart.js';
@@ -97,4 +99,39 @@ test('handler awaits validation loading before model set reads', async t => {
   await handler('model', { ...scope, action: 'get' });
   await handler('runtime', { ...scope, action: 'set' });
   assert.ok(!calls.includes('load'));
+});
+
+test('group set and reset reject upgrade state even while stopped and without restart callback', async t => {
+  const { store, handler } = fixture(t);
+  const marker = path.join(process.env.ZYLOS_DIR, '.zylos/upgrade/active.json');
+  const requests = path.join(process.env.ZYLOS_DIR, 'activity-monitor/restart-requests.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.mkdirSync(path.dirname(requests), { recursive: true });
+  t.after(() => { fs.rmSync(marker, { force: true }); fs.rmSync(requests, { force: true }); });
+  for (const phase of ['install', 'restart']) {
+    if (phase === 'install') fs.writeFileSync(marker, '{}');
+    else {
+      fs.unlinkSync(marker);
+      fs.writeFileSync(requests, JSON.stringify([{ requestId: 'upgrade', reason: 'upgrade', acceptedAt: 1, runIds: ['a'] }]));
+    }
+    for (const [kind, request] of [
+      ['runtime', { action: 'set', runtime: 'codex' }],
+      ['runtime', { action: 'reset' }],
+      ['model', { action: 'set', runtime: 'codex', model: 'm', effort: 'high' }],
+      ['model', { action: 'reset', runtime: 'codex' }],
+    ]) {
+      await assert.rejects(handler(kind, { sessionGroup: 'chat:A', ...request }), { code: 'UPGRADE_IN_PROGRESS', persisted: [] });
+    }
+    assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: 'chat:A' }), { mode: 'inherit' });
+  }
+});
+
+test('group config reports upgrade rejection after persisting', async t => {
+  const { store, handler } = fixture(t, {
+    observeRunning: () => ({ hasProcess: true, identityVerified: true, ready: true, runId: 'a', launchConfig: { runtime: 'claude', mode: 'default' } }),
+    restart: () => ({ status: 'not_restarted', reason: 'restart_all_pending' }),
+  });
+  await assert.rejects(handler('runtime', { action: 'set', sessionGroup: 'chat:A', runtime: 'codex', yes: true }),
+    { code: 'UPGRADE_IN_PROGRESS', message: /Configuration was saved/ });
+  assert.equal(store.getSessionRuntimeConfig({ sessionGroup: 'chat:A' }).runtime, 'codex');
 });

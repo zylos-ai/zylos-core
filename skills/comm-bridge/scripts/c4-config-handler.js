@@ -1,6 +1,9 @@
 import { composeSessionGroup, parseSessionGroup, validNamespace, validateGroupName, dataError } from './c4-session-group.js';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
+import { loadCoreModule } from './router/core-modules.js';
+
+const { assertNoUpgrade, SAVED_DURING_UPGRADE } = await loadCoreModule('upgrade-block.js');
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function validateRequest(kind, request) {
@@ -74,6 +77,7 @@ export function classifyConfigRunning({ kind, runtime, sessionGroup, sessionMode
 export function createConfigHandler({ store, validateComponent, readSessionMode, observeRunning, restart }) {
   return async function handle(kind, request) {
     validateRequest(kind, request);
+    if (request.action !== 'get') assertNoUpgrade();
     if (kind === 'model' && request.action === 'set') await store.loadModelValidation?.();
     let sessionGroup;
     if (own(request, 'sessionGroup')) {
@@ -121,12 +125,16 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
       };
     }
     // Store owns group existence recheck and writes atomically; no wrapper retry.
+    if (request.action !== 'get') assertNoUpgrade();
     const saved = store[`${request.action}Session${suffix}Config`](args);
     const data = { sessionGroup, sessionMode: null, resolved: null, ...(kind === 'model' ? { runtime: request.runtime } : {}),
       ...(request.action === 'get' ? { desired: saved } : saved) };
     if (target) data.restart = target.error && !target.runId
       ? { status: 'not_restarted', reason: target.error.code ?? target.error.message }
       : await restart(target);
+    if (data.restart?.reason === 'restart_all_pending') {
+      throw Object.assign(new Error(SAVED_DURING_UPGRADE), { code: 'UPGRADE_IN_PROGRESS', persisted: [kind] });
+    }
     try {
       // null = the key is absent: a pre-migration instance keeps its baseline display.
       const sessionMode = readSessionMode();
@@ -170,6 +178,7 @@ export async function runConfigCli(kind, argv, io = process) {
   const json = argv.includes('--json');
   try {
     const { request } = parseConfigArgs(kind, argv);
+    if (request.action !== 'get') assertNoUpgrade();
     const store = await import('./c4-db.js');
     const { validateChannel } = await import('./c4-validate.js');
     const { loadCoreConfig, resolveCoreConfigModule } = await import('./core-config-loader.js');

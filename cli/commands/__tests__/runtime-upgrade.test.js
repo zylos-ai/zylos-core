@@ -192,3 +192,12 @@ test('the runtime command dispatches upgrade and prints its JSON result', async 
   assert.equal(print.mock.callCount(), 1);
   assert.deepEqual(JSON.parse(print.mock.calls[0].arguments[0]), result);
 });
+
+test('runtime CLI update reports partial restart rejection after upgrading', async () => {
+  const f = fixture({ restartResult: ({ sessionGroup }) => sessionGroup === 'chat:a'
+    ? { status: 'accepted' } : { status: 'not_restarted', reason: 'restart_all_pending' } });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.match(result.error.message, /CLI was updated/);
+  assert.deepEqual(f.calls, ['observe', 'upgrade', 'observe', 'restart', 'restart']);
+});

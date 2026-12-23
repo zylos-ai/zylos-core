@@ -197,3 +197,26 @@ test('saved custom Orchestrator metadata exposes the shared Neon threshold and i
   assert.equal(meta.session_model.threshold_model_display_name, 'Orchestrator (Neon)');
   assert.equal(meta.model_thresholds[preset], 35);
 });
+
+test('default model and effort reject install and restart phases before writes', async t => {
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
+  const requests = path.join(zylosDir, 'activity-monitor/restart-requests.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.mkdirSync(path.dirname(requests), { recursive: true });
+  const config = { runtime: 'codex', zylosDir };
+  for (const phase of ['install', 'restart']) {
+    if (phase === 'install') fs.writeFileSync(marker, '{}');
+    else {
+      fs.unlinkSync(marker);
+      fs.writeFileSync(requests, JSON.stringify([{ requestId: 'upgrade', reason: 'upgrade', acceptedAt: 1, runIds: ['a'] }]));
+    }
+    for (const [action, body] of [['switch-model', { model: phase === 'install' ? 'gpt-5.5' : 'gpt-6.1-sol-fast' }], ['switch-effort', { effort: phase === 'install' ? 'medium' : 'low' }]]) {
+      const result = await handleAction(action, body, config);
+      assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+      assert.deepEqual(result.error.persisted, []);
+    }
+    assert.equal(fs.existsSync(path.join(zylosDir, '.codex/config.toml')), false);
+  }
+});

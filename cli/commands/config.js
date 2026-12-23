@@ -1,3 +1,4 @@
+import { assertNoUpgrade } from '../lib/upgrade-block.js';
 import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, readModelWindows, setModelThreshold } from '../lib/model-rotation-thresholds.js';
 /**
@@ -180,6 +181,7 @@ async function setConfig(key, value) {
     process.exit(1);
   }
 
+  if (['runtime', 'agy_session_model'].includes(key)) assertNoUpgrade();
   const result = updateZylosConfigLocked({ set: { [key]: key === 'memory_dream_skip_owner_approval' ? value === 'true' : value } });
   const oldValue = result.previous[key];
   console.log(`${bold(key)} = ${cyan(value)}${oldValue !== undefined ? ` ${dim(`(was: ${oldValue})`)}` : ''}`);

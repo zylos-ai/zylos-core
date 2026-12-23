@@ -84,7 +84,7 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       const socketPath = path.join(zylosDir, 'activity-monitor', 'am.sock');
       try {
         const { kind, sent, reply, requestId } = await submitAction({ ...body, sessionGroup: key }, {
-          submit, deadlineAt: now() + 10000, socketPath, uuid,
+          submit, deadlineAt: now() + 10000, socketPath, uuid, zylosDir,
         });
         if (kind === 'accepted' || kind === 'rejected') {
           return { ...reply, ok: kind === 'accepted', requestId, submission: kind };
@@ -92,7 +92,7 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
         return { ok: false, requestId, submission: sent ? 'unknown' : 'not_submitted', unknown: Boolean(sent), error: kind };
       } catch (error) {
         return { ok: false, submission: 'not_submitted',
-          error: { code: error.code ?? (action === 'start' ? 'GROUP_START_FAILED' : 'GROUP_STOP_FAILED'), message: error.message } };
+          error: { code: error.code ?? (action === 'start' ? 'GROUP_START_FAILED' : 'GROUP_STOP_FAILED'), message: error.message, ...(error.persisted !== undefined && { persisted: error.persisted }) } };
       }
     }
     if (typeof body.runId !== 'string' || !body.runId) throw invalid('TARGET_REQUIRED', 'Refresh and confirm the current group run');

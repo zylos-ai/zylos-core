@@ -9,6 +9,7 @@ import { UNSUPPORTED } from './runtime/contract.js';
 import { loadCoreModule } from './core-modules.js';
 import { createInstalledVersionReader } from './installed-versions.js';
 
+const { assertNoUpgrade, restartRejectedByUpgrade, SAVED_DURING_UPGRADE } = await loadCoreModule('upgrade-block.js');
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 const { modelThreshold, thresholdLimit, loadRuntimeContexts, readModelWindows, migrateModelThresholds, setModelThreshold } = await loadCoreModule('model-rotation-thresholds.js');
 // This module awaits both runtime factories at top level. Runtime implementations must not statically import it.
@@ -96,7 +97,9 @@ export async function handleAction(action, body, config, { timezone } = {}) {
     }
   } catch (err) {
     log(reqId, `<= unhandled error: ${err.message}`);
-    result = { ok: false, error: 'internal_error', message: err.message, messageKey: 'result.internal_error', messageParams: { error: err.message } };
+    if (['UPGRADE_IN_PROGRESS', 'UPGRADE_STATE_UNREADABLE'].includes(err.code)) {
+      result = { ok: false, error: { code: err.code, message: err.message, persisted: err.persisted } };
+    } else result = { ok: false, error: 'internal_error', message: err.message, messageKey: 'result.internal_error', messageParams: { error: err.message } };
   }
 
   if (action === 'switch-runtime' && !result.ok && ['AUTH_FAILED', 'AUTH_NOT_CONFIRMED', 'INSTRUCTIONS_UNAVAILABLE', 'RUNTIME_SETUP_INCOMPLETE'].includes(result.error?.code)) {
@@ -119,6 +122,7 @@ function resolveModelRuntime(body, config) {
 }
 
 async function switchModel(reqId, body, config, zylosDir) {
+  assertNoUpgrade({ zylosDir });
   if (body?.runtime !== undefined && !MODEL_RUNTIMES.has(body.runtime)) {
     return { ok: false, error: 'INVALID_RUNTIME' };
   }
@@ -181,6 +185,7 @@ async function switchModel(reqId, body, config, zylosDir) {
       }
     }
   }
+  assertNoUpgrade({ zylosDir });
   await migrateModelThresholds({ zylosDir });
   // Validation yields to other writes. Core reads the current file at save time.
   const { changed, previous, file, key } = await modelConfig.write(zylosDir, 'model', model, { effort });
@@ -193,6 +198,9 @@ async function switchModel(reqId, body, config, zylosDir) {
     let modeChanged = true;
     try { modeChanged = readSessionMode().mode !== mode; } catch { /* The save succeeded; the run cannot be safely targeted. */ }
     await restartObservedGroups(observed, { modeChanged });
+    if (restartRejectedByUpgrade(observed)) {
+      return { ok: false, error: { code: 'UPGRADE_IN_PROGRESS', message: SAVED_DURING_UPGRADE, persisted: [key] }, data: observed };
+    }
   }
   return { ok: true, message: `Model changed to ${model}.`, previous, requires_restart: body.runtime === undefined, runtime,
     ...(custom && { model, session_model: editor.describe(model) }),
@@ -200,6 +208,7 @@ async function switchModel(reqId, body, config, zylosDir) {
 }
 
 async function switchEffort(reqId, body, config, zylosDir) {
+  assertNoUpgrade({ zylosDir });
   const resolved = resolveModelRuntime(body, config);
   if (!resolved) return { ok: false, error: 'INVALID_RUNTIME' };
   const { runtime, config: modelConfig, catalog } = resolved;
@@ -217,6 +226,7 @@ async function switchEffort(reqId, body, config, zylosDir) {
     return { ok: false, error: 'invalid_effort', message: `effort must be one of: ${values}`, messageKey: 'result.invalid_effort', messageParams: { values } };
   }
 
+  assertNoUpgrade({ zylosDir });
   const { changed, previous, file, key } = await modelConfig.write(zylosDir, 'effort', effort);
   if (!changed) {
     log(reqId, `no-op: ${file}: ${key} already "${effort}"`);
