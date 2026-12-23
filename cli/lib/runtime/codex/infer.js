@@ -1,0 +1,56 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { dream } from './dream.js';
+import { foldInferenceUsage, renderInferenceMessages } from '../infer-output.js';
+
+const ANSWER_LIMIT = 4 * 1024 * 1024;
+
+function readAnswer(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('Invalid inference answer file');
+    const buffer = Buffer.alloc(ANSWER_LIMIT + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const count = fs.readSync(fd, buffer, size, buffer.length - size, null);
+      if (count === 0) return buffer.toString('utf8', 0, size);
+      size += count;
+    }
+    throw new Error('Inference answer exceeded its size limit');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export const infer = Object.freeze({
+  vision: true,
+  async prepare({ system, messages, cwd, env, model, effort, signal }) {
+    const { args, env: childEnv, stdin, answer } = await dream.prepare({
+      instructions: system ?? '', input: renderInferenceMessages(messages), tools: false,
+      cwd, env, model, effort, signal,
+    });
+    const images = [];
+    for (const { parts } of messages) {
+      for (const part of parts) {
+        if (part.type !== 'image') continue;
+        const extension = part.media_type === 'image/png' ? 'png' : 'jpg';
+        const file = path.join(cwd, `image-${part.index}.${extension}`);
+        fs.writeFileSync(file, Buffer.from(part.data, 'base64'), { mode: 0o600, flag: 'wx' });
+        images.push('-i', file);
+      }
+    }
+    return {
+      args: [...args.slice(0, -1), ...images, args.at(-1)], env: childEnv, stdin,
+      decode(stdout) {
+        let completed;
+        for (const line of stdout.trim().split('\n')) {
+          const event = JSON.parse(line);
+          if (event.type === 'turn.failed' || event.type === 'error') throw new Error('Inference turn failed');
+          if (event.type === 'turn.completed') completed = line;
+        }
+        if (!completed) throw new Error('Missing inference completion');
+        return { text: readAnswer(answer), usage: foldInferenceUsage(dream.decodeUsage(completed, model)) };
+      },
+    };
+  },
+});
