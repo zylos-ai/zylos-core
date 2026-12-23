@@ -667,7 +667,7 @@ export class ChatHistory {
         return { ...row, internal: { ...peers.get(row.endpoint_id), content: internalContent(row) }, attachments: [] };
       }
       const displayContent = row.direction === 'in' && isExternalChannel(row.channel)
-        ? extractExternalInboundDisplay(row.content, { channel: row.channel, locale }) : null;
+        ? extractExternalInboundDisplay(row.content, { locale }) : null;
       return { ...row, deliveryState: deliveryState(row),
         ...(displayContent === null ? {} : { displayContent }),
         preview: conversationPreview(previewContent(row), {

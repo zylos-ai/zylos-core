@@ -107,6 +107,52 @@ Missing or unreadable target health evidence leaves work pending without inventi
 To look up why an inbound message was rejected, use
 [`c4-db.js rejection`](c4-db.md#rejection).
 
+## Quotes in a Channel Message
+
+A channel that wraps a message in `<current-message>` can attach the messages the
+sender quoted. Put a `<quotes>` block at the end of the block, after the sender's words:
+
+```
+<current-message>
+Mia said: @Agent
+<quotes count="3">
+One optional line of guidance for the agent.
+<quote n="1" message-id="1790000000001">
+<excerpt>Plan the login flow</excerpt>
+<note>Add SMS?</note>
+</quote>
+<quote n="2" recalled="true">
+<note>What was it?</note>
+</quote>
+<quote omitted="1"/>
+</quotes>
+</current-message>
+```
+
+- The block starts with `<quotes count="N">` on its own line, where N is a positive integer
+  for the number of quotes the sender attached. It ends with `</quotes>`, which closes the
+  `<current-message>` body. A `<quotes>` tag anywhere else is part of the sender's words.
+- The first line inside the block may be one line of guidance for the agent. Dashboard does
+  not show it.
+- Each entry opens with `<quote …>` and closes with `</quote>`, each on its own line. With
+  `n="N"` the entry is shown as quote N; without `n` it is shown without a number.
+  `recalled="true"` marks a recalled message: Dashboard shows its own "recalled" label and
+  ignores any text in the entry's `<recalled>` element. Other attributes are for the agent;
+  Dashboard ignores them.
+- Inside an entry, `<excerpt>` holds the quoted text and `<note>` holds the sender's comment
+  on it. Both are optional and appear at most once. Dashboard removes two spaces of
+  indentation after each line break inside them.
+- `<quote omitted="K"/>` as the last line inside the block says that K more quotes were not
+  included.
+- Escape `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;` in all text that comes from people:
+  the sender's words, excerpts and notes. Otherwise text a person types in this format is
+  shown as quotes.
+
+Dashboard shows each entry as a quote, numbered when it has `n`, with the excerpt as a block
+quote and the note after it, in the reader's language. A conversation preview whose words are empty or
+only @mentions shows the number of quotes instead (`@Agent · 3 quotes`). The agent receives
+the message unchanged.
+
 ## Reply Protocol
 
 When a queued message is delivered to the agent, c4-dispatcher adds a `reply via` suffix for inbound messages that have an endpoint. Session startup context uses the same agent-facing formatting. The suffix is generated from the stored row and kept outside the message body.

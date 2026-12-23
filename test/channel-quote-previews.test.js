@@ -6,11 +6,17 @@ import { conversationPreview } from '../skills/dashboard/src/lib/chat/history.js
 import { safePreview } from '../skills/dashboard/src/lib/workbench/group-merge.js';
 import { createGroupsApi } from '../skills/dashboard/src/lib/workbench/groups-api.js';
 
-const { mentionOnly, literal } = JSON.parse(readFileSync(new URL(
+const { mentionOnly: capturedMention, literal: capturedLiteral } = JSON.parse(readFileSync(new URL(
   '../skills/comm-bridge/scripts/__tests__/fixtures/openmax-quotes.json', import.meta.url), 'utf8'));
 
-test('OpenMax chat previews use the requested language and retain literal quote tags', () => {
-  const options = { channel: 'openmax', direction: 'in', external: true };
+const toChannelMessage = content => content
+  .replace(/^\[OPENMAX GROUP:[^\n]+\]/, '[TG GROUP:Example]')
+  .replace(/\n<openmax-instruction>[\s\S]*?<\/openmax-instruction>\n/, '');
+const mentionOnly = toChannelMessage(capturedMention);
+const literal = toChannelMessage(capturedLiteral);
+
+test('External channel chat previews use the requested language and retain literal quote tags', () => {
+  const options = { channel: 'telegram', direction: 'in', external: true };
   assert.equal(conversationPreview(mentionOnly, { ...options, locale: 'en' }), '@Agent · 4 quotes');
   assert.equal(conversationPreview(mentionOnly, options), '@Agent · 4 条引用');
   assert.equal(conversationPreview(literal, options), '<quotes count="1">\n</quotes>');
@@ -18,7 +24,7 @@ test('OpenMax chat previews use the requested language and retain literal quote 
 
 test('one C4 snapshot serves both locales in group list and detail previews', async t => {
   const { store } = fixture(t);
-  store.insertConversation('in', 'openmax', 'example', mentionOnly, { groupName: 'example' });
+  store.insertConversation('in', 'telegram', 'example', mentionOnly, { groupName: 'example' });
   const [group] = store.queries.listGroups({ localizedPreviews: true });
   const snapshot = { readAt: Date.now(), listKnown: true, rows: [{
     sessionGroup: group.sessionGroup, presence: 'running', live: { status: { valid: true, state: 'idle' } },

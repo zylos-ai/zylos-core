@@ -418,7 +418,7 @@ Offline rows include `id`, `displayName`, `channel`, `lastActivityAt`, `flags`, 
 
 In single-session mode, Origin receives messages from every channel group. Its pending queue count and oldest timestamp aggregate all C4 delivery queues, and its latest received-message preview is selected across those groups. The Origin row's `queued` flag, the queued-row count in `counts.running.flags.queued`, `currentAction.message`/`receivedAt`, and detail `queue`/`preview` use these same collected observations. Detail `raw` is read from the same source group as the selected preview. The queued-row count counts Origin once when its pending message count is positive. Multi-session mode keeps each group's own queue and received-message scope.
 
-`GET /api/groups` and `GET /api/groups/:id` use the optional `X-Zylos-Locale` header for OpenMax quote counts in message previews. `en` selects English and all other values, including an omitted header, select Chinese.
+`GET /api/groups` and `GET /api/groups/:id` use the optional `X-Zylos-Locale` header for quote counts in message previews. `en` selects English and all other values, including an omitted header, select Chinese.
 
 | Primary state | Meaning |
 |---|---|
@@ -1206,7 +1206,7 @@ On the Mine tab, admin credentials also receive `summary: {latest,unread_convers
 
 `GET /api/conversations`, `GET /api/conversations/:id/messages`, `GET /api/conversations/:id/status`, and `GET /api/conversations/:id/activity` read the optional `X-Zylos-Locale` request header. The exact value `en` selects English. An omitted header or any other value selects Chinese (`zh`). The locale controls server-generated preview text in list and message responses, including attachment labels and quoted-message previews. List searches also match unnamed conversations against the localized fallback title. Preview text for external inbound messages uses the extracted message body in conversation, message and quote previews. A wrapper with no readable body can yield an empty preview or an attachment label.
 
-OpenMax messages with attached quotes show localized quote labels in the timeline. Previews show the sender's text and use a localized quote count when the body is empty or contains only mentions.
+Messages with an attached [quotes block](../../comm-bridge/references/c4-receive.md#quotes-in-a-channel-message) show localized quote labels in the timeline. Previews show the sender's text and use a localized quote count when the body is empty or contains only mentions.
 
 The list follows the [Dashboard List API Standard](list-api-standard.md). It returns the newest received message time as the row's ISO 8601 `stamp`, with the conversation ID as a unique ascending tie-breaker. If a conversation has never received a message, its first visible message sets the time. The latest eligible message supplies `preview`, `previewDirection` and `previewChannel` under rule 6.4. The string `previewChannel` is the message's original channel, which can differ from the conversation's `channel` when the message was hosted into the group. If no message qualifies, `preview` is empty and both fields are null. Received internal relays and tasks can set the sort time. Drafts in `mine` retain their own time and omit both preview metadata fields. Legacy history with an empty session group stays accessible by its `l:` message route but is omitted from the collection.
 
