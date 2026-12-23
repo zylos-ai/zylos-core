@@ -345,6 +345,23 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     await restartObservedGroups(observed, {
       restart, modeChanged: sessionMode !== observedMode, skipStartingRuntime: baseline,
     });
+    const groups = observed.groups
+      .filter(({ restart }) => restart && restart.status !== 'accepted')
+      .map(({ sessionGroup, restart: { status, reason } }) => ({ sessionGroup, status, reason }));
+    if (groups.length) {
+      const messages = [];
+      for (const [status, label] of [
+        ['not_restarted', 'Restart not accepted'],
+        ['unknown', 'Restart outcome unknown'],
+      ]) {
+        const affected = groups.filter(group => group.status === status);
+        if (affected.length) {
+          messages.push(`${label} for ${affected.map(({ sessionGroup, reason }) => `${sessionGroup} (${reason})`).join(', ')}.`);
+        }
+      }
+      messages.push(`Sessions still running their previous process need a restart to use ${baseline}.`);
+      warnings.push({ code: 'SESSIONS_NOT_RESTARTED', message: messages.join(' '), groups });
+    }
   }
   return { ok: true, data: { result: changed ? 'saved' : 'unchanged', previousBaseline, baseline,
     credentialsSaved, sessionMode, ...observed, warnings } };

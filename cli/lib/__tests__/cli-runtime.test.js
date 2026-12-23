@@ -10,8 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { updateConfigWithLock } from '../config-lock.js';
 import { readConfigStrict } from '../config-store.js';
-import { executeRuntimeSwitch } from '../../commands/runtime.js';
-import { observeRuntimeGroups } from '../config-restart.js';
+import { executeRuntimeSwitch, runtimeCommand } from '../../commands/runtime.js';
+import { observeRuntimeGroups, requestConfigRestart } from '../config-restart.js';
 
 for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   fs.writeFileSync(path.join(process.env.ZYLOS_DIR, name), 'Legacy fixture instructions\n');
@@ -239,31 +239,69 @@ for (const target of ['claude', 'codex', 'agy']) {
   });
 }
 
-test('default switch submits confirmed runs after saving and reports each refusal independently', async () => {
+test('default switch warns in both output formats when session restarts are not accepted', async t => {
   const requests = [];
+  let acceptAll = false;
   const f = fixture({
     observe: async (baseline, mode) => observeRuntimeGroups(baseline, mode, {
-      list: () => ['chat:a', 'chat:b', 'chat:explicit', 'chat:starting'].map(sessionGroup => ({ sessionGroup })),
+      list: () => ['chat:a', 'chat:b', 'chat:c', 'chat:explicit', 'chat:starting'].map(sessionGroup => ({ sessionGroup })),
       overrides: () => [{ sessionGroup: 'chat:explicit' }],
       identity: sessionGroup => sessionGroup === 'origin' ? { present: false }
-        : { present: true, ready: sessionGroup !== 'chat:starting', runId: `run-${sessionGroup}`, runtime: 'claude', launchConfig: { runtime: 'claude', mode: 'default' } },
+        : { present: true, ready: acceptAll || sessionGroup !== 'chat:starting', runId: `run-${sessionGroup}`, runtime: 'claude', launchConfig: { runtime: 'claude', mode: 'default' } },
     }),
-    restart: target => {
-      assert.ok(f.calls.includes('write'));
-      requests.push(target);
-      return target.sessionGroup === 'chat:a' ? { status: 'not_restarted', reason: 'fence_conflict' } : { status: 'accepted' };
-    },
+    restart: target => requestConfigRestart(target, request => {
+      requests.push([request.type, request.sessionGroup, request.expectedRunId, f.calls.at(-1)]);
+      if (!acceptAll && request.sessionGroup === 'chat:a') {
+        return { kind: 'rejected', sent: true, reply: { ok: false, result: 'rejected', reason: 'restart_all_pending' } };
+      }
+      if (!acceptAll && request.sessionGroup === 'chat:b') return { kind: 'no_reply', sent: true };
+      return { kind: 'accepted', sent: true, reply: { ok: true, result: 'accepted' } };
+    }),
   });
   const unconfirmed = await f.run();
   assert.equal(unconfirmed.error.code, 'CONFIRMATION_REQUIRED');
-  assert.deepEqual(unconfirmed.error.groups, ['chat:a', 'chat:b']);
+  assert.deepEqual(unconfirmed.error.groups, ['chat:a', 'chat:b', 'chat:c']);
   assert.equal(f.calls.includes('write'), false);
-  const result = await f.run(['--yes']);
+  assert.deepEqual(requests, []);
+
+  const stdout = t.mock.method(console, 'log', () => {});
+  const stderr = t.mock.method(console, 'error', () => {});
+  const run = flags => runtimeCommand(['codex', '--yes', ...flags], { execute: (_target, args) => f.run(args) });
+  const result = await run(['--json']);
+  assert.equal(result.ok, true);
   assert.equal(result.data.result, 'saved');
-  assert.deepEqual(requests, [{ sessionGroup: 'chat:a', runId: 'run-chat:a' }, { sessionGroup: 'chat:b', runId: 'run-chat:b' }]);
+  assert.deepEqual(requests, ['chat:a', 'chat:b', 'chat:c'].map(group => ['manual_restart', group, `run-${group}`, 'write']));
   assert.deepEqual(result.data.groups.map(row => [row.sessionGroup, row.restart?.reason ?? row.restart?.status ?? row.status]), [
-    ['chat:a', 'fence_conflict'], ['chat:b', 'accepted'], ['chat:explicit', 'override_kept'], ['chat:starting', 'not_ready'], ['origin', 'not_running'],
+    ['chat:a', 'restart_all_pending'], ['chat:b', 'no_reply'], ['chat:c', 'accepted'],
+    ['chat:explicit', 'override_kept'], ['chat:starting', 'not_ready'], ['origin', 'not_running'],
   ]);
+  assert.equal(stdout.mock.callCount(), 1);
+  assert.equal(stderr.mock.callCount(), 0);
+  const [warning] = JSON.parse(stdout.mock.calls[0].arguments[0]).data.warnings;
+  assert.equal(warning.code, 'SESSIONS_NOT_RESTARTED');
+  assert.deepEqual(warning.groups, [
+    { sessionGroup: 'chat:a', status: 'not_restarted', reason: 'restart_all_pending' },
+    { sessionGroup: 'chat:b', status: 'unknown', reason: 'no_reply' },
+    { sessionGroup: 'chat:starting', status: 'not_restarted', reason: 'not_ready' },
+  ]);
+
+  await run([]);
+  const lines = stderr.mock.calls.map(call => call.arguments[0]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /SESSIONS_NOT_RESTARTED/);
+  for (const { sessionGroup, reason } of warning.groups) {
+    assert.ok(lines[0].includes(`${sessionGroup} (${reason})`));
+  }
+  assert.doesNotMatch(lines[0], /chat:c/);
+
+  acceptAll = true;
+  requests.length = 0;
+  const accepted = await f.run(['--yes']);
+  assert.equal(accepted.data.result, 'saved');
+  assert.deepEqual(requests, ['chat:a', 'chat:b', 'chat:c', 'chat:starting'].map(group => ['manual_restart', group, `run-${group}`, 'write']));
+  assert.deepEqual(accepted.data.groups.flatMap(({ restart }) => restart ? [restart.status] : []),
+    ['accepted', 'accepted', 'accepted', 'accepted']);
+  assert.deepEqual(accepted.data.warnings, []);
 });
 
 test('real writer preserves concurrent keys and returns the lock-time baseline', async () => {
