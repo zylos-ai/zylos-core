@@ -1455,6 +1455,8 @@ main:has(> #tab-settings.active) { padding: 0; }
 .wb-engine-models { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--wb-line); }
 .wb-engine-models > .wb-pref-c[hidden], .wb-engine-model-actions[hidden] { display: none; }
 .wb-engine-models .wb-pref-c > .wb-note { margin: 0; }
+/* The dream card spaces its rows with the column gap; its notes, including the catalog status beside Retry, add no margin. */
+#settings-dream .wb-note { margin: 0; }
 .wb-engine-model-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 #settings-model-result { flex: 0 0 100%; text-align: left; }
 .wb-sw { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 2px; background: var(--accent); }

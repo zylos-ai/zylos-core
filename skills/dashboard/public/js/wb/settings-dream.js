@@ -17,7 +17,7 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
   const { card } = settingsCard(document, { icon: 'moon', title: t('wb.settings.dream.title'),
     sub: technical() ? 'zylos config memory_dream_model / memory_dream_effort' : '' });
   card.id = 'settings-dream';
-  const body = element(document, 'div');
+  const body = element(document, 'div', undefined, 'wb-pref-c');
   const result = element(document, 'span', '', 'wb-note wb-action-result');
   result.id = 'settings-dream-result'; result.setAttribute('role', 'status');
   card.append(body);
