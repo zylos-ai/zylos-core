@@ -55,12 +55,12 @@ export function binWarnings(components) {
  * @param {object} binField - e.g. { "zylos-browser": "src/cli.js" }
  * @returns {object|null} Mapping of command names to symlink paths, or null if nothing to link
  */
-export function linkBins(skillDir, binField) {
+export function linkBins(skillDir, binField, { binDir = BIN_DIR, exclusive = false, created = [] } = {}) {
   if (!binField || typeof binField !== 'object' || Object.keys(binField).length === 0) {
     return null;
   }
 
-  fs.mkdirSync(BIN_DIR, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
 
   const result = {};
 
@@ -70,10 +70,24 @@ export function linkBins(skillDir, binField) {
       continue;
     }
     const target = resolveBinTarget(skillDir, scriptPath);
-    const link = path.join(BIN_DIR, cmdName);
+    const link = path.join(binDir, cmdName);
 
     if (!target) {
       console.log('  Warning: invalid bin target for ' + cmdName);
+      continue;
+    }
+
+    if (exclusive) {
+      const existing = fs.lstatSync(link, { throwIfNoEntry: false });
+      if (existing && (!existing.isSymbolicLink() || path.resolve(binDir, fs.readlinkSync(link)) !== target)) {
+        throw Object.assign(new Error(`Host command already exists: ${cmdName}`), { code: 'bin_conflict' });
+      }
+      makeBinExecutable(target);
+      if (!existing) {
+        fs.symlinkSync(target, link);
+        created.push({ name: cmdName, target });
+      }
+      result[cmdName] = link;
       continue;
     }
 
@@ -128,6 +142,36 @@ export function unlinkBins(binEntries) {
       }
     } catch {
       // Symlink already gone — fine
+    }
+  }
+}
+
+export function ownedBinLinks(root, skillDir, binEntries) {
+  const binDir = path.join(root, 'bin');
+  const owned = [];
+  for (const [name, link] of Object.entries(binEntries ?? {})) {
+    if (!validName(name) || link !== path.join(binDir, name) ||
+        !fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    const target = fs.readlinkSync(link);
+    const resolved = path.resolve(binDir, target);
+    if (resolved.startsWith(skillDir + path.sep) && localFile(skillDir, resolved)) owned.push({ name, target });
+  }
+  return owned;
+}
+
+export function applyBinLinkChanges(root, skillDir, links, restore = false) {
+  const binDir = path.join(root, 'bin');
+  for (const { name, target } of links) {
+    if (!validName(name) || typeof target !== 'string' ||
+        !path.resolve(binDir, target).startsWith(skillDir + path.sep)) {
+      throw new Error('Invalid component command link in transaction');
+    }
+    const link = path.join(binDir, name);
+    const info = fs.lstatSync(link, { throwIfNoEntry: false });
+    if (restore) {
+      if (!info) fs.symlinkSync(target, link);
+    } else if (info?.isSymbolicLink() && fs.readlinkSync(link) === target) {
+      fs.unlinkSync(link);
     }
   }
 }

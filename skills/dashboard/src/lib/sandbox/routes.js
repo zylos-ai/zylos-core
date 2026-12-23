@@ -75,6 +75,7 @@ const FAILURES = {
   already_sandboxed: 'This component is already assigned to the sandbox.',
   operation_in_progress: 'A component operation is already in progress.',
   core_upgrade_in_progress: 'Core is being upgraded.',
+  bin_conflict: 'A host command with the same name already exists.',
   switch_items_changed: 'The sandbox permissions changed. Review them again.',
   switch_start_failed: 'The sandbox switch worker did not start.',
   unknown_item: 'A declined item is not available for this switch.',
@@ -231,7 +232,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       }
     }
     catch (error) {
-      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress', 'sandbox_switch_required'].includes(error.code)) throw error;
+      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress', 'bin_conflict', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }

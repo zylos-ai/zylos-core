@@ -13,6 +13,7 @@ import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
 import { ecosystemStartEnvironment } from '../pm2.js';
+import { applyBinLinkChanges, ownedBinLinks } from '../bin.js';
 import { recordedSource } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { advance as advanceComponentOperation } from './component-operation.js';
@@ -334,7 +335,13 @@ async function restore(root, paths, txn, deps) {
   const profile = validateComponentProfile(JSON.parse(backup), { root, name: txn.name });
   if (hashUpgradeProfile(profile) !== txn.oldProfileHash) throw new Error('Previous component profile digest changed');
   publish(paths.profile, backup);
-  deps.admission(root, txn.name, () => writeRegistration(paths, txn, txn.oldRegistration));
+  deps.admission(root, txn.name, () => {
+    if (txn.removedBinLinks?.length) {
+      applyBinLinkChanges(root, paths.liveDir, txn.removedBinLinks, true);
+      syncDir(path.join(root, 'bin'));
+    }
+    writeRegistration(paths, txn, txn.oldRegistration);
+  });
   await reloadProfile(root, txn, deps);
 }
 
@@ -444,8 +451,8 @@ export async function commitComponentUpgrade(root, name, {
     if (exists(paths.receipt)) throw new Error('A component upgrade restart is pending');
     if (checkEligibility() instanceof Promise) throw new Error('Component upgrade gate must be synchronous');
     const oldProfile = readComponentProfile(root, name);
-    let oldRegistration, newRegistration;
-    if (version !== undefined || source !== undefined) {
+    let oldRegistration, newRegistration, removedBinLinks;
+    if (switching || version !== undefined || source !== undefined) {
       const registry = JSON.parse(fs.readFileSync(paths.registry, 'utf8'));
       if (!Object.hasOwn(registry, name)) throw new Error('Component registration disappeared');
       oldRegistration = registry[name];
@@ -453,6 +460,10 @@ export async function commitComponentUpgrade(root, name, {
         ...oldRegistration, ...(version != null ? { version } : {}),
         ...(source ? { source: recordedSource(source, downloadResult) } : {}),
       };
+      if (switching) {
+        removedBinLinks = ownedBinLinks(root, paths.liveDir, oldRegistration.bin);
+        delete newRegistration.bin;
+      }
     }
     ensurePrivateDirectory(path.dirname(paths.file));
     const record = {
@@ -460,7 +471,7 @@ export async function commitComponentUpgrade(root, name, {
       bootId: deps.boot(), phase: 'draining', liveDir: paths.liveDir, previousDir: paths.previousDir,
       stagingDir: paths.stagingDir, dataDir: paths.dataDir, dataSnapshot: paths.dataSnapshot,
       profileBackup: paths.profileBackup, oldProfileHash: hashUpgradeProfile(oldProfile), newProfileHash,
-      previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration,
+      previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration, removedBinLinks,
     };
     publishJson(paths.file, record);
     return record;
@@ -499,7 +510,13 @@ export async function commitComponentUpgrade(root, name, {
       if (switching) await deps.deleteHostService(root, previousServiceName, name);
       if (txn.newRegistration) {
         advance(root, paths, txn, deps, 'publishing');
-        deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
+        deps.admission(root, name, () => {
+          if (txn.removedBinLinks?.length) {
+            applyBinLinkChanges(root, paths.liveDir, txn.removedBinLinks);
+            syncDir(path.join(root, 'bin'));
+          }
+          writeRegistration(paths, txn, txn.newRegistration);
+        });
       }
     } catch (error) {
       recovery.rollback = 'failed';

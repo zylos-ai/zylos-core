@@ -470,3 +470,68 @@ test('a committed restart receipt takes precedence over a leftover admission mar
   assert.equal(fs.existsSync(f.receipt), false);
   assert.deepEqual(f.notices, []);
 });
+
+function switchWithHostCommands(t) {
+  const f = fixture(t);
+  const bin = path.join(f.root, 'bin');
+  fs.mkdirSync(bin);
+  const owned = path.join(bin, 'owned-command');
+  const foreign = path.join(bin, 'foreign-command');
+  fs.symlinkSync(path.join(f.live, 'version'), owned);
+  fs.symlinkSync(path.join(f.root, '.claude/skills/another/version'), foreign);
+  const registry = path.join(f.root, '.zylos/components.json');
+  const original = { demo: { version: '1.0.0', bin: { 'owned-command': owned, 'foreign-command': foreign } } };
+  fs.writeFileSync(registry, JSON.stringify(original));
+  Object.assign(f.options, { kind: 'switch', previousServiceName: null });
+  return { ...f, owned, foreign, registry, original };
+}
+
+test('switching to Sandbox removes owned Host links and clears bin registration', async t => {
+  const f = switchWithHostCommands(t);
+  await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  assert.equal(fs.lstatSync(f.owned, { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), { demo: { version: '1.0.0' } });
+});
+
+test('a failure after removing Host links rolls the switch back', async t => {
+  const f = switchWithHostCommands(t);
+  let injected = false;
+  f.deps.admission = (_root, _name, operation) => {
+    const result = operation();
+    if (!injected && !fs.lstatSync(f.owned, { throwIfNoEntry: false })) {
+      injected = true;
+      throw new Error('publishing failed');
+    }
+    return result;
+  };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /publishing failed/);
+  assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('interrupted publishing restores Host links and registration during recovery', async t => {
+  const f = switchWithHostCommands(t);
+  const baselineAdmission = f.deps.admission ?? ((_root, _name, operation) => operation());
+  let interrupted;
+  f.deps.admission = (root, name, operation) => baselineAdmission(root, name, () => {
+    if (interrupted) throw new Error('coordinator interrupted');
+    const result = operation();
+    if (!fs.lstatSync(f.owned, { throwIfNoEntry: false })) {
+      interrupted = JSON.parse(fs.readFileSync(f.marker));
+      assert.equal(interrupted.phase, 'publishing');
+      throw new Error('coordinator interrupted');
+    }
+    return result;
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  assert.equal(fs.lstatSync(f.owned, { throwIfNoEntry: false }), undefined);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(f.registry)).demo, 'bin'), false);
+  f.deps.admission = baselineAdmission;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
+  assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
+  assert.equal(fs.existsSync(f.marker), false);
+});

@@ -1,7 +1,8 @@
 import { assertHostProvider } from '../providers.js';
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded, stopSandboxGatewayIfIdle } from './gateway-lifecycle.js';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
@@ -10,6 +11,7 @@ import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
+import { applyBinLinkChanges, linkBins } from '../bin.js';
 import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
@@ -104,6 +106,42 @@ export function resetUninstalledProfile(root, name) {
   return true;
 }
 
+function restoreHostCommands(root, name, capability, saveProfile) {
+  const registry = path.join(root, '.zylos/components.json');
+  const readRegistration = () => {
+    const entries = JSON.parse(readFileSync(registry, 'utf8'));
+    if (!Object.hasOwn(entries, name)) throw new Error('Component is not installed');
+    return entries[name];
+  };
+  const previous = readRegistration();
+  const directory = componentSkillDirectory(root, name, previous);
+  const declared = parseSkillMd(directory)?.frontmatter?.bin;
+  if (!declared) return saveProfile();
+  const skillDir = realpathSync(directory);
+
+  const created = [];
+  const writeRegistration = entry => updateConfigWithLock({
+    configFile: registry, lockFile: registry + '.lock', update: { set: { [name]: entry } },
+  }, { capability });
+  let replacement;
+  try {
+    const bin = linkBins(skillDir, declared, { binDir: path.join(root, 'bin'), exclusive: true, created });
+    if (bin) {
+      replacement = { ...previous, bin };
+      writeRegistration(replacement);
+    }
+    saveProfile();
+  } catch (error) {
+    // A helper may exit after saving. Read the profile before undoing the
+    // commands so its actual mode and the host links remain consistent.
+    if (readComponentProfile(root, name).enabled) {
+      if (replacement && isDeepStrictEqual(readRegistration(), replacement)) writeRegistration(previous);
+      applyBinLinkChanges(root, skillDir, created);
+    }
+    throw error;
+  }
+}
+
 export async function updateSandboxProfile(root, name, changes, {
   reload = reloadSandboxGateway,
   ensure = ensureSandboxGateway,
@@ -152,9 +190,14 @@ export async function updateSandboxProfile(root, name, changes, {
     const profile = validateComponentProfile({ ...(existing ?? defaults), ...changes }, { root, name, checkPublicWeb: true });
     const set = Object.fromEntries(Object.keys(changes).map(key => [key, profile[key]]));
     const setIfAbsent = defaults && Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(set, key)));
-    updateConfigWithLock({
+    const saveProfile = () => updateConfigWithLock({
       configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
     }, { capability });
+    if (existing?.enabled && !profile.enabled) {
+      restoreHostCommands(root, name, capability, saveProfile);
+    } else {
+      saveProfile();
+    }
   });
   const saved = await loadPolicy(root, name);
   let result;
