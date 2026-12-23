@@ -32,6 +32,33 @@ export function resolveAgentIdentity(loaded = {}, zylosDir = getZylosDir()) {
   return { name, id, avatar: avatarFileInfo(configured.avatar) ? configured.avatar : null };
 }
 
+function priceTables(pricing, overrides, defaultsFor, merge, replace = (_, value) => value) {
+  let defaults = {};
+  let table;
+  return {
+    get() {
+      const next = Object.fromEntries(Object.values(pricing).map(adapter => [adapter.id, defaultsFor(adapter)]));
+      if (!table || Object.keys(next).some(id => defaults[id] !== next[id])) {
+        defaults = next;
+        table = { ...overrides };
+        for (const [id, prices] of Object.entries(defaults)) {
+          if (prices !== UNSUPPORTED) table[id] = merge(prices, overrides[id]);
+        }
+      }
+      return table;
+    },
+    set(value) {
+      // The settings handler spreads the merged table and replaces the edited runtime.
+      // Only the replaced entries are user overrides.
+      const current = this.get();
+      for (const [id, prices] of Object.entries(value)) {
+        if (prices !== current[id]) overrides[id] = replace(current[id], prices, overrides[id]);
+      }
+      table = undefined;
+    },
+  };
+}
+
 export function loadConfig({ zylosDir = getZylosDir(), pricing = {} } = {}) {
   const dataDir = getDataDir(zylosDir);
   const configPath = path.join(dataDir, 'config.json');
@@ -65,39 +92,37 @@ export function loadConfig({ zylosDir = getZylosDir(), pricing = {} } = {}) {
 
   // Overrides replace whole rows. Custom long-context tariffs must be supplied
   // in that row; do not silently apply the default surcharge to a custom rate.
-  const runtimeModelPrices = {};
-  const loadedServiceTierPrices = loaded.runtimeServiceTierModelPrices || {};
-  const runtimeServiceTierModelPrices = { ...loadedServiceTierPrices };
-  // Explicit values take precedence over model-specific multipliers.
+  const modelOverrides = { ...loaded.runtimeModelPrices };
+  const serviceTierOverrides = { ...loaded.runtimeServiceTierModelPrices };
   const configuredRuntimeFastModeMultipliers = { ...(loaded.runtimeFastModeMultipliers || {}) };
   const runtimeFastModeMultipliers = { ...configuredRuntimeFastModeMultipliers };
   const legacyPricing = {};
-  for (const { id, defaultModelPrices, serviceTiers, fastMode, legacyKeys } of Object.values(pricing)) {
+  for (const { id, fastMode, legacyKeys } of Object.values(pricing)) {
     const legacy = legacyKeys === UNSUPPORTED ? null : legacyKeys;
-    runtimeModelPrices[id] = {
-      ...defaultModelPrices,
-      ...(loaded.runtimeModelPrices?.[id] || (legacy && loaded[legacy.modelPrices]) || {}),
-    };
     if (fastMode !== UNSUPPORTED && fastMode.mode === 'multiplier') {
       const override = loaded.runtimeFastModeMultipliers?.[id] ?? (legacy && loaded[legacy.fastModeMultiplier]);
       if (override != null) configuredRuntimeFastModeMultipliers[id] = Number(override);
       runtimeFastModeMultipliers[id] = Number(override ?? fastMode.defaultMultiplier);
     }
-    if (serviceTiers !== UNSUPPORTED) {
-      const overrides = loadedServiceTierPrices[id] || {};
-      runtimeServiceTierModelPrices[id] = { ...overrides };
-      for (const [tier, table] of Object.entries(serviceTiers)) {
-        runtimeServiceTierModelPrices[id][tier] = { ...table, ...(overrides[tier] || {}) };
-      }
-    }
     if (legacy) {
-      legacyPricing[legacy.modelPrices] = runtimeModelPrices[id];
+      modelOverrides[id] = modelOverrides[id] || loaded[legacy.modelPrices] || {};
       legacyPricing[legacy.fastModeMultiplier] = runtimeFastModeMultipliers[id];
     }
   }
+  const modelPrices = priceTables(pricing, modelOverrides, adapter => adapter.defaultModelPrices,
+    (defaults, overrides) => ({ ...defaults, ...overrides }));
+  const tierPrices = priceTables(pricing, serviceTierOverrides, adapter => adapter.serviceTiers,
+    (defaults, overrides) => ({
+      ...overrides,
+      ...Object.fromEntries(Object.entries(defaults).map(([tier, table]) => [tier, { ...table, ...overrides?.[tier] }])),
+    }),
+    (current, replacement, overrides) => ({
+      ...overrides,
+      ...Object.fromEntries(Object.entries(replacement).filter(([tier, prices]) => prices !== current?.[tier])),
+    }));
   const fleetRegistry = validateFleetRegistry(loaded.fleet?.agents);
 
-  return {
+  const config = {
     ...defaults,
     ...loaded,
     port: Number(loaded.port || defaults.port),
@@ -124,8 +149,10 @@ export function loadConfig({ zylosDir = getZylosDir(), pricing = {} } = {}) {
         maxViewers: boundedInteger(value.maxViewers, defaults.observer.maxViewers, 1, 16),
       };
     })(),
-    runtimeModelPrices,
-    runtimeServiceTierModelPrices,
+    get runtimeModelPrices() { return modelPrices.get(); },
+    set runtimeModelPrices(value) { modelPrices.set(value); },
+    get runtimeServiceTierModelPrices() { return tierPrices.get(); },
+    set runtimeServiceTierModelPrices(value) { tierPrices.set(value); },
     configuredRuntimeFastModeMultipliers,
     runtimeFastModeMultipliers,
     ...legacyPricing,
@@ -139,6 +166,15 @@ export function loadConfig({ zylosDir = getZylosDir(), pricing = {} } = {}) {
     chat: { allowRemote: loaded.chat?.allowRemote === true },
     configError: loaded.configError || null
   };
+  for (const { id, legacyKeys } of Object.values(pricing)) {
+    if (legacyKeys === UNSUPPORTED) continue;
+    Object.defineProperty(config, legacyKeys.modelPrices, {
+      enumerable: true,
+      get: () => config.runtimeModelPrices[id],
+      set: value => { config.runtimeModelPrices = { ...config.runtimeModelPrices, [id]: value }; },
+    });
+  }
+  return config;
 }
 
 function requirePricing(pricing) {

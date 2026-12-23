@@ -3,7 +3,7 @@ import test from 'node:test';
 import { validateProvides } from '../providers.js';
 
 test('provides validates the supported protocol, loopback ports and capabilities', () => {
-  const valid = { protocol: 1, target: '127.0.0.1:65535', capabilities: ['stt', 'tts'] };
+  const valid = { protocol: 1, target: '127.0.0.1:65535', capabilities: ['stt', 'tts', 'infer'] };
   assert.deepEqual(validateProvides({ provides: valid }), valid);
   assert.equal(validateProvides({ type: 'provider' }), null);
   for (const patch of [{ protocol: '1' }, { protocol: 2 }, { target: 'localhost:0' },

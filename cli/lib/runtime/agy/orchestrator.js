@@ -1,4 +1,4 @@
-import { loadReleaseCatalog, modelVariants } from './model-catalog.js';
+import { currentModelVariants, loadReleaseCatalog, snapshotModelVariants } from './model-catalog.js';
 import { customModel, efforts, modelRows, noEffort, parseModels, queryModels, queryModelsSync, splitModel, validateOverride } from './models.js';
 
 export { customModel };
@@ -9,8 +9,7 @@ const roleModels = {
   executor: new Set(['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']),
 };
 const roles = Object.keys(roleModels);
-const { models: releaseModels } = loadReleaseCatalog();
-const releaseCatalog = new Map(modelVariants.map(variant => [variant.id, variant]));
+const snapshotLabels = new Map(snapshotModelVariants.map(({ id, label }) => [id, label]));
 
 export function encodeOrchestrator(selections) {
   if (!Array.isArray(selections) || selections.length !== roles.length ||
@@ -19,32 +18,41 @@ export function encodeOrchestrator(selections) {
 }
 
 function eligible(role, id) {
-  const variant = releaseCatalog.get(id);
+  const variant = currentModelVariants().find(variant => variant.id === id);
   return variant?.effort && roleModels[role].has(splitModel(id).model);
 }
 
 export function decodeOrchestrator(model) {
   if (typeof model !== 'string' || !model.startsWith(prefix)) return null;
   const selections = model.slice(prefix.length).split(':');
-  if (encodeOrchestrator(selections) !== model) {
+  // Saved selections keep their structure even when the directory removes a variant.
+  if (selections.length !== roles.length || !roles.every((role, index) => {
+    const id = selections[index];
+    if (id === '') return true;
+    const { model, effort } = splitModel(id);
+    return roleModels[role].has(model) && efforts.includes(effort);
+  })) {
     throw new Error('Invalid custom Orchestrator configuration.');
   }
   return selections;
 }
 
 export function orchestratorSettings(selections, launchOptions) {
-  // Dashboard projections use bundled labels. Launches resolve native labels once.
+  // Launches prefer native labels; Dashboard projections use the current catalog.
   let labels;
   if (launchOptions && selections.some(Boolean)) {
     try {
       labels = new Map(Array.from(modelRows(queryModelsSync(launchOptions)), ({ id, label }) => [id, label]));
     } catch {
-      // A failed lookup falls back to the bundled labels.
+      // A failed lookup falls back to catalog labels.
     }
   }
+  const currentVariants = new Map(currentModelVariants().map(variant => [variant.id, variant]));
   return Object.fromEntries(roles.flatMap((role, index) => {
     const id = selections[index];
-    return id ? [[role, labels?.get(id) ?? releaseCatalog.get(id).label]] : [];
+    const label = labels?.get(id) ?? currentVariants.get(id)?.label ?? snapshotLabels.get(id);
+    // An unavailable historical label leaves the role unselected.
+    return id && label !== undefined ? [[role, label]] : [];
   }));
 }
 
@@ -56,10 +64,12 @@ function accountVariants(stdout) {
 }
 
 function orchestratorChoices(available) {
+  const { models } = loadReleaseCatalog();
+  const currentVariants = currentModelVariants();
   return roles.map(role => ({
     role,
-    models: releaseModels.filter(({ id }) => roleModels[role].has(id)).flatMap(({ id, display_name: label }) => {
-      const variants = modelVariants.filter(variant => available.has(variant.id) && splitModel(variant.id).model === id)
+    models: models.filter(({ id }) => roleModels[role].has(id)).flatMap(({ id, display_name: label }) => {
+      const variants = currentVariants.filter(variant => available.has(variant.id) && splitModel(variant.id).model === id)
         .sort((a, b) => efforts.indexOf(a.effort) - efforts.indexOf(b.effort));
       return variants.length ? [{ id, label, variants }] : [];
     }),

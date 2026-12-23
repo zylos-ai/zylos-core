@@ -64,6 +64,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `fleet.read` | `GET /api/fleet` |
 | `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe`, `POST /api/capabilities/v1/stt/stream-ticket`, `WS /api/capabilities/v1/stt/stream` |
 | `tts.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/tts/synthesize` |
+| `infer.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/infer` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
@@ -1458,8 +1459,8 @@ capability. Host components may request these automatic permissions in
 
 ### GET /api/capabilities/v1
 
-Requires either speech permission. Returns one entry per allowed capability
-with its default provider metadata; unavailable capabilities are reported
+Requires any capability permission. Returns one entry per allowed capability
+with its provider metadata; unavailable capabilities are reported
 individually. Available entries contain `stream`: STT has `native`, `interim`
 and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
 
@@ -1592,3 +1593,68 @@ For `stream:true` the synthesis response uses these SSE events.
 Batch-only providers are called per sentence. Core removes WAV framing and
 checks that PCM rates and channel counts remain consistent. Failures after
 response headers have been written are reported through the SSE error event.
+
+## Inference capability (v1)
+
+Use `POST /api/capabilities/v1/infer` with `infer.use`. Host components request
+this automatic permission in `SKILL.md` and call `~/zylos/sock/dashboard.sock`
+with `X-Zylos-Component: <component-name>`. Sandboxed components use
+`/zylos/sock/dashboard.sock` through the gateway with the same permission.
+Local sessions and admin keys can also call the route. Cookie-authenticated
+POST requests require the same origin.
+
+`GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
+
+```json
+{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"latency":"fast","provider":"local-models"}]}}
+```
+
+Profiles are ordered by provider registration. A repeated name is routed to
+the first provider listing it. Later entries include `"available":false`
+and `"reason":"name_conflict"`. If the first provider is temporarily
+unreachable, the next reachable provider listing the same name handles the
+request. With no provider installed, `infer` is
+`{"available":false,"reason":"provider_not_configured"}`. If no registered
+provider's metadata can be read, the reason is `provider_unreachable`.
+
+Send a JSON object up to 8 MiB. The required `profile` is the profile name.
+Optional fields include a string `system`, a `messages` array, positive integer
+`max_tokens`, and `response_format` with value `"text"` or `"json"`.
+Each message has a string `role` and `content` containing a string or an array
+of typed blocks. A text block has `type: "text"` and a string `text`. An image
+block has `type: "image_base64"`, `media_type: "image/jpeg"` or
+`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
+60000 ms. This timeout covers the inference call itself. Provider metadata
+lookup precedes it and has a separate 5-second timeout. Successful metadata
+reads are cached for 60 seconds.
+
+```json
+{"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
+```
+
+A successful response has HTTP 200 and this shape.
+
+```json
+{"ok":true,"text":"Summary","backend":"local-model","latency_ms":40,"usage":{"input_tokens":8,"output_tokens":1}}
+```
+
+Core measures `latency_ms` and adds `json` by parsing `text` when the request
+asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
+and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
+when handled by Dashboard. Permission failures use the existing access-check
+error format. A missing profile returns 404 `profile_not_found` when all
+registered providers report their metadata successfully. If any metadata read
+fails and no matching profile is found, Core returns the retryable 502
+`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+and an expired inference returns 504 `provider_timeout`.
+Other provider errors follow the speech error mapping. A 429 `rate_limited`
+response includes `Retry-After`.
+
+The provider protocol uses `GET /v1/info` with protocol 1 and
+`infer: {batch:true, profiles:[{name, vision, latency}]}`. Each profile
+uses a boolean `vision` and latency `"fast"`, `"standard"`, or `"slow"`.
+Core sends the validated request and an absolute Unix millisecond
+`deadline_ms` to `POST /v1/infer`. The provider response uses the success
+shape above without Core's `latency_ms`. An unknown provider error is
+reported as `provider_error`.

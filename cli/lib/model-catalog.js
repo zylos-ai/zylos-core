@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { atomicJson, curlJsonRequest, lockCache } from './upstreams.js';
 import { compareSemver, parseSemver } from './semver.js';
 
 import { SUPPORTED_RUNTIMES } from './runtime/descriptors.js';
@@ -179,12 +182,86 @@ function freezeCatalog(object) {
   return Object.freeze(object);
 }
 
-const snapshot = freezeCatalog(validateCatalog(JSON.parse(
+export const snapshot = freezeCatalog(validateCatalog(JSON.parse(
   readFileSync(new URL('./model-catalog/models.json', import.meta.url), 'utf8'),
 )));
 
-export function currentCatalog() {
-  return snapshot;
+const cachedCatalogs = new Map();
+const defaultRoot = () => process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
+const catalogUrl = 'https://zylos.ai/models.json';
+const emptyRates = Object.freeze({});
+
+function cacheFile(zylosDir) {
+  return path.resolve(zylosDir, '.zylos', 'model-catalog-cache.json');
+}
+
+function fileSignature(file) {
+  try {
+    const { dev, ino, size, mtimeMs, ctimeMs } = statSync(file);
+    return [dev, ino, size, mtimeMs, ctimeMs].join(':');
+  } catch {
+    return null;
+  }
+}
+
+function readCache(file) {
+  const signature = fileSignature(file);
+  const previous = cachedCatalogs.get(file);
+  if (signature && previous?.signature === signature) return previous.cache;
+
+  cachedCatalogs.delete(file);
+  if (!signature) return null;
+  try {
+    const { schemaVersion, catalog, etag } = JSON.parse(readFileSync(file, 'utf8'));
+    if (schemaVersion !== 1 ||
+        (etag !== undefined && (typeof etag !== 'string' || /[\r\n]/.test(etag)))) return null;
+    const cache = { schemaVersion, catalog: freezeCatalog(validateCatalog(catalog)), etag };
+    if (fileSignature(file) === signature) cachedCatalogs.set(file, { signature, cache });
+    return cache;
+  } catch {
+    return null;
+  }
+}
+
+function preferredCatalog(cache) {
+  return cache?.catalog.revision > snapshot.revision ? cache.catalog : snapshot;
+}
+
+export function currentCatalog({ zylosDir = defaultRoot() } = {}) {
+  return preferredCatalog(readCache(cacheFile(zylosDir)));
+}
+
+export async function refreshCatalog({ zylosDir = defaultRoot(), timeoutMs = 5000, fetch = curlJsonRequest } = {}) {
+  const file = cacheFile(zylosDir);
+  let revision = preferredCatalog(readCache(file)).revision;
+  let unlock;
+  let reason = 'lock_error';
+  try {
+    unlock = await lockCache({
+      dir: path.dirname(file),
+      lock: file + '.lock',
+      recovery: file + '.recovery',
+    }, timeoutMs + 1000);
+
+    const cache = readCache(file);
+    revision = preferredCatalog(cache).revision;
+    reason = 'network';
+    const { status, headers, body } = await fetch(catalogUrl, cache?.etag, { deadline: Date.now() + timeoutMs });
+    if (status === 304) return { status: 'unchanged', revision };
+    if (status !== 200) return { status: 'failed', revision, reason: `http_${status}` };
+
+    reason = 'invalid';
+    const catalog = validateCatalog(JSON.parse(body.toString()));
+    if (catalog.revision <= revision) return { status: 'unchanged', revision };
+    reason = 'write_error';
+    atomicJson(file, { schemaVersion: 1, catalog, etag: headers.get('etag') || undefined });
+    return { status: 'updated', revision: catalog.revision };
+  } catch (error) {
+    if (error.code === 'UPSTREAM_LOCK_TIMEOUT') reason = 'lock_timeout';
+    return { status: 'failed', revision, reason };
+  } finally {
+    unlock?.();
+  }
 }
 
 export function modelsFor(runtimeId, catalog = currentCatalog()) {
@@ -197,7 +274,7 @@ export function modelEntry(runtimeId, modelId, catalog) {
 
 export function pricingFor(runtimeId, catalog = currentCatalog()) {
   const data = Object.hasOwn(catalog.runtimes, runtimeId) ? catalog.runtimes[runtimeId] : null;
-  return { pricing: data?.pricing ?? {}, serviceTiers: data?.serviceTiers ?? {} };
+  return { pricing: data?.pricing ?? emptyRates, serviceTiers: data?.serviceTiers ?? emptyRates };
 }
 
 export function effortsFor(runtimeId, modelId, fallback, catalog) {
