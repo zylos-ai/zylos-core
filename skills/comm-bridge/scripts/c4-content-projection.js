@@ -72,8 +72,8 @@ function quoteField(body, tag) {
 function renderQuotes(block, locale) {
   const english = locale === 'en';
   const items = [];
-  const entries = /^<quote((?:[ \t]+[^\s<>/="']+[ \t]*=[ \t]*(?:"[^"\n]*"|'[^'\n]*'))*)[ \t]*>\n([\s\S]*?)^<\/quote>$/gm;
-  const attributes = /([^\s<>/="']+)[ \t]*=[ \t]*(?:"([^"\n]*)"|'[^'\n]*')/g;
+  const entries = /^<quote((?:[ \t]+[^\s<>/="']+[ \t]*=[ \t]*"[^"\n]*")*)[ \t]*>\n([\s\S]*?)^<\/quote>$/gm;
+  const attributes = /([^\s<>/="']+)[ \t]*=[ \t]*"([^"\n]*)"/g;
   for (const [, openingTag, fields] of block.matchAll(entries)) {
     const values = new Map(Array.from(openingTag.matchAll(attributes), ([, name, value]) => [name, value]));
     const number = values.get('n');

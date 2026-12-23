@@ -90,6 +90,8 @@ test('quote numbering works with reordered attributes and without source-kind', 
     '<quote n="2" source-kind="chat-message" message-id="example-2">', '<quote message-id="9" n="2">',
   );
   assert.match(extractExternalInboundDisplay(content, { locale: 'en' }), /\*\*Quote 2\*\*\n\nNote: Note without an excerpt/);
+  const singleQuoted = content.replace('n="2">', "n='2'>");
+  assert.doesNotMatch(extractExternalInboundDisplay(singleQuoted, { locale: 'en' }), /Note without an excerpt/);
 });
 
 test('recalled labels follow the reader locale and ignore the producer text', () => {

@@ -144,9 +144,10 @@ One optional line of guidance for the agent.
   indentation after each line break inside them.
 - `<quote omitted="K"/>` as the last line inside the block says that K more quotes were not
   included.
-- Escape `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;` in all text that comes from people:
-  the sender's words, excerpts and notes. Otherwise text a person types in this format is
-  shown as quotes.
+- Escape `<` and `>` as `&lt;` and `&gt;` in all text that comes from people: the sender's
+  words, excerpts and notes. Otherwise text a person types in this format is shown as quotes.
+  Dashboard also decodes `&amp;`; escape `&` as `&amp;` too if a typed `&lt;` must be shown
+  as written.
 
 Dashboard shows each entry as a quote, numbered when it has `n`, with the excerpt as a block
 quote and the note after it, in the reader's language. A conversation preview whose words are empty or
