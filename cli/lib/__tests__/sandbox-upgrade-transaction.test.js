@@ -320,6 +320,39 @@ test('successful hook and probe hold admissions until ready, then launch the per
   assert.equal(fs.existsSync(f.marker), false);
 });
 
+test('recovery leaves a live owner’s restart receipt alone until the owner exits', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.deps.spawnRun = () => ({ closed: Promise.resolve({ code: 0 }) });
+  f.deps.probe = async () => {};
+  f.deps.reconcile = () => ({ success: true, action: 'removed' });
+  f.deps.startService = async () => { throw new Error('Fixture restart failed'); };
+  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), {
+    opId: f.options.opId, status: 'restart_pending',
+  });
+  assert.equal(fs.existsSync(f.marker), false);
+  const txn = JSON.parse(fs.readFileSync(f.receipt, 'utf8'));
+  assert.equal(read(txn.previousDir, 'version'), 'old');
+  txn.ownerPid = process.pid + 1;
+  fs.writeFileSync(f.receipt, JSON.stringify(txn));
+
+  f.events.length = 0;
+  f.deps.startService = async () => { f.events.push('start'); };
+  f.deps.ownerIsLive = owner => owner.ownerPid === txn.ownerPid;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal(read(txn.previousDir, 'version'), 'old');
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.notices, []);
+
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.equal(fs.existsSync(txn.previousDir), false);
+  assert.deepEqual(f.events, ['start']);
+  assert.deepEqual(f.notices, []);
+});
+
 test('upgrade runner receives the service role for the probe and helper roles for hooks', async t => {
   const f = fixture(t);
   Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
