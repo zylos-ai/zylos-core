@@ -6,6 +6,12 @@ const sensitive = Object.freeze({ ...standard, sensitive: true });
 const high = Object.freeze({ ...sensitive, highSensitive: true });
 const automatic = Object.freeze({ ...standard, hostDefault: true });
 
+export const INFER_DEFAULT_QUOTA = Object.freeze({ rpm: 30, concurrency: 2 });
+export const INFER_QUOTA_LIMITS = Object.freeze({
+  rpm: Object.freeze({ min: 1, max: 600 }),
+  concurrency: Object.freeze({ min: 1, max: 8 }),
+});
+
 // Never reuse the retired names conversations.write or stream.read: stored scopes may still contain them.
 export const DASHBOARD_PERMISSIONS = Object.freeze({
   'instance.read': Object.freeze({ tier: 1, scoped: false, sensitive: false }),
@@ -31,7 +37,7 @@ export const DASHBOARD_PERMISSIONS = Object.freeze({
   'fleet.read': standard,
   'stt.use': automatic,
   'tts.use': automatic,
-  'infer.use': automatic,
+  'infer.use': Object.freeze({ ...automatic, quota: true }),
 });
 
 export const API_KEY_PERMISSIONS = Object.freeze(Object.entries(DASHBOARD_PERMISSIONS)

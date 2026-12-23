@@ -1,3 +1,4 @@
+import { formatInferenceQuotaHint, inferenceQuotaHint } from './component-access.js';
 import { assertHostProvider, readProvides, registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { acquireSandboxGatewayUse, ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
@@ -782,6 +783,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       reply += `\nNext: ${nextSteps}`;
     }
     if (caddyResult?.notice) reply += `\nCaddy routes: ${caddyResult.notice}`;
+    const quotaHint = inferenceQuotaHint(ZYLOS_DIR, resolved.name, skillDir);
     if (sessionShardsSync.message) reply += `\n${sessionShardsSync.message}`;
     const output = {
       action: 'add',
@@ -792,6 +794,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       skillDir,
       dataDir,
       sessionShardsSync,
+      ...(quotaHint && { inferQuotaHint: quotaHint }),
       skill: {
         hooks: Object.keys(hooks).length > 0 ? hooks : null,
         configure: configureHook ? {
@@ -899,6 +902,8 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   }
 
   console.log(`\n${success(`${bold(resolved.name)} installed successfully!`)}`);
+  const quotaHint = inferenceQuotaHint(ZYLOS_DIR, resolved.name, skillDir);
+  if (quotaHint) console.log(formatInferenceQuotaHint(resolved.name, quotaHint));
 
   if (nextSteps) {
     console.log(`\n${bold('Next:')} ${nextSteps}`);
