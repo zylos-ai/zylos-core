@@ -24,8 +24,7 @@ function snapshot(root) {
 // actions. Run under the isolated test runner with a dedicated user. PM2 and
 // tmux are recording stubs, and any database paths are inside the fixture.
 test('CLI help prints usage without dispatching command actions', t => {
-  // The test runner's TMPDIR can be on a noexec mount.
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.platform() === 'linux' ? '/tmp' : os.tmpdir(), 'cli-h-')));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-h-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = {
     HOME: path.join(root, 'h'),
