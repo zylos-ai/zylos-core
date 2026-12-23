@@ -68,8 +68,8 @@ export class AgyUsageCollector {
   }
 
   collect() {
-    return this.transcripts.collect(runtime, (row, current) => {
-      const result = this.collectMapping(row);
+    return this.transcripts.collect(runtime, (row, current, identity) => {
+      const result = this.collectMapping(row, undefined, identity);
       if (current) {
         this.store.upsertSourceHealth(source, 'collector_liveness', 'healthy', {
           last_success: new Date().toISOString(), byte_offset: result.byteOffset,
@@ -79,7 +79,8 @@ export class AgyUsageCollector {
     });
   }
 
-  collectMapping(row, withinBudget) {
+  collectMapping(row, withinBudget, snapshot) {
+    if (snapshot?.size === row.byte_offset) return { written: 0, byteOffset: row.byte_offset };
     if (transcriptPath(row.session_id, this.config.homeDir) !== row.transcript_path) {
       throw Object.assign(new Error('Antigravity transcript is unavailable'), { code: 'ENOENT' });
     }
@@ -87,6 +88,7 @@ export class AgyUsageCollector {
     try {
       const identity = fs.fstatSync(fd);
       const start = row.byte_offset <= identity.size ? row.byte_offset : 0;
+      if (start === identity.size) return { written: 0, byteOffset: start };
       const cursor = this.inputCursors.get(row.transcript_path);
       let inputSecond = cursor?.offset === start && start > 0 &&
         cursor.dev === identity.dev && cursor.ino === identity.ino ? cursor.inputSecond : -Infinity;

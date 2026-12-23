@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from './store.js';
 import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
+import { INVALIDATE_USAGE_SERIES } from './runtime-event-summary.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from './schema.js';
 import { loadConfig } from './config.js';
 import { loadCoreModule } from './core-modules.js';
@@ -286,7 +287,10 @@ export function createGroupDeletionStorage({ zylosDir, homeDir = os.homedir(), s
         }
         if (!preserveGroup) {
           records += db.prepare('DELETE FROM group_display_names WHERE session_group=?').run(sessionGroup).changes;
-          records += db.prepare('DELETE FROM runtime_events WHERE session_group=?').run(sessionGroup).changes;
+          const deletedEvents = db.prepare('DELETE FROM runtime_events WHERE session_group=?').run(sessionGroup).changes;
+          records += deletedEvents;
+          const deletedSummary = db.prepare('DELETE FROM runtime_event_hourly WHERE session_group=?').run(sessionGroup).changes;
+          if (deletedEvents || deletedSummary) db.prepare(INVALIDATE_USAGE_SERIES).run();
           for (const stream of [`events:${sessionGroup}`, `children:${sessionGroup}`]) records += db.prepare('DELETE FROM core_log_cursors WHERE stream=?').run(stream).changes;
         }
       }

@@ -1,3 +1,4 @@
+import { SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { migrateUsageTranscriptRuntime, runtimeConstraint } from './usage-transcript-migration.js';
 
 const SCHEMA_V2_SESSIONS = `
@@ -85,7 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_latest ON state_snapshots(runtime, sess
 `;
 
 // Shared by the service and the side-effect-free schema owner.
-export const TARGET_SCHEMA_VERSION = 33;
+export const TARGET_SCHEMA_VERSION = 34;
 
 export function inspectDatabase(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
@@ -101,6 +102,8 @@ export function inspectDatabase(db) {
       chat_answer_deliveries: 'answer_id state c4_id error updated_at',
       chat_question_controls: 'question_c4_id operation replacement_interrupt_id control_message_id created_at',
       chat_questions: 'c4_id session_group endpoint_id message_id interrupt_id question_summary constraints status created_at',
+      runtime_event_hourly: 'hour session_group event_type tool_name count',
+      usage_series_revision: 'id version',
       runtime_events: 'id ingest_id event_seq timestamp runtime session_id event_type category summary duration_ms metadata source confidence session_group run_id',
       metric_points: 'id timestamp runtime session_id metric_name metric_value dimensions source confidence session_group',
       group_display_names: 'session_group display_name source updated_at',
@@ -660,6 +663,36 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
           db.exec('ALTER TABLE api_keys ADD COLUMN last_component TEXT');
         }
         db.exec('INSERT OR IGNORE INTO schema_migrations(version) VALUES(33)');
+      }).immediate();
+    }
+    if (currentVersion < 34) {
+      db.transaction(() => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS runtime_event_hourly (
+            hour TEXT NOT NULL,
+            session_group TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            tool_name NOT NULL,
+            count INTEGER NOT NULL CHECK(count > 0),
+            PRIMARY KEY(hour, session_group, event_type, tool_name)
+          ) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS idx_runtime_event_hourly_group ON runtime_event_hourly(session_group);
+          CREATE INDEX IF NOT EXISTS idx_events_type_seq ON runtime_events(event_type, event_seq);
+
+          CREATE TABLE IF NOT EXISTS usage_series_revision (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            version INTEGER NOT NULL
+          );
+          INSERT OR IGNORE INTO usage_series_revision(id, version) VALUES(1, 0);
+
+          DELETE FROM runtime_event_hourly;
+
+          INSERT INTO runtime_event_hourly(hour, session_group, event_type, tool_name, count)
+          SELECT ${SUMMARY_HOUR}, ${SUMMARY_GROUP}, event_type, ${SUMMARY_TOOL}, COUNT(*)
+          FROM runtime_events WHERE event_type IN ${SUMMARY_TYPES}
+          GROUP BY 1, 2, 3, 4;
+          INSERT INTO schema_migrations(version) VALUES(34);
+        `);
       }).immediate();
     }
 }

@@ -36,8 +36,8 @@ function readModelWindows({ home = os.homedir(), env = process.env } = {}) {
 }
 
 export const context = Object.freeze({
-  readUsageSample({ sessionGroup, identity, env }) {
-    const found = readCodexSampleForIdentity({ sessionGroup, identity, env });
+  readUsageSample({ sessionGroup, identity, env, fileCache }) {
+    const found = readCodexSampleForIdentity({ sessionGroup, identity, env, fileCache });
     if (!found) return { error: 'missing', sampledAt: null };
     const { sample } = found;
     return { value: sample, sampledAt: sample.capturedAt, identity: sample.identity };

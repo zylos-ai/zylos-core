@@ -23,7 +23,7 @@ function compactionTriggerTokens(value) {
 }
 
 export const context = Object.freeze({
-  readUsageSample: ({ dir }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage'),
+  readUsageSample: ({ dir, fileCache }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage', fileCache),
   usageSampleExpires: false,
   usageFacts(value) {
     const { context_window_size: window, total_input_tokens: tokens, used_percentage: percent } = value?.context_window ?? {};

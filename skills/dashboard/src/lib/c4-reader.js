@@ -8,6 +8,15 @@ import { timelinePage, timelineQuery } from './workbench/timeline-page.js';
 
 // Keep this predicate aligned for list ordering and incremental invalidation.
 export const receivedMessage = "c.direction='in' AND c.channel<>'' AND c.channel NOT IN ('void','control')";
+export const groupSortMessagesSql = `SELECT c.session_group AS sessionGroup, c.id, c.timestamp
+  FROM (SELECT DISTINCT session_group FROM conversations INDEXED BY idx_conv_group_id) groups
+  JOIN conversations c ON c.id = COALESCE(
+    (SELECT c.id FROM conversations c INDEXED BY idx_conv_group_id
+      WHERE c.session_group=groups.session_group AND ${receivedMessage} ORDER BY c.id DESC LIMIT 1),
+    (SELECT c.id FROM conversations c INDEXED BY idx_conv_group_id
+      WHERE c.session_group=groups.session_group AND ((c.session_group='origin' AND ${originVisible}) OR (${visible}))
+      ORDER BY c.id LIMIT 1)
+  )`;
 
 // A channel that stops sending would otherwise keep an old failure alerting forever.
 const SEND_FAILURE_ALERT_MS = 24 * 60 * 60 * 1000;
@@ -67,6 +76,27 @@ export class C4Reader {
     }
   }
 
+  messageDeletionVersion() {
+    const db = this._open();
+    if (!db) return null;
+    const generation = this._generation;
+    try {
+      const dataVersion = db.pragma('data_version', { simple: true });
+      const previous = this._messageDeletionVersion;
+      if (previous?.generation === generation && previous.dataVersion === dataVersion) return previous.value;
+      // Audit completion commits together with the message deletion. Normal
+      // C4 inserts and the earlier Dashboard cleanup do not advance it.
+      const statement = previous?.generation === generation ? previous.statement
+        : db.prepare("SELECT COUNT(*) FROM group_deletion_audit WHERE status='done' AND deleted_messages>0").pluck();
+      const count = statement.get();
+      const value = `${generation}:${count}`;
+      this._messageDeletionVersion = { generation, dataVersion, value, statement };
+      return value;
+    } catch {
+      return generation;
+    }
+  }
+
   listSlotOccupancy(now = Date.now()) {
     const failure = () => new Error('Pool occupancy unavailable');
     const db = this._open();
@@ -107,6 +137,12 @@ export class C4Reader {
           ORDER BY c.id LIMIT 1`) };
     }
     return this._groupSort.received.get(sessionGroup) ?? this._groupSort.first.get(sessionGroup) ?? null;
+  }
+
+  getGroupSortMessages() {
+    const db = this._open();
+    if (!db) throw new Error('Group message order unavailable');
+    return new Map(db.prepare(groupSortMessagesSql).all().map(row => [row.sessionGroup, row]));
   }
 
   getInboundTimes({ since, groups }) {

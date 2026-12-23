@@ -116,6 +116,10 @@ export async function confirmProcesses(tree, rows) {
   });
 }
 
+export function resetProcessTreeConfirmation(tree) {
+  unconfirmed.get(tree)?.clear();
+}
+
 export async function readTargetRuntime({ connection, paneId, panePid, rawF2, readProcessTree: getTree = readProcessTree }) {
   let launchConfig = null;
   try {

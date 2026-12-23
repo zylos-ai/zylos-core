@@ -4,7 +4,7 @@
 
 import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
-import { createSessionObservations } from './lib/session-observations.js';
+import { createSessionObservations, createInstancePayloadReader } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
 import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { execFile } from 'node:child_process';
@@ -96,6 +96,7 @@ import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
 import { createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
+import { createUsageSeriesReader } from './lib/workbench/usage-series-cache.js';
 import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { createWorkbenchReadWorkers } from './lib/workbench/read-workers.js';
@@ -179,7 +180,11 @@ try {
   process.exit(1);
 }
 
-const workbenchReads = createWorkbenchReadWorkers(dbPath);
+const workbenchReads = createWorkbenchReadWorkers(dbPath, config.zylosDir);
+const usageSeriesRevision = store.db.prepare('SELECT version FROM usage_series_revision WHERE id = 1').pluck();
+const readCachedUsageSeries = createUsageSeriesReader(options => workbenchReads.report('usageSeries', options), {
+  deletionVersion: () => `${usageSeriesRevision.get()}:${c4Reader.messageDeletionVersion()}`,
+});
 
 let publishCoreStateChange = () => {};
 const sessionObservations = createSessionObservations({ zylosDir: config.zylosDir });
@@ -262,14 +267,18 @@ const healthAlerts = createHealthAlerts({
 });
 const usageTranscripts = new UsageTranscripts(store, config, {
   collectors: Object.fromEntries(usageRuntimes.map(runtime => [runtime.id, runtime.collector])),
-  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir }),
+  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir, getObservedBatch: () => sessionObservations.peek() }),
   getSnapshotKey: () => coreState.costKey,
 });
-const usageCollectors = usageRuntimes.map(({ collector }) => ({
+const usageCollectors = usageRuntimes.map(({ id, collector }) => ({
+  id,
   collector,
   instance: collector.create(store, config, { transcripts: usageTranscripts }),
 }));
 const eventDrivenCollectors = usageCollectors.filter(({ collector }) => collector.eventDriven);
+function reportUsageCollectorError(error, item) {
+  process.stderr.write(`[${item?.collector.logName ?? 'usage'}] collection failed: ${error.message}\n`);
+}
 
 // Wrap the instance entry points, so timer and initial reads have the same
 // attribution, including synchronous continuations after async I/O.
@@ -546,9 +555,9 @@ function explicitSingleSession() {
   return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
 }
 
-async function refreshDashboardState({ fresh = false } = {}) {
-  await coreState.refresh({ fresh });
-  return workbench.getSnapshot(undefined, { cachedObservations: true });
+async function refreshDashboardState({ fresh = false, maxAgeMs } = {}) {
+  await coreState.refresh({ fresh, maxAgeMs });
+  return workbench.getSnapshot(undefined, { cachedObservations: true, reuseBatch: maxAgeMs !== undefined });
 }
 
 const readFleetCost = createUsageCostReader(options => workbenchReads.report('usageCost', options));
@@ -935,11 +944,7 @@ async function runInitialCollectors() {
   try { await systemCollector.warmup(); } catch (err) {
     process.stderr.write(`[startup] System collector warmup failed: ${err.message}\n`);
   }
-  for (const { collector, instance } of usageCollectors) {
-    try { await instance.collect(); } catch (err) {
-      process.stderr.write(`[startup] ${collector.logName} initial run failed: ${err.message}\n`);
-    }
-  }
+  await usageTranscripts.collectAll(usageCollectors, reportUsageCollectorError);
 }
 
 async function startupSequence({ initialCollectors = true } = {}) {
@@ -960,10 +965,7 @@ function loadZylosConfig(zylosDir, fallback = {}) {
 
 const checkReadiness = createReadinessCheck();
 
-async function readInstancePayload() {
-  await Promise.all([refreshDashboardState({ fresh: true }), scheduleTz()]);
-  return buildInstancePayload();
-}
+const readInstancePayload = createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload });
 
 function scheduleFailure(res, error) {
   sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
@@ -1183,12 +1185,10 @@ async function handleApi(req, res, pathname, url, history) {
         sendJson(res, 200, hostSeries(store, { range, pm2Data: pm2Collector.getLatestPM2Data() }));
       } else {
         const tz = (await scheduleTz()).tz;
-        const { series, intervals } = await workbenchReads.report('usageSeries', {
-          range, tz, now: new Date(), since: url.searchParams.get('since'), until: url.searchParams.get('until'),
+        const series = await readCachedUsageSeries({
+          range, tz, since: url.searchParams.get('since'), until: url.searchParams.get('until'),
         });
-        const messages = c4Reader.getMessageSeries({ since: series.since, until: series.until, intervals });
-        sendJson(res, 200, { ...series, messages: messages.points, messagesReason: messages.reason ?? null,
-          messagesSampledAt: messages.sampledAt ?? null, totals: { ...series.totals, messages: messages.total } });
+        sendJson(res, 200, series);
       }
     } catch (error) { workbenchFailure(res, error); }
     return true;
@@ -2033,7 +2033,7 @@ if (isMain && process.argv.includes('--smoke')) {
         // Start periodic collectors
         pm2Collector.start(60_000);
         systemCollector.start(30_000);
-        for (const { instance } of usageCollectors) instance.start(5_000);
+        usageTranscripts.start(usageCollectors, 5_000, reportUsageCollectorError);
 
         // Start snapshot timer
         stateEngine.startSnapshotTimer();
@@ -2076,6 +2076,7 @@ if (isMain && process.argv.includes('--smoke')) {
     pm2Collector.stop();
     systemCollector.stop();
     for (const { instance } of usageCollectors) instance.stop();
+    await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
     if (retentionTimer) clearInterval(retentionTimer);

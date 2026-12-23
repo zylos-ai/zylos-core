@@ -379,12 +379,13 @@ test('native cleanup removes display names, runtime events and import cursors on
   for (const [index, target] of [group, other].entries()) {
     f.store.writeGroupDisplayName(target, 'private name', 'human');
     f.store.insertEvent({ id: `event-${index}`, ingest_id: `ingest-${index}`, timestamp: new Date().toISOString(),
-      session_group: target, event_type: 'tool_use', category: 'tool', summary: 'private activity' });
+      session_group: target, event_type: 'post_tool_use', category: 'tool', summary: 'private activity' });
     f.store.db.prepare('INSERT INTO core_log_cursors(stream,file_dev,file_ino,generation,file_name) VALUES (?,1,?,1,?)')
       .run(`events:${target}`, index + 1, `private-${index}`);
   }
   f.participant.cleanup({ sessionGroup: group });
-  for (const table of ['group_display_names', 'runtime_events']) {
+  assert.equal(f.store.db.prepare('SELECT version FROM usage_series_revision').get().version, 1);
+  for (const table of ['group_display_names', 'runtime_events', 'runtime_event_hourly']) {
     assert.equal(f.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE session_group=?`).get(group).n, 0);
     assert.equal(f.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE session_group=?`).get(other).n, 1);
   }

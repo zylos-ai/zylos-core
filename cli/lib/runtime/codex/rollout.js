@@ -71,10 +71,14 @@ export function codexRateLimits(raw) {
   return Object.keys(windows).length ? windows : null;
 }
 /** Caller owns the surrounding I0/sample/I1 observation on one connection. */
-export function readCodexSampleForIdentity({ sessionGroup, identity, env = process.env, account = false }) {
+export function readCodexSampleForIdentity({ sessionGroup, identity, env = process.env, account = false, fileCache }) {
   if (!identity?.present || !identity.ready || identity.runtime !== 'codex') return null;
   const group = sessionGroup ?? 'origin';
-  const event = readTail(path.join(groupRunDir(group, env), 'events.jsonl'), rows => {
+  const pinned = [group, identity.runId, identity.sessionId];
+  const tail = (file, key, select) => fileCache
+    ? fileCache.read(file, key, () => readTail(file, select))
+    : readTail(file, select);
+  const event = tail(path.join(groupRunDir(group, env), 'events.jsonl'), ['start', ...pinned], rows => {
     for (const row of rows) {
       if (Number.isInteger(row.v) && row.v >= 1 && Number.isSafeInteger(row.ts) && row.ts >= 0 &&
           row.event === 'session_start' && row.runtime === 'codex' && row.session_group === group &&
@@ -84,7 +88,7 @@ export function readCodexSampleForIdentity({ sessionGroup, identity, env = proce
   });
   const transcript = codexTranscriptPath(event);
   if (!transcript) return null;
-  return readTail(transcript, (rows, mtime) => {
+  return tail(transcript, ['rollout', ...pinned, account], (rows, mtime) => {
     let token;
     for (const row of rows) {
       if (!token) {

@@ -23,7 +23,7 @@ export async function readReadiness({ load = loadCoreModule } = {}) {
     const { submit } = await load('am-sock-client.js');
     // An unsupported-version envelope is rejected before admission or writes.
     // Its existing correlated reply proves the supervisor event loop responds.
-    const result = await submit({ version: 0, type: 'restart_all', requestId: randomUUID() }, { replyMaxMs: 1000 });
+    const result = await submit({ version: 0, type: 'restart_all', requestId: randomUUID() }, { replyMaxMs: 3000 });
     supervisor = result.kind === 'rejected' && result.reply?.code === 'invalid_request';
   } catch { /* An unavailable IPC peer cannot establish readiness. */ }
 
