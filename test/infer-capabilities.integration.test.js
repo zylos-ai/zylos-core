@@ -131,7 +131,11 @@ sandbox:
   }
   const dashboard = await listen(t, async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
-    if (req.headers['x-fixture-component']) attachComponent(req, 'consumer', readConsumerGrants(), readConsumerGrants);
+    const component = req.headers['x-fixture-component'];
+    if (component) {
+      const readGrants = component === 'consumer' ? readConsumerGrants : () => [{ action: 'infer.use' }];
+      attachComponent(req, component, readGrants(), readGrants);
+    }
     const options = { auth, root, limiter, runtimeInfer };
     if (await handleInferRoutes(req, res, url, options)) return;
     if (await handleSpeechRoutes(req, res, url, options)) return;
@@ -139,7 +143,7 @@ sandbox:
   });
   const request = (suffix, options, scope = 'infer.use', component = false) => fetch('http://127.0.0.1:' + dashboard + prefix + suffix, {
     ...options,
-    headers: { 'x-fixture-scope': scope, ...(component && { 'x-fixture-component': 'consumer' }) },
+    headers: { 'x-fixture-scope': scope, ...(component && { 'x-fixture-component': component === true ? 'consumer' : component }) },
     signal: options.signal ?? AbortSignal.timeout(5_000),
   });
   return {
@@ -391,11 +395,17 @@ test('runtime discovery and inference validate model selection and invoke the ad
     fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}
 const fs = require('node:fs');
 const input = fs.readFileSync(0, 'utf8');
-fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
-  argv: process.argv.slice(2), input, cwd: process.cwd(), env: process.env
+const capture = ${JSON.stringify(capture)};
+fs.writeFileSync(capture + '.next', JSON.stringify({
+  argv: process.argv.slice(2), input, cwd: process.cwd(), env: process.env, pid: process.pid
 }));
-console.log(JSON.stringify({type:'result', subtype:'success', is_error:false, result:'{"ok":true}',
-  usage:{input_tokens:5, output_tokens:3, cache_read_input_tokens:2}}));
+fs.renameSync(capture + '.next', capture);
+if (input.includes('Wait for cancellation')) {
+  setInterval(() => {}, 1000);
+} else {
+  console.log(JSON.stringify({type:'result', subtype:'success', is_error:false, result:'{"ok":true}',
+    usage:{input_tokens:5, output_tokens:3, cache_read_input_tokens:2}}));
+}
 `, { mode: 0o700 });
     return createRuntimeInfer({
       root, runtimeId: () => selectedRuntime, readConfig: () => ({}), installedVersions: () => ({ claude: '99.0.0' }),
@@ -479,6 +489,39 @@ console.log(JSON.stringify({type:'result', subtype:'success', is_error:false, re
   assert.equal(clean.ZZ_MANIFEST_SECRET, 'synthetic');
   assert.equal(clean.ZZ_DOTENV_SECRET, 'synthetic');
   assert.equal(Object.hasOwn(clean, 'ZZ_PARENT_SECRET'), false);
+
+  const pendingRequest = { ...request, timeout_ms: 1200, messages: [{ role: 'user', content: 'Wait for cancellation' }] };
+  selectedRuntime = 'claude';
+  const timedOut = await f.infer(pendingRequest);
+  await expectError(timedOut, 504, 'provider_timeout');
+  const timedOutLaunch = JSON.parse(fs.readFileSync(capture, 'utf8'));
+  assert.match(timedOutLaunch.input, /Wait for cancellation/);
+  assert.throws(() => process.kill(timedOutLaunch.pid, 0), { code: 'ESRCH' });
+  assert.equal(fs.existsSync(timedOutLaunch.cwd), false);
+
+  selectedRuntime = 'claude';
+  const caller = new AbortController();
+  const released = f.waitForRelease();
+  const disconnect = f.infer({ ...pendingRequest, timeout_ms: 3000 }, { signal: caller.signal });
+  const aborted = assert.rejects(disconnect, { name: 'AbortError' });
+  let disconnectedLaunch = timedOutLaunch;
+  try {
+    const until = Date.now() + 2000;
+    while (disconnectedLaunch.cwd === timedOutLaunch.cwd && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const record = fs.readFileSync(capture, 'utf8');
+      if (record) disconnectedLaunch = JSON.parse(record);
+    }
+    assert.notEqual(disconnectedLaunch.cwd, timedOutLaunch.cwd);
+  } finally {
+    caller.abort();
+    await aborted;
+    await released;
+  }
+  assert.throws(() => process.kill(disconnectedLaunch.pid, 0), { code: 'ESRCH' });
+  assert.equal(fs.existsSync(disconnectedLaunch.cwd), false);
+  selectedRuntime = 'claude';
+  assert.equal((await f.infer(request)).status, 200);
 });
 
 test('runtime discovery survives failed provider metadata and omits unavailable adapters', async t => {
@@ -623,6 +666,7 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   const cancelled = Promise.withResolvers();
   const releaseCancelled = Promise.withResolvers();
   const pending = [];
+  const admittedCallers = [];
   let rejectAcquire = false;
   let failRelease = false;
   t.after(async () => {
@@ -657,7 +701,11 @@ test('runtime admission protects caller quotas and holds slots through cooperati
     'runtime/run-model.js': { runModel: async () => '' },
   };
   const f = await fixture(t, {
-    onAcquire() { if (rejectAcquire) throw new ProviderError('rate_limited'); },
+    quotaNow: () => 1000,
+    onAcquire(caller) {
+      if (rejectAcquire) throw new ProviderError('rate_limited');
+      admittedCallers.push(caller.component);
+    },
     onReleaseLease() { if (failRelease) throw new Error('synthetic release failure'); },
     runtimeOptions: root => createRuntimeInfer({
       root, runtimeId: () => runtime.id, readConfig: () => ({}), installedVersions: () => ({}),
@@ -672,19 +720,21 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   const start = async (system, options = {}) => {
     const ready = Promise.withResolvers();
     started.set(system, ready);
-    const response = f.infer({ ...request, system, ...options });
+    const { component, ...fields } = options;
+    const response = f.infer({ ...request, system, ...fields }, { component });
     pending.push(response);
     void response.catch(error => ready.reject(error));
     await ready.promise;
     return { response };
   };
-  const first = await start('cancel', { timeout_ms: 500 });
+  const first = await start('cancel', { timeout_ms: 500, component: 'first' });
   await cancelled.promise;
-  const second = await start('hold');
+  const second = await start('hold', { component: 'second' });
   const before = f.leaseCounts()[0];
-  await expectRateLimit(await f.infer(request), 1);
+  await expectRateLimit(await f.infer(request, { component: 'third' }), 1);
   assert.equal(f.leaseCounts()[0], before);
-  await inferOk(f);
+  assert.deepEqual(admittedCallers, ['first', 'second']);
+  await inferOk(f, { component: 'third' });
 
   releaseCancelled.resolve();
   await expectError(await first.response, 504, 'provider_timeout');
