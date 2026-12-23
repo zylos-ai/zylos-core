@@ -58,7 +58,7 @@ Please provide API_KEY (Your API key):
 
 For sensitive values, remind user it will be stored securely.
 
-If the install result has `setupRequired: true`, collect the listed values for the setup command in Step 5. Pass them as a JSON object through standard input and keep sensitive values out of command arguments and logs.
+If the install result has `setupRequired: true`, collect the listed values for the setup command in Step 5. Use the standard input examples in Step 5 and keep sensitive values out of command arguments and logs.
 
 ### Step 4: Set Up PATH for Bin Commands
 
@@ -73,10 +73,14 @@ export PATH="$HOME/zylos/bin:$PATH" && <command>
 When `setupRequired` is true, run the command from `next` once, with `--json` to get separate `configureResult` and `postInstallResult` fields:
 
 ```bash
-zylos component setup <name> --json
+# With configuration values (placeholder example)
+printf '%s' '{"API_KEY":"<value>"}' | zylos component setup <name> --json
+
+# Without configuration values
+zylos component setup <name> --json < /dev/null
 ```
 
-Pass any values collected in Step 3 as a JSON object on standard input. With no values, use empty input. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
+Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
 
 ### Step 6: Start Service and Guide User
 
@@ -94,7 +98,7 @@ After the approved install succeeds, the JSON `skill` field tells you what to do
 
 1. **Bin PATH**: If `skill.bin` exists, prefix all subsequent commands with `export PATH="$HOME/zylos/bin:$PATH" && `.
 2. **Config**: If `awaitingConfiguration` is true, collect the values listed in `skill.config.required`.
-3. **Setup**: If `setupRequired` is true, run the command from `next` once with `--json` and pass collected values as stdin JSON. Report any failure from either hook. For staged installs where Core already ran setup, use the hook results included in `skill`.
+3. **Setup**: If `setupRequired` is true, run the command from `next` once with `--json`. Use the [Step 5 examples](#step-5-complete-component-setup) for JSON on standard input or empty input from `/dev/null`. Report any failure from either hook. For staged installs where Core already ran setup, use the hook results included in `skill`.
 4. **Service**: If `skill.service` exists, start it and verify.
 5. **Next Steps**: If `skill.nextSteps` exists, execute it — see [Next Steps Handling](#next-steps-handling) below.
 6. **SKILL.md**: If the component's SKILL.md has additional setup documentation beyond the frontmatter, read and follow it for any remaining configuration steps.
