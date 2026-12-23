@@ -1091,7 +1091,8 @@ async function handleApi(req, res, pathname, url, history) {
     return true;
   }
   if (pathname === '/api/groups') {
-    try { sendJson(res, 200, await groupsApi.list(url.searchParams)); }
+    const locale = req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+    try { sendJson(res, 200, await groupsApi.list(url.searchParams, { locale })); }
     catch (error) { workbenchFailure(res, error); }
     return true;
   }
@@ -1197,7 +1198,8 @@ async function handleApi(req, res, pathname, url, history) {
 
   const groupDetail = pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupDetail) {
-    try { sendJson(res, 200, await groupsApi.detail(workbenchGroupDetailKey(groupDetail[1]), url.searchParams)); }
+    const locale = req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+    try { sendJson(res, 200, await groupsApi.detail(workbenchGroupDetailKey(groupDetail[1]), url.searchParams, { locale })); }
     catch (error) { workbenchFailure(res, error); }
     return true;
   }
