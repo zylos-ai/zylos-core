@@ -117,6 +117,7 @@ import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
 import { handleInferRoutes } from './lib/infer-routes.js';
+import { createInferLimiter } from './lib/infer-limiter.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
 import { createSttStream } from './lib/speech-stt-stream.js';
@@ -184,6 +185,7 @@ let publishCoreStateChange = () => {};
 const sessionObservations = createSessionObservations({ zylosDir: config.zylosDir });
 const coreState = new CoreState({ zylosDir: config.zylosDir, sessionObservations, onSample: () => publishCoreStateChange() });
 const auth = new AuthGate(config, store);
+const inferLimiter = createInferLimiter();
 const memoryBrowser = new MemoryBrowser({ zylosDir: config.zylosDir });
 const observerInstaller = new ObserverInstaller({ dataDir: config.dataDir });
 const observerTargets = createObserverTargets();
@@ -1628,7 +1630,7 @@ export function createServer() {
       publishCoreStateChange();
     } })) return;
     if (speechTickets.handle(req, res, url)) return;
-    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir })) return;
+    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir, limiter: inferLimiter })) return;
     if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;

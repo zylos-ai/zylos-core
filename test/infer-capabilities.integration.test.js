@@ -1,7 +1,8 @@
 // Run under a dedicated test user with isolated HOME, ZYLOS_DIR, PM2_HOME,
 // short TMPDIR and TZ=Asia/Singapore. Uses ephemeral loopback servers and a
 // fixture-owned provider registry. PM2, tmux and databases are not started.
-// Run for changes to infer-routes.js, capability-provider.js or inference metadata in provider-info.js.
+// Run for changes to infer-routes.js, infer-limiter.js, capability-provider.js, component quota
+// projection, or inference metadata in provider-info.js.
 // Skip for changes unrelated to these inference routing and provider boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,6 +10,12 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { hostComponentGrants } from '../cli/lib/sandbox/host-component.js';
+import { readComponentProfile } from '../cli/lib/sandbox/profile.js';
+import { AuthGate } from '../skills/dashboard/src/lib/auth.js';
+import { attachComponent } from '../skills/dashboard/src/lib/component-context.js';
+import { createInferLimiter } from '../skills/dashboard/src/lib/infer-limiter.js';
+import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { handleInferRoutes } from '../skills/dashboard/src/lib/infer-routes.js';
 import { handleSpeechRoutes } from '../skills/dashboard/src/lib/speech-routes.js';
 
@@ -31,7 +38,7 @@ async function listen(t, handler) {
   return server.address().port;
 }
 
-async function fixture(t) {
+async function fixture(t, { quotaNow } = {}) {
   for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     const value = process.env[key];
     const liveHome = os.userInfo().homedir;
@@ -83,31 +90,61 @@ async function fixture(t) {
   let acquired = 0;
   let released = 0;
   let onRelease;
+  const quota = quotaNow && createInferLimiter({ now: quotaNow });
   const limiter = {
-    acquire() {
+    acquire(caller) {
+      const lease = quota?.acquire(caller);
       acquired++;
-      return { release() { released++; onRelease?.(); } };
+      return { release() { lease?.release(); released++; onRelease?.(); } };
     },
   };
-  const auth = { resolveAuthContext: req => ({ scope: req.headers['x-fixture-scope'] }) };
+  const gate = new AuthGate({});
+  const auth = { resolveAuthContext: req => gate.resolveAuthContext(req) ??
+    { scope: req.headers['x-fixture-scope'], principalId: 'fixture-api-key' } };
+  const skillDir = path.join(root, '.claude/skills/consumer');
+  const profileDir = path.join(root, 'sandbox/profiles/components');
+  function declareQuota(requested) {
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---
+name: consumer
+sandbox:
+  dashboard_api:
+    - action: infer.use
+      quota: ${JSON.stringify(requested)}
+---
+`);
+  }
+  function approveQuota(quota) {
+    fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const profile = { ...defaultProfile('consumer'), dashboardApi: [{ action: 'infer.use', ...(quota && { quota }) }] };
+    fs.writeFileSync(path.join(profileDir, 'consumer.json'), JSON.stringify(profile), { mode: 0o600 });
+  }
+  function readConsumerGrants() {
+    let profile;
+    try { profile = readComponentProfile(root, 'consumer'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return hostComponentGrants({ name: 'consumer', skillDir, profile }, { root }).dashboardApi;
+  }
   const dashboard = await listen(t, async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (req.headers['x-fixture-component']) attachComponent(req, 'consumer', readConsumerGrants(), readConsumerGrants);
     const options = { auth, root, limiter };
     if (await handleInferRoutes(req, res, url, options)) return;
     if (await handleSpeechRoutes(req, res, url, options)) return;
     res.writeHead(404).end();
   });
-  const request = (suffix, options, scope = 'infer.use') => fetch('http://127.0.0.1:' + dashboard + prefix + suffix, {
+  const request = (suffix, options, scope = 'infer.use', component = false) => fetch('http://127.0.0.1:' + dashboard + prefix + suffix, {
     ...options,
-    headers: { 'x-fixture-scope': scope },
+    headers: { 'x-fixture-scope': scope, ...(component && { 'x-fixture-component': 'consumer' }) },
     signal: options.signal ?? AbortSignal.timeout(5_000),
   });
   return {
-    register, calls: () => calls, infoReads: () => infoReads, forwarded: () => forwarded,
+    register, declareQuota, approveQuota, calls: () => calls, infoReads: () => infoReads, forwarded: () => forwarded,
     leaseCounts: () => [acquired, released],
     waitForRelease: () => new Promise(resolve => { onRelease = resolve; }),
     discover: (scope = 'infer.use') => request('', {}, scope),
-    infer: (body, { scope, signal } = {}) => request('/infer', { method: 'POST', body: JSON.stringify(body), signal }, scope),
+    infer: (body, { scope, signal, component } = {}) =>
+      request('/infer', { method: 'POST', body: JSON.stringify(body), signal }, scope, component),
   };
 }
 
@@ -238,4 +275,114 @@ test('timeouts and client disconnects close upstream inference and release the l
   await assert.rejects(client, { name: 'AbortError' });
   await Promise.all([closed, release]);
   assert.deepEqual(f.leaseCounts(), [2, 2]);
+});
+
+async function inferOk(f, options) {
+  const response = await f.infer({ profile: 'text' }, options);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+}
+
+async function expectRateLimit(response, retryAfter) {
+  assert.equal(response.headers.get('retry-after'), String(retryAfter));
+  await expectError(response, 429, 'rate_limited');
+}
+
+test('inference returns the default RPM retry time and allows a request after expiration', { timeout: 10_000 }, async t => {
+  let time = 1000;
+  const f = await fixture(t, { quotaNow: () => time });
+  await f.register('primary');
+  await inferOk(f);
+  time += 1250;
+  for (let n = 1; n < 30; n++) await inferOk(f);
+  await expectRateLimit(await f.infer({ profile: 'text' }), 59);
+  assert.equal(f.calls(), 30);
+  time += 58_750;
+  await inferOk(f);
+  assert.equal(f.calls(), 31);
+});
+
+test('inference uses the default RPM for a host component with only a declaration', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, { quotaNow: () => 1000 });
+  f.declareQuota({ rpm: 60, concurrency: 2 });
+  await f.register('primary');
+  const caller = { component: true };
+  for (let n = 0; n < 30; n++) await inferOk(f, caller);
+  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  assert.equal(f.calls(), 30);
+});
+
+test('inference applies saved approval to the next request of the same caller', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, { quotaNow: () => 1000 });
+  f.declareQuota({ rpm: 60, concurrency: 2 });
+  await f.register('primary');
+  const caller = { component: true };
+  for (let n = 0; n < 30; n++) await inferOk(f, caller);
+  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  f.approveQuota({ rpm: 60, concurrency: 2 });
+  for (let n = 30; n < 60; n++) await inferOk(f, caller);
+  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  assert.equal(f.calls(), 60);
+  await inferOk(f); // An API key principal still has its own empty window.
+});
+
+for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
+  test('inference reopens a concurrent slot after ' + outcome, { timeout: 10_000 }, async t => {
+    const f = await fixture(t, { quotaNow: () => 1000 });
+    let opened;
+    await f.register('primary', res => opened(res));
+    function start(options, body = {}) {
+      const ready = new Promise(resolve => { opened = resolve; });
+      const response = f.infer({ profile: 'text', ...body }, options);
+      return { ready, response };
+    }
+    const controller = new AbortController();
+    const held = start();
+    const heldProvider = await held.ready;
+    const release = f.waitForRelease();
+    const ending = start({ signal: outcome === 'disconnect' ? controller.signal : undefined },
+      outcome === 'timeout' ? { timeout_ms: 1500 } : {});
+    const endingProvider = await ending.ready;
+    const finish = res => res.end(JSON.stringify({ ok: true, text: 'ok', backend: 'primary' }));
+    await expectRateLimit(await f.infer({ profile: 'text' }), 1);
+    assert.equal(f.calls(), 2);
+    if (outcome === 'success') {
+      finish(endingProvider);
+      assert.equal((await ending.response).status, 200);
+    } else if (outcome === 'provider error') {
+      endingProvider.writeHead(502).end(JSON.stringify({ error: { code: 'provider_error' } }));
+      await expectError(await ending.response, 502, 'provider_error');
+    } else if (outcome === 'timeout') {
+      await expectError(await ending.response, 504, 'provider_timeout');
+    } else {
+      controller.abort();
+      await assert.rejects(ending.response, { name: 'AbortError' });
+    }
+    await release;
+    const admitted = start();
+    finish(await admitted.ready);
+    assert.equal((await admitted.response).status, 200);
+    assert.equal(f.calls(), 3);
+    finish(heldProvider);
+    assert.equal((await held.response).status, 200);
+  });
+}
+
+test('inference reports the retry time after restoring a lower quota', { timeout: 10_000 }, async t => {
+  let time = 1000;
+  const f = await fixture(t, { quotaNow: () => time });
+  f.approveQuota({ rpm: 60, concurrency: 2 });
+  await f.register('primary');
+  const caller = { component: true };
+  for (let n = 0; n < 60; n++) {
+    await inferOk(f, caller);
+    time += 500;
+  }
+  f.approveQuota();
+  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 45);
+  time += 44_000;
+  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 1);
+  time += 1000;
+  await inferOk(f, caller);
+  assert.equal(f.calls(), 61);
 });

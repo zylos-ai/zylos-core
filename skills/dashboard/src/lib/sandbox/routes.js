@@ -4,7 +4,7 @@ import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, inferQuotaStatus, profileChanges, requestedGrants, validIdentifier, validateProfile,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readNetworkErrors, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -396,10 +396,15 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       const saved = savedProfile(res, name);
       if (!saved) return true;
       const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
+      const requested = requestedGrants(sandbox, name);
+      const inferQuota = inferQuotaStatus(saved.profile?.dashboardApi ?? [], requested.dashboardApi);
+      // The assignment form saves selected preview grants directly. Keep quota requests in inferQuota.
+      requested.dashboardApi = requested.dashboardApi.map(({ requestedQuota, ...grant }) => grant);
       sendJson(res, 200, {
         name,
         profile: saved.profile,
-        preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
+        preview: { profile: defaultProfile(name), requested },
+        inferQuota,
         isolation: isolation(name, saved.profile),
         hostDefaults: await hostDefaults(name, saved.profile),
         paths: { root: zylosDir, home }, lastUsedAt: lastUsed(zylosDir, name),
