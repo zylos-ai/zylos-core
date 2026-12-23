@@ -1,3 +1,4 @@
+import { assertComponentCoreVersion } from '../component-core-version.js';
 import { assertHostProvider, PROVIDER_HOST_MESSAGE } from '../providers.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -233,9 +234,10 @@ export function createComponentUpgrades(root, {
 
   function publicState(job) {
     const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy,
-      sessionShardsSync, hookApprovals } = job;
+      sessionShardsSync, hookApprovals, compatibilityFailure } = job;
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt,
+      ...compatibilityFailure,
       ...(failure === 'PROVIDER_HOST_REQUIRED' && { message: PROVIDER_HOST_MESSAGE }), ...(caddy && { caddy }),
       ...(sessionShardsSync && { sessionShardsSync }),
       ...(hookApprovals && { hookApprovals }),
@@ -353,6 +355,12 @@ export function createComponentUpgrades(root, {
       if (result.failure) throw rpcError(502, result.failure);
       Object.assign(job, result);
       if (!job.staged) return finish(job, 'up_to_date');
+      try {
+        assertComponentCoreVersion(job.staged.directory);
+      } catch (error) {
+        job.compatibilityFailure = { message: error.message, ...error.details };
+        throw error;
+      }
       const { directory, profile, registration } = installedUpgrade(root, job.name, job.automatic);
       job.priorProfile = profile;
       job.priorProfileHash = hashUpgradeProfile(profile);
