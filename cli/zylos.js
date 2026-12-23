@@ -65,6 +65,12 @@ const commands = {
   help: showHelp,
 };
 
+// These handlers only print usage when called with the normalized help argument.
+const SELF_HELP = new Set([
+  'init', 'upstream', 'dashboard', 'recovery', 'migrate-instructions',
+  'component', 'runtime', 'sandbox', 'settings-request', 'provider',
+]);
+
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0] || 'help';
@@ -84,17 +90,23 @@ async function main() {
   }
 
   if (commands[command]) {
-    const parsed = parseUpstreamArgs(args.slice(1));
-    const help = parsed.args.some(arg => ['--help', '-h'].includes(arg));
-    if (command === 'init' && !help) {
+    const commandArgs = args.slice(1);
+    if (commandArgs.some(arg => arg === '--help' || arg === '-h')) {
+      if (SELF_HELP.has(command)) await commands[command](['--help']);
+      else showHelp();
+      return;
+    }
+
+    const parsed = parseUpstreamArgs(commandArgs);
+    if (command === 'init') {
       await initCommand(parsed.args, { withUpstream: async run => {
         const prepared = await prepareUpstreams({ source: parsed.source });
         return withUpstreamSnapshot(prepared, run);
       } });
-    } else if (command === 'search' && !help) {
+    } else if (command === 'search') {
       const prepared = await prepareUpstreams({ source: parsed.source });
       await withUpstreamSnapshot(prepared, () => commands[command](parsed.args));
-    } else if ((command === 'add' || command === 'upgrade') && !help) {
+    } else if (command === 'add' || command === 'upgrade') {
       let prepared;
       await commands[command](parsed.args, async fn => {
         prepared ??= prepareUpstreams({ source: parsed.source });
@@ -105,7 +117,7 @@ async function main() {
     } else if (command === 'upstream') {
       await upstreamCommand(parsed.args, parsed.source);
     } else {
-      if (parsed.source && !help) throw new Error('Upstream source flags require an upstream-consuming command');
+      if (parsed.source) throw new Error('Upstream source flags require an upstream-consuming command');
       await commands[command](parsed.args);
     }
   } else {
