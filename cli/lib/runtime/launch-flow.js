@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getRuntime } from './index.js';
 import { connection as openConnection, dependencies } from './session-ops.js';
-import { adapterError, runtimeExecutable, runtimeHelpAsync, validateLaunchConfig, launchEnvironment, shellQuote, writeSessionLaunchScript } from './session-command.js';
+import { adapterError, runtimeExecutable, runtimeHelpAsync, effectiveLaunchConfig, launchEnvironment, shellQuote, writeSessionLaunchScript } from './session-command.js';
 import { applyUpgradePrompt, discoverUpgradeContext } from './upgrade-context.js';
 import { ZYLOS_DIR } from '../config.js';
 import { isTmuxDirectoryError } from './tmux-client-args.js';
@@ -156,7 +156,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     const env = options.env || process.env;
     const command = (options.runtimeExecutable || runtimeExecutable)(impl.id,env);
     const help = (impl.launch.helpProbe === 'always' || launchConfig?.mode === 'override') ? await (options.runtimeHelp || runtimeHelpAsync)(command,env,{ timeoutMs: remaining() }) : '';
-    validateLaunchConfig(impl,launchConfig,help);
+    const effectiveConfig = effectiveLaunchConfig(impl, launchConfig, help);
     if (!runId || !['single','multi'].includes(sessionMode) ||
         (sessionMode === 'single' ? sessionGroup !== null && sessionGroup !== 'origin' : !sessionGroup)) throw adapterError('LAUNCH_FAILED','Invalid launch arguments','error');
     const root = await fs.realpath(options.root || ZYLOS_DIR);
@@ -173,7 +173,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     }
 
     const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env });
-    let args = impl.launch.buildArgs(launchConfig, {root, help, env: cleanEnv, command});
+    let args = impl.launch.buildArgs(effectiveConfig, {root, help, env: cleanEnv, command});
     const upgrade = discoverUpgradeContext(root);
     if (upgrade.blocked || (upgrade.active && !upgrade.controllerAlive && upgrade.prompt)) {
       // End variadic options before appending the positional prompt.

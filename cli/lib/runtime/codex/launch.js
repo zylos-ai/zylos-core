@@ -28,7 +28,8 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
     args.push('--dangerously-bypass-approvals-and-sandbox');
   }
   if (config.mode === 'override') {
-    args.push('--model', config.model, '-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
+    args.push('--model', config.model);
+    if (config.effort !== null) args.push('-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
   }
   args.push(buildKickPrompt());
   return args;

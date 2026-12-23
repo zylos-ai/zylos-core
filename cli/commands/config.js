@@ -1,3 +1,4 @@
+import { modelEntry } from '../lib/model-catalog.js';
 import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, readModelWindows, setModelThreshold } from '../lib/model-rotation-thresholds.js';
 /**
@@ -193,12 +194,19 @@ async function setConfig(key, value) {
 async function writeDreamSetting(key, value) {
   const config = readZylosConfigOrThrow();
   const runtime = await configuredRuntime(config);
+  const kind = DREAM_KIND[key];
+  const entry = kind === 'model' && typeof value === 'string' ? modelEntry(runtime.id, value.trim()) : null;
+  let installedVersion;
+  if (entry?.minRuntimeVersion) {
+    try { ({ version: installedVersion } = await runtime.install.probeVersion({ profile: 'dashboard' })); }
+    catch { /* An unavailable version does not restrict model selection. */ }
+  }
   let update;
-  try { update = dreamSettingUpdate(runtime, DREAM_KIND[key], value); }
+  try { update = dreamSettingUpdate(runtime, kind, value, { config, installedVersion }); }
   catch (failure) { throw Object.assign(new Error(failure.message), { code: 'CONFIG_VALUE_INVALID' }); }
   updateZylosConfigLocked(update);
   const settings = dreamSettings(readZylosConfigOrThrow(), runtime);
-  const kind = DREAM_KIND[key], previous = dreamSettings(config, runtime);
+  const previous = dreamSettings(config, runtime);
   const label = value === null ? `${settings[kind]} ${dim('(default)')}` : cyan(settings[kind]);
   console.log(`${bold(key)} = ${label} ${dim(`(${runtimeDisplayName(runtime.id)}; was: ${previous[kind]})`)}`);
 }

@@ -46,7 +46,8 @@ export async function handleRuntimeOptions(url, res, { activeRuntime, zylosConfi
     sendJson(res, 200, { session_model });
     return;
   }
-  const meta = await getRuntimeOptions({ ...zylosConfig, runtime, thresholdModel: url.searchParams.get('model') });
+  const meta = await getRuntimeOptions({ ...zylosConfig, runtime, thresholdModel: url.searchParams.get('model') },
+    installedVersions[runtime]);
   sendJson(res, 200, { ...meta, zylos_version: zylosVersion, runtime_cli: runtime,
     cc_version: installedVersions[runtime] ?? null });
 }

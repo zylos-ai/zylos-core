@@ -40,10 +40,10 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       throw error;
     }
   }
-  function validateModel(rt, model, effort) {
+  function validateModel(rt, model, effort, currentModel) {
     if ([model, effort].some(value => typeof value !== 'string' || !value.trim())) throw dataError('MODEL_PAIR_REQUIRED', 'Provide both nonempty model and effort');
     if (typeof dependencies.validateModel !== 'function') throw dataError('MODEL_CONFIG_INVALID', 'Runtime adapter validation is unavailable');
-    const validation = dependencies.validateModel(rt, { model, effort });
+    const validation = dependencies.validateModel(rt, { model, effort }, { currentModel });
     if (validation === false || validation?.valid === false) throw dataError('MODEL_CONFIG_INVALID', validation?.message ?? 'Invalid model/effort pair');
   }
   const writeModel = (c, group, rt, model, effort) =>
@@ -53,19 +53,20 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
   function prepareStart(c, group, { runtime: requestedRuntime, model, effort }) {
     if (requestedRuntime === undefined && model === undefined && effort === undefined) return null;
     const selectedRuntime = requestedRuntime === undefined ? effectiveRuntime(c, group) : runtime(requestedRuntime);
+    const currentModel = modelValue(c, group, selectedRuntime).model;
     if (model !== undefined || effort !== undefined) {
-      try { validateModel(selectedRuntime, model, effort); }
+      try { validateModel(selectedRuntime, model, effort, currentModel); }
       catch (error) {
         if (error.code === 'MODEL_CONFIG_INVALID') throw dataError(error.code, error.message, { cause: error });
         throw error;
       }
     }
-    return { requestedRuntime, selectedRuntime, model, effort };
+    return { requestedRuntime, selectedRuntime, model, effort, currentModel };
   }
 
   function applyStart(c, group, config) {
     if (!config) return;
-    const { requestedRuntime, selectedRuntime, model, effort } = config;
+    const { requestedRuntime, selectedRuntime, model, effort, currentModel } = config;
     if (get(c, "SELECT 1 FROM slot_occupancy WHERE session_group=? AND state='running'", group)) {
       throw dataError('start_config_conflict', 'The group is already starting');
     }
@@ -74,6 +75,9 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       throw dataError('start_config_conflict', 'The effective runtime changed during admission');
     }
     const current = modelValue(c, group, selectedRuntime);
+    if (model !== undefined && model === currentModel && current.model !== currentModel) {
+      throw dataError('start_config_conflict', 'The saved model changed during admission');
+    }
     const changesLaunch = currentRuntime !== selectedRuntime ||
       (model !== undefined && (current.model !== model || current.effort !== effort));
     if (changesLaunch && get(c, 'SELECT 1 FROM run_endings WHERE session_group=? AND continuation_pending=1', group)) {
@@ -88,10 +92,14 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     getSessionModelConfig: ({ sessionGroup, runtime: rt }) => read(c => { knownGroup(c, sessionGroup); runtime(rt); return modelValue(c, sessionGroup, rt); }),
     setSessionModelConfig: ({ sessionGroup, runtime: rt, model, effort, beforeRestartingChange }) => {
       runtime(rt);
-      validateModel(rt, model, effort);
+      const currentModel = read(c => modelValue(c, sessionGroup, rt).model);
+      validateModel(rt, model, effort, currentModel);
       return configWrite(c => {
         knownGroup(c, sessionGroup);
         const old = modelValue(c, sessionGroup, rt);
+        if (model === currentModel && old.model !== currentModel) {
+          throw dataError('MODEL_CONFIG_INVALID', 'The saved model changed during validation');
+        }
         const currentRt = runtimeValue(c, sessionGroup);
         const pinRuntime = currentRt.mode !== 'override';
         const modelChanged = old.mode !== 'override' || old.model !== model || old.effort !== effort;
