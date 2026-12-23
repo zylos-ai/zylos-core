@@ -206,6 +206,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     let caddy;
     try {
       if (unassigning) {
+        await withAdmission(name);
         try {
           const result = await updateSandboxProfile(name, profile);
           profile = result.profile;
@@ -230,7 +231,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       }
     }
     catch (error) {
-      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'sandbox_switch_required'].includes(error.code)) throw error;
+      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }
@@ -533,7 +534,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       // restart
       try { await withAdmission(name); }
       catch (error) {
-        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) throw error;
+        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress'].includes(error.code)) throw error;
         fail(res, 409, error.code);
         return true;
       }
@@ -547,7 +548,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         await restartService(service);
       }
       catch (error) {
-        if (['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) { fail(res, 409, error.code); return true; }
+        if (['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress'].includes(error.code)) { fail(res, 409, error.code); return true; }
         log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
       const saved = savedProfile(res, name);
       if (!saved) return true;
