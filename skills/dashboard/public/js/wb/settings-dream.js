@@ -67,9 +67,14 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     const effortField = field(t('wb.settings.dream.effort'), wrap(effort));
     const effective = saved.model ?? saved.default_model;
     const selectedModel = () => model.value === '__custom__' ? custom.value.trim() : model.value || saved.default_model;
-    const effortsOf = id => id === effective ? saved.efforts : modelEfforts(meta, id) ?? [];
+    // Another model's efforts are unknown (null) until the runtime's catalog has loaded, unlike a model without efforts.
+    const effortsOf = id => id === effective ? saved.efforts
+      : modelEfforts(meta, id) ?? (meta.catalogPending || meta.catalog_error ? null : []);
+    // The effort the user picked in this draft (null for Default); undefined until they pick one.
+    let chosen, unknown = false;
     function fillEffort(id, current) {
-      const own = id === effective, list = effortsOf(id);
+      const own = id === effective, known = effortsOf(id), list = known ?? [];
+      unknown = !known;
       effort.replaceChildren();
       option(effort, '', own ? defaultText('effort') : t('wb.settings.dream.defaultPlain'));
       const efforts = effortOptionState({ runtime, efforts_by_model: { '*': list }, catalog_strict: true }, '*', current,
@@ -90,20 +95,26 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     const reset = element(document, 'button', t('wb.settings.dream.reset'), 'wb-btn'); reset.type = 'button'; reset.id = 'settings-dream-reset';
     const actions = element(document, 'div', undefined, 'wb-action-row'); actions.append(save, reset, result);
     body.append(fields, catalog, actions);
+    // While the selected model's efforts are unknown, only an explicit Default is sent; Core keeps the saved effort
+    // on a model save where the new model accepts it.
     const draft = () => ({
       model: model.value === '__custom__' ? custom.value.trim() || null : model.value || null,
-      effort: effort.options[effort.selectedIndex]?.disabled ? saved.effort : effort.value || null,
+      effort: unknown ? (chosen === null ? null : saved.effort)
+        : effort.options[effort.selectedIndex]?.disabled ? saved.effort : effort.value || null,
     });
     const changes = () => { const next = draft(); return KINDS.filter(kind => next[kind] !== saved[kind]).map(kind => ({ kind, value: next[kind] })); };
-    // A model change keeps the drafted effort only where the new model accepts it; otherwise its default applies.
+    // A model change keeps the picked (or saved) effort only where the new model accepts it, falling back to the saved
+    // effort and then the default; a picked Default stays Default.
     const followModel = () => {
-      const id = selectedModel(), list = effortsOf(id), drafted = draft().effort;
-      fillEffort(id, id === effective && drafted === saved.effort ? saved.effort : effortAfterModelChange(list, drafted ?? '', saved.effort ?? '') || null);
+      const id = selectedModel(), list = effortsOf(id), wanted = chosen === undefined ? saved.effort : chosen;
+      fillEffort(id, !list || wanted == null || (id === effective && wanted === saved.effort) ? wanted
+        : effortAfterModelChange(list, wanted, saved.effort ?? '') || null);
     };
-    view = { model, custom, effort, save, reset, changes, draft, followModel };
+    view = { model, custom, effort, save, reset, changes, draft, followModel,
+      chosen: () => chosen, choose: value => { chosen = value; } };
     model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); followModel(); refresh(); });
     custom.addEventListener('input', () => { followModel(); refresh(); });
-    effort.addEventListener('change', refresh);
+    effort.addEventListener('change', () => { chosen = effort.value || null; refresh(); });
     save.addEventListener('click', () => submit(changes()));
     reset.addEventListener('click', () => submit(KINDS.filter(kind => saved[kind] != null).map(kind => ({ kind, value: null }))));
     retry.addEventListener('click', () => {
@@ -116,18 +127,19 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     if (meta.catalogPending) void loadCatalog(runtime);
   }
 
-  // Puts an edited value back after a redraw, as far as the new lists offer it.
-  function restore(next) {
+  // Puts an edited model and a picked effort back after a redraw, as far as the new lists offer them. An effort the
+  // card changed only because a model lacked it (or its list was still loading) is not replayed.
+  function restore(next, chosen) {
     const offered = (select, value) => Array.from(select.children).some(node => node.value === value && !node.disabled);
-    const { model, custom, effort } = view;
+    const { model, custom } = view;
+    view.choose(chosen);
     if (next.model !== saved.model) {
       if (next.model == null) model.value = '';
       else if (offered(model, next.model)) model.value = next.model;
       else if (offered(model, '__custom__')) { model.value = '__custom__'; custom.value = next.model; }
       custom.hidden = model.value !== '__custom__';
-      view.followModel();
     }
-    if (next.effort !== saved.effort && (next.effort == null || offered(effort, next.effort))) effort.value = next.effort ?? '';
+    view.followModel();
     refresh();
   }
 
@@ -169,9 +181,9 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
   }
 
   function redrawKeepingEdit() {
-    const next = view.draft();
+    const next = view.draft(), chosen = view.chosen();
     draw();
-    if (view) restore(next);
+    if (view) restore(next, chosen);
   }
 
   draw();

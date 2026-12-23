@@ -178,6 +178,38 @@ test('a drafted effort the new model lacks falls back to its default', () => {
   assert.equal(view.save().disabled, false);
 });
 
+test('a picked Default effort stays Default when the model changes, and is saved', async () => {
+  const sent = [];
+  const execute = async (action, body) => { sent.push([action, body]); return { dream: agyDream('gemini-4-carbon') }; };
+  const view = card('agy', agyDream('gemini-helium', 'high'), loaded, { execute, confirm: async () => true });
+  choose(view.effort(), '');
+  choose(view.model(), 'gemini-4-carbon');
+  assert.equal(view.effort().value, '', 'Carbon accepts the saved high, but Default was picked');
+  view.save().dispatch('click');
+  await tick();
+  assert.deepEqual(sent, [['set-dream-model', { runtime: 'agy', model: 'gemini-4-carbon' }],
+    ['set-dream-effort', { runtime: 'agy', effort: null }]]);
+});
+
+test('choosing the default model while the catalog loads keeps a saved effort it accepts', async () => {
+  const saved = { ...agyDream('gemini-4-carbon', 'high'), efforts: ['low', 'medium', 'high'] };
+  const sent = [];
+  const execute = async (action, body) => { sent.push([action, body]); return { dream: agyDream(null, 'high') }; };
+  const loading = card('agy', saved, { ...pending, current_model: 'gemini-4-carbon' }, { execute, confirm: async () => true });
+  choose(loading.model(), '');
+  assert.equal(loading.effortShown(), false, 'Helium\'s efforts are not known yet');
+  loading.save().dispatch('click');
+  await tick();
+  assert.deepEqual(sent, [['set-dream-model', { runtime: 'agy', model: null }]], 'the saved effort is left to Core');
+
+  const { root, catalog } = renderAgy(saved);
+  choose(byId(root, 'settings-dream-model'), '');
+  catalog.resolve(loaded);
+  await tick();
+  assert.equal(byId(root, 'settings-dream-model').value, '');
+  assert.equal(byId(root, 'settings-dream-effort').value, 'high', 'the load does not replay the hidden effort as a clear');
+});
+
 test('saving a model without efforts also clears the saved effort', async () => {
   const sent = [];
   const execute = async (action, body) => { sent.push([action, body]); return { dream: agyDream('gemini-pro-orchestrator') }; };
