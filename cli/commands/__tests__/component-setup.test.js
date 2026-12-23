@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const cli = fileURLToPath(new URL('../../zylos.js', import.meta.url));
-function fixture(t, { configure = true, failConfigure = false } = {}) {
+function fixture(t, { configure = true, failConfigure = false, missingPostInstall = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-setup-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const skill = path.join(root, '.claude/skills/example');
@@ -25,7 +25,7 @@ function fixture(t, { configure = true, failConfigure = false } = {}) {
     fs.writeFileSync(process.env.ZYLOS_DATA_DIR + '/configure', fs.readFileSync(0, 'utf8'));
     process.exit(${failConfigure ? 7 : 0});
   `);
-  fs.writeFileSync(path.join(skill, 'post.mjs'), `
+  if (!missingPostInstall) fs.writeFileSync(path.join(skill, 'post.mjs'), `
     import fs from 'node:fs';
     fs.writeFileSync(process.env.ZYLOS_DATA_DIR + '/post', process.env.ZYLOS_DIR);
   `);
@@ -56,6 +56,22 @@ test('configure failure still runs post-install and sets a failing exit code', t
   assert.equal(result.output.configureResult.status, 7);
   assert.equal(result.output.postInstallResult.success, true);
   assert.equal(fs.existsSync(path.join(data, 'post')), true);
+});
+
+test('a missing declared post-install hook reports failure and sets a failing exit code', t => {
+  const { run } = fixture(t, { missingPostInstall: true });
+  const result = run('{}');
+  assert.equal(result.status, 1);
+  assert.equal(result.output.configureResult.success, true);
+  assert.equal(result.output.postInstallResult.success, false);
+});
+
+test('setup rejects an undeclared configuration key before running hooks', t => {
+  const { data, run } = fixture(t);
+  const result = run('{"EXAMPLE_VALUE":"allowed","UNDECLARED_VALUE":"unexpected"}');
+  assert.equal(result.status, 1);
+  assert.equal(result.output.error, 'setup_failed');
+  assert.deepEqual(fs.readdirSync(data), []);
 });
 
 test('setup keeps the legacy .env fallback and reports only the variable names', t => {

@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { BIN_DIR, SKILLS_DIR } from './config.js';
+import { BIN_DIR } from './config.js';
 
 const reserved = new Set(['pm2', 'tmux', 'git', 'npm', 'node', 'ps', 'zylos', 'bwrap']);
 
@@ -35,12 +35,20 @@ export function makeBinExecutable(target, { normalizeMode = false } = {}) {
   if (normalizeMode || !(fs.statSync(target).mode & 0o100)) fs.chmodSync(target, 0o755);
 }
 
+function registeredBinOwner(components, root, name, link, target) {
+  return Object.entries(components).some(([component, entry]) => {
+    const directory = entry?.skillDir || path.join(root, '.claude/skills', component);
+    return entry?.bin?.[name] === link && localFile(directory, target) !== null;
+  });
+}
+
 export function binWarnings(components) {
   const warnings = [];
   for (const [component, info] of Object.entries(components)) {
     for (const [name, link] of Object.entries(info.bin ?? {})) {
       if (!validName(name) || link !== path.join(BIN_DIR, name) ||
-          !localFile(path.join(SKILLS_DIR, component), link)) {
+          !fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() ||
+          !registeredBinOwner(components, path.dirname(BIN_DIR), name, link, link)) {
         warnings.push('Invalid bin link for ' + component + ': ' + JSON.stringify(name));
       }
     }
@@ -55,7 +63,7 @@ export function binWarnings(components) {
  * @param {object} binField - e.g. { "zylos-browser": "src/cli.js" }
  * @returns {object|null} Mapping of command names to symlink paths, or null if nothing to link
  */
-export function linkBins(skillDir, binField, { binDir = BIN_DIR, exclusive = false, created = [] } = {}) {
+export function linkBins(skillDir, binField, { binDir = BIN_DIR, exclusive = false, created = [], components = {} } = {}) {
   if (!binField || typeof binField !== 'object' || Object.keys(binField).length === 0) {
     return null;
   }
@@ -79,7 +87,9 @@ export function linkBins(skillDir, binField, { binDir = BIN_DIR, exclusive = fal
 
     if (exclusive) {
       const existing = fs.lstatSync(link, { throwIfNoEntry: false });
-      if (existing && (!existing.isSymbolicLink() || path.resolve(binDir, fs.readlinkSync(link)) !== target)) {
+      const existingTarget = existing?.isSymbolicLink() ? path.resolve(binDir, fs.readlinkSync(link)) : null;
+      if (existing && existingTarget !== target &&
+          !(existingTarget && registeredBinOwner(components, path.dirname(binDir), cmdName, link, existingTarget))) {
         throw Object.assign(new Error(`Host command already exists: ${cmdName}`), { code: 'bin_conflict' });
       }
       makeBinExecutable(target);
@@ -129,20 +139,19 @@ export function linkBins(skillDir, binField, { binDir = BIN_DIR, exclusive = fal
  *
  * @param {object} binEntries - From components.json, e.g. { "zylos-browser": "/home/.../bin/zylos-browser" }
  */
-export function unlinkBins(binEntries) {
-  if (!binEntries || typeof binEntries !== 'object') return;
-
-  for (const [name, linkPath] of Object.entries(binEntries)) {
-    if (typeof linkPath !== 'string' || path.dirname(linkPath) !== BIN_DIR || path.basename(linkPath) !== name) continue;
+export function unlinkBins(binEntries, skillDir) {
+  if (!skillDir) return;
+  for (const [name, link] of Object.entries(binEntries ?? {})) {
+    if (typeof link !== 'string' || path.dirname(link) !== BIN_DIR || path.basename(link) !== name) continue;
     try {
-      // Only remove if it's actually a symlink (safety check)
-      const stat = fs.lstatSync(linkPath);
-      if (stat.isSymbolicLink()) {
-        fs.unlinkSync(linkPath);
-      }
-    } catch {
-      // Symlink already gone — fine
-    }
+      if (!fs.lstatSync(link).isSymbolicLink()) continue;
+      const target = path.resolve(BIN_DIR, fs.readlinkSync(link));
+      const directory = fs.realpathSync(skillDir);
+      const relative = path.relative(directory, target);
+      if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+      // An upgrade can remove the old executable before it cleans up the link.
+      if (localFile(directory, target) || !fs.lstatSync(target, { throwIfNoEntry: false })) fs.unlinkSync(link);
+    } catch { /* Missing or inaccessible link. */ }
   }
 }
 

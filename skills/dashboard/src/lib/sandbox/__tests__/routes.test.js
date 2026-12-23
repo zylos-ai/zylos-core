@@ -278,27 +278,32 @@ test('unassignment finishes after a disconnect and a queued restart waits for it
   }
 });
 
-test('unassignment preserves Core admission errors across the subprocess and HTTP boundaries', async t => {
-  const { serve, zylosDir, readSaved } = harness(t, {
-    assigned: true,
-    lifecycle: {
-      updateSandboxProfile(name, profile) {
-        const core = createCoreSandbox({
-          zylosDir,
-          coreDirectory: () => path.join(zylosDir, 'core'),
-          execute: async () => ({ stdout: JSON.stringify({
-            error: { code: 'UPGRADE_IN_PROGRESS', message: 'Upgrade in progress' },
-          }) }),
-        });
-        return core.updateSandboxProfile(name, profile);
+for (const [label, code] of [
+  ['a component upgrade', 'UPGRADE_IN_PROGRESS'],
+  ['a conflicting Host command', 'bin_conflict'],
+]) {
+  test(`unassignment reports ${label} as an HTTP conflict`, async t => {
+    const { serve, zylosDir, readSaved } = harness(t, {
+      assigned: true,
+      lifecycle: {
+        updateSandboxProfile(name, profile) {
+          const core = createCoreSandbox({
+            zylosDir,
+            coreDirectory: () => path.join(zylosDir, 'core'),
+            execute: async () => ({ stdout: JSON.stringify({
+              error: { code, message: 'Core rejected the profile' },
+            }) }),
+          });
+          return core.updateSandboxProfile(name, profile);
+        },
       },
-    },
+    });
+    const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, code);
+    assert.equal(readSaved('pages').enabled, true);
   });
-  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
-  assert.equal(res.status, 409);
-  assert.equal(res.body.error.code, 'UPGRADE_IN_PROGRESS');
-  assert.equal(readSaved('pages').enabled, true);
-});
+}
 
 for (const [label, method, suffix, profile] of [
   ['save', 'PUT', '', enabled({ network: { allowDomains: ['example.com'] } })],

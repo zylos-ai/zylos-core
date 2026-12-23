@@ -70,10 +70,24 @@ test('Host exec preserves streams, EOF and a nonzero child exit', t => {
 });
 
 test('Host exec resolves the selected component bin and distinguishes spawn failures', t => {
-  const f = fixture(t, { bins: { 'sample-fixture-command': process.execPath } });
-  const result = run(f, ['sample', '--', 'sample-fixture-command', '-e', 'console.log("own bin")']);
+  const f = fixture(t, { bins: { 'demo-cli': path.join('bin', 'demo-cli') } });
+  const other = { ...f, skillDir: path.join(f.root, '.claude/skills/other') };
+  for (const [component, output] of [[f, 'own bin'], [other, 'other bin']]) {
+    declareBin(component, 'run.js');
+    fs.writeFileSync(path.join(component.skillDir, 'run.js'), '#!/usr/bin/env node\nconsole.log(' + JSON.stringify(output) + ')\n', { mode: 0o600 });
+  }
+  fs.mkdirSync(path.join(f.root, 'bin'));
+  const shared = path.join(f.root, 'bin/demo-cli');
+  fs.symlinkSync(path.join(other.skillDir, 'run.js'), shared);
+  fs.writeFileSync(path.join(f.root, '.zylos/components.json'), JSON.stringify({
+    sample: { bin: { 'demo-cli': shared } }, other: { bin: { 'demo-cli': shared } },
+  }));
+  const result = run(f, ['sample', '--', 'demo-cli']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'own bin\n');
+  const otherResult = run(f, ['other', '--', 'demo-cli']);
+  assert.equal(otherResult.status, 0, otherResult.stderr);
+  assert.equal(otherResult.stdout, 'other bin\n');
   assert.equal(run(f, ['sample', '--', 'other-fixture-command']).status, 127);
   fs.writeFileSync(path.join(f.share, 'unexecutable'), '', { mode: 0o600 });
   const denied = run(f, ['sample', '--', './unexecutable']);

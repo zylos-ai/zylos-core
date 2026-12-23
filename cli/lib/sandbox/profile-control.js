@@ -108,12 +108,13 @@ export function resetUninstalledProfile(root, name) {
 
 function restoreHostCommands(root, name, capability, saveProfile) {
   const registry = path.join(root, '.zylos/components.json');
-  const readRegistration = () => {
-    const entries = JSON.parse(readFileSync(registry, 'utf8'));
+  const readComponents = () => JSON.parse(readFileSync(registry, 'utf8'));
+  const registration = entries => {
     if (!Object.hasOwn(entries, name)) throw new Error('Component is not installed');
     return entries[name];
   };
-  const previous = readRegistration();
+  const components = readComponents();
+  const previous = registration(components);
   const directory = componentSkillDirectory(root, name, previous);
   const declared = parseSkillMd(directory)?.frontmatter?.bin;
   if (!declared) return saveProfile();
@@ -125,7 +126,9 @@ function restoreHostCommands(root, name, capability, saveProfile) {
   }, { capability });
   let replacement;
   try {
-    const bin = linkBins(skillDir, declared, { binDir: path.join(root, 'bin'), exclusive: true, created });
+    const bin = linkBins(skillDir, declared, {
+      binDir: path.join(root, 'bin'), exclusive: true, created, components,
+    });
     if (bin) {
       replacement = { ...previous, bin };
       writeRegistration(replacement);
@@ -135,7 +138,7 @@ function restoreHostCommands(root, name, capability, saveProfile) {
     // A helper may exit after saving. Read the profile before undoing the
     // commands so its actual mode and the host links remain consistent.
     if (readComponentProfile(root, name).enabled) {
-      if (replacement && isDeepStrictEqual(readRegistration(), replacement)) writeRegistration(previous);
+      if (replacement && isDeepStrictEqual(registration(readComponents()), replacement)) writeRegistration(previous);
       applyBinLinkChanges(root, skillDir, created);
     }
     throw error;

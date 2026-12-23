@@ -68,6 +68,8 @@ If the JSON output includes `skill.bin` entries (component provides CLI commands
 export PATH="$HOME/zylos/bin:$PATH" && <command>
 ```
 
+Multiple components may declare the same command name. The Host PATH link points to the last installed or upgraded declaration. Uninstall removes only the component's own links, and a switch back to Host preserves another component's link. If the link owner is removed, the name disappears from this PATH directory. Use `zylos component exec <name> -- <command>` to run the selected component's declared file.
+
 ### Step 5: Complete Component Setup
 
 When `setupRequired` is true, run the command from `next` once, with `--json` to get separate `configureResult` and `postInstallResult` fields:

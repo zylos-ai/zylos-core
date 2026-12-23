@@ -1,11 +1,24 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultProfile, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { previewComponentProfile, readComponentProfile, validateComponentProfile } from '../sandbox/profile.js';
-import { updateSandboxProfile } from '../sandbox/profile-control.js';
+import * as configLock from '../config-lock.js';
+
+let failProfileWrite;
+mock.module('../config-lock.js', { namedExports: {
+  ...configLock,
+  updateConfigWithLock: (request, options) => {
+    if (failProfileWrite && request.configFile === failProfileWrite.file) {
+      failProfileWrite.check();
+      throw new Error('Fixture profile write failed');
+    }
+    return configLock.updateConfigWithLock(request, options);
+  },
+} });
+const { updateSandboxProfile } = await import('../sandbox/profile-control.js');
 import { repairComponentProfiles } from '../sandbox/profile-upgrade.js';
 import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
 import { allows } from '../sandbox/policy.js';
@@ -90,4 +103,56 @@ test('upgrade repairs only ineffective or repeated grants and leaves malformed f
     { code: 'INVALID_SANDBOX_PROFILE' });
   assert.equal(fs.statSync(file).ino, inode);
   await assert.rejects(updateSandboxProfile(root, 'missing', { enabled: true }), /Component is not installed/);
+});
+
+test('Host restoration preserves a shared command and rolls back registration after a profile write failure', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-restore-')));
+  t.after(() => { failProfileWrite = undefined; fs.rmSync(root, { recursive: true, force: true }); });
+  const directory = path.join(root, 'sandbox/profiles/components');
+  const file = path.join(directory, 'example.json');
+  const registry = path.join(root, '.zylos/components.json');
+  const skillDir = path.join(root, '.claude/skills/example');
+  const owner = path.join(root, '.claude/skills/owner');
+  const binDir = path.join(root, 'bin');
+  for (const dir of [directory, path.dirname(registry), skillDir, owner, binDir]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const shared = path.join(binDir, 'shared-cli');
+  const unique = path.join(binDir, 'unique-cli');
+  const target = path.join(owner, 'cli.js');
+  for (const dir of [skillDir, owner]) {
+    fs.writeFileSync(path.join(dir, 'cli.js'), '', { mode: 0o700 });
+  }
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
+    '---\nname: example\nbin:\n  shared-cli: cli.js\n  unique-cli: cli.js\n---\n');
+  fs.symlinkSync(target, shared);
+  const original = { example: { skillDir, version: '1.0.0' }, owner: { skillDir: owner, bin: { 'shared-cli': shared } } };
+  fs.writeFileSync(registry, JSON.stringify(original));
+  const profile = { ...defaultProfile('example'), enabled: true };
+  fs.writeFileSync(file, JSON.stringify(profile), { mode: 0o600 });
+
+  const options = {
+    needed: async () => false,
+    health: async () => ({ status: 503 }),
+    reconcile: async () => ({ success: true }),
+    stopIfIdle: async () => false,
+    pm2: { readPm2List: () => [] },
+  };
+  failProfileWrite = { file, check() {
+    const written = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    assert.deepEqual(written.example.bin, { 'shared-cli': shared, 'unique-cli': unique });
+    assert.equal(fs.readlinkSync(unique), path.join(skillDir, 'cli.js'));
+  } };
+  await assert.rejects(updateSandboxProfile(root, 'example', { enabled: false }, options), /Fixture profile write failed/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), original);
+  assert.deepEqual(readComponentProfile(root, 'example'), profile);
+  assert.equal(fs.readlinkSync(shared), target);
+  assert.equal(fs.lstatSync(unique, { throwIfNoEntry: false }), undefined);
+
+  failProfileWrite = undefined;
+  assert.equal((await updateSandboxProfile(root, 'example', { enabled: false }, options)).status, 200);
+  assert.equal(readComponentProfile(root, 'example').enabled, false);
+  assert.equal(fs.readlinkSync(shared), target);
+  assert.equal(fs.readlinkSync(unique), path.join(skillDir, 'cli.js'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')).example.bin, { 'shared-cli': shared, 'unique-cli': unique });
 });
