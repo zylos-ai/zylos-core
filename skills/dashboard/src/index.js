@@ -81,6 +81,7 @@ import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
 import { avatarFileInfo, handleInstanceAvatar } from './lib/instance-avatar.js';
 import { agentColor } from '../public/js/agent-color.js';
+import { priceOverrides } from '../public/js/pricing-form.js';
 import { C4Reader } from './lib/c4-reader.js';
 import { createDisplayNames } from './lib/workbench/display-names.js';
 import { workbenchGroupKey, workbenchGroupDetailKey, workbenchFailure } from './lib/workbench/group-http.js';
@@ -1293,6 +1294,8 @@ function settingsPayload(runtime) {
     runtime,
     builtInModels: Object.keys(prices.defaultModelPrices),
     builtInPriorityModels: serviceTier ? Object.keys(prices.serviceTiers[serviceTier] || {}) : [],
+    defaultModelPrices: prices.defaultModelPrices,
+    defaultPriorityModelPrices: serviceTier ? prices.serviceTiers[serviceTier] || {} : null,
     modelPrices: modelPricesForRuntime(config, prices),
     priorityModelPrices: serviceTier ? modelPricesForRuntime(config, prices, serviceTier) : null,
     runtimeModelPrices: config.runtimeModelPrices,
@@ -1308,16 +1311,11 @@ function settingsPayload(runtime) {
   };
 }
 
-function validateModelPrices(modelPrices, requiredModels) {
+function validateModelPrices(modelPrices) {
   const errors = [];
   if (typeof modelPrices !== 'object' || modelPrices === null || Array.isArray(modelPrices)) {
     errors.push('modelPrices must be an object');
     return errors;
-  }
-  for (const builtIn of requiredModels) {
-    if (!(builtIn in modelPrices)) {
-      errors.push(`Cannot remove built-in model: ${builtIn}`);
-    }
   }
   for (const [prefix, prices] of Object.entries(modelPrices)) {
     if (!prefix || typeof prefix !== 'string') {
@@ -1364,10 +1362,10 @@ function validateRuntimeSettings(body, runtime) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return ['Runtime settings must be an object'];
   const unknown = Object.keys(body).filter(key => !['modelPrices', 'priorityModelPrices', 'fastModeMultiplier'].includes(key));
   if (unknown.length) errors.push(`Unknown keys not allowed: ${unknown.join(', ')}`);
-  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices, Object.keys(prices.defaultModelPrices)));
+  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices));
   if (body.priorityModelPrices !== undefined) {
     if (fastMode?.mode !== 'service_tier') errors.push(`priorityModelPrices is not supported for ${runtime} runtime`);
-    else errors.push(...validateModelPrices(body.priorityModelPrices, Object.keys(prices.serviceTiers[fastMode.serviceTier])));
+    else errors.push(...validateModelPrices(body.priorityModelPrices));
   }
   if (body.fastModeMultiplier !== undefined) {
     if (fastMode?.mode !== 'multiplier') errors.push(`fastModeMultiplier is not supported for ${runtime} runtime`);
@@ -1405,6 +1403,14 @@ async function handleSettingsUpdate(req, res) {
     if (Object.hasOwn(pricing, runtime)) errors.push(...validateRuntimeSettings(patch, runtime));
   }
   if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+  // A saved table holds only the rows that differ from the built-in prices; the other rows follow price updates.
+  updates = Object.fromEntries(Object.entries(updates).map(([runtime, patch]) => {
+    const { defaultModelPrices, serviceTiers, fastMode } = pricing[runtime];
+    const saved = { ...patch };
+    if (patch.modelPrices !== undefined) saved.modelPrices = priceOverrides(patch.modelPrices, defaultModelPrices);
+    if (patch.priorityModelPrices !== undefined) saved.priorityModelPrices = priceOverrides(patch.priorityModelPrices, serviceTiers[fastMode.serviceTier]);
+    return [runtime, saved];
+  }));
 
   try {
     await mutateConfig(config.configPath, existing => {

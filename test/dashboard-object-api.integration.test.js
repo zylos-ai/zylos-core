@@ -711,6 +711,51 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     assert.equal(groups.reduce((sum, group) => sum + group.today.tokens, 0), summary.today.tokens);
     assert.ok(summary.today.tokens > 0);
   });
+  // Pricing saves through the real handler and the Dashboard config file. Run when the pricing save,
+  // the price-table merge in config.js or the built-in price tables change.
+  await t.test('a pricing save stores only the rows that differ from the built-in prices', async () => {
+    const stored = () => JSON.parse(fs.readFileSync(dashboardConfig, 'utf8'));
+    const save = runtimes => request('/api/settings/pricing', { method: 'PUT', identity: 'admin', body: { runtimes } });
+    const { claude, codex } = (await request('/api/settings/pricing')).runtimes;
+    const [edited, untouched] = Object.keys(claude.defaultModelPrices);
+    const editedPrice = { ...claude.defaultModelPrices[edited], input: 123 };
+    const custom = { input: 1, output: 2, cacheRead: 0.1, cacheCreation: 1.5 };
+    await save({ claude: { modelPrices: { ...claude.defaultModelPrices, [edited]: editedPrice, 'fixture-model': custom } } });
+    assert.deepEqual(stored().runtimeModelPrices.claude, { [edited]: editedPrice, 'fixture-model': custom });
+    assert.deepEqual(stored().modelPrices, { [edited]: editedPrice, 'fixture-model': custom }, 'the legacy key holds the same rows');
+    let read = (await request('/api/settings/pricing')).runtimes.claude;
+    assert.deepEqual(read.modelPrices[untouched], claude.defaultModelPrices[untouched]);
+    assert.deepEqual(read.modelPrices[edited], editedPrice);
+    assert.deepEqual(read.modelPrices['fixture-model'], custom);
+    // After a save, rows the user did not change follow a catalog price update without a restart.
+    const cacheFile = path.join(root, '.zylos', 'model-catalog-cache.json');
+    const catalog = JSON.parse(fs.readFileSync(new URL('../cli/lib/model-catalog/models.json', import.meta.url), 'utf8'));
+    catalog.revision++;
+    catalog.runtimes.claude.pricing[untouched].input = 97;
+    catalog.runtimes.claude.pricing[edited].input = 98;
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify({ schemaVersion: 1, catalog }));
+    try {
+      read = (await request('/api/settings/pricing')).runtimes.claude;
+      assert.equal(read.defaultModelPrices[untouched].input, 97);
+      assert.equal(read.modelPrices[untouched].input, 97);
+      assert.deepEqual(read.modelPrices[edited], editedPrice);
+    } finally {
+      fs.rmSync(cacheFile, { force: true });
+    }
+    // Built-in rows left out of a save use the built-in price again.
+    await save({ claude: { modelPrices: { 'fixture-model': custom } } });
+    assert.deepEqual(stored().runtimeModelPrices.claude, { 'fixture-model': custom });
+    read = (await request('/api/settings/pricing')).runtimes.claude;
+    assert.deepEqual(read.modelPrices[edited], claude.defaultModelPrices[edited]);
+    const tier = codex.fastMode.serviceTier, [priority] = Object.keys(codex.defaultPriorityModelPrices);
+    const priorityPrice = { ...codex.defaultPriorityModelPrices[priority], output: 77 };
+    await save({ codex: { priorityModelPrices: { ...codex.defaultPriorityModelPrices, [priority]: priorityPrice } } });
+    assert.deepEqual(stored().runtimeServiceTierModelPrices.codex[tier], { [priority]: priorityPrice });
+    read = (await request('/api/settings/pricing')).runtimes.codex;
+    assert.deepEqual(read.priorityModelPrices, { ...codex.defaultPriorityModelPrices, [priority]: priorityPrice });
+    await save({ claude: { modelPrices: {} }, codex: { priorityModelPrices: {} } });
+  });
   // Real group routes, indexed C4 reads and HTTP error serialization in the isolated
   // parent fixture. Run for list filters, cursor, ordering or detail-query changes.
   await t.test('groups use signed keyset pages, strict parameters and received-message order', async () => {
