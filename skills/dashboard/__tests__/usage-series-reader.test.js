@@ -10,7 +10,7 @@ import { createUsageSeriesReader } from '../src/lib/workbench/usage-series-cache
 import { usageBounds, usageIntervals } from '../src/lib/workbench/cost-query.js';
 import { createWorkbenchReadWorkers } from '../src/lib/workbench/read-workers.js';
 
-test('usage series shares normalized in-flight requests and refreshes at 30 seconds', async () => {
+test('usage series shares normalized in-flight requests and refreshes at 15 seconds', async () => {
   let now = Date.parse('2026-12-23T08:01:00.000Z');
   let newUsage = 0, calls = 0;
   let finish;
@@ -26,7 +26,7 @@ test('usage series shares normalized in-flight requests and refreshes at 30 seco
   finish({ total: 0 });
   assert.deepEqual(await pending, await duplicate);
   newUsage = 1;
-  now += 29_999;
+  now += 14_999;
   assert.deepEqual(await read(options), { total: 0 });
   now++;
   assert.deepEqual(await read(options), { total: 1 });

@@ -776,7 +776,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 | `runtimeEventsUnknown` | boolean | Range exceeds retained runtime-event history |
 | `projects` | object | Project distribution with `items`, `totalTokens`, `totalOutput`, `totalCost`; items include name, output tokens, cost, percentage |
 
-Hourly buckets are fixed epoch hours and daily buckets follow local calendar boundaries, including DST. Cache data is included here and requires no separate metric API request. Runtime events are retained for seven rolling days. Wider ranges return null for rotations/tools. Results can be reused for up to 30 seconds within the current bucket, and usage or message deletions invalidate cached results.
+Hourly buckets are fixed epoch hours and daily buckets follow local calendar boundaries, including DST. Cache data is included here and requires no separate metric API request. Runtime events are retained for seven rolling days. Wider ranges return null for rotations/tools. Results can be reused for up to 15 seconds within the current bucket, and usage or message deletions invalidate cached results.
 
 **Errors:** 400 `invalid_range`; 503 `unavailable` when the usage query cannot complete; common read errors.
 

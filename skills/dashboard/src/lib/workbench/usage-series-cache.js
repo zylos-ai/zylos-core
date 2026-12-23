@@ -1,6 +1,6 @@
 import { usageBounds, usageBucket } from './cost-query.js';
 
-const maxAgeMs = 30_000;
+const maxAgeMs = 15_000;
 const maxEntries = 64;
 const runtimeRetentionMs = 7 * 86_400_000;
 
