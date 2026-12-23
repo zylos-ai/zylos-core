@@ -42,7 +42,7 @@ export default Object.freeze({
   auth,
   dream,
   health,
-  launch: Object.freeze({ modelConfig, validateOverride, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
+  launch: Object.freeze({ modelConfig, passesDefaultModel: true, validateOverride, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
   instructions,
   input,
   busy,

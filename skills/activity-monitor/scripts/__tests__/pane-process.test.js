@@ -10,6 +10,7 @@ import {
   PANE_PROCESS_FILE, readPaneProcess, writePaneProcess,
 } from '../../../../cli/lib/runtime/pane-process.js';
 import { classifyHookProcess } from '../pane-process.js';
+import { checkMainProcess } from '../main-process-check.js';
 
 function runDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-process-'));
@@ -111,3 +112,41 @@ test('missing evidence is undetermined, never a refusal', async t => {
   assert.deepEqual([unreadableParent.verdict, unreadableParent.reason], ['unknown', 'pane_unreadable']);
 });
 
+
+test('launch defaults round-trip and invalid fields preserve the process record', t => {
+  const dir = runDir(t);
+  const identity = { runId: 'r', runtime: 'agy', panePid: 42, paneStart: '1000' };
+  const oldRecord = writePaneProcess(dir, identity);
+  const file = path.join(dir, PANE_PROCESS_FILE);
+  for (const pair of [{ model: 'gemini-helium', effort: null }, { model: null, effort: null }]) {
+    assert.deepEqual(writePaneProcess(dir, { ...identity, launchDefault: pair }), { ...oldRecord, launchDefault: pair });
+    assert.deepEqual(readPaneProcess(dir), { ...oldRecord, launchDefault: pair });
+  }
+  for (const pair of [
+    { model: 'bad\0value', effort: null },
+    { model: 'x'.repeat(257), effort: null },
+    { model: 'm', effort: false },
+    { model: 'm' },
+    { model: 'm', effort: null, unexpected: true },
+  ]) {
+    assert.deepEqual(writePaneProcess(dir, { ...identity, launchDefault: pair }), oldRecord);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), oldRecord);
+    fs.writeFileSync(file, JSON.stringify({ ...oldRecord, launchDefault: pair }));
+    assert.deepEqual(readPaneProcess(dir), oldRecord);
+  }
+});
+
+test('legacy and invalid launch defaults leave hook and diagnostic classification intact', async t => {
+  const root = runDir(t);
+  const dir = path.join(root, 'activity-monitor', 'session-groups', 'origin');
+  const trigger = info(process.pid);
+  const env = { ZYLOS_DIR: root, ZYLOS_RUN_ID: 'r', ZYLOS_MODEL_CONFIG: '{"runtime":"claude","mode":"default"}' };
+  const record = writePaneProcess(dir, { runId: 'r', runtime: 'claude', panePid: trigger.pid, paneStart: trigger.start });
+  for (const data of [record, { ...record, launchDefault: { model: 'm', effort: 1 } }]) {
+    fs.writeFileSync(path.join(dir, PANE_PROCESS_FILE), JSON.stringify(data));
+    assert.equal((await classifyHookProcess({ env, dir, trigger })).verdict, 'main');
+    const report = await checkMainProcess({ env, readTrigger: () => trigger, exec: () => String(trigger.pid) });
+    assert.equal(report.verdict, 'main');
+    assert.deepEqual(report.basis.paneProcessRecord, record);
+  }
+});

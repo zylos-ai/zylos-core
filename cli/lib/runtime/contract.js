@@ -43,6 +43,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     checkAutonomous: 'optional',
     preAccept: 'optional',
     modelConfig: 'optional',
+    // The adapter passes the resolved default model to the runtime in argv.
+    passesDefaultModel: 'optional',
     validateOverride: 'optional',
   }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({
