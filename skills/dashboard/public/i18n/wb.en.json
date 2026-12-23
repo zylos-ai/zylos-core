@@ -1347,6 +1347,8 @@
   "wb.settings.sharedThresholdPreset": "Shared with the {model} preset",
   "wb.config.modelThreshold": "Rotation threshold {value}% of the model window",
   "wb.config.modelThresholdUnknown": "Rotation threshold unknown (follows model)",
+  "wb.config.mismatch": "Actually running {observed}, which differs from the saved configuration",
+  "wb.config.modelNotOffered": "The current model catalog does not offer the saved configuration {config}. Choose again or follow the global default.",
   "wb.observer.chooseGroup": "Choose a running group",
   "wb.observer.noRunningGroups": "No groups are running. Select History to browse saved sessions.",
   "wb.observer.enabledRunning": "Enabled · {count} running groups available to observe",

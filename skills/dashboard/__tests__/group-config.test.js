@@ -85,7 +85,9 @@ function createFixture({
     loadMeta: async () => state.meta[runtime],
     loadThreshold: async () => {},
     loadCustom: async () => {},
+    checkModel: async () => {},
     closeCustom: () => {},
+    closeEditor: () => {},
     redraw: () => render(),
     save: async edits => { saved.push(edits); },
   };

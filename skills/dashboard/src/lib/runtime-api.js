@@ -1,3 +1,4 @@
+import { checkModelAvailability } from './model-availability.js';
 import { UNSUPPORTED } from './runtime/contract.js';
 import { getDashboardRuntime } from './runtime/index.js';
 import { getActionsMeta, getRuntimeOptions } from './actions.js';
@@ -33,6 +34,18 @@ export async function handleRuntimeOptions(url, res, { activeRuntime, zylosConfi
   const runtime = url.searchParams.get('runtime') ?? activeRuntime;
   if (!DASHBOARD_RUNTIMES.includes(runtime)) {
     sendJson(res, 400, { error: 'INVALID_RUNTIME' }); return;
+  }
+  const checkModel = url.searchParams.get('check_model');
+  const checkEffort = url.searchParams.get('check_effort');
+  if ((checkModel === null) !== (checkEffort === null)) {
+    sendJson(res, 400, { error: 'invalid_model_check' });
+    return;
+  }
+  if (checkModel !== null) {
+    const { modelCatalog } = await getDashboardRuntime(runtime);
+    const model_check = await checkModelAvailability(modelCatalog, zylosConfig.zylosDir, checkModel, checkEffort);
+    sendJson(res, 200, { model_check });
+    return;
   }
   if (url.searchParams.get('session_model_choices') === '1') {
     const editor = (await getDashboardRuntime(runtime)).modelCatalog?.sessionModel;

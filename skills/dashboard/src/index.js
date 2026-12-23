@@ -127,6 +127,7 @@ import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
+import { groupRestartState } from './lib/group-model-state.js';
 import { isNewerVersion } from './lib/version-utils.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
@@ -475,8 +476,9 @@ function groupRuntimeInfo(row) {
     : modelMatches === false;
   return { runtime, model, effort, runningVersion, installedVersion: versions.installed, update: versions.update,
     ...(modelMatches !== undefined && { modelMatches }),
-    pendingRestart: row.side === 'running' && !!((runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime) || modelChanged) };
+    ...groupRestartState(row, modelMatches, modelChanged,
+      (runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
+      (row.desired?.runtime && runtime !== row.desired.runtime)) };
 }
 const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,

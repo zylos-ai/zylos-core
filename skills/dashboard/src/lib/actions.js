@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { getDashboardRuntime } from './runtime/index.js';
+import { readCatalog, catalogEfforts } from './model-availability.js';
 import { UNSUPPORTED } from './runtime/contract.js';
 import { loadCoreModule } from './core-modules.js';
 import { createInstalledVersionReader } from './installed-versions.js';
@@ -115,16 +116,6 @@ function resolveModelRuntime(body, config) {
     : body.runtime;
   const implementation = MODEL_RUNTIMES.get(runtime);
   return implementation ? { runtime, ...implementation } : null;
-}
-
-async function readCatalog(load, zylosDir) {
-  if (typeof load !== 'function') return {};
-  try { return { catalogData: await load(zylosDir) }; }
-  catch ({ code, message }) { return { catalogError: { code, message } }; }
-}
-
-function catalogEfforts(data, model) {
-  return Object.hasOwn(data.effortsByModel, model) ? data.effortsByModel[model] : null;
 }
 
 async function switchModel(reqId, body, config, zylosDir) {
