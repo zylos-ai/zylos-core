@@ -12,7 +12,12 @@ test('instance reads reuse the real sample age and coalesce one expired observat
   const provider = createSessionObservations({ now: () => clock, loadCoreModule: async name => name === 'config.js'
     ? { readSessionMode: () => ({ mode: 'multi' }) }
     : { readSessionStates: observation } });
-  const tick = async () => { while (reads === 0 || !finish) await new Promise(resolve => setImmediate(resolve)); };
+  const tick = async () => {
+    for (let attempt = 0; attempt < 20 && !finish; attempt++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.ok(finish, 'expected the provider to start an observation');
+  };
   const initial = provider.get();
   await tick();
   finish();

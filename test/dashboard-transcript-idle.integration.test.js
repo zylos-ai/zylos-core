@@ -74,6 +74,8 @@ test('changed transcript cursors commit in one transaction, including progress b
   assert.equal(f.store.getUsageTranscript(files[2]).byte_offset, 0);
 });
 
+// Shared dispatch skips an unused runtime and picks up its first mapping next round.
+// Run for runtime selection or registration changes. Skip UI-only changes. Uses only temporary files and DB.
 test('a shared round skips an unused runtime and sees its first registered transcript on the next round', async t => {
   const f = fixture(t);
   f.add('claude-main');
@@ -93,6 +95,8 @@ test('a shared round skips an unused runtime and sees its first registered trans
   assert.deepEqual(collected, ['claude', 'claude', 'codex']);
 });
 
+// A live runtime emits collector health before it has a transcript mapping.
+// Run for collector scheduling or Origin liveness changes. Skip UI-only changes. Uses only temporary files and DB.
 test('a shared round runs the live Codex collector without a registered transcript', async t => {
   const f = fixture(t);
   f.snapshot.rows.push({ sessionGroup: 'origin', presence: 'running',
@@ -106,6 +110,8 @@ test('a shared round runs the live Codex collector without a registered transcri
   assert.equal(health.extra.reason, 'no_hook_transcript_path');
 });
 
+// An append between reading and committing invalidates the old EOF and cursor proof.
+// Run for transcript finalization or cursor transaction changes. Skip UI-only changes. Uses only temporary files and DB.
 test('a transcript appended after reading cannot be finalized at the old EOF', async t => {
   const f = fixture(t);
   const file = f.add('ended', { age: 31 * MINUTE, group: 'g', run: 'ended' });
@@ -129,6 +135,8 @@ test('a transcript appended after reading cannot be finalized at the old EOF', a
   assert.equal(f.store.getUsageTranscript(file).byte_offset, fs.statSync(file).size);
 });
 
+// The observation age boundary controls when hook pointers supply transcript identity.
+// Run for observation freshness or hook pointer changes. Skip UI-only changes. Uses only temporary files and DB.
 test('transcript snapshot reuses fresh observations and falls back to hook pointers after five seconds', async t => {
   const f = fixture(t);
   const dir = groupPaths.groupRunDir('origin', { ZYLOS_DIR: f.root });
@@ -149,6 +157,8 @@ test('transcript snapshot reuses fresh observations and falls back to hook point
   assert.deepEqual(await snapshot(), expected);
 });
 
+// A pointer-only snapshot needs persisted ending evidence to finish an absent run.
+// Run for transcript finalization or lifecycle evidence changes. Skip UI-only changes. Uses only temporary files and DB.
 test('finished transcript detection requires ending evidence when only hook pointers are available', async t => {
   const f = fixture(t);
   f.snapshot.transcriptIdentityOnly = true;
@@ -162,17 +172,23 @@ test('finished transcript detection requires ending evidence when only hook poin
   assert.equal(f.store.getUsageTranscript(unknown).status, 'active');
 });
 
+// Child EOF detection handles a superseded run and a missing run ID.
+// Run for child attribution or transcript finalization changes. Skip UI-only changes. Uses only temporary files and DB.
 test('a child transcript finishes when its parent group advances to another run', async t => {
   const f = fixture(t);
   f.snapshot.transcriptIdentityOnly = true;
   f.snapshot.rows.push({ sessionGroup: 'g', live: { runId: 'new', sessionId: 'main' } });
   const previous = f.add('previous-child', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'old', session: 'child', kind: 'child' });
+  const unassigned = f.add('child-without-run', { age: 31 * MINUTE, offset: 5, group: 'g', session: 'unassigned', kind: 'child' });
   const current = f.add('current-child', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'new', session: 'other-child', kind: 'child' });
   await f.inventory.collect('claude', row => row.byte_offset);
   assert.equal(f.store.getUsageTranscript(previous).status, 'finished');
+  assert.equal(f.store.getUsageTranscript(unassigned).status, 'finished');
   assert.equal(f.store.getUsageTranscript(current).status, 'active');
 });
 
+// Collectors at EOF avoid writer transactions and persist new cursor progress after an append.
+// Run for collector polling or cursor transaction changes. Skip UI-only changes. Uses only temporary files and DB.
 test('Claude and Codex take no writer transaction for transcripts at EOF', async t => {
   const f = fixture(t);
   const claude = f.add('claude-eof', { offset: 5 });
