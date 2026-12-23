@@ -343,14 +343,23 @@ for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
     const ending = start({ signal: outcome === 'disconnect' ? controller.signal : undefined },
       outcome === 'timeout' ? { timeout_ms: 1500 } : {});
     const endingProvider = await ending.ready;
-    const finish = res => res.end(JSON.stringify({ ok: true, text: 'ok', backend: 'primary' }));
+    const finish = res => res.end(JSON.stringify({
+      ok: true, text: 'ok', backend: 'primary', usage: { input_tokens: 12, output_tokens: 6 },
+    }));
+    async function expectSuccess(response) {
+      const body = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(body));
+      assert.equal(body.ok, true);
+    }
     await expectRateLimit(await f.infer({ profile: 'text' }), 1);
     assert.equal(f.calls(), 2);
     if (outcome === 'success') {
       finish(endingProvider);
-      assert.equal((await ending.response).status, 200);
+      await expectSuccess(await ending.response);
     } else if (outcome === 'provider error') {
-      endingProvider.writeHead(502).end(JSON.stringify({ error: { code: 'provider_error' } }));
+      endingProvider.writeHead(502).end(JSON.stringify({
+        error: { code: 'provider_error', message: 'Inference failed', recoverable: true },
+      }));
       await expectError(await ending.response, 502, 'provider_error');
     } else if (outcome === 'timeout') {
       await expectError(await ending.response, 504, 'provider_timeout');
@@ -361,10 +370,10 @@ for (const outcome of ['success', 'provider error', 'timeout', 'disconnect']) {
     await release;
     const admitted = start();
     finish(await admitted.ready);
-    assert.equal((await admitted.response).status, 200);
+    await expectSuccess(await admitted.response);
     assert.equal(f.calls(), 3);
     finish(heldProvider);
-    assert.equal((await held.response).status, 200);
+    await expectSuccess(await held.response);
   });
 }
 
