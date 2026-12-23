@@ -82,14 +82,50 @@ test('the dream model list follows a catalog that arrives after the card is draw
   assert.deepEqual(values(model()), ['', 'gemini-helium', 'gemini-4-carbon', 'gemini-pro-orchestrator']);
 });
 
-test('a catalog that cannot load is shown on the dream card', async () => {
-  const { root, catalog } = renderAgy();
-  const note = () => allNodes(byId(root, 'settings-dream')).find(node => node.textContent.startsWith('wb.catalog.') && !node.children.length);
-  assert.equal(note()?.textContent, 'wb.catalog.loading');
-  catalog.reject(new Error('offline'));
+test('a catalog that cannot load is shown on the dream card, with a retry that reloads it', async () => {
+  const document = selectDocument(), root = document.createElement('div'), attempts = [deferred(), deferred()];
+  let reads = 0;
+  const read = async url => url.startsWith('/api/instance/runtime-options?') ? attempts[reads++].promise : null;
+  renderDefaults(root, { document, read, metadata: { agy: { ...pending } },
+    instance: { default_runtime: 'agy', defaults: { agy: { dream: agyDream() } } } });
+  const note = () => byId(root, 'settings-dream-catalog'), retry = () => byId(root, 'settings-dream-catalog-retry');
+  const rowShown = () => !allNodes(root).find(node => node.tagName === 'div' && node.children.includes(note())).hidden;
+  assert.equal(note().textContent, 'wb.catalog.loading');
+  assert.equal(retry().hidden, true, 'no retry while the first read is under way');
+  attempts[0].reject(new Error('offline'));
   await tick();
-  assert.equal(note()?.textContent, 'wb.catalog.command_failed');
-  assert.equal(note().hidden, false);
+  assert.equal(note().textContent, 'wb.catalog.command_failed');
+  assert.equal(rowShown(), true);
+  assert.equal(retry().hidden, false);
+  assert.equal(retry().textContent, 'wb.catalog.retry');
+  retry().dispatch('click');
+  assert.equal(reads, 2, 'retry reads the catalog again');
+  assert.equal(note().textContent, 'wb.catalog.loading');
+  assert.equal(retry().hidden, true);
+  attempts[1].resolve(loaded);
+  await tick();
+  assert.deepEqual(values(byId(root, 'settings-dream-model')), ['', 'gemini-helium', 'gemini-4-carbon', 'gemini-pro-orchestrator']);
+  assert.equal(rowShown(), false, 'a loaded catalog leaves no status');
+});
+
+test('a dream catalog retry that cannot start shows the failure again', async () => {
+  const loads = [];
+  const { root } = card('agy', agyDream(), { ...loaded, models: [], catalog_error: { code: 'command_failed' } },
+    { loadCatalog: runtime => { loads.push(runtime); } });
+  const note = () => byId(root, 'settings-dream-catalog'), retry = () => byId(root, 'settings-dream-catalog-retry');
+  assert.equal(retry().hidden, false);
+  retry().dispatch('click');
+  assert.deepEqual(loads, ['agy']);
+  await tick();
+  assert.equal(note().textContent, 'wb.catalog.command_failed');
+  assert.equal(retry().hidden, false);
+});
+
+test('a runtime without a combined catalog shows its catalog failure without a retry', () => {
+  const { root } = card('codex', { model: null, effort: null, default_model: 'gpt-a', default_effort: 'medium', efforts: ['medium'] },
+    { runtime: 'codex', models: [{ id: 'gpt-a' }], catalog_error: { code: 'command_failed' } });
+  assert.equal(byId(root, 'settings-dream-catalog').textContent, 'wb.catalog.command_failed');
+  assert.equal(byId(root, 'settings-dream-catalog-retry').hidden, true);
 });
 
 test('a dream edit survives the catalog arriving', async () => {

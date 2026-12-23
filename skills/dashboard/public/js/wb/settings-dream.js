@@ -10,7 +10,7 @@ const KINDS = ['model', 'effort'];
  * carries what is saved (`model`/`effort`, null meaning the runtime default), the defaults and the efforts the
  * runtime accepts for the effective model; the model list and the efforts of other models come from that runtime's
  * current options (`runtimeOptions(runtime)`), whose catalog may arrive after the card is drawn: `loadCatalog(runtime)`
- * asks for it and `refreshModels()` shows it.
+ * asks for it (a promise settling when that read ends) and `refreshModels()` shows it.
  */
 export function renderDream(root, { instance, runtimeOptions = () => null, loadCatalog = () => {}, document = root.ownerDocument,
   t = key => key, execute, confirm = async () => false, writable = () => true, technical = () => false } = {}) {
@@ -41,9 +41,15 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     const meta = runtimeOptions(runtime) ?? { runtime, models: [] };
     const models = modelOptionState({ ...meta, current_model: saved.model });
     for (const item of models.options) if (item.value !== '') option(model, item.value, item.labelKey ? t(item.labelKey) : item.label);
-    const catalog = element(document, 'span', meta.catalogPending ? t('wb.catalog.loading')
+    // Catalog status below the fields, with the model editor's Retry for a catalog that failed to load.
+    const catalogNote = element(document, 'span', meta.catalogPending ? t('wb.catalog.loading')
       : meta.catalog_error ? catalogMessage(meta.catalog_error, t) : '', 'wb-note');
-    catalog.hidden = !catalog.textContent;
+    catalogNote.id = 'settings-dream-catalog'; catalogNote.setAttribute('role', 'status');
+    const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm'); retry.type = 'button';
+    retry.id = 'settings-dream-catalog-retry';
+    retry.hidden = !(meta.combined_model_effort && meta.catalog_error && !meta.catalogPending);
+    const catalog = element(document, 'div', undefined, 'wb-action-row'); catalog.append(catalogNote, retry);
+    catalog.hidden = !catalogNote.textContent;
     const custom = element(document, 'input', undefined, 'wb-input'); custom.id = 'settings-dream-model-custom';
     custom.placeholder = t('actions.model_placeholder'); custom.setAttribute('aria-label', t('actions.custom'));
     model.value = saved.model == null ? '' : models.custom ? '__custom__' : saved.model;
@@ -79,11 +85,11 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     }
     fillEffort(effective, saved.effort);
     const fields = element(document, 'div', undefined, 'wb-model-fields');
-    fields.append(field(t('wb.settings.dream.model'), wrap(model), custom, catalog), effortField);
+    fields.append(field(t('wb.settings.dream.model'), wrap(model), custom), effortField);
     const save = element(document, 'button', t('btn.save'), 'wb-btn wb-btn-primary'); save.type = 'button'; save.id = 'settings-dream-save';
     const reset = element(document, 'button', t('wb.settings.dream.reset'), 'wb-btn'); reset.type = 'button'; reset.id = 'settings-dream-reset';
     const actions = element(document, 'div', undefined, 'wb-action-row'); actions.append(save, reset, result);
-    body.append(fields, actions);
+    body.append(fields, catalog, actions);
     const draft = () => ({
       model: model.value === '__custom__' ? custom.value.trim() || null : model.value || null,
       effort: effort.options[effort.selectedIndex]?.disabled ? saved.effort : effort.value || null,
@@ -100,8 +106,14 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     effort.addEventListener('change', refresh);
     save.addEventListener('click', () => submit(changes()));
     reset.addEventListener('click', () => submit(KINDS.filter(kind => saved[kind] != null).map(kind => ({ kind, value: null }))));
+    retry.addEventListener('click', () => {
+      const shown = view;
+      catalogNote.textContent = t('wb.catalog.loading'); retry.hidden = true;
+      // A finished load redraws the card; one that never started leaves the failure to show again.
+      Promise.resolve(loadCatalog(runtime)).finally(() => { if (view === shown) redrawKeepingEdit(); });
+    });
     refresh();
-    if (meta.catalogPending) loadCatalog(runtime);
+    if (meta.catalogPending) void loadCatalog(runtime);
   }
 
   // Puts an edited value back after a redraw, as far as the new lists offer it.
@@ -156,15 +168,19 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     view.reset.disabled = locked || (saved.model == null && saved.effort == null);
   }
 
+  function redrawKeepingEdit() {
+    const next = view.draft();
+    draw();
+    if (view) restore(next);
+  }
+
   draw();
   return {
     refresh,
     /** A runtime's options changed (its catalog arrived or failed): redraw this one's lists, keeping any edit. */
     refreshModels(changed) {
       if (!view || changed !== runtime) return;
-      const next = view.draft();
-      draw();
-      if (view) restore(next);
+      redrawKeepingEdit();
     },
     /** Newer instance data, or the runtime that is now current: the card follows the instance's current runtime. */
     apply(next, current = next?.default_runtime) {

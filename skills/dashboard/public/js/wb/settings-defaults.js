@@ -789,7 +789,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   }
   // ─── Nightly dreaming model and effort of the current engine ───
   dream = renderDream(root, { instance, runtimeOptions: runtime => metadata[runtime], document, t, execute, confirm, technical,
-    loadCatalog: runtime => void rows[runtime]?.loadCatalog(),
+    loadCatalog: runtime => rows[runtime]?.loadCatalog(),
     writable: () => !destroyed && writable() });
   redrawEngine(); rows[view]?.showCustom(); redrawModels();
   return {
