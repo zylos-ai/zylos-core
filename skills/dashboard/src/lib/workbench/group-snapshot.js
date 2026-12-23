@@ -32,8 +32,8 @@ function visibleObservations(batch, contexts, sanitizer) {
     })) : [];
     return [group, {
       identity,
-      status: { valid: status.valid, reason: status.reason, state: value?.state, idleSeconds: value?.idle_seconds, tools,
-        ...(status.valid ? {} : { sampledAt: status.sampledAt }) },
+      status: { valid: status.valid, reason: status.reason, state: value?.state, tools,
+        ...(status.reason === 'stale' ? { sampledAt: status.sampledAt } : {}) },
       usage: { valid: usage?.valid,
         facts: usage?.valid ? context?.usageFacts(usage.value) : null,
         compaction: usage?.valid && typeof context?.compactionTriggerTokens === 'function'

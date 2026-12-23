@@ -8,7 +8,7 @@ import { guardDatabase } from '../../comm-bridge/scripts/sqlite-schema.js';
 import * as schema from '../../comm-bridge/scripts/c4-schema.js';
 import { createStore } from '../../comm-bridge/scripts/c4-v2-store.js';
 import { createCoreReads } from '../src/lib/workbench/core-reads.js';
-import { C4Reader } from '../src/lib/c4-reader.js';
+import { C4Reader, groupSortMessagesSql } from '../src/lib/c4-reader.js';
 
 const loadCoreModule = name => import(new URL(`../../../cli/lib/${name}`, import.meta.url));
 const runtime = 'fixture-runtime';
@@ -116,4 +116,14 @@ test('batched message order keeps latest input and first-visible fallback', t =>
   assert.equal(batch.get('telegram:a').timestamp, '2026-11-20 00:00:01');
   assert.equal(batch.get('telegram:out-only').timestamp, '2026-11-20 00:00:04');
   assert.equal(batch.has('telegram:absent'), false);
+});
+
+test('group sort scans a covering index and seeks each group before reading message rows', t => {
+  const f = fixture(t);
+  const db = new Database(f.file, { readonly: true });
+  t.after(() => db.close());
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + groupSortMessagesSql).all().map(row => row.detail);
+  assert.ok(plan.some(detail => detail.includes('SCAN conversations USING COVERING INDEX idx_conv_group_id')), plan.join('\n'));
+  assert.equal(plan.filter(detail => detail.includes('SEARCH c USING INDEX idx_conv_group_id')).length, 2, plan.join('\n'));
+  assert.ok(!plan.some(detail => /SCAN c USING INDEX/.test(detail)), plan.join('\n'));
 });

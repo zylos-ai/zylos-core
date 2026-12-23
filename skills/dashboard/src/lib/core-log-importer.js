@@ -175,6 +175,7 @@ export class CoreLogImporter {
       this.rootWatcher = null;
       this.groupsChanged = true;
     });
+    if (!this.rootWatcher) this.groupsChanged = true;
     let entries;
     try {
       entries = await fs.readdir(root, { withFileTypes: true });
@@ -187,6 +188,7 @@ export class CoreLogImporter {
       this.groupsChanged = true;
     }
     const groups = new Set();
+    let watchUnavailable = !this.rootWatcher;
     const files = [p.RUN_FILES.EVENTS, p.RUN_FILES.CHILD_SESSIONS];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
@@ -209,6 +211,10 @@ export class CoreLogImporter {
         }
       }, changed);
       if (watcher) this.groupWatchers.set(group, watcher);
+      else {
+        this.groupsChanged = true;
+        watchUnavailable = true;
+      }
     }
     for (const [group, watcher] of this.groupWatchers) {
       if (groups.has(group)) continue;
@@ -226,6 +232,8 @@ export class CoreLogImporter {
         if (!groups.has(group)) this.pendingGroups.add(group);
       }
     }
+    if (watchUnavailable) this.health('core-log:watch', 'warning', { reason: 'watch_unavailable' });
+    else this.recoverHealth('core-log:watch');
     if (rescan) this.groupRescanAt = at;
   }
 

@@ -34,12 +34,12 @@ function fixture(t) {
     now: () => at, getSnapshot: async () => snapshot, getSnapshotKey: () => 'stable',
   });
   t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const add = (name, { age = 0, offset = 0, parent, runtime = 'claude', group, run, session = 'legacy' } = {}) => {
+  const add = (name, { age = 0, offset = 0, parent, runtime = 'claude', group, run, session = 'legacy', kind } = {}) => {
     const file = path.join(root, `${name}.jsonl`);
     fs.writeFileSync(file, 'line\n');
     fs.utimesSync(file, new Date(at - age), new Date(at - age));
     store.insertUsageTranscript({ transcript_path: file, runtime, session_id: session, session_group: group, run_id: run,
-      byte_offset: offset, parent_path: parent }, new Date(at).toISOString());
+      byte_offset: offset, parent_path: parent, kind }, new Date(at).toISOString());
     return file;
   };
   const statusline = age => {
@@ -102,6 +102,17 @@ test('finished transcript detection requires ending evidence when only hook poin
   await f.inventory.collect('claude', row => row.byte_offset);
   assert.equal(f.store.getUsageTranscript(ended).status, 'finished');
   assert.equal(f.store.getUsageTranscript(unknown).status, 'active');
+});
+
+test('a child transcript finishes when its parent group advances to another run', async t => {
+  const f = fixture(t);
+  f.snapshot.transcriptIdentityOnly = true;
+  f.snapshot.rows.push({ sessionGroup: 'g', live: { runId: 'new', sessionId: 'main' } });
+  const previous = f.add('previous-child', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'old', session: 'child', kind: 'child' });
+  const current = f.add('current-child', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'new', session: 'other-child', kind: 'child' });
+  await f.inventory.collect('claude', row => row.byte_offset);
+  assert.equal(f.store.getUsageTranscript(previous).status, 'finished');
+  assert.equal(f.store.getUsageTranscript(current).status, 'active');
 });
 
 test('Claude and Codex take no writer transaction for transcripts at EOF', async t => {

@@ -90,6 +90,7 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
       events.push(filter); return [];
     } };
   const c4Reader = { getInboundTimes: () => [] };
+  let lastBatch;
   const sessionObservations = {
     reader,
     async get() {
@@ -97,9 +98,9 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
       const groups = mode === 'single' ? [null] : [...new Set(['origin', ...keys])];
       const values = await Promise.all(groups.map(async key =>
         [key, structuredClone(await reader.readSessionState(key))]));
-      return { mode: modeError ? 'unreadable' : mode, group, observations: new Map(values) };
+      return lastBatch = { mode: modeError ? 'unreadable' : mode, group, observations: new Map(values) };
     },
-    peek() { return null; },
+    peek() { return lastBatch ?? null; },
   };
   const service = createGroupSnapshot({ zylosDir: root, store, core, now: () => clock, readPm2, readSystem, displayNames, sessionObservations,
     readChannels: () => [{ channel: 'telegram', service: 'zylos-telegram' }],
@@ -118,13 +119,29 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
           health: () => healthRecord });
       } };
     } });
-  return { service, root, calls, observations, live, reads, events, reader, core, store, c4Reader,
+  return { service, root, calls, observations, live, reads, events, reader, core, store, c4Reader, sessionObservations,
     addCleanup: close => cleanup.push(close),
     failStatusRead: (group, error) => statusReadErrors.set(group, error),
     setHealth: value => { healthRecord = value; }, setConfigRuntime: value => { configRuntime = value; }, failConfig: value => { configFailure = value; },
     setNow: value => { clock = value; }, advance: value => { clock += value; }, setMode: value => { mode = value; },
     failUnexpected: value => { unexpected = value; }, now: () => clock };
 }
+
+test('snapshot reuses samples that differ only in volatile idle status fields', async t => {
+  const f = fixture(t);
+  const observation = f.live.get('telegram:g0');
+  Object.assign(observation.status.value, { state: 'idle', idle_seconds: 1, updated_at: f.now() });
+  await f.sessionObservations.get();
+  const first = await f.service.getSnapshot(f.now(), { cachedObservations: true });
+  f.advance(2500);
+  Object.assign(observation.status.value, { idle_seconds: 3, updated_at: f.now() });
+  observation.status.sampledAt = f.now();
+  await f.sessionObservations.get();
+  assert.equal(await f.service.getSnapshot(f.now(), { cachedObservations: true }), first);
+  observation.status.value.state = 'busy';
+  await f.sessionObservations.get();
+  assert.notEqual(await f.service.getSnapshot(f.now(), { cachedObservations: true }), first);
+});
 
 // HTTP integration: real config PUT, cached group detail GET, and the shared
 // configuration summary. Run for config writes or snapshot refresh wiring.

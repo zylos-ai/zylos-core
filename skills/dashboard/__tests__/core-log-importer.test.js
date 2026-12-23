@@ -116,6 +116,27 @@ test('quiet groups skip stream scans and transactions while late appends and mis
   assert.equal(watchers.size, 0);
 });
 
+test('watch registration failure polls existing and new groups on the next round', async t => {
+  let at = 0;
+  const f = fixture(t, {
+    now: () => at,
+    watchDirectory() { throw Object.assign(new Error('watch limit'), { code: 'ENOSPC' }); },
+  });
+  const env = { ZYLOS_DIR: f.root };
+  const existing = groupRunDir('existing', env);
+  fs.mkdirSync(existing, { recursive: true });
+  fs.writeFileSync(path.join(existing, RUN_FILES.EVENTS), line('initial'));
+  await f.importer.poll();
+  fs.appendFileSync(path.join(existing, RUN_FILES.EVENTS), line('appended'));
+  const added = groupRunDir('added', env);
+  fs.mkdirSync(added, { recursive: true });
+  fs.writeFileSync(path.join(added, RUN_FILES.EVENTS), line('new-group'));
+  at += 1000;
+  await f.importer.poll();
+  assert.deepEqual(new Set(f.events().map(row => row.event_type)), new Set(['initial', 'appended', 'new-group']));
+  assert.equal(f.store.db.prepare("SELECT status FROM source_health WHERE name='core-log:watch'").get().status, 'warning');
+});
+
 test('two rotations between polls consume old tail, every middle and current; rename preserves identity', async t => {
   const f=fixture(t); f.write(line('old')); await f.read(); f.append(line('old-tail'));
   fs.renameSync(f.file,path.join(f.root,'events.100.jsonl')); f.write(line('middle'));

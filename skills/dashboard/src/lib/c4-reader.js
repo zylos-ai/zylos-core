@@ -8,6 +8,15 @@ import { timelinePage, timelineQuery } from './workbench/timeline-page.js';
 
 // Keep this predicate aligned for list ordering and incremental invalidation.
 export const receivedMessage = "c.direction='in' AND c.channel<>'' AND c.channel NOT IN ('void','control')";
+export const groupSortMessagesSql = `SELECT c.session_group AS sessionGroup, c.id, c.timestamp
+  FROM (SELECT DISTINCT session_group FROM conversations INDEXED BY idx_conv_group_id) groups
+  JOIN conversations c ON c.id = COALESCE(
+    (SELECT c.id FROM conversations c INDEXED BY idx_conv_group_id
+      WHERE c.session_group=groups.session_group AND ${receivedMessage} ORDER BY c.id DESC LIMIT 1),
+    (SELECT c.id FROM conversations c INDEXED BY idx_conv_group_id
+      WHERE c.session_group=groups.session_group AND ((c.session_group='origin' AND ${originVisible}) OR (${visible}))
+      ORDER BY c.id LIMIT 1)
+  )`;
 
 // A channel that stops sending would otherwise keep an old failure alerting forever.
 const SEND_FAILURE_ALERT_MS = 24 * 60 * 60 * 1000;
@@ -133,14 +142,7 @@ export class C4Reader {
   getGroupSortMessages() {
     const db = this._open();
     if (!db) throw new Error('Group message order unavailable');
-    return new Map(db.prepare(`SELECT c.session_group AS sessionGroup, c.id, c.timestamp
-      FROM conversations c JOIN (
-        SELECT c.session_group, COALESCE(
-          MAX(CASE WHEN ${receivedMessage} THEN c.id END),
-          MIN(CASE WHEN ((c.session_group='origin' AND ${originVisible}) OR (${visible})) THEN c.id END)
-        ) AS sortId
-        FROM conversations c GROUP BY c.session_group
-      ) ordered ON ordered.sortId=c.id`).all().map(row => [row.sessionGroup, row]));
+    return new Map(db.prepare(groupSortMessagesSql).all().map(row => [row.sessionGroup, row]));
   }
 
   getInboundTimes({ since, groups }) {

@@ -127,10 +127,10 @@ export class UsageTranscripts {
     if (this._legacy?.runtime === row.runtime && row.run_id == null && row.session_group == null) {
       return this._legacy.stale || row.session_id !== this._legacy.sessionId;
     }
-    if (!childTranscript(row) && live) {
-      if (live.sessionId === row.session_id) return false;
+    if (live) {
+      if (!childTranscript(row) && live.sessionId === row.session_id) return false;
       if (row.run_id != null && row.run_id !== live.runId) return true;
-      if (row.run_id === live.runId && live.sessionId && row.session_id !== live.sessionId) return true;
+      if (!childTranscript(row) && row.run_id === live.runId && live.sessionId && row.session_id !== live.sessionId) return true;
     }
     if (snapshot && !snapshot.transcriptIdentityOnly && !live) return true;
     if (!row.run_id) return false;
