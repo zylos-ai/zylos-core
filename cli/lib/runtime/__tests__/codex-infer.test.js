@@ -23,7 +23,10 @@ console.log(JSON.stringify([{name:'synthetic-mcp'}]));
     ] }],
   });
   assert.equal(prepared.args.filter(arg => arg === '--json').length, 1);
-  assert.deepEqual(prepared.args.slice(-5), ['-i', path.join(cwd, 'image-1.png'), '-i', path.join(cwd, 'image-2.jpg'), '-']);
+  assert.equal(prepared.args.at(-2), '--json');
+  assert.deepEqual(prepared.args.slice(-6), [
+    '-i', path.join(cwd, 'image-1.png'), '-i', path.join(cwd, 'image-2.jpg'), '--json', '-',
+  ]);
   assert.equal(prepared.stdin, 'Literal [image 1]\n[image 1]\n[image 2]');
   for (const [file, content] of [['image-1.png', 'a'], ['image-2.jpg', 'b']]) {
     assert.equal(fs.readFileSync(path.join(cwd, file), 'utf8'), content);

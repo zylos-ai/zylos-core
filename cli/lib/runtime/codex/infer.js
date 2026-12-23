@@ -40,7 +40,8 @@ export const infer = Object.freeze({
       }
     }
     return {
-      args: [...args.slice(0, -1), ...images, args.at(-1)], env: childEnv, stdin,
+      // Keep the stdin marker after --json so -i cannot consume it as an image.
+      args: [...args.slice(0, -2), ...images, ...args.slice(-2)], env: childEnv, stdin,
       decode(stdout) {
         let completed;
         for (const line of stdout.trim().split('\n')) {

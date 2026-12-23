@@ -666,8 +666,8 @@ if (argv.includes('mcp')) {
       assert.equal(plain.argv[plain.argv.indexOf('--sandbox') + 1], 'read-only');
       assert.deepEqual(plain.argv.slice(-2), ['--json', '-']);
       assert.equal(vision.argv.filter(arg => arg === '--json').length, 1);
-      assert.deepEqual(vision.argv.slice(-5), ['-i', path.join(vision.cwd, 'image-1.png'),
-        '-i', path.join(vision.cwd, 'image-2.jpg'), '-']);
+      assert.deepEqual(vision.argv.slice(-6), ['-i', path.join(vision.cwd, 'image-1.png'),
+        '-i', path.join(vision.cwd, 'image-2.jpg'), '--json', '-']);
       assert.equal(vision.input, 'User: Literal [image 1]\n[image 1]\n[image 2]\n\nAssistant: Seen');
       assert.deepEqual(vision.images, [
         { file: 'image-1.png', data: 'YQ==', mode: 0o600 },
