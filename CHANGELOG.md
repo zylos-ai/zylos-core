@@ -17,7 +17,7 @@ checks the key against the Gemini endpoint the runtime actually uses.
 - Run `zylos upgrade --self --version 1.2.2-beta.1` (or
   `zylos upgrade --self --beta`). In Docker, run it inside the container.
 - **Antigravity relay validation (#2227).** When the launch environment
-  exposes `GOOGLE_GEMINI_BASE_URL`, the API-key probe requests
+  provides a non-empty `GOOGLE_GEMINI_BASE_URL`, the API-key probe requests
   `/v1beta/models` under that base URL instead of Google's endpoint. A base
   URL that is not HTTPS, carries credentials, a query or a fragment, or cannot be
   parsed now reports an uncertain result without sending a request.
