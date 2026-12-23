@@ -28,18 +28,18 @@ export async function componentExec(root, [name, separator, command, ...args]) {
     if (!Object.hasOwn(components, name)) throw new Error('Component is not installed: ' + name);
     directory = componentShareDirectory(root, name);
     sandbox = componentSandboxSelected(root, name);
+    const skillDir = componentSkillDirectory(root, name, components[name]);
+    const bins = parseSkillMd(skillDir)?.frontmatter?.bin;
+    let argv0 = command;
+    if (bins && Object.hasOwn(bins, command)) {
+      const script = bins[command];
+      const target = validBinEntry(command, script) && resolveBinTarget(skillDir, script);
+      if (!target) throw new Error('Invalid component bin entry: ' + JSON.stringify(command));
+      try { makeBinExecutable(target); }
+      catch (error) { return fail(error.message, 126); }
+      argv0 = sandbox ? '/zylos/component/' + path.relative(realpathSync(skillDir), target) : target;
+    }
     if (sandbox) {
-      const skillDir = componentSkillDirectory(root, name, components[name]);
-      const bins = parseSkillMd(skillDir)?.frontmatter?.bin;
-      let argv0 = command;
-      if (bins && Object.hasOwn(bins, command)) {
-        const script = bins[command];
-        const target = validBinEntry(command, script) && resolveBinTarget(skillDir, script);
-        if (!target) throw new Error('Invalid component bin entry: ' + JSON.stringify(command));
-        try { makeBinExecutable(target); }
-        catch (error) { return fail(error.message, 126); }
-        argv0 = '/zylos/component/' + path.relative(realpathSync(skillDir), target);
-      }
       executable = process.execPath;
       args = [
         fileURLToPath(new URL('./sandbox/service-exec.js', import.meta.url)),
@@ -47,8 +47,7 @@ export async function componentExec(root, [name, separator, command, ...args]) {
       ];
       options = { stdio: 'inherit', shell: false };
     } else {
-      const bins = components[name]?.bin;
-      executable = bins && Object.hasOwn(bins, command) ? bins[command] : command;
+      executable = argv0;
       options = { cwd: directory, env: { ...process.env, PWD: directory }, stdio: 'inherit', shell: false };
     }
   } catch (error) {

@@ -66,17 +66,7 @@ Please provide API_KEY (Your API key):
 
 For sensitive values, remind user it will be stored securely.
 
-After collecting values:
-
-- If `skill.hooks.configure` exists, pipe the collected values as stdin JSON to that hook:
-
-```bash
-printf '%s\n' '{"API_KEY":"value"}' | ZYLOS_COMPONENT=<component> ZYLOS_SKILL_DIR=~/zylos/.claude/skills/<component> ZYLOS_DATA_DIR=~/zylos/components/<component> node ~/zylos/.claude/skills/<component>/hooks/configure.js
-```
-
-- If the configure hook succeeds, continue.
-- If the configure hook fails, clearly report the failure and continue the install flow. The component may need manual configuration before service start succeeds.
-- If no configure hook exists, write collected values to `~/zylos/.env` for legacy components.
+If the install result has `setupRequired: true`, collect the listed values for the setup command in Step 5. Use the standard input examples in Step 5 and keep sensitive values out of command arguments and logs.
 
 ### Step 4: Set Up PATH for Bin Commands
 
@@ -86,16 +76,21 @@ If the JSON output includes `skill.bin` entries (component provides CLI commands
 export PATH="$HOME/zylos/bin:$PATH" && <command>
 ```
 
-### Step 5: Execute Post-Install Hook
+Multiple components may declare the same command name. The Host PATH link points to the last installed or upgraded declaration. Uninstall removes only the component's own links, and a switch back to Host preserves another component's link. If the link owner is removed, the name disappears from this PATH directory. Use `zylos component exec <name> -- <command>` to run the selected component's declared file.
 
-If `skill.hooks.post-install` exists in the JSON output, run it. If Step 4 applied (component has bin), include the PATH prefix:
+### Step 5: Complete Component Setup
+
+When `setupRequired` is true, run the command from `next` once, with `--json` to get separate `configureResult` and `postInstallResult` fields:
 
 ```bash
-export PATH="$HOME/zylos/bin:$PATH" && node ~/zylos/.claude/skills/<component>/hooks/post-install.js
+# With configuration values (placeholder example)
+printf '%s' '{"API_KEY":"<value>"}' | zylos component setup <name> --json
+
+# Without configuration values
+zylos component setup <name> --json < /dev/null
 ```
 
-Set environment variables: `ZYLOS_COMPONENT`, `ZYLOS_SKILL_DIR`, `ZYLOS_DATA_DIR`.
-If the hook fails, investigate and fix the issue.
+Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
 
 ### Step 6: Start Service and Guide User
 
@@ -112,11 +107,8 @@ Use the same preview, single approval card, and digest-based installation from S
 After the approved install succeeds, the JSON `skill` field tells you what to do:
 
 1. **Bin PATH**: If `skill.bin` exists, prefix all subsequent commands with `export PATH="$HOME/zylos/bin:$PATH" && `.
-2. **Config**: If `skill.config.required` exists, inform user which config values are needed. In C4 mode, user provides values via follow-up messages.
-   - If `skill.hooks.configure` exists, pipe collected values as stdin JSON to the configure hook with `ZYLOS_COMPONENT`, `ZYLOS_SKILL_DIR`, and `ZYLOS_DATA_DIR` set.
-   - If the configure hook fails, report the failure and continue; do not roll back the installation solely because configuration failed.
-   - If no configure hook exists, write collected values to `~/zylos/.env` for backward compatibility.
-3. **Hooks**: If `skill.hooks.post-install` exists, run it (with PATH prefix if step 1 applied).
+2. **Config**: If `awaitingConfiguration` is true, collect the values listed in `skill.config.required`.
+3. **Setup**: If `setupRequired` is true, run the command from `next` once with `--json`. Use the [Step 5 examples](#step-5-complete-component-setup) for JSON on standard input or empty input from `/dev/null`. Report any failure from either hook. For staged installs where Core already ran setup, use the hook results included in `skill`.
 4. **Service**: If `skill.service` exists, start it and verify.
 5. **Next Steps**: If `skill.nextSteps` exists, execute it — see [Next Steps Handling](#next-steps-handling) below.
 6. **SKILL.md**: If the component's SKILL.md has additional setup documentation beyond the frontmatter, read and follow it for any remaining configuration steps.

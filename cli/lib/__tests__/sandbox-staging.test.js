@@ -18,17 +18,28 @@ function fixture(t) {
 
 function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
   host = false, json = true, npm = !host, blockedDomain,
-  mode = host ? '--host' : '--sandbox', service = '  service:\n    entry: service.js\n',
+  mode = host ? '--host' : '--sandbox', service = '  service:\n    entry: service.js\n', setupHooks = false,
 } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'source');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
   for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
-  const lifecycle = service || npm ? 'lifecycle:\n' + service + (npm ? '  npm: true\n' : '') : '';
+  const hooks = setupHooks ? '  hooks:\n    configure: configure.mjs\n    post-install: post.mjs\n' : '';
+  const lifecycle = service || npm || hooks ? 'lifecycle:\n' + service + (npm ? '  npm: true\n' : '') + hooks : '';
   if (sandbox !== null) fs.writeFileSync(path.join(source, 'SKILL.md'),
     '---\nname: preview-test\n' + lifecycle + sandbox + '---\nDescription\n');
   fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ scripts: { postinstall: 'exit 9' } }));
+  if (setupHooks) {
+    fs.writeFileSync(path.join(source, 'configure.mjs'), `
+      import fs from 'node:fs';
+      fs.writeFileSync('configure.ran', fs.readFileSync(0, 'utf8'));
+    `);
+    fs.writeFileSync(path.join(source, 'post.mjs'), `
+      import fs from 'node:fs';
+      fs.writeFileSync('post.ran', 'yes');
+    `);
+  }
   const at = relative => new URL(relative, import.meta.url).href;
   const script = `
     import { mock } from 'node:test';
@@ -83,6 +94,12 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
       ...await import(${JSON.stringify(at('../sandbox/gateway-client.js'))}),
       reloadSandboxGateway: () => ({ status: 200 }),
     } });
+    if (${setupHooks}) {
+      mock.module(${JSON.stringify(at('../sandbox/component-command.js'))}, { namedExports: {
+        ...await import(${JSON.stringify(at('../sandbox/component-command.js'))}),
+        componentNodeCommand: (_root, _name, _skillDir, hook) => ({ file: process.execPath, args: [hook] }),
+      } });
+    }
     const { addComponent } = await import(${JSON.stringify(at('../../commands/add.js'))});
     const args = process.argv.slice(1);
     if (args.includes('--inspect-host-grants')) {
@@ -153,6 +170,19 @@ test('sandbox add persists HOME for an approved manifest with sandbox support', 
 });
 
 const sandboxDeclaration = 'sandbox:\n';
+test('staged Sandbox JSON installation runs and reports both hooks without required configuration', t => {
+  const { run, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { npm: false, setupHooks: true });
+  const result = output(run('--yes'));
+  assert.equal(result.success, true);
+  assert.equal(result.awaitingConfiguration, false);
+  assert.equal(result.setupRequired, undefined);
+  assert.equal(result.skill.configureResult.success, true);
+  assert.equal(result.skill.postInstallResult.success, true);
+  const skillDir = path.join(zylos, installedSkill);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(skillDir, 'configure.ran'), 'utf8')), {});
+  assert.equal(fs.readFileSync(path.join(skillDir, 'post.ran'), 'utf8'), 'yes');
+});
+
 const packageDeclaration = '  system_packages:\n    apt: [example]\n    pip: [example-python]\n';
 for (const [label, manifest, probe, reason, service] of [
   ['missing sandbox section', '', undefined, 'NO_SANDBOX_SECTION'],

@@ -153,3 +153,36 @@ test('component upgrade retains saved grants', linux, t => {
   assert.equal(JSON.parse(child.stdout).success, true, child.stdout);
   assert.deepEqual(read().dashboardApi, [schedule]);
 });
+
+for (const occupied of [false, true]) {
+  test(`switching to Host ${occupied ? 'preserves a conflicting command and rolls back' : 'restores its owned commands'}`, linux, async t => {
+    const { root, save, read, dir, skill } = fixture(t);
+    const first = path.join(root, 'bin/first-command');
+    const second = path.join(root, 'bin/second-command');
+    const target = path.join(dir, 'command.js');
+    fs.writeFileSync(target, '#!/usr/bin/env node\n');
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.replace('sandbox:', [
+      'bin:', '  first-command: command.js', '  second-command: command.js', 'sandbox:',
+    ].join('\n')));
+    save({ enabled: true });
+    if (occupied) fs.writeFileSync(second, 'another command');
+    const disable = () => updateSandboxProfile(root, 'example', { enabled: false }, {
+      needed: async () => false, health: async () => ({ status: 503 }),
+      reconcile: async () => {}, stopIfIdle: async () => {}, pm2: { readPm2List: () => [] },
+    });
+    const registry = () => JSON.parse(fs.readFileSync(path.join(root, '.zylos/components.json')));
+    if (occupied) {
+      await assert.rejects(disable(), { code: 'bin_conflict' });
+      assert.equal(read().enabled, true);
+      assert.equal(fs.lstatSync(first, { throwIfNoEntry: false }), undefined);
+      assert.equal(fs.readFileSync(second, 'utf8'), 'another command');
+      assert.equal(registry().example.bin, undefined);
+    } else {
+      await disable();
+      assert.equal(read().enabled, false);
+      assert.equal(fs.readlinkSync(first), target);
+      assert.equal(fs.readlinkSync(second), target);
+      assert.deepEqual(registry().example.bin, { 'first-command': first, 'second-command': second });
+    }
+  });
+}

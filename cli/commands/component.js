@@ -1045,7 +1045,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
         // Update bin symlinks (remove old, create new)
         const oldBin = components[component].bin;
-        if (oldBin) unlinkBins(oldBin);
+        if (oldBin) unlinkBins(oldBin, skillDir);
         const updatedSkill = parseSkillMd(skillDir);
         const newBin = linkBins(skillDir, updatedSkill?.frontmatter?.bin);
         if (newBin) {
@@ -1869,7 +1869,7 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
 
     // 2. Remove bin symlinks
     if (comp.bin) {
-      unlinkBins(comp.bin);
+      unlinkBins(comp.bin, comp.skillDir || path.join(SKILLS_DIR, target));
       steps.push({ action: 'Bin symlinks removed', success: true });
       if (!jsonOutput) console.log(`  ${success('Bin symlinks removed')}`);
     }

@@ -278,27 +278,64 @@ test('unassignment finishes after a disconnect and a queued restart waits for it
   }
 });
 
-test('unassignment preserves Core admission errors across the subprocess and HTTP boundaries', async t => {
-  const { serve, zylosDir, readSaved } = harness(t, {
-    assigned: true,
-    lifecycle: {
-      updateSandboxProfile(name, profile) {
-        const core = createCoreSandbox({
-          zylosDir,
-          coreDirectory: () => path.join(zylosDir, 'core'),
-          execute: async () => ({ stdout: JSON.stringify({
-            error: { code: 'UPGRADE_IN_PROGRESS', message: 'Upgrade in progress' },
-          }) }),
-        });
-        return core.updateSandboxProfile(name, profile);
+for (const [label, code] of [
+  ['a component upgrade', 'UPGRADE_IN_PROGRESS'],
+  ['a conflicting Host command', 'bin_conflict'],
+]) {
+  test(`unassignment reports ${label} as an HTTP conflict`, async t => {
+    const { serve, zylosDir, readSaved } = harness(t, {
+      assigned: true,
+      lifecycle: {
+        updateSandboxProfile(name, profile) {
+          const core = createCoreSandbox({
+            zylosDir,
+            coreDirectory: () => path.join(zylosDir, 'core'),
+            execute: async () => ({ stdout: JSON.stringify({
+              error: { code, message: 'Core rejected the profile' },
+            }) }),
+          });
+          return core.updateSandboxProfile(name, profile);
+        },
       },
-    },
+    });
+    const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, code);
+    assert.equal(readSaved('pages').enabled, true);
   });
-  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
-  assert.equal(res.status, 409);
-  assert.equal(res.body.error.code, 'UPGRADE_IN_PROGRESS');
-  assert.equal(readSaved('pages').enabled, true);
-});
+}
+
+for (const [label, method, suffix, profile] of [
+  ['save', 'PUT', '', enabled({ network: { allowDomains: ['example.com'] } })],
+  ['unassign', 'PUT', '', defaultProfile('pages')],
+  ['restart', 'POST', '/restart', undefined],
+]) {
+  test(`Core upgrades block Dashboard ${label} before side effects`, async t => {
+    const fixture = harness(t, { assigned: true, lifecycle: {
+      withAdmission(name, operation) {
+        return createCoreSandbox({
+          zylosDir: fixture.zylosDir,
+          coreDirectory: () => new URL('../../../../../../cli/lib', import.meta.url).pathname,
+        }).withAdmission(name, operation);
+      },
+    } });
+    const { zylosDir, calls, serve, profileFile } = fixture;
+    const marker = path.join(zylosDir, '.zylos', 'upgrade', 'active.json');
+    fs.mkdirSync(path.dirname(marker));
+    fs.writeFileSync(marker, '{}');
+    const before = fs.readFileSync(profileFile('pages'));
+    const run = () => serve(request(method, '/api/sandbox/components/pages' + suffix, owner, profile));
+    const rejected = await run();
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.error.code, 'core_upgrade_in_progress');
+    assert.deepEqual(fs.readFileSync(profileFile('pages')), before);
+    assert.deepEqual(calls.updates, []);
+    assert.deepEqual(calls.restarts, []);
+    assert.deepEqual(calls.reload, []);
+    fs.unlinkSync(marker);
+    assert.equal((await run()).status, 200);
+  });
+}
 
 test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
   const events = [];

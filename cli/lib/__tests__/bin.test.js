@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it, beforeEach, afterEach, after } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,8 +8,9 @@ import os from 'node:os';
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-bin-test-'));
 process.env.ZYLOS_DIR = tmpRoot;
 
-const { linkBins, makeBinExecutable, unlinkBins } = await import('../bin.js');
+const { linkBins, makeBinExecutable, unlinkBins, applyBinLinkChanges, binWarnings } = await import('../bin.js');
 const { BIN_DIR } = await import('../config.js');
+after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
 
 describe('linkBins', () => {
   let skillDir;
@@ -66,7 +67,7 @@ describe('unlinkBins', () => {
     const filePath = path.join(binDir, 'regular-file');
     fs.writeFileSync(filePath, 'not a symlink');
 
-    unlinkBins({ 'regular-file': filePath });
+    unlinkBins({ 'regular-file': filePath }, tmpRoot);
 
     // Regular file should still exist
     assert.ok(fs.existsSync(filePath));
@@ -75,4 +76,64 @@ describe('unlinkBins', () => {
     fs.unlinkSync(filePath);
   });
 
+});
+
+describe('shared Host command names', () => {
+  it('removes only owned links, including links whose old executable is gone', () => {
+    const first = path.join(tmpRoot, 'first');
+    const second = path.join(tmpRoot, 'second');
+    for (const dir of [first, second]) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'cli'), '');
+    }
+    const a = linkBins(first, { shared: 'cli', obsolete: 'cli' });
+    const b = linkBins(second, { shared: 'cli' });
+    assert.deepEqual(binWarnings({ first: { skillDir: first, bin: a }, second: { skillDir: second, bin: b } }), []);
+    fs.unlinkSync(path.join(first, 'cli'));
+    unlinkBins(a, first);
+    assert.equal(fs.readlinkSync(b.shared), path.join(second, 'cli'));
+    assert.equal(fs.lstatSync(a.obsolete, { throwIfNoEntry: false }), undefined);
+    unlinkBins(b, second);
+    assert.equal(fs.lstatSync(b.shared, { throwIfNoEntry: false }), undefined);
+  });
+
+  it('exclusive linking preserves another registered owner and rejects unrelated links', () => {
+    const first = path.join(tmpRoot, 'owner');
+    const second = path.join(tmpRoot, 'restored');
+    for (const dir of [first, second]) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'cli'), '');
+    }
+    const bin = linkBins(first, { command: 'cli' });
+    const created = [];
+    assert.throws(() => linkBins(second, { command: 'cli' }, { exclusive: true, created }), { code: 'bin_conflict' });
+    assert.equal(fs.readlinkSync(bin.command), path.join(first, 'cli'));
+    const unregistered = { owner: { skillDir: first }, restored: { skillDir: second, bin } };
+    assert.throws(() => linkBins(second, { command: 'cli' }, {
+      exclusive: true, created, components: unregistered,
+    }), { code: 'bin_conflict' });
+    assert.equal(fs.readlinkSync(bin.command), path.join(first, 'cli'));
+    assert.equal(binWarnings(unregistered).length, 1);
+
+    const components = { owner: { skillDir: first, bin } };
+    assert.deepEqual(linkBins(second, { command: 'cli' }, { exclusive: true, created, components }), bin);
+    assert.deepEqual(created, []);
+    applyBinLinkChanges(tmpRoot, second, created);
+    assert.equal(fs.readlinkSync(bin.command), path.join(first, 'cli'));
+    fs.unlinkSync(bin.command);
+  });
+
+  it('rollback leaves a link replaced by another owner untouched', () => {
+    const first = path.join(tmpRoot, 'rollback');
+    fs.mkdirSync(first);
+    const target = path.join(first, 'cli');
+    fs.writeFileSync(target, '');
+    const created = [];
+    const bin = linkBins(first, { rollback: 'cli' }, { exclusive: true, created });
+    fs.unlinkSync(bin.rollback);
+    fs.symlinkSync('/unrelated-command', bin.rollback);
+    applyBinLinkChanges(tmpRoot, first, created);
+    assert.equal(fs.readlinkSync(bin.rollback), '/unrelated-command');
+    fs.unlinkSync(bin.rollback);
+  });
 });

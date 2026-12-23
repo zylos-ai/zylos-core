@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import path from 'node:path';
-import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
+import { componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
@@ -47,8 +47,8 @@ import { parseSkillMd, detectComponentType } from '../lib/skill.js';
 import { linkBins } from '../lib/bin.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { promptYesNo, prompt, promptSecret } from '../lib/prompts.js';
-import { writeEnvEntries } from '../lib/env.js';
-import { hasConfigureHook, runConfigureHook } from '../lib/configure-hook.js';
+import { hasConfigureHook } from '../lib/configure-hook.js';
+import { runComponentSetup } from '../lib/component-setup.js';
 import { registerService } from '../lib/service.js';
 import { syncSessionShards } from '../lib/sync-session-shards.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
@@ -768,7 +768,6 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   const hooks = lifecycle.hooks || {};
   const configureHook = hasConfigureHook(hooks) ? hooks.configure : null;
   const nextSteps = fm['next-steps'] || fm.nextSteps || null;
-  let configureResult = null;
 
   // Resolve version: prefer resolved tag, then SKILL.md frontmatter, then package.json
   // When installing from branch, skip resolved.version (it may be auto-populated
@@ -886,38 +885,19 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   }
 
   const requiredConfig = config.required;
-  const runPostInstall = (stdio = 'inherit') => {
-    if (!hooks['post-install']) return null;
-    const hookPath = path.resolve(skillDir, hooks['post-install']);
-    if (!fs.existsSync(hookPath)) return null;
-    if (!jsonOutput) console.log(`  ${cyan('Running post-install hook...')}`);
-    try {
-      const command = componentNodeCommand(ZYLOS_DIR, resolved.name, skillDir, hookPath);
-      execFileSync(command.file, command.args, {
-        detached: command.args[0] !== hookPath,
-        cwd: skillDir,
-        stdio,
-      });
-      if (!jsonOutput) console.log(`  ${success('Post-install hook complete.')}`);
-      return { success: true };
-    } catch {
-      if (!jsonOutput) console.log(`  ${warn('Post-install hook had issues (non-fatal).')}`);
-      return { success: false };
-    }
-  };
+  const runSetup = (values, configureEmpty, stdio) => runComponentSetup({
+    name: resolved.name, skillDir, dataDir, hooks, values, configureEmpty, stdio,
+    ...(!jsonOutput && { log: message => console.log(`  ${message}`) }),
+  });
 
   // JSON mode leaves setup requiring user-supplied values to the caller.
   if (jsonOutput) {
-    let postInstallResult = null;
     const awaitingConfiguration = Array.isArray(requiredConfig) && requiredConfig.length > 0;
-    if (staged && !awaitingConfiguration) {
-      if (configureHook) {
-        configureResult = runConfigureHook({
-          componentName: resolved.name, skillDir, dataDir, hookRef: configureHook, configValues: {}, stdio: 'ignore',
-        });
-      }
-      postInstallResult = runPostInstall('ignore');
-    }
+    const setupRequired = awaitingConfiguration || !staged;
+    const next = `zylos component setup ${resolved.name}`;
+    const { configureResult, postInstallResult } = setupRequired
+      ? { configureResult: null, postInstallResult: null }
+      : runSetup({}, true, 'ignore');
     const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
     let reply = branch
       ? `${resolved.name} installed (branch: ${branch})`
@@ -925,6 +905,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     if (Array.isArray(requiredConfig) && requiredConfig.length > 0) {
       const names = requiredConfig.map(c => typeof c === 'string' ? c : c.name);
       reply += `\nRequired config: ${names.join(', ')}`;
+    }
+    if (setupRequired) {
+      if (awaitingConfiguration) reply += `\nCollect the required configuration and pass it as stdin JSON to ${next}.`;
     }
     if (nextSteps) {
       reply += `\nNext: ${nextSteps}`;
@@ -939,6 +922,8 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       branch: branch || null,
       skillDir,
       dataDir,
+      awaitingConfiguration,
+      ...(setupRequired && { setupRequired, next }),
       sessionShardsSync,
       skill: {
         hooks: Object.keys(hooks).length > 0 ? hooks : null,
@@ -966,9 +951,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   // Terminal mode: interactive setup
 
   // Step 6: Collect required configuration
+  const collectedEntries = {};
   if (Array.isArray(requiredConfig) && requiredConfig.length > 0) {
     console.log(`\n${heading('Configuration:')}`);
-    const collectedEntries = {};
 
     for (const item of requiredConfig) {
       const name = typeof item === 'string' ? item : item.name;
@@ -987,43 +972,11 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       }
     }
 
-    if (Object.keys(collectedEntries).length > 0) {
-      if (configureHook) {
-        console.log(`  ${cyan('Running configure hook...')}`);
-        configureResult = runConfigureHook({
-          componentName: resolved.name,
-          skillDir,
-          dataDir,
-          hookRef: configureHook,
-          configValues: collectedEntries,
-        });
-        if (!configureResult.success) {
-          console.log(`  ${warn(`Configure hook failed: ${configureResult.error}`)}`);
-          console.log(`  ${dim('Installation will continue; the component may need manual configuration before it can run.')}`);
-        } else {
-          console.log(`  ${success('Configure hook complete.')}`);
-        }
-      } else {
-        const envResult = writeEnvEntries(collectedEntries, resolved.name);
-        if (envResult.written.length > 0) {
-          console.log(`  ${success(`Saved ${envResult.written.length} variable(s) to .env`)}`);
-        }
-        if (envResult.skipped.length > 0) {
-          console.log(`  ${dim(`Skipped existing: ${envResult.skipped.join(', ')}`)}`);
-        }
-      }
-    }
   }
-
-  if (staged && configureHook && !configureResult) {
-    configureResult = runConfigureHook({
-      componentName: resolved.name, skillDir, dataDir, hookRef: configureHook, configValues: {},
-    });
-    if (!configureResult.success) console.log(`  ${warn(`Configure hook failed: ${configureResult.error}`)}`);
+  const { configureResult } = runSetup(collectedEntries, staged, 'inherit');
+  if (configureResult?.success === false) {
+    console.log(`  ${dim('Installation will continue; the component may need manual configuration before it can run.')}`);
   }
-
-  // Step 7: Run post-install hook
-  runPostInstall();
   const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
   if (sessionShardsSync.message) console.log(sessionShardsSync.message);
 

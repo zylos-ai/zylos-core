@@ -112,15 +112,16 @@ test('unlink accepts legacy names only inside bin and leaves regular files alone
   const outside = path.join(home, 'Old');
   const nested = path.join(bin, 'nested');
   fs.mkdirSync(nested);
-  for (const name of [old, outside, path.join(nested, 'Old')]) fs.symlinkSync(file, name);
+  for (const name of [old, outside, path.join(nested, 'Old')]) fs.symlinkSync(path.join(skill, 'pm2'), name);
   for (const link of [outside, path.join(nested, 'Old')]) {
-    unlinkBins({ Old: link });
+    unlinkBins({ Old: link }, skill);
     assert.ok(fs.lstatSync(link).isSymbolicLink());
   }
-  unlinkBins({ wrong: old, pm2: path.join(bin, 'pm2') });
+  unlinkBins({ wrong: old, 'nested/Old': path.join(nested, 'Old'), pm2: path.join(bin, 'pm2') }, skill);
+  assert.ok(fs.lstatSync(path.join(nested, 'Old')).isSymbolicLink());
   assert.ok(fs.lstatSync(old).isSymbolicLink());
   assert.ok(fs.lstatSync(path.join(bin, 'pm2')).isFile());
-  unlinkBins({ Old: old });
+  unlinkBins({ Old: old }, skill);
   assert.equal(fs.existsSync(old), false);
 });
 

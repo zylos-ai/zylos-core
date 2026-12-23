@@ -54,9 +54,12 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   async function withAdmission(name, operation) {
     const file = module('admission.js');
     const { assertComponentAdmission, withComponentAdmission } = await import(pathToFileURL(file).href);
+    const { assertNoCoreUpgrade } = await import(pathToFileURL(path.join(coreDirectory(), 'upgrade-admission.js')).href);
+    assertNoCoreUpgrade(zylosDir);
     assertComponentAdmission(zylosDir, name);
     if (!operation) return;
     return withComponentAdmission(zylosDir, name, () => {
+      assertNoCoreUpgrade(zylosDir);
       assertComponentAdmission(zylosDir, name);
       return operation();
     });

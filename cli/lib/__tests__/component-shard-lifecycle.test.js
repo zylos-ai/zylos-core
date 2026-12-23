@@ -54,19 +54,21 @@ const installed = path.join(root, '.claude', 'skills', name);
 const componentsFile = path.join(root, '.zylos', 'components.json');
 const names = ['market-template-1', 'market-template-2', 'market-template-3', 'market-template-4'];
 
-function source(version, { shardNames = [], packageJson = false } = {}) {
+function source(version, { shardNames = [], packageJson = false, component = name, bins = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR, 'source-'));
   const shards = shardNames.map((name, index) => ({ name, order: 60 + index, entry: 'context.mjs' }));
   const lines = [
-    '---', 'name: ' + name, 'version: ' + version, 'description: Shard fixture',
+    '---', 'name: ' + component, 'version: ' + version, 'description: Shard fixture',
     'lifecycle:', '  hooks:', '    post-install: install.mjs', '    post-upgrade: upgrade.mjs',
     '    pre-uninstall: uninstall.mjs',
+    ...(Object.keys(bins).length ? ['bin: ' + JSON.stringify(bins)] : []),
     ...(shards.length ? ['c4:', '  session_start_shards: ' + JSON.stringify(shards)] : []),
     '---', '',
   ];
   fs.writeFileSync(path.join(directory, 'SKILL.md'), lines.join('\n'));
   for (const file of ['context.mjs', 'install.mjs', 'upgrade.mjs', 'uninstall.mjs']) fs.writeFileSync(path.join(directory, file), '');
-  if (packageJson) fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name, version }));
+  for (const file of new Set(Object.values(bins))) fs.writeFileSync(path.join(directory, file), '#!/usr/bin/env node\n');
+  if (packageJson) fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: component, version }));
   return directory;
 }
 
@@ -186,4 +188,58 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(installedFromJson.sessionShardsSync.success, true);
   assert.equal(syncCount, 5);
   assertCommands(names);
+});
+
+test('Host CLI upgrade removes the dangling bin link for a command dropped by the new version', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'bin-upgrade-fixture';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const oldSource = source('1.0.0', { component, bins: { 'old-command': 'old.mjs' } });
+  await addComponent([oldSource, '--yes'], undefined, options);
+  const link = path.join(root, 'bin', 'old-command');
+  const target = path.join(root, '.claude', 'skills', component, 'old.mjs');
+  assert.equal(fs.readlinkSync(link), target);
+  assert.ok(fs.statSync(target).isFile());
+
+  const newSource = source('2.0.0', { component });
+  await upgradeComponent([newSource, '--json', '--yes', '--skip-eval'], undefined, options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  assert.equal(JSON.parse(fs.readFileSync(componentsFile))[component].version, '2.0.0');
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined);
+});
+
+test('Host CLI uninstall removes its own link and preserves shared links owned by another component', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'bin-uninstall-fixture';
+  const owner = 'bin-shared-owner';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const sharedBins = { 'shared-command': 'shared.mjs', 'dangling-command': 'dangling.mjs' };
+  const first = source('1.0.0', { component, bins: { ...sharedBins, 'own-command': 'own.mjs' } });
+  const second = source('1.0.0', { component: owner, bins: sharedBins });
+  await addComponent([first, '--yes'], undefined, options);
+  await addComponent([second, '--yes'], undefined, options);
+
+  const ownLink = path.join(root, 'bin', 'own-command');
+  const sharedLink = path.join(root, 'bin', 'shared-command');
+  const danglingLink = path.join(root, 'bin', 'dangling-command');
+  const ownerDir = path.join(root, '.claude', 'skills', owner);
+  const sharedTarget = path.join(ownerDir, 'shared.mjs');
+  const danglingTarget = path.join(ownerDir, 'dangling.mjs');
+  assert.equal(fs.readlinkSync(ownLink), path.join(root, '.claude', 'skills', component, 'own.mjs'));
+  assert.equal(fs.readlinkSync(sharedLink), sharedTarget);
+  assert.equal(fs.readlinkSync(danglingLink), danglingTarget);
+  fs.unlinkSync(danglingTarget);
+
+  await uninstallComponent([component, '--json', '--yes', '--purge'], options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  const registered = JSON.parse(fs.readFileSync(componentsFile));
+  assert.equal(registered[component], undefined);
+  assert.deepEqual(registered[owner].bin, { 'shared-command': sharedLink, 'dangling-command': danglingLink });
+  assert.equal(fs.lstatSync(ownLink, { throwIfNoEntry: false }), undefined);
+  assert.equal(fs.readlinkSync(sharedLink), sharedTarget);
+  assert.equal(fs.readlinkSync(danglingLink), danglingTarget);
+  assert.equal(fs.existsSync(danglingLink), false);
 });
