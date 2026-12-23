@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { configLockArgs, detectConfigLockCapability } from './config-lock.js';
 import { updateConfigStore } from './config-store.js';
 
-export const CAPABILITIES = Object.freeze(['stt', 'tts']);
+export const CAPABILITIES = Object.freeze(['stt', 'tts', 'infer']);
 export const PROVIDER_HOST_MESSAGE = 'Provider components in this version must be installed on the host. Install without --sandbox.';
 
 export function validateProvides(frontmatter) {
@@ -24,7 +24,7 @@ export function validateProvides(frontmatter) {
   if (!Array.isArray(capabilities) || !capabilities.length ||
       capabilities.some(name => !CAPABILITIES.includes(name)) ||
       new Set(capabilities).size !== capabilities.length) {
-    invalid('capabilities must be a non-empty list of distinct supported capability names (stt, tts)');
+    invalid('capabilities must be a non-empty list of distinct supported capability names (stt, tts, infer)');
   }
   return { protocol: declaration.protocol, target: declaration.target, capabilities };
 }
@@ -133,6 +133,7 @@ export function registerProvider(component, declaration, commit = () => {}) {
 
 export function setDefaultProvider(capability, component) {
   if (!CAPABILITIES.includes(capability)) throw new Error('Unknown capability: ' + capability);
+  if (capability === 'infer') throw new Error('Infer providers use registration order');
   modifyRegistry(registry => {
     if (!listProviders()[capability].some(entry => entry.component === component)) {
       throw new Error(component + ' is not an installed provider for ' + capability);

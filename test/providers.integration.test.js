@@ -62,11 +62,11 @@ test('install, default, list status, capability-changing upgrade and uninstall p
   const b = f.write('b', provides);
   f.ok('add', a, '--yes', '--json');
   f.ok('add', b, '--yes', '--json');
-  assert.deepEqual(f.order(), { stt: ['a', 'b'], tts: ['a', 'b'] });
+  assert.deepEqual(f.order(), { stt: ['a', 'b'], tts: ['a', 'b'], infer: [] });
   f.ok('provider', 'default', 'stt', 'b');
-  assert.deepEqual(f.order(), { stt: ['b', 'a'], tts: ['a', 'b'] });
+  assert.deepEqual(f.order(), { stt: ['b', 'a'], tts: ['a', 'b'], infer: [] });
   f.ok('provider', 'default', 'tts', 'b');
-  assert.deepEqual(f.order(), { stt: ['b', 'a'], tts: ['b', 'a'] });
+  assert.deepEqual(f.order(), { stt: ['b', 'a'], tts: ['b', 'a'], infer: [] });
   f.ok('provider', 'default', 'tts', 'a');
   const c = f.write('c', provides);
   f.ok('add', c, '--yes', '--json');
@@ -77,12 +77,12 @@ test('install, default, list status, capability-changing upgrade and uninstall p
   assert.notEqual(f.run('provider', 'default', 'stt', 'missing').status, 0);
   f.write('a', provides.replace('[stt, tts]', '[stt]'), '1.0.1');
   f.ok('upgrade', a, '--yes', '--json');
-  assert.deepEqual(f.order(), { stt: ['b', 'a', 'c'], tts: ['b', 'c'] });
+  assert.deepEqual(f.order(), { stt: ['b', 'a', 'c'], tts: ['b', 'c'], infer: [] });
   f.write('a', provides, '1.0.2');
   f.ok('upgrade', a, '--yes', '--json');
-  assert.deepEqual(f.order(), { stt: ['b', 'a', 'c'], tts: ['b', 'c', 'a'] });
+  assert.deepEqual(f.order(), { stt: ['b', 'a', 'c'], tts: ['b', 'c', 'a'], infer: [] });
   f.ok('uninstall', 'b', '--force', '--yes', '--json');
-  assert.deepEqual(f.order(), { stt: ['a', 'c'], tts: ['c', 'a'] });
+  assert.deepEqual(f.order(), { stt: ['a', 'c'], tts: ['c', 'a'], infer: [] });
 });
 
 test('invalid install and upgrade leave registration unchanged', t => {
@@ -189,7 +189,7 @@ test('registry serializes concurrent writers through the commit callback', t => 
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', childCode, f.registry],
     { env: f.env, encoding: 'utf8', timeout: 15000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(f.order(), { stt: ['a', 'b'], tts: [] });
+  assert.deepEqual(f.order(), { stt: ['a', 'b'], tts: [], infer: [] });
 });
 
 test('uninstall finishes when provider registry is unreadable', t => {

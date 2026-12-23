@@ -116,6 +116,7 @@ import { createScheduleRead, scheduleReadResponse } from './lib/workbench/schedu
 import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
+import { handleInferRoutes } from './lib/infer-routes.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
 import { createSttStream } from './lib/speech-stt-stream.js';
@@ -1627,6 +1628,7 @@ export function createServer() {
       publishCoreStateChange();
     } })) return;
     if (speechTickets.handle(req, res, url)) return;
+    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
