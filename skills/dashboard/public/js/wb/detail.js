@@ -257,7 +257,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
         onTimeline: () => { void selectTab('timeline'); }, onMemory: () => onMemory(row.sessionGroup), onObserve: observe,
         onRaw: open => { void openRaw(row, open); },
         onConfig: async () => {
-          if (state.configOpen) { state.configOpen = false; config.closeCustom(); draw(); return; }
+          if (state.configOpen) { state.configOpen = false; config.closeEditor(); draw(); return; }
           state.configOpen = true; draw();
           try {
             await config.load();
