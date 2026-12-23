@@ -447,6 +447,13 @@ test('launch defaults are retried after missing, stale, or invalid process recor
   assert.equal((await snapshot()).launchDefault, null, 'a replacement cannot reuse the old cache');
   writePaneProcess(dir, { ...record, runId: 'replacement' });
   assert.deepEqual((await snapshot()).launchDefault, saved);
+
+  identity.runId = 'legacy';
+  writePaneProcess(dir, { ...record, runId: 'legacy', launchDefault: undefined });
+  assert.equal((await snapshot()).launchDefault, null);
+  // Replacing the fixture for the same run makes a second read observable.
+  writePaneProcess(dir, { ...record, runId: 'legacy' });
+  assert.equal((await snapshot()).launchDefault, null, 'a matching legacy record is cached without a default');
 });
 
 test('group detail projects default model state into the header and configuration card', async t => {

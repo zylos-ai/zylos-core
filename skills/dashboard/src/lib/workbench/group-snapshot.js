@@ -207,8 +207,8 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         const cached = launchDefaults.get(key);
         const record = cached?.runId === identity.runId && cached.runtime === identity.runtime
           ? cached : readPaneProcess(groupRunDir(key, { ZYLOS_DIR: zylosDir }));
-        if (record?.runId === identity.runId && record.runtime === identity.runtime && record.launchDefault) {
-          row.launchDefault = record.launchDefault;
+        if (record?.runId === identity.runId && record.runtime === identity.runtime) {
+          row.launchDefault = record.launchDefault ?? null;
           currentLaunchDefaults.set(key, record);
         }
       }
