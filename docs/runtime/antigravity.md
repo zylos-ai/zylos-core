@@ -16,7 +16,11 @@ and returns only fixed status reasons. The bounded curl probe uses the saved
 HTTPS_PROXY setting used for runtime launch. Authentication checks require `curl`
 on `PATH`. If it is missing, the check returns `uncertain` and `zylos runtime agy`
 reports `AUTH_NOT_CONFIRMED`; make curl available before retrying. Do not paste
-keys into issue comments.
+keys into issue comments. To use a custom Gemini endpoint, expose `GOOGLE_GEMINI_BASE_URL`
+to the session through the runtime environment manifest. The probe appends
+`/v1beta/models` to the launch environment's HTTPS base URL. If the configured URL
+is invalid or uses another scheme, the runtime switch reports
+`AUTH_NOT_CONFIRMED` and the probe sends no key.
 
 An explicit key rejection returns `AUTH_FAILED` from both `zylos auth agy`
 and `zylos runtime agy`. A Stop hook reporting HTTP 401/403 or an explicit
