@@ -11,7 +11,7 @@ import * as childProcess from 'node:child_process';
 import Database from '../skills/comm-bridge/scripts/sqlite-driver.js';
 import { guardDatabase } from '../skills/comm-bridge/scripts/sqlite-schema.js';
 import * as schedulerSchema from '../skills/scheduler/scripts/schema.js';
-import { createSessionObservations } from '../skills/dashboard/src/lib/session-observations.js';
+import { createSessionObservations, createInstancePayloadReader } from '../skills/dashboard/src/lib/session-observations.js';
 import { CoreState } from '../skills/dashboard/src/lib/core-state.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
 import { generateApiKey, hashApiKey, hashPassword } from '../skills/dashboard/src/lib/auth.js';
@@ -258,6 +258,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   // its Core loader explicitly so the batch and HTTP routes share this fixture.
   t.mock.module('../skills/dashboard/src/lib/session-observations.js', { namedExports: {
     createSessionObservations: options => createSessionObservations({ ...options, loadCoreModule: core, now: () => clock }),
+    createInstancePayloadReader,
   } });
   const originState = () => ({ state: 'IDLE', runtime: 'claude', ready: true, sampledAt: clock, sessionId: 'fixture-session', runId: 'fixture-run',
     running_tools: [], active_subagents: [], subagent_tools: [], source: {}, updated_at: new Date(clock).toISOString() });
