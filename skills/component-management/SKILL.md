@@ -162,7 +162,7 @@ lifecycle:
     configure: hooks/configure.js
 ```
 
-When present, collect `config.required` values and pipe them as stdin JSON to the hook. The component owns how those values are stored, usually in `~/zylos/components/<name>/config.json`. Components without `hooks.configure` are legacy-compatible and still receive collected values through `~/zylos/.env`.
+When `zylos add --json` returns `setupRequired: true`, collect the `config.required` values and pass them as stdin JSON to `zylos component setup <name> --json`. The component owns how those values are stored, usually in `~/zylos/components/<name>/config.json`. Components without `hooks.configure` are legacy-compatible and still receive collected values through `~/zylos/.env`.
 
 ---
 

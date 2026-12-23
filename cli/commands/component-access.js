@@ -1,7 +1,13 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ZYLOS_DIR } from '../lib/config.js';
 import { componentExec, componentExecUsage } from '../lib/component-exec.js';
+import { runComponentSetup } from '../lib/component-setup.js';
+import { parseSkillMd } from '../lib/skill.js';
+import { assertComponentAdmission } from '../lib/sandbox/admission.js';
+import { componentSandboxSelected } from '../lib/sandbox/component-command.js';
+import { assertNoCoreUpgrade } from '../lib/upgrade-admission.js';
 import { loadComponents } from '../lib/components.js';
 import { hostComponentGrants } from '../lib/sandbox/host-component.js';
 import { readComponentProfile, validateSandboxName } from '../lib/sandbox/profile.js';
@@ -10,6 +16,7 @@ import { canonicalGrants, dashboardApiAction, DASHBOARD_API_ACTIONS } from '../.
 import { lastUsed } from '../../skills/dashboard/src/lib/host-audit.js';
 
 const usage = `Usage: ${componentExecUsage}
+       zylos component setup <name> [--json]
        zylos component access <name> show
        zylos component access <name> grant <permission>... [--own-channel] [--yes]
        zylos component access <name> grant --all --yes
@@ -69,12 +76,59 @@ export async function componentAccess(root, name, verb, args, options) {
   return { component: name, dashboardApi: canonicalGrants(effective.dashboardApi), lastUsed: lastUsed(root, name) ?? null };
 }
 
+function setupComponent(args) {
+  const { values: { json }, positionals: [name, ...rest] } = parseArgs({
+    args, allowPositionals: true, options: { json: { type: 'boolean' } },
+  });
+  if (!name || rest.length) throw new Error(usage);
+  try {
+    validateSandboxName(name);
+    const input = process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8').trim();
+    let values;
+    try { values = input ? JSON.parse(input) : {}; }
+    catch { throw new Error('Setup input must be a JSON object.'); }
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+      throw new Error('Setup input must be a JSON object.');
+    }
+    assertNoCoreUpgrade(ZYLOS_DIR);
+    assertComponentAdmission(ZYLOS_DIR, name);
+    const skillDir = installed(ZYLOS_DIR, name);
+    const fm = parseSkillMd(skillDir)?.frontmatter ?? {};
+    const declared = new Set(['required', 'optional'].flatMap(key => {
+      const fields = fm.config?.[key];
+      return Array.isArray(fields) ? fields.map(field => typeof field === 'string' ? field : field?.name) : [];
+    }));
+    for (const [key, value] of Object.entries(values)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || !declared.has(key) || typeof value !== 'string') {
+        throw new Error('Setup input must provide string values for declared configuration names.');
+      }
+    }
+
+    const mode = componentSandboxSelected(ZYLOS_DIR, name) ? 'sandbox' : 'host';
+    const dataDir = path.join(ZYLOS_DIR, 'components', name);
+    const result = runComponentSetup({
+      name, skillDir, dataDir, hooks: fm.lifecycle?.hooks ?? {}, values, configureEmpty: true,
+      stdio: json ? 'ignore' : 'inherit',
+      log: json ? undefined : message => console.log(message),
+    });
+    if (json) console.log(JSON.stringify({ action: 'setup', component: name, mode, ...result }, null, 2));
+    if (result.configureResult?.success === false || result.postInstallResult?.success === false) process.exitCode = 1;
+  } catch (error) {
+    if (!json) throw error;
+    process.exitCode = 1;
+    console.log(JSON.stringify({
+      action: 'setup', component: name, success: false, error: error.code ?? 'setup_failed', message: error.message,
+    }, null, 2));
+  }
+}
+
 export async function componentCommand(args) {
   if (args[0] === 'exec') {
     process.exitCode = await componentExec(ZYLOS_DIR, args.slice(1));
     return;
   }
   if (!args.length || args.includes('--help') || args.includes('-h')) return console.log(usage);
+  if (args[0] === 'setup') return setupComponent(args.slice(1));
   const [command, name, verb, ...rest] = args;
   if (command !== 'access' || !name || !verb) throw new Error(usage);
   console.log(JSON.stringify(await componentAccess(ZYLOS_DIR, name, verb, rest), null, 2));

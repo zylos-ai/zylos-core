@@ -57,4 +57,23 @@ describe('zylos add next-steps', () => {
     assert.equal(output.skill.nextSteps, 'Ask the user for the verification token, then pm2 restart zylos-top');
     assert.equal(output.reply, 'top-level-steps installed (v1.0.0)\nNext: Ask the user for the verification token, then pm2 restart zylos-top');
   });
+  it('hands off required configuration without running setup hooks', () => {
+    const fixture = makeFixture('required-setup', [
+      'config:', '  required: [EXAMPLE_VALUE]', 'lifecycle:',
+      '  hooks:', '    configure: configure.mjs', '    post-install: post.mjs', '',
+    ].join('\n'));
+    for (const hook of ['configure', 'post']) {
+      fs.writeFileSync(path.join(fixture.root, 'required-setup', hook + '.mjs'),
+        `import fs from 'node:fs'; fs.writeFileSync('${hook}.ran', 'yes');`);
+    }
+    const output = runAddJson(fixture);
+    assert.equal(output.awaitingConfiguration, true);
+    assert.equal(output.setupRequired, true);
+    assert.equal(output.next, 'zylos component setup required-setup');
+    assert.match(output.reply, /stdin JSON to zylos component setup required-setup/);
+    for (const hook of ['configure', 'post']) {
+      assert.equal(fs.existsSync(path.join(output.skillDir, hook + '.ran')), false);
+    }
+  });
+
 });
