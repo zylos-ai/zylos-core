@@ -51,8 +51,8 @@ function readRateLimits(quota, now) {
     : null;
 }
 
-function readRecord(runDir, now, identity) {
-  const sample = readJsonSample(path.join(runDir, RUN_FILES.STATUSLINE), 'usage');
+function readRecord(runDir, now, identity, fileCache) {
+  const sample = readJsonSample(path.join(runDir, RUN_FILES.STATUSLINE), 'usage', fileCache);
   if (sample.error || !Number.isSafeInteger(sample.sampledAt) || sample.sampledAt > now ||
       !identity.runId || !identity.sessionId ||
       sample.identity.runId !== identity.runId || sample.identity.sessionId !== identity.sessionId) return null;
@@ -78,8 +78,8 @@ export const usage = Object.freeze({
   transcript,
   legacyAccountRecord: UNSUPPORTED,
   accountQuota: Object.freeze({
-    readLiveSample({ sessionGroup, identity, env, now = Date.now() }) {
-      return readRecord(groupRunDir(sessionGroup ?? 'origin', env), now, identity);
+    readLiveSample({ sessionGroup, identity, env, now = Date.now(), fileCache }) {
+      return readRecord(groupRunDir(sessionGroup ?? 'origin', env), now, identity, fileCache);
     },
     // A stopped run cannot prove which subscription is currently signed in.
     // The recorded projection can still use the latest identity-validated live sample.

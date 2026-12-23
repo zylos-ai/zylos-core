@@ -18,3 +18,46 @@ test('account sample selects eligible rollout by mtime; identity replacement inv
   fs.utimesSync(f.rollout,300,300);assert.equal((await reader.readAccountUsage('codex')).fiveHour.usedPercentage,23);
  }finally{f.clean();}
 });
+
+test('observation file cache skips unchanged reads and notices atomic replacement', async t => {
+  const { createSessionFileCache } = await import('../session-usage-reader.js');
+  const f = fixture();
+  t.after(f.clean);
+  const cache = createSessionFileCache();
+  let loads = 0;
+  const read = () => cache.read(f.events, 'fixture', () => {
+    loads++;
+    return JSON.parse(fs.readFileSync(f.events));
+  });
+  assert.equal(read().run_id, 'run');
+  cache.advance();
+  assert.equal(read().run_id, 'run');
+  assert.equal(loads, 1);
+  const stat = fs.statSync(f.events);
+  const replacement = f.events + '.new';
+  fs.writeFileSync(replacement, line({ ...f.event, run_id: 'new' }));
+  fs.utimesSync(replacement, stat.atime, stat.mtime);
+  fs.renameSync(replacement, f.events);
+  assert.equal(read().run_id, 'new');
+  assert.equal(loads, 2);
+});
+
+test('Dashboard batch shares one process tree and still validates the target twice', async t => {
+  const { createSessionFileCache } = await import('../session-usage-reader.js');
+  const f = fixture();
+  t.after(f.clean);
+  let trees = 0, observations = 0;
+  const reader = createSessionReader({
+    env: f.env, open: async () => ({ close: async () => {} }),
+    readProcessTree: async () => { trees++; return []; },
+    observeAll: async ({ readProcessTree }) => {
+      await readProcessTree();
+      observations++;
+      return new Map([['lark:x', observations === 1 ? identity : { ...identity, runId: 'replacement' }]]);
+    },
+  });
+  const rows = await reader.readSessionStates(['lark:x'], { freshnessMs: 1000, fileCache: createSessionFileCache() });
+  assert.equal(trees, 1);
+  assert.equal(observations, 2);
+  assert.equal(rows.get('lark:x').usage.reason, 'identity_changed');
+});

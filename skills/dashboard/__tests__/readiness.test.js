@@ -10,7 +10,7 @@ function fixture({ mode = 'single', health = { missing: true }, responsive = tru
     if (name === 'am-sock-client.js') return { submit: async (request, options) => {
       assert.equal(request.version, 0);
       assert.equal(request.type, 'restart_all');
-      assert.deepEqual(options, { replyMaxMs: 1000 });
+      assert.deepEqual(options, { replyMaxMs: 3000 });
       return responsive ? { kind: 'rejected', reply: { code: 'invalid_request' } } : { kind: 'timeout' };
     } };
     if (name === 'session-state-reader.js') return {
@@ -29,4 +29,18 @@ test('health projection preserves known states and excludes every other record f
     assert.deepEqual(Object.keys(result).sort(), ['ready', 'reason', 'runtime_health', 'session_mode', 'session_running']);
     assert.doesNotMatch(JSON.stringify(result), /private|secret|pid|hook|tool|runId/);
   }
+});
+
+test('a 1.5 second reply can establish readiness, while a stopped supervisor cannot', async () => {
+  const base = fixture();
+  let replyDelay = 1500;
+  const load = name => name === 'am-sock-client.js' ? {
+    submit: async (_request, { replyMaxMs }) => replyDelay < replyMaxMs
+      ? { kind: 'rejected', reply: { code: 'invalid_request' } } : { kind: 'timeout' },
+  } : base.load(name);
+  assert.equal((await readReadiness({ load })).ready, true);
+  replyDelay = Infinity;
+  const unavailable = await readReadiness({ load });
+  assert.equal(unavailable.ready, false);
+  assert.equal(unavailable.reason, 'supervisor_unavailable');
 });

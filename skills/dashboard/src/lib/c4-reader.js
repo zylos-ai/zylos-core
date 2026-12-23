@@ -67,6 +67,27 @@ export class C4Reader {
     }
   }
 
+  messageDeletionVersion() {
+    const db = this._open();
+    if (!db) return null;
+    const generation = this._generation;
+    try {
+      const dataVersion = db.pragma('data_version', { simple: true });
+      const previous = this._messageDeletionVersion;
+      if (previous?.generation === generation && previous.dataVersion === dataVersion) return previous.value;
+      // Audit completion commits together with the message deletion. Normal
+      // C4 inserts and the earlier Dashboard cleanup do not advance it.
+      const statement = previous?.generation === generation ? previous.statement
+        : db.prepare("SELECT COUNT(*) FROM group_deletion_audit WHERE status='done' AND deleted_messages>0").pluck();
+      const count = statement.get();
+      const value = `${generation}:${count}`;
+      this._messageDeletionVersion = { generation, dataVersion, value, statement };
+      return value;
+    } catch {
+      return generation;
+    }
+  }
+
   listSlotOccupancy(now = Date.now()) {
     const failure = () => new Error('Pool occupancy unavailable');
     const db = this._open();
@@ -107,6 +128,19 @@ export class C4Reader {
           ORDER BY c.id LIMIT 1`) };
     }
     return this._groupSort.received.get(sessionGroup) ?? this._groupSort.first.get(sessionGroup) ?? null;
+  }
+
+  getGroupSortMessages() {
+    const db = this._open();
+    if (!db) throw new Error('Group message order unavailable');
+    return new Map(db.prepare(`SELECT c.session_group AS sessionGroup, c.id, c.timestamp
+      FROM conversations c JOIN (
+        SELECT c.session_group, COALESCE(
+          MAX(CASE WHEN ${receivedMessage} THEN c.id END),
+          MIN(CASE WHEN ((c.session_group='origin' AND ${originVisible}) OR (${visible})) THEN c.id END)
+        ) AS sortId
+        FROM conversations c GROUP BY c.session_group
+      ) ordered ON ordered.sortId=c.id`).all().map(row => [row.sessionGroup, row]));
   }
 
   getInboundTimes({ since, groups }) {

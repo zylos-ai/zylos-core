@@ -1,12 +1,21 @@
 import { loadCoreModule as defaultLoadCoreModule } from './core-modules.js';
 
 const { runtimesWith } = await defaultLoadCoreModule('runtime/descriptors.js');
+const { createSessionFileCache } = await defaultLoadCoreModule('session-usage-reader.js');
+
+export function createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload }) {
+  return async () => {
+    await Promise.all([refreshDashboardState({ maxAgeMs: 5000 }), scheduleTz()]);
+    return buildInstancePayload();
+  };
+}
 
 /** One identity-validated batch shared by Origin, fleet and account projections.
  * This provider owns no timers: only an explicit observer can initiate tmux IO. */
 export function createSessionObservations({ loadCoreModule = defaultLoadCoreModule,
   zylosDir = process.env.ZYLOS_DIR || process.cwd(), now = Date.now, ttlMs = 2000 } = {}) {
   let cache = null, pending = null;
+  const fileCache = createSessionFileCache();
   const env = { ...process.env, ZYLOS_DIR: zylosDir };
   async function accountSnapshot(runtime) {
     if (!runtimesWith('accountQuota').includes(runtime)) throw new TypeError('Unknown runtime');
@@ -42,11 +51,12 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     // Native single runs only Origin, so its live session is read; an instance without the key
     // still runs its one null-group session. Single-mode readers keep it under the null key.
     const read = mode === 'single' && sessionMode !== null ? 'origin' : group;
+    fileCache.advance();
     const observed = await sessions.readSessionStates([read], {
-      freshnessMs: 5000, usageFreshnessMs: Infinity, includeAllLive: mode === 'multi',
+      freshnessMs: 5000, usageFreshnessMs: Infinity, includeAllLive: mode === 'multi', fileCache,
       sampleTarget(sessionGroup, identity) {
         if (!identity.present || !identity.ready) return null;
-        return quotas.get(identity.runtime)?.readLiveSample({ sessionGroup, identity, env }) ?? null;
+        return quotas.get(identity.runtime)?.readLiveSample({ sessionGroup, identity, env, fileCache }) ?? null;
       },
     });
     const observations = read === group ? observed : new Map([[group, observed.get(read)]]);
@@ -54,7 +64,8 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     cache = value;
     return value;
   }
-  async function get({ fresh = false } = {}) {
+  async function get({ fresh = false, maxAgeMs } = {}) {
+    if (!fresh && maxAgeMs !== undefined && cache && now() - cache.sampledAt <= maxAgeMs) return cache;
     if (pending) {
       if (!fresh) return pending;
       await pending;

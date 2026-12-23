@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Store } from '../skills/dashboard/src/lib/store.js';
 import { UsageTranscripts } from '../skills/dashboard/src/lib/collectors/usage-transcripts.js';
 import { ConversationCollector } from '../skills/dashboard/src/lib/runtime/claude/collector.js';
+import { CodexRolloutCollector } from '../skills/dashboard/src/lib/runtime/codex/collector.js';
 import { getDashboardRuntime as getCollectorRuntime } from '../skills/dashboard/src/lib/runtime/index.js';
 
 const collectors = Object.fromEntries(await Promise.all(['claude', 'codex'].map(async id =>
@@ -33,11 +34,11 @@ function fixture(t) {
     now: () => at, getSnapshot: async () => snapshot, getSnapshotKey: () => 'stable',
   });
   t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const add = (name, { age = 0, offset = 0, parent, runtime = 'claude' } = {}) => {
+  const add = (name, { age = 0, offset = 0, parent, runtime = 'claude', group, run, session = 'legacy' } = {}) => {
     const file = path.join(root, `${name}.jsonl`);
     fs.writeFileSync(file, 'line\n');
     fs.utimesSync(file, new Date(at - age), new Date(at - age));
-    store.insertUsageTranscript({ transcript_path: file, runtime, session_id: 'legacy',
+    store.insertUsageTranscript({ transcript_path: file, runtime, session_id: session, session_group: group, run_id: run,
       byte_offset: offset, parent_path: parent }, new Date(at).toISOString());
     return file;
   };
@@ -69,6 +70,68 @@ test('changed transcript cursors commit in one transaction, including progress b
   assert.equal(f.store.getUsageTranscript(files[0]).byte_offset, 5);
   assert.equal(f.store.getUsageTranscript(files[1]).byte_offset, 5);
   assert.equal(f.store.getUsageTranscript(files[2]).byte_offset, 0);
+});
+
+test('a shared round skips an unused runtime and sees its first registered transcript on the next round', async t => {
+  const f = fixture(t);
+  f.add('claude-main');
+  const collected = [];
+  const instances = ['claude', 'codex'].map(id => ({ id, instance: {
+    collect: () => f.inventory.collect(id, row => {
+      collected.push(row.runtime);
+      return 5;
+    }),
+  } }));
+  await f.inventory.collectAll(instances);
+  assert.deepEqual(collected, ['claude']);
+
+  f.add('codex-main', { runtime: 'codex' });
+  f.advance(5_000);
+  await f.inventory.collectAll(instances);
+  assert.deepEqual(collected, ['claude', 'claude', 'codex']);
+});
+
+test('finished transcript detection requires ending evidence when only hook pointers are available', async t => {
+  const f = fixture(t);
+  f.snapshot.transcriptIdentityOnly = true;
+  const ended = f.add('ended', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'ended' });
+  const unknown = f.add('unknown', { age: 31 * MINUTE, offset: 5, group: 'g', run: 'unknown' });
+  f.store.insertEvent({ id: 'end', ingest_id: 'end', timestamp: new Date(f.at()).toISOString(),
+    runtime: 'claude', session_group: 'g', run_id: 'ended', event_type: 'reclaim_done',
+    source: 'core-log', category: 'diagnostic' });
+  await f.inventory.collect('claude', row => row.byte_offset);
+  assert.equal(f.store.getUsageTranscript(ended).status, 'finished');
+  assert.equal(f.store.getUsageTranscript(unknown).status, 'active');
+});
+
+test('Claude and Codex take no writer transaction for transcripts at EOF', async t => {
+  const f = fixture(t);
+  const claude = f.add('claude-eof', { offset: 5 });
+  const codex = f.add('codex-eof', { offset: 5, runtime: 'codex' });
+  f.store.upsertCodexRolloutCursor({ transcriptPath: codex, byteOffset: 5, sessionId: 'legacy' });
+  f.inventory.discover();
+  const claudeCollector = new ConversationCollector(f.store, { homeDir: f.root, zylosDir: f.root },
+    { transcripts: f.inventory });
+  const codexCollector = new CodexRolloutCollector(f.store, { homeDir: f.root, zylosDir: f.root },
+    { transcripts: f.inventory });
+
+  const transaction = f.store.db.transaction.bind(f.store.db);
+  let transactions = 0;
+  f.store.db.transaction = callback => { transactions++; return transaction(callback); };
+  assert.equal(await claudeCollector.collect(), 0);
+  assert.equal(await codexCollector.collect(), 0);
+  assert.equal(f.store.getUsageTranscript(claude).byte_offset, 5);
+  assert.equal(f.store.getUsageTranscript(codex).byte_offset, 5);
+  assert.equal(transactions, 0);
+
+  fs.appendFileSync(claude, 'another line\n');
+  f.advance(5_000);
+  await f.inventory.collectAll([
+    { id: 'claude', instance: claudeCollector },
+    { id: 'codex', instance: codexCollector },
+  ]);
+  assert.equal(f.store.getUsageTranscript(claude).byte_offset, fs.statSync(claude).size);
+  assert.ok(transactions > 0);
 });
 
 // Real collector output distinguishes fresh/stale legacy attribution even with

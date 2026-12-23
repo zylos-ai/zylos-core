@@ -8,6 +8,7 @@ import { guardDatabase } from '../../comm-bridge/scripts/sqlite-schema.js';
 import * as schema from '../../comm-bridge/scripts/c4-schema.js';
 import { createStore } from '../../comm-bridge/scripts/c4-v2-store.js';
 import { createCoreReads } from '../src/lib/workbench/core-reads.js';
+import { C4Reader } from '../src/lib/c4-reader.js';
 
 const loadCoreModule = name => import(new URL(`../../../cli/lib/${name}`, import.meta.url));
 const runtime = 'fixture-runtime';
@@ -71,4 +72,48 @@ test('a failed Core read reports its own reason and creates nothing', async t =>
     assert.equal(typeof result.detail, 'string');
   }
   assert.equal(fs.existsSync(root), false);
+});
+
+test('a snapshot shares its Core connection across group, queue and override reads', async t => {
+  const f = fixture(t);
+  let opened = 0, closed = 0;
+  const { openReadStore } = await loadCoreModule('c4-read-store.js');
+  const reads = createCoreReads({ zylosDir: f.root, loadCoreModule: async () => ({
+    async openReadStore(root) {
+      opened++;
+      const handle = await openReadStore(root);
+      return { store: handle.store, close: () => { closed++; handle.close(); } };
+    },
+  }) });
+  await reads.withConnection(async shared => {
+    assert.deepEqual((await shared.groups()).data, f.expected.groups);
+    assert.deepEqual((await shared.groupQueues()).data, f.expected.queues);
+    assert.equal((await shared.readOverrides([])).ok, true);
+    assert.equal(closed, 0);
+  });
+  assert.equal(opened, 1);
+  assert.equal(closed, 1);
+});
+
+test('batched message order keeps latest input and first-visible fallback', t => {
+  const f = fixture(t);
+  const db = new Database(f.file);
+  const insert = db.prepare(`INSERT INTO conversations(direction,channel,content,status,session_group,timestamp)
+    VALUES (?,?,'sample','delivered',?,?)`);
+  insert.run('in', 'telegram', 'telegram:a', '2026-11-20 00:00:01');
+  insert.run('in', 'control', 'telegram:a', '2026-11-20 00:00:02');
+  insert.run('out', 'internal', 'telegram:out-only', '2026-11-20 00:00:03');
+  insert.run('out', 'telegram', 'telegram:out-only', '2026-11-20 00:00:04');
+  insert.run('out', 'telegram', 'telegram:out-only', '2026-11-20 00:00:05');
+  db.close();
+  const reader = new C4Reader(f.root);
+  t.after(() => reader.close());
+  const batch = reader.getGroupSortMessages();
+  for (const group of ['telegram:a', 'telegram:out-only', 'origin']) {
+    const { id, timestamp } = batch.get(group);
+    assert.deepEqual({ id, timestamp }, reader.getGroupSortMessage(group));
+  }
+  assert.equal(batch.get('telegram:a').timestamp, '2026-11-20 00:00:01');
+  assert.equal(batch.get('telegram:out-only').timestamp, '2026-11-20 00:00:04');
+  assert.equal(batch.has('telegram:absent'), false);
 });

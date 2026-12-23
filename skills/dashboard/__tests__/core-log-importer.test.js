@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { Store } from '../src/lib/store.js';
 import { CoreLogImporter } from '../src/lib/core-log-importer.js';
+import { groupRunDir, RUN_FILES, sessionGroupRunRoot } from '../../../cli/lib/session-group-paths.js';
 
 const line = (event = 'a', size = 128) => {
   const text = JSON.stringify({ v: 1, ts: 0, event });
@@ -58,12 +60,61 @@ test('routine router events and cancelled supervisor releases advance cursors wi
   assert.deepEqual(f.diagnostics(), []);
 });
 
-// Real importer/files/SQLite: run for active snapshot invalidation changes;
-// skip unrelated UI. Official runner isolates HOME/ZYLOS_DIR/PM2_HOME/TMPDIR;
-// no services, tmux or children; fixture cleanup closes importer and database.
+test('quiet groups skip stream scans and transactions while late appends and missed notifications are imported', async t => {
+  let at = 0;
+  const watchers = new Map();
+  const scanned = [];
+  const f = fixture(t, {
+    now: () => at,
+    readDirectory(dir) {
+      scanned.push(dir);
+      return fs.readdirSync(dir);
+    },
+    watchDirectory(dir, _options, notify) {
+      const watcher = new EventEmitter();
+      watcher.notify = notify;
+      watcher.close = () => watchers.delete(dir);
+      watchers.set(dir, watcher);
+      return watcher;
+    },
+  });
+  const env = { ZYLOS_DIR: f.root };
+  const quiet = groupRunDir('quiet', env);
+  const old = groupRunDir('old', env);
+  for (const group of [quiet, old]) fs.mkdirSync(group, { recursive: true });
+  fs.writeFileSync(path.join(old, RUN_FILES.EVENTS), line('initial'));
+  await f.importer.poll();
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial']);
 
-// Database cursor invalidation with an unchanged real file: run for cache/cursor
-// changes; skip UI. Same isolated runner and fixture cleanup; no background work.
+  const transaction = f.store.db.transaction.bind(f.store.db);
+  let transactions = 0;
+  f.store.db.transaction = callback => { transactions++; return transaction(callback); };
+  scanned.length = 0;
+  watchers.get(old).notify('change', RUN_FILES.STATUSLINE);
+  await f.importer.poll();
+  assert.ok(!scanned.includes(quiet) && !scanned.includes(old));
+  assert.equal(transactions, 0);
+
+  fs.appendFileSync(path.join(old, RUN_FILES.EVENTS), line('late'));
+  watchers.get(old).notify('change', RUN_FILES.EVENTS);
+  await f.importer.poll();
+  assert.ok(scanned.includes(old) && !scanned.includes(quiet));
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial', 'late']);
+
+  fs.appendFileSync(path.join(old, RUN_FILES.EVENTS), line('missed-notification'));
+  at += 60_000;
+  await f.importer.poll();
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial', 'late', 'missed-notification']);
+
+  const added = groupRunDir('added', env);
+  fs.mkdirSync(added);
+  fs.writeFileSync(path.join(added, RUN_FILES.EVENTS), line('new-group'));
+  watchers.get(sessionGroupRunRoot(env)).notify('rename', 'added');
+  await f.importer.poll();
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial', 'late', 'missed-notification', 'new-group']);
+  await f.importer.stop();
+  assert.equal(watchers.size, 0);
+});
 
 test('two rotations between polls consume old tail, every middle and current; rename preserves identity', async t => {
   const f=fixture(t); f.write(line('old')); await f.read(); f.append(line('old-tail'));
