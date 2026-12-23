@@ -226,6 +226,8 @@ test('HTTP history responses never carry the host paths of files sent with --att
 test('history preserves content and exposes displayContent only for unwrapped external inbound rows', t => {
   const { add, history } = fixture(t, false, () => 'multi');
   const wrapped = wrappedInbound('Plain words') + '\n[MEDIA:file]/private/current';
+  const { text: openMaxQuote } = JSON.parse(fs.readFileSync(new URL(
+    '../../comm-bridge/scripts/__tests__/fixtures/openmax-quotes.json', import.meta.url), 'utf8'));
   const rows = [
     { id: 1, content: wrapped },
     { ...originAddress, id: 2, content: wrapped },
@@ -234,13 +236,15 @@ test('history preserves content and exposes displayContent only for unwrapped ex
     { id: 5, content: 'Unwrapped external text' },
     { id: 6, channel: 'internal', endpoint_id: 'origin', content: wrapped },
     { id: 7, content: '[TG DM]\n~~~xml\n' + wrappedInbound('Example').split('\n').slice(1).join('\n') + '\n~~~' },
+    { id: 8, channel: 'openmax', content: openMaxQuote },
   ];
   for (const row of rows) add({ ...row, session_group: 'origin' });
-  const { items } = history.messages(ORIGIN_ID);
+  const { items } = history.messages(ORIGIN_ID, { locale: 'en' });
   assert.equal(items.length, rows.length);
   for (const item of items) {
     assert.equal(item.content, rows.find(row => row.id === item.id).content);
     if (item.id === 1) assert.equal(item.displayContent, 'Plain words\n\n[MEDIA:file]/private/current');
+    else if (item.id === 8) assert.match(item.displayContent, /^\*\*Quote 1\*\*$/m);
     else assert.equal(Object.hasOwn(item, 'displayContent'), false);
   }
 });

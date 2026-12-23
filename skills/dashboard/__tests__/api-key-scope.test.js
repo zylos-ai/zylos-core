@@ -74,6 +74,7 @@ test('a custom key reaches only the routes its permissions name', async t => {
     'fleet.read': ['GET', '/api/fleet'],
     'stt.use': ['POST', '/api/capabilities/v1/stt/transcribe'],
     'tts.use': ['POST', '/api/capabilities/v1/tts/synthesize'],
+    'infer.use': ['POST', '/api/capabilities/v1/infer'],
   };
   assert.deepEqual(Object.keys(routes).sort(), [...API_KEY_PERMISSIONS].sort());
   const { key, send } = gateWithKey(t, 'groups.read');
@@ -96,13 +97,16 @@ test('a custom key reaches only the routes its permissions name', async t => {
   }
 });
 
-test('speech discovery requires either speech permission and grants no other capability', async t => {
+test('discovery accepts any capability permission without granting use of the others', async t => {
   const { key, send } = gateWithKey(t, 'read');
   assert.equal((await send('GET', '/api/capabilities/v1')).status, 403);
-  for (const scope of ['stt.use', 'tts.use']) {
+  const routes = { 'stt.use': 'stt/transcribe', 'tts.use': 'tts/synthesize', 'infer.use': 'infer' };
+  for (const scope of Object.keys(routes)) {
     key.scope = scope;
     assert.equal((await send('GET', '/api/capabilities/v1')).status, 'pass');
-    assert.equal((await send('POST', '/api/capabilities/v1/' + (scope === 'stt.use' ? 'tts/synthesize' : 'stt/transcribe'))).status, 403);
+    for (const [permission, route] of Object.entries(routes)) {
+      if (permission !== scope) assert.equal((await send('POST', '/api/capabilities/v1/' + route)).status, 403);
+    }
   }
 });
 
@@ -145,6 +149,17 @@ test('stream broadcasts respect custom scopes and preserve the two preset stream
 test('group start uses the group control scope and requires the API session in the Authorization header', async t => {
   const { key, send, headers } = gateWithKey(t, 'groups.settings');
   const path = '/api/groups/dashboard%3Anew/actions/start';
+  assert.deepEqual(await send('POST', path, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 403, required: 'groups.control' });
+  key.scope = 'groups.control';
+  const token = headers.authorization.slice('Bearer '.length);
+  assert.deepEqual(await send('POST', `${path}?token=${token}`, {}), { status: 401, required: undefined });
+  assert.deepEqual(await send('POST', path), { status: 'pass' });
+});
+
+test('group stop uses the group control scope and requires the API session in the Authorization header', async t => {
+  const { key, send, headers } = gateWithKey(t, 'groups.settings');
+  const path = '/api/groups/dashboard%3Anew/actions/stop';
   assert.deepEqual(await send('POST', path, {}), { status: 401, required: undefined });
   assert.deepEqual(await send('POST', path), { status: 403, required: 'groups.control' });
   key.scope = 'groups.control';

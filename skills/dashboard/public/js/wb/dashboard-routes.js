@@ -1,8 +1,11 @@
 import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
 
+export const INFER_BODY_LIMIT = 8 * 1024 * 1024;
+
 export function componentBodyLimit(permission) {
   if (permission === 'stt.use') return 20 * 1024 * 1024;
   if (permission === 'tts.use') return 64 * 1024;
+  if (permission === 'infer.use') return INFER_BODY_LIMIT;
   if (permission === 'instance.settings.request') return SETTINGS_REQUEST_BODY_LIMIT;
   if (permission === 'memory.write') return 2 * 1024 * 1024 + 65536;
   if (permission === 'schedules.write') return 65536;
@@ -71,7 +74,7 @@ export const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/groups\/[^/]+\/messages$/, 'groups.read'],
   [['GET'], new RegExp(`^/api/groups/${GROUP}/restarts/${GROUP}$`), 'groups.read'],
   [['POST'], SANDBOX_GROUP_CONTROL_ROUTE, 'groups.control', 'groupControl'],
-  [['POST'], /^\/api\/groups\/[^/]+\/actions\/start$/, 'groups.control'],
+  [['POST'], /^\/api\/groups\/[^/]+\/actions\/(?:start|stop)$/, 'groups.control'],
   [['PUT'], new RegExp(`^/api/groups/${GROUP}/config$`), 'groups.settings'],
   [['PUT', 'DELETE'], new RegExp(`^/api/groups/${GROUP}/name$`), 'groups.settings'],
   [['GET'], /^\/api\/usage\/summary$/, 'usage.read', 'usageSummary'],
@@ -96,11 +99,12 @@ export const ROUTE_PERMISSIONS = [
   [['POST'], /^\/api\/observer\/(?:agent-size|install|enable|disable)$/, 'terminal.control'],
   [['DELETE'], /^\/api\/observer\/install$/, 'terminal.control'],
   [['GET'], /^\/api\/fleet$/, 'fleet.read'],
-  [['GET'], /^\/api\/capabilities\/v1$/, ['stt.use', 'tts.use']],
+  [['GET'], /^\/api\/capabilities\/v1$/, ['stt.use', 'tts.use', 'infer.use']],
   [['POST'], /^\/api\/capabilities\/v1\/stt\/transcribe$/, 'stt.use'],
   [['POST'], /^\/api\/capabilities\/v1\/stt\/stream-ticket$/, 'stt.use'],
   [['GET'], /^\/api\/capabilities\/v1\/stt\/stream$/, 'stt.use'],
   [['POST'], /^\/api\/capabilities\/v1\/tts\/synthesize$/, 'tts.use'],
+  [['POST'], /^\/api\/capabilities\/v1\/infer$/, 'infer.use'],
 ];
 
 for (const [, , required] of ROUTE_PERMISSIONS) {

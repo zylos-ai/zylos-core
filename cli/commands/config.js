@@ -14,7 +14,7 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
 
 import { NOTICE_LANGUAGES } from '../../skills/comm-bridge/scripts/notice-language.js';
 import { readZylosConfigOrThrow, updateZylosConfigLocked } from '../lib/config.js';
-import { DREAM_SETTING_KEYS, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
+import { DREAM_SETTING_KEYS, dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
 import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName } from '../lib/runtime/index.js';
 import { switchProtocol, isCaddyAvailable } from '../lib/caddy.js';
 import { parseServerAlertTarget } from '../../skills/activity-monitor/scripts/supervisor-server-observation.js';
@@ -193,12 +193,19 @@ async function setConfig(key, value) {
 async function writeDreamSetting(key, value) {
   const config = readZylosConfigOrThrow();
   const runtime = await configuredRuntime(config);
+  const kind = DREAM_KIND[key];
+  const entry = kind === 'model' ? dreamModelEntry(runtime, value) : null;
+  let installedVersion;
+  if (entry?.minRuntimeVersion) {
+    try { ({ version: installedVersion } = await runtime.install.probeVersion({ profile: 'dashboard' })); }
+    catch { /* An unavailable version does not restrict model selection. */ }
+  }
   let update;
-  try { update = dreamSettingUpdate(runtime, DREAM_KIND[key], value); }
+  try { update = dreamSettingUpdate(runtime, kind, value, { config, installedVersion }); }
   catch (failure) { throw Object.assign(new Error(failure.message), { code: 'CONFIG_VALUE_INVALID' }); }
   updateZylosConfigLocked(update);
   const settings = dreamSettings(readZylosConfigOrThrow(), runtime);
-  const kind = DREAM_KIND[key], previous = dreamSettings(config, runtime);
+  const previous = dreamSettings(config, runtime);
   const label = value === null ? `${settings[kind]} ${dim('(default)')}` : cyan(settings[kind]);
   console.log(`${bold(key)} = ${label} ${dim(`(${runtimeDisplayName(runtime.id)}; was: ${previous[kind]})`)}`);
 }

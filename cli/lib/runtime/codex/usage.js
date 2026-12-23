@@ -10,8 +10,8 @@ export const usage = Object.freeze({
     pathMarker: '/.codex/',
   }),
   accountQuota: Object.freeze({
-    readLiveSample({ sessionGroup, identity, env }) {
-      const found = readCodexSampleForIdentity({ sessionGroup, identity, env, account: true });
+    readLiveSample({ sessionGroup, identity, env, fileCache }) {
+      const found = readCodexSampleForIdentity({ sessionGroup, identity, env, account: true, fileCache });
       if (!found?.sample.rateLimits) return null;
       return { value: found.sample.rateLimits, mtime: found.mtime, recordedAt: found.sample.capturedAt };
     },

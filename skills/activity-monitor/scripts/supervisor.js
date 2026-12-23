@@ -251,6 +251,7 @@ export function createSupervisor(deps) {
   const deletionInterrupts = new Map();
   admission=new SupervisorAdmission({db,deletionInterrupts,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
     requestRelease:async scene=>lifecycle.requestRelease(scene,{configuration:{...await (deps.readReclaimConfiguration ?? readConfiguration)(),mode:(await readMode()).mode},scenes:[scene]}),
+    interruptRelease:async (scene,fence)=>lifecycle.interruptRelease(scene,fence,{configuration:await readConfiguration(),scenes:[scene]}),
     deferReclaim:async request=>lifecycle.deferReclaim(request,{configuration:await (deps.readReclaimConfiguration ?? readConfiguration)()}),
     startGroup:async request=>{
       const context={configuration:await readConfiguration(),transition:await db.getModeTransition(),
@@ -298,7 +299,7 @@ export function createSupervisor(deps) {
     lifecycleSerial:operation=>admission.serialize(operation),checkManualFences:context=>lifecycle.checkManualFences(context),...lifecycleMethods,observe:context=>{roundContext=context;return listScenes();},
     observeExits:current=>exits.advance(current),
     updateCapacity:context=>deps.updateCapacity?.(context),
-    reconcileRunEndings:async context=>{await lifecycle.pruneDeletionInterrupts(); return endings.advance(context);},
+    reconcileRunEndings:async context=>{await lifecycle.pruneInterrupts(); return endings.advance(context);},
     reconciliationReadFailed:error=>endings.reportReadFailure(error),
     afterRound:()=>deps.afterRound?.({health,lifecycle,admission,context:roundContext}),
     preparePublication: typeof scenes.readIdentities === 'function' ? async context=>{

@@ -19,11 +19,6 @@ const { transcript } = (await getRuntime('codex')).usage;
 const PER_MTOK = 1_000_000;
 const ASSISTANT_MESSAGE_SUMMARY_LIMIT = 500;
 const DEFAULT_MAX_OVERSIZED_LINE_SKIP_BYTES = 8 * 1024 * 1024;
-const BUILTIN_CODEX_MODEL_IDS = new Set([
-  ...Object.keys(pricing.defaultModelPrices),
-  ...Object.keys(pricing.serviceTiers.priority)
-]);
-
 export class CodexRolloutCollector {
   constructor(store, config, { transcripts, getSnapshot } = {}) {
     this.store = store;
@@ -50,8 +45,8 @@ export class CodexRolloutCollector {
   }
 
   async collect() {
-    const written = await this._transcripts.collect('codex', (mapping, isOriginCurrent) => {
-      const written = this.collectMapping({ ...mapping, isOriginCurrent });
+    const written = await this._transcripts.collect('codex', (mapping, isOriginCurrent, identity) => {
+      const written = this.collectMapping({ ...mapping, isOriginCurrent }, identity);
       return { written, byteOffset: this.store.getCodexRolloutCursor(mapping.transcript_path)?.byte_offset ?? 0 };
     });
     // Current-file liveness is independent of whether this round had bytes to read.
@@ -69,17 +64,7 @@ export class CodexRolloutCollector {
     return written;
   }
 
-  collectMapping(mapping) {
-    let identity;
-    try { identity = fs.statSync(mapping?.transcript_path); }
-    catch { return this._collectCurrentMapping(mapping); }
-    return this.store.db.transaction(() => {
-      if (!sameSourceFile(mapping.transcript_path, identity)) return 0;
-      return this._collectCurrentMapping(mapping);
-    }).immediate();
-  }
-
-  _collectCurrentMapping(mapping) {
+  collectMapping(mapping, identity) {
     const now = new Date().toISOString();
 
     if (!mapping?.transcript_path) {
@@ -90,9 +75,8 @@ export class CodexRolloutCollector {
       return 0;
     }
 
-    let stat;
     try {
-      stat = fs.statSync(mapping.transcript_path);
+      identity ??= fs.statSync(mapping.transcript_path);
     } catch (err) {
       this._updateLiveness(mapping, 'unavailable', {
         reason: 'rollout_unreadable',
@@ -106,29 +90,32 @@ export class CodexRolloutCollector {
 
     const cursor = this.store.getCodexRolloutCursor?.(mapping.transcript_path);
     let offset = cursor?.byte_offset || 0;
-    if (stat.size < offset) offset = 0;
-
-    const sessionMeta = { ...this._getTranscriptMetadata(mapping.transcript_path) };
-
-    if (stat.size === offset) {
-      const backfilled = offset > 0 ? this._backfillRateLimits(mapping, sessionMeta) : 0;
+    if (identity.size < offset) offset = 0;
+    if (identity.size === offset) {
       this._updateLiveness(mapping, 'stale', {
         transcript_path: mapping.transcript_path,
         session_id: mapping.session_id,
         byte_offset: offset,
-        metrics_written: backfilled,
+        metrics_written: 0,
         last_checked: now
       });
-      this.store.upsertSourceHealth('jsonl_usage', 'runtime_progress', 'healthy', {
+      if (mapping.isOriginCurrent) this.store.upsertSourceHealth('jsonl_usage', 'runtime_progress', 'healthy', {
         transcript_path: mapping.transcript_path,
         session_id: mapping.session_id,
         byte_offset: offset,
-        metrics_written: backfilled,
+        metrics_written: 0,
         last_success: now
       });
-      return backfilled;
+      return 0;
     }
+    return this.store.db.transaction(() => {
+      if (!sameSourceFile(mapping.transcript_path, identity)) return 0;
+      return this._collectCurrentMapping(mapping, identity, offset, now);
+    }).immediate();
+  }
 
+  _collectCurrentMapping(mapping, stat, offset, now) {
+    const sessionMeta = { ...this._getTranscriptMetadata(mapping.transcript_path, stat) };
     const maxBytes = Math.max(4096, Number(this.config.codexRolloutMaxBytesPerCollect) || 256 * 1024);
     const maxLines = Math.max(1, Number(this.config.codexRolloutMaxLinesPerCollect) || 200);
     const length = Math.min(stat.size - offset, maxBytes);
@@ -948,8 +935,10 @@ export class CodexRolloutCollector {
     const prices = modelPricesForRuntime(this.config, pricing, serviceTier);
     // Built-in IDs stay exact/date even after Settings materializes their rows
     // in config. Custom keys retain the legacy prefix contract in either tier.
+    const defaults = pricing.defaultModelPrices;
+    const priority = pricing.serviceTiers.priority ?? {};
     const matches = Object.keys(prices).filter(prefix => model === prefix ||
-      (!BUILTIN_CODEX_MODEL_IDS.has(prefix) && model.startsWith(prefix)) ||
+      (!Object.hasOwn(defaults, prefix) && !Object.hasOwn(priority, prefix) && model.startsWith(prefix)) ||
       (model.startsWith(`${prefix}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(prefix.length + 1))));
     matches.sort((a, b) => b.length - a.length);
     return matches.length ? prices[matches[0]] : null;
@@ -968,8 +957,7 @@ export class CodexRolloutCollector {
     return input + output + cacheRead + cacheCreation;
   }
 
-  _getTranscriptMetadata(transcriptPath) {
-    const stat = fs.statSync(transcriptPath);
+  _getTranscriptMetadata(transcriptPath, stat = fs.statSync(transcriptPath)) {
     const cached = this._metadataByPath.get(transcriptPath);
     if (cached?.size === stat.size && cached.mtimeMs === stat.mtimeMs &&
         cached.ctimeMs === stat.ctimeMs && cached.ino === stat.ino) return cached;
@@ -1003,9 +991,6 @@ export class CodexRolloutCollector {
     return metadata;
   }
 
-  _backfillRateLimits(mapping, sessionMeta) {
-    return 0;
-  }
 }
 
 function runtimeServiceTier(value) {

@@ -1,5 +1,5 @@
 import { instantSeconds } from './api-time.js';
-import { visibleEffort } from '../runtime-ui.js';
+import { mismatchText, visibleEffort } from '../runtime-ui.js';
 import { countLabel } from '../count-label.js';
 import { listen } from './detail-update.js';
 import { element, icon, lastReceived, runtimeName } from './plain-text.js';
@@ -176,9 +176,11 @@ export function repeatRow(document, group, { level = 'plain', t = key => key, cl
 /** Every recorded event of a group: those that belong to a run and those that belong to none. */
 export const groupEventCount = data => (data.totalEvents ?? 0) + (data.unattributed ?? 0);
 
-/** Whether the saved configuration is what runs: applied, pending (next safe point), not_running or unknown. */
+/** Whether the saved configuration is what runs: applied, pending (next safe point), mismatch (started with it but
+ * reports another model, which a restart does not fix), not_running or unknown. */
 export function configStatus(row) {
   if (pendingModel(row)) return 'pending';
+  if (row.presence === 'running' && row.runtimeInfo?.modelMismatch === true) return 'mismatch';
   if (row.presence === 'running' && Object.hasOwn(row.runtimeInfo ?? {}, 'modelMatches')) {
     return ({ true: 'applied', false: 'pending', null: 'unknown' })[String(row.runtimeInfo.modelMatches)] ?? 'unknown';
   }
@@ -371,6 +373,8 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
     const desired = row.desired;
     cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort)].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
       element(document, 'span', t('wb.config.running') + ' · ' + modelCell(row, t), 'wb-sub'));
+  } else if (status === 'mismatch') {
+    cfg.append(element(document, 'span', mismatchText(row.runtimeInfo, t), 'wb-config-mismatch wb-txt-warn'));
   } else cfg.append(element(document, 'span', t('wb.config.state.' + status), status === 'unknown' ? 'wb-txt-warn' : 'wb-cfg-state'));
   if (level !== 'technical' && row.desired?.mode) cfg.append(element(document, 'span', '· ' + t(row.desired.mode === 'override' ? 'wb.config.source.override' : 'wb.config.source.default'), 'wb-sub'));
   const edit = element(document, 'button', t('wb.detail.modify'), 'wb-btn wb-btn-secondary wb-btn-sm'); edit.type = 'button'; listen(edit, 'click', onConfig); cfg.append(edit);

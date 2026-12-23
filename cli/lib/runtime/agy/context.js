@@ -1,3 +1,4 @@
+import { modelEntry } from '../../model-catalog.js';
 import path from 'node:path';
 import { compareSemver, parseSemver } from '../../semver.js';
 import { readJsonSample } from '../../session-usage-reader.js';
@@ -6,17 +7,6 @@ import { modelConfig, observedModelId, splitModel } from './models.js';
 import { decodeOrchestrator, orchestratorPreset } from './orchestrator.js';
 import { normalizeQuotaBuckets } from './usage.js';
 
-// Context windows reported by the Antigravity 1.6.1 status line.
-const modelWindows = new Map([
-  ['claude-opus-5-5', 1_000_000],
-  ['claude-sonnet-5-5', 1_000_000],
-  ['gemini-4-neon', 1_048_576],
-  ['gemini-4-carbon', 1_048_576],
-  ['gemini-4-hydrogen', 1_048_576],
-  ['gemini-helium', 1_048_576],
-  ['gemini-pro-orchestrator-neon', 1_048_576],
-  ['gemini-pro-orchestrator', 1_048_576],
-]);
 const standardModelId = model => splitModel(observedModelId(model)).model;
 const positive = value => Number.isFinite(value) && value > 0 ? value : null;
 const defined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
@@ -33,7 +23,7 @@ function compactionTriggerTokens(value) {
 }
 
 export const context = Object.freeze({
-  readUsageSample: ({ dir }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage'),
+  readUsageSample: ({ dir, fileCache }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage', fileCache),
   usageSampleExpires: false,
   usageFacts(value) {
     const { context_window_size: window, total_input_tokens: tokens, used_percentage: percent } = value?.context_window ?? {};
@@ -52,11 +42,11 @@ export const context = Object.freeze({
   compactionTriggerTokens,
   contextWindowFor: model => {
     try {
-      if (decodeOrchestrator(model)) return modelWindows.get(orchestratorPreset);
+      if (decodeOrchestrator(model)) return modelEntry('agy', orchestratorPreset)?.contextWindow ?? null;
     } catch {
       return null;
     }
-    return modelWindows.get(standardModelId(model)) ?? null;
+    return modelEntry('agy', standardModelId(model))?.contextWindow ?? null;
   },
   readModelWindows: UNSUPPORTED,
   thresholdKeys: Object.freeze({

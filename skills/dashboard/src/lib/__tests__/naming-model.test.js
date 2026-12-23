@@ -38,3 +38,21 @@ test('first-reply naming accepts longer English titles and rejects titles over t
   title += 'a';
   assert.equal(await name(), null);
 });
+
+test('Antigravity naming passes the same complete model ID as default dreaming', async () => {
+  const { getRuntime } = await import('../../../../../cli/lib/runtime/index.js');
+  const runtime = await getRuntime('agy');
+  let args;
+  const modules = {
+    'runtime/index.js': { getRuntime: async () => ({ ...runtime, identity: { findExecutable: () => 'test-runtime' } }) },
+    'runtime/session-command.js': { launchEnvironment: () => ({ GEMINI_API_KEY: 'fixture-key' }) },
+    'runtime/run-model.js': { runModel: async (_command, prepared) => {
+      args = prepared.args;
+      return JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Fixture title' } });
+    } },
+  };
+  const root = process.env.ZYLOS_DIR;
+  const model = createNamingModel({ root, sanitizer: new Sanitizer(root), loadCore: async name => modules[name] });
+  assert.equal(await model.nameConversation('agy', ['message'], { deadline: Date.now() + 30000 }), 'Fixture title');
+  assert.equal(args[args.indexOf('--model') + 1], 'gemini-helium-medium');
+});

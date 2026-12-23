@@ -5,6 +5,39 @@ All notable changes to zylos-core will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Stop a session group (#2189).** `zylos group stop` waits for the selected run
+  to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
+  can submit the same stop request through its group actions API.
+
+### Fixed
+
+- Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+
+## [1.2.2-beta.1] - 2026-12-23
+
+First beta of 1.2.2, on top of 1.2.1. Antigravity API-key validation now
+checks the key against the Gemini endpoint the runtime actually uses.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Antigravity relay validation (#2227).** When the launch environment
+  provides a non-empty `GOOGLE_GEMINI_BASE_URL`, the API-key probe requests
+  `/v1beta/models` under that base URL instead of Google's endpoint. A base
+  URL that is not HTTPS, carries credentials, a query or a fragment, or cannot be
+  parsed now reports an uncertain result without sending a request.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+
+### Fixed
+
+- Antigravity API-key validation uses the Gemini base URL from the runtime launch environment. (#2227)
+
 ## [1.2.1] - 2026-12-22
 
 This release adds Claude Opus 5.6 and Sonnet 5.6 to the Dashboard and lets

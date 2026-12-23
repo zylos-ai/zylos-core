@@ -213,7 +213,7 @@ export function createStore(database, dependencies = {}) {
   const buildTargetBinding = createTargetBindingBuilder({ ...context, baseline: config.baseline, resolveTarget: dependencies.resolveTarget });
   api.buildTargetBinding = options => buildTargetBinding(options);
   api.observeCurrentInterruptTarget = sessionGroup => buildTargetBinding({ sessionGroup }, { current: true });
-  function listGroups({ match, limit, activeSince, keyMatch, raw } = {}) {
+  function listGroups({ match, limit, activeSince, keyMatch, raw, localizedPreviews = false } = {}) {
     if (match !== undefined && typeof match !== 'string') throw dataError('INVALID_ARGS', 'match must be a string');
     if (keyMatch !== undefined && (typeof keyMatch !== 'string' || !keyMatch.trim())) throw dataError('INVALID_ARGS', 'keyMatch must be a nonempty string');
     if (activeSince !== undefined && (!Number.isSafeInteger(activeSince) || activeSince < 0)) throw dataError('INVALID_ARGS', 'activeSince must be nonnegative integer milliseconds');
@@ -255,8 +255,12 @@ export function createStore(database, dependencies = {}) {
       }
       function previewOf(preview, text, projection) {
         const { text: message, source } = previewMessage(preview.content, { channel: preview.channel });
+        // Dashboard's shared snapshot serves readers in both languages.
+        const messageEn = localizedPreviews
+          ? previewMessage(preview.content, { channel: preview.channel, locale: 'en' }).text : message;
         // On request, a message that is not a person's own words also carries its stored start, for a technical view.
         return { timestamp: millis(preview.timestamp), channel: preview.channel, endpoint: preview.endpoint_id, text, message,
+          ...(messageEn !== message ? { messageEn } : {}),
           ...(source ? { messageSource: source, ...(raw ? { messageRaw: messageStart(projection) } : {}) } : {}) };
       }
       const headsSql = 'SELECT h.session_group,c.timestamp FROM group_heads h JOIN conversations c ON c.id=h.head_id ORDER BY h.head_id DESC';

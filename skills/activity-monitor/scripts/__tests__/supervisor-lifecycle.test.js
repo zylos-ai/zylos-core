@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SupervisorLifecycle, evictionDemand } from '../supervisor-lifecycle.js';
+import { SupervisorAdmission } from '../supervisor-admission.js';
 import { MANUAL_WAKE_PROMPT } from '../origin-prompts.js';
 import { SupervisorScenes } from '../supervisor-scenes.js';
 
@@ -473,3 +474,90 @@ test('native single reclaims only after global conversations and Origin controls
   assert.equal(f.endings[0].sessionGroup, 'origin');
 });
 
+
+test('external default stop waits for the turn and check, records the ending and frees the slot', async () => {
+  const f = fixture();
+  const group = 'telegram:a';
+  f.scenes = [scene(group, { state: 'busy', idleSince: null, turnOpen: true })];
+  const { runId } = f.scenes[0];
+  const admission = stopAdmission(f);
+  assert.equal((await admission.handle(stopRequest(group))).runId, runId);
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls, []);
+  assert.equal(f.fences.size, 0);
+  assert.deepEqual(f.stops, []);
+  Object.assign(f.scenes[0], { state: 'idle', idleSince: f.now - 3000, turnOpen: false });
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls.map(control => control.content), ['check']);
+  assert.equal(f.fences.size, 0);
+  f.settle();
+  await f.lifecycle.advanceReleases(f.context);
+  assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+  assert.deepEqual(f.stops, [runId]);
+  assert.equal(f.endings[0].reason, 'release');
+  assert.deepEqual(f.db.listSlotOccupancy(), []);
+});
+
+function stopAdmission(f) {
+  const admission = new SupervisorAdmission({
+    db: f.db, store: f.deps.requests,
+    readMode: () => f.context.configuration,
+    readRun: group => f.scenes.find(item => item.sessionGroup === group) ?? null,
+    requestRelease: run => f.lifecycle.requestRelease(run, f.context),
+    interruptRelease: (run, fence) => f.lifecycle.interruptRelease(run, fence, f.context),
+  });
+  admission.openEntry();
+  return admission;
+}
+
+const stopRequest = (sessionGroup, interrupt = false) =>
+  ({ version: 1, type: 'stop_group', requestId: 'stop-test', sessionGroup, interrupt });
+
+test('delivery cancels an external default stop before fencing', async () => {
+  const f = fixture(), group = 'telegram:a';
+  f.scenes = [scene(group, { turnOpen: true, state: 'busy' })];
+  const { runId } = f.scenes[0];
+  const admission = stopAdmission(f);
+  assert.equal((await admission.handle(stopRequest(group))).result, 'accepted');
+  await f.lifecycle.workDelivered({ sessionGroup: group, runId, pastedAt: f.now + 1 });
+  Object.assign(f.scenes[0], { turnOpen: false, state: 'idle' });
+  await f.lifecycle.advanceReleases(f.context);
+  assert.equal(f.events.at(-1).reason, 'new_work');
+  assert.equal(f.fences.size, 0);
+  assert.deepEqual(f.controls, []);
+  assert.deepEqual(f.stops, []);
+});
+
+test('interrupt fences a busy run with active children or escalates its existing release fence', async () => {
+  for (const existingFence of [false, true]) {
+    const f = fixture(), group = 'telegram:a';
+    f.scenes = [scene(group, { turnOpen: true, state: 'busy', idleSince: null,
+      activeSubagents: [{ agentId: 'child', lastActivityAt: f.now - 1 }] })];
+    const { runId } = f.scenes[0];
+    const admission = stopAdmission(f);
+    assert.equal((await admission.handle(stopRequest(group))).result, 'accepted');
+    if (existingFence) f.fence('release', group);
+    const result = await admission.handle(stopRequest(group, true));
+    assert.equal(result.result, existingFence ? 'already_accepted' : 'accepted');
+    assert.equal(result.runId, runId);
+    assert.equal(f.lifecycle.releasePreparation.size, 0);
+    assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+    assert.deepEqual(f.stops, [runId]);
+    assert.deepEqual(f.controls, []);
+    assert.equal(f.endings[0].reason, 'release');
+    assert.equal(f.lifecycle.releaseInterrupts.size, 0);
+  }
+});
+
+test('only a marked release for the same run can interrupt a busy group', async () => {
+  for (const [reason, markedRun] of [['release', null], ['release', 'old-run'], ['ttl', 'run-a'], ['evict', 'run-a']]) {
+    const f = fixture();
+    Object.assign(f.scenes[0], { state: 'busy', turnOpen: true });
+    if (markedRun) f.lifecycle.releaseInterrupts.set('a', markedRun);
+    const fence = f.fence(reason);
+    assert.equal(await f.lifecycle.advanceReclaim(fence, f.context), 'cancelled');
+    assert.deepEqual(f.stops, []);
+    await f.lifecycle.pruneInterrupts();
+    assert.equal(f.lifecycle.releaseInterrupts.size, 0);
+  }
+});

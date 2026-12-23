@@ -132,7 +132,7 @@ export class ConversationCollector {
 
   async collect() {
     let messages = 0;
-    const written = await this.transcripts.collect('claude', (mapping, originCurrent) => {
+    const written = await this.transcripts.collect('claude', (mapping, originCurrent, identity) => {
       const file = mapping.transcript_path;
       this._offsets.set(file, mapping.byte_offset);
       this._seenUuids.clear();
@@ -142,7 +142,7 @@ export class ConversationCollector {
         agentId: mapping.parent_path ? path.basename(file, '.jsonl').replace(/^agent-/, '') : null,
         usageOnly: Boolean(mapping.parent_path) || childTranscript(mapping) || !originCurrent && !groupMainTranscript(mapping),
         origin: originCurrent, child: childTranscript(mapping),
-        });
+        }, identity);
         messages += this._lastFileMessages;
         return { written, byteOffset: this._offsets.get(file) };
       } finally {
@@ -159,24 +159,19 @@ export class ConversationCollector {
 
   // Assistant words of other groups' main transcripts are stored for their conversation pages but never reach the
   // origin state engine or the origin turn timing.
-  _collectFile(jsonlPath, options = {}) {
-    let identity;
-    try { identity = fs.statSync(jsonlPath); } catch { return 0; }
+  _collectFile(jsonlPath, options = {}, identity) {
+    this._lastFileMessages = 0;
+    try { identity ??= fs.statSync(jsonlPath); } catch { return 0; }
+    const startOffset = this._offsets.get(jsonlPath) || 0;
+    if (identity.size <= startOffset) return 0;
     return this.store.db.transaction(() => {
       if (!sameSourceFile(jsonlPath, identity)) return 0;
-      return this._collectCurrentFile(jsonlPath, options);
+      return this._collectCurrentFile(jsonlPath, options, identity.size, startOffset);
     }).immediate();
   }
 
-  _collectCurrentFile(jsonlPath, { sessionId = null, agentId = null, usageOnly = false, group = null, runId = null, origin = true, child = false } = {}) {
-    this._lastFileMessages = 0;
-    const startOffset = this._offsets.get(jsonlPath) || 0;
-
-    let stat;
-    try { stat = fs.statSync(jsonlPath); } catch { return 0; }
-    if (stat.size <= startOffset) return 0;
-
-    const buf = Buffer.alloc(stat.size - startOffset);
+  _collectCurrentFile(jsonlPath, { sessionId = null, agentId = null, usageOnly = false, group = null, runId = null, origin = true, child = false }, size, startOffset) {
+    const buf = Buffer.alloc(size - startOffset);
     const fd = fs.openSync(jsonlPath, 'r');
     try {
       fs.readSync(fd, buf, 0, buf.length, startOffset);

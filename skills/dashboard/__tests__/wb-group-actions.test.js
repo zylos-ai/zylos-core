@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
 import * as sessionNudge from '../../../cli/lib/session-nudge.js';
+import * as groupStop from '../../../cli/lib/group-stop.js';
 
 function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', reply = { kind: 'accepted', reply: { result: 'accepted' } }, completion = 'accepted', coreRoot } = {}) {
   let clock = 1000;
@@ -21,6 +22,7 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
     loadCoreModule: async name => {
       if (name === 'config.js') return { readSessionMode: () => ({ mode }), ZYLOS_DIR: coreRoot };
       if (name === 'session-nudge.js') return sessionNudge;
+      if (name === 'group-stop.js') return groupStop;
       assert.equal(name, 'am-sock-client.js');
       return { submit: async (...args) => { submissions.push(args); return reply; },
         lookupRestartRequest: async (...args) => { lookups.push(args); return completion; } };
@@ -80,4 +82,40 @@ test('an instance root mismatch is definitely not submitted and never contacts t
   assert.equal(result.error.code, 'INSTANCE_ROOT_MISMATCH');
   assert.equal(f.submissions.length, 0);
   assert.equal(f.lookups.length, 0);
+});
+
+test('stop submits once without a run snapshot or exit polling', async () => {
+  const fixtureReply = { ok: true, result: 'accepted', runId: 'run-to-stop' };
+  const f = fixture({ reply: { kind: 'accepted', sent: true, reply: fixtureReply } });
+  assert.deepEqual(await f.action('telegram:A', 'stop', { interrupt: true }),
+    { ...fixtureReply, submission: 'accepted', requestId: 'stop-request-fixture' });
+  assert.deepEqual(f.submissions, [[{ version: 1, type: 'stop_group', requestId: 'stop-request-fixture',
+    sessionGroup: 'telegram:A', interrupt: true }, { deadlineAt: 11000, socketPath: '/isolated/instance/activity-monitor/am.sock' }]]);
+  assert.deepEqual(f.sleeps, []);
+  assert.deepEqual(f.lookups, []);
+});
+
+test('stop rejects Origin, single mode and malformed options before submission', async () => {
+  const f = fixture();
+  await assert.rejects(f.action('origin', 'stop'), { code: 'SESSION_GROUP_INVALID' });
+  for (const body of [null, [], { interrupt: 'true' }, { runId: 'unsolicited-run' }]) {
+    await assert.rejects(f.action('telegram:A', 'stop', body), { code: 'INVALID_ARGUMENT' });
+  }
+  const single = fixture({ mode: 'single' });
+  await assert.rejects(single.action('telegram:A', 'stop'), { code: 'not_multi', statusCode: 409 });
+  assert.deepEqual(f.submissions, []);
+  assert.deepEqual(single.submissions, []);
+});
+
+test('stop preserves supervisor outcomes and uncertain submissions', async () => {
+  for (const [reply, expected] of [
+    [{ kind: 'accepted', reply: { result: 'not_running' } }, { ok: true, result: 'not_running', submission: 'accepted' }],
+    [{ kind: 'rejected', reply: { result: 'rejected', reason: 'other_fence' } },
+      { ok: false, result: 'rejected', reason: 'other_fence', submission: 'rejected' }],
+    [{ kind: 'no_reply', sent: true }, { ok: false, unknown: true, submission: 'unknown', error: 'no_reply' }],
+  ]) {
+    const f = fixture({ reply });
+    assert.deepEqual(await f.action('telegram:A', 'stop'), { ...expected, requestId: 'stop-request-fixture' });
+    assert.equal(f.submissions.length, 1);
+  }
 });

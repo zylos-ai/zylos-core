@@ -31,6 +31,7 @@ export const DASHBOARD_PERMISSIONS = Object.freeze({
   'fleet.read': standard,
   'stt.use': automatic,
   'tts.use': automatic,
+  'infer.use': automatic,
 });
 
 export const API_KEY_PERMISSIONS = Object.freeze(Object.entries(DASHBOARD_PERMISSIONS)

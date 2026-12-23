@@ -786,15 +786,19 @@ test('full-access memory writes forward exactly 2 MiB + 64 KiB and reject one by
   assert.deepEqual(forwarded, [body]);
 });
 
-test('speech grants forward audio and JSON above the ordinary body limit with provider selection and headers', { timeout: 10000 }, async t => {
+test('capability grants forward bounded bodies, speech provider selection and response headers', { timeout: 10000 }, async t => {
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
-  await save({ ...profile, dashboardApi: [{ action: 'stt.use' }, { action: 'tts.use' }] });
+  await save({ ...profile, dashboardApi: [{ action: 'stt.use' }, { action: 'tts.use' }, { action: 'infer.use' }] });
   const forwarded = [];
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     forwarded.push({ url: req.url, body, type: req.headers['content-type'] });
+    if (req.url.endsWith('/infer')) {
+      res.writeHead(429, { 'Retry-After': '3' }).end();
+      return;
+    }
     res.writeHead(200, { 'X-Zylos-Provider': 'b', 'X-Zylos-Warnings': '[]' });
     res.end('audio');
   });
@@ -819,9 +823,15 @@ test('speech grants forward audio and JSON above the ordinary body limit with pr
   assert.equal(tts.headers['x-zylos-provider'], 'b');
   assert.equal(tts.headers['x-zylos-warnings'], '[]');
   assert.equal((await post('tts/synthesize', 'application/json', [Buffer.alloc(65537)])).status, 413);
+  const inferBody = Buffer.alloc(8 * 1024 * 1024);
+  const infer = await post('infer', 'application/json', [inferBody]);
+  assert.equal(infer.status, 429);
+  assert.equal(infer.headers['retry-after'], '3');
+  assert.equal((await post('infer', 'application/json', [inferBody, ' '])).status, 413);
   assert.deepEqual(forwarded, [
     { url: '/api/capabilities/v1/stt/transcribe?provider=b', body: audio, type: 'audio/webm;codecs=opus' },
     { url: '/api/capabilities/v1/tts/synthesize', body, type: 'application/json' },
+    { url: '/api/capabilities/v1/infer', body: inferBody, type: 'application/json' },
   ]);
 });
 

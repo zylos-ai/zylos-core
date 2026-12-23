@@ -2,21 +2,12 @@ import { hasPermission } from './api-key-scope.js';
 import { sendJson, readJsonBody } from './http.js';
 import { readUploadLimit } from '../../scripts/attachment-utils.js';
 import { loadCoreModule } from './core-modules.js';
+import { ERRORS, ProviderError as SpeechError, callProvider, providerInfo } from './capability-provider.js';
+import { discoverInfer } from './infer-routes.js';
+
+export { ERRORS, SpeechError, callProvider, providerInfo };
 
 const PCM = 'audio/pcm;rate=16000';
-export const ERRORS = {
-  provider_not_configured: [503, false], provider_unreachable: [502, true],
-  provider_timeout: [504, true], invalid_request: [400, false],
-  unsupported_format: [415, false], input_too_long: [413, false],
-  rate_limited: [429, true], quota_exceeded: [429, false],
-  provider_auth_failed: [502, false], provider_error: [502, true],
-};
-export class SpeechError extends Error {
-  constructor(code, message = code) {
-    super(message);
-    this.code = code;
-  }
-}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const triState = value => [true, false, 'unknown'].includes(value) ? value : 'unknown';
 export function validateOptions(value) {
@@ -57,11 +48,6 @@ function unsupported(info, fields) {
     .map(field => ({ code: 'unsupported_option', field }));
 }
 
-export async function providerInfo(entry) {
-  try { return await (await loadCoreModule('provider-info.js')).readProviderInfo(entry); }
-  catch { throw new SpeechError('provider_unreachable'); }
-}
-
 export function sttStreamInfo(info) {
   const native = info.stream === true;
   return { native, interim: native ? triState(info.interim) : false,
@@ -84,13 +70,14 @@ async function describeProvider(entry, cap) {
 }
 
 async function discover(entries, scope) {
-  const pairs = await Promise.all(['stt', 'tts'].filter(cap => hasPermission(scope, cap + '.use')).map(async cap => {
+  const speech = ['stt', 'tts'].filter(cap => hasPermission(scope, cap + '.use')).map(async cap => {
     const descriptions = await Promise.all(entries[cap].map(entry => describeProvider(entry, cap)));
     const defaultProvider = descriptions[0] ?? { available: false, reason: 'provider_not_configured' };
     const providers = descriptions.map((description, index) => ({ ...description, default: index === 0 }));
     return [cap, { ...defaultProvider, providers }];
-  }));
-  return Object.fromEntries(pairs);
+  });
+  const infer = hasPermission(scope, 'infer.use') ? [discoverInfer(entries.infer).then(info => ['infer', info])] : [];
+  return Object.fromEntries(await Promise.all([...speech, ...infer]));
 }
 
 async function readAudio(req, limit) {
@@ -115,35 +102,6 @@ export function pcmToWav(pcm) {
   header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
   header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([header, pcm]);
-}
-
-export async function callProvider(entry, pathname, options, read) {
-  const timeout = AbortSignal.timeout(120_000);
-  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
-  let response;
-  try {
-    response = await fetch('http://' + entry.declaration.target + pathname, { ...options, signal, redirect: 'error' });
-  } catch {
-    throw new SpeechError(timeout.aborted ? 'provider_timeout' : 'provider_unreachable');
-  }
-  try {
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      const error = data?.error;
-      const allowed = ['invalid_request', 'unsupported_format', 'input_too_long', 'rate_limited',
-        'quota_exceeded', 'provider_auth_failed', 'provider_error'];
-      if (allowed.includes(error?.code) && typeof error.message === 'string' &&
-          typeof error.recoverable === 'boolean' && response.status === ERRORS[error.code][0]) {
-        throw new SpeechError(error.code, error.message);
-      }
-      throw new SpeechError('provider_error', 'Provider returned HTTP ' + response.status);
-    }
-    return await read(response);
-  } catch (error) {
-    if (timeout.aborted) throw new SpeechError('provider_timeout');
-    if (error instanceof SpeechError) throw error;
-    throw new SpeechError('provider_error', 'Malformed provider response');
-  }
 }
 
 function choose(entries, provider, res) {
@@ -251,7 +209,7 @@ export async function handleSpeechRoutes(req, res, url, { auth, root }) {
   const tts = req.method === 'POST' && pathname === '/api/capabilities/v1/tts/synthesize';
   if (!discovery && !stt && !tts) return false;
   const scope = auth.resolveAuthContext(req)?.scope;
-  if (!(discovery ? hasPermission(scope, 'stt.use') || hasPermission(scope, 'tts.use') : hasPermission(scope, stt ? 'stt.use' : 'tts.use'))) {
+  if (!(discovery ? ['stt.use', 'tts.use', 'infer.use'].some(permission => hasPermission(scope, permission)) : hasPermission(scope, stt ? 'stt.use' : 'tts.use'))) {
     sendJson(res, 403, { error: 'insufficient_scope', required: stt || discovery ? 'stt.use' : 'tts.use' });
     return true;
   }

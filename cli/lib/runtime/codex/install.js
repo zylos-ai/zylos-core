@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { installGlobalPackage } from '../../runtime-setup.js';
-import { probeVersion as probe } from '../shared/identity.js';
+import { probeVersion as probe, probeVersionSync as probeSync } from '../shared/identity.js';
 
 const profiles = {
   doctor: { timeout: 10000, parse: stdout => stdout.trim().split('\n')[0] },
@@ -10,6 +10,10 @@ const profiles = {
 
 export function probeVersion(identity, options) {
   return probe(identity, profiles, options);
+}
+
+export function probeVersionSync(identity, options) {
+  return probeSync(identity, profiles, options);
 }
 
 export async function install() {

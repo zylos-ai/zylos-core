@@ -74,6 +74,22 @@ coverage is not available from that source.
 section. The eviction-exempt mark is stored on the group's slot occupancy row,
 so it ends whenever that row is deleted.
 
+## External group stop
+
+In multi-session mode, `zylos group stop` asks the supervisor to identify the
+current non-Origin run and submit a release. Admission uses the same
+transition, drain fence and pending-restart checks as self-requested release.
+The regular release check can defer the request, and delivery of new work
+before fencing cancels it.
+
+With `--interrupt`, the supervisor writes the release fence directly and marks
+the current run for interruption. It waits for in-flight delivery to drain and
+uses the same stop path as interrupted deletion. The interrupted turn can lose
+its reply. Pending messages can start a new run after the original run ends.
+
+The CLI reports success after the original run appears in `run_endings` and
+its running slot is gone. Dashboard submits the request asynchronously.
+
 ## Capacity and memory-pressure checks
 
 The pre-reclaim check sent before capacity eviction or memory-pressure reclaim
