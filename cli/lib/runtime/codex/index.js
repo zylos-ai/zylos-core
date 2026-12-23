@@ -9,7 +9,7 @@ import { instructions } from './instructions.js';
 import { input } from './input.js';
 import { sessionSwitch } from './switch.js';
 import { modelConfig, prepare, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags } from './launch.js';
-import { install, probeVersion, postUpgradeSync } from './install.js';
+import { install, probeVersionSync, probeVersion, postUpgradeSync } from './install.js';
 import { UNSUPPORTED } from '../contract.js';
 import { createIdentity } from '../shared/identity.js';
 import { createUpgradeCli } from '../shared/upgrade-cli.js';
@@ -26,6 +26,7 @@ export default Object.freeze({
   identity,
   install: Object.freeze({
     probeVersion: options => probeVersion(identity, options),
+    probeVersionSync: options => probeVersionSync(identity, options),
     install,
     installNotice: UNSUPPORTED,
     upgradeCli: createUpgradeCli({ id, identity, timeoutMs: 60000 }),

@@ -128,6 +128,7 @@ import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
+import { groupRestartState } from './lib/group-model-state.js';
 import { isNewerVersion } from './lib/version-utils.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
@@ -484,8 +485,9 @@ function groupRuntimeInfo(row) {
     : modelMatches === false;
   return { runtime, model, effort, runningVersion, installedVersion: versions.installed, update: versions.update,
     ...(modelMatches !== undefined && { modelMatches }),
-    pendingRestart: row.side === 'running' && !!((runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime) || modelChanged) };
+    ...groupRestartState(row, modelMatches, modelChanged,
+      (runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
+      (row.desired?.runtime && runtime !== row.desired.runtime)) };
 }
 const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,
@@ -1093,7 +1095,8 @@ async function handleApi(req, res, pathname, url, history) {
     return true;
   }
   if (pathname === '/api/groups') {
-    try { sendJson(res, 200, await groupsApi.list(url.searchParams)); }
+    const locale = req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+    try { sendJson(res, 200, await groupsApi.list(url.searchParams, { locale })); }
     catch (error) { workbenchFailure(res, error); }
     return true;
   }
@@ -1197,7 +1200,8 @@ async function handleApi(req, res, pathname, url, history) {
 
   const groupDetail = pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupDetail) {
-    try { sendJson(res, 200, await groupsApi.detail(workbenchGroupDetailKey(groupDetail[1]), url.searchParams)); }
+    const locale = req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+    try { sendJson(res, 200, await groupsApi.detail(workbenchGroupDetailKey(groupDetail[1]), url.searchParams, { locale })); }
     catch (error) { workbenchFailure(res, error); }
     return true;
   }

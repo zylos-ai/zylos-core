@@ -13,6 +13,8 @@ export const dream = Object.freeze({
   inspectToolAccess: UNSUPPORTED,
   defaultModel: 'claude-sonnet-5-5',
   defaultEffort: 'medium',
+  fallbackEfforts: UNSUPPORTED,
+  normalizeModel: UNSUPPORTED,
   prepare({ instructions, input, tools, env, server, serverEnv, schema, model, effort }) {
     const childEnv = { ...env, DISABLE_AUTOUPDATER: '1', FORCE_PROMPT_CACHING_5M: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' };
     const args = ['--print', '--model', model, '--effort', effort,

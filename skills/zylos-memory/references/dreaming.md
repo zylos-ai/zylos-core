@@ -21,8 +21,10 @@ Dream calls use the instance's configured runtime. Each runtime has its own
 dream model and effort: `zylos config set memory_dream_model <model>` and
 `zylos config set memory_dream_effort <effort>` save them for the currently
 configured runtime, `get` shows the value in effect and `unset` restores the
-runtime's default. The effort must be one the runtime accepts; Antigravity has no
-separate effort (its model name carries it). Values saved for another runtime are
+runtime's default. The effort must be one the selected model accepts; a model
+without efforts takes none. Antigravity also accepts a model ID that carries its
+effort (`gemini-helium-high`) and stores it as the model and effort it names.
+Values saved for another runtime are
 kept but not used until the instance runs on that runtime again. Dashboard
 settings edit the same values.
 

@@ -2,7 +2,7 @@ import { renderModelRole } from './group-model-role.js';
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
 import { element, icon, runtimeName } from './plain-text.js';
-import { catalogMessage, effortAfterModelChange, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
+import { catalogMessage, effortAfterModelChange, mismatchText, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
 
 export function responseError(value, fallback = 'request_failed') {
   const error = value?.error;
@@ -21,7 +21,9 @@ export async function fetchJson(fetch, path, options = {}) {
 // running is null without a comparison: a pre-migration instance (sessionMode null) uses its
 // baseline; a model pair for another runtime is kept; in native single only Origin runs, so
 // other groups show the configuration they will use after switching back to multi.
-export function runningText(data, kind, t = key => key) {
+// runtimeInfo comes from the group detail read after the save: a run started with the saved
+// override can still report another model, so "applied" alone does not prove what runs.
+export function runningText(data, kind, t = key => key, { runtimeInfo = null } = {}) {
   if (data?.running == null && data?.sessionMode === null) return t('wb.config.single');
   if (data?.running == null && kind === 'model' && data?.runtime !== data?.resolved?.runtime) return t('wb.config.otherRuntime');
   if (data?.running == null && data?.sessionMode === 'single' && data?.sessionGroup !== 'origin') {
@@ -31,6 +33,10 @@ export function runningText(data, kind, t = key => key) {
   }
   const running = data?.running;
   if (running?.status === 'unknown') return t('wb.config.unknown', { reason: running.reason ?? '' });
+  if (running?.status === 'applied' && runtimeInfo?.runtime === (data?.resolved?.runtime ?? data?.runtime)) {
+    const mismatch = mismatchText(runtimeInfo, t);
+    if (mismatch) return mismatch;
+  }
   return t('wb.config.' + ({ not_running: 'nextStart', pending: 'pending', applied: 'applied' }[running?.status] ?? 'resultUnknown'));
 }
 
@@ -49,7 +55,7 @@ export function validConfigChange(change) {
 }
 
 export function createGroupConfig({ key, request, onChange = () => {}, t = key => key, active = () => true }) {
-  const state = { value: null, result: '', restartResult: '', error: null, busy: false, meta: {} };
+  const state = { value: null, runtimeInfo: null, modelCheck: null, result: '', restartResult: '', error: null, busy: false, meta: {} };
   const publish = () => { if (active()) onChange(state); };
   const thresholdRequests = new Set();
   let confirming = false;
@@ -78,6 +84,27 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     publish();
     return state.meta[runtime];
   }
+  // Separate from loadMeta: the live catalog can take seconds and must not lock the model field.
+  // A reply for another runtime, model, effort or editor opening is dropped.
+  // No model means the target has nothing to check: forget any earlier check so its late reply is dropped too.
+  async function checkModel(runtime, model, effort, { retry = false } = {}) {
+    if (!model) { state.modelCheck = null; return; }
+    const id = JSON.stringify([runtime, model, effort]);
+    if (!retry && state.modelCheck?.id === id) return;
+    const pending = { id, pending: true };
+    state.modelCheck = pending;
+    if (retry) publish();
+    let check;
+    try {
+      // The server requires both check parameters together.
+      const params = new URLSearchParams({ runtime, check_model: model, check_effort: effort ?? '' });
+      check = (await request('/api/instance/runtime-options?' + params))?.model_check;
+    } catch { check = null; }
+    if (state.modelCheck !== pending || !active()) return;
+    state.modelCheck = check ? { id, available: check.available ?? null, catalog_error: check.catalog_error ?? null }
+      : { id, available: null, catalog_error: { code: 'command_failed' } };
+    publish();
+  }
   async function loadCustom(runtime) {
     const pending = { runtime };
     state.custom = pending;
@@ -95,6 +122,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     const value = detail.config;
     if (active()) {
       state.value = value;
+      state.runtimeInfo = detail.runtimeInfo ?? null;
       state.error = detail.configError ? responseError({ error: detail.configError }) : value == null ? t('wb.readFailed')
         : value.runtime?.ok === false ? responseError(value.runtime) : value.model?.ok === false ? responseError(value.model) : null;
       publish();
@@ -104,12 +132,20 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
   async function refreshDetail() {
     try {
       const detail = await request(groupDetailPath(key, 'config'));
-      if (active() && detail?.config) state.value = detail.config;
-    } catch { /* Keep rememberWrite baseline if canonical readback fails. */ }
+      if (active() && detail?.config) {
+        state.value = detail.config;
+        state.runtimeInfo = detail.runtimeInfo ?? null;
+      } else if (active()) state.runtimeInfo = null;
+    } catch {
+      // Keep rememberWrite baseline if canonical readback fails; the old run report may predate the save.
+      if (active()) state.runtimeInfo = null;
+    }
   }
   return {
-    key, state, load, loadMeta, loadThreshold, loadCustom, redraw: publish,
+    key, state, load, loadMeta, loadThreshold, loadCustom, checkModel, redraw: publish,
     closeCustom() { state.custom = null; },
+    // Closing the editor also forgets the saved-model check; field edits only close the custom roles.
+    closeEditor() { state.custom = null; state.modelCheck = null; },
     async save(changes, { confirm } = {}) {
       if (!active() || confirming || state.busy || !changes.length) return;
       if (!changes.every(validConfigChange)) {
@@ -128,7 +164,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
       state.result = '';
       state.restartResult = '';
       publish();
-      let needsRefresh = false;
+      let needsRefresh = false, summary = null;
       try {
         let last;
         for (const change of changes) {
@@ -173,9 +209,13 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
         const followsGlobal = changes.some(change => change.kind === 'runtime' && change.value === 'inherit');
         const saved = t(followsGlobal ? 'wb.config.followGlobalSaved' : 'wb.config.saved');
         state.result = saved;
-        if (!state.restartResult) state.result += ' · ' + runningText(last.data, last.kind, t);
+        if (!state.restartResult) summary = last;
       } finally {
-        if (needsRefresh && active()) await refreshDetail();
+        if (needsRefresh && active()) {
+          state.modelCheck = null;
+          await refreshDetail();
+        }
+        if (summary && active()) state.result += ' · ' + runningText(summary.data, summary.kind, t, { runtimeInfo: state.runtimeInfo });
         if (active()) { state.busy = false; publish(); }
       }
     },
@@ -251,7 +291,8 @@ function savedPair(value, runtime) {
   const pair = hasCurrentPair ? (data.desired?.mode === 'override' ? data.desired : null)
     : value?.modelOverrides?.find(item => item.runtime === runtime);
   if (!hasCurrentPair && !Array.isArray(value?.modelOverrides)) return null;
-  return { model: pair?.custom?.id ?? pair?.model ?? '', effort: pair?.effort ?? '', custom: pair?.custom };
+  // stored keeps the raw saved value: for a custom model, model is the editor id instead.
+  return { model: pair?.custom?.id ?? pair?.model ?? '', stored: pair?.model ?? '', effort: pair?.effort ?? '', custom: pair?.custom };
 }
 
 export function renderGroupConfig(root, controller, { document = root.ownerDocument, t = key => key, writable = true,
@@ -363,6 +404,9 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   setEffort(followGlobal ? defaultEffort : (draft.effort ?? baselineEffort));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
+  const checkId = JSON.stringify([target, start?.stored, start?.effort]);
+  void controller.checkModel(target, ready && supportsModelOverride ? start?.stored : null, start?.effort);
+  const check = state.modelCheck?.id === checkId ? state.modelCheck : null;
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
   threshold.setAttribute('aria-live', 'polite');
@@ -470,7 +514,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const cancel = element(document, 'button', t('wb.cancel'), 'wb-btn wb-btn-sm');
   cancel.type = 'button';
   cancel.disabled = state.busy;
-  cancel.addEventListener('click', () => { state.draft = {}; controller.closeCustom(); onCancel(); });
+  cancel.addEventListener('click', () => { state.draft = {}; controller.closeEditor(); onCancel(); });
 
   const form = element(document, 'div', undefined, 'wb-cfg-edit');
   const engineRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-engine');
@@ -515,9 +559,29 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     retry.addEventListener('click', () => {
       retry.disabled = true;
       void controller.loadMeta(target, { retry: true });
+      // The saved-model check's own Retry is hidden behind this one.
+      if (check?.catalog_error) void controller.checkModel(target, start.stored, start.effort, { retry: true });
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
+    form.append(note);
+  }
+  const observed = state.runtimeInfo?.runtime === target ? mismatchText(state.runtimeInfo, t) : null;
+  if (supportsModelOverride && observed) form.append(element(document, 'p', observed, 'wb-note wb-txt-warn'));
+  if (check?.available === false) {
+    const listed = meta?.models?.find(item => item.id === start.model);
+    const config = start.custom ? (start.custom.id === editor?.id ? t(editor.label) : start.model)
+      : [listed?.display_name ?? start.model, visibleEffort(start.effort)].filter(Boolean).join(' · ');
+    form.append(element(document, 'p', t('wb.config.modelNotOffered', { config }), 'wb-note wb-txt-warn'));
+  } else if (check?.catalog_error && !meta?.catalog_error) {
+    const retry = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      retry.disabled = true;
+      void controller.checkModel(target, start.stored, start.effort, { retry: true });
+    });
+    const note = element(document, 'div', undefined, 'wb-action-row');
+    note.append(element(document, 'span', catalogMessage(check.catalog_error, t), 'wb-note'), retry);
     form.append(note);
   }
   form.append(modelRow);

@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redactQuerySecrets, safePreview } from '../src/lib/workbench/group-merge.js';
+import { localizedGroupPreview, redactQuerySecrets, safePreview } from '../src/lib/workbench/group-merge.js';
 
 test('the preview drops credential values from links but keeps the link readable', () => {
   const said = { preview: { message: 'open https://x.test/a?token=abc123&page=2 and https://y.test/b?id=1&api_key=K-9.z#top', timestamp: 1, channel: 'lark' } };
   assert.equal(safePreview(said).text, 'open https://x.test/a?token=[REDACTED]&page=2 and https://y.test/b?id=1&api_key=[REDACTED]#top');
+  const localized = safePreview({ preview: {
+    message: '打开链接',
+    messageEn: 'Open https://example.test/?token=fixture-value&page=2',
+    timestamp: 1,
+    channel: 'openmax',
+  } });
+  assert.equal(localizedGroupPreview(localized, 'en').text, 'Open https://example.test/?token=[REDACTED]&page=2');
   assert.equal(redactQuerySecrets('?access_token=t1&Signature=s2&X-Auth=a3&PASSWORD=p4'), '?access_token=[REDACTED]&Signature=[REDACTED]&X-Auth=[REDACTED]&PASSWORD=[REDACTED]');
   // The value ends at whitespace, "&", "#" or the first non-ASCII character: the words after the link stay.
   assert.equal(redactQuerySecrets('用?token=abc来连接'), '用?token=[REDACTED]来连接');
