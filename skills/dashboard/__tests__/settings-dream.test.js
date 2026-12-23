@@ -145,7 +145,8 @@ test('a dream edit survives the catalog arriving', async () => {
 test('the dream efforts follow the selected Antigravity model and hide for a model without efforts', () => {
   const view = card('agy', agyDream(), loaded);
   assert.deepEqual(values(view.effort()), ['', 'low', 'medium', 'high', 'xhigh']);
-  assert.equal(labels(view.effort())[0], 'wb.settings.dream.default(effort.medium)');
+  // An effort without a translation shows its value.
+  assert.equal(labels(view.effort())[0], 'wb.settings.dream.default(medium)');
   choose(view.model(), 'gemini-4-carbon');
   assert.deepEqual(values(view.effort()), ['', 'low', 'medium', 'high']);
   // Core resolves another model's default effort when it is saved.
@@ -155,6 +156,14 @@ test('the dream efforts follow the selected Antigravity model and hide for a mod
   choose(view.model(), 'gemini-helium');
   assert.equal(view.effortShown(), true);
   assert.deepEqual(values(view.effort()), ['', 'low', 'medium', 'high', 'xhigh']);
+});
+
+test('a drafted model keeps its own efforts when the card redraws', () => {
+  const view = card('agy', agyDream(), loaded);
+  choose(view.model(), 'gemini-4-carbon');
+  view.api.refreshModels('agy');
+  assert.equal(view.model().value, 'gemini-4-carbon');
+  assert.deepEqual(values(view.effort()), ['', 'low', 'medium', 'high']);
 });
 
 test('a drafted effort the new model lacks falls back to its default', () => {
@@ -215,6 +224,10 @@ test('Claude and Codex dream efforts follow the selected model too', () => {
   custom.value = 'claude-next';
   custom.dispatch('input');
   assert.deepEqual(values(claude.effort()), ['', 'low', 'medium', 'high']);
+  // A typed ID the options know takes that model's efforts.
+  custom.value = 'claude-sonnet-4-6';
+  custom.dispatch('input');
+  assert.deepEqual(values(claude.effort()), ['', 'low', 'medium', 'high', 'max']);
 
   const codex = card('codex', { model: 'gpt-6.1-terra', effort: 'ultra', default_model: 'gpt-6.1-terra', default_effort: 'medium',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] }, { runtime: 'codex', catalog_strict: true,
