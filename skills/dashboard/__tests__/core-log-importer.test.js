@@ -137,6 +137,79 @@ test('watch registration failure polls existing and new groups on the next round
   assert.equal(f.store.db.prepare("SELECT status FROM source_health WHERE name='core-log:watch'").get().status, 'warning');
 });
 
+test('a failed group watcher retries on the next poll even with a working root watcher', async t => {
+  let at = 0;
+  let failedGroup;
+  const watchers = new Map();
+  const f = fixture(t, {
+    now: () => at,
+    watchDirectory(dir, _options, notify) {
+      if (dir === failedGroup) throw Object.assign(new Error('watch limit'), { code: 'ENOSPC' });
+      const watcher = new EventEmitter();
+      watcher.notify = notify;
+      watcher.close = () => watchers.delete(dir);
+      watchers.set(dir, watcher);
+      return watcher;
+    },
+  });
+  const env = { ZYLOS_DIR: f.root };
+  failedGroup = groupRunDir('existing', env);
+  fs.mkdirSync(failedGroup, { recursive: true });
+  const file = path.join(failedGroup, RUN_FILES.EVENTS);
+  fs.writeFileSync(file, line('initial'));
+  await f.importer.poll();
+  assert.ok(watchers.has(sessionGroupRunRoot(env)));
+  assert.ok(!watchers.has(failedGroup));
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial']);
+
+  fs.appendFileSync(file, line('appended'));
+  at += 1_000;
+  await f.importer.poll();
+  assert.deepEqual(f.events().map(row => row.event_type), ['initial', 'appended']);
+});
+
+test('child session appends and rotated child session files are imported on watch notification', async t => {
+  let at = 0;
+  const watchers = new Map();
+  const f = fixture(t, {
+    now: () => at,
+    watchDirectory(dir, _options, notify) {
+      const watcher = new EventEmitter();
+      watcher.notify = notify;
+      watcher.close = () => watchers.delete(dir);
+      watchers.set(dir, watcher);
+      return watcher;
+    },
+  });
+  const group = groupRunDir('existing', { ZYLOS_DIR: f.root });
+  fs.mkdirSync(group, { recursive: true });
+  const file = path.join(group, RUN_FILES.CHILD_SESSIONS);
+  const record = session => JSON.stringify({ v: 1, ts: Date.now(), runtime: 'codex',
+    session_group: 'existing', run_id: 'parent', session_id: session,
+    transcript_path: path.join(f.root, `${session}.jsonl`) }) + '\n';
+  fs.writeFileSync(file, record('initial'));
+  await f.importer.poll();
+  const mapping = session => f.store.getUsageTranscript(path.join(f.root, `${session}.jsonl`));
+  assert.equal(mapping('initial').kind, 'child');
+
+  fs.appendFileSync(file, record('appended'));
+  at += 1_000;
+  await f.importer.poll();
+  assert.ok(!mapping('appended'));
+  watchers.get(group).notify('change', RUN_FILES.CHILD_SESSIONS);
+  await f.importer.poll();
+  assert.equal(mapping('appended')?.kind, 'child');
+
+  fs.appendFileSync(file, record('rotated'));
+  const rotated = 'child-sessions.100.jsonl';
+  fs.renameSync(file, path.join(group, rotated));
+  fs.writeFileSync(file, '');
+  watchers.get(group).notify('rename', rotated);
+  at += 1_000;
+  await f.importer.poll();
+  assert.equal(mapping('rotated')?.kind, 'child');
+});
+
 test('two rotations between polls consume old tail, every middle and current; rename preserves identity', async t => {
   const f=fixture(t); f.write(line('old')); await f.read(); f.append(line('old-tail'));
   fs.renameSync(f.file,path.join(f.root,'events.100.jsonl')); f.write(line('middle'));

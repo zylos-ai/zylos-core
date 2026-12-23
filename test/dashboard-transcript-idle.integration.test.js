@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../skills/dashboard/src/lib/store.js';
+import { createTranscriptSnapshot } from '../skills/dashboard/src/lib/collectors/transcript-snapshot.js';
+import * as groupPaths from '../cli/lib/session-group-paths.js';
 import { UsageTranscripts } from '../skills/dashboard/src/lib/collectors/usage-transcripts.js';
 import { ConversationCollector } from '../skills/dashboard/src/lib/runtime/claude/collector.js';
 import { CodexRolloutCollector } from '../skills/dashboard/src/lib/runtime/codex/collector.js';
@@ -89,6 +91,62 @@ test('a shared round skips an unused runtime and sees its first registered trans
   f.advance(5_000);
   await f.inventory.collectAll(instances);
   assert.deepEqual(collected, ['claude', 'claude', 'codex']);
+});
+
+test('a shared round runs the live Codex collector without a registered transcript', async t => {
+  const f = fixture(t);
+  f.snapshot.rows.push({ sessionGroup: 'origin', presence: 'running',
+    live: { runtime: 'codex', runId: 'current', sessionId: 'current-session' } });
+  const collector = new CodexRolloutCollector(f.store, { homeDir: f.root, zylosDir: f.root },
+    { transcripts: f.inventory });
+  assert.equal(f.store.activeUsageTranscripts(-1).length, 0);
+  await f.inventory.collectAll([{ id: 'codex', instance: collector }]);
+  const health = f.store.getCollectorLiveness().find(row => row.name === 'codex_rollout');
+  assert.equal(health?.status, 'unavailable');
+  assert.equal(health.extra.reason, 'no_hook_transcript_path');
+});
+
+test('a transcript appended after reading cannot be finalized at the old EOF', async t => {
+  const f = fixture(t);
+  const file = f.add('ended', { age: 31 * MINUTE, group: 'g', run: 'ended' });
+  await f.inventory.collect('claude', row => {
+    const content = fs.readFileSync(row.transcript_path);
+    assert.equal(content.toString(), 'line\n');
+    fs.appendFileSync(file, 'appended\n');
+    return content.length;
+  });
+  const pending = f.store.getUsageTranscript(file);
+  assert.equal(pending.status, 'active');
+  assert.equal(pending.byte_offset, 0);
+
+  f.advance(5_000);
+  let read;
+  await f.inventory.collect('claude', row => {
+    read = fs.readFileSync(row.transcript_path).subarray(row.byte_offset).toString();
+    return row.byte_offset + Buffer.byteLength(read);
+  });
+  assert.equal(read, 'line\nappended\n');
+  assert.equal(f.store.getUsageTranscript(file).byte_offset, fs.statSync(file).size);
+});
+
+test('transcript snapshot reuses fresh observations and falls back to hook pointers after five seconds', async t => {
+  const f = fixture(t);
+  const dir = groupPaths.groupRunDir('origin', { ZYLOS_DIR: f.root });
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'current-session.json'), JSON.stringify({ runId: 'new-run',
+    sessionId: 'new-session', ts: f.at(), startupControlIds: [] }));
+  const identity = { present: true, runId: 'observed-run', sessionId: 'observed-session', runtime: 'codex' };
+  const batch = { sampledAt: f.at(), observations: new Map([['origin', { identity }]]) };
+  const options = { zylosDir: f.root, loadCoreModule: async () => groupPaths, now: f.at };
+  const snapshot = createTranscriptSnapshot({ ...options, getObservedBatch: () => batch });
+  const expected = await createTranscriptSnapshot(options)();
+  assert.deepEqual(expected, { listKnown: true, transcriptIdentityOnly: true,
+    rows: [{ sessionGroup: 'origin', presence: 'unknown', live: { runId: 'new-run', sessionId: 'new-session' } }] });
+  f.advance(5_000);
+  assert.deepEqual(await snapshot(), { listKnown: true,
+    rows: [{ sessionGroup: 'origin', presence: 'running', live: identity }] });
+  f.advance(1);
+  assert.deepEqual(await snapshot(), expected);
 });
 
 test('finished transcript detection requires ending evidence when only hook pointers are available', async t => {
