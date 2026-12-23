@@ -192,6 +192,17 @@ for (const runtime of ['claude', 'codex']) {
 
 }
 
+// Run when stored override resolution or launch argument construction changes.
+test('codex: saved unsupported effort launches with the model fallback', async t => {
+  const f = setup(t, 'codex');
+  const config = { runtime: 'codex', mode: 'override', model: 'gpt-6.1-terra', effort: 'minimal' };
+  const p = await f.launch({ launchConfig: config, sessionMode: 'multi', sessionGroup: 'telegram:g-123' });
+  assert.equal(p.args[p.args.indexOf('--model') + 1], config.model);
+  assert.deepEqual(p.args.filter(arg => arg.startsWith('model_reasoning_effort=')),
+    ['model_reasoning_effort="medium"']);
+  assert.equal(p.env.ZYLOS_MODEL_CONFIG, JSON.stringify(config));
+});
+
 // Built-in Claude passthrough: Claude auth variables set in .env reach the
 // session without any runtime-env.manifest line, and the auth probe sees the
 // same values. Real tmux on a private socket; the model CLI is a stand-in.

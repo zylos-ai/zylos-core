@@ -34,3 +34,25 @@ test('every code block carries a copy button that copies its escaped code exactl
   const button = { closest: () => ({ querySelector: () => pre }) };
   assert.equal(codeBlockText(button), 'echo "<b>" && ls');
 });
+
+const buildMemoryRenderer = () => createMarkdownRenderer(globalThis.markdownit, key => `[${key}]`, { referenceLinks: false });
+
+test('lines shaped like [name]: text stay visible in memory content', () => {
+  const md = buildMemoryRenderer();
+  assert.equal(md.render('> [Jessie]: 先做登录\n\n@Agent'), '<blockquote>\n<p>[Jessie]: 先做登录</p>\n</blockquote>\n<p>@Agent</p>\n');
+  assert.equal(md.render('[Bob]: ok'), '<p>[Bob]: ok</p>\n');
+  assert.equal(md.render('[注意]: 先做登录\n正文'), '<p>[注意]: 先做登录\n正文</p>\n');
+});
+
+test('memory links, bare URLs and code blocks render as before', () => {
+  const html = buildMemoryRenderer().render('see [docs](https://example.com/a) and https://example.com/b\n\n```\ncode\n```');
+  assert.match(html, /<a href="https:\/\/example\.com\/a" target="_blank" rel="noopener noreferrer">docs<\/a>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/b" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/b<\/a>/);
+  assert.match(html, /<pre><code>code\n<\/code><\/pre>/);
+});
+
+test('the default renderer (component changelogs) still resolves reference-style links', () => {
+  const html = buildRenderer().render('## [1.2.0] - 2026-12-01\n\n[1.2.0]: https://example.com/compare/v1.1.0...v1.2.0');
+  assert.match(html, /<h2><a href="https:\/\/example\.com\/compare\/v1\.1\.0\.\.\.v1\.2\.0" target="_blank" rel="noopener noreferrer">1\.2\.0<\/a> - 2026-12-01<\/h2>/);
+  assert.doesNotMatch(html, /\[1\.2\.0\]:/);
+});

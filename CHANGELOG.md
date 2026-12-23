@@ -13,6 +13,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
   can submit the same stop request through its group actions API.
 
+### Fixed
+
+- Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+
+## [1.2.2-beta.1] - 2026-12-23
+
+First beta of 1.2.2, on top of 1.2.1. Antigravity API-key validation now
+checks the key against the Gemini endpoint the runtime actually uses.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Antigravity relay validation (#2227).** When the launch environment
+  provides a non-empty `GOOGLE_GEMINI_BASE_URL`, the API-key probe requests
+  `/v1beta/models` under that base URL instead of Google's endpoint. A base
+  URL that is not HTTPS, carries credentials, a query or a fragment, or cannot be
+  parsed now reports an uncertain result without sending a request.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+
+### Fixed
+
+- Antigravity API-key validation uses the Gemini base URL from the runtime launch environment. (#2227)
+
+## [1.2.1] - 2026-12-22
+
+This release adds Claude Opus 5.6 and Sonnet 5.6 to the Dashboard and lets
+operators interrupt sessions during conversation deletion. It also fixes
+fresh installs, public route reloads and Dashboard message rendering.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Recovery after a failed first init (#2214).** Versions 1.0.0 through 1.2.0
+  are affected only when the first `zylos init` uses an HTTPS upstream profile.
+  Upgrading leaves an already failed installation directory as it is. Start
+  with a fresh installation directory, or remove the `.zylos/`, `skills/`
+  and `components.json` created by the failed run before rerunning `zylos init`.
+- **Dashboard route after a fresh install of 1.0.0–1.2.0 (#2187, #2195).**
+  Upgrading does not add the missing public Dashboard route. If
+  `/dashboard/` returns 404 through the public port, run `zylos init` once
+  more. It adds the route and restarts the Core services, including Caddy,
+  without rotating the Dashboard password or changing other configuration.
+- **Caddy route updates (#2178).** When Caddy is online, automated route
+  updates use `caddy reload` to reload gracefully in the same process.
+  If the reload fails, Core restores the previous Caddyfile and reports an
+  error without restarting Caddy through PM2. If Caddy is offline, Core
+  still uses PM2 to start it. After manual Caddyfile edits, validate the file
+  and use `caddy reload` to apply it to a running Caddy.
+- **Conversation deletion clients (#2193).** To interrupt a running session,
+  send `interrupt: true` with the confirmed deletion and repeat it on every
+  retry. The CLI accepts `zylos group delete --interrupt`. The default
+  deletion still waits for the current turn to finish.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 33 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- **Claude Opus 5.6 and Sonnet 5.6 (#2202).** The Dashboard model picker now
+  offers both models. Context reporting recognizes their 1M-token windows,
+  and Dashboard usage reporting includes their pricing.
+- **Interruptible conversation deletion (#2193, #2198).** Dashboard users can
+  choose to interrupt the session when confirming a deletion or interrupt it
+  while a deletion is already waiting. This stops the current turn and
+  cancels pending messages through the confirmed cutoff. Messages arriving
+  after that cutoff are kept.
+
+### Changed
+
+- **Public route updates (#2178).** Automated route changes reload a running
+  Caddy in place without restarting its process.
+
+### Fixed
+
+- **Fresh init with a remote upstream profile (#2207, #2214).** A downloaded
+  upstream cache no longer makes a fresh install look incomplete. Init
+  creates the runtime instructions and applies the fresh-install session mode.
+- **Dashboard route on fresh init (#2195).** Init writes the Dashboard Caddy
+  route before starting services so Caddy can serve it on the first start.
+- **Dashboard Markdown (#2212).** Chat lines and quoted replies that look like
+  Markdown link reference definitions remain visible. Memory pages keep such
+  lines visible too, and component changelogs still resolve reference links.
+- **Deletion after a session stops (#2185).** Cleanup can settle usage for
+  missing transcripts rather than leaving the deletion pending indefinitely.
+
+### Internal
+
+- Stabilize group deletion tests with fixed clocks (#2196) and atomic writes
+  in the deletion monitor fixture (#2210). Prevent startup and crash-recovery
+  tests from reading partially written fixtures (#2051).
+
 ## [1.2.0] - 2026-12-21
 
 This minor release adds speech providers and Dashboard dictation and read-aloud,

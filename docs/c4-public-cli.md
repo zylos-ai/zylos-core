@@ -178,7 +178,10 @@ channel wrapping or is an overflow pointer to a stored file. `message` is, in th
 - for a C4 envelope, its `fallbackText`. A component that wants a summary of its own in
   previews sends an envelope; `fallbackText` is required, 1 to 16000 characters, and
   previews show its first 80 characters with whitespace collapsed;
-- for a channel message, the `<current-message>` body without its sender prefix;
+- for a channel message, the `<current-message>` body without its sender prefix, with
+  `&lt;`, `&gt;` and `&amp;` decoded. A [quotes block](../skills/comm-bridge/references/c4-receive.md#quotes-in-a-channel-message)
+  at the end is left out; when the remaining words are empty or only @mentions, the preview
+  shows the number of quotes (`@Agent · 2 条引用`);
 - for a task dispatched by core's scheduler, the first line of the task prompt, with
   `messageSource: {kind: "scheduled_task", taskId}` so a reader can look up the task name;
 - for any other message that starts with bracketed tags (a source core does not know), its

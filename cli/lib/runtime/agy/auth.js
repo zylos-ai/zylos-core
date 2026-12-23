@@ -7,19 +7,31 @@ import { agyApiKey, agyCredentialPaths, syncAgyConfig } from './hooks.js';
 import { env as runtimeEnv } from './launch.js';
 import { launchEnvironment } from '../session-command.js';
 import { ZYLOS_DIR } from '../../config.js';
-import { credentialEnvValue, upsertEnvValue, warnUnrestrictedCredentialFiles } from '../../runtime-setup.js';
+import { credentialEnvValue, isValidBaseUrl, upsertEnvValue, warnUnrestrictedCredentialFiles } from '../../runtime-setup.js';
 import { UNSUPPORTED } from '../contract.js';
 
-const MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const DEFAULT_API_BASE = 'https://generativelanguage.googleapis.com';
+const MODELS_PATH = '/v1beta/models';
 const subscriptionSettingsArgs = Object.freeze(['--settings', '{"modelProvider":""}']);
 
+export function agyModelsUrl(env) {
+  const base = env.GOOGLE_GEMINI_BASE_URL;
+  if (base === undefined || base === '') return DEFAULT_API_BASE + MODELS_PATH;
+  if (!isValidBaseUrl(base)) return null;
+
+  const url = new URL(base);
+  if (url.protocol !== 'https:') return null;
+  url.pathname = url.pathname.replace(/\/+$/, '') + MODELS_PATH;
+  return url.href;
+}
+
 /** curl uses the same proxy environment as agy; the key is supplied only on stdin. */
-export function requestAgyModels({ env, key, execute = execFile }) {
+export function requestAgyModels({ env, key, url, execute = execFile }) {
   if (/[\r\n]/.test(key)) return Promise.reject(new Error('Invalid API key header'));
   return new Promise((resolve, reject) => {
-    // Disable curlrc and redirects: neither may send the credential elsewhere.
+    // Disable curlrc and URL globbing, and leave redirects disabled.
     const args = ['-q', '--silent', '--output', '/dev/null', '--write-out', '%{http_code}',
-      '--proto', '=https', '--max-time', '10', '--header', '@-', '--url', MODELS_URL];
+      '--proto', '=https', '--max-time', '10', '--header', '@-', '--globoff', '--url', url];
     const child = execute('curl', args, {
       env: env.HTTPS_PROXY ? { ...env, https_proxy: env.HTTPS_PROXY } : env, encoding: 'utf8', timeout: 11_000, killSignal: 'SIGKILL', maxBuffer: 1024,
     }, (error, stdout) => {
@@ -37,9 +49,11 @@ export async function checkAuth(options = {}) {
   catch { return { status: 'uncertain', reason: 'environment_unreadable' }; }
   const key = options.apiKey ?? env.GEMINI_API_KEY;
   if (!key) return checkSubscription(options.command ?? findExecutable(options.env), env, options.execFile ?? execFile);
+  const url = agyModelsUrl(env);
+  if (url === null) return { status: 'uncertain', reason: 'http_probe_base_url_invalid' };
   try {
     // Keep the credential out of URLs, subprocess argv and returned errors.
-    const status = await requestAgyModels({ env, key, execute: options.execFile || execFile });
+    const status = await requestAgyModels({ env, key, url, execute: options.execFile || execFile });
     if (status === 200) return { status: 'success', reason: 'http_probe_200' };
     if ([400, 401, 403].includes(status)) return { status: 'failure', reason: `http_probe_${status}` };
     return { status: 'uncertain', reason: `http_probe_uncertain_${status}` };

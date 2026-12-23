@@ -2,13 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync, execFile, execFileSync } from 'node:child_process';
 import { activateFreshSplitInstructions } from '../runtime/instruction-builder.js';
 import { codexAppServerFixtureSource } from '../../../test/helpers/codex-trust.js';
 
-const cli = path.resolve(import.meta.dirname, '../../zylos.js');
 const coreRoot = path.resolve(import.meta.dirname, '../../..');
 const installedVersion = JSON.parse(fs.readFileSync(path.join(coreRoot, 'package.json'), 'utf8')).version;
 const [coreMajor, coreMinor, corePatch] = installedVersion.split('-')[0].split('.').map(Number);
@@ -18,19 +18,19 @@ function makeProfile(host = 'mirror.example.test') {
     apiBase: `https://${host}/api/`, rawBase: `https://${host}/raw/`, downloadBase: `https://${host}/download/`,
   } } };
 }
-function fixture(t, { initialized = false } = {}) {
+function fixture(t, { initialized = false, freshInit = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upstream-cli-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home'), zylosDir = path.join(home, 'zylos'), bin = path.join(root, 'bin');
   const configDir = path.join(zylosDir, '.zylos');
-  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(freshInit ? zylosDir : configDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(bin);
   const pm2Home = path.join(root, 'pm2'), tmpDir = path.join(root, 'tmp');
   fs.mkdirSync(pm2Home);
   fs.mkdirSync(tmpDir);
-  fs.writeFileSync(path.join(configDir, 'components.json'), '{}');
+  if (!freshInit) fs.writeFileSync(path.join(configDir, 'components.json'), '{}');
   let candidateRoot = coreRoot;
-  if (initialized) {
+  if (initialized || freshInit) {
     fs.writeFileSync(path.join(bin, 'codex'), `#!${process.execPath}
 const fs = require('node:fs');
 ${codexAppServerFixtureSource()}
@@ -50,10 +50,13 @@ else process.exit(1);
     fs.symlinkSync(path.join(coreRoot, 'node_modules'), path.join(candidateRoot, 'node_modules'), 'dir');
     // Saved upstream settings imply an existing install; seed its current
     // instruction format rather than manufacturing an unmigrated legacy state.
-    activateFreshSplitInstructions({ zylosDir, templatesDir: path.join(coreRoot, 'templates') });
+    if (initialized) activateFreshSplitInstructions({ zylosDir, templatesDir: path.join(coreRoot, 'templates') });
     // npm is stubbed below, so provision dependencies for the copied skills
     // explicitly without downloading packages or consulting a host installation.
     fs.symlinkSync(path.join(coreRoot, 'node_modules'), path.join(zylosDir, 'node_modules'), 'dir');
+  }
+  if (freshInit) {
+    fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; else exit 1; fi\n', { mode: 0o755 });
   }
   const profilePath = path.join(root, 'profile.json');
   fs.writeFileSync(profilePath, JSON.stringify(makeProfile()));
@@ -77,6 +80,10 @@ else process.exit(1);
     const args = process.argv.slice(2), url = new URL(args.at(-1));
     const input = args.includes('@-') ? fs.readFileSync(0, 'utf8') : '';
     fs.appendFileSync(process.env.ROUTING_LOG, JSON.stringify({url: url.href, input}) + '\\n');
+    if (process.env.ROUTING_REAL_PROFILE_URL === url.href) {
+      const result = require('node:child_process').spawnSync(process.env.ROUTING_REAL_CURL, args, { stdio: 'inherit' });
+      process.exit(result.status ?? 1);
+    }
     if (url.href === 'https://config.example.test/profile.json') {
       process.stdout.write('HTTP/1.1 200 OK\\r\\nETag: fixture-profile\\r\\n\\r\\n' + fs.readFileSync(process.env.ROUTING_PROFILE)); process.exit(0);
     }
@@ -116,8 +123,14 @@ else process.exit(1);
     ROUTING_CORE_TARBALL: coreTarball, ROUTING_CORE_VERSION: coreTargetVersion,
     ROUTING_SKILL: path.join(packageRoot, 'SKILL.md'), ROUTING_PROFILE: profilePath,
   };
-  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [initialized ? path.join(candidateRoot, 'cli/zylos.js') : cli, ...args], {
-    cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 30000,
+  const entrypoint = path.join(candidateRoot, 'cli/zylos.js');
+  const options = extraEnv => ({ cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 30000 });
+  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [entrypoint, ...args], options(extraEnv));
+  // The loopback HTTPS server runs in this process while init is in flight.
+  const runAsync = (args, extraEnv) => new Promise(resolve => {
+    execFile(process.execPath, [entrypoint, ...args], options(extraEnv), (error, stdout, stderr) => {
+      resolve({ status: error ? error.code : 0, stdout, stderr });
+    });
   });
   const readLog = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   const save = source => fs.writeFileSync(path.join(configDir, 'upstreams.json'), JSON.stringify({ schemaVersion: 1, source }));
@@ -128,8 +141,47 @@ else process.exit(1);
     return result;
   };
   const cleanup = () => fs.rmSync(root, { recursive: true, force: true });
-  return { root, zylosDir, candidateRoot, bin, configDir, profilePath, log, run, readLog, save, success, cleanup };
+  return { root, zylosDir, candidateRoot, bin, configDir, profilePath, log, run, runAsync, readLog, save, success, cleanup };
 }
+
+test('CLI init creates fresh instructions after downloading a remote upstream profile', { timeout: 45000 }, async t => {
+  const f = fixture(t, { freshInit: true });
+  assert.equal(fs.existsSync(f.configDir), false);
+  const key = path.join(f.root, 'profile-key.pem');
+  const cert = path.join(f.root, 'profile-cert.pem');
+  const config = path.join(f.root, 'openssl.cnf');
+  fs.writeFileSync(config, '[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = ext\n[dn]\nCN = 127.0.0.1\n[ext]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:TRUE\n');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-days', '1', '-keyout', key, '-out', cert, '-config', config], { stdio: 'pipe' });
+  const requests = [];
+  const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+    requests.push(req.url);
+    res.end(JSON.stringify(makeProfile()));
+  });
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const url = `https://127.0.0.1:${server.address().port}/profile.json`;
+  const result = await f.runAsync(['init', '--yes', '--no-caddy'], {
+    ZYLOS_UPSTREAM_CONFIG: url,
+    ROUTING_REAL_PROFILE_URL: url,
+    ROUTING_REAL_CURL: execFileSync('which', ['curl'], { encoding: 'utf8' }).trim(),
+    CURL_CA_BUNDLE: cert,
+    TZ: 'Asia/Singapore',
+  });
+  assert.deepEqual(requests, ['/profile.json']);
+  const cache = JSON.parse(fs.readFileSync(path.join(f.configDir, 'upstreams-cache.json'), 'utf8'));
+  assert.equal(cache.sourceUrl, url);
+  f.success(result);
+  assert.ok(fs.existsSync(path.join(f.zylosDir, 'CLAUDE.md')));
+  const settings = JSON.parse(fs.readFileSync(path.join(f.configDir, 'config.json'), 'utf8'));
+  assert.equal(settings.session_mode, 'multi');
+});
 
 // Boundary: routing through registry, component cross-major updates and Core
 // same-major archives. Run for routing/target changes; skip for unrelated services.

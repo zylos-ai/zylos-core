@@ -27,6 +27,45 @@ function run({ home, root }, source, env = {}) {
   return JSON.parse(result.stdout.trim().split('\n').at(-1));
 }
 
+const upstreamNonce = '01234567-89ab-4cde-8fab-0123456789ab';
+const upstreamFiles = [
+  'upstreams.json',
+  'upstreams-cache.json',
+  'upstreams-cache.lock',
+  'upstreams-cache.lock.recovery',
+  `upstreams-cache.lock.${upstreamNonce}.owner`,
+  `upstreams-cache.lock.recovery.${upstreamNonce}.owner`,
+  `upstreams.json.123.${upstreamNonce}.tmp`,
+  `upstreams-cache.json.123.${upstreamNonce}.tmp`,
+];
+
+function installState(t, { files = [], dirs = [], skills = false } = {}) {
+  const context = fixture(t);
+  const config = path.join(context.root, '.zylos');
+  fs.mkdirSync(config);
+  for (const file of files) fs.writeFileSync(path.join(config, file), '');
+  for (const dir of dirs) fs.mkdirSync(path.join(config, dir));
+  if (skills) fs.mkdirSync(path.join(context.root, '.claude', 'skills'), { recursive: true });
+  return run(context, `
+    import { detectInstallState } from ${JSON.stringify(initUrl)};
+    console.log(JSON.stringify(detectInstallState()));
+  `);
+}
+
+test('init treats a config directory containing only upstream files as fresh', t => {
+  assert.equal(installState(t, { files: upstreamFiles }), 'fresh');
+});
+
+test('init preserves other installation markers alongside upstream files', t => {
+  assert.equal(installState(t, { files: [...upstreamFiles, 'config.json'] }), 'incomplete');
+  assert.equal(installState(t, { files: [...upstreamFiles, 'upstreams-cache.lock.backup'] }), 'incomplete');
+  assert.equal(installState(t, { files: upstreamFiles, dirs: ['migrations'] }), 'incomplete');
+  assert.equal(installState(t, { files: ['upstreams.json'], dirs: ['upstreams-cache.json'] }), 'incomplete');
+  assert.equal(installState(t, { files: upstreamFiles, skills: true }), 'incomplete');
+  assert.equal(installState(t, { files: [...upstreamFiles, 'components.json'], skills: true }), 'complete');
+  assert.equal(installState(t), 'incomplete');
+});
+
 test('default init imports real migration ensure and preserves unreadable records', t => {
   for (const state of ['fresh', 'existing', 'unreadable']) {
     const context = fixture(t);

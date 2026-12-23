@@ -73,7 +73,7 @@ process.stdin.on('end', () => {
   assert.deepEqual(await launch({ ...config, runtime: 'codex' }), ['gpt-6.1-terra', 'model_reasoning_effort="xhigh"']);
   assert.deepEqual(await launch({ ...config, runtime: 'agy' }), ['Gemini 4 Hydrogen (High)']);
   // An effort another runtime accepts, and any effort on a runtime without one, are refused.
-  assert.throws(() => dreamSettingUpdate(runtimes.claude, 'effort', 'xhigh'), { code: 'invalid_effort' });
+  assert.throws(() => dreamSettingUpdate(runtimes.claude, 'effort', 'ultra'), { code: 'invalid_effort' });
   assert.throws(() => dreamSettingUpdate(runtimes.agy, 'effort', 'medium'), { code: 'invalid_effort' });
 
   config = save(config, 'claude', 'model', null);
