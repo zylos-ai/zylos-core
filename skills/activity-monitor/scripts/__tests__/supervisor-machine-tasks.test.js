@@ -35,6 +35,7 @@ test('dream uses the configured local calendar, catches up once, and waits throu
   t.after(() => tasks.stop());
   const tick = async (date, transition = null) => {
     now = Date.parse(date);
+    tasks.write('model-catalog-refresh-state', { last_date: new Date(now + 9 * 3600_000).toISOString().slice(0, 10) });
     await tasks.tick({ configuration: { legacy: true }, transition });
     await Promise.all([...tasks.pending.values()]);
   };

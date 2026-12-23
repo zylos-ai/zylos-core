@@ -1,4 +1,4 @@
-import { loadReleaseCatalog, modelVariants } from './model-catalog.js';
+import { currentModelVariants, loadReleaseCatalog, modelVariants } from './model-catalog.js';
 import { customModel, efforts, modelRows, noEffort, parseModels, queryModels, queryModelsSync, splitModel, validateOverride } from './models.js';
 
 export { customModel };
@@ -9,7 +9,6 @@ const roleModels = {
   executor: new Set(['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']),
 };
 const roles = Object.keys(roleModels);
-const { models: releaseModels } = loadReleaseCatalog();
 const releaseCatalog = new Map(modelVariants.map(variant => [variant.id, variant]));
 
 export function encodeOrchestrator(selections) {
@@ -19,7 +18,7 @@ export function encodeOrchestrator(selections) {
 }
 
 function eligible(role, id) {
-  const variant = releaseCatalog.get(id);
+  const variant = currentModelVariants().find(variant => variant.id === id) ?? releaseCatalog.get(id);
   return variant?.effort && roleModels[role].has(splitModel(id).model);
 }
 
@@ -42,9 +41,10 @@ export function orchestratorSettings(selections, launchOptions) {
       // A failed lookup falls back to the bundled labels.
     }
   }
+  const currentVariants = new Map(currentModelVariants().map(variant => [variant.id, variant]));
   return Object.fromEntries(roles.flatMap((role, index) => {
     const id = selections[index];
-    return id ? [[role, labels?.get(id) ?? releaseCatalog.get(id).label]] : [];
+    return id ? [[role, labels?.get(id) ?? (currentVariants.get(id) ?? releaseCatalog.get(id))?.label]] : [];
   }));
 }
 
@@ -56,10 +56,12 @@ function accountVariants(stdout) {
 }
 
 function orchestratorChoices(available) {
+  const { models } = loadReleaseCatalog();
+  const currentVariants = currentModelVariants();
   return roles.map(role => ({
     role,
-    models: releaseModels.filter(({ id }) => roleModels[role].has(id)).flatMap(({ id, display_name: label }) => {
-      const variants = modelVariants.filter(variant => available.has(variant.id) && splitModel(variant.id).model === id)
+    models: models.filter(({ id }) => roleModels[role].has(id)).flatMap(({ id, display_name: label }) => {
+      const variants = currentVariants.filter(variant => available.has(variant.id) && splitModel(variant.id).model === id)
         .sort((a, b) => efforts.indexOf(a.effort) - efforts.indexOf(b.effort));
       return variants.length ? [{ id, label, variants }] : [];
     }),

@@ -19,11 +19,6 @@ const { transcript } = (await getRuntime('codex')).usage;
 const PER_MTOK = 1_000_000;
 const ASSISTANT_MESSAGE_SUMMARY_LIMIT = 500;
 const DEFAULT_MAX_OVERSIZED_LINE_SKIP_BYTES = 8 * 1024 * 1024;
-const BUILTIN_CODEX_MODEL_IDS = new Set([
-  ...Object.keys(pricing.defaultModelPrices),
-  ...Object.keys(pricing.serviceTiers.priority)
-]);
-
 export class CodexRolloutCollector {
   constructor(store, config, { transcripts, getSnapshot } = {}) {
     this.store = store;
@@ -948,8 +943,10 @@ export class CodexRolloutCollector {
     const prices = modelPricesForRuntime(this.config, pricing, serviceTier);
     // Built-in IDs stay exact/date even after Settings materializes their rows
     // in config. Custom keys retain the legacy prefix contract in either tier.
+    const defaults = pricing.defaultModelPrices;
+    const priority = pricing.serviceTiers.priority ?? {};
     const matches = Object.keys(prices).filter(prefix => model === prefix ||
-      (!BUILTIN_CODEX_MODEL_IDS.has(prefix) && model.startsWith(prefix)) ||
+      (!Object.hasOwn(defaults, prefix) && !Object.hasOwn(priority, prefix) && model.startsWith(prefix)) ||
       (model.startsWith(`${prefix}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(prefix.length + 1))));
     matches.sort((a, b) => b.length - a.length);
     return matches.length ? prices[matches[0]] : null;

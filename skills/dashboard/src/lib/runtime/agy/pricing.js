@@ -3,11 +3,10 @@ import { modelPricesForRuntime } from '../../config.js';
 import { loadCoreModule } from '../../core-modules.js';
 
 const { pricingFor } = await loadCoreModule('model-catalog.js');
-
 const pricing = Object.freeze({
   id: 'agy',
   // AGY transcripts omit cache-write counts, so usageCost excludes cache writes.
-  defaultModelPrices: pricingFor('agy').pricing,
+  get defaultModelPrices() { return pricingFor('agy').pricing; },
   serviceTiers: UNSUPPORTED,
   fastMode: UNSUPPORTED,
   legacyKeys: UNSUPPORTED,

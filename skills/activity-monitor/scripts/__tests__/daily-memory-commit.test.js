@@ -82,7 +82,11 @@ function machine(t, day) {
   t.after(() => tasks.stop());
   return {
     clock, logs, tasks,
-    round: async () => { await tasks.tick({}); await Promise.all([...tasks.pending.values()]); },
+    round: async () => {
+      tasks.write('model-catalog-refresh-state', { last_date: `2026-11-${String(clock.day).padStart(2, '0')}` });
+      await tasks.tick({});
+      await Promise.all([...tasks.pending.values()]);
+    },
     attempts: () => logs.filter(line => line.startsWith(`${KEY}: `)).length,
     state: () => tasks.state(KEY),
   };
