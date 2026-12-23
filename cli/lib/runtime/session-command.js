@@ -19,13 +19,6 @@ export function runtimeExecutable(runtime, env = process.env) {
   }
   throw adapterError('RUNTIME_NOT_INSTALLED');
 }
-export function installedRuntimeVersion(command) {
-  const result = spawnSync(command, ['--version'], {
-    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', stdio: 'pipe',
-  });
-  return result.status === 0 ? result.stdout?.match(/(?:^|\s)(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)(?=\s|$)/)?.[1] ?? null : null;
-}
-
 function validateConfigShape(runtime, config, help) {
   if (!config || config.runtime !== runtime.id || !['default','override'].includes(config.mode)) throw adapterError('MODEL_CONFIG_REJECTED');
   const keys = config.mode === 'default' ? ['runtime','mode'] : ['runtime','mode','model','effort'];

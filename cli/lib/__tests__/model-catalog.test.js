@@ -113,7 +113,7 @@ test('known fields are validated and unknown fields are discarded at every neste
     ['ID grammar', (_, models) => models[0].id = 'bad/id', /\.id/],
     ['duplicate ID', (_, models) => models[1].id = models[0].id, /duplicate ID/],
     ['display name', (_, models) => models[0].displayName = '', /displayName/],
-    ['effort', (_, models) => models[0].efforts.push('ultra'), /efforts/],
+    ['effort', (_, models) => models[0].efforts.push('unsupported'), /efforts/],
     ['default effort', (_, models) => models[0].defaultEffort = 'minimal', /defaultEffort/],
     ['window', (_, models) => models[0].contextWindow = 10_000_001, /contextWindow/],
     ['runtime version', (_, models) => models[0].minRuntimeVersion = '2.0', /minRuntimeVersion/],

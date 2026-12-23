@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { compareSemver, parseSemver } from './semver.js';
 
-const runtimeNames = ['claude', 'codex', 'agy'];
+import { SUPPORTED_RUNTIMES } from './runtime/descriptors.js';
+
+const allowedEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const priceFields = ['input', 'output', 'cacheRead', 'cacheCreation'];
 const modelKey = /^[A-Za-z0-9._\[\]-]{1,100}$/u;
 const version = /^\d+\.\d+\.\d+$/u;
@@ -50,7 +52,7 @@ function validateRates(price, path) {
   }
 }
 
-function validatePriceMap(prices, path, allowFastMode) {
+function validatePriceMap(prices, path) {
   checkObject(prices, path);
   return Object.fromEntries(Object.entries(prices).map(([key, price]) => {
     const pricePath = `${path}[${JSON.stringify(key)}]`;
@@ -60,7 +62,6 @@ function validatePriceMap(prices, path, allowFastMode) {
 
     const result = pick(price, priceFields);
     if (Object.hasOwn(price, 'fastModeMultiplier')) {
-      check(allowFastMode, `${pricePath}.fastModeMultiplier`, 'only Claude prices support a multiplier');
       check(
         Number.isFinite(price.fastModeMultiplier) && price.fastModeMultiplier >= 1 && price.fastModeMultiplier <= 100,
         `${pricePath}.fastModeMultiplier`,
@@ -84,10 +85,8 @@ function validatePriceMap(prices, path, allowFastMode) {
   }));
 }
 
-function validateModels(models, runtime, path) {
+function validateModels(models, path) {
   check(Array.isArray(models), path, 'expected an array');
-  const allowedEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-  if (runtime === 'codex') allowedEfforts.push('ultra');
 
   const ids = new Set();
   return models.map((model, index) => {
@@ -107,7 +106,7 @@ function validateModels(models, runtime, path) {
     );
     check(Array.isArray(model.efforts), `${modelPath}.efforts`, 'expected an array');
     for (const [effortIndex, effort] of model.efforts.entries()) {
-      check(allowedEfforts.includes(effort), `${modelPath}.efforts[${effortIndex}]`, `unsupported effort for ${runtime}`);
+      check(allowedEfforts.includes(effort), `${modelPath}.efforts[${effortIndex}]`, 'unsupported effort');
     }
     check(
       model.defaultEffort === null || model.efforts.includes(model.defaultEffort),
@@ -143,22 +142,21 @@ export function validateCatalog(catalog) {
   check(catalog.schemaVersion === 1, 'schemaVersion', 'expected 1');
   check(Number.isInteger(catalog.revision) && catalog.revision > 0, 'revision', 'expected a positive integer');
   check(validDate(catalog.updatedAt), 'updatedAt', 'expected a valid date in YYYY-MM-DD format');
-  object(catalog.runtimes, 'runtimes', runtimeNames);
+  object(catalog.runtimes, 'runtimes', SUPPORTED_RUNTIMES);
 
   const runtimes = {};
-  for (const name of runtimeNames) {
+  for (const name of SUPPORTED_RUNTIMES) {
     const runtime = catalog.runtimes[name];
     const path = `runtimes.${name}`;
     object(runtime, path, ['models', 'pricing', 'pricingSources']);
-    const models = validateModels(runtime.models, name, `${path}.models`);
-    const pricing = validatePriceMap(runtime.pricing, `${path}.pricing`, name === 'claude');
+    const models = validateModels(runtime.models, `${path}.models`);
+    const pricing = validatePriceMap(runtime.pricing, `${path}.pricing`);
     const entry = runtimes[name] = { models, pricing };
 
     if (Object.hasOwn(runtime, 'serviceTiers')) {
-      check(name === 'codex', `${path}.serviceTiers`, 'only Codex prices support service tiers');
       const tiersPath = `${path}.serviceTiers`;
       object(runtime.serviceTiers, tiersPath, ['priority']);
-      entry.serviceTiers = { priority: validatePriceMap(runtime.serviceTiers.priority, `${tiersPath}.priority`, false) };
+      entry.serviceTiers = { priority: validatePriceMap(runtime.serviceTiers.priority, `${tiersPath}.priority`) };
     }
 
     check(

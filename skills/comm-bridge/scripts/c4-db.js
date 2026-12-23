@@ -71,8 +71,10 @@ const store = createStore(getDb, {
       const entry = modelCatalog.modelEntry(runtime, pair.model);
       let installedVersion;
       if (entry?.minRuntimeVersion && entry.id !== currentModel) {
-        try { installedVersion = runtimeCommand.installedRuntimeVersion(runtimeCommand.runtimeExecutable(runtime)); }
-        catch { /* Unavailable versions do not restrict model selection. */ }
+        try {
+          const probe = implementation.install.probeVersionSync;
+          if (typeof probe === 'function') installedVersion = probe({ profile: 'dashboard' });
+        } catch { /* Unavailable versions do not restrict model selection. */ }
       }
       if (typeof implementation.launch.validateOverride === 'function') {
         const error = modelCatalog.modelSelectionError(entry, installedVersion, currentModel);

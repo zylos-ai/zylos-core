@@ -15,7 +15,7 @@ const thresholdContexts = await loadRuntimeContexts();
 const { resolveSessionHotTtl, HOT_TTL_MIN_MINUTES, HOT_TTL_MAX_MINUTES } = await loadCoreModule('session-hot-ttl.js');
 const { readConfigStrict, configUnreadable } = await loadCoreModule('config-store.js');
 const { updateConfigWithLock } = await loadCoreModule('config-lock.js');
-const { modelEntry, modelsFor, effectiveEffort, modelSelectionError, requiredRuntimeVersion } = await loadCoreModule('model-catalog.js');
+const { modelEntry, modelSelectionError, requiredRuntimeVersion } = await loadCoreModule('model-catalog.js');
 const readInstalledVersions = createInstalledVersionReader();
 const { dreamSettings, dreamSettingUpdate } = await loadCoreModule('dream-settings.js');
 const CORE_RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
@@ -328,7 +328,7 @@ async function setDreamSetting(reqId, kind, body, zylosDir) {
 
 function dreamApiSettings(config, runtime) {
   const settings = dreamSettings(config, runtime);
-  return { model: settings.configured.model, effort: settings.configured.effort === null ? null : settings.effort,
+  return { model: settings.configured.model, effort: settings.configured.effort,
     default_model: settings.defaults.model, default_effort: settings.defaults.effort, efforts: settings.efforts };
 }
 
@@ -352,12 +352,8 @@ export function getActionsMeta(config, options = {}) {
   const runtime = config.runtime || process.env.ZYLOS_RUNTIME || DEFAULT_RUNTIME;
   const zylosDir = config.zylosDir || path.join(os.homedir(), 'zylos');
   const catalog = MODEL_RUNTIMES.get(runtime)?.catalog;
-  const { model, effort } = instanceDefaults(runtime, zylosDir);
+  const { model, effort: currentEffort } = instanceDefaults(runtime, zylosDir);
   const currentModel = model || null;
-  const entry = modelEntry(runtime, currentModel);
-  const currentEffort = effort !== null && entry && catalog?.combinedModelEffort !== true
-    ? effectiveEffort(runtime, currentModel, effort, CORE_RUNTIMES.get(runtime)?.dream.defaultEffort, [])
-    : effort;
   const editor = catalog?.sessionModel;
   const sessionModel = editor && editor !== UNSUPPORTED ? {
     id: editor.id, label: editor.label, effort: editor.effort, current: editor.describe(currentModel),
@@ -398,11 +394,7 @@ export function getActionsMeta(config, options = {}) {
     catalog_error: catalogError,
     combined_model_effort: catalog?.combinedModelEffort === true,
     ...(sessionModel && { session_model: sessionModel }),
-    dream: CORE_RUNTIMES.has(runtime) ? {
-      ...dreamApiSettings(config, CORE_RUNTIMES.get(runtime)),
-      models: modelsFor(runtime).map(({ id, displayName }) => modelOption(runtime,
-        { id, display_name: displayName ?? id }, installedVersion)),
-    } : null,
+    dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
   };
 }
 
