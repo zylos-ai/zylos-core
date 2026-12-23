@@ -621,6 +621,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       drafts[runtime] = savedModelDraft(meta);
       renderModel(); renderEffort(); drafts[runtime].effort = meta.current_effort ?? '';
       renderThreshold(); renderCatalogStatus(); showCustom(); redrawModels();
+      dream?.refreshModels(runtime);
     };
     retryCatalog.addEventListener('click', loadCatalog);
     renderCatalogStatus();
@@ -787,7 +788,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     showObservedSwitch(next);
   }
   // ─── Nightly dreaming model and effort of the current engine ───
-  dream = renderDream(root, { instance, metadata, document, t, execute, confirm, technical,
+  dream = renderDream(root, { instance, runtimeOptions: runtime => metadata[runtime], document, t, execute, confirm, technical,
+    loadCatalog: runtime => rows[runtime]?.loadCatalog(),
     writable: () => !destroyed && writable() });
   redrawEngine(); rows[view]?.showCustom(); redrawModels();
   return {

@@ -1,7 +1,7 @@
 import { loadCoreModule } from '../../core-modules.js';
 
 const { noEffort } = await loadCoreModule('runtime/agy/models.js');
-const { modelVariants } = await loadCoreModule('runtime/agy/model-catalog.js');
+const { currentModelVariants } = await loadCoreModule('runtime/agy/model-catalog.js');
 const { customModel, decodeOrchestrator, encodeOrchestrator, loadOrchestratorChoices, orchestratorPreset, orchestratorSettings } =
   await loadCoreModule('runtime/agy/orchestrator.js');
 
@@ -12,7 +12,7 @@ export default Object.freeze({
   label,
   effort: noEffort,
   thresholdModel: orchestratorPreset,
-  thresholdModelDisplayName: modelVariants.find(({ id }) => id === orchestratorPreset)?.label,
+  get thresholdModelDisplayName() { return currentModelVariants().find(({ id }) => id === orchestratorPreset)?.label; },
   async choices(root) {
     const choices = await loadOrchestratorChoices(root);
     return choices?.map(({ role, models }) => ({ label: 'wb.config.' + role, models })) ?? null;

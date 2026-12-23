@@ -107,7 +107,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     button.setAttribute('aria-expanded', 'false');
     if (current) {
       current.config.state.draft = {};
-      current.config.closeCustom();
+      current.config.closeEditor();
     }
     editor.replaceChildren();
     if (focus) button.focus({ preventScroll: true });

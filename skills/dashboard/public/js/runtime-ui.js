@@ -2,6 +2,10 @@ export const NO_MODEL_EFFORT = 'not_applicable';
 export const visibleEffort = effort => effort === NO_MODEL_EFFORT ? null : effort;
 export const modelEfforts = (meta, model) => meta?.efforts_by_model?.[model] ?? meta?.efforts_by_model?.['*'];
 export const catalogMessage = (error, t) => t('wb.catalog.' + (error?.code ?? 'command_failed'));
+// The running session reported a model other than the saved override it was started with.
+export const mismatchText = (info, t) => info?.modelMismatch === true ? t('wb.config.mismatch', {
+  observed: [info.model, visibleEffort(info.effort)].filter(Boolean).join(' · ') || t('wb.unknown'),
+}) : null;
 
 export function effortAfterModelChange(choices, draft, saved = '') {
   if (choices.includes(draft)) return draft;

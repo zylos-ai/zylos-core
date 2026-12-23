@@ -4,7 +4,7 @@ import { DASHBOARD_RUNTIMES } from '../runtime-api.js';
 import { validKey, fallbackName } from './display-names.js';
 import { validNamespace } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { Sanitizer } from '../sanitizer.js';
-import { redactQuerySecrets } from './group-merge.js';
+import { localizedGroupPreview, redactQuerySecrets } from './group-merge.js';
 import { STALE_STATUS_DISPLAY_MS } from './group-state.js';
 
 const STATES = ['working', 'idle', 'starting', 'stopping', 'unknown'];
@@ -208,7 +208,7 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
     counts: async () => groupCounts(await workbench.getSnapshot()),
     channel: async id => groupChannel(await workbench.getSnapshot(), id),
     // `channel` keeps only groups the C4 catalog attributes to that channel, before paging and the total.
-    async list(params = new URLSearchParams(), { channel } = {}) {
+    async list(params = new URLSearchParams(), { channel, locale } = {}) {
       const query = parseListQuery('groups', params, { filters: listFilters, q: true, include: ['total'] });
       const snapshot = await workbench.getSnapshot();
       if (snapshot.sources?.c4?.ok === false || snapshot.groupEvidence?.messageOrderKnown === false) {
@@ -236,7 +236,11 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       if (modelOverridden !== undefined && !snapshot.overrides) listKnown = false;
       const remaining = query.after ? matches.filter(({ key }) => compareKeys(key, query.after) > 0) : matches;
       const page = remaining.slice(0, query.limit);
-      return { readAt: snapshot.readAt, listKnown, items: page.map(({ item }) => item),
+      return { readAt: snapshot.readAt, listKnown, items: page.map(({ row, item }) => {
+        const preview = localizedGroupPreview(row.preview, locale);
+        return item.currentAction && preview !== row.preview
+          ? { ...item, currentAction: projectCurrentAction({ ...row, preview }) } : item;
+      }),
         nextCursor: remaining.length > query.limit ? query.nextCursor(page.at(-1).key) : null,
         ...(query.include.has('total') ? { total: matches.length } : {}) };
     },
@@ -262,7 +266,7 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       }
       return workbench.activity(params.get('range') || '6h', ids);
     },
-    async detail(id, params = new URLSearchParams()) {
+    async detail(id, params = new URLSearchParams(), { locale } = {}) {
       if (retiredGroupLists.has(id)) throw listFailure(404, 'not_found', 'Session group not found');
       // Origin is an Operations Interface with its existing optional parts and defaults.
       let include;
@@ -281,7 +285,6 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
         if (id === 'origin') throw failure('GROUP_NOT_FOUND', 'Session group not found', 404);
         throw listFailure(404, 'not_found', 'Session group not found');
       }
-      const { item } = entry;
       const projected = entry.row;
       const row = id === 'origin' ? { ...projected, lastActivityAt: iso(projected.c4?.lastActivityAt),
         modelOverridden: ['running', 'starting'].includes(projected.presence)
@@ -307,7 +310,8 @@ export function createGroupsApi({ workbench, groupConfig, getRuntimeInfo = () =>
       ]);
       const selected = ['running', 'starting'].includes(row.presence) ? row.launchConfig : row.target;
       const customModel = row.customModel ?? await describeSessionModel(selected?.runtime, selected?.model?.model ?? selected?.model);
-      return { ...row, ...(customModel ? { customModel } : {}), currentAction: item.currentAction ?? projectCurrentAction(row), readAt: snapshot.readAt, ...raw, ...config, runtimeInfo: getRuntimeInfo(row),
+      const preview = localizedGroupPreview(row.preview, locale);
+      return { ...row, preview, ...(customModel ? { customModel } : {}), currentAction: projectCurrentAction({ ...row, preview }), readAt: snapshot.readAt, ...raw, ...config, runtimeInfo: getRuntimeInfo(row),
         effective: { runtime: row.runtime, model: row.model ?? selected?.model?.model ?? (typeof selected?.model === 'string' && selected.model !== 'default' ? selected.model : null),
           effort: row.effort ?? selected?.effort ?? selected?.model?.effort ?? null,
           runtimeOverridden: row.runtimeOverridden, modelOverridden: row.modelOverridden },

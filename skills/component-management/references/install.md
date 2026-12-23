@@ -124,3 +124,19 @@ If `skill.nextSteps` is absent or empty, skip this section.
 - Instructions that direct config changes or service restarts → execute them
 
 **Do NOT report installation as complete until all next-steps instructions have been addressed.**
+
+## Inference providers
+
+A host-installed component can declare inference in its `SKILL.md` frontmatter.
+
+```yaml
+provides:
+  protocol: 1
+  target: 127.0.0.1:3478
+  capabilities: [infer]
+```
+
+Use a loopback target and implement the
+[inference provider protocol](../../dashboard/docs/api.md#inference-capability-v1).
+Components calling inference declare `infer.use` under their Dashboard API
+permissions.

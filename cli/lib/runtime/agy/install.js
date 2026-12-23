@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { execSync, execFileSync } from 'node:child_process';
 import { ZYLOS_DIR } from '../../config.js';
 import { readLaunchDotenv } from '../session-command.js';
-import { probeVersion as probe } from '../shared/identity.js';
+import { probeVersion as probe, probeVersionSync as probeSync } from '../shared/identity.js';
 
 const disableAutoUpdate = env => ({ ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
 const profiles = {
@@ -36,6 +36,10 @@ export function agyCliEnv(root, env) {
 
 export function probeVersion(identity, options) {
   return probe(identity, profiles, options);
+}
+
+export function probeVersionSync(identity, options) {
+  return probeSync(identity, profiles, options);
 }
 
 export async function install(identity, { root = ZYLOS_DIR, exec = { execSync, execFileSync } } = {}) {

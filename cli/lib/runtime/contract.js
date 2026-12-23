@@ -4,6 +4,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
   identity: Object.freeze({ required: true, members: Object.freeze({ findExecutable: 'required', launcherWrapsNative: 'required' }) }),
   install: Object.freeze({ required: true, members: Object.freeze({
     probeVersion: 'required',
+    probeVersionSync: 'optional', // Bounded version read for synchronous admission.
     install: 'optional',
     installNotice: 'optional',
     upgradeCli: 'optional',
@@ -53,6 +54,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     inspectToolAccess: 'optional',
     defaultModel: 'required',
     defaultEffort: 'optional',
+    fallbackEfforts: 'optional',
+    normalizeModel: 'optional',
   }) }),
   naming: Object.freeze({ required: true, members: Object.freeze({
     defaultModel: 'required',

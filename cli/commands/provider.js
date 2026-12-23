@@ -17,9 +17,13 @@ export async function providerCommand(args) {
         const fm = parseSkillMd(componentSkillDirectory(ZYLOS_DIR, component, installed[component]))?.frontmatter;
         const service = fm?.lifecycle?.service?.name || 'zylos-' + component;
         const status = processes.find(process => process.name === service)?.pm2_env?.status || 'no process';
-        console.log('  ' + (index + 1) + '. ' + component + ' (' + status + ')' + (index === 0 ? ' [default]' : ''));
+        console.log('  ' + (index + 1) + '. ' + component + ' (' + status + ')' + (index === 0 && capability !== 'infer' ? ' [default]' : ''));
         try {
           const info = (await readProviderInfo(entry))[capability];
+          if (capability === 'infer') {
+            console.log('     profiles: ' + info.profiles.map(profile => profile.name).join(', '));
+            continue;
+          }
           console.log('     native stream: ' + (info.stream ?? info.stream_output ?? 'unknown') +
             (capability === 'stt' ? ', interim: ' + (info.interim ?? 'unknown') : ''));
         } catch {

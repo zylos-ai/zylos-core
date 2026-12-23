@@ -1,5 +1,7 @@
 import { createSessionOps } from '../session-ops.js';
 import { checkAuth } from '../agy/auth.js';
+import { getRuntime } from '../index.js';
+import { launchEnvironment } from '../session-command.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -51,6 +53,78 @@ for (const status of [200, 400, 401, 403, 429, 500]) test(`agy auth classifies H
   assert.equal(result.status, status === 200 ? 'success' : [400, 401, 403].includes(status) ? 'failure' : 'uncertain');
   assert.equal(JSON.stringify(result).includes('test-secret'), false);
   assert.equal(calls, 1);
+});
+
+test('agy session launch and auth probe use the Gemini base URL from .env alone', async t => {
+  const baseUrl = 'https://relay.example/antigravity';
+  const f = await fixture(t, `GEMINI_API_KEY=dummy-gemini-key\nGOOGLE_GEMINI_BASE_URL=${baseUrl}\n`);
+  const { launch } = await getRuntime('agy');
+  const sessionEnv = launchEnvironment(f.root, f.env, { runtimeEnv: launch.env });
+  const probeUrls = [];
+  const execFile = probeExecutor({ inspect: ({ args }) => {
+    probeUrls.push(args[args.indexOf('--url') + 1]);
+  } });
+
+  assert.deepEqual(await checkAuth({ ...f, execFile }), { status: 'success', reason: 'http_probe_200' });
+  assert.deepEqual({
+    sessionBaseUrl: sessionEnv.GOOGLE_GEMINI_BASE_URL,
+    probeUrls,
+  }, {
+    sessionBaseUrl: baseUrl,
+    probeUrls: [`${baseUrl}/v1beta/models`],
+  });
+});
+
+test('agy auth uses the default Gemini endpoint when no base URL is configured', async t => {
+  const f = await fixture(t, 'GEMINI_API_KEY=dummy-gemini-key\n');
+  const probeUrls = [];
+  const execFile = probeExecutor({ inspect: ({ args }) => {
+    probeUrls.push(args[args.indexOf('--url') + 1]);
+  } });
+
+  assert.deepEqual(await checkAuth({ ...f, execFile }), { status: 'success', reason: 'http_probe_200' });
+  assert.deepEqual(probeUrls, ['https://generativelanguage.googleapis.com/v1beta/models']);
+});
+
+test('agy auth probes the models URL from the launch environment once', async t => {
+  const key = 'dummy-gemini-key';
+  const cases = [
+    ['', 'https://generativelanguage.googleapis.com/v1beta/models', null],
+    ['https://relay.example/antigravity', 'https://relay.example/antigravity/v1beta/models', null],
+    ['https://relay.example/antigravity/', 'https://relay.example/antigravity/v1beta/models', null],
+    ['https://relay.example', 'https://relay.example/v1beta/models', null],
+    ['https://relay.example/tenant[1-2]', 'https://relay.example/tenant[1-2]/v1beta/models', null],
+    ['https://relay.example/antigravity', 'https://relay.example/antigravity/v1beta/models', new Error('relay unreachable')],
+  ];
+  for (const [base, expectedUrl, error] of cases) {
+    const override = 'ZYLOS_TMUX_ENV=GOOGLE_GEMINI_BASE_URL\nGOOGLE_GEMINI_BASE_URL=' + base + '\n';
+    const f = await fixture(t, 'GEMINI_API_KEY=' + key + '\n' + override);
+    let calls = 0;
+    const execFile = probeExecutor({ error, inspect: ({ command, args, input }) => {
+      calls++;
+      assert.equal(command, 'curl');
+      assert.equal(args[args.indexOf('--url') + 1], expectedUrl);
+      assert.equal(args[args.indexOf('--proto') + 1], '=https');
+      assert.equal(args.includes('--globoff'), true);
+      assert.equal(args.includes('--location'), false);
+      assert.equal(args.some(arg => arg.includes(key)), false);
+      assert.equal(input, 'x-goog-api-key: ' + key + '\n');
+    } });
+    assert.deepEqual(await checkAuth({ ...f, execFile }), error
+      ? { status: 'uncertain', reason: 'http_probe_network_error' }
+      : { status: 'success', reason: 'http_probe_200' });
+    assert.equal(calls, 1);
+  }
+});
+
+test('agy auth sends no request for an invalid launch base URL', async t => {
+  for (const base of ['http://relay.example', 'not a url', 'https://u:p@relay.example', 'https://relay.example?query']) {
+    const f = await fixture(t, 'GEMINI_API_KEY=dummy-gemini-key\nZYLOS_TMUX_ENV=GOOGLE_GEMINI_BASE_URL\nGOOGLE_GEMINI_BASE_URL=' + base + '\n');
+    let calls = 0;
+    const result = await checkAuth({ ...f, execFile: () => { calls++; } });
+    assert.deepEqual(result, { status: 'uncertain', reason: 'http_probe_base_url_invalid' });
+    assert.equal(calls, 0);
+  }
 });
 
 for (const separator of ['\r', '\n', '\r\n']) test(`agy auth rejects ${JSON.stringify(separator)} key headers before starting a request`, async t => {

@@ -121,7 +121,7 @@ function attachmentPreview(content, { external = false, locale = 'zh', quote = f
   const attached = direction === 'in' ? { text, files: [] } : splitAttachedLines(text);
   text = attached.text;
   if (direction === 'in' && fromExternalChannel) {
-    text = previewMessage(text, { channel, preserveFormatting: true, includeMediaNotices: true }).text ?? '';
+    text = previewMessage(text, { channel, locale, preserveFormatting: true, includeMediaNotices: true }).text ?? '';
   }
   return [body(text), ...split.attachments.map(attachment => readableAttachment(attachment, locale, quote)),
     ...attached.files.map(file => readableAttachment({ kind: 'file', name: sanitizeDisplayName(file.name) }, locale, quote))]
@@ -667,7 +667,7 @@ export class ChatHistory {
         return { ...row, internal: { ...peers.get(row.endpoint_id), content: internalContent(row) }, attachments: [] };
       }
       const displayContent = row.direction === 'in' && isExternalChannel(row.channel)
-        ? extractExternalInboundDisplay(row.content) : null;
+        ? extractExternalInboundDisplay(row.content, { locale }) : null;
       return { ...row, deliveryState: deliveryState(row),
         ...(displayContent === null ? {} : { displayContent }),
         preview: conversationPreview(previewContent(row), {

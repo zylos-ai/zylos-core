@@ -42,6 +42,8 @@ export const dream = Object.freeze({
   inspectToolAccess: UNSUPPORTED,
   defaultModel: 'gpt-6.1-terra',
   defaultEffort: 'medium',
+  fallbackEfforts: UNSUPPORTED,
+  normalizeModel: UNSUPPORTED,
   async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal }) {
     const serverNames = await listMcpServerNames(env, cwd, signal);
     const answer = path.join(cwd, 'answer.json');
