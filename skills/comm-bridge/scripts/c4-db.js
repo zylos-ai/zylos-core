@@ -40,7 +40,8 @@ export async function loadModelValidation() {
     const runtimeCommand = await import(pathToFileURL(path.join(runtimeDir, 'session-command.js')).href);
     const { SUPPORTED_RUNTIMES, getRuntime } = await import(pathToFileURL(path.join(runtimeDir, 'index.js')).href);
     const runtimes = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
-    modelValidation = { runtimeCommand, runtimes };
+    const modelCatalog = await import(pathToFileURL(path.join(runtimeDir, '..', 'model-catalog.js')).href);
+    modelValidation = { runtimeCommand, runtimes, modelCatalog };
     modelValidationError = undefined;
   })().catch(error => {
     modelValidationError = error;
@@ -57,25 +58,33 @@ const store = createStore(getDb, {
   readConfig: coreConfig.readZylosConfigStrict,
   readSessionMode: coreConfig.readSessionMode,
   resolveTarget: observeCoreTarget,
-  validateModel: (runtime, pair) => {
+  validateModel: (runtime, pair, { currentModel }) => {
     if (!modelValidation) {
       const error = new Error('Runtime adapter validation is not loaded', { cause: modelValidationError });
       error.code = 'MODEL_CONFIG_INVALID';
       throw error;
     }
-    const { runtimeCommand, runtimes } = modelValidation;
+    const { runtimeCommand, runtimes, modelCatalog } = modelValidation;
     const implementation = runtimes.get(runtime);
     try {
       if (!implementation) throw runtimeCommand.adapterError('RUNTIME_UNSUPPORTED');
+      const entry = modelCatalog.modelEntry(runtime, pair.model);
+      let installedVersion;
+      if (entry?.minRuntimeVersion && entry.id !== currentModel) {
+        try { installedVersion = runtimeCommand.installedRuntimeVersion(runtimeCommand.runtimeExecutable(runtime)); }
+        catch { /* Unavailable versions do not restrict model selection. */ }
+      }
       if (typeof implementation.launch.validateOverride === 'function') {
+        const error = modelCatalog.modelSelectionError(entry, installedVersion, currentModel);
+        if (error) throw runtimeCommand.adapterError('MODEL_CONFIG_REJECTED', error);
         return implementation.launch.validateOverride(pair);
       }
       const command = runtimeCommand.runtimeExecutable(runtime);
       const help = runtimeCommand.runtimeHelp(command);
-      return runtimeCommand.validateLaunchConfig(implementation, { runtime, mode: 'override', ...pair }, help);
+      return runtimeCommand.validateLaunchConfig(implementation, { runtime, mode: 'override', ...pair }, help, { installedVersion, currentModel });
     } catch (cause) {
       const error = new Error(typeof implementation?.launch.validateOverride === 'function'
-        ? cause.message : 'Runtime rejected model/effort configuration');
+        ? cause.message : cause.message === 'MODEL_CONFIG_REJECTED' ? 'Runtime rejected model/effort configuration' : cause.message);
       error.code = 'MODEL_CONFIG_INVALID'; error.cause = cause;
       throw error;
     }

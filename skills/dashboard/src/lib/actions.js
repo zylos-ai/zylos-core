@@ -6,6 +6,7 @@ import os from 'node:os';
 import { getDashboardRuntime } from './runtime/index.js';
 import { UNSUPPORTED } from './runtime/contract.js';
 import { loadCoreModule } from './core-modules.js';
+import { createInstalledVersionReader } from './installed-versions.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 const { modelThreshold, thresholdLimit, loadRuntimeContexts, readModelWindows, migrateModelThresholds, setModelThreshold } = await loadCoreModule('model-rotation-thresholds.js');
@@ -14,6 +15,8 @@ const thresholdContexts = await loadRuntimeContexts();
 const { resolveSessionHotTtl, HOT_TTL_MIN_MINUTES, HOT_TTL_MAX_MINUTES } = await loadCoreModule('session-hot-ttl.js');
 const { readConfigStrict, configUnreadable } = await loadCoreModule('config-store.js');
 const { updateConfigWithLock } = await loadCoreModule('config-lock.js');
+const { modelEntry, modelsFor, effectiveEffort, modelSelectionError, requiredRuntimeVersion } = await loadCoreModule('model-catalog.js');
+const readInstalledVersions = createInstalledVersionReader();
 const { dreamSettings, dreamSettingUpdate } = await loadCoreModule('dream-settings.js');
 const CORE_RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
 const modelRuntimeIds = runtimesWith('modelOverride');
@@ -86,8 +89,8 @@ export async function handleAction(action, body, config, { timezone } = {}) {
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
       case 'set-notice-language': result = setNoticeLanguage(body.language, zylosDir); break;
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
-      case 'set-dream-model': result = setDreamSetting(reqId, 'model', body, zylosDir); break;
-      case 'set-dream-effort': result = setDreamSetting(reqId, 'effort', body, zylosDir); break;
+      case 'set-dream-model': result = await setDreamSetting(reqId, 'model', body, zylosDir); break;
+      case 'set-dream-effort': result = await setDreamSetting(reqId, 'effort', body, zylosDir); break;
       default: result = { ok: false, error: 'unknown_action', messageKey: 'result.unknown_action' };
     }
   } catch (err) {
@@ -139,6 +142,9 @@ async function switchModel(reqId, body, config, zylosDir) {
   const invalidModel = () => ({ ok: false, status: 400, error: 'invalid_model', messageKey: 'result.invalid_model' });
   if (typeof model !== 'string' || !model.trim()) return invalidModel();
 
+  const current = modelConfig.read(zylosDir);
+  const status = await selectionError(runtime, model, current.model);
+  if (status) return { ...invalidModel(), message: status };
   const effort = custom ? editor.effort : body.effort ?? null;
   if (custom) {
     const { catalogData: valid, catalogError } = await readCatalog(
@@ -153,12 +159,17 @@ async function switchModel(reqId, body, config, zylosDir) {
     if (allowed.length ? !allowed.includes(effort) : effort !== null) {
       return { ok: false, status: 400, error: 'invalid_effort', messageKey: 'result.invalid_effort', messageParams: { values: allowed.join(', ') } };
     }
+  } else {
+    const allowed = catalog.effortsFor(model);
+    if (effort !== null && !allowed?.includes(effort)) {
+      return { ok: false, status: 400, error: 'invalid_effort', messageKey: 'result.invalid_effort',
+        messageParams: { values: allowed?.join(', ') ?? '' } };
+    }
   }
   const alreadySet = () => ({
     ok: false, error: 'already_set', message: `Model already set to ${model}`,
     messageKey: 'result.already_set_model', messageParams: { value: model },
   });
-  const current = modelConfig.read(zylosDir);
   if (current.model === model && (custom || !combined || current.effort === effort)) {
     log(reqId, `no-op: ${runtime} model already "${model}"`);
     return alreadySet();
@@ -280,19 +291,30 @@ async function setSessionHotTtl(reqId, body, zylosDir) {
   }
 }
 
+async function selectionError(runtime, model, currentModel) {
+  const entry = modelEntry(runtime, model);
+  if (!entry || model === currentModel) return null;
+  const version = entry.minRuntimeVersion ? (await readInstalledVersions())[runtime] : null;
+  return modelSelectionError(entry, version, currentModel);
+}
+
 /** Save one runtime's dream model or effort (`null` restores its default); Core validates and builds the update. */
-function setDreamSetting(reqId, kind, body, zylosDir) {
+async function setDreamSetting(reqId, kind, body, zylosDir) {
   const runtime = CORE_RUNTIMES.get(body?.runtime);
   if (!runtime) return { ok: false, error: 'INVALID_RUNTIME' };
   if (!Object.hasOwn(body, kind)) return { ok: false, error: 'invalid_' + kind, messageKey: 'result.invalid_' + kind };
+  const configFile = path.join(zylosDir, '.zylos/config.json');
+  const before = readConfigStrict(configFile);
+  const config = before.state === 'ok' ? before.config : {};
+  const entry = kind === 'model' && typeof body.model === 'string' ? modelEntry(runtime.id, body.model.trim()) : null;
+  const installedVersion = entry?.minRuntimeVersion ? (await readInstalledVersions())[runtime.id] : null;
   let update;
-  try { update = dreamSettingUpdate(runtime, kind, body[kind]); }
+  try { update = dreamSettingUpdate(runtime, kind, body[kind], { config, installedVersion }); }
   catch (err) {
     if (!err.code?.startsWith('invalid_')) throw err;
     const values = err.efforts?.join(', ') ?? '';
     return { ok: false, error: err.code, message: err.message, messageKey: 'result.' + err.code, messageParams: { values } };
   }
-  const configFile = path.join(zylosDir, '.zylos/config.json');
   try {
     updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update });
   } catch (err) {
@@ -306,31 +328,45 @@ function setDreamSetting(reqId, kind, body, zylosDir) {
 
 function dreamApiSettings(config, runtime) {
   const settings = dreamSettings(config, runtime);
-  return { model: settings.configured.model, effort: settings.configured.effort,
+  return { model: settings.configured.model, effort: settings.configured.effort === null ? null : settings.effort,
     default_model: settings.defaults.model, default_effort: settings.defaults.effort, efforts: settings.efforts };
 }
 
-export async function getRuntimeOptions(config) {
+export async function getRuntimeOptions(config, installedVersion) {
   const catalog = MODEL_RUNTIMES.get(config.runtime)?.catalog;
-  return getActionsMeta(config, await readCatalog(catalog?.load, config.zylosDir));
+  const catalogResult = await readCatalog(catalog?.load, config.zylosDir);
+  return getActionsMeta(config, { ...catalogResult, installedVersion });
+}
+
+function modelOption(runtime, model, installedVersion) {
+  const entry = modelEntry(runtime, model.id);
+  return {
+    ...model,
+    deprecated: entry?.deprecated ?? false,
+    requires_runtime_version: requiredRuntimeVersion(entry, installedVersion),
+  };
 }
 
 export function getActionsMeta(config, options = {}) {
-  const { catalogData, catalogError = null } = options ?? {};
+  const { catalogData, catalogError = null, installedVersion } = options ?? {};
   const runtime = config.runtime || process.env.ZYLOS_RUNTIME || DEFAULT_RUNTIME;
   const zylosDir = config.zylosDir || path.join(os.homedir(), 'zylos');
   const catalog = MODEL_RUNTIMES.get(runtime)?.catalog;
-  const { model, effort: currentEffort } = instanceDefaults(runtime, zylosDir);
+  const { model, effort } = instanceDefaults(runtime, zylosDir);
   const currentModel = model || null;
+  const entry = modelEntry(runtime, currentModel);
+  const currentEffort = effort !== null && entry && catalog?.combinedModelEffort !== true
+    ? effectiveEffort(runtime, currentModel, effort, CORE_RUNTIMES.get(runtime)?.dream.defaultEffort, [])
+    : effort;
   const editor = catalog?.sessionModel;
   const sessionModel = editor && editor !== UNSUPPORTED ? {
     id: editor.id, label: editor.label, effort: editor.effort, current: editor.describe(currentModel),
     ...(editor.thresholdModel && { threshold_model: editor.thresholdModel }),
     ...(editor.thresholdModelDisplayName && { threshold_model_display_name: editor.thresholdModelDisplayName }),
   } : null;
-  const models = [...(catalogData?.models ?? catalog?.models() ?? [])];
+  const models = (catalogData?.models ?? catalog?.models() ?? []).map(model => modelOption(runtime, model, installedVersion));
   if (catalog?.strict && currentModel && !sessionModel?.current && !models.some(model => model.id === currentModel)) {
-    models.push({ id: currentModel, display_name: currentModel });
+    models.push(modelOption(runtime, { id: currentModel, display_name: currentModel }, installedVersion));
   }
   const efforts_by_model = catalogData?.effortsByModel ??
     Object.fromEntries(models.filter(() => catalog.combinedModelEffort !== true)
@@ -362,7 +398,11 @@ export function getActionsMeta(config, options = {}) {
     catalog_error: catalogError,
     combined_model_effort: catalog?.combinedModelEffort === true,
     ...(sessionModel && { session_model: sessionModel }),
-    dream: CORE_RUNTIMES.has(runtime) ? dreamApiSettings(config, CORE_RUNTIMES.get(runtime)) : null,
+    dream: CORE_RUNTIMES.has(runtime) ? {
+      ...dreamApiSettings(config, CORE_RUNTIMES.get(runtime)),
+      models: modelsFor(runtime).map(({ id, displayName }) => modelOption(runtime,
+        { id, display_name: displayName ?? id }, installedVersion)),
+    } : null,
   };
 }
 
