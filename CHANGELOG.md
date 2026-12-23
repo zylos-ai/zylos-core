@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Antigravity API-key validation uses the Gemini base URL from the runtime launch environment. (#2227)
+- Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
 
 ## [1.2.1] - 2026-12-22
 

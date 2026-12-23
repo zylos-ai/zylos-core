@@ -13,7 +13,7 @@ export { customModel, efforts, modelRows, parseModels, splitModel };
 export const noEffort = 'not_applicable';
 export const env = Object.freeze({
   fromDotenv: Object.freeze([]),
-  fromDotenvOrProcess: Object.freeze(['GEMINI_API_KEY', 'HTTPS_PROXY']),
+  fromDotenvOrProcess: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'HTTPS_PROXY']),
   fixed: Object.freeze({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }),
 });
 const key = 'agy_session_model';
