@@ -7,15 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2-beta.2] - 2026-12-24
+
+Second beta of 1.2.2, on top of 1.2.2-beta.1. Core now ships a model catalog
+that refreshes daily and drives model, effort and price choices; Dashboard uses
+less CPU and warns when a running model differs from its saved setting;
+sandboxed components gain one-shot inference and per-request speech provider
+selection; and `zylos group stop` can stop a session group.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.2` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Dashboard database migration 33 → 34 (#2229).** On first start Dashboard
+  adds the `runtime_event_hourly` and `usage_series_revision` tables and an
+  index on `runtime_events(event_type, event_seq)`, then backfills hourly
+  tool-use and rotation counts from the retained runtime events in the same
+  transaction. A Dashboard older than this release refuses a schema 34
+  database: to return to 1.2.2-beta.1, restore the pre-upgrade Dashboard
+  database together with that installation. C4 schema 9 and scheduler schema 4
+  are unchanged. npm dependencies are unchanged.
+- **Model catalog refresh (#2192).** The supervisor downloads
+  `https://zylos.ai/models.json` once a day at 01:00 in the instance time zone.
+  A failed refresh is recorded and the last valid copy stays in use; without a
+  cache Core uses the catalog bundled with this release.
+- **Saved model prices (#2192).** Existing saved price tables are not
+  migrated. Until Settings → Model pricing is saved again, built-in rows of an
+  earlier saved table keep their saved prices; the next save drops every row
+  equal to its built-in price.
+- **Antigravity dream settings (#2246).** A saved combined dream model ID such
+  as `gemini-helium-medium` is read as model plus effort when the catalog knows
+  both. Custom IDs stay as typed.
+
 ### Added
 
 - **Stop a session group (#2189).** `zylos group stop` waits for the selected run
   to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
   can submit the same stop request through its group actions API.
+- Bundled model catalog. Dashboard model choices and prices, Antigravity model
+  rows and Claude and Antigravity context windows come from one catalog; effort
+  is resolved per model, and new selections are checked for deprecated models
+  and minimum runtime versions. Saved group overrides and manual model IDs are
+  kept. (#2192)
+- Daily model catalog refresh with fallback to the last valid copy. (#2192)
+- Inference capability for sandboxed components: the `infer.use` grant,
+  profile discovery and one-shot inference through registered providers, with
+  Core-enforced request size and deadline. (#2223)
+- Speech requests can name a provider for batch STT, batch and streaming TTS
+  and STT WebSocket sessions; discovery lists the available providers per
+  capability. The first installed provider stays the default. (#2219)
+- Dashboard shows a warning when a running session uses a different model than
+  its saved override, and when the catalog no longer offers a saved model or
+  effort. The runtime options API adds a read-only live check. (#2235)
+- Dashboard records model usage from dreaming and group naming calls and
+  attributes it to Other. (#2257)
+
+### Changed
+
+- Dashboard reuses session observations and group snapshots, keeps hourly
+  usage summaries instead of recounting raw events, and shares one scheduler
+  for usage collectors, which lowers idle CPU. (#2229)
+- Activity, statusLine and health hooks load a small runtime entry instead of
+  the full runtime adapters. (#2261)
+- Saving Settings → Model pricing stores only rows that differ from the
+  built-in prices, so the rest follow catalog and Core updates. A changed
+  built-in row gets a restore button. (#2192)
+- Antigravity dream settings store model and effort separately, and the dream
+  card's effort list follows the selected model. (#2246)
+- Development only: `dev-llm` test images with pinned Claude Code and Codex
+  CLIs. Nothing changes for installed instances. (#2265)
 
 ### Fixed
 
 - Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+- Asking a service command for `--help` no longer starts, stops or restarts
+  services; help is handled before command dispatch. (#2234)
+- Dashboard renders quoted channel messages instead of showing raw markup in
+  the conversation preview and timeline. (#2208)
+- The Dashboard dream card no longer offers efforts the selected model does
+  not support. (#2246)
+- The component sandbox drawer shows titles for the speech and inference
+  grants instead of raw i18n keys. (#2256)
 
 ## [1.2.2-beta.1] - 2026-12-23
 
