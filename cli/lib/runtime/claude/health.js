@@ -1,4 +1,4 @@
-import { HEALTH_NOTICE_RULES } from '../shared/health-notice-rules.js';
+import { hookCapabilities } from './hook-capabilities.js';
 import { detectApiErrorText } from '../shared/api-error-patterns.js';
 
 const RATE_LIMIT_PATTERNS = [
@@ -33,5 +33,5 @@ export const health = Object.freeze({
   screen: Object.freeze({ match: matchScreen }),
   hookHealth: Object.freeze({ hookFailureHasPromptId: true }),
   toolWatchdog: Object.freeze({ tools: Object.freeze(['WebFetch', 'WebSearch']), interruptKey: 'Escape' }),
-  noticeRules: HEALTH_NOTICE_RULES,
+  noticeRules: hookCapabilities.health.noticeRules,
 });

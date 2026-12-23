@@ -1,3 +1,4 @@
+import { hookCapabilities } from './hook-capabilities.js';
 import { modelEntry } from '../../model-catalog.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,5 +66,5 @@ export const context = Object.freeze({
       return typeof model === 'string' ? model.trim() || null : null;
     } catch { return null; }
   },
-  statusLine: Object.freeze({ normalize: sample => sample }),
+  statusLine: hookCapabilities.context.statusLine,
 });
