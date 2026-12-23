@@ -47,8 +47,9 @@ test('monitor refresh serializes writers and preserves the last validated catalo
   value.revision++;
   const [rate] = Object.values(value.runtimes.claude.pricing);
   rate.input = -1;
-  assert.equal((await refreshCatalog({ fetch: async () => reply(200, value) })).status, 'failed');
-  assert.equal((await refreshCatalog({ fetch: async () => reply(500, null) })).status, 'failed');
+  assert.equal((await refreshCatalog({ fetch: async () => reply(200, value) })).reason, 'invalid');
+  assert.equal((await refreshCatalog({ fetch: async () => reply(500, null) })).reason, 'http_500');
+  assert.equal((await refreshCatalog({ fetch: async () => { throw new Error('sensitive transport detail'); } })).reason, 'network');
   assert.equal(fs.statSync(file).ino, before.ino);
   assert.equal(currentCatalog().revision, value.revision - 1);
 });

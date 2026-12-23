@@ -235,6 +235,7 @@ export async function refreshCatalog({ zylosDir = defaultRoot(), timeoutMs = 500
   const file = cacheFile(zylosDir);
   let revision = preferredCatalog(readCache(file)).revision;
   let unlock;
+  let reason = 'lock_error';
   try {
     unlock = await lockCache({
       dir: path.dirname(file),
@@ -244,16 +245,20 @@ export async function refreshCatalog({ zylosDir = defaultRoot(), timeoutMs = 500
 
     const cache = readCache(file);
     revision = preferredCatalog(cache).revision;
+    reason = 'network';
     const { status, headers, body } = await fetch(catalogUrl, cache?.etag, { deadline: Date.now() + timeoutMs });
     if (status === 304) return { status: 'unchanged', revision };
-    if (status !== 200) return { status: 'failed', revision };
+    if (status !== 200) return { status: 'failed', revision, reason: `http_${status}` };
 
+    reason = 'invalid';
     const catalog = validateCatalog(JSON.parse(body.toString()));
     if (catalog.revision <= revision) return { status: 'unchanged', revision };
+    reason = 'write_error';
     atomicJson(file, { schemaVersion: 1, catalog, etag: headers.get('etag') || undefined });
     return { status: 'updated', revision: catalog.revision };
-  } catch {
-    return { status: 'failed', revision };
+  } catch (error) {
+    if (error.code === 'UPSTREAM_LOCK_TIMEOUT') reason = 'lock_timeout';
+    return { status: 'failed', revision, reason };
   } finally {
     unlock?.();
   }

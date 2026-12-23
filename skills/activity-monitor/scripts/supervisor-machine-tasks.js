@@ -33,8 +33,8 @@ function runScript(script, timeoutMs, { args = [], signal, env } = {}) {
 export class SupervisorMachineTasks {
   constructor({zylosDir=zylosRoot(),readMode=readSessionMode,readConfig=readZylosConfigOrThrow,
     resolveTargetRuntime,readHealth=readRuntimeHealth,readUsage=readAccountUsage,now=Date.now,
-    enqueue=enqueueMachineControl,execute=runScript,log=()=>{}}={}) {
-    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,log});
+    enqueue=enqueueMachineControl,execute=runScript,refresh=refreshCatalog,log=()=>{}}={}) {
+    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,refresh,log});
     this.pending=new Map();this.monitors=new Map();this.stopped=false;
     this.dreamAbort = new AbortController();
   }
@@ -94,8 +94,8 @@ export class SupervisorMachineTasks {
       if(output)this.log(`daily-memory-commit-state: ${output}`);
     },{recordFailure:true});
     this.daily('model-catalog-refresh-state', 1, parts, async () => {
-      const { status, revision } = await refreshCatalog({ zylosDir: this.zylosDir });
-      if (status === 'failed') throw new Error('Model catalog refresh failed');
+      const { status, revision, reason } = await this.refresh({ zylosDir: this.zylosDir });
+      if (status === 'failed') throw new Error(`Model catalog refresh failed: ${reason}`);
       this.log(`model-catalog-refresh-state: ${status} (revision ${revision})`);
     }, { catchUp: true, recordFailure: true });
     if (!context.transition) {

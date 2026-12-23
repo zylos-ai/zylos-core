@@ -76,6 +76,7 @@ function machine(t, day) {
     resolveTargetRuntime: () => { throw new Error('nothing else is due'); },
     readHealth: () => { throw new Error('nothing else is due'); },
     now: () => new Date(2026, 10, clock.day, 3, 5).getTime(),
+    refresh: async () => ({ status: 'unchanged', revision: 1 }),
     enqueue: async () => { throw new Error('no control may be enqueued'); },
     log: line => logs.push(String(line)),
   });
@@ -83,7 +84,6 @@ function machine(t, day) {
   return {
     clock, logs, tasks,
     round: async () => {
-      tasks.write('model-catalog-refresh-state', { last_date: `2026-11-${String(clock.day).padStart(2, '0')}` });
       await tasks.tick({});
       await Promise.all([...tasks.pending.values()]);
     },
