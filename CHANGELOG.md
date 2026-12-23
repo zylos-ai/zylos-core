@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+
 ## [1.2.2-beta.1] - 2026-12-23
 
 First beta of 1.2.2, on top of 1.2.1. Antigravity API-key validation now
