@@ -9,7 +9,8 @@ export function priceWithEditedBaseRates(original, values) {
   };
 }
 
-const samePrice = (a, b) => a === b || (a !== null && b !== null && typeof a === 'object' && typeof b === 'object' &&
+/** Deep equality of two price rows or tariffs. */
+export const samePrice = (a, b) => a === b || (a !== null && b !== null && typeof a === 'object' && typeof b === 'object' &&
   Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key) && samePrice(a[key], b[key])));
 
 /** True when a price row equals the built-in row, model-specific tariffs included. */

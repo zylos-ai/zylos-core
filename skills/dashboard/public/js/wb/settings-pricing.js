@@ -1,7 +1,7 @@
 import { countLabel } from '../count-label.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { money } from './instance-strip.js';
-import { isDefaultPrice, priceOverrides, priceWithEditedBaseRates } from '../pricing-form.js';
+import { isDefaultPrice, priceOverrides, priceWithEditedBaseRates, samePrice } from '../pricing-form.js';
 import { mountPagedList } from './paged-list.js';
 
 const fields = ['input', 'output', 'cacheRead', 'cacheCreation'];
@@ -18,21 +18,24 @@ export function collectPriceRows(rows) {
   }
   return prices;
 }
-/** Rows as typed, without validation; blank prefixes count as new rows. */
+/** Rows as typed, without validation; blank prefixes count as new rows. Model-specific tariffs come with each row. */
 export function draftPriceRows(rows) {
   const prices = {};
   rows.forEach((row, index) => {
     const inputs = [...row.querySelectorAll('input')];
-    prices[inputs[0].value.trim() || '\u0000' + index] = Object.fromEntries(fields.map((field, i) => [field, inputs[i + 1].value.trim() === '' ? NaN : Number(inputs[i + 1].value)]));
+    prices[inputs[0].value.trim() || '\u0000' + index] = priceWithEditedBaseRates(row._originalPrice, inputs.slice(1, 5).map(input => input.value.trim() === '' ? NaN : input.value));
   });
   return prices;
 }
-/** Changed cells, added rows and removed rows between a saved table and a draft. */
+const tariffs = prices => Object.fromEntries(Object.entries(prices ?? {}).filter(([key]) => !fields.includes(key)));
+/** Changed cells, added rows and removed rows between a saved table and a draft. Model-specific tariffs (long context,
+ * Fast multiplier) that differ count as one more change, so restoring a built-in row that differed only there is saved. */
 export function countPriceChanges(saved = {}, draft = {}) {
   let count = 0;
   for (const [prefix, prices] of Object.entries(draft)) {
     if (!Object.hasOwn(saved, prefix)) { count++; continue; }
     count += fields.filter(field => !(Number(prices[field]) === Number(saved[prefix]?.[field] ?? 0))).length;
+    if (!samePrice(tariffs(prices), tariffs(saved[prefix]))) count++;
   }
   return count + Object.keys(saved).filter(prefix => !Object.hasOwn(draft, prefix)).length;
 }
@@ -254,10 +257,17 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
         capture();
         const runtimes = {};
         for (const value of usageRuntimes) runtimes[value] = runtimePricesToSave(drafts[value], mode(value));
-        await write({ runtimes });
+        const result = await write({ runtimes });
         if (stopped) return;
         // What was written is the new baseline: dirty marks, the save bar and the navigation count all clear.
         for (const value of usageRuntimes) {
+          // The server answers with the effective and built-in prices, which may have changed since the page opened.
+          const fresh = result?.runtimes?.[value];
+          if (fresh) {
+            saved[value] = structuredClone(fresh); drafts[value] = structuredClone(fresh);
+            if (mode(value) === 'multiplier') fastSaved[value] = String(fresh.fastMode?.configuredMultiplier ?? '');
+            continue;
+          }
           saved[value] ??= {};
           // The page keeps whole tables; the rows left out of the request are built-in prices.
           saved[value].modelPrices = structuredClone(drafts[value].modelPrices);
