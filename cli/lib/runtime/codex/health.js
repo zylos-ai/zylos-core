@@ -1,3 +1,4 @@
+import { hookCapabilities } from './hook-capabilities.js';
 import { UNSUPPORTED } from '../contract.js';
 import { detectApiErrorText } from '../shared/api-error-patterns.js';
 
@@ -44,5 +45,5 @@ export const health = Object.freeze({
   screen: Object.freeze({ match: matchScreen }),
   hookHealth: UNSUPPORTED,
   toolWatchdog: UNSUPPORTED,
-  noticeRules: UNSUPPORTED,
+  noticeRules: hookCapabilities.health.noticeRules,
 });

@@ -1,3 +1,4 @@
+import { hookCapabilities } from './hook-capabilities.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -70,7 +71,7 @@ export const context = Object.freeze({
       return rootModelEntry(fs.readFileSync(projectModelConfigPath(zylosDir), 'utf8'))?.value ?? null;
     } catch { return null; }
   },
-  statusLine: UNSUPPORTED,
+  statusLine: hookCapabilities.context.statusLine,
 });
 
 export function projectModelConfigPath(zylosDir) {

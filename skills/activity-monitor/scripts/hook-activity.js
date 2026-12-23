@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isMainModule } from './is-main-module.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
-const { findRuntime } = await loadCoreModule('runtime/index.js');
+const { findHookCapabilities } = await loadCoreModule('runtime/hook-capabilities.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 const { appendEvent } = await loadCoreModule('event-log.js');
 const { runDirFromEnv, RUN_FILES, hookErrorLogPath } = await loadCoreModule('session-group-paths.js');
@@ -24,7 +24,7 @@ export async function handleHookActivity(data, { nowMs=Date.now(), env=process.e
   if(['pre_tool','post_tool','post_tool_failure','permission_request'].includes(event)) {
     if(Object.hasOwn(data,'tool_name'))record.tool=data.tool_name;
     if(Object.hasOwn(data,'tool_use_id'))record.tool_use_id=data.tool_use_id;
-    const { hooks } = await findRuntime(runtime);
+    const { hooks } = await findHookCapabilities(runtime);
     if (hooks.toolInput !== UNSUPPORTED) {
       const selected = hooks.toolInput(data.tool_name, data.tool_input);
       if (selected !== undefined) record.tool_input = selected;
