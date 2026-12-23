@@ -1,3 +1,4 @@
+import { hookCapabilities } from './hook-capabilities.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,8 +37,8 @@ function readModelWindows({ home = os.homedir(), env = process.env } = {}) {
 }
 
 export const context = Object.freeze({
-  readUsageSample({ sessionGroup, identity, env }) {
-    const found = readCodexSampleForIdentity({ sessionGroup, identity, env });
+  readUsageSample({ sessionGroup, identity, env, fileCache }) {
+    const found = readCodexSampleForIdentity({ sessionGroup, identity, env, fileCache });
     if (!found) return { error: 'missing', sampledAt: null };
     const { sample } = found;
     return { value: sample, sampledAt: sample.capturedAt, identity: sample.identity };
@@ -70,7 +71,7 @@ export const context = Object.freeze({
       return rootModelEntry(fs.readFileSync(projectModelConfigPath(zylosDir), 'utf8'))?.value ?? null;
     } catch { return null; }
   },
-  statusLine: UNSUPPORTED,
+  statusLine: hookCapabilities.context.statusLine,
 });
 
 export function projectModelConfigPath(zylosDir) {

@@ -22,6 +22,32 @@ const { readPaneProcess } = await defaultLoadCoreModule('runtime/pane-process.js
 const { groupRunDir } = await defaultLoadCoreModule('session-group-paths.js');
 
 const { runtimesWith, SUPPORTED_RUNTIMES } = await defaultLoadCoreModule('runtime/descriptors.js');
+const { loadRuntimeContexts } = await defaultLoadCoreModule('model-rotation-thresholds.js');
+const observationContexts = await loadRuntimeContexts();
+
+function visibleObservations(batch, contexts, sanitizer) {
+  if (!batch) return null;
+  return new Map([...batch.observations].map(([group, { identity, status, usage, target, observationError }]) => {
+    const context = Object.hasOwn(contexts, identity.runtime) ? contexts[identity.runtime] : null;
+    const value = status.valid ? status.value : status.lastValue;
+    const tools = status.valid && Array.isArray(value?.active_tool_details) ? value.active_tool_details.map(tool => ({
+      id: tool.id, name: tool.name, detail: sanitizer.sanitizeToolDetail(tool.name, tool.input), startedAt: tool.startedAt,
+    })) : [];
+    return [group, {
+      identity,
+      status: { valid: status.valid, reason: status.reason, state: value?.state, tools,
+        ...(status.reason === 'stale' ? { sampledAt: status.sampledAt } : {}) },
+      usage: { valid: usage?.valid,
+        facts: usage?.valid ? context?.usageFacts(usage.value) : null,
+        compaction: usage?.valid && typeof context?.compactionTriggerTokens === 'function'
+          ? context.compactionTriggerTokens(usage.value) : null },
+      target: target?.present ? { present: true, ready: target.ready, runId: target.runId, runtime: target.runtime,
+        launchConfig: target.launchConfig, group: target.rawF2?.ZYLOS_SESSION_GROUP,
+        hasGroup: Object.hasOwn(target.rawF2 ?? {}, 'ZYLOS_SESSION_GROUP') } : null,
+      observationError: observationError?.code,
+    }];
+  }));
+}
 
 const emptyNames = { listAll: () => new Map(), search: () => [] };
 const activationTypes = ['activate_new', 'start_always', 'activate_failed', 'activate_timeout'];
@@ -67,28 +93,35 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     if (!ids.length) return new Map();
     try { return await readTaskNames(ids); } catch { return new Map(); }
   }
-  async function getSnapshot(at = now(), { fresh = false, cachedObservations = false } = {}) {
+  async function getSnapshot(at = now(), { fresh = false, cachedObservations = false, reuseBatch = false } = {}) {
     if (inflight) {
       if (!fresh) return inflight;
       // A lifecycle-triggered reader needs observations made after the pending
       // read, rather than reusing an old generation's in-flight snapshot.
       await inflight;
-      return getSnapshot(at, { fresh, cachedObservations });
+      return getSnapshot(at, { fresh, cachedObservations, reuseBatch });
     }
     const batch = cachedObservations ? sessionObservations.peek() : null;
-    // A fresh Core read can reuse the current projection when its observations
-    // are unchanged. A changed run, state or usage must bypass the projection TTL.
+    if (!fresh && reuseBatch && batch && cache?.batch === batch) return cache.value;
+    const projection = batch ? visibleObservations(batch, observationContexts, sanitizer) : null;
+    // Reuse the projection within its TTL when the sampled evidence used by the board is unchanged.
     const sameObservations = !cachedObservations || (batch && cache?.batch &&
-      batch.mode === cache.batch.mode && batch.sessionMode === cache.batch.sessionMode && isDeepStrictEqual(batch.observations, cache.batch.observations));
-    if (!fresh && cache && at - cache.builtAt < 2000 && sameObservations) return cache.value;
-    inflight = buildGroupSnapshot(at, { fresh, cachedObservations, batch });
+      batch.mode === cache.batch.mode && batch.sessionMode === cache.batch.sessionMode && isDeepStrictEqual(projection, cache.projection));
+    // Sampling runs every 2.5 s. Give unchanged samples one opportunity to
+    // reuse a projection, while periodically refreshing queues and history.
+    const ttl = cachedObservations ? 3000 : 2000;
+    if (!fresh && cache && at - cache.builtAt < ttl && sameObservations) return cache.value;
+    const build = reads => buildGroupSnapshot(at, { fresh, cachedObservations, batch, reads });
+    inflight = core.withConnection ? core.withConnection(build) : build(core);
     try {
       const value = await inflight;
-      cache = { value, builtAt: now(), batch: cachedObservations ? batch : sessionObservations.peek?.() ?? null };
+      const currentBatch = cachedObservations ? batch : sessionObservations.peek?.() ?? null;
+      cache = { value, builtAt: now(), batch: currentBatch,
+        projection: cachedObservations ? projection : visibleObservations(currentBatch, observationContexts, sanitizer) };
       return value;
     } finally { inflight = null; }
   }
-  async function buildGroupSnapshot(at, { fresh = false, cachedObservations = false, batch: capturedBatch = null } = {}) {
+  async function buildGroupSnapshot(at, { fresh = false, cachedObservations = false, batch: capturedBatch = null, reads } = {}) {
     const captured = new Map(), sources = {}, rawGroups = new Map();
     let mode = 'unreadable', status = null, statusError = null, reader, configObservationError;
     try { mode = (await loadCoreModule('config.js')).readSessionMode().mode ?? 'single'; }
@@ -130,7 +163,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [],
         error: { code: error.code ?? 'READ_FAILED', message: 'Session mode status could not be read' } };
     }
-    const [c4, q] = await Promise.all([core.groups({ localizedPreviews: true }), core.groupQueues()]);
+    const [c4, q] = await Promise.all([reads.groups({ localizedPreviews: true }), reads.groupQueues()]);
     // Counts and the offline page include the complete catalog, including groups
     // older than the activity window. The public APIs select their own rows.
     if (c4.ok && Array.isArray(c4.data)) c4.data = { groups: c4.data, hasOlder: false };
@@ -139,7 +172,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     const names = await displayNames.listAll();
     const { rows, hasOlder } = mergeGroups({ status, c4, q, names, taskNames, statusError }, sanitizer);
     const listKnown = status != null && status.groupListError == null;
-    const ov = await core.readOverrides([...new Set([...rows.map(row => row.sessionGroup).filter(group => group !== null), 'origin'])]);
+    const ov = await reads.readOverrides([...new Set([...rows.map(row => row.sessionGroup).filter(group => group !== null), 'origin'])]);
     sources.ov = source(ov);
     const runtimeOverrides = new Map((ov.ok ? ov.data.runtime : []).map(item => [item.sessionGroup, item.runtime]));
     const modelsByGroup = new Map();
@@ -157,11 +190,12 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     }
     const messageTimes = new Map();
     let messageOrderKnown = true;
-    if (c4Reader?.getGroupSortMessage && c4.ok) {
+    if (c4Reader?.getGroupSortMessages && c4.ok) {
       try {
+        const messages = c4Reader.getGroupSortMessages();
         for (const row of rows) {
           const key = row.sessionGroup ?? 'origin';
-          const timestamp = c4Reader.getGroupSortMessage(key)?.timestamp;
+          const timestamp = messages.get(key)?.timestamp;
           messageTimes.set(key, timestamp == null ? null
             : timestamp.includes('T') ? timestamp : timestamp.replace(' ', 'T') + 'Z');
         }

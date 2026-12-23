@@ -4,7 +4,7 @@
 
 import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
-import { createSessionObservations } from './lib/session-observations.js';
+import { createSessionObservations, createInstancePayloadReader } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
 import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { execFile } from 'node:child_process';
@@ -81,6 +81,7 @@ import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
 import { avatarFileInfo, handleInstanceAvatar } from './lib/instance-avatar.js';
 import { agentColor } from '../public/js/agent-color.js';
+import { priceOverrides } from '../public/js/pricing-form.js';
 import { C4Reader } from './lib/c4-reader.js';
 import { createDisplayNames } from './lib/workbench/display-names.js';
 import { workbenchGroupKey, workbenchGroupDetailKey, workbenchFailure } from './lib/workbench/group-http.js';
@@ -95,6 +96,7 @@ import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
 import { createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
+import { createUsageSeriesReader } from './lib/workbench/usage-series-cache.js';
 import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { createWorkbenchReadWorkers } from './lib/workbench/read-workers.js';
@@ -117,6 +119,7 @@ import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
 import { handleInferRoutes } from './lib/infer-routes.js';
+import { createInferLimiter } from './lib/infer-limiter.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
 import { createSttStream } from './lib/speech-stt-stream.js';
@@ -177,12 +180,17 @@ try {
   process.exit(1);
 }
 
-const workbenchReads = createWorkbenchReadWorkers(dbPath);
+const workbenchReads = createWorkbenchReadWorkers(dbPath, config.zylosDir);
+const usageSeriesRevision = store.db.prepare('SELECT version FROM usage_series_revision WHERE id = 1').pluck();
+const readCachedUsageSeries = createUsageSeriesReader(options => workbenchReads.report('usageSeries', options), {
+  deletionVersion: () => `${usageSeriesRevision.get()}:${c4Reader.messageDeletionVersion()}`,
+});
 
 let publishCoreStateChange = () => {};
 const sessionObservations = createSessionObservations({ zylosDir: config.zylosDir });
 const coreState = new CoreState({ zylosDir: config.zylosDir, sessionObservations, onSample: () => publishCoreStateChange() });
 const auth = new AuthGate(config, store);
+const inferLimiter = createInferLimiter();
 const memoryBrowser = new MemoryBrowser({ zylosDir: config.zylosDir });
 const observerInstaller = new ObserverInstaller({ dataDir: config.dataDir });
 const observerTargets = createObserverTargets();
@@ -227,7 +235,7 @@ observerService.ensureCoordinatorOwnership = async () => {
 
 // 3. Sanitizer
 const sanitizer = new Sanitizer(config.zylosDir);
-const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, sanitizer,
+const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, config, sanitizer,
   onImport: event => {
     scheduleHistoryBroadcast();
     for (const { instance } of eventDrivenCollectors) instance.afterImport(event);
@@ -260,14 +268,18 @@ const healthAlerts = createHealthAlerts({
 });
 const usageTranscripts = new UsageTranscripts(store, config, {
   collectors: Object.fromEntries(usageRuntimes.map(runtime => [runtime.id, runtime.collector])),
-  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir }),
+  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir, getObservedBatch: () => sessionObservations.peek() }),
   getSnapshotKey: () => coreState.costKey,
 });
-const usageCollectors = usageRuntimes.map(({ collector }) => ({
+const usageCollectors = usageRuntimes.map(({ id, collector }) => ({
+  id,
   collector,
   instance: collector.create(store, config, { transcripts: usageTranscripts }),
 }));
 const eventDrivenCollectors = usageCollectors.filter(({ collector }) => collector.eventDriven);
+function reportUsageCollectorError(error, item) {
+  process.stderr.write(`[${item?.collector.logName ?? 'usage'}] collection failed: ${error.message}\n`);
+}
 
 // Wrap the instance entry points, so timer and initial reads have the same
 // attribution, including synchronous continuations after async I/O.
@@ -525,9 +537,9 @@ function explicitSingleSession() {
   return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
 }
 
-async function refreshDashboardState({ fresh = false } = {}) {
-  await coreState.refresh({ fresh });
-  return workbench.getSnapshot(undefined, { cachedObservations: true });
+async function refreshDashboardState({ fresh = false, maxAgeMs } = {}) {
+  await coreState.refresh({ fresh, maxAgeMs });
+  return workbench.getSnapshot(undefined, { cachedObservations: true, reuseBatch: maxAgeMs !== undefined });
 }
 
 const readFleetCost = createUsageCostReader(options => workbenchReads.report('usageCost', options));
@@ -914,11 +926,7 @@ async function runInitialCollectors() {
   try { await systemCollector.warmup(); } catch (err) {
     process.stderr.write(`[startup] System collector warmup failed: ${err.message}\n`);
   }
-  for (const { collector, instance } of usageCollectors) {
-    try { await instance.collect(); } catch (err) {
-      process.stderr.write(`[startup] ${collector.logName} initial run failed: ${err.message}\n`);
-    }
-  }
+  await usageTranscripts.collectAll(usageCollectors, reportUsageCollectorError);
 }
 
 async function startupSequence({ initialCollectors = true } = {}) {
@@ -939,10 +947,7 @@ function loadZylosConfig(zylosDir, fallback = {}) {
 
 const checkReadiness = createReadinessCheck();
 
-async function readInstancePayload() {
-  await Promise.all([refreshDashboardState({ fresh: true }), scheduleTz()]);
-  return buildInstancePayload();
-}
+const readInstancePayload = createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload });
 
 function scheduleFailure(res, error) {
   sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
@@ -1162,12 +1167,10 @@ async function handleApi(req, res, pathname, url, history) {
         sendJson(res, 200, hostSeries(store, { range, pm2Data: pm2Collector.getLatestPM2Data() }));
       } else {
         const tz = (await scheduleTz()).tz;
-        const { series, intervals } = await workbenchReads.report('usageSeries', {
-          range, tz, now: new Date(), since: url.searchParams.get('since'), until: url.searchParams.get('until'),
+        const series = await readCachedUsageSeries({
+          range, tz, since: url.searchParams.get('since'), until: url.searchParams.get('until'),
         });
-        const messages = c4Reader.getMessageSeries({ since: series.since, until: series.until, intervals });
-        sendJson(res, 200, { ...series, messages: messages.points, messagesReason: messages.reason ?? null,
-          messagesSampledAt: messages.sampledAt ?? null, totals: { ...series.totals, messages: messages.total } });
+        sendJson(res, 200, series);
       }
     } catch (error) { workbenchFailure(res, error); }
     return true;
@@ -1273,6 +1276,8 @@ function settingsPayload(runtime) {
     runtime,
     builtInModels: Object.keys(prices.defaultModelPrices),
     builtInPriorityModels: serviceTier ? Object.keys(prices.serviceTiers[serviceTier] || {}) : [],
+    defaultModelPrices: prices.defaultModelPrices,
+    defaultPriorityModelPrices: serviceTier ? prices.serviceTiers[serviceTier] || {} : null,
     modelPrices: modelPricesForRuntime(config, prices),
     priorityModelPrices: serviceTier ? modelPricesForRuntime(config, prices, serviceTier) : null,
     runtimeModelPrices: config.runtimeModelPrices,
@@ -1288,16 +1293,11 @@ function settingsPayload(runtime) {
   };
 }
 
-function validateModelPrices(modelPrices, requiredModels) {
+function validateModelPrices(modelPrices) {
   const errors = [];
   if (typeof modelPrices !== 'object' || modelPrices === null || Array.isArray(modelPrices)) {
     errors.push('modelPrices must be an object');
     return errors;
-  }
-  for (const builtIn of requiredModels) {
-    if (!(builtIn in modelPrices)) {
-      errors.push(`Cannot remove built-in model: ${builtIn}`);
-    }
   }
   for (const [prefix, prices] of Object.entries(modelPrices)) {
     if (!prefix || typeof prefix !== 'string') {
@@ -1344,10 +1344,10 @@ function validateRuntimeSettings(body, runtime) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return ['Runtime settings must be an object'];
   const unknown = Object.keys(body).filter(key => !['modelPrices', 'priorityModelPrices', 'fastModeMultiplier'].includes(key));
   if (unknown.length) errors.push(`Unknown keys not allowed: ${unknown.join(', ')}`);
-  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices, Object.keys(prices.defaultModelPrices)));
+  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices));
   if (body.priorityModelPrices !== undefined) {
     if (fastMode?.mode !== 'service_tier') errors.push(`priorityModelPrices is not supported for ${runtime} runtime`);
-    else errors.push(...validateModelPrices(body.priorityModelPrices, Object.keys(prices.serviceTiers[fastMode.serviceTier])));
+    else errors.push(...validateModelPrices(body.priorityModelPrices));
   }
   if (body.fastModeMultiplier !== undefined) {
     if (fastMode?.mode !== 'multiplier') errors.push(`fastModeMultiplier is not supported for ${runtime} runtime`);
@@ -1385,6 +1385,14 @@ async function handleSettingsUpdate(req, res) {
     if (Object.hasOwn(pricing, runtime)) errors.push(...validateRuntimeSettings(patch, runtime));
   }
   if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+  // A saved table holds only the rows that differ from the built-in prices; the other rows follow price updates.
+  updates = Object.fromEntries(Object.entries(updates).map(([runtime, patch]) => {
+    const { defaultModelPrices, serviceTiers, fastMode } = pricing[runtime];
+    const saved = { ...patch };
+    if (patch.modelPrices !== undefined) saved.modelPrices = priceOverrides(patch.modelPrices, defaultModelPrices);
+    if (patch.priorityModelPrices !== undefined) saved.priorityModelPrices = priceOverrides(patch.priorityModelPrices, serviceTiers[fastMode.serviceTier]);
+    return [runtime, saved];
+  }));
 
   try {
     await mutateConfig(config.configPath, existing => {
@@ -1608,7 +1616,7 @@ export function createServer() {
       publishCoreStateChange();
     } })) return;
     if (speechTickets.handle(req, res, url)) return;
-    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir })) return;
+    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir, limiter: inferLimiter })) return;
     if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
@@ -1722,11 +1730,11 @@ export function createServer() {
       return;
     }
 
-    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start))$/);
+    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start|stop))$/);
     if (detailWrite && req.method === (detailWrite[2] === 'config' ? 'PUT' : 'POST')) {
       try {
         const key = workbenchGroupKey(detailWrite[1]);
-        const body = await readJsonBody(req, 4096, { allowEmpty: detailWrite[3] === 'start' });
+        const body = await readJsonBody(req, 4096, { allowEmpty: ['start', 'stop'].includes(detailWrite[3]) });
         const result = detailWrite[2] === 'config'
           ? await groupConfig.submit(key, body)
           : await groupAction(key, detailWrite[3], body);
@@ -2007,7 +2015,7 @@ if (isMain && process.argv.includes('--smoke')) {
         // Start periodic collectors
         pm2Collector.start(60_000);
         systemCollector.start(30_000);
-        for (const { instance } of usageCollectors) instance.start(5_000);
+        usageTranscripts.start(usageCollectors, 5_000, reportUsageCollectorError);
 
         // Start snapshot timer
         stateEngine.startSnapshotTimer();
@@ -2050,6 +2058,7 @@ if (isMain && process.argv.includes('--smoke')) {
     pm2Collector.stop();
     systemCollector.stop();
     for (const { instance } of usageCollectors) instance.stop();
+    await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
     if (retentionTimer) clearInterval(retentionTimer);

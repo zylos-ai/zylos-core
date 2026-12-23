@@ -13,6 +13,7 @@ export async function createDreamModel(root, config) {
   const { launchEnvironment } = await loadCoreModule('runtime/session-command.js');
   const { dreamSettings } = await loadCoreModule('dream-settings.js');
   const { runModel } = await loadCoreModule('runtime/run-model.js');
+  const { recordCallUsage } = await loadCoreModule('model-call-usage.js');
   const runtime = await getRuntime(config.runtime ?? DEFAULT_RUNTIME);
   const { model, effort } = dreamSettings(config, runtime);
   const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });
@@ -38,6 +39,7 @@ export async function createDreamModel(root, config) {
       const stdout = await runModel(command, prepared, {
         cwd, timeout: TIMEOUTS[stage], signal, outputLimit: OUTPUT_LIMIT, label: 'Dream model',
       });
+      recordCallUsage({ runtime, stdout, caller: 'dream:' + stage, model, env });
       if (prepared.answer) return fs.readFileSync(prepared.answer, 'utf8');
       const decode = runtime.dream.decodeOutput;
       return typeof decode === 'function' ? decode(stdout) : stdout;

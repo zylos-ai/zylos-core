@@ -11,7 +11,7 @@ const { runDirFromEnv, RUN_FILES } = await loadCoreModule('session-group-paths.j
 import { runtimeRoot } from './runtime-generation.js';
 
 const { DEFAULT_RUNTIME, runtimesWith } = await loadCoreModule('runtime/descriptors.js');
-const { getRuntime } = await loadCoreModule('runtime/index.js');
+const { findHookCapabilities } = await loadCoreModule('runtime/hook-capabilities.js');
 
 const EVENTS = { SessionStart: 'session_start', UserPromptSubmit: 'prompt_submit', StopFailure: 'stop_failure', Stop: 'stop' };
 const ERRORS = new Set(['rate_limit', 'authentication_failed', 'billing_error', 'overloaded', 'server_error', 'network_error', 'model_not_found']);
@@ -26,12 +26,12 @@ export async function collectHealthHook(payload, { zylosDir = runtimeRoot(), now
   let runtime = DEFAULT_RUNTIME;
   try { runtime = JSON.parse(env.ZYLOS_MODEL_CONFIG || '{}')?.runtime || DEFAULT_RUNTIME; } catch { /* Preserve native Claude publication for malformed optional metadata. */ }
   if (!runtimesWith('hookHealth').includes(runtime)) return null;
-  const { health } = await getRuntime(runtime);
   const event = { v:1, session_group:location.kind === 'legacy' ? null : (location.sessionGroup || 'origin'), run_id:env.ZYLOS_RUN_ID || null, schema_version: 1, event_id: randomUUID(), source: 'hook', runtime,
     type: 'runtime_health', session_id: session, prompt_id: identifier(payload.prompt_id),
     event: EVENTS[payload.hook_event_name], error: payload.hook_event_name === 'StopFailure' ? (ERRORS.has(payload.error) ? payload.error : 'unknown') : null,
     received_at: nowMs, ts: nowMs, claude_pid: pid };
   if (event.event === 'stop_failure') {
+    const { health } = await findHookCapabilities(runtime);
     const pool = event.error === 'rate_limit' && identifier(payload.quota_pool);
     if (pool) event.quota_pool = pool;
     const match = matchHealthNoticeText(payload, health.noticeRules);

@@ -18,8 +18,8 @@ function claudeAccountSample(sample) {
 }
 
 const accountQuota = Object.freeze({
-  readLiveSample({ sessionGroup, identity, env }) {
-    const sample = readJsonSample(path.join(groupRunDir(sessionGroup ?? 'origin', env), 'statusline.json'), 'usage');
+  readLiveSample({ sessionGroup, identity, env, fileCache }) {
+    const sample = readJsonSample(path.join(groupRunDir(sessionGroup ?? 'origin', env), 'statusline.json'), 'usage', fileCache);
     if (sample.error || sample.identity.runId !== identity.runId || sample.identity.sessionId !== identity.sessionId || !sample.value.rate_limits) return null;
     return { value: sample.value.rate_limits, mtime: sample.mtime, recordedAt: sample.sampledAt ?? sample.mtime };
   },

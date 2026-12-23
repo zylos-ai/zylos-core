@@ -1,3 +1,4 @@
+import { formatInferenceQuotaHint, inferenceQuotaHint } from './component-access.js';
 import { registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
@@ -931,12 +932,14 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       });
     }
 
+    const quotaHint = result.success ? inferenceQuotaHint(ZYLOS_DIR, component, skillDir) : null;
     if (jsonOutput) {
       return {
         ...result,
         ...(automaticHost && !result.success ? { latest: check.latest } : {}),
         ...(changelog ? { changelog } : {}),
         ...(evalResult ? { evaluation: evalResult } : {}),
+        ...(quotaHint && { inferQuotaHint: quotaHint }),
         reply: formatC4Reply('upgrade', { component, ...result, changelog }),
       };
     }
@@ -947,6 +950,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
     if (result.success) {
       console.log(`\n${success(`${bold(component)} upgraded: ${dim(result.from)} → ${bold(result.to)}`)}`);
+      if (quotaHint) console.log(formatInferenceQuotaHint(component, quotaHint));
       for (const warning of result.warnings || []) console.log(`  ${warn(warning)}`);
       if (changelog) {
         console.log(`\n${heading('Changelog:')}\n${changelog}`);

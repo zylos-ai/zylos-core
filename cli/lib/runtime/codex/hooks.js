@@ -9,7 +9,7 @@ import { hookTimeoutSeconds } from '../../../../skills/activity-monitor/scripts/
 import { extractScriptPath, hookEntryTarget, HOOK_ENTRY_SCRIPT } from '../../hook-utils.js';
 import { UNSUPPORTED } from '../contract.js';
 import { readLaunchDotenv } from '../session-command.js';
-import { selectToolInput } from '../shared/tool-input.js';
+import { hookCapabilities } from './hook-capabilities.js';
 
 const ZYLOS_DIR = path.resolve(process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos'));
 
@@ -1009,7 +1009,7 @@ export const hooks = Object.freeze({
   installHooks: installCoreCodexHook,
   normalize: payload => payload,
   output: ({ event, result }) => event === 'SessionStart' && typeof result?.text === 'string' ? result.text : '',
-  toolInput: selectToolInput,
+  toolInput: hookCapabilities.hooks.toolInput,
   mainSession: UNSUPPORTED,
   readSessionSource: UNSUPPORTED,
   toolGuard: UNSUPPORTED,

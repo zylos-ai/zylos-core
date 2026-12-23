@@ -1,7 +1,7 @@
 import { findRuntime } from '../lib/runtime/index.js';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 
-const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] [--interrupt (include on every retry)] [--operation-id <id>] | zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group> | zylos group ttl-exempt clear --group <group>';
+const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] [--interrupt (include on every retry)] [--operation-id <id>] | zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>] | zylos group stop --group <group> [--interrupt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group> | zylos group ttl-exempt clear --group <group>';
 
 export async function groupCommand(args, { run, io = process, runtimeFor = findRuntime, prepareCli } = {}) {
   const [kind, ...flags] = args;
@@ -13,6 +13,11 @@ export async function groupCommand(args, { run, io = process, runtimeFor = findR
   if (kind === 'start') {
     const { runGroupStartCli } = await import('../lib/group-start-cli.js');
     process.exitCode = await runGroupStartCli(flags, { io });
+    return process.exitCode;
+  }
+  if (kind === 'stop') {
+    const { runGroupStopCli } = await import('../lib/group-stop-cli.js');
+    process.exitCode = await runGroupStopCli(flags, { io });
     return process.exitCode;
   }
   if (kind === 'evict-exempt') {

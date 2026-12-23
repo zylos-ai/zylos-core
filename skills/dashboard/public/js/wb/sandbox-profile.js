@@ -1,4 +1,4 @@
-import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
+import { DASHBOARD_PERMISSIONS, INFER_DEFAULT_QUOTA, INFER_QUOTA_LIMITS } from './api-key-permissions.js';
 import { componentRoute } from './dashboard-routes.js';
 
 // Component sandbox profiles (~/zylos/sandbox/profiles/components/<name>.json): the shape, the field groups and the
@@ -29,7 +29,10 @@ const API_ACTIONS = new Map(componentActions.map(entry => [entry.action, entry])
 export function canonicalGrants(grants) {
   const byAction = new Map();
   for (const grant of grants) {
-    if (!byAction.has(grant.action) || grant.scope?.channel === '*') byAction.set(grant.action, grant);
+    const previous = byAction.get(grant.action);
+    if (!previous || grant.scope?.channel === '*' || (!previous.quota && grant.quota)) {
+      byAction.set(grant.action, grant);
+    }
   }
   return [...byAction.values()];
 }
@@ -132,8 +135,36 @@ function bool(value, field) {
   if (typeof value !== 'boolean') throw new ProfileError(field);
 }
 
+function validateQuota(quota, field) {
+  const keys = Object.keys(INFER_QUOTA_LIMITS);
+  shape(quota, field, keys);
+  for (const key of keys) {
+    const value = quota[key];
+    const { min, max } = INFER_QUOTA_LIMITS[key];
+    if (!Number.isInteger(value) || value < min || value > max) throw new ProfileError(`${field}.${key}`);
+  }
+}
+
+export function validInferQuota(quota) {
+  try { validateQuota(quota, 'quota'); return true; }
+  catch (error) { if (!(error instanceof ProfileError)) throw error; return false; }
+}
+
+export const inferQuotaAbove = (requested, effective = INFER_DEFAULT_QUOTA) =>
+  Boolean(requested && (requested.rpm > effective.rpm || requested.concurrency > effective.concurrency));
+
+export function inferQuotaStatus(grants, requests) {
+  const approved = grants.find(grant => grant.action === 'infer.use')?.quota;
+  return {
+    effective: approved ?? INFER_DEFAULT_QUOTA,
+    source: approved ? 'approved' : 'default',
+    requested: requests.find(grant => grant.action === 'infer.use')?.requestedQuota ?? null,
+  };
+}
+
 function dashboardGrant(grant, field, { name, removed } = {}) {
-  shape(grant, field, ['action', 'scope'], ['scope']);
+  const fields = dashboardApiAction(grant?.action)?.quota || removed ? ['scope', 'quota'] : ['scope'];
+  shape(grant, field, ['action', ...fields], fields);
   if (!validAction(grant.action)) throw new ProfileError(`${field}.action`);
   const known = dashboardApiAction(grant.action);
   if (!known) {
@@ -203,7 +234,8 @@ function checkProfile(profile, name, removed) {
   const keys = new Set();
   const retained = [];
   profile.dashboardApi.forEach((grant, index) => {
-    const reason = dashboardGrant(grant, `dashboardApi[${index}]`, { name: profile.name, removed });
+    const field = `dashboardApi[${index}]`;
+    const reason = dashboardGrant(grant, field, { name: profile.name, removed });
     const key = grantKey(grant);
     if (reason || keys.has(key)) {
       if (!removed) throw new ProfileError('dashboardApi', 'duplicate_entry');
@@ -211,6 +243,18 @@ function checkProfile(profile, name, removed) {
       return;
     }
     keys.add(key);
+    if (Object.hasOwn(grant, 'quota')) {
+      try {
+        if (!dashboardApiAction(grant.action).quota) throw new ProfileError(`${field}.quota`, 'unknown_field');
+        validateQuota(grant.quota, `${field}.quota`);
+      } catch (error) {
+        if (!removed || !(error instanceof ProfileError)) throw error;
+        removed.push({ index, action: grant.action, reason: 'invalid quota' });
+        const { quota, ...withoutQuota } = grant;
+        retained.push(withoutQuota);
+        return;
+      }
+    }
     retained.push(grant);
   });
   shape(profile.messaging, 'messaging', ['outboundChannels']);
@@ -284,6 +328,7 @@ export function requestedGrants(sandbox, name) {
     }
     try { dashboardGrant(grant, 'sandbox.dashboardApi', { name }); }
     catch { continue; }
+    if (known.quota && validInferQuota(raw.quota)) grant.requestedQuota = raw.quota;
     if (!out.dashboardApi.some(item => grantKey(item) === grantKey(grant))) out.dashboardApi.push(grant);
   }
   return out;

@@ -39,6 +39,17 @@ async function listMcpServerNames(env, cwd, signal) {
 
 export const dream = Object.freeze({
   decodeOutput: UNSUPPORTED,
+  decodeUsage(stdout, model) {
+    if (!stdout.trim()) return null;
+    const completed = stdout.trim().split('\n').map(line => JSON.parse(line)).at(-1);
+    const usage = completed?.type === 'turn.completed' && completed.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
+      'output_tokens', 'reasoning_output_tokens'];
+    const projected = Object.fromEntries(fields.filter(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)
+      .map(key => [key, usage[key]]));
+    return [{ model, usage: projected }];
+  },
   inspectToolAccess: UNSUPPORTED,
   defaultModel: 'gpt-6.1-terra',
   defaultEffort: 'medium',
@@ -78,6 +89,7 @@ export const dream = Object.freeze({
       args.push('-c', `${key}.enabled=true`);
     }
     // Large prompts exceed the OS per-argument limit. Write once and close stdin.
-    return { args: [...args, '-'], env, stdin: input, answer };
+    return { args: [...args, '--json', '-'], env, stdin: input, answer,
+      stdoutLinePrefix: '{"type":"turn.completed"' };
   },
 });

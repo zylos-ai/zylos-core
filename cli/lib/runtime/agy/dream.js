@@ -10,6 +10,16 @@ const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const toolGuard = fileURLToPath(new URL('./dream-tool-guard.js', import.meta.url));
 const toolEvidence = cwd => path.join(cwd, 'dream-tool-access.jsonl');
 
+function parseResult(stdout) {
+  // A single input turn produces one terminal result after the step updates.
+  const output = stdout.trimEnd();
+  const terminal = JSON.parse(output.slice(output.lastIndexOf('\n') + 1));
+  if (terminal?.event !== 'result' || terminal.result?.status !== 'SUCCESS') {
+    throw new Error('Antigravity did not return a successful dream model result');
+  }
+  return terminal;
+}
+
 export const dream = Object.freeze({
   defaultModel: 'gemini-helium',
   defaultEffort: 'medium',
@@ -21,14 +31,16 @@ export const dream = Object.freeze({
     return { model: id, effort: null };
   },
   decodeOutput(stdout) {
-    // A single input turn produces one terminal result after the step updates.
-    const output = stdout.trimEnd();
-    const terminal = JSON.parse(output.slice(output.lastIndexOf('\n') + 1));
-    if (terminal?.event !== 'result' || terminal.result?.status !== 'SUCCESS') {
-      throw new Error('Antigravity did not return a successful dream model result');
-    }
+    const terminal = parseResult(stdout);
     const answer = terminal.result.structured_output ?? terminal.result.response;
     return typeof answer === 'string' ? answer : JSON.stringify(answer ?? null);
+  },
+  decodeUsage(stdout, model) {
+    const { usage } = parseResult(stdout).result;
+    if (!usage || typeof usage !== 'object') return null;
+    const fields = ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens'];
+    return [{ model, usage: Object.fromEntries(fields.filter(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)
+      .map(key => [key, usage[key]])) }];
   },
   async inspectToolAccess({ cwd, toolCalls }) {
     let handle;

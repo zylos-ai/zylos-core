@@ -1,3 +1,4 @@
+import { runtimeLauncherWrapsNative } from '../descriptors.js';
 import { dream } from './dream.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
@@ -19,7 +20,7 @@ import { validateSessionOverride as validateOverride } from './orchestrator.js';
 const id = 'agy';
 const identity = Object.freeze({
   ...createIdentity(id),
-  launcherWrapsNative: false,
+  launcherWrapsNative: runtimeLauncherWrapsNative(id),
 });
 
 export default Object.freeze({

@@ -1,3 +1,4 @@
+import { runtimeLauncherWrapsNative } from '../descriptors.js';
 import { dream } from './dream.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
@@ -17,7 +18,7 @@ import { createUpgradeCli } from '../shared/upgrade-cli.js';
 const id = 'claude';
 const identity = Object.freeze({
   ...createIdentity(id),
-  launcherWrapsNative: false,
+  launcherWrapsNative: runtimeLauncherWrapsNative(id),
 });
 
 export default Object.freeze({

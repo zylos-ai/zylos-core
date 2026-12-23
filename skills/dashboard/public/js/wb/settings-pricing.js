@@ -1,7 +1,7 @@
 import { countLabel } from '../count-label.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { money } from './instance-strip.js';
-import { priceWithEditedBaseRates } from '../pricing-form.js';
+import { isDefaultPrice, priceOverrides, priceWithEditedBaseRates, samePrice } from '../pricing-form.js';
 import { mountPagedList } from './paged-list.js';
 
 const fields = ['input', 'output', 'cacheRead', 'cacheCreation'];
@@ -18,25 +18,37 @@ export function collectPriceRows(rows) {
   }
   return prices;
 }
-/** Rows as typed, without validation; blank prefixes count as new rows. */
+/** Rows as typed, without validation; blank prefixes count as new rows. Model-specific tariffs come with each row. */
 export function draftPriceRows(rows) {
   const prices = {};
   rows.forEach((row, index) => {
     const inputs = [...row.querySelectorAll('input')];
-    prices[inputs[0].value.trim() || '\u0000' + index] = Object.fromEntries(fields.map((field, i) => [field, inputs[i + 1].value.trim() === '' ? NaN : Number(inputs[i + 1].value)]));
+    prices[inputs[0].value.trim() || '\u0000' + index] = priceWithEditedBaseRates(row._originalPrice, inputs.slice(1, 5).map(input => input.value.trim() === '' ? NaN : input.value));
   });
   return prices;
 }
-/** Changed cells, added rows and removed rows between a saved table and a draft. */
+const tariffs = prices => Object.fromEntries(Object.entries(prices ?? {}).filter(([key]) => !fields.includes(key)));
+/** Changed cells, added rows and removed rows between a saved table and a draft. Model-specific tariffs (long context,
+ * Fast multiplier) that differ count as one more change, so restoring a built-in row that differed only there is saved. */
 export function countPriceChanges(saved = {}, draft = {}) {
   let count = 0;
   for (const [prefix, prices] of Object.entries(draft)) {
     if (!Object.hasOwn(saved, prefix)) { count++; continue; }
     count += fields.filter(field => !(Number(prices[field]) === Number(saved[prefix]?.[field] ?? 0))).length;
+    if (!samePrice(tariffs(prices), tariffs(saved[prefix]))) count++;
   }
   return count + Object.keys(saved).filter(prefix => !Object.hasOwn(draft, prefix)).length;
 }
-export function appendPriceRow(tbody, prefix, prices, builtIn, { document = tbody.ownerDocument, t = key => key, saved, cost, onChange = () => {} } = {}) {
+/** What one engine's tab saves. Price tables hold only the rows that differ from the built-in prices the page was
+ * given, so the other rows keep following built-in price updates. */
+export function runtimePricesToSave(payload, mode) {
+  const body = { modelPrices: priceOverrides(payload.modelPrices ?? {}, payload.defaultModelPrices) };
+  if (mode === 'service_tier') body.priorityModelPrices = priceOverrides(payload.priorityModelPrices ?? {}, payload.defaultPriorityModelPrices);
+  else if (mode === 'multiplier' && Object.hasOwn(payload, '_editedFastMultiplier')) body.fastModeMultiplier = payload._editedFastMultiplier;
+  return body;
+}
+export function appendPriceRow(tbody, prefix, prices, builtIn, options = {}) {
+  const { document = tbody.ownerDocument, t = key => key, saved, cost, defaultPrice, onChange = () => {} } = options;
   const row = element(document, 'tr'); row._originalPrice = prices; row.dataset.prefix = prefix;
   const prefixCell = element(document, 'td'), prefixInput = element(document, 'input');
   prefixInput.className = 'settings-input settings-prefix' + (builtIn ? ' wb-pfx-fixed' : ''); prefixInput.value = prefix; prefixInput.readOnly = builtIn;
@@ -54,7 +66,14 @@ export function appendPriceRow(tbody, prefix, prices, builtIn, { document = tbod
     if (saved?.[field] !== undefined) input.dataset.saved = String(saved[field]);
     cell.append(input); row.append(cell); inputs.push(input);
   }
-  const mark = () => { for (const input of inputs.slice(1)) input.classList.toggle('wb-dirty-in', !saved || Number(input.value) !== Number(input.dataset.saved)); onChange(); };
+  let restore;
+  // A built-in row that differs from its built-in price can go back to it, and then follows price updates again.
+  const showRestore = () => {
+    if (!restore) return;
+    const values = inputs.slice(1).map(input => input.value.trim() === '' ? NaN : Number(input.value));
+    restore.hidden = isDefaultPrice(priceWithEditedBaseRates(row._originalPrice, values), { [prefix]: defaultPrice }, prefix);
+  };
+  const mark = () => { for (const input of inputs.slice(1)) input.classList.toggle('wb-dirty-in', !saved || Number(input.value) !== Number(input.dataset.saved)); showRestore(); onChange(); };
   for (const input of inputs) input.addEventListener('input', mark);
   if (cost !== undefined) {
     const use = element(document, 'td', undefined, 'wb-use');
@@ -69,8 +88,17 @@ export function appendPriceRow(tbody, prefix, prices, builtIn, { document = tbod
     const remove = element(document, 'button', undefined, 'wb-icon-btn wb-icon-btn-sm settings-remove-btn'); remove.type = 'button'; remove.title = t('btn.remove'); remove.setAttribute('aria-label', t('btn.remove'));
     remove.append(icon(document, 'trash', 'xs'));
     remove.addEventListener('click', () => { row.remove(); onChange(); }); extra.append(remove);
+  } else if (defaultPrice) {
+    restore = element(document, 'button', undefined, 'wb-icon-btn wb-icon-btn-sm settings-restore-btn'); restore.type = 'button';
+    restore.title = t('wb.settings.restoreDefaultPrice'); restore.setAttribute('aria-label', t('wb.settings.restoreDefaultPrice'));
+    restore.append(icon(document, 'restart', 'xs'));
+    restore.addEventListener('click', () => {
+      const fresh = appendPriceRow(tbody, prefix, structuredClone(defaultPrice), builtIn, options);
+      row.replaceWith(fresh); fresh.querySelectorAll('input')[1]?.focus?.(); onChange();
+    });
+    extra.append(restore);
   }
-  row.append(extra); tbody.append(row);
+  row.append(extra); tbody.append(row); showRestore();
   for (const input of inputs.slice(1)) input.classList.toggle('wb-dirty-in', Boolean(saved) && Number(input.value) !== Number(input.dataset.saved) || !saved);
   return row;
 }
@@ -173,10 +201,10 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
     const rowCosts = priceRowCosts(payload, costs);
     const max = Math.max(1, ...Object.values(rowCosts));
     for (const key of orderedPricePrefixes(payload, costs)) appendPriceRow(baseRows, key, payload.modelPrices[key], (payload.builtInModels ?? []).includes(key),
-      { document, t, saved: original.modelPrices?.[key], cost: { value: rowCosts[key] ?? 0, max }, onChange: refreshDirty });
+      { document, t, saved: original.modelPrices?.[key], defaultPrice: payload.defaultModelPrices?.[key], cost: { value: rowCosts[key] ?? 0, max }, onChange: refreshDirty });
     priorityRows.replaceChildren();
     for (const [key, prices] of Object.entries(payload.priorityModelPrices ?? {})) appendPriceRow(priorityRows, key, prices, (payload.builtInPriorityModels ?? []).includes(key),
-      { document, t, saved: original.priorityModelPrices?.[key], onChange: refreshDirty });
+      { document, t, saved: original.priorityModelPrices?.[key], defaultPrice: payload.defaultPriorityModelPrices?.[key], onChange: refreshDirty });
     host.querySelector('#settings-priority-pricing-group').hidden = mode(runtime) !== 'service_tier';
     host.querySelector('#settings-fast-mode-group').hidden = mode(runtime) !== 'multiplier';
     const multiplier = Object.hasOwn(payload, '_editedFastMultiplier') ? payload._editedFastMultiplier : payload.fastMode?.configuredMultiplier;
@@ -228,18 +256,22 @@ export function createPricingPanel({ root, host, groupCounts = {}, data, usage =
       try {
         capture();
         const runtimes = {};
-        for (const value of usageRuntimes) {
-          const payload = drafts[value]; runtimes[value] = { modelPrices: payload.modelPrices };
-          if (mode(value) === 'service_tier') runtimes[value].priorityModelPrices = payload.priorityModelPrices;
-          else if (mode(value) === 'multiplier' && Object.hasOwn(payload, '_editedFastMultiplier')) runtimes[value].fastModeMultiplier = payload._editedFastMultiplier;
-        }
-        await write({ runtimes });
+        for (const value of usageRuntimes) runtimes[value] = runtimePricesToSave(drafts[value], mode(value));
+        const result = await write({ runtimes });
         if (stopped) return;
         // What was written is the new baseline: dirty marks, the save bar and the navigation count all clear.
         for (const value of usageRuntimes) {
+          // The server answers with the effective and built-in prices, which may have changed since the page opened.
+          const fresh = result?.runtimes?.[value];
+          if (fresh) {
+            saved[value] = structuredClone(fresh); drafts[value] = structuredClone(fresh);
+            if (mode(value) === 'multiplier') fastSaved[value] = String(fresh.fastMode?.configuredMultiplier ?? '');
+            continue;
+          }
           saved[value] ??= {};
-          saved[value].modelPrices = structuredClone(runtimes[value].modelPrices);
-          if (mode(value) === 'service_tier') saved[value].priorityModelPrices = structuredClone(runtimes[value].priorityModelPrices);
+          // The page keeps whole tables; the rows left out of the request are built-in prices.
+          saved[value].modelPrices = structuredClone(drafts[value].modelPrices);
+          if (mode(value) === 'service_tier') saved[value].priorityModelPrices = structuredClone(drafts[value].priorityModelPrices);
           if (mode(value) === 'multiplier' && Object.hasOwn(runtimes[value], 'fastModeMultiplier')) {
             const multiplier = runtimes[value].fastModeMultiplier;
             for (const side of [saved[value], drafts[value]]) side.fastMode = { ...side.fastMode, configuredMultiplier: multiplier };

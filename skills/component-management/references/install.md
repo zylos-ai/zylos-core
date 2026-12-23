@@ -135,5 +135,9 @@ provides:
 
 Use a loopback target and implement the
 [inference provider protocol](../../dashboard/docs/api.md#inference-capability-v1).
-Components calling inference declare `infer.use` under their Dashboard API
-permissions.
+Components calling inference declare `infer.use` under `sandbox.dashboard_api`
+in their `SKILL.md` frontmatter. To request a higher quota, use an
+`action: infer.use` entry with `quota: { rpm, concurrency }` and supply both
+values. The requested quota takes effect after the owner approves it. See the
+[Dashboard inference API](../../dashboard/docs/api.md#inference-capability-v1)
+for an example and the approval command.

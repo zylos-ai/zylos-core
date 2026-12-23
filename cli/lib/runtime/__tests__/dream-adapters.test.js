@@ -86,7 +86,8 @@ test('dream runtime adapters select their default model and medium effort with a
           assert.ok(prepared.args.some((arg, index) => arg === flag && prepared.args[index + 1] === value),
             `Missing Codex dream argument: ${flag} ${value}`);
         }
-        assert.deepEqual(prepared.args.slice(-3), ['-c', 'mcp_servers.dream-1.enabled=true', '-']);
+        assert.deepEqual(prepared.args.slice(-4), ['-c', 'mcp_servers.dream-1.enabled=true', '--json', '-']);
+        assert.equal(prepared.stdoutLinePrefix, '{"type":"turn.completed"');
         assert.ok(!prepared.args.some(arg => arg.startsWith('mcp_servers.dream.command=')));
         break;
       case 'agy': {

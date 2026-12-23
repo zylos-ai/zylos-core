@@ -1,3 +1,4 @@
+import { hookCapabilities } from './hook-capabilities.js';
 import { modelEntry } from '../../model-catalog.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +32,7 @@ function compactionTriggerTokens(value) {
 }
 
 export const context = Object.freeze({
-  readUsageSample: ({ dir }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage'),
+  readUsageSample: ({ dir, fileCache }) => readJsonSample(path.join(dir, 'statusline.json'), 'usage', fileCache),
   usageSampleExpires: true,
   usageFacts(value) {
     return {
@@ -65,5 +66,5 @@ export const context = Object.freeze({
       return typeof model === 'string' ? model.trim() || null : null;
     } catch { return null; }
   },
-  statusLine: Object.freeze({ normalize: sample => sample }),
+  statusLine: hookCapabilities.context.statusLine,
 });

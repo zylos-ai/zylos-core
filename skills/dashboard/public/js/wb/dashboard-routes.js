@@ -74,7 +74,7 @@ export const ROUTE_PERMISSIONS = [
   [['GET'], /^\/api\/groups\/[^/]+\/messages$/, 'groups.read'],
   [['GET'], new RegExp(`^/api/groups/${GROUP}/restarts/${GROUP}$`), 'groups.read'],
   [['POST'], SANDBOX_GROUP_CONTROL_ROUTE, 'groups.control', 'groupControl'],
-  [['POST'], /^\/api\/groups\/[^/]+\/actions\/start$/, 'groups.control'],
+  [['POST'], /^\/api\/groups\/[^/]+\/actions\/(?:start|stop)$/, 'groups.control'],
   [['PUT'], new RegExp(`^/api/groups/${GROUP}/config$`), 'groups.settings'],
   [['PUT', 'DELETE'], new RegExp(`^/api/groups/${GROUP}/name$`), 'groups.settings'],
   [['GET'], /^\/api\/usage\/summary$/, 'usage.read', 'usageSummary'],

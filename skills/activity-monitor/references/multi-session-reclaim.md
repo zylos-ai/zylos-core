@@ -16,6 +16,13 @@ New delivered work before fencing cancels the intent. Supervisor restart drops
 the intent; ordinary idle TTL remains the fallback. On rejection or an unknown
 result, keep the current run; do not exit or assume release succeeded.
 
+An operator can use `zylos group stop --group <group>` to request the same
+release for a non-Origin group. The supervisor selects the current run. The
+command waits for that run to end and free its slot, with a 300-second default
+and a `--timeout` range of 1–600 seconds. A timeout leaves any pending request
+eligible to complete. Use `--interrupt` to skip waiting for the current turn
+and the reclaim check. The interrupted turn's reply may be lost.
+
 The supervisor reads these settings from `.zylos/config.json` in
 the Zylos data directory, with valid environment values taking precedence:
 

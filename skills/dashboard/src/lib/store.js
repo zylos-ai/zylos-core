@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
+import { INVALIDATE_USAGE_SERIES, SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { inspectDatabase, migrateDatabase } from './schema.js';
 import { loadCoreModule } from './core-modules.js';
 
@@ -123,7 +124,7 @@ export class Store {
       return true;
     });
 
-    this._insertEvent = this.db.prepare(`
+    const insertEvent = this.db.prepare(`
       INSERT OR IGNORE INTO runtime_events
         (id, ingest_id, event_seq, timestamp, runtime, session_id, session_group, run_id, event_type, category, summary, duration_ms, metadata, source, confidence)
       VALUES
@@ -131,6 +132,24 @@ export class Store {
     `);
 
     this._nextSeq = this.db.prepare('SELECT COALESCE(MAX(event_seq), 0) + 1 AS seq FROM runtime_events');
+
+    // Read the stored row so backfill, live writes and retention use the
+    // same SQLite representation for tool names and unassigned groups.
+    const incrementHourly = this.db.prepare(`
+      INSERT INTO runtime_event_hourly(hour, session_group, event_type, tool_name, count)
+      SELECT ${SUMMARY_HOUR}, ${SUMMARY_GROUP}, event_type, ${SUMMARY_TOOL}, 1
+      FROM runtime_events WHERE rowid = ? AND event_type IN ${SUMMARY_TYPES}
+      ON CONFLICT(hour, session_group, event_type, tool_name) DO UPDATE SET count = count + 1
+    `);
+    this._insertWithSummary = this.db.transaction(event => {
+      const seq = this._nextSeq.get().seq;
+      const result = insertEvent.run({ ...event, event_seq: seq });
+      if (result.changes && (event.event_type === 'post_tool_use' || event.event_type === 'rotate_done')) {
+        incrementHourly.run(result.lastInsertRowid);
+      }
+      return { inserted: result.changes > 0, event_seq: seq };
+    });
+
 
     this._latestEventByType = this.db.prepare(`
       SELECT * FROM runtime_events WHERE event_type = ? ORDER BY event_seq DESC LIMIT 1
@@ -140,13 +159,29 @@ export class Store {
       SELECT * FROM runtime_events WHERE event_seq > ? ORDER BY event_seq ASC
     `);
 
-    this._deleteOldEvents = this.db.prepare(`
+    const deleteOldEvents = this.db.prepare(`
       DELETE FROM runtime_events WHERE rowid IN (
         SELECT rowid FROM runtime_events
         WHERE timestamp < strftime('%Y-%m-%dT%H:%M:%fZ', @anchor, '-' || @days || ' days')
         LIMIT @limit
       )
+      RETURNING ${SUMMARY_HOUR} AS hour, ${SUMMARY_GROUP} AS session_group,
+        event_type, ${SUMMARY_TOOL} AS tool_name
     `);
+    const bucketKey = 'hour = @hour AND session_group = @session_group AND event_type = @event_type AND tool_name = @tool_name';
+    const removeEmptyHour = this.db.prepare(`DELETE FROM runtime_event_hourly WHERE ${bucketKey} AND count = 1`);
+    const decrementHour = this.db.prepare(`UPDATE runtime_event_hourly SET count = count - 1 WHERE ${bucketKey}`);
+    const invalidateUsageSeries = this.db.prepare(INVALIDATE_USAGE_SERIES);
+    this._deleteOldEvents = { run: this.db.transaction(params => {
+      const rows = deleteOldEvents.all(params);
+      for (const row of rows) {
+        if (row.event_type === 'post_tool_use' || row.event_type === 'rotate_done') {
+          if (!removeEmptyHour.run(row).changes) decrementHour.run(row);
+        }
+      }
+      if (rows.length) invalidateUsageSeries.run();
+      return { changes: rows.length };
+    }) };
 
     this._insertMetric = this.db.prepare(`
       INSERT INTO metric_points (timestamp, runtime, session_id, session_group, metric_name, metric_value, dimensions, source, confidence)
@@ -224,6 +259,15 @@ export class Store {
         LIMIT @limit
       )
     `);
+
+    for (const key of ['_deleteOldMetrics', '_deleteMetricsByExactName', '_deleteMetricsByName', '_deleteMetricsExcludingPatterns']) {
+      const statement = this[key];
+      this[key] = { run: this.db.transaction(params => {
+        const result = statement.run(params);
+        if (result.changes) invalidateUsageSeries.run();
+        return result;
+      }) };
+    }
 
     this._upsertPm2State = this.db.prepare(`
       INSERT INTO pm2_latest_state
@@ -498,11 +542,9 @@ export class Store {
   }
 
   insertEvent(event) {
-    const seq = this._nextSeq.get().seq;
-    const info = this._insertEvent.run({
+    const result = this._insertWithSummary.immediate({
       id: event.id,
       ingest_id: event.ingest_id,
-      event_seq: seq,
       timestamp: event.timestamp,
       runtime: event.runtime || DEFAULT_RUNTIME,
       session_id: event.session_id || null,
@@ -516,7 +558,7 @@ export class Store {
       source: event.source || 'hook',
       confidence: event.confidence || 'actual'
     });
-    if (info.changes && event.session_id && SUPPORTED_RUNTIMES.includes(event.runtime || DEFAULT_RUNTIME)) {
+    if (result.inserted && event.session_id && SUPPORTED_RUNTIMES.includes(event.runtime || DEFAULT_RUNTIME)) {
       const row = { session_id: event.session_id, runtime: event.runtime || DEFAULT_RUNTIME, session_group: event.session_group ?? null };
       const key = JSON.stringify([row.session_id, row.runtime, row.session_group]);
       if (!this._historyAttribution?.has(key)) this.historyRevision++;
@@ -524,10 +566,10 @@ export class Store {
         const previous = this._historyAttribution.get(key);
         this._historyAttribution.set(key, { ...row,
           latest_timestamp: previous?.latest_timestamp > event.timestamp ? previous.latest_timestamp : event.timestamp,
-          latest_seq: seq });
+          latest_seq: result.event_seq });
       }
     }
-    return { inserted: info.changes > 0, event_seq: seq };
+    return result;
   }
 
   queryEvents({ since, until, types, sessionId, sessionGroup, runId, runtime, afterSeq,

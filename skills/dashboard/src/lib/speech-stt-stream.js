@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import { acceptObserverWebSocket, rejectObserverUpgrade, connectObserverWebSocket } from './observer-websocket.js';
 import { loadCoreModule } from './core-modules.js';
-import { ERRORS, SpeechError, providerInfo, pcmToWav, callProvider, validateOptions, selectedOptions, sttStreamInfo, warnings } from './speech-routes.js';
+import {
+  ERRORS, SpeechError, providerInfo, pcmToWav, callProvider, validateOptions,
+  selectedOptions, sttStreamInfo, warnings, validateProvider, selectProvider,
+} from './speech-routes.js';
 
 const FRAME_LIMIT = 64 * 1024;
 const SESSION_MS = 600_000;
@@ -110,9 +113,9 @@ function session(client, auth, context, root) {
   }
 
   async function begin(event) {
+    validateProvider(event.provider);
     const { providerEntries } = await loadCoreModule('provider-info.js');
-    entry = providerEntries(root).stt[0];
-    if (!entry) throw new SpeechError('provider_not_configured');
+    entry = selectProvider(providerEntries(root).stt, event.provider);
     start = startOptions(event, entry);
     info = (await providerInfo(entry)).stt;
     if (abort.signal.aborted) return;
