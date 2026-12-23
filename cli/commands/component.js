@@ -1,3 +1,4 @@
+import { assertComponentCoreVersion } from '../lib/component-core-version.js';
 import { registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
@@ -646,6 +647,20 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
       }
       if (dlResult.success) {
         tempDir = dlResult.tempDir;
+        try {
+          assertComponentCoreVersion(tempDir);
+        } catch (error) {
+          cleanupTemp(tempDir);
+          const compatibility = { status: 'incompatible', code: error.code, ...error.details };
+          if (jsonOutput) {
+            console.log(JSON.stringify({
+              action: 'check', component, ...result, success: true, compatibility, reply: error.message,
+            }, null, 2));
+          } else {
+            console.log(error.message);
+          }
+          return;
+        }
 
         // When using --branch, read version from the downloaded package.json
         if (branch && result.source?.type === 'git') {
@@ -870,6 +885,13 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       return reportComponentFailure('upgrade', component, diagnostic, jsonOutput);
     }
     tempDir = dlResult.tempDir;
+    try {
+      assertComponentCoreVersion(tempDir);
+    } catch (error) {
+      return reportComponentFailure('upgrade', component, {
+        error: error.code, message: error.message, ...error.details,
+      }, jsonOutput);
+    }
 
     let permissions;
     if (automaticHost || approval || declines.length || !skipConfirm) {
@@ -1162,7 +1184,7 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
       result = { success: false, error: 'remote_version_failed', message: err.message };
     }
     const status = result.skipped ? 'skipped' : !result.success ? 'failed' : result.hasUpdate ? 'available' : 'current';
-    results.push({ component, ...result, status });
+    results.push({ component, ...result, status, ...(checkOnly && { compatibility: { status: 'not_checked' } }) });
 
     if (!jsonOutput && status === 'available') console.log(`  ${dim(result.current)} → ${bold(result.latest)}`);
     if (!jsonOutput && status === 'skipped') console.log(`  ${dim(`Skipped: ${result.message}`)}`);

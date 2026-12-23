@@ -42,6 +42,7 @@ import { isGitSourceSpecifier } from '../lib/git-source.js';
 import { shellQuote } from '../lib/runtime/session-command.js';
 import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
+import { assertComponentCoreVersion } from '../lib/component-core-version.js';
 import { parseSkillMd, detectComponentType } from '../lib/skill.js';
 import { linkBins } from '../lib/bin.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
@@ -482,13 +483,14 @@ async function installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOut
   if (!jsonOutput) console.log(`  ${success('Download complete.')}`);
 
   try {
+    if (!options.stagedHost) assertComponentCoreVersion(skillDir);
     const declaration = readProvides(skillDir);
     if (declaration && componentSandboxSelected(ZYLOS_DIR, resolved.name)) {
       assertHostProvider({ provides: declaration });
     }
   } catch (err) {
     cleanup(skillDir);
-    options.fileFlagError(err.code || 'INVALID_PROVIDES', err.message);
+    options.fileFlagError(err.code || 'INVALID_PROVIDES', err.message, err.details);
     return;
   }
 
@@ -544,6 +546,7 @@ async function addStagedComponent(resolved, {
     if (resolved.deliveredVia?.verified && resolved.deliveredVia.sha256 !== staged.artifactSha256) {
       throw new Error('The staged archive does not match the verified checksum');
     }
+    assertComponentCoreVersion(staged.directory);
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
     let install = sandboxInstallEligibility(preview.manifest);
     let providerError;

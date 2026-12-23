@@ -1,5 +1,7 @@
 # Upgrade Workflow
 
+Component upgrades check the new release’s [minimum Core version](install.md#minimum-core-version). If a single-component upgrade preview reports incompatible Core metadata, resolve the reported reason before requesting installation approval. Batch previews report update availability without checking the downloaded manifests.
+
 ## Smart Merge
 
 Upgrades use **smart merge**, a three-way merge strategy. Every file gets a definitive outcome:

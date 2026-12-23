@@ -743,3 +743,21 @@ test('sandbox upgrade rejects a new provider declaration before installation or 
   assert.equal(fs.readFileSync(profile, 'utf8'), before);
   assert.equal(fs.existsSync(registry), false);
 });
+
+test('a Sandbox upgrade refuses incompatible Core before npm and cleans staging', async t => {
+  const incompatible = fixture(t, { after: 'engines: { zylos: ">=999.0.0" }\n' });
+  incompatible.jobs.request(name);
+  const status = await incompatible.status('failed');
+  assert.equal(status.failure, 'CORE_VERSION_TOO_OLD');
+  assert.equal(status.required, '999.0.0');
+  assert.match(status.current, /^\d+\.\d+\.\d+/);
+  assert.deepEqual(incompatible.effects, { installs: 0, commits: 0 });
+  assert.deepEqual(fs.readdirSync(path.join(incompatible.root, '.zylos/staging')), []);
+  assert.match(fs.readFileSync(path.join(incompatible.live, 'SKILL.md'), 'utf8'), /version: 1\.0\.0/);
+
+  const compatible = fixture(t, { after: 'engines: { zylos: ">=0.0.1" }\n' });
+  compatible.jobs.request(name);
+  await compatible.status('upgraded');
+  assert.equal(compatible.effects.installs, 1);
+  assert.equal(compatible.effects.commits, 1);
+});
