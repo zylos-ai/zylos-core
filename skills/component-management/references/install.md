@@ -5,7 +5,7 @@
 An installed Core release that supports the `engines.zylos` field checks the candidate component before installing dependencies or running lifecycle scripts. A declaration such as `engines: { zylos: ">=1.3.0" }` sets an inclusive SemVer lower bound.
 
 - `CORE_VERSION_TOO_OLD` includes the required and installed versions. Run `zylos upgrade --self` before retrying.
-- `INVALID_ENGINES_ZYLOS` means the manifest is unreadable or its engine declaration is invalid. Correct the component's `SKILL.md` or use a corrected release.
+- `INVALID_ENGINES_ZYLOS` means the engine declaration is invalid. Correct the component's `SKILL.md` or use a corrected release.
 - `CORE_VERSION_UNREADABLE` means Core could not determine its installed version. Check that the Core installation is intact before retrying.
 
 ## Session Mode

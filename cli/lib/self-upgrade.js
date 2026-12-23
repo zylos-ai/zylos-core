@@ -41,6 +41,9 @@ import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from './upgrade-runt
 import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
 import { installationModes } from './installation-modes.js';
+import { getCurrentVersion } from './core-version.js';
+
+export { getCurrentVersion } from './core-version.js';
 
 const REPO = 'zylos-ai/zylos-core';
 const SANDBOX_GATEWAY = 'sandbox-gateway';
@@ -48,19 +51,6 @@ const SANDBOX_GATEWAY = 'sandbox-gateway';
 // ---------------------------------------------------------------------------
 // Version helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Get current installed zylos-core version from package.json.
- */
-export function getCurrentVersion() {
-  const pkgPath = path.join(import.meta.dirname, '..', '..', 'package.json');
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return { success: true, version: pkg.version };
-  } catch (err) {
-    return { success: false, error: `Cannot read package.json: ${err.message}` };
-  }
-}
 
 /** Local explicit-target guard; safe to call before recovery or remote access. */
 export function checkCoreTargetVersion(version) {

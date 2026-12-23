@@ -654,11 +654,12 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
           const compatibility = { status: 'incompatible', code: error.code, ...error.details };
           if (jsonOutput) {
             console.log(JSON.stringify({
-              action: 'check', component, ...result, success: true, compatibility, reply: error.message,
+              action: 'check', component, ...result, success: false, error: error.code, compatibility, reply: error.message,
             }, null, 2));
           } else {
             console.log(error.message);
           }
+          process.exitCode = 1;
           return;
         }
 
@@ -1184,7 +1185,7 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
       result = { success: false, error: 'remote_version_failed', message: err.message };
     }
     const status = result.skipped ? 'skipped' : !result.success ? 'failed' : result.hasUpdate ? 'available' : 'current';
-    results.push({ component, ...result, status, ...(checkOnly && { compatibility: { status: 'not_checked' } }) });
+    results.push({ component, ...result, status });
 
     if (!jsonOutput && status === 'available') console.log(`  ${dim(result.current)} → ${bold(result.latest)}`);
     if (!jsonOutput && status === 'skipped') console.log(`  ${dim(`Skipped: ${result.message}`)}`);

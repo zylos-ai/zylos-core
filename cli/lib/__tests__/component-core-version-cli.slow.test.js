@@ -91,7 +91,9 @@ test('Host upgrade rechecks fresh code after the preview and rejects before hook
   assert.ok(preview.body.approvalDigest);
   f.write('demo', '2.0.0', '999.0.0', { hooks: true });
   const blocked = f.run('upgrade', 'demo', '--check');
-  assert.equal(blocked.status, 0);
+  assert.equal(blocked.status, 1);
+  assert.equal(blocked.body.success, false);
+  assert.equal(blocked.body.error, 'CORE_VERSION_TOO_OLD');
   assert.equal(blocked.body.compatibility?.code, 'CORE_VERSION_TOO_OLD');
   assert.equal(blocked.body.approvalDigest, undefined);
   const denied = f.run('upgrade', 'demo', '--yes', '--approve', preview.body.approvalDigest);

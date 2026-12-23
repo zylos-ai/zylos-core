@@ -36,9 +36,9 @@ test('Core engine versions are inclusive SemVer lower bounds', t => {
   });
 });
 
-test('invalid YAML, engine mappings and unsupported ranges are refused', t => {
+test('invalid engine mappings and unsupported ranges are refused', t => {
   const run = check(t);
-  for (const invalid of ['engines: null', 'engines: []', 'engines: value', 'engines: {']) {
+  for (const invalid of ['engines: null', 'engines: []', 'engines: value']) {
     assert.throws(() => run(invalid), { code: 'INVALID_ENGINES_ZYLOS' });
   }
   for (const value of ['"^1.3.0"', '"~1.3.0"', '">1.3.0"', '"1.3.0"', '">=1.3"', 'latest', '1.3', 'null', '""', '[]', '{}']) {

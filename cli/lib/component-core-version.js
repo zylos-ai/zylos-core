@@ -1,5 +1,5 @@
 import { parseSemver, compareSemver } from './semver.js';
-import { getCurrentVersion } from './self-upgrade.js';
+import { getCurrentVersion } from './core-version.js';
 import { parseSkillMd } from './skill.js';
 
 function compatibilityError(code, message, details) {
@@ -11,7 +11,8 @@ export function assertComponentCoreVersion(directory, { readVersion = getCurrent
   try {
     metadata = parseSkillMd(directory, { strict: true })?.frontmatter;
   } catch {
-    throw compatibilityError('INVALID_ENGINES_ZYLOS', 'Cannot read the component SKILL.md frontmatter.');
+    // Manifest validation belongs to the calling install or upgrade flow.
+    return;
   }
   if (!metadata || !Object.hasOwn(metadata, 'engines')) return;
 
