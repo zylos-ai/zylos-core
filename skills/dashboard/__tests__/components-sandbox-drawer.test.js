@@ -245,11 +245,13 @@ test('switching machines clears network rows and ignores a late page or cursor r
   }
 });
 
-test('both locales explain every grant and every all-channel scope', () => {
+test('both locales name and explain every grant and every all-channel scope', () => {
   const missing = [];
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     for (const { action, scoped } of Object.values(DASHBOARD_API_TIERS).flat()) {
+      const title = `wb.cs.sbx.api.${action}`;
+      if (!messages[title]?.trim()) missing.push(`${lang}: ${title}`);
       for (const suffix of scoped ? ['', '.all'] : ['']) {
         for (const kind of ['allow', 'deny']) {
           const key = `wb.cs.sbx.apiNote.${action}${suffix}.${kind}`;
