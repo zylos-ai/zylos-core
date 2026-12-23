@@ -1223,6 +1223,7 @@
   "wb.settings.longContextHint": "单次输入超过长上下文门槛时，整次按长上下文价计",
   "wb.settings.restartListIncomplete": "部分会话无法检查是否可以立即重启。",
   "wb.settings.nextStartNote": "修改默认模型会重启使用它的运行中会话。思考强度在下次启动生效，阈值修改对使用该模型的会话生效。",
+  "wb.settings.defaultNotOffered": "当前模型目录不提供已保存的默认配置 {config}，运行时可能改用其他模型，请重新选择",
   "wb.settings.noFollowers": "暂时没有正在运行的组在用",
   "wb.settings.pref.detail": "技术细节",
   "wb.settings.pref.detailNote": "显示组键、错误码、队列、上下文、token 统计和终端观察；给排查问题的人用。页头右上也能切换。",

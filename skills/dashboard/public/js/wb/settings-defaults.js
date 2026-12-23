@@ -1,7 +1,7 @@
 import { SUPPORTED_RUNTIMES, runtimeInstallPolicy, runtimesWith } from '../../runtime-descriptors.js';
 import { createActionFeedback } from '../action-result.js';
 import { countLabel } from '../count-label.js';
-import { catalogMessage, effortAfterModelChange, effortOptionState, modelEfforts, modelOptionState } from '../runtime-ui.js';
+import { catalogMessage, effortAfterModelChange, effortOptionState, modelEfforts, modelOptionState, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
 import { element, fallbackName, icon, runtimeName } from './plain-text.js';
 import { annotateStatus } from './board.js';
 import { knownGroupTotal, modelFollowerFilter, readSettingsGroups, runtimeFollowerFilter, runtimeOverrideFilter, settingsCard } from './settings.js';
@@ -604,10 +604,57 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       catalogStatus.textContent = loadingCatalog ? t('wb.catalog.loading') : catalogMessage(meta.catalog_error, t);
       retryCatalog.hidden = loadingCatalog;
     };
+    const modelWarning = element(document, 'p', '', 'wb-note wb-txt-warn');
+    modelWarning.setAttribute('role', 'status');
+    const checkError = element(document, 'span', '', 'wb-note');
+    checkError.setAttribute('role', 'status');
+    const retryCheck = element(document, 'button', t('wb.catalog.retry'), 'wb-btn wb-btn-sm');
+    retryCheck.type = 'button';
+    const checkErrorRow = element(document, 'div', undefined, 'wb-action-row');
+    checkErrorRow.append(checkError, retryCheck);
+    let modelCheck;
+    const savedCheckKey = () => JSON.stringify([meta.current_model, meta.current_effort ?? NO_MODEL_EFFORT]);
+    const renderModelCheck = () => {
+      const check = modelCheck?.key === savedCheckKey() ? modelCheck : null;
+      modelWarning.hidden = check?.available !== false;
+      checkErrorRow.hidden = !check?.catalog_error || loadingCatalog || Boolean(meta.catalog_error);
+      checkError.textContent = checkErrorRow.hidden ? '' : catalogMessage(check.catalog_error, t);
+      const listed = meta.models?.find(item => item.id === meta.current_model);
+      const editor = meta.session_model;
+      const config = editor?.current ? t(editor.label)
+        : [listed?.display_name ?? meta.current_model, visibleEffort(meta.current_effort)].filter(Boolean).join(' · ');
+      modelWarning.textContent = modelWarning.hidden ? '' : t('wb.settings.defaultNotOffered', { config });
+    };
+    async function checkSavedModel({ retry = false } = {}) {
+      if (destroyed) return;
+      if (!read || !meta.current_model) {
+        modelCheck = null;
+        renderModelCheck();
+        return;
+      }
+      const key = savedCheckKey();
+      if (!retry && modelCheck?.key === key) {
+        renderModelCheck();
+        return;
+      }
+      const pending = { key };
+      modelCheck = pending;
+      renderModelCheck();
+      let check;
+      try {
+        const params = new URLSearchParams({ runtime, check_model: meta.current_model,
+          check_effort: meta.current_effort ?? NO_MODEL_EFFORT });
+        check = (await read('/api/instance/runtime-options?' + params))?.model_check;
+      } catch { check = null; }
+      if (destroyed || modelCheck !== pending || key !== savedCheckKey()) return;
+      modelCheck = { key, ...(check ?? { available: null, catalog_error: { code: 'command_failed' } }) };
+      renderModelCheck();
+    }
+    retryCheck.addEventListener('click', () => { void checkSavedModel({ retry: true }); });
     const loadCatalog = async () => {
       if (!read || loadingCatalog) return;
       loadingCatalog = true;
-      renderCatalogStatus(); refreshLocks();
+      renderCatalogStatus(); renderModelCheck(); refreshLocks();
       try {
         const next = await read('/api/instance/runtime-options?' + new URLSearchParams({ runtime }));
         if (destroyed) return;
@@ -622,10 +669,16 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       renderModel(); renderEffort(); drafts[runtime].effort = meta.current_effort ?? '';
       renderThreshold(); renderCatalogStatus(); showCustom(); redrawModels();
       dream?.refreshModels(runtime);
+      void checkSavedModel();
     };
-    retryCatalog.addEventListener('click', loadCatalog);
+    retryCatalog.addEventListener('click', () => {
+      void loadCatalog();
+      void checkSavedModel({ retry: true });
+    });
     renderCatalogStatus();
     if (meta.combined_model_effort) box.append(catalogRow);
+    box.append(modelWarning, checkErrorRow);
+    renderModelCheck();
     function resetDraft() {
       drafts[runtime] = savedModelDraft(meta);
       renderModel(); renderEffort();
@@ -633,7 +686,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
       effort.value = drafts[runtime].effort;
       thresholdEdits.clear(); renderThreshold(); showCustom();
     }
-    rows[runtime] = { dirty, meta, resetDraft, renderThreshold, loadCatalog, showCustom,
+    rows[runtime] = { dirty, meta, resetDraft, renderThreshold, loadCatalog, checkSavedModel, showCustom,
       pairInvalid: () => customSelected()
         ? !Array.isArray(choices?.roles) || choices.roles.some(({ models }, index) => {
           const id = drafts[runtime].selections?.[index];
@@ -763,6 +816,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         metadata = Object.fromEntries(Object.entries(rows).map(([runtime, row]) => [runtime, row.meta]));
         // A saved model becomes the threshold's baseline even if another setting failed.
         rows[pending[0].runtime]?.renderThreshold();
+        for (const runtime of new Set(applied.map(change => change.runtime))) void rows[runtime]?.checkSavedModel();
       }
       savingModels = false;
       redrawModels();
@@ -792,6 +846,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     loadCatalog: runtime => rows[runtime]?.loadCatalog(),
     writable: () => !destroyed && writable() });
   redrawEngine(); rows[view]?.showCustom(); redrawModels();
+  for (const row of Object.values(rows)) void row.checkSavedModel();
   return {
     destroy() { destroyed = true; engineFeedback.reset(); modelFeedback.reset(); },
     refreshLocks, selectedRuntime, refreshVersion: drawVersion, applyInstance,
