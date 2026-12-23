@@ -1,4 +1,4 @@
-import { effortOptionState, modelOptionState } from '../runtime-ui.js';
+import { catalogMessage, effortAfterModelChange, effortOptionState, modelEfforts, modelOptionState } from '../runtime-ui.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { settingsCard } from './settings.js';
 
@@ -8,10 +8,12 @@ const KINDS = ['model', 'effort'];
 /**
  * The nightly dreaming model and effort of the instance's current runtime. `instance.defaults[runtime].dream`
  * carries what is saved (`model`/`effort`, null meaning the runtime default), the defaults and the efforts the
- * runtime accepts; the model list comes from that runtime's options when it has one.
+ * runtime accepts for the effective model; the model list and the efforts of other models come from that runtime's
+ * current options (`runtimeOptions(runtime)`), whose catalog may arrive after the card is drawn: `loadCatalog(runtime)`
+ * asks for it and `refreshModels()` shows it.
  */
-export function renderDream(root, { instance, metadata = {}, document = root.ownerDocument, t = key => key, execute,
-  confirm = async () => false, writable = () => true, technical = () => false } = {}) {
+export function renderDream(root, { instance, runtimeOptions = () => null, loadCatalog = () => {}, document = root.ownerDocument,
+  t = key => key, execute, confirm = async () => false, writable = () => true, technical = () => false } = {}) {
   const { card } = settingsCard(document, { icon: 'moon', title: t('wb.settings.dream.title'),
     sub: technical() ? 'zylos config memory_dream_model / memory_dream_effort' : '' });
   card.id = 'settings-dream';
@@ -36,34 +38,48 @@ export function renderDream(root, { instance, metadata = {}, document = root.own
     const model = element(document, 'select', undefined, 'wb-input wb-select'); model.id = 'settings-dream-model';
     model.setAttribute('aria-label', t('wb.settings.dream.model'));
     option(model, '', defaultText('model'));
-    const models = modelOptionState({ ...(metadata[runtime] ?? { runtime, models: [] }), current_model: saved.model });
+    const meta = runtimeOptions(runtime) ?? { runtime, models: [] };
+    const models = modelOptionState({ ...meta, current_model: saved.model });
     for (const item of models.options) if (item.value !== '') option(model, item.value, item.labelKey ? t(item.labelKey) : item.label);
+    const catalog = element(document, 'span', meta.catalogPending ? t('wb.catalog.loading')
+      : meta.catalog_error ? catalogMessage(meta.catalog_error, t) : '', 'wb-note');
+    catalog.hidden = !catalog.textContent;
     const custom = element(document, 'input', undefined, 'wb-input'); custom.id = 'settings-dream-model-custom';
     custom.placeholder = t('actions.model_placeholder'); custom.setAttribute('aria-label', t('actions.custom'));
     model.value = saved.model == null ? '' : models.custom ? '__custom__' : saved.model;
     custom.value = saved.model != null && models.custom ? models.customValue : '';
     custom.hidden = model.value !== '__custom__';
-    // Effort: the efforts this runtime accepts, with an unavailable saved value shown as such.
+    // Effort: the efforts the selected model accepts. The saved (or default) model's list and default come from Core,
+    // with an unavailable saved value shown as such; another model's list comes from the runtime's options.
     const effort = element(document, 'select', undefined, 'wb-input wb-select'); effort.id = 'settings-dream-effort';
     effort.setAttribute('aria-label', t('wb.settings.dream.effort'));
-    option(effort, '', defaultText('effort'));
-    const efforts = effortOptionState({ runtime, efforts_by_model: { '*': saved.efforts }, catalog_strict: true }, '*', saved.effort,
-      value => effortText(value, t));
-    for (const item of efforts.options) {
-      if (item.value === '' && saved.effort == null) continue;
-      option(effort, item.value, item.labelKey ? t(item.labelKey, item.labelParams) : effortText(item.value, t), item.disabled);
-    }
-    effort.value = saved.effort == null || !saved.efforts.includes(saved.effort) ? '' : saved.effort;
-    if (saved.effort != null && !saved.efforts.includes(saved.effort)) effort.selectedIndex = 1;
     const field = (text, ...children) => {
       const box = element(document, 'label', undefined, 'wb-model-field');
       box.append(element(document, 'span', text, 'wb-fld-l'), ...children);
       return box;
     };
     const effortField = field(t('wb.settings.dream.effort'), wrap(effort));
-    effortField.hidden = !saved.efforts.length;
+    const effective = saved.model ?? saved.default_model;
+    const selectedModel = () => model.value === '__custom__' ? custom.value.trim() : model.value || saved.default_model;
+    const effortsOf = id => id === effective ? saved.efforts : modelEfforts(meta, id) ?? [];
+    function fillEffort(id, current) {
+      const own = id === effective, list = effortsOf(id);
+      effort.replaceChildren();
+      option(effort, '', own ? defaultText('effort') : t('wb.settings.dream.defaultPlain'));
+      const efforts = effortOptionState({ runtime, efforts_by_model: { '*': list }, catalog_strict: true }, '*', current,
+        value => effortText(value, t));
+      for (const item of efforts.options) {
+        if (item.value === '' && current == null) continue;
+        option(effort, item.value, item.labelKey ? t(item.labelKey, item.labelParams) : effortText(item.value, t), item.disabled);
+      }
+      effort.value = current == null || !list.includes(current) ? '' : current;
+      if (current != null && !list.includes(current)) effort.selectedIndex = 1;
+      effortField.hidden = !list.length;
+      return list;
+    }
+    fillEffort(effective, saved.effort);
     const fields = element(document, 'div', undefined, 'wb-model-fields');
-    fields.append(field(t('wb.settings.dream.model'), wrap(model), custom), effortField);
+    fields.append(field(t('wb.settings.dream.model'), wrap(model), custom, catalog), effortField);
     const save = element(document, 'button', t('btn.save'), 'wb-btn wb-btn-primary'); save.type = 'button'; save.id = 'settings-dream-save';
     const reset = element(document, 'button', t('wb.settings.dream.reset'), 'wb-btn'); reset.type = 'button'; reset.id = 'settings-dream-reset';
     const actions = element(document, 'div', undefined, 'wb-action-row'); actions.append(save, reset, result);
@@ -73,12 +89,33 @@ export function renderDream(root, { instance, metadata = {}, document = root.own
       effort: effort.options[effort.selectedIndex]?.disabled ? saved.effort : effort.value || null,
     });
     const changes = () => { const next = draft(); return KINDS.filter(kind => next[kind] !== saved[kind]).map(kind => ({ kind, value: next[kind] })); };
-    view = { model, custom, effort, save, reset, changes };
-    model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); refresh(); });
-    custom.addEventListener('input', refresh);
+    // A model change keeps the drafted effort only where the new model accepts it; otherwise its default applies.
+    const followModel = () => {
+      const id = selectedModel(), list = effortsOf(id), drafted = draft().effort;
+      fillEffort(id, id === effective && drafted === saved.effort ? saved.effort : effortAfterModelChange(list, drafted ?? '', saved.effort ?? '') || null);
+    };
+    view = { model, custom, effort, save, reset, changes, draft, followModel };
+    model.addEventListener('change', () => { custom.hidden = model.value !== '__custom__'; if (!custom.hidden) custom.focus(); followModel(); refresh(); });
+    custom.addEventListener('input', () => { followModel(); refresh(); });
     effort.addEventListener('change', refresh);
     save.addEventListener('click', () => submit(changes()));
     reset.addEventListener('click', () => submit(KINDS.filter(kind => saved[kind] != null).map(kind => ({ kind, value: null }))));
+    refresh();
+    if (meta.catalogPending) loadCatalog(runtime);
+  }
+
+  // Puts an edited value back after a redraw, as far as the new lists offer it.
+  function restore(next) {
+    const offered = (select, value) => Array.from(select.children).some(node => node.value === value && !node.disabled);
+    const { model, custom, effort } = view;
+    if (next.model !== saved.model) {
+      if (next.model == null) model.value = '';
+      else if (offered(model, next.model)) model.value = next.model;
+      else if (offered(model, '__custom__')) { model.value = '__custom__'; custom.value = next.model; }
+      custom.hidden = model.value !== '__custom__';
+      view.followModel();
+    }
+    if (next.effort !== saved.effort && (next.effort == null || offered(effort, next.effort))) effort.value = next.effort ?? '';
     refresh();
   }
 
@@ -122,6 +159,13 @@ export function renderDream(root, { instance, metadata = {}, document = root.own
   draw();
   return {
     refresh,
+    /** A runtime's options changed (its catalog arrived or failed): redraw this one's lists, keeping any edit. */
+    refreshModels(changed) {
+      if (!view || changed !== runtime) return;
+      const next = view.draft();
+      draw();
+      if (view) restore(next);
+    },
     /** Newer instance data, or the runtime that is now current: the card follows the instance's current runtime. */
     apply(next, current = next?.default_runtime) {
       if (next) instance = next;

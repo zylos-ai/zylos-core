@@ -1267,6 +1267,7 @@
   "wb.settings.dream.model": "Dream model",
   "wb.settings.dream.effort": "Dream effort",
   "wb.settings.dream.default": "Default ({value})",
+  "wb.settings.dream.defaultPlain": "Default",
   "wb.settings.dream.reset": "Restore defaults",
   "wb.settings.dream.confirm": "Change memory dreaming for {runtime}; applies at the next dream:",
   "wb.settings.dream.change.model": "Model: {value}",
