@@ -26,8 +26,8 @@ async function listProfiles(entries) {
   const profiles = lists.flatMap((result, index) => {
     if (result.status === 'rejected') return [];
     const entry = entries[index];
-    return result.value.map(({ name, vision, latency }) => {
-      const profile = { name, vision, latency, provider: entry.component };
+    return result.value.map(({ name, vision }) => {
+      const profile = { name, vision, provider: entry.component };
       if (seen.has(name)) {
         Object.assign(profile, { available: false, reason: 'name_conflict' });
       }

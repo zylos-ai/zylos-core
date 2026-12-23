@@ -22,8 +22,8 @@ import { handleSpeechRoutes } from '../skills/dashboard/src/lib/speech-routes.js
 const prefix = '/api/capabilities/v1';
 const images = [{ role: 'user', content: [{ type: 'image_base64', media_type: 'image/png', data: 'aW1hZ2U=' }] }];
 const profiles = [
-  { name: 'vision', vision: true, latency: 'fast' },
-  { name: 'text', vision: false, latency: 'standard' },
+  { name: 'vision', vision: true },
+  { name: 'text', vision: false },
 ];
 
 async function listen(t, handler) {
@@ -166,6 +166,7 @@ test('inference permission and request validation run before contacting provider
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
+// Run when capability discovery, profile validation, or conflict handling changes.
 test('discovery projects permissions and reports unconfigured and conflicting profiles', async t => {
   const f = await fixture(t);
   const infer = { available: false, reason: 'provider_not_configured' };
@@ -174,12 +175,13 @@ test('discovery projects permissions and reports unconfigured and conflicting pr
   assert.deepEqual(await (await f.discover('stt.use,tts.use,infer.use')).json(), { stt, tts, infer });
   assert.deepEqual(await (await f.discover('stt.use,tts.use')).json(), { stt, tts });
   await expectError(await f.infer({ profile: 'vision' }), 503, 'provider_not_configured');
-  await f.register('primary');
-  await f.register('secondary', undefined, [profiles[0]]);
+  await f.register('primary', undefined, [profiles[0], { ...profiles[1], latency: 'bogus' }]);
+  await f.register('secondary', undefined, [{ ...profiles[0], latency: 'fast' }]);
   const advertised = (await (await f.discover()).json()).infer;
   assert.deepEqual(advertised, { available: true, profiles: [
-    { ...profiles[0], provider: 'primary' }, { ...profiles[1], provider: 'primary' },
-    { ...profiles[0], provider: 'secondary', available: false, reason: 'name_conflict' },
+    { name: 'vision', vision: true, provider: 'primary' },
+    { name: 'text', vision: false, provider: 'primary' },
+    { name: 'vision', vision: true, provider: 'secondary', available: false, reason: 'name_conflict' },
   ] });
   await expectError(await f.infer({ profile: 'nope' }), 404, 'profile_not_found');
   await expectError(await f.infer({ profile: 'text', messages: images }), 400, 'invalid_request');

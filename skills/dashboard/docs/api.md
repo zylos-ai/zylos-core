@@ -1666,7 +1666,7 @@ POST requests require the same origin.
 `GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
 
 ```json
-{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"latency":"fast","provider":"local-models"}]}}
+{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"provider":"local-models"}]}}
 ```
 
 Profiles are ordered by provider registration. A repeated name is routed to
@@ -1735,8 +1735,8 @@ default or use `zylos component access <name> show` to see the effective and
 requested values.
 
 The provider protocol uses `GET /v1/info` with protocol 1 and
-`infer: {batch:true, profiles:[{name, vision, latency}]}`. Each profile
-uses a boolean `vision` and latency `"fast"`, `"standard"`, or `"slow"`.
+`infer: {batch:true, profiles:[{name, vision}]}`. Each profile
+uses a boolean `vision`. Other profile fields are ignored.
 Core sends the validated request and an absolute Unix millisecond
 `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
