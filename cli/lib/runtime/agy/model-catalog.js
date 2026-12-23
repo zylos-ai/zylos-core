@@ -1,4 +1,4 @@
-import { modelsFor } from '../../model-catalog.js';
+import { modelsFor, snapshot } from '../../model-catalog.js';
 
 // Keep the built-in variant order used in the Orchestrator selector.
 const variantOrder = {
@@ -64,6 +64,7 @@ const variantsFor = rows => Object.freeze(rows.map(row => {
 }));
 
 export const modelVariants = variantsFor(releaseRows);
+export const snapshotModelVariants = variantsFor(buildReleaseRows(modelsFor('agy', snapshot)));
 
 export function currentModelVariants() {
   return variantsFor(buildReleaseRows(modelsFor('agy')));

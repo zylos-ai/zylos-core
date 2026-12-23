@@ -182,7 +182,7 @@ function freezeCatalog(object) {
   return Object.freeze(object);
 }
 
-const snapshot = freezeCatalog(validateCatalog(JSON.parse(
+export const snapshot = freezeCatalog(validateCatalog(JSON.parse(
   readFileSync(new URL('./model-catalog/models.json', import.meta.url), 'utf8'),
 )));
 
