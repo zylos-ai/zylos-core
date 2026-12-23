@@ -447,6 +447,7 @@ if (input.includes('Wait for cancellation')) {
   assert.equal(advertised[1].reason, 'name_conflict');
   await f.register('other', undefined, [profiles[1]]);
   await expectError(await f.infer({ profile: 'text', model: selected.id }), 400, 'invalid_request');
+  await expectError(await f.infer({ profile: 'text', effort: selected.efforts[0] }), 400, 'invalid_request');
   const response = await f.infer({ ...request, response_format: 'json', max_tokens: 1 });
   assert.equal(response.status, 200);
   const body = await response.json();
