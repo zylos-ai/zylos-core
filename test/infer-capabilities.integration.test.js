@@ -131,9 +131,9 @@ test('inference permission and request validation run before contacting provider
 
 test('discovery projects permissions and reports unconfigured and conflicting profiles', async t => {
   const f = await fixture(t);
-  const stt = { available: false, reason: 'provider_not_configured' };
+  const infer = { available: false, reason: 'provider_not_configured' };
+  const stt = { ...infer, providers: [] };
   const tts = { ...stt };
-  const infer = { ...stt };
   assert.deepEqual(await (await f.discover('stt.use,tts.use,infer.use')).json(), { stt, tts, infer });
   assert.deepEqual(await (await f.discover('stt.use,tts.use')).json(), { stt, tts });
   await expectError(await f.infer({ profile: 'vision' }), 503, 'provider_not_configured');
