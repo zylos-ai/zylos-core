@@ -166,3 +166,10 @@ publish also carries a per-commit `dev-<commit>` tag; pin runners to the
 digest shown in the workflow run summary. The release gate looks at the whole
 `Dockerfile`, so a change to the `dev` stage alone also makes the next stable
 tag that passes the gate republish `latest`.
+
+`ghcr.io/zylos-ai/zylos-core:dev-llm` adds pinned versions of Claude Code and
+Codex for test jobs that exercise those CLIs. Use this image only for tests.
+Jobs supply any required gateway URL and credentials at runtime through the
+job environment and secrets. Docker Publish builds it after `dev` and records
+its digest in the run summary. Pin jobs to that digest because publishing the
+same commit again can overwrite the `dev-llm-<sha>` tag.
