@@ -140,25 +140,15 @@ export class AgyUsageCollector {
     const timestamp = Date.parse(step.created_at);
     if (!Number.isFinite(timestamp)) return 0;
 
-    // The native record reports uncached input and cache hits separately.
-    // Thinking is saved as text. The reported output is the only output count.
-    const input = tokenCount(step.input_tokens);
-    const cache_read = tokenCount(step.cache_read_tokens);
-    const output = tokenCount(step.output_tokens);
-    const total_input = input + cache_read;
-    if (!total_input && !output) return 0;
-    const dimensions = {
-      event_id: String(step.step_index), model: step.model, input, uncached_input: input,
-      total_input, cache_read, cache_creation: 0, output, run_id: row.run_id,
-      ...(childTranscript(row) ? { child: true } : {}),
-    };
-    if (total_input > 0) dimensions.cache_hit_rate = cache_read / total_input;
-    const cost = usageCost(this.config, step.model, dimensions);
-    if (cost !== null) dimensions.cost = cost;
+    const dimensions = usageDimensions(step, step.model, this.config);
+    if (!dimensions.total_input && !dimensions.output) return 0;
+    dimensions.event_id = String(step.step_index);
+    dimensions.run_id = row.run_id;
+    if (childTranscript(row)) dimensions.child = true;
     return this.store.insertMetricOnce({
       timestamp: new Date(timestamp).toISOString(), runtime,
       session_id: row.session_id, session_group: row.session_group,
-      metric_name: 'usage_event', metric_value: total_input, dimensions, source, confidence: 'actual',
+      metric_name: 'usage_event', metric_value: dimensions.total_input, dimensions, source, confidence: 'actual',
     }).changes;
   }
 
@@ -186,7 +176,26 @@ function ownedFiles(row, { homeDir, ownedPath, sharedSession, fail }) {
   return files;
 }
 
+function usageDimensions(usage, model, config) {
+  // The native record reports uncached input and cache hits separately.
+  // Thinking is saved as text. The reported output is the only output count.
+  const input = tokenCount(usage.input_tokens);
+  const cache_read = tokenCount(usage.cache_read_tokens);
+  const output = tokenCount(usage.output_tokens);
+  const total_input = input + cache_read;
+  const dimensions = { model, input, uncached_input: input, total_input, cache_read, cache_creation: 0, output };
+  if (total_input > 0) dimensions.cache_hit_rate = cache_read / total_input;
+  const cost = usageCost(config, model, dimensions);
+  if (cost !== null) dimensions.cost = cost;
+  return dimensions;
+}
+
 const collector = Object.freeze({
+  callUsageDims({ model, usage }, config) {
+    const dims = usageDimensions(usage, model, config);
+    if (dims.cost != null) dims.cost_confidence = 'estimated';
+    return dims;
+  },
   create: (store, config, options) => new AgyUsageCollector(store, config, options),
   taskName: 'agyUsage',
   logName: 'Antigravity usage collector',

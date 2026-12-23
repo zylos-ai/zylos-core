@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { loadCoreModule } from './core-modules.js';
 import { Sanitizer } from './sanitizer.js';
+import { getDashboardRuntime } from './runtime/index.js';
 import { createRedactor, UNAVAILABLE } from './redaction/engine.js';
 
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
@@ -56,12 +57,13 @@ export function childTranscriptMapping(row) {
 }
 
 export class CoreLogImporter {
-  constructor({ store, zylosDir, sanitizer = new Sanitizer(zylosDir), redactor,
+  constructor({ store, zylosDir, config = {}, sanitizer = new Sanitizer(zylosDir), redactor,
     batchLines = 200, batchBytes = 256 * 1024, intervalMs = 1000,
     onImport = () => {}, statFile = handle => handle.stat(), transactionObserver,
     readDirectory = dir => fs.readdir(dir), watchDirectory = watch, now = Date.now } = {}) {
     this.store = store;
     this.zylosDir = zylosDir;
+    this.config = config;
     this.sanitizer = sanitizer;
     this.redactor = redactor || createRedactor({ zylosDir });
     this.ownsRedactor = !redactor;
@@ -149,6 +151,7 @@ export class CoreLogImporter {
       ['pool', p.poolMetricsPath(env)], ['receive', p.receiveDiagnosticPath(env)],
     ].map(([stream, file]) => ({ stream, file }));
     // Cost records of child runtimes refused by the hook entry; run-less children land in the legacy directory.
+    sources.push({ stream: 'model-calls', file: path.join(p.legacyRunDir(env), p.RUN_FILES.MODEL_CALLS) });
     sources.push({ stream: 'children', file: path.join(p.legacyRunDir(env), p.RUN_FILES.CHILD_SESSIONS) });
     const at = this.now();
     const rescan = this.groupRescanAt === null || at < this.groupRescanAt || at - this.groupRescanAt >= GROUP_RESCAN_MS;
@@ -427,6 +430,7 @@ export class CoreLogImporter {
       !Number.isSafeInteger(row.ts) || row.ts < 0 || Number.isNaN(new Date(row.ts).valueOf())) return { warning: 'invalid_record' };
     if ((stream === 'router' && ROUTINE_ROUTER_EVENTS.has(row.event)) ||
       (stream === 'supervisor' && row.event === 'reclaim_cancelled')) return {};
+    if (stream === 'model-calls') return this.modelCallMetrics(row);
     if (stream === 'children' || stream.startsWith('children:')) return childTranscriptMapping(row);
     const healthEvent = stream.startsWith('events:') && row.type === 'runtime_health';
     const hook = stream.startsWith('events:') && !healthEvent ? HOOKS[row.event] : null;
@@ -457,6 +461,35 @@ export class CoreLogImporter {
       }
     }
     return { event, warning: row.v > 1 ? 'unknown_version' : null };
+  }
+
+  async modelCallMetrics(row) {
+    if (row.v !== 1 || !runtimesWith('usage').includes(row.runtime) ||
+        typeof row.id !== 'string' || !identifier(row.id) ||
+        typeof row.caller !== 'string' || !identifier(row.caller) ||
+        this.sanitizer.redactCredentials(row.caller) !== row.caller ||
+        !Array.isArray(row.entries) || !row.entries.length) return { warning: 'invalid_record' };
+    const { collector } = await getDashboardRuntime(row.runtime);
+    if (typeof collector?.callUsageDims !== 'function') return { warning: 'invalid_record' };
+    const metrics = [];
+    for (const [index, entry] of row.entries.entries()) {
+      if (!entry || typeof entry.model !== 'string' || !entry.model ||
+          this.sanitizer.redactCredentials(entry.model) !== entry.model ||
+          !entry.usage || typeof entry.usage !== 'object' || Array.isArray(entry.usage)) {
+        return { warning: 'invalid_record' };
+      }
+      const dims = collector.callUsageDims(entry, this.config);
+      if (!Number.isSafeInteger(dims.total_input) || dims.total_input < 0 ||
+          !Number.isSafeInteger(dims.output) || dims.output < 0) return { warning: 'invalid_record' };
+      metrics.push({
+        timestamp: new Date(row.ts).toISOString(), runtime: row.runtime,
+        session_id: null, session_group: null, metric_name: 'usage_event',
+        metric_value: dims.total_input,
+        dimensions: { ...dims, child: true, caller: row.caller, request_id: row.id + ':' + index },
+        source: 'model_call', confidence: 'actual',
+      });
+    }
+    return { metrics };
   }
 
   sanitizeValue(value) {
@@ -555,6 +588,7 @@ export class CoreLogImporter {
           for (const item of prepared) {
             if (item.event && this.store.insertEvent(item.event).inserted) { inserted++; types.add(item.event.event_type); }
             if (item.mapping) this.store.insertUsageTranscript(item.mapping, new Date().toISOString());
+            for (const metric of item.metrics || []) this.store.insertMetricOnce(metric);
             if (item.warning) this.diagnostic(stream, item.warning, { file_dev: stat.dev, file_ino: stat.ino,
               generation, byte_offset: item.offset }, `${stat.dev}:${stat.ino}:g${generation}:${item.warning}`);
           }
