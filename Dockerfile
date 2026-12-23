@@ -89,7 +89,7 @@ RUN export HOME=/tmp/llm-build npm_config_cache=/tmp/llm-build/npm-cache \
     && claude_version="$(/usr/local/bin/claude --version)" \
     && test "${claude_version%% *}" = "$CLAUDE_CODE_VERSION" \
     && test "$(/usr/local/bin/codex --version)" = "codex-cli $CODEX_VERSION" \
-    && rm -rf "$HOME"
+    && rm -rf /tmp/llm-build
 ENV DISABLE_AUTOUPDATER=1
 USER zylos
 
