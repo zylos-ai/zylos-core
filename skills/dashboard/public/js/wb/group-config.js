@@ -86,9 +86,11 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
   }
   // Separate from loadMeta: the live catalog can take seconds and must not lock the model field.
   // A reply for another runtime, model, effort or editor opening is dropped.
+  // No model means the target has nothing to check: forget any earlier check so its late reply is dropped too.
   async function checkModel(runtime, model, effort, { retry = false } = {}) {
+    if (!model) { state.modelCheck = null; return; }
     const id = JSON.stringify([runtime, model, effort]);
-    if (!model || (!retry && state.modelCheck?.id === id)) return;
+    if (!retry && state.modelCheck?.id === id) return;
     const pending = { id, pending: true };
     state.modelCheck = pending;
     if (retry) publish();
@@ -403,7 +405,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   setEffort(followGlobal ? defaultEffort : (draft.effort ?? baselineEffort));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
   const checkId = JSON.stringify([target, start?.stored, start?.effort]);
-  if (ready && supportsModelOverride && start?.stored) void controller.checkModel(target, start.stored, start.effort);
+  void controller.checkModel(target, ready && supportsModelOverride ? start?.stored : null, start?.effort);
   const check = state.modelCheck?.id === checkId ? state.modelCheck : null;
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
@@ -557,6 +559,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     retry.addEventListener('click', () => {
       retry.disabled = true;
       void controller.loadMeta(target, { retry: true });
+      // The saved-model check's own Retry is hidden behind this one.
+      if (check?.catalog_error) void controller.checkModel(target, start.stored, start.effort, { retry: true });
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
