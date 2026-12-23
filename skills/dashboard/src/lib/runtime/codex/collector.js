@@ -19,6 +19,57 @@ const { transcript } = (await getRuntime('codex')).usage;
 const PER_MTOK = 1_000_000;
 const ASSISTANT_MESSAGE_SUMMARY_LIMIT = 500;
 const DEFAULT_MAX_OVERSIZED_LINE_SKIP_BYTES = 8 * 1024 * 1024;
+function resolveModelPrice(config, model, serviceTier = 'standard') {
+  if (!model) return null;
+  const prices = modelPricesForRuntime(config, pricing, serviceTier);
+  // Built-in IDs stay exact/date even after Settings materializes their rows
+  // in config. Custom keys retain the legacy prefix contract in either tier.
+  const defaults = pricing.defaultModelPrices;
+  const priority = pricing.serviceTiers.priority ?? {};
+  const matches = Object.keys(prices).filter(prefix => model === prefix ||
+    (!Object.hasOwn(defaults, prefix) && !Object.hasOwn(priority, prefix) && model.startsWith(prefix)) ||
+    (model.startsWith(`${prefix}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(prefix.length + 1))));
+  matches.sort((a, b) => b.length - a.length);
+  return matches.length ? prices[matches[0]] : null;
+}
+
+function calculateCost(usage, price, hasRequestUsage = true) {
+  if (!price) return null;
+  if (hasRequestUsage && price.longContext && usage.input > price.longContext.inputTokenThreshold) {
+    price = price.longContext;
+  }
+  const uncachedInput = Math.max(usage.input - usage.cache_read - usage.cache_creation, 0);
+  const input = uncachedInput * price.input / PER_MTOK;
+  const output = usage.output * price.output / PER_MTOK;
+  const cacheRead = usage.cache_read * price.cacheRead / PER_MTOK;
+  const cacheCreation = usage.cache_creation * price.cacheCreation / PER_MTOK;
+  return input + output + cacheRead + cacheCreation;
+}
+
+function usageDimensions(usage, model, serviceTier, config, hasRequestUsage) {
+  const tokenDims = normalizeUsage(usage);
+  const totalInput = tokenDims.input;
+  tokenDims.total_input = totalInput;
+  tokenDims.uncached_input = Math.max(totalInput - tokenDims.cache_read - tokenDims.cache_creation, 0);
+  tokenDims.runtime_semantics = 'openai_input_includes_cached';
+  tokenDims.model = model;
+  tokenDims.service_tier = serviceTier;
+  if (totalInput > 0) {
+    tokenDims.cache_hit_rate = tokenDims.cache_read / totalInput;
+    const price = resolveModelPrice(config, model, serviceTier);
+    // Cumulative usage cannot establish an individual request's context tier.
+    const cost = calculateCost(tokenDims, price, hasRequestUsage);
+    if (price?.longContext && !hasRequestUsage) {
+      tokenDims.cost_estimation_note = 'cannot_determine_request_context';
+    }
+    if (cost != null) {
+      tokenDims.cost = cost;
+      tokenDims.cost_confidence = 'estimated';
+    }
+  }
+  return tokenDims;
+}
+
 export class CodexRolloutCollector {
   constructor(store, config, { transcripts, getSnapshot } = {}) {
     this.store = store;
@@ -358,13 +409,8 @@ export class CodexRolloutCollector {
 
     const contextInput = numberOrNull(lastUsage.input_tokens);
     const contextWindow = numberOrNull(info.model_context_window);
-    const tokenDims = normalizeUsage(usage);
-    const totalInput = tokenDims.input;
-    tokenDims.total_input = totalInput;
-    tokenDims.uncached_input = Math.max(totalInput - tokenDims.cache_read - tokenDims.cache_creation, 0);
-    tokenDims.runtime_semantics = 'openai_input_includes_cached';
-    tokenDims.model = model;
-    tokenDims.service_tier = serviceTier;
+    const tokenDims = usageDimensions(usage, model, serviceTier, this.config, Object.keys(lastUsage).length > 0);
+    const totalInput = tokenDims.total_input;
     tokenDims.event_id = eventId;
     tokenDims.run_id = mapping.run_id ?? null;
     // A child runtime's sample keeps that fact after its transcript registration is pruned.
@@ -380,25 +426,12 @@ export class CodexRolloutCollector {
 
     applyRateLimitDimensions(tokenDims, context.rateLimits);
 
-    if (totalInput > 0) {
-      tokenDims.cache_hit_rate = tokenDims.cache_read / totalInput;
-      const price = this._resolveModelPrice(model, serviceTier);
-      // Cumulative usage cannot establish an individual request's context tier.
-      const hasRequestUsage = Object.keys(lastUsage).length > 0;
-      const cost = this._calculateCost(tokenDims, price, hasRequestUsage);
-      if (price?.longContext && !hasRequestUsage) {
-        tokenDims.cost_estimation_note = 'cannot_determine_request_context';
-      }
-      if (cost != null) {
-        tokenDims.cost = cost;
-        tokenDims.cost_confidence = 'estimated';
-      } else {
-        this.store.upsertSourceHealth('codex_cost', 'collector_liveness', 'unavailable', {
-          reason: 'missing_model_price',
-          model,
-          last_checked: timestamp
-        });
-      }
+    if (totalInput > 0 && tokenDims.cost == null) {
+      this.store.upsertSourceHealth('codex_cost', 'collector_liveness', 'unavailable', {
+        reason: 'missing_model_price',
+        model,
+        last_checked: timestamp
+      });
     }
 
     const hasUsage = totalInput > 0 || tokenDims.output > 0 || tokenDims.reasoning > 0;
@@ -930,33 +963,6 @@ export class CodexRolloutCollector {
     return name.replace(/^functions\./, '');
   }
 
-  _resolveModelPrice(model, serviceTier = 'standard') {
-    if (!model) return null;
-    const prices = modelPricesForRuntime(this.config, pricing, serviceTier);
-    // Built-in IDs stay exact/date even after Settings materializes their rows
-    // in config. Custom keys retain the legacy prefix contract in either tier.
-    const defaults = pricing.defaultModelPrices;
-    const priority = pricing.serviceTiers.priority ?? {};
-    const matches = Object.keys(prices).filter(prefix => model === prefix ||
-      (!Object.hasOwn(defaults, prefix) && !Object.hasOwn(priority, prefix) && model.startsWith(prefix)) ||
-      (model.startsWith(`${prefix}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(prefix.length + 1))));
-    matches.sort((a, b) => b.length - a.length);
-    return matches.length ? prices[matches[0]] : null;
-  }
-
-  _calculateCost(usage, price, hasRequestUsage = true) {
-    if (!price) return null;
-    if (hasRequestUsage && price.longContext && usage.input > price.longContext.inputTokenThreshold) {
-      price = price.longContext;
-    }
-    const uncachedInput = Math.max(usage.input - usage.cache_read - usage.cache_creation, 0);
-    const input = uncachedInput * price.input / PER_MTOK;
-    const output = usage.output * price.output / PER_MTOK;
-    const cacheRead = usage.cache_read * price.cacheRead / PER_MTOK;
-    const cacheCreation = usage.cache_creation * price.cacheCreation / PER_MTOK;
-    return input + output + cacheRead + cacheCreation;
-  }
-
   _getTranscriptMetadata(transcriptPath, stat = fs.statSync(transcriptPath)) {
     const cached = this._metadataByPath.get(transcriptPath);
     if (cached?.size === stat.size && cached.mtimeMs === stat.mtimeMs &&
@@ -1472,6 +1478,9 @@ function flush(instance, row, file, identity, { store, withinBudget, fail }) {
 }
 
 const collector = Object.freeze({
+  callUsageDims({ model, usage }, config) {
+    return usageDimensions(usage, model, 'standard', config, false);
+  },
   create: (store, config, options) => new CodexRolloutCollector(store, config, options),
   taskName: 'codexRollout',
   logName: 'Codex rollout collector',

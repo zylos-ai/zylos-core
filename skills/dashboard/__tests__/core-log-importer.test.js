@@ -246,3 +246,53 @@ test('diagnostic free text and receive rejection details use Sanitizer before in
   assert.ok(!JSON.stringify(event).includes(secret));
   assert.ok(!JSON.stringify(await f.importer.sanitizeEvents([{ metadata: { error: secret, reason: secret } }])).includes(secret));
 });
+
+test('model call metrics preserve Other attribution and commit all entries with their cursor', async t => {
+  const { recordCallUsage } = await import('../../../cli/lib/model-call-usage.js');
+  const { getRuntime } = await import('../../../cli/lib/runtime/index.js');
+  const { legacyRunDir, RUN_FILES } = await import('../../../cli/lib/session-group-paths.js');
+  const { costRows, usageTokenRows } = await import('../src/lib/workbench/cost-query.js');
+  const runtime = await getRuntime('codex');
+  const config = { runtimeModelPrices: { codex: { fixture: { input: 2, output: 10, cacheRead: 1, cacheCreation: 3 } } } };
+  let fail = false;
+  const f = fixture(t, { config, transactionObserver: phase => {
+    if (fail && phase === 'afterInsert') throw new Error('fixture rollback');
+  } });
+  const env = { ZYLOS_DIR: f.root };
+  const file = path.join(legacyRunDir(env), RUN_FILES.MODEL_CALLS);
+  const source = { stream: 'model-calls', file };
+  const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 5 };
+  recordCallUsage({ runtime, stdout: JSON.stringify({ type: 'turn.completed', usage }), model: 'fixture', caller: 'naming', env });
+  const original = fs.readFileSync(file, 'utf8');
+  assert.deepEqual((await f.importer.discover()).find(s => s.stream === source.stream), source);
+  const points = () => f.store.db.prepare("SELECT * FROM metric_points WHERE source='model_call' ORDER BY id").all();
+  await f.importer.importStream(source);
+  assert.equal(points().length, 1);
+  const bounds = { since: '1970-01-01T00:00:00Z', until: '2099-01-01T00:00:00Z', bucket: 'total' };
+  const expectedCost = (80 * 2 + 20 * 1 + 5 * 10) / 1e6;
+  assert.equal(costRows(f.store, bounds)[0].value, expectedCost);
+  assert.equal(costRows(f.store, { ...bounds, other: true })[0].value, expectedCost);
+  assert.deepEqual(costRows(f.store, { ...bounds, group: 'origin' }), []);
+  assert.deepEqual(costRows(f.store, { ...bounds, group: 'another' }), []);
+  assert.equal(usageTokenRows(f.store, bounds)[0].inputTokens, 100);
+  assert.equal(usageTokenRows(f.store, bounds)[0].outputTokens, 5);
+  fs.renameSync(file, path.join(path.dirname(file), 'model-calls.100.jsonl'));
+  const next = { ...JSON.parse(original), id: 'new-call', entries: [{ model: 'fixture', usage }, { model: 'unknown', usage }] };
+  fs.writeFileSync(file, original + JSON.stringify(next) + '\n');
+  const restarted = new CoreLogImporter({ store: f.store, zylosDir: f.root, config, transactionObserver: phase => {
+    if (fail && phase === 'afterInsert') throw new Error('fixture rollback');
+  } });
+  t.after(() => restarted.stop());
+  // Read the new inode directly so the injected failure applies to the pending records.
+  fail = true;
+  const cursors = f.rows();
+  await assert.rejects(restarted.importFile(source.stream, file), /fixture rollback/);
+  assert.equal(points().length, 1);
+  assert.deepEqual(f.rows(), cursors);
+  fail = false;
+  await restarted.importStream(source);
+  assert.equal(points().length, 3);
+  assert.deepEqual(points().map(p => JSON.parse(p.dimensions).request_id), [JSON.parse(original).id + ':0', 'new-call:0', 'new-call:1']);
+  assert.equal(JSON.parse(points().at(-1).dimensions).cost, undefined);
+  assert.ok(f.rows().length > cursors.length);
+});

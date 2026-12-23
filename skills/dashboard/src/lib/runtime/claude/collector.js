@@ -29,6 +29,109 @@ const CACHE_WRITE_INPUT_MULTIPLIER = {
   ephemeral_1h_input_tokens: 2
 };
 
+function resolveModelPrice(config, model) {
+  if (!model) return null;
+  const prices = modelPricesForRuntime(config, pricing);
+  // A specific model (including a configured override) must win over its
+  // family prefix, regardless of the table's insertion order.
+  let matchedPrefix = null;
+  for (const prefix of Object.keys(prices)) {
+    if (model.startsWith(prefix) && (matchedPrefix === null || prefix.length > matchedPrefix.length)) {
+      matchedPrefix = prefix;
+    }
+  }
+  return matchedPrefix === null ? null : prices[matchedPrefix];
+}
+
+// Cache writes are billed by the TTL that was requested, so a single
+// cache_creation figure cannot be priced correctly. The transcript records
+// both a flat total and a nested per-TTL breakdown; prefer the breakdown.
+// Without one the TTL is not knowable from the line, so the write keeps the
+// pre-split 1-hour treatment rather than being guessed at.
+function cacheCreationTokensByTtl(usage) {
+  const flat = usage.cache_creation_input_tokens || 0;
+  const breakdown = usage.cache_creation;
+  if (!breakdown || typeof breakdown !== 'object') return { untyped: flat };
+
+  const byTtl = {};
+  let typed = 0;
+  for (const key of Object.keys(CACHE_WRITE_INPUT_MULTIPLIER)) {
+    const tokens = breakdown[key] || 0;
+    if (tokens > 0) byTtl[key] = tokens;
+    typed += tokens;
+  }
+  // A TTL class this build does not know about must not silently drop off the
+  // bill. Charge the remainder at the 1-hour rate — the most expensive of the
+  // known writes — so an unrecognised TTL over-reports rather than under.
+  const untyped = flat - typed;
+  if (untyped > 0) byTtl.untyped = untyped;
+  return byTtl;
+}
+
+// Returns price-weighted tokens (per MTOK, un-scaled) so the caller keeps
+// ownership of the fast-mode multiplier and the PER_MTOK division.
+function cacheCreationRate(usage, price) {
+  const byTtl = cacheCreationTokensByTtl(usage);
+  let weighted = 0;
+  for (const [ttl, tokens] of Object.entries(byTtl)) {
+    const inputMultiple = CACHE_WRITE_INPUT_MULTIPLIER[ttl];
+    weighted += inputMultiple != null && price.input != null
+      ? tokens * price.input * inputMultiple
+      : tokens * (price.cacheCreation || 0);
+  }
+  return weighted;
+}
+
+function calculateCost(config, usage, price, speed) {
+  if (!price) return null;
+  const multiplier = speed === 'fast' ? (fastModeMultiplierForRuntime(config, pricing, price) || pricing.fastMode.defaultMultiplier) : 1;
+  const input = (usage.input_tokens || 0) * price.input * multiplier / PER_MTOK;
+  const output = (usage.output_tokens || 0) * price.output * multiplier / PER_MTOK;
+  const cacheRead = (usage.cache_read_input_tokens || 0) * price.cacheRead * multiplier / PER_MTOK;
+  const cacheCreation = cacheCreationRate(usage, price) * multiplier / PER_MTOK;
+  return input + output + cacheRead + cacheCreation;
+}
+
+function usageDimensions(usage, model, speed, config) {
+  const inputTokens = usage.input_tokens || 0;
+  const outputTokens = usage.output_tokens || 0;
+  const cacheRead = usage.cache_read_input_tokens || 0;
+  const cacheCreation = usage.cache_creation_input_tokens || 0;
+  const totalInput = inputTokens + cacheRead + cacheCreation;
+
+  // Persist the TTL split, not just the flat total: it is the only record of
+  // how a cache write was priced, and it cannot be reconstructed from the
+  // total afterwards. Written as explicit zeros whenever the transcript
+  // carried a breakdown, so a missing field means "TTL unknown for this row"
+  // rather than "zero 5-minute tokens" when inspecting the charged usage.
+  const ttlDims = {};
+  if (usage.cache_creation && typeof usage.cache_creation === 'object') {
+    const byTtl = cacheCreationTokensByTtl(usage);
+    ttlDims.cache_creation_5m = byTtl.ephemeral_5m_input_tokens || 0;
+    ttlDims.cache_creation_1h = byTtl.ephemeral_1h_input_tokens || 0;
+    if (byTtl.untyped) ttlDims.cache_creation_unknown_ttl = byTtl.untyped;
+  }
+
+  const dims = {
+    input: inputTokens,
+    total_input: totalInput,
+    uncached_input: inputTokens,
+    output: outputTokens,
+    cache_read: cacheRead,
+    cache_creation: cacheCreation,
+    runtime_semantics: 'claude_split_cache',
+    ...ttlDims,
+    model,
+    speed
+  };
+  const price = resolveModelPrice(config, model);
+  const cost = calculateCost(config, usage, price, speed);
+  if (cost != null) dims.cost = cost;
+  if (totalInput > 0) dims.cache_hit_rate = cacheRead / totalInput;
+
+  return dims;
+}
+
 export class ConversationCollector {
   constructor(store, config, { transcripts, getSnapshot } = {}) {
     this.store = store;
@@ -68,66 +171,7 @@ export class ConversationCollector {
   }
 
   _resolveModelPrice(model) {
-    if (!model) return null;
-    const prices = modelPricesForRuntime(this.config, pricing);
-    // A specific model (including a configured override) must win over its
-    // family prefix, regardless of the table's insertion order.
-    let matchedPrefix = null;
-    for (const prefix of Object.keys(prices)) {
-      if (model.startsWith(prefix) && (matchedPrefix === null || prefix.length > matchedPrefix.length)) {
-        matchedPrefix = prefix;
-      }
-    }
-    return matchedPrefix === null ? null : prices[matchedPrefix];
-  }
-
-  // Cache writes are billed by the TTL that was requested, so a single
-  // cache_creation figure cannot be priced correctly. The transcript records
-  // both a flat total and a nested per-TTL breakdown; prefer the breakdown.
-  // Without one the TTL is not knowable from the line, so the write keeps the
-  // pre-split 1-hour treatment rather than being guessed at.
-  static _cacheCreationTokensByTtl(usage) {
-    const flat = usage.cache_creation_input_tokens || 0;
-    const breakdown = usage.cache_creation;
-    if (!breakdown || typeof breakdown !== 'object') return { untyped: flat };
-
-    const byTtl = {};
-    let typed = 0;
-    for (const key of Object.keys(CACHE_WRITE_INPUT_MULTIPLIER)) {
-      const tokens = breakdown[key] || 0;
-      if (tokens > 0) byTtl[key] = tokens;
-      typed += tokens;
-    }
-    // A TTL class this build does not know about must not silently drop off the
-    // bill. Charge the remainder at the 1-hour rate — the most expensive of the
-    // known writes — so an unrecognised TTL over-reports rather than under.
-    const untyped = flat - typed;
-    if (untyped > 0) byTtl.untyped = untyped;
-    return byTtl;
-  }
-
-  // Returns price-weighted tokens (per MTOK, un-scaled) so the caller keeps
-  // ownership of the fast-mode multiplier and the PER_MTOK division.
-  _cacheCreationRate(usage, price) {
-    const byTtl = ConversationCollector._cacheCreationTokensByTtl(usage);
-    let weighted = 0;
-    for (const [ttl, tokens] of Object.entries(byTtl)) {
-      const inputMultiple = CACHE_WRITE_INPUT_MULTIPLIER[ttl];
-      weighted += inputMultiple != null && price.input != null
-        ? tokens * price.input * inputMultiple
-        : tokens * (price.cacheCreation || 0);
-    }
-    return weighted;
-  }
-
-  _calculateCost(usage, price, speed) {
-    if (!price) return null;
-    const multiplier = speed === 'fast' ? (fastModeMultiplierForRuntime(this.config, pricing, price) || pricing.fastMode.defaultMultiplier) : 1;
-    const input = (usage.input_tokens || 0) * price.input * multiplier / PER_MTOK;
-    const output = (usage.output_tokens || 0) * price.output * multiplier / PER_MTOK;
-    const cacheRead = (usage.cache_read_input_tokens || 0) * price.cacheRead * multiplier / PER_MTOK;
-    const cacheCreation = this._cacheCreationRate(usage, price) * multiplier / PER_MTOK;
-    return input + output + cacheRead + cacheCreation;
+    return resolveModelPrice(this.config, model);
   }
 
   async collect() {
@@ -346,13 +390,9 @@ export class ConversationCollector {
   }
 
   _ingestUsage(usage, model, sessionId, timestamp, uuid, speed, projects = [], requestKey = null, agentId = null, group = null, runId = null, child = false) {
-    const inputTokens = usage.input_tokens || 0;
-    const outputTokens = usage.output_tokens || 0;
-    const cacheRead = usage.cache_read_input_tokens || 0;
-    const cacheCreation = usage.cache_creation_input_tokens || 0;
-    const totalInput = inputTokens + cacheRead + cacheCreation;
-
-    if (totalInput === 0 && outputTokens === 0) return 0;
+    const dims = usageDimensions(usage, model, speed, this.config);
+    const totalInput = dims.total_input;
+    if (totalInput === 0 && dims.output === 0) return 0;
 
     const key = requestKey || uuid;
     if (!key) return 0;
@@ -363,43 +403,13 @@ export class ConversationCollector {
     const parsedTimestamp = Date.parse(timestamp);
     if (Number.isFinite(parsedTimestamp)) timestamp = new Date(parsedTimestamp).toISOString();
 
-    // Persist the TTL split, not just the flat total: it is the only record of
-    // how a cache write was priced, and it cannot be reconstructed from the
-    // total afterwards. Written as explicit zeros whenever the transcript
-    // carried a breakdown, so a missing field means "TTL unknown for this row"
-    // rather than "zero 5-minute tokens" when inspecting the charged usage.
-    const ttlDims = {};
-    if (usage.cache_creation && typeof usage.cache_creation === 'object') {
-      const byTtl = ConversationCollector._cacheCreationTokensByTtl(usage);
-      ttlDims.cache_creation_5m = byTtl.ephemeral_5m_input_tokens || 0;
-      ttlDims.cache_creation_1h = byTtl.ephemeral_1h_input_tokens || 0;
-      if (byTtl.untyped) ttlDims.cache_creation_unknown_ttl = byTtl.untyped;
-    }
-
-    const dims = {
-      input: inputTokens,
-      total_input: totalInput,
-      uncached_input: inputTokens,
-      output: outputTokens,
-      cache_read: cacheRead,
-      cache_creation: cacheCreation,
-      runtime_semantics: 'claude_split_cache',
-      ...ttlDims,
-      model,
-      speed,
-      request_id: key,
-      uuid
-    };
+    dims.request_id = key;
+    dims.uuid = uuid;
     dims.run_id = runId;
     // A child runtime's sample keeps that fact after its transcript registration is pruned.
     if (child) dims.child = true;
     if (agentId) dims.agent_id = agentId;
     if (projects.length > 0) dims.projects = projects;
-
-    const price = this._resolveModelPrice(model);
-    const cost = this._calculateCost(usage, price, speed);
-    if (cost != null) dims.cost = cost;
-    if (totalInput > 0) dims.cache_hit_rate = cacheRead / totalInput;
 
     const existing = this._findUsageByRequestKey(key);
     if (existing) {
@@ -423,7 +433,7 @@ export class ConversationCollector {
     if (this._onMetric) this._onMetric(point);
 
     this.store.upsertSourceHealth('jsonl_usage', 'collector_liveness', 'healthy', {
-      last_success: timestamp, model, tokens: totalInput + outputTokens
+      last_success: timestamp, model, tokens: totalInput + dims.output
     });
     return 1;
   }
@@ -632,6 +642,11 @@ function flush(instance, row, file, _identity, { sessionGroup }) {
 }
 
 const collector = Object.freeze({
+  callUsageDims({ model, usage }, config) {
+    const dims = usageDimensions(usage, model, usage.speed || 'standard', config);
+    if (dims.cost != null) dims.cost_confidence = 'estimated';
+    return dims;
+  },
   create: (store, config, options) => new ConversationCollector(store, config, options),
   taskName: 'conversation',
   logName: 'Conversation collector',

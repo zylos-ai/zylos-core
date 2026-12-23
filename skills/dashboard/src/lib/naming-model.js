@@ -22,9 +22,9 @@ export function modelTitle(value, sanitizer) {
 
 export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }) {
   async function invoke(runtimeId, instructions, data, { deadline, signal }) {
-    const [{ getRuntime }, { launchEnvironment }, { runModel }] = await Promise.all([
+    const [{ getRuntime }, { launchEnvironment }, { runModel }, { recordCallUsage }] = await Promise.all([
       loadCore('runtime/index.js'), loadCore('runtime/session-command.js'),
-      loadCore('runtime/run-model.js'),
+      loadCore('runtime/run-model.js'), loadCore('model-call-usage.js'),
     ]);
     const runtime = await getRuntime(runtimeId);
     const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });
@@ -47,6 +47,7 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       const stdout = await runModel(command, prepared, {
         cwd, timeout, signal: callSignal, outputLimit: 4 * 1024 * 1024, label: 'Naming model',
       });
+      recordCallUsage({ runtime, stdout, caller: 'naming', model, env });
       const decode = runtime.dream.decodeOutput;
       return prepared.answer ? fs.readFileSync(prepared.answer, 'utf8')
         : typeof decode === 'function' ? decode(stdout) : stdout;

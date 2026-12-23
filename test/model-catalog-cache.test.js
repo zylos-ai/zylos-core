@@ -6,7 +6,7 @@ import { currentCatalog, refreshCatalog } from '../cli/lib/model-catalog.js';
 import { loadConfig, modelPricesForRuntime } from '../skills/dashboard/src/lib/config.js';
 import codexPricing from '../skills/dashboard/src/lib/runtime/codex/pricing.js';
 import claudePricing from '../skills/dashboard/src/lib/runtime/claude/pricing.js';
-import { ConversationCollector } from '../skills/dashboard/src/lib/runtime/claude/collector.js';
+import collector from '../skills/dashboard/src/lib/runtime/claude/collector.js';
 import { handleAction } from '../skills/dashboard/src/lib/actions.js';
 
 const root = process.env.ZYLOS_DIR;
@@ -81,8 +81,7 @@ test('Dashboard prices follow cache replacement while retaining configured row o
   cache.runtimes.claude.pricing[defaultKey].input = 97;
   cache.runtimes.claude.pricing[customKey].input = 98;
   write(cache);
-  const collector = new ConversationCollector(null, config, { transcripts: {} });
-  const cost = model => collector._calculateCost({ input_tokens: 1_000_000 }, collector._resolveModelPrice(model));
+  const cost = model => collector.callUsageDims({ model, usage: { input_tokens: 1_000_000 } }, config).cost;
   assert.equal(cost(defaultKey), 97);
   assert.equal(cost(customKey), customRate.input);
   assert.deepEqual(prices()[customKey], customRate);

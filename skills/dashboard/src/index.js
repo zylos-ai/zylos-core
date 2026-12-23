@@ -234,7 +234,7 @@ observerService.ensureCoordinatorOwnership = async () => {
 
 // 3. Sanitizer
 const sanitizer = new Sanitizer(config.zylosDir);
-const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, sanitizer,
+const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, config, sanitizer,
   onImport: event => {
     scheduleHistoryBroadcast();
     for (const { instance } of eventDrivenCollectors) instance.afterImport(event);
