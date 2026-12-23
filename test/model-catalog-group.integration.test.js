@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { SupervisorLifecycle } from '../skills/activity-monitor/scripts/supervisor-lifecycle.js';
 import { groupCommand } from '../cli/commands/group.js';
 
 const snapshot = JSON.parse(fs.readFileSync(new URL('../cli/lib/model-catalog/models.json', import.meta.url)));
@@ -37,6 +38,16 @@ test('group model saves validate new selections against the refreshed catalog', 
   const saved = 'gpt-6.1-terra';
   const blocked = 'gpt-6.1-sol';
   const agy = 'gemini-4-carbon';
+  const db = await import('../skills/comm-bridge/scripts/c4-db.js');
+  const channel = 'catalog-fixture';
+  const groupName = 'saved-model';
+  fs.mkdirSync(path.join(root, '.claude', 'skills', channel), { recursive: true });
+  const { namespace } = db.ensureChannelNamespace(channel);
+  db.insertConversation('in', channel, 'fixture', 'fixture', { groupName, status: 'failed' });
+  const sessionGroup = `${namespace}:${groupName}`;
+  await db.loadModelValidation();
+  db.setSessionModelConfig({ sessionGroup, runtime: 'codex', model: saved, effort: 'medium' });
+
   const first = await set('codex', saved, 'medium');
   assert.equal(first.ok, true, JSON.stringify(first.error));
 
@@ -47,6 +58,14 @@ test('group model saves validate new selections against the refreshed catalog', 
   entry('codex', blocked).minRuntimeVersion = '9.0.0';
   entry('agy', agy).deprecated = true;
   fs.writeFileSync(path.join(state, 'model-catalog-cache.json'), JSON.stringify({ schemaVersion: 1, catalog }));
+
+  // The supervisor's real start admission writes the requested pair before the Router launches it.
+  const lifecycle = new SupervisorLifecycle({ db });
+  const started = await lifecycle.requestStart({
+    sessionGroup, requestId: 'catalog-start', runtime: 'codex', model: saved, effort: 'high',
+  }, { configuration: { mode: 'multi', capacity: 2 }, scenes: [] });
+  assert.deepEqual(started, { ok: true, result: 'accepted' });
+  assert.equal(db.getSessionModelConfig({ sessionGroup, runtime: 'codex' }).effort, 'high');
 
   const effortUpdate = await set('codex', saved, 'high');
   assert.equal(effortUpdate.ok, true, JSON.stringify(effortUpdate.error));

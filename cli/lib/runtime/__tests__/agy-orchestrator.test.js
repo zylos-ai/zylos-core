@@ -107,7 +107,7 @@ test('Orchestrator settings use one native label lookup and fall back for unavai
 });
 
 
-test('saved Orchestrator selections remain decodable when the current catalog removes a variant', t => {
+test('saved Orchestrator selections remain decodable when the current catalog removes a variant', async t => {
   const file = path.join(process.env.ZYLOS_DIR, '.zylos', 'model-catalog-cache.json');
   const catalog = JSON.parse(fs.readFileSync(new URL('../../model-catalog/models.json', import.meta.url)));
   const saved = encodeOrchestrator([planner, executor]);
@@ -121,6 +121,11 @@ test('saved Orchestrator selections remain decodable when the current catalog re
   t.after(() => fs.unlinkSync(file));
 
   assert.equal(encodeOrchestrator([planner, executor]), null);
+  const choices = await loadOrchestratorChoices(settings.root, {
+    ...settings, execute: async () => ({ stdout: [neonPreset, plannerRow, executorRow].join('\n') }),
+  });
+  assert.ok(choices[0].models.some(model => model.variants.some(variant => variant.id === executor)));
+  assert.equal(choices.some(role => role.models.some(model => model.variants.some(variant => variant.id === planner))), false);
   assert.deepEqual(decodeOrchestrator(saved), [planner, executor]);
   assert.deepEqual(orchestratorSettings(decodeOrchestrator(saved)), {
     planner: 'Gemini Carbon (Medium)', executor: 'Gemini Neon (XHigh)',
@@ -130,6 +135,7 @@ test('saved Orchestrator selections remain decodable when the current catalog re
     'orchestrator-custom::gemini-4-carbon-medium',
     'orchestrator-custom:gemini-4-carbon:',
     'orchestrator-custom:gemini-4-carbon-medium',
+    'orchestrator-custom:gemini-4-carbon-medium:gemini-4-neon-xhigh:',
   ]) {
     assert.throws(() => decodeOrchestrator(invalid), /Invalid custom Orchestrator configuration/);
   }

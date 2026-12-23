@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { currentCatalog, refreshCatalog } from '../cli/lib/model-catalog.js';
 import { loadConfig, modelPricesForRuntime } from '../skills/dashboard/src/lib/config.js';
+import codexPricing from '../skills/dashboard/src/lib/runtime/codex/pricing.js';
 import claudePricing from '../skills/dashboard/src/lib/runtime/claude/pricing.js';
 import { ConversationCollector } from '../skills/dashboard/src/lib/runtime/claude/collector.js';
 import { handleAction } from '../skills/dashboard/src/lib/actions.js';
@@ -13,10 +14,10 @@ const file = path.join(root, '.zylos', 'model-catalog-cache.json');
 const snapshot = JSON.parse(fs.readFileSync(new URL('../cli/lib/model-catalog/models.json', import.meta.url)));
 const updated = () => ({ ...structuredClone(snapshot), revision: snapshot.revision + 1 });
 
-function write(catalog) {
+function write(catalog, schemaVersion = 1) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const next = file + '.test-tmp';
-  fs.writeFileSync(next, JSON.stringify({ schemaVersion: 1, catalog }));
+  fs.writeFileSync(next, JSON.stringify({ schemaVersion, catalog }));
   fs.renameSync(next, file);
 }
 
@@ -62,13 +63,21 @@ test('Dashboard prices follow cache replacement while retaining configured row o
   fs.mkdirSync(data, { recursive: true });
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ modelPrices: { [customKey]: customRate } }));
 
-  write({ ...snapshot, revision: snapshot.revision - 1 || snapshot.revision });
+  const equalRevision = structuredClone(snapshot);
+  equalRevision.runtimes.claude.pricing[defaultKey].input = defaultRate.input + 1;
+  write(equalRevision);
   assert.equal(currentCatalog().revision, snapshot.revision);
-  const config = loadConfig({ pricing: { claude: claudePricing } });
+  assert.equal(currentCatalog().runtimes.claude.pricing[defaultKey].input, defaultRate.input);
+  const config = loadConfig({ pricing: { claude: claudePricing, codex: codexPricing } });
   const prices = () => modelPricesForRuntime(config, claudePricing);
   assert.equal(prices()[defaultKey].input, defaultRate.input);
   assert.equal(prices()[customKey].input, customRate.input);
+  // The settings handler replaces the edited runtime while spreading the other merged tables.
+  config.runtimeModelPrices = { ...config.runtimeModelPrices, claude: { [customKey]: customRate } };
+  config.modelPrices = config.runtimeModelPrices.claude;
   const cache = updated();
+  const [codexKey, codexRate] = Object.entries(cache.runtimes.codex.pricing)[0];
+  codexRate.input += 1;
   cache.runtimes.claude.pricing[defaultKey].input = 97;
   cache.runtimes.claude.pricing[customKey].input = 98;
   write(cache);
@@ -79,6 +88,20 @@ test('Dashboard prices follow cache replacement while retaining configured row o
   assert.deepEqual(prices()[customKey], customRate);
   assert.strictEqual(prices(), config.modelPrices);
   assert.strictEqual(prices(), prices());
+  assert.equal(modelPricesForRuntime(config, codexPricing)[codexKey].input, codexRate.input);
+});
+
+test('invalid or unsupported cache files fall back to the bundled catalog', () => {
+  const value = updated();
+  const [key, price] = Object.entries(value.runtimes.claude.pricing)[0];
+  price.input += 1;
+  write(value, 2);
+  assert.equal(currentCatalog().revision, snapshot.revision);
+  assert.equal(currentCatalog().runtimes.claude.pricing[key].input, snapshot.runtimes.claude.pricing[key].input);
+  price.input = -1;
+  write(value);
+  assert.equal(currentCatalog().revision, snapshot.revision);
+  assert.equal(currentCatalog().runtimes.claude.pricing[key].input, snapshot.runtimes.claude.pricing[key].input);
 });
 
 test('Dashboard model selection rejects a deprecated model from the live cache', async () => {
