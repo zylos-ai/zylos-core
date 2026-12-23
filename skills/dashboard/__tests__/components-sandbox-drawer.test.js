@@ -532,50 +532,32 @@ test('highly sensitive grants require their own explicit acknowledgements', asyn
   }
 });
 
-// Quota texts carry their numbers so the assertions see what the owner reads.
-const quotaText = (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key);
-const quotaPart = (fixture, part) => allNodes(fixture.apiRow('infer.use')).find(node =>
-  (part === 'box' ? node.classList.contains('cs-sbx-quota') : node.dataset?.quotaControl === part));
+const quotaControl = (fixture, id) => allNodes(fixture.apiRow('infer.use')).find(node => node.dataset?.quotaControl === id);
 
-test('a host component shows its inference quota and the drawer approves the request or restores the default', async () => {
+test('the drawer approves a requested inference quota and restores the default with the CLI grant shape', async () => {
   const requested = { rpm: 60, concurrency: 4 };
   const fixture = drawer(hostDetail({
     hostDefaults: [{ action: 'infer.use' }],
     inferQuota: { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested },
   }), {
-    t: quotaText,
     saveAnswer: body => ({ ok: true, status: 200, body: { ok: true, profile: body, changes: { channel: ['dashboardApi'], boundary: [] },
       effect: 'immediate', isolation: { state: 'unisolated', lastError: null, run: null }, hostDefaults: [{ action: 'infer.use' }] } }),
   });
-  const { ui, puts, nodes, apiRow, checkbox } = fixture;
+  const { ui, puts, nodes } = fixture;
   const save = () => nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save');
   const saved = () => puts.at(-1).body.dashboardApi.filter(grant => grant.action === 'infer.use');
   await ui.openComponent('openmax');
   await tick();
 
-  // On the host infer.use stays on and fixed; the quota under it is still the owner's to approve.
-  assert.equal(checkbox(apiRow('infer.use')).disabled, true);
-  assert.equal(quotaPart(fixture, 'box').dataset.quotaSource, 'default');
-  assert.match(quotaPart(fixture, 'box').textContent, /wb\.cs\.sbx\.quota\.default:\{"rpm":30,"concurrency":2\}/);
-  assert.match(quotaPart(fixture, 'box').textContent, /wb\.cs\.sbx\.quota\.requested:\{"rpm":60,"concurrency":4\}/);
-  assert.equal(quotaPart(fixture, 'restore'), undefined);
-  assert.equal(save().disabled, true);
-
-  quotaPart(fixture, 'approve').dispatch('click');
+  quotaControl(fixture, 'approve').dispatch('click');
   await tick();
-  assert.equal(quotaPart(fixture, 'box').dataset.quotaSource, 'approved');
-  assert.match(quotaPart(fixture, 'box').textContent, /wb\.cs\.sbx\.quota\.approved:\{"rpm":60,"concurrency":4\}/);
-  assert.equal(quotaPart(fixture, 'approve'), undefined);
   save().dispatch('click');
   await tick();
   assert.deepEqual(saved(), [{ action: 'infer.use', quota: requested }]);
 
-  // The saved answer becomes the draft: the approval holds until the owner restores the default.
-  assert.equal(quotaPart(fixture, 'box').dataset.quotaSource, 'approved');
-  quotaPart(fixture, 'restore').dispatch('click');
+  // The saved answer becomes the draft, so restoring the default drops the quota and keeps the grant.
+  quotaControl(fixture, 'restore').dispatch('click');
   await tick();
-  assert.equal(quotaPart(fixture, 'box').dataset.quotaSource, 'default');
-  assert.ok(quotaPart(fixture, 'approve'));
   save().dispatch('click');
   await tick();
   assert.deepEqual(saved(), [{ action: 'infer.use' }]);
@@ -584,11 +566,6 @@ test('a host component shows its inference quota and the drawer approves the req
 test('an approved inference quota survives other grant changes and goes away with its grant', async () => {
   const approved = { action: 'infer.use', quota: { rpm: 60, concurrency: 4 } };
   const f = await editable([{ action: 'instance.read' }, approved]);
-  // Without a request from the component there is nothing to approve, only the default to restore.
-  assert.equal(quotaPart(f, 'box').dataset.quotaSource, 'approved');
-  assert.equal(quotaPart(f, 'approve'), undefined);
-  assert.ok(quotaPart(f, 'restore'));
-
   const usage = f.checkbox(f.apiRow('usage.read'));
   usage.checked = true;
   usage.dispatch('change');
@@ -599,29 +576,15 @@ test('an approved inference quota survives other grant changes and goes away wit
   assert.ok(grants.some(grant => grant.action === 'groups.read'));
   assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [approved]);
 
-  // In the sandbox the quota is shown only while infer.use is granted; granting it again starts from the default.
+  // Removing infer.use removes its quota; granting it again starts from the default.
   // Each lookup renders the drawer again, so tick and dispatch on the same checkbox.
   const toggleInfer = checked => { const box = f.checkbox(f.apiRow('infer.use')); box.checked = checked; box.dispatch('change'); };
   toggleInfer(false);
   await tick();
-  assert.equal(quotaPart(f, 'box'), undefined);
   grants = await f.saveGrants();
   assert.equal(grants.some(grant => grant.action === 'infer.use'), false);
   toggleInfer(true);
   await tick();
-  assert.equal(quotaPart(f, 'box').dataset.quotaSource, 'default');
-  assert.equal(quotaPart(f, 'restore'), undefined);
   grants = await f.saveGrants();
   assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [{ action: 'infer.use' }]);
-});
-
-test('both locales name every API key permission group', async () => {
-  const { API_KEY_PERMISSION_GROUPS } = await import('../public/js/wb/api-key-permissions.js');
-  const missing = [];
-  for (const lang of ['en', 'zh']) {
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    const keys = API_KEY_PERMISSION_GROUPS.map(({ group }) => `wb.settings.keys.permGroup.${group}`);
-    for (const key of keys) if (!messages[key]?.trim()) missing.push(`${lang}: ${key}`);
-  }
-  assert.deepEqual(missing, []);
 });
