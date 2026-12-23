@@ -61,7 +61,7 @@ process.stdin.on('end', () => {
       codex: () => [after('-m'), args.find(arg => arg.startsWith('model_reasoning_effort='))],
       agy: () => [after('--model')] }[config.runtime]();
   }
-  const save = (config, id, kind, value) => evaluateConfigUpdate(config, dreamSettingUpdate(runtimes[id], kind, value)).config;
+  const save = (config, id, kind, value) => evaluateConfigUpdate(config, dreamSettingUpdate(runtimes[id], kind, value, { config })).config;
   const defaults = { claude: ['claude-sonnet-5-5', 'medium'], codex: ['gpt-6.1-terra', 'model_reasoning_effort="medium"'], agy: ['gemini-helium-medium'] };
   for (const id of Object.keys(runtimes)) assert.deepEqual(await launch({ runtime: id }), defaults[id]);
 
@@ -72,9 +72,14 @@ process.stdin.on('end', () => {
   assert.deepEqual(await launch(config), ['claude-opus-5-5', 'high']);
   assert.deepEqual(await launch({ ...config, runtime: 'codex' }), ['gpt-6.1-terra', 'model_reasoning_effort="xhigh"']);
   assert.deepEqual(await launch({ ...config, runtime: 'agy' }), ['Gemini 4 Hydrogen (High)']);
-  // An effort another runtime accepts, and any effort on a runtime without one, are refused.
+  // An effort another runtime accepts, and an effort on an opaque model, are refused.
   assert.throws(() => dreamSettingUpdate(runtimes.claude, 'effort', 'ultra'), { code: 'invalid_effort' });
-  assert.throws(() => dreamSettingUpdate(runtimes.agy, 'effort', 'medium'), { code: 'invalid_effort' });
+  assert.throws(() => dreamSettingUpdate(runtimes.agy, 'effort', 'medium', { config }), { code: 'invalid_effort' });
+
+  config = save(config, 'agy', 'model', 'gemini-helium-high');
+  assert.deepEqual(await launch({ ...config, runtime: 'agy' }), ['gemini-helium-high']);
+  config = save(config, 'agy', 'effort', null);
+  assert.deepEqual(await launch({ ...config, runtime: 'agy' }), defaults.agy);
 
   config = save(config, 'claude', 'model', null);
   assert.deepEqual(await launch(config), ['claude-sonnet-5-5', 'high']);

@@ -17,7 +17,8 @@ function stored(config, kind, id) {
 }
 
 function fallbackEfforts(runtime) {
-  return Array.isArray(runtime.launch.efforts) ? runtime.launch.efforts : [];
+  return Array.isArray(runtime.dream.fallbackEfforts) ? runtime.dream.fallbackEfforts :
+    Array.isArray(runtime.launch.efforts) ? runtime.launch.efforts : [];
 }
 
 export function dreamEfforts(runtime, model = runtime.dream.defaultModel, catalog) {
@@ -25,16 +26,31 @@ export function dreamEfforts(runtime, model = runtime.dream.defaultModel, catalo
     [...effortsFor(runtime.id, model, fallbackEfforts(runtime), catalog)];
 }
 
+function normalizeModel(runtime, model, catalog) {
+  return typeof runtime.dream.normalizeModel === 'function'
+    ? runtime.dream.normalizeModel(model, catalog)
+    : { model, effort: null };
+}
+
+/** Catalog entry for a submitted dream model, including supported legacy model IDs. */
+export function dreamModelEntry(runtime, value, catalog) {
+  if (typeof value !== 'string') return null;
+  return modelEntry(runtime.id, normalizeModel(runtime, value.trim(), catalog).model, catalog);
+}
+
 /** The model and effort used by dream, with its stored configuration and defaults. */
 export function dreamSettings(config, runtime, { catalog } = {}) {
-  const configuredModel = stored(config, 'model', runtime.id);
+  const { model: configuredModel, effort: legacyEffort } = normalizeModel(runtime, stored(config, 'model', runtime.id), catalog);
   const defaultModel = runtime.dream.defaultModel;
   const model = configuredModel ?? defaultModel;
   const efforts = dreamEfforts(runtime, model, catalog);
   const defaultEffort = efforts.length
     ? effectiveEffort(runtime.id, model, null, runtime.dream.defaultEffort, fallbackEfforts(runtime), catalog)
     : null;
-  const savedEffort = stored(config, 'effort', runtime.id);
+  const storedEffort = stored(config, 'effort', runtime.id);
+  const savedEffort = typeof runtime.dream.normalizeModel === 'function'
+    ? [storedEffort, legacyEffort].find(value => efforts.includes(value)) ?? null
+    : storedEffort;
   return {
     runtime: runtime.id,
     model,
@@ -61,9 +77,9 @@ export function dreamSettingUpdate(runtime, kind, value, { config, installedVers
       throw invalid(`invalid_${kind}`, `${DREAM_SETTING_KEYS[kind]} must be a non-empty value`);
     }
     next = next.trim();
-    const current = stored(config, 'model', runtime.id) ?? runtime.dream.defaultModel;
+    const current = dreamSettings(config, runtime, { catalog }).model;
     if (kind === 'model') {
-      const error = modelSelectionError(modelEntry(runtime.id, next, catalog), installedVersion, current);
+      const error = modelSelectionError(dreamModelEntry(runtime, next, catalog), installedVersion, current);
       if (error) throw invalid('invalid_model', error);
     }
     const efforts = dreamEfforts(runtime, current, catalog);
@@ -72,6 +88,17 @@ export function dreamSettingUpdate(runtime, kind, value, { config, installedVers
         ? `${DREAM_SETTING_KEYS.effort} must be one of: ${efforts.join(', ')}`
         : `${runtimeDisplayName(runtime.id)} has no separate dream effort`), { efforts });
     }
+  }
+  if (typeof runtime.dream.normalizeModel === 'function') {
+    const current = dreamSettings(config, runtime, { catalog });
+    const selection = kind === 'model' ? normalizeModel(runtime, next, catalog) : current.configured;
+    const allowed = dreamEfforts(runtime, selection.model ?? runtime.dream.defaultModel, catalog);
+    const effort = kind === 'effort' ? next :
+      [selection.effort, current.configured.effort].find(value => allowed.includes(value)) ?? null;
+    return { merge: {
+      [DREAM_SETTING_KEYS.model]: { [runtime.id]: selection.model },
+      [DREAM_SETTING_KEYS.effort]: { [runtime.id]: effort },
+    } };
   }
   // A leaf merge keeps the other runtimes' values within the same locked write.
   return { merge: { [DREAM_SETTING_KEYS[kind]]: { [runtime.id]: next } } };
