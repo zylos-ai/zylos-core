@@ -688,3 +688,30 @@ test('gateway restart waits for the admin socket health check', async t => {
   assert.equal(res.body.ready, true);
   assert.equal(calls.gatewayRestarts, 1);
 });
+
+test('component detail separates requested inference quota and round-trips owner approval', async t => {
+  const quota = { rpm: 60, concurrency: 2 };
+  const { serve } = harness(t, {
+    skill: { sandbox: { dashboard_api: [{ action: 'infer.use', quota }] } },
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
+  });
+  const route = '/api/sandbox/components/pages';
+  const detail = () => serve(request('GET', route, owner));
+  const initial = await detail();
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.body.inferQuota, { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: quota });
+  assert.deepEqual(initial.body.preview.requested.dashboardApi, [{ action: 'infer.use' }]);
+  const dashboardApi = [{ action: 'infer.use', quota }];
+  const saved = await serve(request('PUT', route, owner, enabled({ dashboardApi })));
+  assert.equal(saved.status, 200);
+  const approved = await detail();
+  assert.deepEqual(approved.body.profile.dashboardApi, dashboardApi);
+  assert.deepEqual(approved.body.inferQuota, { effective: quota, source: 'approved', requested: quota });
+});
+
+test('component detail reports no requested inference quota for an undeclared request', async t => {
+  const { serve } = harness(t);
+  const res = await serve(request('GET', '/api/sandbox/components/pages', owner));
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.inferQuota, { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: null });
+});

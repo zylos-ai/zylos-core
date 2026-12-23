@@ -1,3 +1,4 @@
+import { inferenceQuotaHint } from './component-access.js';
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { ZYLOS_DIR } from '../lib/config.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
@@ -44,7 +45,18 @@ function manageHook(root, [action, name, event, digest, ...groups]) {
   return approval;
 }
 
-export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway } = {}) {
+async function upgradeStatusWithQuota(root, name, readUpgradeStatus) {
+  const result = await readUpgradeStatus(root, name);
+  if (!['upgraded', 'restart_pending'].includes(result.phase)) return result;
+  const components = loadComponents(path.join(root, '.zylos/components.json'));
+  if (!Object.hasOwn(components, name)) return result;
+  const skillDir = components[name]?.skillDir || path.join(root, '.claude/skills', name);
+  const hint = inferenceQuotaHint(root, name, skillDir);
+  return hint ? { ...result, inferQuotaHint: hint } : result;
+}
+
+export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway,
+  readUpgradeStatus = sandboxUpgradeStatus } = {}) {
   const [action, name, value] = args;
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(action))) {
     console.log(usage);
@@ -75,7 +87,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       if (await sandboxGatewayNeeded(root)) await ensureSandboxGateway(root);
       result = await requestSandboxUpgrade(root, name);
     } else if (args.length === 2 && component.test(name) && action === 'upgrade-status') {
-      result = await sandboxUpgradeStatus(root, name);
+      result = await upgradeStatusWithQuota(root, name, readUpgradeStatus);
     } else if (args.length >= 3 && component.test(name) && action === 'upgrade-approve') {
       const { values: { decline } } = parseArgs({
         args: args.slice(3), options: { decline: { type: 'string', multiple: true } },

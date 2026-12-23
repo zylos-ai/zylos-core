@@ -1,6 +1,7 @@
 // Run under a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME
 // and a short TMPDIR, using TZ=Asia/Singapore. Each fixture uses its own
 // directories and stub tools, so the CLI never touches the live instance.
+// Run for changes to local source staging and upgrades or to install/upgrade inference quota hints.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -213,4 +214,38 @@ test('batch upgrades continue after check and execution failures and report skip
   f.source('good', 'good', '1.2.0');
   f.run(['upgrade', '--all', '--yes', '--skip-eval'], 1, offline);
   assert.equal(f.records().good.version, '1.2.0');
+});
+
+test('component install and host upgrade include advisory quota in JSON only above the effective limit', t => {
+  const f = fixture(t);
+  function source(version, rpm) {
+    const dir = f.source('source', 'demo', version);
+    const file = path.join(dir, 'SKILL.md');
+    fs.writeFileSync(file, `---
+name: demo
+version: ${version}
+sandbox:
+  dashboard_api:
+    - action: infer.use
+      quota: { rpm: ${rpm}, concurrency: 2 }
+---
+`);
+    return dir;
+  }
+  const hint = rpm => ({
+    requested: { rpm, concurrency: 2 },
+    effective: { rpm: 30, concurrency: 2 },
+    command: 'zylos component access demo grant infer.use --rpm ' + rpm + ' --concurrency 2',
+  });
+  const install = f.add(source('1.0.0', 60));
+  assert.equal(install.success, true);
+  assert.deepEqual(install.inferQuotaHint, hint(60));
+  source('1.1.0', 90);
+  const upgrade = f.upgrade('demo');
+  assert.equal(upgrade.success, true);
+  assert.deepEqual(upgrade.inferQuotaHint, hint(90));
+  source('1.2.0', 30);
+  const noHint = f.upgrade('demo');
+  assert.equal(noHint.success, true);
+  assert.equal(Object.hasOwn(noHint, 'inferQuotaHint'), false);
 });
