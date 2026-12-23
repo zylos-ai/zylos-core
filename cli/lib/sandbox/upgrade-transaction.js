@@ -586,6 +586,7 @@ export async function recoverComponentUpgrades(root, overrides) {
       const receipt = path.join(directory, name + '.restart');
       if (exists(receipt)) {
         const { txn, paths } = readTransaction(root, name, receipt);
+        if (txn.ownerPid !== process.pid && deps.ownerIsLive(txn)) continue;
         if (txn.kind === 'switch' && txn.rollbackNotice) {
           try {
             deps.advanceComponentOperation(root, name, txn.opId, {
