@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Stop a session group (#2189).** `zylos group stop` waits for the selected run
+  to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
+  can submit the same stop request through its group actions API.
+
 ### Fixed
 
 - Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)

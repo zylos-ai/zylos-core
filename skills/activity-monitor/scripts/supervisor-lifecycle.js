@@ -63,6 +63,7 @@ export class SupervisorLifecycle {
     ackTimeoutMs = 300000, evictionAckTimeoutMs = EVICTION_CHECK_ACK_TIMEOUT_MS,
     upgradeAckTimeoutMs = UPGRADE_CHECK_ACK_TIMEOUT_MS } = {}) {
     this.d = deps;
+    this.releaseInterrupts = new Map();
     this.deletionInterrupts = deps.deletionInterrupts ?? new Map();
     this.now = now;
     this.idleConfirmMs = idleConfirmMs;
@@ -188,14 +189,25 @@ export class SupervisorLifecycle {
     return { conversations, controls: controls.running };
   }
 
+  forgetReleaseInterrupt(fence) {
+    if (fence.reason === 'release' && this.releaseInterrupts.get(fence.sessionGroup) === fence.runId) {
+      this.releaseInterrupts.delete(fence.sessionGroup);
+    }
+  }
+
   async clear(fence, context) {
     const current = await this.d.db.getDrainFence(fence.sessionGroup);
     if (!current) {
+      this.forgetReleaseInterrupt(fence);
       context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
       return;
     }
-    if (current.reason !== fence.reason || current.runId !== fence.runId) throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+    if (current.reason !== fence.reason || current.runId !== fence.runId) {
+      this.forgetReleaseInterrupt(fence);
+      throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+    }
     await this.d.db.clearDrainFence(fence.sessionGroup, { expectedReason: fence.reason, expectedRunId: fence.runId });
+    this.forgetReleaseInterrupt(fence);
     context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
   }
 
@@ -205,8 +217,13 @@ export class SupervisorLifecycle {
     if (legacy(context) || fence.sessionGroup === '*' || fence.reason === 'model_config') return this.clear(fence, context);
     const key = JSON.stringify([fence.sessionGroup, fence.runId]);
     const current = await this.d.db.getDrainFence(fence.sessionGroup);
-    if (!current) { context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup); this.runEndFailures.delete(key); return; }
-    if (current.reason !== fence.reason || current.runId !== fence.runId) { this.runEndFailures.delete(key); throw error('FENCE_MISMATCH', 'Reclaim fence changed'); }
+    if (!current || current.reason !== fence.reason || current.runId !== fence.runId) {
+      this.forgetReleaseInterrupt(fence);
+      this.runEndFailures.delete(key);
+      if (current) throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+      context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
+      return;
+    }
     if (fence.reason === 'delete') {
       // The deleting caller owns the fence until storage cleanup and audit finish.
       // Failure must remain retryable without reopening the group.
@@ -219,10 +236,15 @@ export class SupervisorLifecycle {
     try {
       await this.d.db.recordRunEnd(fence.sessionGroup, { runId: fence.runId, reason: fence.reason,
         clearFence: fence.reason === 'manual_restart' ? { expectedReason: fence.reason, expectedRunId: fence.runId } : true });
+      this.forgetReleaseInterrupt(fence);
       this.runEndFailures.delete(key);
       context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
     } catch (cause) {
-      if (cause.code === 'FENCE_MISMATCH') { this.runEndFailures.delete(key); throw cause; }
+      if (cause.code === 'FENCE_MISMATCH') {
+        this.forgetReleaseInterrupt(fence);
+        this.runEndFailures.delete(key);
+        throw cause;
+      }
       const previous = this.runEndFailures.get(key);
       const round = this.roundToken ?? context;
       const count = (previous?.count ?? 0) + (previous?.round === round ? 0 : 1);
@@ -243,14 +265,14 @@ export class SupervisorLifecycle {
     }
   }
 
-  async beginReclaim(scene, reason, context, { subreason } = {}) {
+  async beginReclaim(scene, reason, context, { subreason, interrupt = false } = {}) {
     if (reason === 'evict' && scene.sessionGroup === 'origin') return false;
     if (!scene.present || !scene.ready || !scene.runId) return false;
-    if (this.subagentReclaimBlocked(scene, reason, context)) return false;
+    if (!interrupt && this.subagentReclaimBlocked(scene, reason, context)) return false;
     if (!await this.allowed(scene.sessionGroup, context)) return false;
     const fresh = await this.observe(scene.sessionGroup, context);
     if (!fresh.present || !fresh.ready || fresh.runId !== scene.runId) return false;
-    if (this.subagentReclaimBlocked(fresh, reason, context)) return false;
+    if (!interrupt && this.subagentReclaimBlocked(fresh, reason, context)) return false;
     if (reason === 'evict' && !(await this.evictionCandidates([fresh], context, subreason ?? 'capacity_demand')).length) return false;
     if (!await this.beforeWrite(scene.sessionGroup, context)) return false;
     await this.d.db.setDrainFence(scene.sessionGroup, { reason, runId: scene.runId });
@@ -273,10 +295,15 @@ export class SupervisorLifecycle {
     this.stopped(fresh, context);
   }
 
-  async pruneDeletionInterrupts() {
+  async pruneInterrupts() {
     for (const [operationId, marker] of this.deletionInterrupts) {
       const active = await this.d.db.getActiveDeletion(marker.sessionGroup);
       if (active?.operationId !== operationId) this.deletionInterrupts.delete(operationId);
+    }
+    for (const [group, runId] of this.releaseInterrupts) {
+      // Read current authority: the round's snapshot can predate stop admission.
+      const fence = await this.d.db.getDrainFence(group);
+      if (fence?.reason !== 'release' || fence.runId !== runId) this.releaseInterrupts.delete(group);
     }
   }
 
@@ -293,7 +320,7 @@ export class SupervisorLifecycle {
     const preparedTtl = fence.reason === 'ttl' && this.ttlPreparation.get(group)?.runId === fence.runId;
     const currentFence = context.fences.find(item => item.sessionGroup === group);
     if (!currentFence || currentFence.runId !== fence.runId || currentFence.reason !== fence.reason) return 'changed';
-    let interrupt = false;
+    let interrupt = fence.reason === 'release' && this.releaseInterrupts.get(group) === fence.runId;
     if (fence.reason === 'delete' && this.deletionInterrupts.size) {
       const active = await this.reclaimRead(fence, () => this.d.db.getActiveDeletion(group));
       const marker = this.deletionInterrupts.get(active?.operationId);
@@ -482,6 +509,20 @@ export class SupervisorLifecycle {
       if (this.d.alert) Promise.resolve().then(() => this.d.alert(event)).catch(cause => this.d.reportError?.(cause, { phase: 'lifecycle_alert' }));
     }
     return { ok: true, result: 'accepted' };
+  }
+
+  async interruptRelease(scene, fence, context) {
+    const { sessionGroup, runId } = scene;
+    if (!fence) {
+      await this.refreshAuthorities(context);
+      if (!await this.beginReclaim(scene, 'release', context, { interrupt: true })) {
+        return { ok: false, result: 'rejected', reason: 'other_fence' };
+      }
+    }
+    // Admission and lifecycle share a queue. Publish the marker only after the fence exists.
+    this.releaseInterrupts.set(sessionGroup, runId);
+    this.releasePreparation.delete(sessionGroup);
+    return { ok: true, result: fence ? 'already_accepted' : 'accepted' };
   }
 
   // Voluntary intent belongs only to this supervisor process. Restart drops it;
