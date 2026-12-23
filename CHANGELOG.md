@@ -7,17 +7,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `zylos add` saves component settings that contain `$`, `"` or `\` to `.env` without extra backslashes,
+  so components read the value that was entered.
+
+## [1.2.2-beta.2] - 2026-12-24
+
+Second beta of 1.2.2, on top of 1.2.2-beta.1. Core now ships a model catalog
+that refreshes daily and drives model, effort and price choices; Dashboard uses
+less CPU and warns when a running model differs from its saved setting;
+sandboxed components gain one-shot inference and per-request speech provider
+selection; and `zylos group stop` can stop a session group.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.2` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Dashboard database migration 33 → 34 (#2229).** During the Core upgrade,
+  before Dashboard starts, the migration adds the `runtime_event_hourly` and
+  `usage_series_revision` tables and an index on
+  `runtime_events(event_type, event_seq)`, then backfills hourly tool-use and
+  rotation counts from the retained runtime events in the same transaction.
+  Dashboard itself only checks the schema and refuses an unmigrated database. A Dashboard older than this release refuses a schema 34
+  database: to return to 1.2.2-beta.1, restore the pre-upgrade Dashboard
+  database together with that installation. C4 schema 9 and scheduler schema 4
+  are unchanged. npm dependencies are unchanged.
+- **Model catalog refresh (#2192).** The supervisor checks
+  `https://zylos.ai/models.json` daily from 01:00 in the instance time zone and
+  catches up later the same day if 01:00 was missed. A failed refresh is
+  recorded and not retried that day. Core uses the cached catalog only when it
+  passes validation and its revision is higher than the bundled snapshot;
+  otherwise it uses the catalog bundled with this release.
+- **Saved model prices (#2192).** Existing saved price tables are not
+  migrated. The next save of Settings → Model pricing omits only rows that are
+  identical to the current built-in price, including the long-context tariff and
+  Fast multiplier. A saved row whose built-in price has changed since stays as
+  an override; use its restore button and save to make it follow built-in
+  prices again.
+- **Antigravity dream settings (#2246).** A saved combined dream model ID such
+  as `gemini-helium-medium` is read as model plus effort when the catalog knows
+  both. Custom IDs stay as typed.
+
 ### Added
 
-- **Stop a session group (#2189).** `zylos group stop` waits for the selected run
-  to exit and free its slot. Use `--interrupt` to stop during a turn. Dashboard
-  can submit the same stop request through its group actions API.
+- **Stop a session group (#2189).** In multi-session mode, `zylos group stop`
+  stops the current run of a non-Origin group and reports success only after
+  that run has exited and freed its slot; pending messages can start a new run
+  afterwards. Use `--interrupt` to stop during a turn. Dashboard can submit the
+  same stop request asynchronously through its group actions API.
+- Bundled model catalog. Dashboard model choices and prices, Antigravity model
+  rows and Claude and Antigravity context windows come from one catalog; effort
+  is resolved per model, and new selections are checked for deprecated models
+  and minimum runtime versions. Saved group overrides and manual model IDs are
+  kept. (#2192)
+- Daily model catalog refresh with a validated cache and bundled fallback. (#2192)
+- Inference capability for sandboxed components: the `infer.use` grant,
+  profile discovery and one-shot inference through registered providers, with
+  Core-enforced request size, deadline and quota. Each caller gets 30 requests
+  per rolling minute and 2 concurrent requests by default; API keys always use
+  the default. A component can ask for more with `quota: { rpm, concurrency }`
+  on its `infer.use` entry in SKILL.md (RPM 1–600, concurrency 1–8); it applies
+  after the owner runs `zylos component access <name> grant infer.use --rpm <n>
+  --concurrency <n>`. Install, upgrade and `zylos component access <name> show`
+  report a request above the current quota. (#2223)
+- Speech requests can name a provider for batch STT, batch and streaming TTS
+  and STT WebSocket sessions; discovery lists the available providers per
+  capability. The first installed provider stays the default. (#2219)
+- Dashboard warns when a running session's adapter observes a different model
+  or effort than its saved explicit override, while that override still matches
+  the launch configuration. An override changed during the run still shows as
+  pending restart. (#2235)
+- The group configuration editor checks a saved model and effort against the
+  live catalog and warns when the catalog no longer offers them, keeping the
+  saved selection. The runtime options API adds this read-only check. (#2235)
+- Dashboard records model usage from dreaming and group naming calls and
+  attributes it to Other. (#2257)
+
+### Changed
+
+- Dashboard reuses session observations and group snapshots, keeps hourly
+  usage summaries instead of recounting raw events, and shares one scheduler
+  for usage collectors, which lowers idle CPU. (#2229)
+- Activity, statusLine and health hooks load a small runtime entry instead of
+  the full runtime adapters. (#2261)
+- Saving Settings → Model pricing stores only rows that differ from the
+  built-in prices, so the rest follow catalog and Core updates. A changed
+  built-in row gets a restore button. (#2192)
+- Antigravity dream settings store model and effort separately, like the main
+  session settings. The Antigravity dream card offers Retry when the model
+  catalog fails to load. (#2246)
+- Development only: `dev-llm` test images with pinned Claude Code and Codex
+  CLIs. Nothing changes for installed instances. (#2265)
 
 ### Fixed
 
 - Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
-- `zylos add` saves component settings that contain `$`, `"` or `\` to `.env` without extra backslashes,
-  so components read the value that was entered.
+- Asking a service command for `--help` no longer starts, stops or restarts
+  services; help is handled before command dispatch. (#2234)
+- Dashboard renders quoted channel messages instead of showing raw markup in
+  the conversation preview and timeline. (#2208)
+- The Dashboard dream card no longer offers efforts the selected model does
+  not support. (#2246)
+- The component sandbox drawer shows titles for the speech and inference
+  grants instead of raw i18n keys. (#2256)
 
 ## [1.2.2-beta.1] - 2026-12-23
 
