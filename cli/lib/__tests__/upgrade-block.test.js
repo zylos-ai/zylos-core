@@ -141,18 +141,27 @@ test('group config checks again after observation and before the store write', a
   assert.deepEqual(result.error, { code: 'UPGRADE_IN_PROGRESS', message: 'upgrade started', persisted: [], phase: 'restart', waiting: 2 });
 });
 
-test('init rechecks after preflight and guards the shared baseline write', async () => {
-  const { initCommand, persistInitRuntime } = await import('../../commands/init.js');
+test('init rechecks after preflight and before checking prerequisites', async t => {
+  const { initCommand } = await import('../../commands/init.js');
   const file = path.join(process.env.ZYLOS_DIR, '.zylos/config.json');
   const original = JSON.stringify({ runtime: 'claude' });
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, original);
   let checks = 0;
   const blocked = Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS' });
+  // Stop before any prerequisite work if the post-preflight guard is removed.
+  t.mock.method(console, 'log', message => {
+    if (message.includes('Checking prerequisites...')) assert.fail('init must stop before checking prerequisites');
+  });
   await assert.rejects(initCommand(['--runtime', 'codex', '--yes'], {
     guard() { if (++checks === 2) throw blocked; },
-  }), { code: 'UPGRADE_IN_PROGRESS' });
+  }), error => error === blocked);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
+});
+
+test('init guards the shared baseline write for an existing runtime', async () => {
+  const { persistInitRuntime } = await import('../../commands/init.js');
+  const blocked = Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS' });
   assert.throws(() => persistInitRuntime('claude', 'codex', {
     guard() { throw blocked; },
     write: () => assert.fail('baseline write must not run'),
