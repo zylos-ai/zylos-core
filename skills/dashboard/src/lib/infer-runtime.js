@@ -28,27 +28,36 @@ export function createRuntimeInfer({
 }) {
   let active = 0;
   let warnedInvalidLimit = false;
+  let warnedProfileUnavailable = false;
   return {
     async profile() {
-      const id = runtimeId();
-      const [{ getRuntime }, { launchEnvironment }, catalog] = await Promise.all([
-        loadCore('runtime/index.js'), loadCore('runtime/session-command.js'), loadCore('model-catalog.js'),
-      ]);
-      const runtime = await getRuntime(id);
-      if (typeof runtime.infer?.prepare !== 'function') return null;
-      const env = launchEnvironment(root, processEnv, { runtimeEnv: runtime.launch.env, baseOnly: true });
-      const executable = runtime.identity.findExecutable(env);
-      if (!executable) return null;
-      const installedVersion = installedVersions()[id];
-      const models = catalog.modelsFor(id)
-        .filter(entry => !catalog.modelSelectionError(entry, installedVersion, null))
-        .map(({ id: model }) => ({
-          id: model, efforts: catalog.effortsFor(id, model, Array.isArray(runtime.launch.efforts) ? runtime.launch.efforts : []),
-        }));
-      return {
-        profile: { name: 'runtime', vision: runtime.infer.vision, provider: 'core', runtime: id, models },
-        plan: { runtime, executable, env, vision: runtime.infer.vision, models },
-      };
+      try {
+        const id = runtimeId();
+        const [{ getRuntime }, { launchEnvironment }, catalog] = await Promise.all([
+          loadCore('runtime/index.js'), loadCore('runtime/session-command.js'), loadCore('model-catalog.js'),
+        ]);
+        const runtime = await getRuntime(id);
+        if (typeof runtime.infer?.prepare !== 'function') return null;
+        const env = launchEnvironment(root, processEnv, { runtimeEnv: runtime.launch.env, baseOnly: true });
+        const executable = runtime.identity.findExecutable(env);
+        if (!executable) return null;
+        const installedVersion = installedVersions()[id];
+        const currentCatalog = catalog.currentCatalog({ zylosDir: root });
+        const fallbackEfforts = Array.isArray(runtime.launch.efforts) ? runtime.launch.efforts : [];
+        const models = catalog.modelsFor(id, currentCatalog)
+          .filter(entry => !catalog.modelSelectionError(entry, installedVersion, null))
+          .map(({ id: model }) => ({ id: model, efforts: catalog.effortsFor(id, model, fallbackEfforts, currentCatalog) }));
+        return {
+          profile: { name: 'runtime', vision: runtime.infer.vision, provider: 'core', runtime: id, models },
+          plan: { runtime, executable, env, vision: runtime.infer.vision, models },
+        };
+      } catch (error) {
+        if (!warnedProfileUnavailable) {
+          warnedProfileUnavailable = true;
+          log('[infer] runtime profile unavailable', error?.name ?? 'Error');
+        }
+        return null;
+      }
     },
     tryAcquire() {
       const configured = readConfig().infer_runtime_concurrency;

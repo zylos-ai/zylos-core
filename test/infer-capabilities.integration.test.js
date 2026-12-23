@@ -525,12 +525,17 @@ if (input.includes('Wait for cancellation')) {
 });
 
 test('runtime discovery survives failed provider metadata and omits unavailable adapters', async t => {
+  const logs = [];
+  let lookupError;
   let adapter = { infer: { vision: false, prepare: () => ({
     decode: () => ({ text: 'ok', usage: { input_tokens: 1, output_tokens: 2 } }),
   }) }, launch: {}, identity: { findExecutable: () => null } };
   const catalog = await import('../cli/lib/model-catalog.js');
   const modules = {
-    'runtime/index.js': { getRuntime: () => adapter },
+    'runtime/index.js': { getRuntime() {
+      if (lookupError) throw lookupError;
+      return adapter;
+    } },
     'runtime/session-command.js': { launchEnvironment: () => ({}) },
     'model-catalog.js': {
       ...catalog,
@@ -541,7 +546,8 @@ test('runtime discovery survives failed provider metadata and omits unavailable 
   };
   const f = await fixture(t, { runtimeOptions: root => createRuntimeInfer({
     root, runtimeId: () => 'synthetic', readConfig: () => ({}),
-    installedVersions: () => ({ synthetic: '1.0.0' }), loadCore: file => modules[file], log() {},
+    installedVersions: () => ({ synthetic: '1.0.0' }), loadCore: file => modules[file],
+    log: (...args) => logs.push(args),
   }) });
   const discover = async () => (await (await f.discover()).json()).infer;
   assert.deepEqual(await discover(), { available: false, reason: 'provider_not_configured' });
@@ -558,6 +564,20 @@ test('runtime discovery survives failed provider metadata and omits unavailable 
   assert.equal((await f.infer(request)).status, 200);
   adapter = { ...adapter, infer: undefined };
   assert.deepEqual(await discover(), { available: false, reason: 'provider_unreachable' });
+  assert.deepEqual(logs.filter(([event]) => event === '[infer] runtime profile unavailable'), []);
+
+  await f.register('healthy');
+  lookupError = new TypeError('synthetic runtime lookup failure');
+  const response = await f.discover('infer.use,stt.use,tts.use');
+  assert.equal(response.status, 200);
+  const { infer, stt, tts } = await response.json();
+  assert.equal(infer.available, true);
+  assert.deepEqual(infer.profiles, profiles.map(profile => ({ ...profile, provider: 'healthy' })));
+  assert.deepEqual(stt, { available: false, reason: 'provider_not_configured', providers: [] });
+  assert.deepEqual(tts, stt);
+  await inferOk(f);
+  assert.deepEqual(logs.filter(([event]) => event === '[infer] runtime profile unavailable'),
+    [['[infer] runtime profile unavailable', 'TypeError']]);
 });
 
 for (const id of ['codex', 'agy']) {
@@ -697,7 +717,9 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   const modules = {
     'runtime/index.js': { getRuntime: async () => runtime },
     'runtime/session-command.js': { launchEnvironment: () => ({}) },
-    'model-catalog.js': { modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null, effortsFor: () => [] },
+    'model-catalog.js': {
+      currentCatalog: () => ({}), modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null, effortsFor: () => [],
+    },
     'runtime/run-model.js': { runModel: async () => '' },
   };
   const f = await fixture(t, {
