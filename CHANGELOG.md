@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+- `zylos add` saves component settings that contain `$`, `"` or `\` to `.env` without extra backslashes,
+  so components read the value that was entered.
 
 ## [1.2.2-beta.1] - 2026-12-23
 

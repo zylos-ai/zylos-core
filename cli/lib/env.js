@@ -60,6 +60,24 @@ export function readWorkspaceTimezone(root) {
 }
 
 /**
+ * Format one .env line that dotenv reads back as the same value.
+ * dotenv does not unescape `\"`, `\$` or `\\`, so a value with special characters
+ * is wrapped as-is in a quote character that keeps it intact.
+ *
+ * @param {string} key
+ * @param {string} value - Single-line value
+ * @returns {string}
+ */
+function formatEnvLine(key, value) {
+  const plain = `${key}=${value}`;
+  if (!/[\s#"'$`\\]/.test(value)) return plain;
+  const quoted = ["'", '"', '`'].filter(quote => !value.includes(quote)).map(quote => `${key}=${quote}${value}${quote}`);
+  // A trailing backslash can hide the closing quote and pull in later lines, so check with quotes below.
+  return [...quoted, plain].find(line => parseDotenv(`${line}\n'\n"\n\`\n`)[key] === value)
+    ?? `${key}="${value.replace(/"/g, '\\"')}"`;
+}
+
+/**
  * Append environment entries to .env file.
  * Skips keys that already exist (append-only, never overwrites).
  *
@@ -82,10 +100,7 @@ export function writeEnvEntries(entries, componentName) {
     }
     // Strip any embedded \r\n characters from value
     const cleanValue = value.replace(/[\r\n]/g, '').trim();
-    // Quote values that contain spaces or special characters
-    const needsQuote = /[\s#"'$`\\]/.test(cleanValue);
-    const escaped = cleanValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$');
-    lines.push(`${key}=${needsQuote ? `"${escaped}"` : cleanValue}`);
+    lines.push(formatEnvLine(key, cleanValue));
     written.push(key);
   }
 

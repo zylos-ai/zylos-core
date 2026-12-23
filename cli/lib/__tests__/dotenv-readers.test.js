@@ -39,6 +39,19 @@ test('environment entry writes recognize exported existing keys and remain appen
   } finally { fs.rmSync(file, { force: true }); }
 });
 
+test('environment entry writes read back as the values that were entered', () => {
+  const file = path.join(ZYLOS_DIR, '.env');
+  assert.equal(fs.existsSync(file), false);
+  const entries = {
+    PLAIN: 'sk-abc_123', SPACES: 'two words', HASH: 'a#b', DOLLAR: 'pa$$w0rd', DOUBLE: 'say "hi"', SINGLE: "it's",
+    BACKSLASH: 'C:\\new\\dir', TRAILING: 'dir\\', AFTER_TRAILING: '#1', MIXED: `a'b"c$d`, ALL_QUOTES: 'a\'b"c`d',
+  };
+  try {
+    writeEnvEntries(entries, 'fixture');
+    assert.deepEqual(Object.fromEntries(readEnvFile()), entries);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 // Integration boundary: load the real PM2 template with a fixture instance and
 // installed Core on PATH; no PM2, tmux, runtime or database is started. Run when
 // template dotenv reads or Core dependency resolution changes; skip otherwise.
