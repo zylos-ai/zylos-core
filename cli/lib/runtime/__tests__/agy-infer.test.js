@@ -26,7 +26,7 @@ test('text inference reuses the isolated invocation and rejects images', t => {
 test('inference rejects a successful terminal event without a string response', t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-infer-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const prepared = infer.prepare({ messages: [], cwd, env: {}, model: 'test' });
+  const prepared = infer.prepare({ messages: [], cwd, env: { GEMINI_API_KEY: 'synthetic' }, model: 'test' });
   const terminal = { event: 'result', result: { status: 'SUCCESS',
     usage: { input_tokens: 12, output_tokens: 4 } } };
   assert.throws(() => prepared.decode(JSON.stringify(terminal)), /Invalid inference output/);
