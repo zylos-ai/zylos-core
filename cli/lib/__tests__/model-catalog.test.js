@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { currentCatalog, modelEntry, validateCatalog } from '../model-catalog.js';
-import { dreamSettingUpdate, dreamSettings } from '../dream-settings.js';
+import { dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../dream-settings.js';
 import { effectiveLaunchConfig, validateLaunchConfig } from '../runtime/session-command.js';
 import { buildArgs as codexArgs } from '../runtime/codex/launch.js';
 import { context as claudeContext } from '../runtime/claude/context.js';
@@ -183,4 +183,66 @@ test('dream effort follows its selected model and a deprecated model cannot be n
     code: 'invalid_effort',
   });
   assert.equal(dreamSettings({ ...config, memory_dream_model: { codex: 'custom' } }, codexRuntime).effort, 'minimal');
+});
+
+test('Antigravity dream reads recognized legacy variants and preserves opaque model IDs', async () => {
+  const { getRuntime } = await import('../runtime/index.js');
+  const runtime = await getRuntime('agy');
+  for (const [model, saved, expectedModel, effort] of [
+    [null, null, 'gemini-helium', 'medium'],
+    ['gemini-helium-high', null, 'gemini-helium', 'high'],
+    ['gemini-helium-high', 'low', 'gemini-helium', 'low'],
+    ['gemini-helium-high', 'max', 'gemini-helium', 'high'],
+    ['gemini-helium', 'xhigh', 'gemini-helium', 'xhigh'],
+    ['gemini-helium-max', 'medium', 'gemini-helium-max', null],
+    ['custom-high', 'medium', 'custom-high', null],
+    ['orchestrator-custom:custom-high', 'medium', 'orchestrator-custom:custom-high', null],
+    ['gemini-pro-orchestrator', 'medium', 'gemini-pro-orchestrator', null],
+  ]) {
+    const config = { memory_dream_model: { agy: model }, memory_dream_effort: { agy: saved } };
+    const settings = dreamSettings(config, runtime);
+    assert.equal(settings.model, expectedModel, model);
+    assert.equal(settings.effort, effort, model);
+    assert.equal(config.memory_dream_model.agy, model);
+    assert.equal(config.memory_dream_effort.agy, saved);
+  }
+});
+
+test('Antigravity dream saves canonical model and effort together and resets legacy effort', async () => {
+  const { getRuntime } = await import('../runtime/index.js');
+  const { evaluateConfigUpdate } = await import('../config-store.js');
+  const runtime = await getRuntime('agy');
+  const config = { memory_dream_model: { agy: 'gemini-helium-high', claude: 'claude-opus-5-5' } };
+  const save = (current, kind, value) => evaluateConfigUpdate(current,
+    dreamSettingUpdate(runtime, kind, value, { config: current })).config;
+  const cleared = save(config, 'effort', null);
+  assert.deepEqual(cleared.memory_dream_model, { agy: 'gemini-helium', claude: 'claude-opus-5-5' });
+  assert.equal(cleared.memory_dream_effort.agy, null);
+  assert.equal(dreamSettings(cleared, runtime).effort, 'medium');
+  const changed = save(config, 'effort', 'low');
+  assert.equal(changed.memory_dream_model.agy, 'gemini-helium');
+  assert.equal(changed.memory_dream_effort.agy, 'low');
+  const legacy = save(changed, 'model', 'claude-opus-5-5-high');
+  assert.equal(legacy.memory_dream_model.agy, 'claude-opus-5-5');
+  assert.equal(legacy.memory_dream_effort.agy, 'high');
+  const orchestrator = save(legacy, 'model', 'gemini-pro-orchestrator');
+  assert.equal(orchestrator.memory_dream_effort.agy, null);
+  assert.throws(() => save(orchestrator, 'effort', 'medium'), { code: 'invalid_effort' });
+  assert.throws(() => save(config, 'effort', 'not_applicable'), { code: 'invalid_effort' });
+});
+
+test('Antigravity legacy model selections use normalized catalog checks and current-model exemption', async () => {
+  const { getRuntime } = await import('../runtime/index.js');
+  const runtime = await getRuntime('agy');
+  const catalog = raw();
+  const entry = modelEntry('agy', 'gemini-4-hydrogen', catalog);
+  entry.deprecated = true;
+  const value = 'gemini-4-hydrogen-high';
+  assert.equal(dreamModelEntry(runtime, value, catalog), entry);
+  assert.throws(() => dreamSettingUpdate(runtime, 'model', value, { catalog }), /deprecated/);
+  const config = { memory_dream_model: { agy: 'gemini-4-hydrogen-low' } };
+  assert.doesNotThrow(() => dreamSettingUpdate(runtime, 'model', value, { catalog, config }));
+  entry.deprecated = false;
+  entry.minRuntimeVersion = '9.0.0';
+  assert.throws(() => dreamSettingUpdate(runtime, 'model', value, { catalog, installedVersion: '1.6.1' }), /9.0.0/);
 });

@@ -54,6 +54,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     inspectToolAccess: 'optional',
     defaultModel: 'required',
     defaultEffort: 'optional',
+    fallbackEfforts: 'optional',
+    normalizeModel: 'optional',
   }) }),
   naming: Object.freeze({ required: true, members: Object.freeze({
     defaultModel: 'required',

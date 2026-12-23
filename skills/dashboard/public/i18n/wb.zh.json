@@ -1264,6 +1264,7 @@
   "wb.settings.dream.model": "做梦模型",
   "wb.settings.dream.effort": "做梦思考强度",
   "wb.settings.dream.default": "默认（{value}）",
+  "wb.settings.dream.defaultPlain": "默认",
   "wb.settings.dream.reset": "恢复默认",
   "wb.settings.dream.confirm": "修改 {runtime} 的记忆做梦设置，下次做梦生效：",
   "wb.settings.dream.change.model": "模型：{value}",

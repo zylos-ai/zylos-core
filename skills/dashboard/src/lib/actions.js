@@ -17,7 +17,7 @@ const { readConfigStrict, configUnreadable } = await loadCoreModule('config-stor
 const { updateConfigWithLock } = await loadCoreModule('config-lock.js');
 const { modelEntry, modelSelectionError, requiredRuntimeVersion } = await loadCoreModule('model-catalog.js');
 const readInstalledVersions = createInstalledVersionReader();
-const { dreamSettings, dreamSettingUpdate } = await loadCoreModule('dream-settings.js');
+const { dreamSettings, dreamSettingUpdate, dreamModelEntry } = await loadCoreModule('dream-settings.js');
 const CORE_RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
 const modelRuntimeIds = runtimesWith('modelOverride');
 const dashboardModelRuntimes = await Promise.all(modelRuntimeIds.map(id => getDashboardRuntime(id)));
@@ -306,7 +306,7 @@ async function setDreamSetting(reqId, kind, body, zylosDir) {
   const configFile = path.join(zylosDir, '.zylos/config.json');
   const before = readConfigStrict(configFile);
   const config = before.state === 'ok' ? before.config : {};
-  const entry = kind === 'model' && typeof body.model === 'string' ? modelEntry(runtime.id, body.model.trim()) : null;
+  const entry = kind === 'model' ? dreamModelEntry(runtime, body.model) : null;
   const installedVersion = entry?.minRuntimeVersion ? (await readInstalledVersions())[runtime.id] : null;
   let update;
   try { update = dreamSettingUpdate(runtime, kind, body[kind], { config, installedVersion }); }

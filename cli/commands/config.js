@@ -1,4 +1,3 @@
-import { modelEntry } from '../lib/model-catalog.js';
 import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, readModelWindows, setModelThreshold } from '../lib/model-rotation-thresholds.js';
 /**
@@ -15,7 +14,7 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
 
 import { NOTICE_LANGUAGES } from '../../skills/comm-bridge/scripts/notice-language.js';
 import { readZylosConfigOrThrow, updateZylosConfigLocked } from '../lib/config.js';
-import { DREAM_SETTING_KEYS, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
+import { DREAM_SETTING_KEYS, dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
 import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName } from '../lib/runtime/index.js';
 import { switchProtocol, isCaddyAvailable } from '../lib/caddy.js';
 import { parseServerAlertTarget } from '../../skills/activity-monitor/scripts/supervisor-server-observation.js';
@@ -195,7 +194,7 @@ async function writeDreamSetting(key, value) {
   const config = readZylosConfigOrThrow();
   const runtime = await configuredRuntime(config);
   const kind = DREAM_KIND[key];
-  const entry = kind === 'model' && typeof value === 'string' ? modelEntry(runtime.id, value.trim()) : null;
+  const entry = kind === 'model' ? dreamModelEntry(runtime, value) : null;
   let installedVersion;
   if (entry?.minRuntimeVersion) {
     try { ({ version: installedVersion } = await runtime.install.probeVersion({ profile: 'dashboard' })); }

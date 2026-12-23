@@ -90,6 +90,15 @@ test('dream runtime adapters select their default model and medium effort with a
         assert.ok(!prepared.args.some(arg => arg.startsWith('mcp_servers.dream.command=')));
         break;
       case 'agy': {
+        assert.equal(prepared.args[prepared.args.indexOf('--model') + 1], 'gemini-helium-medium');
+        for (const [model, effort, expectedId] of [
+          ['gemini-helium', 'high', 'gemini-helium-high'],
+          ['gemini-pro-orchestrator', null, 'gemini-pro-orchestrator'],
+          ['custom-high', null, 'custom-high'],
+        ]) {
+          const call = await runtime.dream.prepare({ ...options, model, effort });
+          assert.equal(call.args[call.args.indexOf('--model') + 1], expectedId);
+        }
         const config = agyConfigurationPaths(prepared.env.HOME);
         const hooks = JSON.parse(fs.readFileSync(config.hooks, 'utf8'));
         assert.equal(hooks.dreaming.PreToolUse[0].matcher, '.*');
