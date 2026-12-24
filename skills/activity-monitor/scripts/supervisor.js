@@ -250,7 +250,10 @@ export function createSupervisor(deps) {
     checkAuth,requestProbe:runtime=>observer.requestProbe(runtime),log,now});
   const deletionInterrupts = new Map();
   admission=new SupervisorAdmission({db,deletionInterrupts,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
-    requestRelease:async scene=>lifecycle.requestRelease(scene,{configuration:{...await (deps.readReclaimConfiguration ?? readConfiguration)(),mode:(await readMode()).mode},scenes:[scene]}),
+    requestRelease: async (scene, options) => lifecycle.requestRelease(scene, {
+      configuration: { ...await (deps.readReclaimConfiguration ?? readConfiguration)(), mode: (await readMode()).mode },
+      scenes: [scene],
+    }, options),
     interruptRelease:async (scene,fence)=>lifecycle.interruptRelease(scene,fence,{configuration:await readConfiguration(),scenes:[scene]}),
     deferReclaim:async request=>lifecycle.deferReclaim(request,{configuration:await (deps.readReclaimConfiguration ?? readConfiguration)()}),
     startGroup:async request=>{

@@ -65,7 +65,8 @@ test('stop reports an absent run, timeout and rejection with distinct exit codes
   const timeout = await run(['--timeout', '1']);
   assert.equal(timeout.exitCode, 5);
   assert.equal(timeout.output.result, 'timeout');
-  assert.match(timeout.output.message, /may still take effect.*--interrupt/);
+  assert.equal(timeout.output.message,
+    'The original run was not confirmed to have exited before the deadline. The stop request may still be waiting or may have been cancelled. You can retry with --interrupt');
   assert.deepEqual(timeout.sleeps, [250, 250, 250, 250]);
   const rejected = await run([], { response: { kind: 'rejected', reply: { reason: 'manual_restart_pending' } } });
   assert.equal(rejected.exitCode, 1);

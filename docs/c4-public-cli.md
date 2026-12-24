@@ -37,9 +37,11 @@ wait times out.
 
 Use `zylos group stop --group <group> [--interrupt] [--timeout <seconds>]` to
 stop a non-Origin group in multi-session mode. The default waits for the
-current turn and reclaim check. New work delivered before fencing cancels
-that request. With `--interrupt`, the active turn can be cut short and its
-reply lost. Queued messages can start a new run.
+current turn and reclaim check, including turns started by work delivered
+before the release fence. Continuous work or active subagents can keep it
+waiting. The supervisor can still cancel the stop after fencing if its
+safety checks fail. With `--interrupt`, the active turn can be cut short and
+its reply lost. Queued messages can start a new run.
 
 The CLI waits up to 300 seconds by default. Use `--timeout` with a whole number
 from 1 to 600. It prints one JSON line with a `result` and returns one of these
@@ -49,7 +51,7 @@ exit codes.
 | --- | --- | --- |
 | `stopped` | 0 | The original run ended and released its slot. The response includes its `runId`. |
 | `not_running` | 6 | The group had no run when the supervisor checked. |
-| `timeout` | 5 | The CLI could not confirm exit by the deadline. The request may still take effect. |
+| `timeout` | 5 | The CLI could not confirm that the original run exited by the deadline. The request may still be waiting or may have been cancelled. You can retry with `--interrupt`. |
 | `error` | 1 | The response includes a `code` and `message` for the argument, admission, or transport failure. |
 
 ## External sends and session handoffs

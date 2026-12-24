@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Graceful group stops from the CLI and Dashboard survive work delivered before
+  the release fence, including the message that started the group's first turn.
+
 ## [1.2.2-beta.3] - 2026-12-24
 
 Third beta of 1.2.2, on top of 1.2.2-beta.2. Sandboxed components can now run

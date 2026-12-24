@@ -191,7 +191,7 @@ export class SupervisorAdmission {
     let result;
     if (external && request.interrupt) result = await this.interruptRelease(scene, fence);
     else if (fence) result = { ok: true, result: 'already_accepted' };
-    else result = await this.requestRelease(scene);
+    else result = await this.requestRelease(scene, { external });
     return external && result.ok ? { ...result, runId: run.runId } : result;
   }
 

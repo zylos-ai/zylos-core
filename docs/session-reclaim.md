@@ -79,8 +79,13 @@ so it ends whenever that row is deleted.
 In multi-session mode, `zylos group stop` asks the supervisor to identify the
 current non-Origin run and submit a release. Admission uses the same
 transition, drain fence and pending-restart checks as self-requested release.
-The regular release check can defer the request, and delivery of new work
-before fencing cancels it.
+New work delivered before fencing cancels only a self-requested release.
+A default external stop, including a stop submitted from Dashboard, waits
+for the run to finish its turn, become idle, and settle the regular release
+check. Continuous incoming work or active subagents can keep it waiting.
+The release check can defer the stop. Once fenced, the supervisor can still
+cancel it if the run becomes busy, a subagent becomes active, a delivery is
+in flight, the run changes, or a conflicting fence takes precedence.
 
 With `--interrupt`, the supervisor writes the release fence directly and marks
 the current run for interruption. It waits for in-flight delivery to drain and

@@ -86,7 +86,7 @@ export async function runGroupStopCli(args, { io = process, submit, db, now = Da
       await sleep(Math.min(POLL_MS, remaining));
     }
     return write({ result: 'timeout', sessionGroup, timeoutSeconds,
-      message: 'No exit was confirmed before the deadline. The stop request may still take effect. You can retry with --interrupt' });
+      message: 'The original run was not confirmed to have exited before the deadline. The stop request may still be waiting or may have been cancelled. You can retry with --interrupt' });
   } catch (cause) {
     return write({ result: 'error', sessionGroup, code: cause.code ?? 'GROUP_STOP_FAILED', message: cause.message });
   }
