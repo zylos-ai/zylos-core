@@ -58,7 +58,8 @@ export const dream = Object.freeze({
   async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal }) {
     const serverNames = await listMcpServerNames(env, cwd, signal);
     const answer = path.join(cwd, 'answer.json');
-    const args = ['-a', 'never', 'exec', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
+    const args = ['-a', 'never', 'exec', '-m', model,
+      ...(effort === undefined ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`]),
       '--sandbox', 'read-only', '--ignore-rules', '--skip-git-repo-check',
       '--ephemeral', ...DREAM_DISABLED_FEATURE_ARGS, '-c', 'web_search="disabled"',
       '-c', 'notify=[]', '-c', `developer_instructions=${JSON.stringify(instructions)}`,

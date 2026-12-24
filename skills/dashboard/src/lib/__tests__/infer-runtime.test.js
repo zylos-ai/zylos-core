@@ -252,3 +252,97 @@ test('a failed usage append emits a diagnostic without private details and prese
     assert.equal(diagnostic.includes(detail), false);
   }
 });
+
+function discoveryFixture() {
+  const ids = ['claude', 'codex', 'agy'];
+  const runtime = {
+    defaultId: 'agy',
+    now: 1000,
+    installed: new Set(ids),
+    models: Object.fromEntries(ids.map(id => [id, [{ id: 'shared/model', efforts: ['high'] }]])),
+    signIn: { claude: 'signed_in', codex: 'signed_out', agy: 'unknown' },
+    checks: [],
+    env: {},
+  };
+  const modules = {
+    'runtime/index.js': { SUPPORTED_RUNTIMES: ids, getRuntime: async id => ({
+      id, launch: {}, identity: { findExecutable: () => runtime.installed.has(id) ? id : null },
+      infer: {
+        prepare() {},
+        vision: id !== 'agy',
+        async localSignIn({ executable, env }) {
+          runtime.checks.push([executable, env]);
+          const result = runtime.signIn[id];
+          if (result instanceof Error) throw result;
+          return result;
+        },
+      },
+    }) },
+    'runtime/session-command.js': { launchEnvironment: () => runtime.env },
+    'model-catalog.js': {
+      currentCatalog: () => ({}),
+      modelsFor: id => runtime.models[id],
+      modelSelectionError: (model, version) => model.deprecated || (model.minRuntimeVersion && version === '1.0.0'),
+    },
+  };
+  const service = makeRuntime({
+    defaultRuntimeId: () => runtime.defaultId, now: () => runtime.now,
+    installedVersions: () => ({ claude: '1.0.0', codex: '1.0.0' }), loadCore: file => modules[file],
+  });
+  return { runtime, service };
+}
+
+test('discovery advertises each available runtime independently of the default', async () => {
+  const { runtime, service } = discoveryFixture();
+  const discovery = await service.discover();
+  assert.deepEqual(discovery.runtimes, [
+    { id: 'claude', available: true },
+    { id: 'codex', available: false, reason: 'not_signed_in' },
+    { id: 'agy', default: true, available: true },
+  ]);
+  assert.deepEqual(discovery.models, [
+    { id: 'claude/shared/model', runtime: 'claude', vision: true, efforts: ['high'] },
+    { id: 'agy/shared/model', runtime: 'agy', vision: false, efforts: ['high'] },
+  ]);
+  runtime.defaultId = 'codex';
+  assert.equal((await service.discover()).runtimes.find(item => item.default).id, 'codex');
+  const target = await service.resolve('agy', 'shared/model');
+  assert.equal(target.plan.runtime.id, 'agy');
+  assert.equal(target.rawModel, 'shared/model');
+});
+
+test('readiness checks are isolated, coalesced and refreshed by expiry or environment changes', async () => {
+  const { runtime, service } = discoveryFixture();
+  runtime.signIn.codex = new Error('synthetic failure');
+  const target = await service.resolve('claude', 'shared/model');
+  assert.equal(target.plan.runtime.id, 'claude');
+  assert.deepEqual(runtime.checks, [['claude', {}]]);
+  const [first, second] = await Promise.all([service.discover(), service.discover()]);
+  assert.deepEqual(first, second);
+  assert.equal(first.models.some(model => model.runtime === 'codex'), true);
+  assert.deepEqual(runtime.checks.map(([id]) => id), ['claude', 'codex', 'agy']);
+  runtime.now += 59_999;
+  await service.resolve('claude', 'shared/model');
+  assert.equal(runtime.checks.length, 3);
+  runtime.now++;
+  await service.resolve('claude', 'shared/model');
+  assert.equal(runtime.checks.length, 4);
+  runtime.env = { TEST_SETTING: 'changed' };
+  await service.resolve('claude', 'shared/model');
+  assert.deepEqual(runtime.checks.at(-1), ['claude', { TEST_SETTING: 'changed' }]);
+  assert.equal(runtime.checks.length, 5);
+});
+
+test('discovery distinguishes unavailable runtimes from a filtered catalog', async () => {
+  const { runtime, service } = discoveryFixture();
+  runtime.installed = new Set(['codex']);
+  const signedOut = await service.discover();
+  assert.equal(signedOut.reason, 'no_runtime_available');
+  assert.deepEqual(signedOut.models, []);
+  runtime.installed.add('claude');
+  assert.deepEqual((await service.discover()).models.map(item => item.runtime), ['claude']);
+  runtime.models.claude = [{ id: 'old', deprecated: true }, { id: 'future', minRuntimeVersion: '2.0.0' }];
+  const filtered = await service.discover();
+  assert.equal(filtered.reason, 'no_models');
+  assert.deepEqual(filtered.models, []);
+});

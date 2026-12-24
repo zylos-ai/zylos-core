@@ -32,6 +32,9 @@ const profiles = [
   { name: 'text', vision: false },
 ];
 
+const unavailableCore = { id: 'core', available: false, reason: 'no_runtime_available', runtimes: [], models: [] };
+const advertisedModels = items => items.map(({ name, vision }) => ({ id: name, vision, efforts: [] }));
+
 async function listen(t, handler) {
   const server = http.createServer((req, res) => {
     Promise.resolve(handler(req, res)).catch(error => res.destroy(error));
@@ -190,9 +193,9 @@ async function expectError(response, status, code) {
 test('inference permission and request validation run before contacting providers', async t => {
   const f = await fixture(t);
   await f.register('primary');
-  await expectError(await f.infer({ profile: 'vision' }, { scope: 'tts.use' }), 403, 'insufficient_scope');
-  await expectError(await f.infer({ profile: 'vision', timeout_ms: 60001 }), 400, 'invalid_request');
-  await expectError(await f.infer({ profile: 'vision', messages: [
+  await expectError(await f.infer({ provider: 'primary', model: 'vision' }, { scope: 'tts.use' }), 403, 'insufficient_scope');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision', timeout_ms: 60001 }), 400, 'invalid_request');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision', messages: [
     { role: 'user', content: [{ type: 'image_base64', media_type: 'image/gif', data: 'Z2lm' }] },
   ] }), 400, 'invalid_request');
   assert.equal(f.infoReads(), 0);
@@ -200,38 +203,38 @@ test('inference permission and request validation run before contacting provider
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
-// Run when capability discovery, profile validation, or conflict handling changes.
-test('discovery projects permissions and reports unconfigured and conflicting profiles', async t => {
+// Run when capability discovery and provider-scoped model selection changes.
+test('discovery projects permissions and reports models separately per provider', async t => {
   const f = await fixture(t);
-  const infer = { available: false, reason: 'provider_not_configured' };
-  const stt = { ...infer, providers: [] };
+  const stt = { available: false, reason: 'provider_not_configured', providers: [] };
+  const infer = { ...stt, providers: [unavailableCore] };
   const tts = { ...stt };
   assert.deepEqual(await (await f.discover('stt.use,tts.use,infer.use')).json(), { stt, tts, infer });
   assert.deepEqual(await (await f.discover('stt.use,tts.use')).json(), { stt, tts });
-  await expectError(await f.infer({ profile: 'vision' }), 503, 'provider_not_configured');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision' }), 404, 'model_not_found');
   await f.register('primary', undefined, [profiles[0], { ...profiles[1], latency: 'bogus' }]);
   await f.register('secondary', undefined, [{ ...profiles[0], latency: 'fast' }]);
   const advertised = (await (await f.discover()).json()).infer;
-  assert.deepEqual(advertised, { available: true, profiles: [
-    { name: 'vision', vision: true, provider: 'primary' },
-    { name: 'text', vision: false, provider: 'primary' },
-    { name: 'vision', vision: true, provider: 'secondary', available: false, reason: 'name_conflict' },
+  assert.deepEqual(advertised, { available: true, providers: [
+    unavailableCore,
+    { id: 'primary', available: true, models: advertisedModels(profiles) },
+    { id: 'secondary', available: true, models: advertisedModels([profiles[0]]) },
   ] });
-  await expectError(await f.infer({ profile: 'nope' }), 404, 'profile_not_found');
-  await expectError(await f.infer({ profile: 'text', messages: images }), 400, 'invalid_request');
+  await expectError(await f.infer({ provider: 'primary', model: 'nope' }), 404, 'model_not_found');
+  await expectError(await f.infer({ provider: 'primary', model: 'text', messages: images }), 400, 'invalid_request');
   assert.equal(f.calls(), 0);
 });
 
-test('an unresolved profile is retryable when provider metadata is incomplete', async t => {
+test('an unreachable target does not fall back to another provider with the same model', async t => {
   const f = await fixture(t);
-  await f.register('primary', undefined, [profiles[1]]);
+  await f.register('primary', undefined, [profiles[0]]);
   await f.register('secondary', undefined, [profiles[0]], 500);
-  const response = await f.infer({ profile: 'vision' });
+  const response = await f.infer({ provider: 'secondary', model: 'vision' });
   assert.equal(response.status, 502);
   const { error } = await response.json();
   assert.equal(error.code, 'provider_unreachable');
   assert.equal(error.recoverable, true);
-  assert.equal(f.infoReads(), 2);
+  assert.equal(f.infoReads(), 1);
   assert.equal(f.calls(), 0);
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
@@ -240,26 +243,27 @@ test('an unresolved profile is retryable when provider metadata is incomplete', 
 test('inference rejects provider metadata with a non-boolean vision flag', async t => {
   const f = await fixture(t);
   await f.register('primary', undefined, [{ ...profiles[0], vision: 'yes' }]);
-  await expectError(await f.infer({ profile: 'vision', messages: images }), 502, 'provider_unreachable');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision', messages: images }), 502, 'provider_unreachable');
   assert.equal(f.calls(), 0);
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
-test('vision requests use the first provider and return measured latency and parsed output', async t => {
+test('vision requests use the selected provider and return measured latency and parsed output', async t => {
   const f = await fixture(t);
   await f.register('primary');
   await f.register('secondary');
-  const request = { profile: 'vision', messages: images, response_format: 'json' };
+  const request = { provider: 'secondary', model: 'vision', messages: images, response_format: 'json' };
   const before = Date.now();
   const response = await f.inferWithUsage(request, null);
   assert.equal(response.status, 200);
   const { latency_ms, ...body } = await response.json();
   assert.ok(Number.isFinite(latency_ms) && latency_ms >= 0);
-  assert.deepEqual(body, { ok: true, text: '{"answer":42}', json: { answer: 42 }, backend: 'primary',
+  assert.deepEqual(body, { ok: true, text: '{"answer":42}', json: { answer: 42 }, backend: 'secondary',
     usage: { input_tokens: 12, output_tokens: 6 } });
   const { deadline_ms, ...forwarded } = f.forwarded();
   assert.ok(deadline_ms >= before + 15000 && deadline_ms <= Date.now() + 15000);
-  assert.deepEqual(forwarded, { ...request, timeout_ms: 15000 });
+  assert.deepEqual(forwarded, { profile: 'vision', messages: images, response_format: 'json', timeout_ms: 15000 });
+  assert.equal(f.infoReads(), 1);
   assert.deepEqual(f.leaseCounts(), [1, 1]);
 });
 
@@ -271,8 +275,8 @@ test('unknown provider errors and malformed JSON output use the documented codes
   await f.register('secondary', res => res.end(JSON.stringify({
     ok: true, text: 'not JSON', backend: 'secondary', usage: { input_tokens: 1, output_tokens: 1 },
   })), [profiles[1]]);
-  await expectError(await f.infer({ profile: 'vision' }), 502, 'provider_error');
-  await expectError(await f.infer({ profile: 'text', response_format: 'json' }), 502, 'output_not_json');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision' }), 502, 'provider_error');
+  await expectError(await f.infer({ provider: 'secondary', model: 'text', response_format: 'json' }), 502, 'output_not_json');
   assert.deepEqual(f.leaseCounts(), [2, 2]);
 });
 
@@ -284,7 +288,7 @@ test('inference normalizes a provider error when its HTTP status disagrees with 
       error: { code: 'rate_limited', message: 'Too many requests', recoverable: true },
     }));
   });
-  await expectError(await f.infer({ profile: 'vision' }), 502, 'provider_error');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision' }), 502, 'provider_error');
   assert.equal(f.calls(), 1);
   assert.deepEqual(f.leaseCounts(), [1, 1]);
 });
@@ -297,7 +301,7 @@ test('timeouts and client disconnects close upstream inference and release the l
   });
   const opening = () => new Promise(resolve => { observe = closed => resolve({ closed }); });
   const timeoutOpened = opening();
-  await expectError(await f.infer({ profile: 'vision', timeout_ms: 200 }), 504, 'provider_timeout');
+  await expectError(await f.infer({ provider: 'primary', model: 'vision', timeout_ms: 200 }), 504, 'provider_timeout');
   const { closed: timedOut } = await timeoutOpened;
   await timedOut;
   assert.deepEqual(f.leaseCounts(), [1, 1]);
@@ -305,7 +309,7 @@ test('timeouts and client disconnects close upstream inference and release the l
   const release = f.waitForRelease();
   const controller = new AbortController();
   const clientOpened = opening();
-  const client = f.infer({ profile: 'vision' }, { signal: controller.signal });
+  const client = f.infer({ provider: 'primary', model: 'vision' }, { signal: controller.signal });
   const { closed } = await clientOpened;
   controller.abort();
   await assert.rejects(client, { name: 'AbortError' });
@@ -314,7 +318,7 @@ test('timeouts and client disconnects close upstream inference and release the l
 });
 
 async function inferOk(f, options) {
-  const response = await f.infer({ profile: 'text' }, options);
+  const response = await f.infer({ provider: options?.provider ?? 'primary', model: 'text' }, options);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).ok, true);
 }
@@ -331,7 +335,7 @@ test('inference returns the default RPM retry time and allows a request after ex
   await inferOk(f);
   time += 1250;
   for (let n = 1; n < 30; n++) await inferOk(f);
-  await expectRateLimit(await f.infer({ profile: 'text' }), 59);
+  await expectRateLimit(await f.infer({ provider: 'primary', model: 'text' }), 59);
   assert.equal(f.calls(), 30);
   time += 58_750;
   await inferOk(f);
@@ -344,7 +348,7 @@ test('inference uses the default RPM for a host component with only a declaratio
   await f.register('primary');
   const caller = { component: true };
   for (let n = 0; n < 30; n++) await inferOk(f, caller);
-  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  await expectRateLimit(await f.infer({ provider: 'primary', model: 'text' }, caller), 60);
   assert.equal(f.calls(), 30);
 });
 
@@ -354,10 +358,10 @@ test('inference applies saved approval to the next request of the same caller', 
   await f.register('primary');
   const caller = { component: true };
   for (let n = 0; n < 30; n++) await inferOk(f, caller);
-  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  await expectRateLimit(await f.infer({ provider: 'primary', model: 'text' }, caller), 60);
   f.approveQuota({ rpm: 60, concurrency: 2 });
   for (let n = 30; n < 60; n++) await inferOk(f, caller);
-  await expectRateLimit(await f.infer({ profile: 'text' }, caller), 60);
+  await expectRateLimit(await f.infer({ provider: 'primary', model: 'text' }, caller), 60);
   assert.equal(f.calls(), 60);
   await inferOk(f); // An API key principal still has its own empty window.
 });
@@ -369,7 +373,7 @@ for (const outcome of ['success', 'disconnect']) {
     await f.register('primary', res => opened(res));
     function start(options) {
       const ready = new Promise(resolve => { opened = resolve; });
-      const response = f.infer({ profile: 'text' }, options);
+      const response = f.infer({ provider: 'primary', model: 'text' }, options);
       return { ready, response };
     }
     const controller = new AbortController();
@@ -386,7 +390,7 @@ for (const outcome of ['success', 'disconnect']) {
       assert.equal(response.status, 200, JSON.stringify(body));
       assert.equal(body.ok, true);
     }
-    await expectRateLimit(await f.infer({ profile: 'text' }), 1);
+    await expectRateLimit(await f.infer({ provider: 'primary', model: 'text' }), 1);
     assert.equal(f.calls(), 2);
     if (outcome === 'success') {
       finish(endingProvider);
@@ -434,23 +438,23 @@ if (input.includes('Wait for cancellation')) {
 }
 `, { mode: 0o700 });
     return createRuntimeInfer({
-      root, runtimeId: () => selectedRuntime, readConfig: () => ({}), installedVersions: () => ({ claude: '99.0.0' }),
+      root, defaultRuntimeId: () => selectedRuntime, readConfig: () => ({}), installedVersions: () => ({ claude: '99.0.0' }),
       processEnv, log() {},
     });
   } });
   const first = (await (await f.discover()).json()).infer;
-  const [runtime] = first.profiles;
+  const [runtime] = first.providers;
   assert.equal(first.available, true);
-  assert.equal(first.profiles.length, 1);
-  assert.equal(runtime.provider, 'core');
-  assert.equal(runtime.vision, true);
-  assert.equal(Object.hasOwn(runtime, 'latency'), false);
-  assert.equal(Object.hasOwn(runtime, 'default'), false);
+  assert.equal(Object.hasOwn(first, 'profiles'), false);
+  assert.equal(runtime.id, 'core');
+  assert.equal(runtime.runtimes.find(({ id }) => id === 'claude').default, true);
+  assert.ok(runtime.models.every(({ vision }) => vision));
   const selected = runtime.models.find(item => item.efforts.length);
   assert.ok(selected);
+  const rawModel = selected.id.slice('claude/'.length);
   const literal = { type: 'text', text: 'Literal [image 1]' };
   const jpeg = { type: 'image_base64', media_type: 'image/jpeg', data: 'Yg==' };
-  const request = { profile: 'runtime', model: selected.id, effort: selected.efforts[0],
+  const request = { provider: 'core', model: selected.id, effort: selected.efforts[0],
     messages: [{ role: 'user', content: [literal, ...images[0].content, jpeg] }] };
   for (const field of ['model', 'effort']) {
     const response = await f.infer({ ...request, [field]: undefined });
@@ -464,27 +468,27 @@ if (input.includes('Wait for cancellation')) {
     await expectError(await f.infer({ ...request, ...patch }), 400, 'invalid_request');
   }
   assert.equal(fs.existsSync(capture), false);
-  await f.register('external', undefined, [{ ...profiles[0], name: 'runtime' }]);
-  const advertised = (await (await f.discover()).json()).infer.profiles;
-  assert.equal(advertised[1].name, 'runtime');
-  assert.equal(advertised[1].provider, 'external');
-  assert.equal(advertised[1].available, false);
-  assert.equal(advertised[1].reason, 'name_conflict');
-  await f.register('other', undefined, [profiles[1]]);
-  await expectError(await f.infer({ profile: 'text', model: selected.id }), 400, 'invalid_request');
-  await expectError(await f.infer({ profile: 'text', effort: selected.efforts[0] }), 400, 'invalid_request');
+  await f.register('core', undefined, profiles);
+  await f.register('external', undefined, [{ ...profiles[0], name: selected.id }]);
+  const { providers } = (await (await f.discover()).json()).infer;
+  assert.deepEqual(providers.map(provider => provider.id), ['core', 'external']);
+  await expectError(await f.infer({ provider: 'external', model: selected.id, effort: selected.efforts[0] }),
+    400, 'invalid_request');
+  await expectError(await f.infer({ provider: 'core', model: 'vision' }), 400, 'invalid_request');
+  assert.equal(f.calls(), 0);
+  assert.equal((await f.infer({ provider: 'external', model: selected.id })).status, 200);
   const expectedUsage = { runtime: 'claude', caller: 'infer', entries: [{
-    model: selected.id, usage: { input_tokens: 5, output_tokens: 3, cache_read_input_tokens: 2 },
+    model: rawModel, usage: { input_tokens: 5, output_tokens: 3, cache_read_input_tokens: 2 },
   }] };
   const response = await f.inferWithUsage({ ...request, response_format: 'json', max_tokens: 1 }, expectedUsage);
   assert.equal(response.status, 200);
   const body = await response.json();
-  assert.equal(body.backend, selected.id);
+  assert.equal(body.backend, rawModel);
   assert.deepEqual(body.json, { ok: true });
   assert.deepEqual(body.usage, { input_tokens: 7, output_tokens: 3 });
-  assert.equal(f.calls(), 0);
+  assert.equal(f.calls(), 1);
   const launched = JSON.parse(fs.readFileSync(capture, 'utf8'));
-  assert.equal(launched.argv[launched.argv.indexOf('--model') + 1], selected.id);
+  assert.equal(launched.argv[launched.argv.indexOf('--model') + 1], rawModel);
   assert.equal(launched.argv[launched.argv.indexOf('--tools') + 1], '');
   assert.equal(launched.argv.includes('--strict-mcp-config'), true);
   assert.equal(launched.argv[launched.argv.indexOf('--effort') + 1], selected.efforts[0]);
@@ -544,61 +548,16 @@ if (input.includes('Wait for cancellation')) {
   assert.equal((await f.infer(request)).status, 200);
 });
 
-test('runtime discovery survives failed provider metadata and omits unavailable adapters', async t => {
-  const logs = [];
-  let lookupError;
-  let adapter = { infer: { vision: false, prepare: () => ({
-    decode: () => ({ text: 'ok', usage: { input_tokens: 1, output_tokens: 2 } }),
-  }) }, launch: {}, identity: { findExecutable: () => null } };
-  const catalog = await import('../cli/lib/model-catalog.js');
-  const modules = {
-    'runtime/index.js': { getRuntime() {
-      if (lookupError) throw lookupError;
-      return adapter;
-    } },
-    'runtime/session-command.js': { launchEnvironment: () => ({}) },
-    'model-catalog.js': {
-      ...catalog,
-      modelsFor: () => [{ id: 'current' }, { id: 'old', deprecated: true }, { id: 'future', minRuntimeVersion: '2.0.0' }],
-      effortsFor: () => [],
-    },
-    'runtime/run-model.js': { runModel: async () => '' },
-    'model-call-usage.js': { appendCallUsage },
-  };
-  const f = await fixture(t, { runtimeOptions: root => createRuntimeInfer({
-    root, runtimeId: () => 'synthetic', readConfig: () => ({}),
-    installedVersions: () => ({ synthetic: '1.0.0' }), loadCore: file => modules[file],
-    log: (...args) => logs.push(args),
-  }) });
-  const discover = async () => (await (await f.discover()).json()).infer;
-  assert.deepEqual(await discover(), { available: false, reason: 'provider_not_configured' });
-  adapter = { ...adapter, id: 'synthetic', identity: { findExecutable: () => 'fake-cli' } };
-  await f.register('external', undefined, profiles, 503);
-  assert.deepEqual(await discover(), { available: true, profiles: [{
-    name: 'runtime', vision: false, provider: 'core', runtime: 'synthetic', models: [{ id: 'current', efforts: [] }],
-  }] });
-  const request = { profile: 'runtime', system: 'test', model: 'current' };
-  for (const model of ['old', 'future']) {
-    await expectError(await f.infer({ ...request, model }), 400, 'invalid_request');
-  }
-  assert.deepEqual(f.leaseCounts(), [0, 0]);
-  assert.equal((await f.infer(request)).status, 200);
-  adapter = { ...adapter, infer: undefined };
-  assert.deepEqual(await discover(), { available: false, reason: 'provider_unreachable' });
-  assert.deepEqual(logs.filter(([event]) => event === '[infer] runtime profile unavailable'), []);
-
-  await f.register('healthy');
-  lookupError = new TypeError('synthetic runtime lookup failure');
-  const response = await f.discover('infer.use,stt.use,tts.use');
-  assert.equal(response.status, 200);
-  const { infer, stt, tts } = await response.json();
-  assert.equal(infer.available, true);
-  assert.deepEqual(infer.profiles, profiles.map(profile => ({ ...profile, provider: 'healthy' })));
-  assert.deepEqual(stt, { available: false, reason: 'provider_not_configured', providers: [] });
-  assert.deepEqual(tts, stt);
-  await inferOk(f);
-  assert.deepEqual(logs.filter(([event]) => event === '[infer] runtime profile unavailable'),
-    [['[infer] runtime profile unavailable', 'TypeError']]);
+test('discovery keeps per-provider reasons when every provider is unavailable', async t => {
+  const f = await fixture(t);
+  await f.register('model-provider', undefined, []);
+  await f.register('unreachable', undefined, profiles, 503);
+  const { infer } = await (await f.discover()).json();
+  assert.deepEqual(infer, { available: false, reason: 'no_runtime_available', providers: [
+    unavailableCore,
+    { id: 'model-provider', available: false, reason: 'no_models', models: [] },
+    { id: 'unreachable', available: false, reason: 'provider_unreachable' },
+  ] });
 });
 
 for (const id of ['codex', 'agy']) {
@@ -612,7 +571,9 @@ for (const id of ['codex', 'agy']) {
       fs.writeFileSync(path.join(bin, id), `#!${process.execPath}
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
-if (argv.includes('mcp')) {
+if (argv.join(' ') === 'login status') {
+  console.error('Logged in using ChatGPT');
+} else if (argv.includes('mcp')) {
   console.log(JSON.stringify([{name: 'fixture-mcp'}]));
 } else {
   const input = fs.readFileSync(0, 'utf8');
@@ -634,31 +595,32 @@ if (argv.includes('mcp')) {
 }
 `, { mode: 0o700 });
       return createRuntimeInfer({
-        root, runtimeId: () => id, installedVersions: () => ({ [id]: '99.0.0' }), readConfig: () => ({}),
+        root, defaultRuntimeId: () => id, installedVersions: () => ({ [id]: '99.0.0' }), readConfig: () => ({}),
         processEnv: { HOME: root, PATH: bin }, log() {},
       });
     } });
     const isCodex = id === 'codex';
-    const { profiles: [runtime] } = (await (await f.discover()).json()).infer;
-    assert.equal(runtime.vision, isCodex);
+    const { providers: [runtime] } = (await (await f.discover()).json()).infer;
     const model = runtime.models.find(item => Boolean(item.efforts.length) === isCodex);
     assert.ok(model);
+    assert.equal(model.vision, isCodex);
+    const rawModel = model.id.slice(id.length + 1);
     const effort = model.efforts[0];
-    const request = { profile: 'runtime', model: model.id, effort, messages: [{ role: 'user', content: 'Hello' }] };
+    const request = { provider: 'core', model: model.id, effort, messages: [{ role: 'user', content: 'Hello' }] };
     if (!isCodex) {
       await expectError(await f.infer({ ...request, messages: images }), 400, 'invalid_request');
       await expectError(await f.infer({ ...request, effort: 'low' }), 400, 'invalid_request');
       assert.equal(fs.existsSync(capture), false);
     }
     const expectedUsage = { runtime: id, caller: 'infer', entries: [{
-      model: model.id, usage: { input_tokens: 12, output_tokens: 6,
+      model: rawModel, usage: { input_tokens: 12, output_tokens: 6,
         ...(isCodex ? { cached_input_tokens: 8 } : { thinking_tokens: 4, cache_read_tokens: 3 }) },
     }] };
     const checkAnswer = async response => {
       assert.equal(response.status, 200);
       const { text, backend, usage } = await response.json();
       assert.equal(text, 'answer');
-      assert.equal(backend, model.id);
+      assert.equal(backend, rawModel);
       assert.deepEqual(usage, { input_tokens: 12, output_tokens: 6 });
     };
     await checkAnswer(await f.inferWithUsage(request, expectedUsage));
@@ -691,7 +653,7 @@ if (argv.includes('mcp')) {
     const [plain, vision] = launches;
     if (isCodex) {
       assert.equal(plain.input, 'Hello');
-      assert.equal(plain.argv[plain.argv.indexOf('-m') + 1], model.id);
+      assert.equal(plain.argv[plain.argv.indexOf('-m') + 1], rawModel);
       assert.ok(plain.argv.includes(`model_reasoning_effort="${effort}"`));
       assert.ok(plain.argv.includes('mcp_servers={"fixture-mcp"={enabled=false}}'));
       assert.equal(plain.argv[plain.argv.indexOf('--sandbox') + 1], 'read-only');
@@ -705,7 +667,7 @@ if (argv.includes('mcp')) {
         { file: 'image-2.jpg', data: 'Yg==', mode: 0o600 },
       ]);
     } else {
-      assert.equal(plain.argv[plain.argv.indexOf('--model') + 1], model.id);
+      assert.equal(plain.argv[plain.argv.indexOf('--model') + 1], rawModel);
       assert.equal(JSON.parse(plain.input).message.content, 'Hello');
     }
   });
@@ -730,7 +692,7 @@ test('runtime admission protects caller quotas and holds slots through cooperati
     id: 'synthetic',
     launch: { env: {} },
     identity: { findExecutable: () => 'synthetic' },
-    infer: { vision: false, async prepare({ system, signal }) {
+    infer: { vision: false, localSignIn: async () => 'unknown', async prepare({ system, signal }) {
       const gate = Promise.withResolvers();
       jobs.set(system, gate);
       started.get(system)?.resolve();
@@ -747,10 +709,10 @@ test('runtime admission protects caller quotas and holds slots through cooperati
     } },
   };
   const modules = {
-    'runtime/index.js': { getRuntime: async () => runtime },
+    'runtime/index.js': { SUPPORTED_RUNTIMES: ['synthetic', 'second'], getRuntime: async id => ({ ...runtime, id }) },
     'runtime/session-command.js': { launchEnvironment: () => ({}) },
     'model-catalog.js': {
-      currentCatalog: () => ({}), modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null, effortsFor: () => [],
+      currentCatalog: () => ({}), modelsFor: () => [{ id: 'model', efforts: [] }], modelSelectionError: () => null,
     },
     'runtime/run-model.js': { runModel: async () => '' },
     'model-call-usage.js': { appendCallUsage },
@@ -763,12 +725,12 @@ test('runtime admission protects caller quotas and holds slots through cooperati
     },
     onReleaseLease() { if (failRelease) throw new Error('synthetic release failure'); },
     runtimeOptions: root => createRuntimeInfer({
-      root, runtimeId: () => runtime.id, readConfig: () => ({}), installedVersions: () => ({}),
+      root, defaultRuntimeId: () => runtime.id, readConfig: () => ({}), installedVersions: () => ({}),
       loadCore: async file => modules[file], log() {},
     }),
   });
   await f.register('external');
-  const request = { profile: 'runtime', model: 'model', system: 'prompt' };
+  const request = { provider: 'core', model: 'synthetic/model', system: 'prompt' };
   rejectAcquire = true;
   await expectRateLimit(await f.infer(request), 1);
   rejectAcquire = false;
@@ -784,12 +746,12 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   };
   const first = await start('cancel', { timeout_ms: 500, component: 'first' });
   await cancelled.promise;
-  const second = await start('hold', { component: 'second' });
+  const second = await start('hold', { component: 'second', model: 'second/model' });
   const before = f.leaseCounts()[0];
   await expectRateLimit(await f.infer(request, { component: 'third' }), 1);
   assert.equal(f.leaseCounts()[0], before);
   assert.deepEqual(admittedCallers, ['first', 'second']);
-  await inferOk(f, { component: 'third' });
+  await inferOk(f, { component: 'third', provider: 'external' });
 
   releaseCancelled.resolve();
   await expectError(await first.response, 504, 'provider_timeout');
@@ -806,4 +768,105 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   jobs.get('released').resolve();
   jobs.get('also released').resolve();
   for (const run of [fourth, fifth]) assert.equal((await run.response).status, 200);
+});
+
+test('model selection validates before inference and checks only the selected provider', async t => {
+  const checks = [];
+  const launches = [];
+  const ids = ['claude', 'codex', 'agy'];
+  const shared = 'shared/model';
+  let agyInstalled = false;
+  const f = await fixture(t, { runtimeOptions(root) {
+    const modules = {
+      'runtime/index.js': { SUPPORTED_RUNTIMES: ids, getRuntime: async id => ({
+        id, launch: {}, identity: { findExecutable: () => id === 'agy' && !agyInstalled ? null : id },
+        infer: {
+          vision: id !== 'agy',
+          async localSignIn() {
+            checks.push(id);
+            return id === 'codex' ? 'signed_out' : 'signed_in';
+          },
+          prepare() {
+            return { decode: () => ({ text: id, usage: { input_tokens: 1, output_tokens: 2 } }) };
+          },
+        },
+      }) },
+      'runtime/session-command.js': { launchEnvironment: () => ({}) },
+      'model-catalog.js': {
+        currentCatalog: () => ({}),
+        modelsFor: id => [{ id: shared, efforts: ['high'] }, { id: id + '-old', deprecated: true, efforts: [] }],
+        modelSelectionError: model => model.deprecated,
+      },
+      'runtime/run-model.js': { runModel: async executable => { launches.push(executable); } },
+      'model-call-usage.js': { appendCallUsage() {} },
+    };
+    return createRuntimeInfer({
+      root, defaultRuntimeId: () => 'agy', installedVersions: () => ({}), readConfig: () => ({}),
+      loadCore: file => modules[file],
+    });
+  } });
+  const core = { provider: 'core', model: 'claude/' + shared, effort: 'high', system: 'test' };
+  await f.register('external', undefined, [{ name: core.model, vision: false }]);
+  await f.register('unreachable', undefined, profiles, 503);
+  await f.register('core', undefined, [{ name: 'claude/unlisted', vision: true }]);
+
+  const invalid = [
+    { profile: 'runtime' }, { profile: null }, { provider: null }, { provider: '' },
+    { provider: undefined }, { model: null }, { model: undefined }, { model: 5 },
+    { model: 'claude' }, { model: '/model' }, { model: 'claude/' },
+    { effort: null }, { effort: '' }, { effort: 5 },
+  ];
+  for (const patch of invalid) {
+    const response = await f.infer({ ...core, ...patch });
+    assert.equal(response.status, 400, JSON.stringify(patch));
+    const { error } = await response.json();
+    assert.equal(error.code, 'invalid_request');
+    if (Object.hasOwn(patch, 'profile')) assert.match(error.message, /provider and model/);
+  }
+
+  for (const patch of [
+    { provider: 'missing' }, { model: 'missing/' + shared },
+    { model: 'codex/claude-opus-5-5' }, { model: 'claude/claude-old' },
+    { model: 'claude/unlisted' },
+  ]) {
+    const response = await f.infer({ ...core, ...patch });
+    assert.equal(response.status, 404, JSON.stringify(patch));
+    const { error } = await response.json();
+    assert.equal(error.code, 'model_not_found');
+    assert.equal(error.recoverable, false);
+  }
+  assert.deepEqual(checks, []);
+  assert.equal(f.infoReads(), 0);
+  await expectError(await f.infer({ ...core, model: 'agy/' + shared }), 503, 'provider_not_configured');
+  await expectError(await f.infer({ ...core, model: 'codex/' + shared }), 502, 'provider_auth_failed');
+  await expectError(await f.infer({ provider: 'unreachable', model: 'vision' }), 502, 'provider_unreachable');
+  await expectError(await f.infer({ provider: 'external', model: 'Claude/' + shared }), 404, 'model_not_found');
+  await expectError(await f.infer({ provider: 'external', model: core.model, messages: images }), 400, 'invalid_request');
+  await expectError(await f.infer({ provider: 'external', model: core.model, effort: 'high' }), 400, 'invalid_request');
+  await expectError(await f.infer({ ...core, effort: undefined }), 400, 'invalid_request');
+  await expectError(await f.infer({ ...core, effort: 'medium' }), 400, 'invalid_request');
+  assert.deepEqual(checks, ['codex', 'claude']);
+  assert.deepEqual(launches, []);
+  assert.equal(f.calls(), 0);
+  assert.deepEqual(f.leaseCounts(), [0, 0]);
+
+  const before = f.infoReads();
+  const result = await f.infer(core);
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).backend, shared);
+  assert.deepEqual(launches, ['claude']);
+  assert.equal(f.infoReads(), before);
+  assert.equal(f.calls(), 0);
+  const external = await f.infer({ provider: 'external', model: core.model });
+  assert.equal(external.status, 200);
+  assert.equal(f.forwarded().profile, core.model);
+  assert.deepEqual(launches, ['claude']);
+  agyInstalled = true;
+  const agyModel = 'agy/' + shared;
+  await expectError(await f.infer({ ...core, model: agyModel, messages: images }), 400, 'invalid_request');
+  assert.deepEqual(launches, ['claude']);
+  const agy = await f.infer({ ...core, model: agyModel });
+  assert.equal(agy.status, 200);
+  assert.equal((await agy.json()).text, 'agy');
+  assert.deepEqual(launches, ['claude', 'agy']);
 });

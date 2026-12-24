@@ -193,7 +193,7 @@ const coreState = new CoreState({ zylosDir: config.zylosDir, sessionObservations
 const auth = new AuthGate(config, store);
 const inferLimiter = createInferLimiter();
 const runtimeInfer = createRuntimeInfer({
-  root: config.zylosDir, runtimeId: () => defaultRuntime(),
+  root: config.zylosDir, defaultRuntimeId: () => defaultRuntime(),
   readConfig: () => loadZylosConfig(config.zylosDir), installedVersions,
 });
 const memoryBrowser = new MemoryBrowser({ zylosDir: config.zylosDir });

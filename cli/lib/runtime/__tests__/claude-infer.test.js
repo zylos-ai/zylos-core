@@ -47,3 +47,26 @@ test('inference supplies a user content block for system-only requests', () => {
   const prepared = infer.prepare({ system: 'Instructions', messages: [], env: {}, model: 'test' });
   assert.deepEqual(JSON.parse(prepared.stdin).message.content, [{ type: 'text', text: ' ' }]);
 });
+
+test('local inference sign-in preserves the distinction between sign-out and probe failure', async () => {
+  const options = { executable: '/fixture/claude', env: {} };
+  const status = (stdout, error) => infer.localSignIn({
+    ...options,
+    async execute(executable, args, config) {
+      assert.equal(executable, options.executable);
+      assert.deepEqual(args, ['auth', 'status', '--json']);
+      assert.equal(config.env, options.env);
+      assert.equal(config.timeout, 5000);
+      if (error) throw Object.assign(new Error('mock probe'), { ...error, stdout });
+      return { stdout };
+    },
+  });
+  assert.equal(await status('{"loggedIn":true}'), 'signed_in');
+  assert.equal(await status('{"loggedIn":false}', { code: 1 }), 'signed_out');
+  assert.equal(await status('{"loggedIn":false}', { code: null, signal: 'SIGKILL' }), 'unknown');
+  assert.equal(await status('{}'), 'unknown');
+  assert.equal(await infer.localSignIn({
+    ...options, env: { ANTHROPIC_API_KEY: 'synthetic' },
+    execute() { assert.fail('Credential presence does not need a CLI probe'); },
+  }), 'signed_in');
+});

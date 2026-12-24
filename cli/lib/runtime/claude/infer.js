@@ -1,8 +1,30 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { classifyClaudeAuthStatus } from '../../auth-parsers.js';
+import { CLAUDE_CREDENTIAL_KEYS } from '../../config.js';
+import { UNSUPPORTED } from '../contract.js';
 import { dream } from './dream.js';
 import { foldInferenceUsage } from '../infer-output.js';
 
+const execFileAsync = promisify(execFile);
+
 export const infer = Object.freeze({
   vision: true,
+  modelEfforts: UNSUPPORTED,
+  async localSignIn({ executable, env, execute = execFileAsync }) {
+    if (CLAUDE_CREDENTIAL_KEYS.some(key => env[key])) return 'signed_in';
+    try {
+      const { stdout } = await execute(executable, ['auth', 'status', '--json'], {
+        env, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
+      });
+      return classifyClaudeAuthStatus(stdout);
+    } catch (error) {
+      if (typeof error.code === 'number' && classifyClaudeAuthStatus(error.stdout) === 'signed_out') {
+        return 'signed_out';
+      }
+      return 'unknown';
+    }
+  },
   prepare({ system, messages, env, model, effort }) {
     const prepared = dream.prepare({ instructions: system ?? '', input: '', tools: false, env, model, effort });
     const args = prepared.args.slice(0, -2);
