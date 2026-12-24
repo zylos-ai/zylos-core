@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+Minor release on top of 1.2.2. Inference now selects a provider and a model
+instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one.
+This changes the inference API and withdraws the profile-based inference API of
+1.2.2. The project changes this API in a minor version because it shipped only
+in 1.2.2. Graceful group stops survive new work, whole restarts can leave
+eligible idle session groups stopped until their next message, rerunning a
+runtime switch repairs sessions still on another runtime, and `.env` writes
+keep values that contain `$`. Dashboard warns in the group editor when the
+default model is not offered and splits the usage page's Other cost by caller.
+This release contains the 1.3.0-beta.1 changes; nothing changed after that
+beta.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** The profile-based inference API of
+  1.2.2 is withdrawn: do not build new callers on it. Discovery returns
+  `infer.providers` instead of `infer.profiles`, and a request selects
+  `provider` and `model`:
+  - Built-in runtime inference: `profile: "runtime"` with a bare model ID
+    becomes `provider: "core"` with `model: "<runtime>/<model ID>"`, for
+    example `claude/<model ID>`.
+  - External provider: `profile: "<profile name>"` becomes
+    `provider: "<component name>"` with `model: "<profile name>"`.
+  - `effort`: send one of the model's listed `efforts` when the list is not
+    empty, and omit it when the list is empty.
+
+  Requests that contain `profile` return 400 `invalid_request`. An unknown
+  provider, runtime or model returns 404 `model_not_found`, and a Core model
+  ID without the `<runtime>/` prefix returns 400. Upgrade every caller
+  together with Core, including Desk v0.4.2, which still sends `profile`.
+  Provider components need no change: Core still sends the selected model ID
+  as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
+- **Inference on every available runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
+  keeps its models listed). A caller holding `infer.use` can select any of
+  them, and each request runs on the owner's account for that runtime.
+  Per-caller quotas still apply, and the instance-wide limit
+  `infer_runtime_concurrency` (default 2) is shared by all runtimes.
+- **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
+  messages or active subagents, and groups marked `--evict-exempt` or
+  `--ttl-exempt` are relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, any other named
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
+
+### Changed
+
+- **Breaking:** Inference discovery returns `infer.providers`, and requests
+  select `provider` and `model`. Core model IDs use `<runtime>/<model ID>` and
+  can select any available runtime; discovery reports each runtime's
+  availability. Requests containing `profile` return 400, and an unknown
+  provider or model returns 404 `model_not_found`. An `infer.use` grant
+  permits selection of all available runtime accounts (#2310).
+- Whole restarts in multi-session mode no longer relaunch eligible idle
+  non-Origin session groups; they start again on their next message (#2286).
+
+### Fixed
+
+- Graceful group stops from the CLI and Dashboard survive work delivered before
+  the release fence, including the message that started the group's first
+  turn. When the CLI times out, it now says that the original run's exit could
+  not be confirmed (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another runtime, after the
+  same `--yes` confirmation as a switch (#2238).
+- Writing a runtime setting to `.env` keeps a value containing `$` literal and
+  updates every `KEY=` line of that key. The sandbox environment file for
+  components now round-trips every value when neighbouring lines interact, or
+  fails with `INVALID_SANDBOX_ENV` when the set cannot be written losslessly
+  (#2280).
+
 ## [1.3.0-beta.1] - 2026-12-25
 
 First beta of 1.3.0, on top of 1.2.2. Inference now selects a provider and a
