@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { createDocument, allNodes, tick } from './fixtures/workbench-dom.js';
+
+// detail.js imports the descriptors the Dashboard serves at runtime; tests read them from source.
+const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
+const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL && new URL(specifier, context.parentURL).pathname === browserDescriptors) return next(sourceDescriptors, context);
+    return next(specifier, context);
+  },
+});
+const { STOP_WAIT_MS, createGroupDetail, groupActionButtons, groupStopPending, groupStopText, rememberGroupStop } =
+  await import('../public/js/wb/detail.js');
+
+const running = (sessionGroup, runId = 'run-1', extra = {}) => ({
+  sessionGroup, presence: 'running', state: { kind: 'working' }, live: { runId, sessionId: 'session-1' }, name: null, ...extra,
+});
+const stopOf = (row, writable = true, options) => groupActionButtons(row, writable, options).find(item => item.action === 'stop');
+
+test('stop is offered for a running non-Origin group, and never for Origin or the single-mode row', () => {
+  assert.deepEqual(stopOf(running('telegram:1')), { action: 'stop', disabled: false, reason: null });
+  assert.equal(stopOf(running('origin')), undefined);
+  assert.equal(stopOf(running(null)), undefined);
+  // The existing actions keep their order; stop is added after them.
+  assert.deepEqual(groupActionButtons(running('telegram:1')).map(item => item.action), ['interrupt', 'chop-chop', 'restart', 'stop']);
+});
+
+test('stop is unavailable, with its reason, when read-only, not running, or already waiting to stop', () => {
+  assert.deepEqual(stopOf(running('telegram:1'), false), { action: 'stop', disabled: true, reason: 'wb.readOnly' });
+  const offline = { sessionGroup: 'telegram:1', presence: 'not_running', state: { kind: 'offline' }, live: null };
+  assert.deepEqual(stopOf(offline), { action: 'stop', disabled: true, reason: 'wb.actions.stopNotRunning' });
+  assert.deepEqual(stopOf(running('telegram:1'), true, { stopPending: true }),
+    { action: 'stop', disabled: true, reason: 'wb.actions.stopPending' });
+});
+
+test('a remembered stop is pending only for the same running run and within the wait', () => {
+  const pending = new Map();
+  rememberGroupStop('telegram:1', 'run-1', 1000, pending);
+  assert.equal(groupStopPending(running('telegram:1'), 1000 + STOP_WAIT_MS - 1, pending), true);
+  // Fenced rows stay pending: the state pill then shows stopping as well.
+  assert.equal(groupStopPending(running('telegram:1', 'run-1', { state: { kind: 'stopping' } }), 2000, pending), true);
+  assert.equal(groupStopPending(running('telegram:2'), 2000, pending), false, 'another group has no stop');
+
+  assert.equal(groupStopPending(running('telegram:1', 'run-2'), 2000, pending), false, 'a replaced run is not waiting');
+  assert.equal(pending.has('telegram:1'), false, 'and the old stop is forgotten');
+
+  rememberGroupStop('telegram:1', 'run-1', 1000, pending);
+  assert.equal(groupStopPending({ ...running('telegram:1'), presence: 'not_running' }, 2000, pending), false, 'an ended run is not waiting');
+  assert.equal(pending.has('telegram:1'), false);
+
+  rememberGroupStop('telegram:1', 'run-1', 1000, pending);
+  assert.equal(groupStopPending(running('telegram:1'), 1000 + STOP_WAIT_MS, pending), false, 'the mark expires after the wait');
+  assert.equal(pending.has('telegram:1'), false);
+});
+
+test('stop results read as stop results; failures keep the shared wording', () => {
+  assert.equal(groupStopText({ ok: true, submission: 'accepted', result: 'accepted', runId: 'run-1' }), 'wb.actions.stopAccepted');
+  assert.equal(groupStopText({ ok: true, submission: 'accepted', result: 'already_accepted', runId: 'run-1' }), 'wb.actions.stopAccepted');
+  assert.equal(groupStopText({ ok: true, submission: 'accepted', result: 'not_running' }), 'wb.actions.stopNotRunning');
+  assert.equal(groupStopText({ ok: false, submission: 'unknown', unknown: true }), 'wb.actions.unknown');
+  assert.equal(groupStopText({ ok: false, submission: 'not_submitted', error: { code: 'GROUP_STOP_FAILED', message: 'socket closed' } }),
+    'wb.actions.notSubmitted · socket closed');
+});
+
+// The detail panel on the fixture DOM: stop posts an empty body, then waits until the run changes.
+function panel({ group, stopReply, answer = true }) {
+  const document = createDocument();
+  const root = document.createElement('div');
+  const posts = [];
+  let row = running(group);
+  let confirmed = 0;
+  const fetch = async (path, options = {}) => {
+    let value;
+    if (options.method === 'POST') { posts.push({ path, body: options.body }); value = stopReply(row); }
+    else if (path.includes('/events')) value = { items: [] };
+    else if (path.includes('/runs')) value = { totalEvents: 0, totalRuns: 1, items: [] };
+    else if (path.includes('/backlog')) value = { items: [] };
+    else if (path.includes('/usage')) value = {};
+    else value = { ...row, id: row.sessionGroup };
+    return { ok: true, json: async () => value };
+  };
+  const detail = createGroupDetail({ root, document, fetch, isVisible: () => true,
+    confirm: () => { confirmed++; return typeof answer === 'function' ? answer() : answer; } });
+  const stopButton = () => allNodes(root).find(node => node.dataset?.wbAction === 'stop');
+  const notes = () => allNodes(root).filter(node => node.classList?.contains('wb-action-result')).map(node => node.textContent);
+  return { detail, posts, stopButton, notes, get confirmed() { return confirmed; },
+    setRow(next) { row = next; }, get row() { return row; } };
+}
+
+test('confirming stop posts no run target, then shows the group waiting to stop until its run is replaced', async () => {
+  const view = panel({ group: 'telegram:panel-accept', stopReply: row => ({ ok: true, submission: 'accepted', result: 'accepted', runId: row.live.runId, requestId: 'r1' }) });
+  await view.detail.open(view.row);
+  assert.equal(view.stopButton().disabled, false);
+
+  await view.detail.act('stop');
+  assert.equal(view.confirmed, 1);
+  assert.deepEqual(view.posts, [{ path: '/api/groups/telegram%3Apanel-accept/actions/stop', body: '{}' }]);
+  assert.equal(view.stopButton().disabled, true);
+  assert.deepEqual(view.notes(), ['wb.actions.stopAccepted']);
+
+  // Reopening loses the result line but not the waiting state, and a second click does nothing.
+  await view.detail.open(view.row);
+  assert.equal(view.stopButton().disabled, true);
+  assert.deepEqual(view.notes(), ['wb.actions.stopPending']);
+  await view.detail.act('stop');
+  assert.equal(view.posts.length, 1);
+
+  view.setRow(running('telegram:panel-accept', 'run-2'));
+  await view.detail.updateSnapshot({ rows: [view.row] });
+  await tick();
+  assert.equal(view.stopButton().disabled, false, 'the new run can be stopped');
+});
+
+test('cancelling the dialog posts nothing; a run replaced or ended while it was open is not stopped', async () => {
+  const cancelled = panel({ group: 'telegram:panel-cancel', answer: false, stopReply: () => assert.fail('no stop is posted') });
+  await cancelled.detail.open(cancelled.row);
+  await cancelled.detail.act('stop');
+  assert.equal(cancelled.confirmed, 1);
+  assert.deepEqual(cancelled.posts, []);
+
+  let replaced;
+  replaced = panel({ group: 'telegram:panel-replaced', stopReply: () => assert.fail('no stop is posted'), answer: () => {
+    replaced.detail.state.row = running('telegram:panel-replaced', 'run-9');
+    return true;
+  } });
+  await replaced.detail.open(replaced.row);
+  await replaced.detail.act('stop');
+  assert.deepEqual(replaced.posts, []);
+  assert.deepEqual(replaced.notes(), ['wb.actions.staleTarget']);
+
+  let ended;
+  ended = panel({ group: 'telegram:panel-ended', stopReply: () => assert.fail('no stop is posted'), answer: () => {
+    ended.detail.state.row = { sessionGroup: 'telegram:panel-ended', presence: 'not_running', state: { kind: 'offline' }, live: null, name: null };
+    return true;
+  } });
+  await ended.detail.open(ended.row);
+  await ended.detail.act('stop');
+  assert.deepEqual(ended.posts, []);
+  assert.deepEqual(ended.notes(), ['wb.actions.stopNotRunning']);
+});
+
+test('a refused or uncertain stop leaves the button available and reports the result', async () => {
+  const refused = panel({ group: 'telegram:panel-refused', stopReply: () => ({ ok: false, submission: 'rejected', result: 'rejected', error: { code: 'other_fence', message: 'Another operation is in progress' } }) });
+  await refused.detail.open(refused.row);
+  await refused.detail.act('stop');
+  assert.equal(refused.posts.length, 1);
+  assert.equal(refused.stopButton().disabled, false);
+  assert.equal(refused.notes().length, 1);
+  assert.notEqual(refused.notes()[0], 'wb.actions.stopAccepted');
+
+  const unknown = panel({ group: 'telegram:panel-unknown', stopReply: () => ({ ok: false, submission: 'unknown', unknown: true, requestId: 'r2' }) });
+  await unknown.detail.open(unknown.row);
+  await unknown.detail.act('stop');
+  assert.equal(unknown.stopButton().disabled, false);
+  assert.deepEqual(unknown.notes(), ['wb.actions.unknown']);
+});

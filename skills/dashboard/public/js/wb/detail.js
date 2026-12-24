@@ -29,14 +29,46 @@ function hasRunningTarget(row) {
   return ['running', 'starting'].includes(row.presence) && Boolean(row.live?.runId);
 }
 
-export function groupActionButtons(row, writable = true) {
+// A default stop waits in the supervisor until the run finishes its turn and is idle. Until the supervisor writes the
+// stop fence (then the state pill shows stopping) nothing readable says a stop is waiting, so the page remembers the
+// accepted stop for that run. It is forgotten when the run changes or ends, or after the CLI's default wait.
+export const STOP_WAIT_MS = 300_000;
+const pendingStops = new Map();
+
+export function rememberGroupStop(sessionGroup, runId, at = Date.now(), pending = pendingStops) {
+  if (sessionGroup && runId) pending.set(sessionGroup, { runId, at });
+}
+
+export function groupStopPending(row, now = Date.now(), pending = pendingStops) {
+  const key = row?.sessionGroup, entry = key ? pending.get(key) : null;
+  if (!entry) return false;
+  if (!hasRunningTarget(row) || row.live.runId !== entry.runId || now - entry.at >= STOP_WAIT_MS) {
+    pending.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function groupActionButtons(row, writable = true, { stopPending = false } = {}) {
   const running = hasRunningTarget(row);
   const origin = row.sessionGroup == null || row.sessionGroup === 'origin';
-  return ['interrupt', 'chop-chop', 'restart'].map(action => ({ action,
+  const buttons = ['interrupt', 'chop-chop', 'restart'].map(action => ({ action,
     disabled: !writable || (!running && !(origin && action === 'restart')),
     reason: !writable ? 'wb.readOnly' : !running && !(origin && action === 'restart')
       ? (action === 'restart' ? 'wb.actions.alreadyStopped' : 'wb.actions.targetRequired') : null,
   }));
+  // Stop is a multi-session action for groups other than Origin; Origin and the single-mode row have no stop.
+  if (!origin) {
+    buttons.push({ action: 'stop', disabled: !writable || !running || stopPending,
+      reason: !writable ? 'wb.readOnly' : !running ? 'wb.actions.stopNotRunning' : stopPending ? 'wb.actions.stopPending' : null });
+  }
+  return buttons;
+}
+
+export function groupStopText(value, t = key => key) {
+  if (value?.ok === true && ['accepted', 'already_accepted'].includes(value.result)) return t('wb.actions.stopAccepted');
+  if (value?.ok === true && value.result === 'not_running') return t('wb.actions.stopNotRunning');
+  return groupActionText(value, t);
 }
 
 export function groupActionText(value, t = key => key) {
@@ -57,7 +89,7 @@ export function groupActionText(value, t = key => key) {
   return String(result ?? value?.code ?? value?.reason ?? t('wb.actions.submitted'));
 }
 
-const actionIcons = { interrupt: 'stop', 'chop-chop': 'nudge', restart: 'restart' };
+const actionIcons = { interrupt: 'stop', 'chop-chop': 'nudge', restart: 'restart', stop: 'power' };
 
 /**
  * In-page confirmation in the dashboard's own style; resolves true only on the explicit action.
@@ -186,6 +218,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     if (!controller || !active(generation) || !state.row) return;
     const row = state.row;
     const key = row.sessionGroup ?? 'origin';
+    const stopPending = groupStopPending(row, now());
     if (configView) {
       configView({ row, config, revision: configRevision, save: applyConfig });
       return;
@@ -219,7 +252,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
       listen(conversation, 'click', () => onConversation(row));
       actions.append(conversation);
     }
-    for (const item of groupActionButtons(row, getWritable())) {
+    for (const item of groupActionButtons(row, getWritable(), { stopPending })) {
       const button = element(document, 'button', undefined, 'wb-icon-btn wb-act'); button.type = 'button';
       button.disabled = !state.detailKnown || item.disabled || state.actionBusy;
       button.dataset.wbAction = item.action;
@@ -310,6 +343,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     header.append(meta, tabs);
     if (state.error) header.append(element(document, 'p', t('wb.readFailed') + ' · ' + state.error, 'wb-detail-error'));
     if (state.actionResult) header.append(element(document, 'p', state.actionResult, 'wb-action-result'));
+    else if (stopPending) header.append(element(document, 'p', t('wb.actions.stopPending'), 'wb-action-result'));
     const level = getLevel();
     if (reset || renderedLevel !== level || !root.firstChild) root.replaceChildren(header, body);
     else {
@@ -341,20 +375,25 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     }
     draw();
   }
-  function confirmRestart({ title, body, ok }) {
+  function confirmRestart({ title, body, ok, danger = true }) {
     return confirm ? confirm(t(body)) : confirmDialog(document, {
-      title: t(title), body: t(body), ok: t(ok), cancel: t('wb.cancel'),
+      title: t(title), body: t(body), ok: t(ok), cancel: t('wb.cancel'), danger,
     });
   }
   async function submitAction(action, row) {
+    // Stop takes no target: the supervisor stops the group's current run and returns its runId.
+    const stop = action === 'stop', text = stop ? groupStopText : groupActionText;
     try {
       const value = await request(`/api/groups/${encodeURIComponent(row.sessionGroup ?? 'origin')}/actions/${action}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionGroup: row.sessionGroup, runId: row.live?.runId, sessionId: row.live?.sessionId ?? null }),
+        body: JSON.stringify(stop ? {} : { sessionGroup: row.sessionGroup, runId: row.live?.runId, sessionId: row.live?.sessionId ?? null }),
       });
-      return groupActionText(value, t);
+      if (stop && value?.ok === true && ['accepted', 'already_accepted'].includes(value.result)) {
+        rememberGroupStop(row.sessionGroup, value.runId ?? row.live?.runId, now());
+      }
+      return text(value, t);
     } catch (error) {
-      if (error.name !== 'AbortError') return error.body ? groupActionText(error.body, t) : t('wb.actions.unknown');
+      if (error.name !== 'AbortError') return error.body ? text(error.body, t) : t('wb.actions.unknown');
     }
   }
   function saveConfig(changes) {
@@ -412,11 +451,23 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     if (active(gen) && (read === rowRead || settingsCurrent())) draw();
   }
   async function act(action) {
-    if (!state.row || !state.detailKnown || state.actionBusy || groupActionButtons(state.row, getWritable()).find(item => item.action === action)?.disabled) return;
+    const buttons = state.row && groupActionButtons(state.row, getWritable(), { stopPending: groupStopPending(state.row, now()) });
+    if (!state.row || !state.detailKnown || state.actionBusy || !buttons.some(item => item.action === action) ||
+      buttons.find(item => item.action === action).disabled) return;
     const body = state.row.sessionGroup == null || state.row.sessionGroup === 'origin'
       ? 'confirm.restart' : 'wb.actions.restartConfirm';
     if (action === 'restart' && !await confirmRestart({ title: 'wb.actions.restartTitle', body, ok: 'wb.actions.restart' })) return;
-    const gen = generation;
+    const clickedRun = state.row.live?.runId, gen = generation;
+    if (action === 'stop') {
+      if (!await confirmRestart({ title: 'wb.actions.stopTitle', body: 'wb.actions.stopConfirm', ok: 'wb.actions.stop', danger: false })) return;
+      if (!active(gen)) return;
+      // Stop carries no run target, so a run replaced while the dialog was open must not be stopped instead.
+      if (!hasRunningTarget(state.row) || state.row.live.runId !== clickedRun) {
+        state.actionResult = hasRunningTarget(state.row) ? t('wb.actions.staleTarget', { runId: state.row.live.runId }) : t('wb.actions.stopNotRunning');
+        draw();
+        return;
+      }
+    }
     const row = state.row;
     state.actionBusy = true; draw();
     try {
